@@ -250,3 +250,8 @@ reason = "the prompt recorder is the one lock in the file: a test's bookkeeping,
 # [[unsafe]]
 # path = "crates/flowtilla-hw/src/ffi.rs"
 # reason = "NVML FFI behind a safe interface (plan §7 low-level guardrails)"
+
+[[allow]]
+path = "crates/flowtilla-config/src/profile.rs"
+lints = ["clippy::struct_excessive_bools"]
+reason = "ProfileCaps: one bool per separate engine capability question (tools, grammar, logprobs, vision, prompt cache), as Capabilities in flowtilla-engine; they do not form states"
