@@ -7,10 +7,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::time::Instant;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use flowtilla_config::placements::GpuMode;
-use flowtilla_hw::hardware::Snapshot;
+use flowtilla_hw::hardware::{PidIdentity, Snapshot};
 
 /// A model's id: what the queue, the residents and the round-robin are keyed by.
 ///
@@ -61,6 +63,76 @@ pub struct HoldId(pub u64);
 /// "no turn on a stale generation". Never reused, and never 0 (0 is "none").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct Generation(pub u64);
+
+/// The one source of the never-reused ids (design.md §4.1, `docs/design.md`
+/// §3.2).
+///
+/// Python: adapted: the Python keys `errors` and `_free` by `id(service)`, so
+/// it has no ids of its own; design.md §3.2 has a handler allocate a `TurnId`
+/// from an atomic counter. The actor and the [`crate::core::state::Core`] hold
+/// a clone of one of these, so a handler's id and a core-made preload or hold
+/// id can never collide. Every counter starts at 0 and hands out 1 first, so
+/// 0 stays "none".
+#[derive(Debug, Clone, Default)]
+pub struct IdSource {
+    model: Arc<AtomicU64>,
+    replica: Arc<AtomicU64>,
+    placement: Arc<AtomicU64>,
+    turn: Arc<AtomicU64>,
+    op: Arc<AtomicU64>,
+    hold: Arc<AtomicU64>,
+    generation: Arc<AtomicU64>,
+}
+
+impl IdSource {
+    /// A source whose every counter starts at 0.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The next model id, never reused.
+    #[must_use]
+    pub fn next_model(&self) -> ModelId {
+        ModelId(self.model.fetch_add(1, Ordering::Relaxed) + 1)
+    }
+
+    /// The next replica id, never reused.
+    #[must_use]
+    pub fn next_replica(&self) -> ReplicaId {
+        ReplicaId(self.replica.fetch_add(1, Ordering::Relaxed) + 1)
+    }
+
+    /// The next placement id, never reused.
+    #[must_use]
+    pub fn next_placement(&self) -> PlacementId {
+        PlacementId(self.placement.fetch_add(1, Ordering::Relaxed) + 1)
+    }
+
+    /// The next turn id, never reused.
+    #[must_use]
+    pub fn next_turn(&self) -> TurnId {
+        TurnId(self.turn.fetch_add(1, Ordering::Relaxed) + 1)
+    }
+
+    /// The next op id, never reused, so a stale completion is recognised.
+    #[must_use]
+    pub fn next_op(&self) -> OpId {
+        OpId(self.op.fetch_add(1, Ordering::Relaxed) + 1)
+    }
+
+    /// The next hold id, never reused.
+    #[must_use]
+    pub fn next_hold(&self) -> HoldId {
+        HoldId(self.hold.fetch_add(1, Ordering::Relaxed) + 1)
+    }
+
+    /// The next generation, never reused and never 0.
+    #[must_use]
+    pub fn next_generation(&self) -> Generation {
+        Generation(self.generation.fetch_add(1, Ordering::Relaxed) + 1)
+    }
+}
 
 /// A card, as nvidia-smi numbers it (S6).
 ///
@@ -137,6 +209,10 @@ pub enum ReplicaState {
         pid: Option<u32>,
         /// Why its turn is being taken for a drain (rule S1 step 5, F10).
         draining: Option<DrainReason>,
+        /// When the drain gives up: `DRAIN_FIFO_S` after `draining` was set,
+        /// then the replica is `EngineStuck` (rule S1 step 5, R2.4 step 2;
+        /// M6: every non-idle state has a deadline).
+        drain_deadline: Option<Instant>,
     },
     /// Asleep in the model cache, holding `held_mib` of RAM (R3.1, R3.3).
     Parked {
@@ -202,6 +278,8 @@ pub enum ReplicaState {
         pid: u32,
         /// The generation it was started under.
         generation: Generation,
+        /// When `QUIT` runs out and the actor sends `TERM` (`QUIT_S`, M6).
+        deadline: Instant,
     },
     /// `TERM` or `KILL` was sent and the process has not been seen gone yet.
     Killing {
@@ -209,6 +287,9 @@ pub enum ReplicaState {
         pid: u32,
         /// The generation it was started under.
         generation: Generation,
+        /// When this signal runs out and the next one is sent (`TERM_S`,
+        /// `KILL_S`; M6).
+        deadline: Instant,
     },
     /// It survived QUIT, TERM and KILL: the actor keeps the corpse and says so.
     Stuck {
@@ -239,6 +320,9 @@ pub enum TurnState {
     Queued {
         /// When it took its place, which `waited_s` is measured from (T1).
         at: Instant,
+        /// When the turn gives up: a queue deadline the Python does not have
+        /// (`docs/design.md` §8, M6).
+        deadline: Instant,
     },
     /// Granted to a replica (T7): the replica and the generation it was
     /// granted on, which the invariants check against the replica's own.
@@ -313,8 +397,10 @@ pub struct Hold {
     pub model: ModelId,
     /// Who reserved the cards (R2.2 step 2).
     pub holder: String,
-    /// The holder's process, when the reserve named one (R2.2 step 3, R2.7).
-    pub pid: Option<u32>,
+    /// The holder's process, when the reserve named one: its identity, so a
+    /// pid that was reused is not read as the same holder (R2.2 step 3, R2.7,
+    /// M2).
+    pub pid: Option<PidIdentity>,
     /// The cards it stands for (R2.1 `gpu_indices`).
     pub cards: BTreeSet<Card>,
     /// Where it is.
@@ -326,12 +412,19 @@ pub struct Hold {
 }
 
 /// Which half of a swap is running (S2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SwapPhase {
     /// The olds are being ended (S1 step 5).
     Unloading,
     /// The new model's replicas are being loaded (S1 step 7).
     Loading,
+    /// The swap failed and its cleanup is running: the error is kept so F1 can
+    /// fail the batch with it once the cleanup is done (S1's exception path,
+    /// `serve/router.py` L1497-1523; M7).
+    Failing {
+        /// Why the swap failed.
+        error: Outcome,
+    },
 }
 
 /// The one swap under way (S2).
@@ -340,8 +433,9 @@ pub enum SwapPhase {
 /// (`serve/router.py` L1376-1381).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Swap {
-    /// The op running it, so its completion can be recognised (S2).
-    pub op: OpId,
+    /// The op running it, or `None` between its steps: the op goes stale from
+    /// one step to the next, so the swap must not lean on it (S2; M7).
+    pub op: Option<OpId>,
     /// The model being loaded (S2 `svc`).
     pub target: ModelId,
     /// The model it replaces, or `None` for a load beside (S2 `from`).
@@ -391,6 +485,18 @@ pub struct Op {
 pub enum OpResult {
     /// It ended well.
     Done,
+    /// A park put the replica in the model cache holding this much RAM (R3.2's
+    /// `cache.add`, M3).
+    Parked {
+        /// The MiB its state holds (`held_mib()`).
+        held_mib: u64,
+    },
+    /// A weights load ended and measured its RAM; `None` where the engine
+    /// cannot measure it (R4.3's `_measure`, M3).
+    Loaded {
+        /// The MiB it measured, or `None` where it could not.
+        measured_mib: Option<u64>,
+    },
     /// The engine answered "busy" and nothing changed (F10, S7).
     Busy,
     /// The engine answered "not loaded" (F10).
@@ -600,6 +706,35 @@ pub enum Reply {
     Metrics,
     /// A stop answered (F11).
     Stopped,
+    /// A command with no turn of its own was refused: a preload's `GpuBusy`
+    /// (F8) or a `/v1/load`'s `ModelBusy` (F9) (M4).
+    Error {
+        /// Why.
+        error: Outcome,
+    },
+}
+
+impl fmt::Display for Reply {
+    // `Error` and `Failed` print the outcome they carry, and the rest name what
+    // they answered; the arms stay separate because the variants are.
+    #[allow(clippy::match_same_arms)]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Error { error } => write!(f, "{error}"),
+            Self::Granted { replica, .. } => write!(f, "granted to replica {replica:?}"),
+            Self::Failed { error, .. } => write!(f, "{error}"),
+            Self::Turn { turn } => write!(f, "turn {turn:?}"),
+            Self::Preloaded { model } => write!(f, "{model:?} preloaded"),
+            Self::Unloaded { model, result } => write!(f, "{model:?} unloaded: {result:?}"),
+            Self::Reserved { hold, .. } => write!(f, "hold {hold:?}"),
+            Self::Released { cards, .. } => write!(f, "cards {cards:?} released"),
+            Self::Slept { .. } => f.write_str("slept"),
+            Self::Cards(rows) => write!(f, "{} cards", rows.len()),
+            Self::Slots(rows) => write!(f, "{} slots", rows.len()),
+            Self::Metrics => f.write_str("metrics"),
+            Self::Stopped => f.write_str("stopped"),
+        }
+    }
 }
 
 /// What a reserve's POST answers (R2.5 step 3, R2.2 step 11).
@@ -619,6 +754,17 @@ pub enum ReserveAnswer {
     HeldPid(u32),
     /// A model standing on a card asked for cannot be ended (R2.2 step 9).
     Stuck(Vec<String>),
+    /// The server is not co-resident, or the body was refused before anything
+    /// was booked (R2.2 step 5, M4): a 400.
+    Invalid {
+        /// Why.
+        message: String,
+    },
+    /// The GPU control is held (R2.2 step 7, M4): a 409 `ModelBusy`.
+    ModelBusy {
+        /// Why.
+        message: String,
+    },
 }
 
 /// How a sleep control ended (E1).
@@ -632,6 +778,8 @@ pub enum SleepResult {
     Busy,
     /// The engine cannot sleep (E1, R4.9).
     Unsupported,
+    /// Nothing was loaded to sleep (E1, M4).
+    NotLoaded,
     /// It ended another way; the message is the first failure (E1).
     Failed(String),
 }
@@ -649,6 +797,10 @@ pub enum Effect {
         replica: ReplicaId,
         /// What it does.
         kind: OpKind,
+        /// The RAM a wake of this model's replicas will free, credited against
+        /// the need being checked (`docs/design.md` §4.2 #6, R4.6 step 3); 0
+        /// for every kind but `Load`.
+        credit_mib: u64,
     },
     /// Ask the actor to end a process; only the actor kills (design.md §4.1).
     Kill {
@@ -657,6 +809,9 @@ pub enum Effect {
     },
     /// Write the RAM needs ledger out (R4.4).
     PersistRamNeeds,
+    /// Read the machine's RAM again and decide once more: the room-making loop
+    /// re-reads after every evict (R4.6 step 4, M2).
+    ReadRam,
     /// A line for the server log (F2, F5, R2.4, R3.2).
     Log {
         /// The line.
@@ -685,13 +840,40 @@ pub struct Join {
     pub prefix: String,
 }
 
+/// A preload command (F8): it queues a turn of its own, which holds nothing
+/// once granted.
+#[derive(Debug, Clone, Copy)]
+pub struct Preload {
+    /// The turn's id, taken from the shared [`IdSource`] before the event, so
+    /// the reply can name it (`docs/design.md` §3.2).
+    pub turn: TurnId,
+    /// The model to preload.
+    pub model: ModelId,
+}
+
+/// A `/v1/load` command (F9): the handler took a normal turn first, so this
+/// names the turn that load waits behind.
+#[derive(Debug, Clone, Copy)]
+pub struct Load {
+    /// The turn's id, taken from the shared [`IdSource`] before the event.
+    pub turn: TurnId,
+    /// The model to load.
+    pub model: ModelId,
+}
+
 /// An unload command (F10, P3).
 #[derive(Debug, Clone, Copy)]
 pub struct Unload {
     /// The model.
     pub model: ModelId,
-    /// The idle bound an idle unload waits for (F10).
-    pub idle_for: Option<Instant>,
+    /// The one replica an idle unload of a pool targets, or `None` for every
+    /// replica of the model (P3 step 1, M4).
+    pub replica: Option<ReplicaId>,
+    /// How long the model must have been idle for an idle unload (F10, M4).
+    pub idle_for: Option<Duration>,
+    /// When the model last served, which the idle bound is measured from
+    /// (F10's `last_request_at or started_at`, M4).
+    pub started_at: Option<Instant>,
 }
 
 /// A reserve command (R2.2).
@@ -738,9 +920,9 @@ pub enum Event {
     /// A turn the handler never submitted: its place goes (task 5a).
     Unsubmitted(TurnId),
     /// A preload is queued (F8).
-    Preload(ModelId),
+    Preload(Preload),
     /// `/v1/load` of a model (F9).
-    Load(ModelId),
+    Load(Load),
     /// An unload, idle or not (F10, P3).
     Unload(Unload),
     /// A card reservation (R2.2).
@@ -791,6 +973,27 @@ pub enum Event {
     KillRequested {
         /// The process.
         pid: u32,
+    },
+    /// A holder's process was observed gone: its holds are reaped (R2.7, M2).
+    /// Split from [`Event::ProcessExited`], whose generation means nothing for
+    /// a holder.
+    HolderExited {
+        /// The process, by its identity.
+        identity: PidIdentity,
+    },
+    /// A holder's pid liveness was read, with the start time it was born with
+    /// (R2.2 step 6, 9d pid reuse, M2).
+    PidLiveness {
+        /// The process, by its identity.
+        identity: PidIdentity,
+        /// Whether it is running.
+        alive: bool,
+    },
+    /// The RAM needs ledger could not be written; the failure is only logged
+    /// (R4.4's `_save_need`, M2).
+    PersistFailed {
+        /// Why the write failed.
+        reason: String,
     },
     /// A reading of the machine: cards, free VRAM, processes and RAM at one
     /// instant (R1.3, `docs/design.md` §4.2 row 9).

@@ -6,11 +6,16 @@
 //! every event in a debug or test build (`crate::core::dispatch`) and in
 //! [`crate::driver::Driver::assert_invariants`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
 
 use crate::core::state::Core;
-use crate::core::transitions::{hold_is_terminal, replica_carries_op, replica_generation, replica_op, replica_pid};
-use crate::core::types::{Card, Cards, Generation, HoldId, HoldState, ModelId, OpId, ReplicaId, TurnId, TurnState};
+use crate::core::transitions::{
+    hold_is_terminal, op_matches, replica_carries_op, replica_generation, replica_op, replica_pid,
+};
+use crate::core::types::{
+    Card, Cards, Generation, HoldId, HoldState, ModelId, OpId, ReplicaId, ReplicaState, TurnId, TurnState,
+};
 
 /// What broke (design.md §4.1: each invariant names itself).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,6 +140,97 @@ pub enum Violation {
         turn_generation: Generation,
         /// The generation the replica is at.
         replica_generation: Generation,
+    },
+    /// A `queue` entry that is not a live queued turn: dangling, a duplicate,
+    /// or a turn that already left (M9).
+    QueueEntry {
+        /// The turn.
+        turn: TurnId,
+    },
+    /// A turn whose state says it is queued but which is not in the queue: it
+    /// was never answered (`docs/design.md` §4.1, M9).
+    QueuedTurnNotInQueue {
+        /// The turn.
+        turn: TurnId,
+    },
+    /// `running` is out of step with the granted turns that hold (T11, M9).
+    RunningTotalMismatch {
+        /// What the counter says.
+        counted: u64,
+        /// What the turns say.
+        actual: u64,
+    },
+    /// `running_by` is out of step with the granted turns of one model (T11,
+    /// M9).
+    RunningByMismatch {
+        /// The model.
+        model: ModelId,
+        /// What the counter says.
+        counted: u64,
+        /// What the turns say.
+        actual: u64,
+    },
+    /// `in_flight` is out of step with the generation turns granted to one
+    /// replica (P2 step 5, M9).
+    InFlightMismatch {
+        /// The replica.
+        replica: ReplicaId,
+        /// What the counter says.
+        counted: u64,
+        /// What the turns say.
+        actual: u64,
+    },
+    /// The same model resident twice (T12, M9).
+    DuplicateResident {
+        /// The model.
+        model: ModelId,
+    },
+    /// A running turn on a replica that is not Resident (M9).
+    RunningTurnNotResident {
+        /// The turn.
+        turn: TurnId,
+        /// The replica.
+        replica: ReplicaId,
+    },
+    /// A running turn on a replica of another model (M9).
+    RunningTurnOnAnotherModel {
+        /// The turn.
+        turn: TurnId,
+        /// The replica it runs on.
+        replica: ReplicaId,
+        /// The model the turn waits for.
+        model: ModelId,
+    },
+    /// A model cache book for a replica that is not parked (R3.1, M9).
+    CacheEntryNotParked {
+        /// The replica.
+        replica: ReplicaId,
+    },
+    /// A parked replica with no book in the cache (R3.1, M9).
+    ParkedWithoutCacheEntry {
+        /// The replica.
+        replica: ReplicaId,
+    },
+    /// A swap whose target is neither a resident nor loading (S2, M9).
+    SwapTargetUnknown {
+        /// The model the swap is for.
+        target: ModelId,
+    },
+    /// A pending reserve whose holds are all gone (R2.5, M9).
+    PendingHoldGone {
+        /// The reserve's turn.
+        turn: TurnId,
+    },
+    /// A deadline that has already passed: it will never come (`docs/design.md`
+    /// §4.1, M9).
+    StaleDeadline {
+        /// The deadline.
+        deadline: Instant,
+    },
+    /// A replica is being drained with no bound on the drain (M6).
+    DrainWithoutDeadline {
+        /// The replica.
+        replica: ReplicaId,
     },
     /// Two replicas claim one pid (design.md §4.1).
     DuplicatePid {
@@ -271,6 +367,12 @@ fn check_scheduling(core: &Core) -> Result<(), Violation> {
             return Err(Violation::CurrentNotResident { current });
         }
     }
+    let mut seen_resident: BTreeSet<ModelId> = BTreeSet::new();
+    for resident in &core.residents {
+        if !seen_resident.insert(*resident) {
+            return Err(Violation::DuplicateResident { model: *resident });
+        }
+    }
     let deciding = core.swap.is_some()
         || core.unloading.is_some()
         || core.sleep.op.is_some()
@@ -298,11 +400,14 @@ fn check_ops(core: &Core) -> Result<(), Violation> {
         }
     }
     for (op, record) in &core.ops {
-        let carries = core
-            .replicas
-            .get(&record.target)
-            .and_then(|replica| replica_op(&replica.state));
-        if carries.is_none_or(|carried| carried != *op) {
+        let ok = match core.replicas.get(&record.target) {
+            None => false,
+            Some(replica) => match replica_op(&replica.state) {
+                Some(carried) => carried == *op && op_matches(&replica.state, record.kind),
+                None => op_matches(&replica.state, record.kind),
+            },
+        };
+        if !ok {
             return Err(Violation::OpStateMismatch {
                 op: *op,
                 replica: record.target,
@@ -310,6 +415,14 @@ fn check_ops(core: &Core) -> Result<(), Violation> {
         }
     }
     for (replica_id, replica) in &core.replicas {
+        if let ReplicaState::Resident {
+            draining: Some(_),
+            drain_deadline: None,
+            ..
+        } = &replica.state
+        {
+            return Err(Violation::DrainWithoutDeadline { replica: *replica_id });
+        }
         if let Some(op) = replica_op(&replica.state) {
             if !core.ops.contains_key(&op) {
                 return Err(Violation::OpDeadlineMissing {
@@ -326,7 +439,22 @@ fn check_ops(core: &Core) -> Result<(), Violation> {
 fn check_turns_and_pids(core: &Core) -> Result<(), Violation> {
     for (turn_id, turn) in &core.turns {
         if let TurnState::Running { replica, generation } = &turn.state {
-            let at = core.replicas.get(replica).and_then(|r| replica_generation(&r.state));
+            let state = core.replicas.get(replica).map(|r| &r.state);
+            if !matches!(state, Some(ReplicaState::Resident { .. })) {
+                return Err(Violation::RunningTurnNotResident {
+                    turn: *turn_id,
+                    replica: *replica,
+                });
+            }
+            let owner = core.replicas.get(replica).map(|r| r.model);
+            if owner.is_none_or(|owner| owner != turn.model) {
+                return Err(Violation::RunningTurnOnAnotherModel {
+                    turn: *turn_id,
+                    replica: *replica,
+                    model: turn.model,
+                });
+            }
+            let at = state.and_then(replica_generation);
             if at.is_none_or(|at| at != *generation) {
                 return Err(Violation::StaleGeneration {
                     turn: *turn_id,
@@ -353,6 +481,117 @@ fn check_turns_and_pids(core: &Core) -> Result<(), Violation> {
     Ok(())
 }
 
+/// The queue: every entry a live queued turn, and every queued turn in it.
+fn check_queue(core: &Core) -> Result<(), Violation> {
+    let mut seen: BTreeSet<TurnId> = BTreeSet::new();
+    for turn in &core.queue {
+        let live = match core.turns.get(turn) {
+            None => false,
+            Some(entry) => matches!(entry.state, TurnState::Queued { .. }),
+        };
+        if !live || !seen.insert(*turn) {
+            return Err(Violation::QueueEntry { turn: *turn });
+        }
+    }
+    for (turn, entry) in &core.turns {
+        if matches!(entry.state, TurnState::Queued { .. }) && !core.queue.contains(turn) {
+            return Err(Violation::QueuedTurnNotInQueue { turn: *turn });
+        }
+    }
+    Ok(())
+}
+
+/// The counters against the turns that are granted (T7, T11, P2).
+fn check_counters(core: &Core) -> Result<(), Violation> {
+    let mut total: u64 = 0;
+    let mut by: BTreeMap<ModelId, u64> = BTreeMap::new();
+    let mut flight: BTreeMap<ReplicaId, u64> = BTreeMap::new();
+    for turn in core.turns.values() {
+        if let TurnState::Running { replica, .. } = &turn.state {
+            if turn.holds {
+                total += 1;
+                *by.entry(turn.model).or_insert(0) += 1;
+            }
+            if turn.own_generation {
+                *flight.entry(*replica).or_insert(0) += 1;
+            }
+        }
+    }
+    if core.running != total {
+        return Err(Violation::RunningTotalMismatch {
+            counted: core.running,
+            actual: total,
+        });
+    }
+    let mut models: BTreeSet<ModelId> = by.keys().copied().collect();
+    models.extend(core.running_by.keys());
+    for model in models {
+        let counted = core.running_by.get(&model).copied().unwrap_or(0);
+        let actual = by.get(&model).copied().unwrap_or(0);
+        if counted != actual {
+            return Err(Violation::RunningByMismatch { model, counted, actual });
+        }
+    }
+    let mut replicas: BTreeSet<ReplicaId> = flight.keys().copied().collect();
+    replicas.extend(core.in_flight.keys());
+    for replica in replicas {
+        let counted = core.in_flight.get(&replica).copied().unwrap_or(0);
+        let actual = flight.get(&replica).copied().unwrap_or(0);
+        if counted != actual {
+            return Err(Violation::InFlightMismatch {
+                replica,
+                counted,
+                actual,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The model cache's books against the replicas they name (R3.1, R3.4).
+fn check_cache(core: &Core) -> Result<(), Violation> {
+    if core.cache.budget_mib == 0 {
+        return Ok(());
+    }
+    for (replica, _mib) in &core.cache.entries {
+        let parked = matches!(
+            core.replicas.get(replica).map(|r| &r.state),
+            Some(ReplicaState::Parked { .. })
+        );
+        if !parked {
+            return Err(Violation::CacheEntryNotParked { replica: *replica });
+        }
+    }
+    for (replica, entry) in &core.replicas {
+        let parked = matches!(entry.state, ReplicaState::Parked { .. });
+        let booked = core.cache.entries.iter().any(|(r, _)| r == replica);
+        if parked && !booked {
+            return Err(Violation::ParkedWithoutCacheEntry { replica: *replica });
+        }
+    }
+    Ok(())
+}
+
+/// The swap and the pending reserves against what is still standing (S2, R2.5).
+fn check_swap_and_pending(core: &Core) -> Result<(), Violation> {
+    if let Some(swap) = &core.swap {
+        let resident = core.residents.contains(&swap.target);
+        let loading = core
+            .replicas
+            .values()
+            .any(|replica| replica.model == swap.target && replica_carries_op(&replica.state));
+        if !resident && !loading {
+            return Err(Violation::SwapTargetUnknown { target: swap.target });
+        }
+    }
+    for (turn, pending) in &core.pending {
+        if !pending.holds.iter().any(|id| core.holds.contains_key(id)) {
+            return Err(Violation::PendingHoldGone { turn: *turn });
+        }
+    }
+    Ok(())
+}
+
 /// Every invariant, in the order the rules list them.
 ///
 /// # Errors
@@ -360,8 +599,46 @@ fn check_turns_and_pids(core: &Core) -> Result<(), Violation> {
 /// The first [`Violation`] found, naming the invariant it breaks.
 pub fn check(core: &Core) -> Result<(), Violation> {
     check_holds(core)?;
+    check_queue(core)?;
     check_scheduling(core)?;
+    check_cache(core)?;
     check_ops(core)?;
     check_turns_and_pids(core)?;
+    check_counters(core)?;
+    check_swap_and_pending(core)?;
     Ok(())
+}
+
+/// The invariants that need the clock: a deadline that has already passed will
+/// never come, so it does not keep the queue alive (`docs/design.md` §4.1, M9).
+///
+/// # Errors
+///
+/// The first [`Violation`] found.
+pub fn check_deadlines(core: &Core, now: Instant) -> Result<(), Violation> {
+    let deciding = core.swap.is_some()
+        || core.unloading.is_some()
+        || core.sleep.op.is_some()
+        || !core.ops.is_empty()
+        || core.stopping;
+    if core.queue.is_empty() || deciding {
+        return Ok(());
+    }
+    if let Some(deadline) = core.next_deadline {
+        if deadline < now {
+            return Err(Violation::StaleDeadline { deadline });
+        }
+    }
+    Ok(())
+}
+
+/// [`check`] plus the invariants that need the clock. This is what
+/// [`crate::core::dispatch`] and [`crate::driver::Driver`] run.
+///
+/// # Errors
+///
+/// The first [`Violation`] found.
+pub fn check_at(core: &Core, now: Instant) -> Result<(), Violation> {
+    check_deadlines(core, now)?;
+    check(core)
 }

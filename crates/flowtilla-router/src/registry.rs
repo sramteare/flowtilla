@@ -20,3 +20,13 @@ pub fn on_spawned(
     // owned by task 12c (plan §6)
     Vec::new()
 }
+
+/// A process was observed gone (rule R3.4, `docs/design.md` §4.1): the replica
+/// whose state names it goes Cold and the op it carries fails, so the model's
+/// row says `failed` and the next request restarts it (F7).
+///
+/// Owned by task 12c (`docs/plan.md` §6).
+pub fn on_process_exited(_core: &mut Core, _pid: u32, _generation: Generation, _now: Instant) -> Vec<Effect> {
+    // owned by task 12c (plan §6)
+    Vec::new()
+}

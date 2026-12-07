@@ -13,8 +13,8 @@ use flowtilla_hw::hardware::Snapshot;
 
 use crate::bounds::{OUTSIDE_MIB, RAM_FLOOR_DEFAULT_MIB};
 use crate::core::types::{
-    Card, Cards, Generation, Hold, HoldId, ModelId, Need, Op, OpId, PlacementId, RamNeeds, ReplicaId, ReplicaState,
-    RoundKey, SessionKey, Swap, Turn, TurnId, TurnKind,
+    Card, Cards, Generation, Hold, HoldId, IdSource, ModelId, Need, Op, OpId, PlacementId, RamNeeds, ReplicaId,
+    ReplicaState, RoundKey, SessionKey, Swap, Turn, TurnId, TurnKind,
 };
 
 /// The configuration values the rules read (R1.1, R3.1, R4.7).
@@ -92,6 +92,11 @@ pub struct Replica {
     /// Its pack's size in bytes, for the estimate that is never a refusal
     /// (R4.5).
     pub size_bytes: Option<u64>,
+    /// The cards of this replica alone: its own `gpu_indices` plus its encoder
+    /// card, `None` where they are unknown (S6, R0). A pool replica and an
+    /// unplaced model are judged on these, with no placement to read (R3.6,
+    /// R4.4, M8).
+    pub cards: Cards,
 }
 
 /// The model cache: the parked replicas, least recently used first (R3.1).
@@ -183,18 +188,6 @@ pub struct PoolSessions {
     pub entries: Vec<(SessionKey, ReplicaId)>,
 }
 
-/// The never-reused counters (design.md §4.1).
-#[derive(Debug, Clone, Default)]
-struct Ids {
-    model: u64,
-    replica: u64,
-    placement: u64,
-    turn: u64,
-    op: u64,
-    hold: u64,
-    generation: u64,
-}
-
 /// Everything the router knows (design.md §4.1).
 ///
 /// One owner, events in, effects out: no locks, no I/O and no clock of its own
@@ -275,15 +268,22 @@ pub struct Core {
     /// (R4.8) and the idle checks run every idle period (F10). `None` when
     /// nothing is armed.
     pub next_deadline: Option<Instant>,
-    /// The never-reused id counters.
-    ids: Ids,
+    /// The never-reused ids, shared with the actor (`docs/design.md` §3.2).
+    ids: IdSource,
 }
 
 impl Core {
-    /// A router with nothing in it: no model, no resident, no turn, no swap
-    /// (T12, S2).
+    /// A router with nothing in it and ids of its own (T12, S2).
     #[must_use]
     pub fn new(config: Config) -> Self {
+        Self::with_ids(config, IdSource::new())
+    }
+
+    /// A router with nothing in it, drawing its ids from `ids` so that the
+    /// actor and a handler draw from the same counters
+    /// (`docs/design.md` §3.2, M1).
+    #[must_use]
+    pub fn with_ids(config: Config, ids: IdSource) -> Self {
         Self {
             config,
             models: BTreeMap::new(),
@@ -318,57 +318,57 @@ impl Core {
             swaps: 0,
             next_deadline: None,
             worker_error: WorkerError::default(),
-            ids: Ids::default(),
+            ids,
         }
+    }
+
+    /// The shared id source, so the actor draws from the core's counters
+    /// (`docs/design.md` §3.2).
+    #[must_use]
+    pub fn ids(&self) -> &IdSource {
+        &self.ids
     }
 
     /// The next model id, never reused (design.md §4.1).
     #[must_use]
-    pub fn next_model(&mut self) -> ModelId {
-        self.ids.model += 1;
-        ModelId(self.ids.model)
+    pub fn next_model(&self) -> ModelId {
+        self.ids.next_model()
     }
 
     /// The next replica id, never reused (design.md §4.1).
     #[must_use]
-    pub fn next_replica(&mut self) -> ReplicaId {
-        self.ids.replica += 1;
-        ReplicaId(self.ids.replica)
+    pub fn next_replica(&self) -> ReplicaId {
+        self.ids.next_replica()
     }
 
     /// The next placement id, never reused (design.md §4.1).
     #[must_use]
-    pub fn next_placement(&mut self) -> PlacementId {
-        self.ids.placement += 1;
-        PlacementId(self.ids.placement)
+    pub fn next_placement(&self) -> PlacementId {
+        self.ids.next_placement()
     }
 
     /// The next turn id, never reused (design.md §4.1).
     #[must_use]
-    pub fn next_turn(&mut self) -> TurnId {
-        self.ids.turn += 1;
-        TurnId(self.ids.turn)
+    pub fn next_turn(&self) -> TurnId {
+        self.ids.next_turn()
     }
 
     /// The next op id, never reused, so a stale completion is recognised
     /// (design.md §4.1).
     #[must_use]
-    pub fn next_op(&mut self) -> OpId {
-        self.ids.op += 1;
-        OpId(self.ids.op)
+    pub fn next_op(&self) -> OpId {
+        self.ids.next_op()
     }
 
     /// The next hold id, never reused (design.md §4.1).
     #[must_use]
-    pub fn next_hold(&mut self) -> HoldId {
-        self.ids.hold += 1;
-        HoldId(self.ids.hold)
+    pub fn next_hold(&self) -> HoldId {
+        self.ids.next_hold()
     }
 
     /// The next generation, never reused and never 0 (design.md §4.1).
     #[must_use]
-    pub fn next_generation(&mut self) -> Generation {
-        self.ids.generation += 1;
-        Generation(self.ids.generation)
+    pub fn next_generation(&self) -> Generation {
+        self.ids.next_generation()
     }
 }
