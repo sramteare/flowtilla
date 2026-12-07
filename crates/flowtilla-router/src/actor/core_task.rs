@@ -209,14 +209,31 @@ impl Actor {
             } else {
                 // A deadline the core armed in the past while its queue went
                 // empty says nothing is pending for a `Tick` anymore — the
-                // sweep took its op, the pass failed the turn — and the core
-                // has nothing that re-arms it (I7 only promises the worker a
-                // wake for a live queue). Park instead of spinning: every
-                // later event re-arms the deadline it needs. (Reported,
-                // task 12a: the core could clear a stale `next_deadline` when
-                // it decides with nothing pending.)
+                // pass failed the turn — and the core has nothing that re-arms
+                // it (I7 only promises the worker a wake for a live queue).
+                // Park instead of spinning: every later event re-arms the
+                // deadline it needs. (Reported, task 12a: the core could clear
+                // a stale `next_deadline` when it decides with nothing
+                // pending.)
+                //
+                // An op the sweep still owes is the one thing that *is*
+                // pending (the review's A-M2): the sweep rides a `Tick` and
+                // nothing else runs it, and an op that overran while the queue
+                // was empty is reported to the core as a failed `OpDone` that
+                // leaves it in the table for that sweep. Dropping the deadline
+                // here parks the actor with the expired op still owed: the
+                // engine that overran is never killed and its replica never
+                // reaches `Stuck`. Once the `Tick` has taken every expired op
+                // there is nothing left to wake for and the park is the honest
+                // one, so keeping the deadline while an op is past due cannot
+                // spin - the sweep is what ends it.
                 match self.core.next_deadline {
-                    Some(deadline) if deadline <= self.clock.now() && self.core.queue.is_empty() => None,
+                    Some(deadline) if deadline <= self.clock.now() && self.core.queue.is_empty() => self
+                        .core
+                        .ops
+                        .values()
+                        .any(|record| record.deadline <= self.clock.now())
+                        .then_some(deadline),
                     deadline => deadline,
                 }
             };

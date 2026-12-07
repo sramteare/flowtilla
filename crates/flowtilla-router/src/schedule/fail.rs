@@ -671,6 +671,40 @@ pub(crate) fn end_gone(core: &mut Core, model: ModelId, effects: &mut Vec<Effect
     });
 }
 
+/// The ending a corpse owes (rule F7's dead-engine step, on the states that name
+/// a process and no longer serve): the replica leaves the state that names the
+/// pid for `Cold` - the state every opening reads - and the placement it stood on
+/// ends with it, as every other ending's does ([`end_placement`] for a failed
+/// load, [`end_gone`] for a resident a hold ends): the model stands on no
+/// placement any more and its pick goes, so the next request restarts the engine
+/// on a fresh pick.
+///
+/// No kill: the process this is the exit *of* is already gone, and the registry
+/// retired its tree before the placement's handler ran (R1.2's dispatch order).
+/// No unload either - there is no engine to end, which is what [`end_gone`] says
+/// of the drain's dead old. No log line either: the death report the registry
+/// already answered is the record of this, as it is for the resident whose engine
+/// died idle.
+///
+/// The model keeps its place in `residents` and `current`, unlike [`end_gone`],
+/// whose hold needs the card back: nothing claims this model's memory any more,
+/// and a dead resident is the one `Service.load` restarts on
+/// (`Routing::test_a_resident_whose_engine_died_restarts_for_its_request`).
+pub(crate) fn end_corpse(core: &mut Core, replica: ReplicaId) {
+    let Some(model) = core.replicas.get(&replica).map(|entry| entry.model) else {
+        return;
+    };
+    if let Some(entry) = core.replicas.get_mut(&replica) {
+        entry.state = ReplicaState::Cold;
+    }
+    // Its placement ends: the model stands on no placement any more, and the next
+    // `place` picks again past whatever the corpse stood on.
+    if let Some(entry) = core.models.get_mut(&model) {
+        entry.active = None;
+    }
+    choice::end_choice(core, model);
+}
+
 /// S1's exception path's graceful ends (P1, `serve/router.py` L1515-1519): every
 /// replica of the failed target whose weights did load gets an `Unload` op of its
 /// own - bounded by its deadline - and the swap goes [`SwapPhase::Failing`], which

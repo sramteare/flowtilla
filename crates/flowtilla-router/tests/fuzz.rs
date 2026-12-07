@@ -80,6 +80,7 @@ use std::time::{Duration, Instant};
 
 use flowtilla_hw::hardware::{CardReading, GpuProcess, PidIdentity, Snapshot};
 use flowtilla_router::core::state::{Config, Core, Placement};
+use flowtilla_router::core::transitions::replica_pid;
 use flowtilla_router::core::types::{
     Card, CardRow, Effect, Event, Generation, HoldState, Join, Load, ModelId, OpId, OpKind, OpResult, Outcome, Preload,
     Release, ReplicaId, ReplicaState, Reply, Reserve, ReserveAnswer, SleepControl, SwapPhase, TurnId, TurnState,
@@ -886,6 +887,34 @@ impl Run {
                 format!("the swap to the loading phase started while its old {old:?} was still resident"),
             );
         }
+        for (replica, pid) in self.corpses() {
+            self.found(
+                "LIVENESS",
+                format!(
+                    "replica {replica:?} stands Stuck on pid {pid}, which the harness saw exit: \
+                     no state an opening reads, so its model can never load again"
+                ),
+            );
+        }
+    }
+
+    /// The corpses the router is holding (the review's A-H1): a replica `Stuck`
+    /// on a process the harness has already seen exit. `Event::ProcessExited` is
+    /// reported once, so a `Stuck` record naming a dead pid is a state nothing
+    /// will ever move - the pass finds no state an op opens on, `start_swap`
+    /// returns with no head, and the model's queue wedges to its deadline.
+    fn corpses(&self) -> Vec<(ReplicaId, u32)> {
+        self.driver
+            .core()
+            .replicas
+            .iter()
+            .filter(|(_, entry)| matches!(entry.state, ReplicaState::Stuck { .. }))
+            .filter_map(|(replica, entry)| {
+                replica_pid(&entry.state)
+                    .filter(|pid| !self.alive_engine_pids.contains(pid))
+                    .map(|pid| (*replica, pid))
+            })
+            .collect()
     }
 
     // `line` is the caller's already-formatted action line, handed over whole.
@@ -2040,10 +2069,16 @@ impl Run {
             || core.sleep.op.is_some()
             || core.sleep.external_sleep.is_some()
             || core.errors.values().any(|why| engine_cannot_end(why))
-            || core
-                .replicas
-                .values()
-                .any(|entry| matches!(entry.state, ReplicaState::Stuck { .. }))
+            || core.replicas.values().any(|entry| {
+                let ReplicaState::Stuck { pid, .. } = &entry.state else {
+                    return false;
+                };
+                // A `Stuck` engine the harness cannot end is not the router's
+                // fault - it is one thread and no processes. A corpse is: the
+                // death was reported and nothing moved it (the review's A-H1),
+                // and `corpses` says so as a finding of its own.
+                self.alive_engine_pids.contains(pid)
+            })
         {
             return true;
         }
@@ -2234,7 +2269,12 @@ impl Run {
             return true;
         }
         core.replicas.values().any(|entry| {
-            if !matches!(entry.state, ReplicaState::Stuck { .. }) {
+            let ReplicaState::Stuck { pid, .. } = &entry.state else {
+                return false;
+            };
+            // A corpse is a finding, not an excuse (the review's A-H1): the
+            // engine is gone, so nothing stands where the model would load.
+            if !self.alive_engine_pids.contains(pid) {
                 return false;
             }
             match (entry.cards.as_ref(), model.cards.as_ref()) {

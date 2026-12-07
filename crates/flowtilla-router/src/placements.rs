@@ -222,28 +222,64 @@ pub fn use_placement(core: &mut Core, model: ModelId, placement: PlacementId) ->
 /// invariant `RunningTurnNotResident`), and answering a running turn on a
 /// death report is supervision's step (task 12b), not the placement's - until
 /// it lands, a resident with a dead engine and a live request keeps counting
-/// its cards, which is honest: the kernel has not taken the memory back.
+/// its cards, which is honest: the kernel has not taken the memory back. What
+/// the review of 41b2076 adds (A-H2) is that nothing re-reads that count once
+/// the last of those turns ends, so the corpse stays `Resident` and the next
+/// request is granted to it and answered the same way forever; the hook that
+/// owes the move is the one that takes the turn out of the running set -
+/// `schedule`'s leave - and not this module's.
 ///
 /// A replica whose state carries a live op is left where it is: the actor
 /// reports the failure of the op the state carries (design.md §3.3), and that
 /// answer is the cleanup's (`on_failed_load`, through the failed load's
 /// `OpDone` - the call `schedule` owes it, reported with this task); a swap's
 /// target left unaccounted is exactly the invariant `SwapTargetUnknown`
-/// refuses, so this handler moves no op state. Supervision (task 12b) owns the
-/// corpses of endings that run out their signals.
+/// refuses, so this handler moves no op state.
+///
+/// The states that name a process and no longer serve - `Stuck`, the corpse an
+/// ending that ran out its signals left, and `Killing`/`Exiting`, the signals
+/// still running - are ended by the failure owner
+/// ([`crate::schedule::fail::end_corpse`]): the report is the only time the death
+/// is said, so a state that names the pid has to answer it here or the model is a
+/// corpse the worker can never load again - `start_swap` finds no state an op
+/// opens on, and the head wedges to the queue deadline instead of restarting
+/// (`Routing::test_a_stuck_replica_whose_process_exited_goes_cold_...`).
 pub fn on_process_exited(core: &mut Core, pid: u32, generation: Generation, _now: Instant) -> Vec<Effect> {
-    for replica in core.replicas.values_mut() {
-        // A report naming an older generation is stale (M5): the replica has
-        // started since, and that start owns the process this report names no
-        // more than its state does.
-        if replica_pid(&replica.state) != Some(pid) || replica_generation(&replica.state) != Some(generation) {
-            continue;
+    // A report naming an older generation is stale (M5): the replica has
+    // started since, and that start owns the process this report names no
+    // more than its state does.
+    let Some((replica, corpse)) = core.replicas.iter().find_map(|(id, entry)| {
+        (replica_pid(&entry.state) == Some(pid) && replica_generation(&entry.state) == Some(generation)).then_some({
+            (
+                *id,
+                matches!(
+                    entry.state,
+                    ReplicaState::Stuck { .. } | ReplicaState::Killing { .. } | ReplicaState::Exiting { .. }
+                ),
+            )
+        })
+    }) else {
+        return Vec::new();
+    };
+    // The states that name a process and no longer serve are ended by the failure
+    // owner: this report is the only time the death is said, so a state that
+    // names the pid has to answer it here or the model is a corpse the worker
+    // can never load again (`start_swap` finds no state an op opens on, and the
+    // head wedges to the queue deadline).
+    if corpse {
+        crate::schedule::fail::end_corpse(core, replica);
+        return Vec::new();
+    }
+    let Some(model) = core.replicas.get(&replica).map(|entry| entry.model) else {
+        return Vec::new();
+    };
+    let running = core.running_by.get(&model).copied().unwrap_or(0);
+    if running == 0 {
+        if let Some(entry) = core.replicas.get_mut(&replica) {
+            if matches!(entry.state, ReplicaState::Resident { .. }) {
+                entry.state = ReplicaState::Cold;
+            }
         }
-        let running = core.running_by.get(&replica.model).copied().unwrap_or(0);
-        if matches!(replica.state, ReplicaState::Resident { .. }) && running == 0 {
-            replica.state = ReplicaState::Cold;
-        }
-        break;
     }
     Vec::new()
 }
