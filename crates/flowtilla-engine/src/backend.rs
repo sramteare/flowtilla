@@ -575,7 +575,7 @@ pub trait Backend: Send + Sync + 'static {
     ///
     /// Python: `/v1/answer_now` (`serve/handler.py` L745-750,
     /// `serve/live.py` L83-96) and the `stop_soon` the engine's `generate`
-    /// takes (`serve/service.py` L1867-1871: the engine stops at its own pace
+    /// takes (`serve/service.py` L1897-1909 at 0db0a4faa: the engine stops at its own pace
     /// and keeps the tokens it still writes; `docs/design.md` §5.4's
     /// `SoftStop`). The default answers [`EngineError::Unsupported`].
     fn answer_now(&self, lease: Lease) -> impl Future<Output = EngineResult<()>> + Send {
@@ -586,9 +586,9 @@ pub trait Backend: Send + Sync + 'static {
     /// The thinking-budget wrap-up of one request: the budget is reached, the
     /// engine closes the thinking and writes the wrap-up it owes.
     ///
-    /// Python: the budget wrap (`serve/service.py` L367-397
+    /// Python: the budget wrap (`serve/service.py` L390-423 at 0db0a4faa,
     /// `wrap_up_cost`/`wrap_up_fits`/`answer_budget` and the wrap in the run
-    /// loop, L2010-2032; `docs/design.md` §5.4's `SoftStop` "the
+    /// loop, the budget check L2057-2078; `docs/design.md` §5.4's `SoftStop` "the
     /// reasoning-budget wrap"). The default answers
     /// [`EngineError::Unsupported`].
     fn wrap_up(&self, lease: Lease) -> impl Future<Output = EngineResult<()>> + Send {

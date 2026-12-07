@@ -301,10 +301,10 @@ pub struct Sampling {
 /// The reasoning words of one request.
 ///
 /// Python: the thinking budget (`Service.reasoning_budget`,
-/// `serve/service.py` L321-341: `reasoning_budget_tokens`,
+/// `serve/service.py` L345-373 at 0db0a4faa: `reasoning_budget_tokens`,
 /// `thinking_budget_tokens`, llama.cpp's `reasoning_budget`, Anthropic's
 /// `thinking.budget_tokens`; 0 or less is none) and the effort
-/// (L1319-1364: the request's `reasoning_effort` or the server's default,
+/// (L1344-1404, `template_args` to `thinking_kwargs`: the request's `reasoning_effort` or the server's default,
 /// `EFFORT_TEXT` L55-58).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReasoningSpec {

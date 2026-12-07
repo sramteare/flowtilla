@@ -618,3 +618,13 @@ why = "LB4's scripted children and plants"
 glob = "crates/flowtilla-server/tests/openai_lc1*.rs"
 owner = "LC1"
 why = "LC1's tests: the OpenAI chat goldens 010-015"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/shaping_la7*.rs"
+owner = "LA7"
+why = "LA7's tests: Service.py generation logic against the Python"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/shaping_la7/**"
+owner = "LA7"
+why = "LA7's Python-recorded corpus (answer room, StopMatcher, Service.run sessions) and plants"
