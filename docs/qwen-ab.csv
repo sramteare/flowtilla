@@ -14,3 +14,4 @@ p1-6a,qwen3.8-flash-next,default,port,305,29,~22,y,0,0,0,0,0,0,n,"affinity + err
 p1-5a,qwen4-35b-a3b,high,port,~700,12 (+5 rust, 10 deferred),~20,y,0,0,0,0,0,0,n,"grant/leave/turns; stopped and listed interface needs instead of editing shared files (followed brief)"
 p1-config-fix1,qwen3.8-flash-next,default,fix,648,~18 new,~30,y,0,0,0,1,1,0,y,"review items 1-6 done (11 plants); ended without final report; left mutants.out in tree (typos fail)"
 p1-11a1,qwen3.8-flash-next,default,port,158,9,~10,y,0,0,0,0,0,0,n,"ModelCache books; both trees compared; waits for M-A to merge"
+p1-10a,qwen3.8-flash-next,default,port,548,~17,~25,y,0,0,1,0,1,0,n,"RAM needs + store; hand-wrote SHA-256 to obey the no-new-dependency rule (brief-caused, replaced by sha2); waits for M-A"
