@@ -4,10 +4,11 @@
 //! The booking half (task 9a) lives in [`booking`] (rule R2.2, with the
 //! liveness input of R2.2 step 6), the hold states and their single setter in
 //! [`state`] (R2.1), the awaited answers in [`reply`] (R2.5) and the release
-//! in [`release`] (R2.6). The drain (R2.4) is task 9b and the reap of a gone
-//! holder (R2.7) task 9d: the hooks are named where they belong.
+//! in [`release`] (R2.6). The drain (task 9b) is [`drain`] (rule R2.4, with the
+//! hold's turn of R2.3) and the reap of a gone holder (R2.7) is [`reap`].
 
 mod booking;
+pub(crate) mod drain;
 mod reap;
 mod release;
 mod reply;

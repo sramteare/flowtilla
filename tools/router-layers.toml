@@ -112,6 +112,14 @@ holds = ["core", "bounds", "holds"]
 # placement touches a freshly booked card through R1.9's one setter
 # (`choice::end_choice`), so the pick cannot outlive the card it chose.
 "holds::booking" = ["core", "bounds", "holds", "choice"]
+# `holds::drain` (task 9b, rule R2.4) reaches `choice` for the pick a failed or
+# landed hold spends (R1.9) and `park` for the two endings the drain's step 1 and
+# step 2 are made of - R3.6's `end_parked_on` and the model name the guard's
+# reason carries. It does NOT reach `schedule`: a drain is not a `Core::swap` (the
+# invariant `SwapTargetUnknown` refuses a target that is neither resident nor
+# loading), so the worker pass in `schedule` opens the olds' endings and owns the
+# fold, which keeps the graph a tree.
+"holds::drain" = ["core", "choice", "holds", "park"]
 "holds::reap" = ["core", "holds"]
 "holds::release" = ["core", "holds"]
 "holds::reply" = ["core", "bounds", "holds"]

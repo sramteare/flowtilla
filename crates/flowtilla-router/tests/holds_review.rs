@@ -23,19 +23,15 @@
 //! watcher, so a ported test sends the exit the watcher would report. Time
 //! passes by the driver's clock jump; `HOLD_ANSWER_S` bounds the wait.
 //!
-//! Deferred to task 9b (the drain, rule R2.4 - a booked hold never becomes
-//! `resident` here, so an answer that needs one cannot come):
-//! `CardHoldReview::test_a_release_during_the_holds_load_leaves_the_router_serving`,
-//! `::test_a_hold_whose_drain_cannot_end_its_model_is_released_and_shows_why`,
-//! `::test_a_reserve_whose_drain_fails_at_once_answers_409_with_the_reason`,
-//! `::test_a_hold_is_released_when_an_old_it_should_end_has_no_unload` and
-//! `CardReserve::test_a_reserve_whose_card_was_given_back_while_it_waited_answers_released`
-//! (R2.5's "a requested card was released" answer needs a resident hold).
-//! `CardHoldReview::test_a_reserve_ends_only_the_parked_pool_replica_on_its_card`
-//! and `::test_a_reserve_over_one_card_leaves_the_pools_other_replica_parked`
-//! are R3.6's `_end_parked_on`, which runs as the drain's step 1 (rule R2.3:
-//! "pre-existing parked copies on the cards are ended at step 1"): at Core
-//! level that is the `DrainStart` event task 9b owns, so they ride with it.
+//! The drain (rule R2.4) landed with task 9b, so the answers 9c and 9d deferred
+//! to it are here as ports of their own and the drain's own tests live in
+//! `tests/holds_drain.rs`: a hold with nothing standing on its cards lands
+//! `Resident` in the pass that booked it, and its POST answers the 200 `ok` the
+//! Python asserts - `test_a_reserve_answers_while_an_unrelated_model_runs` and
+//! `test_a_reservation_ends_with_its_holder` among them, which the Python
+//! answers `(200, "ok")` and `200` respectively. A hold whose cards a model
+//! stands on still waits, so `pending` is what the window answers there.
+//!
 //! `CardHoldParked::test_a_parked_model_on_a_held_card_is_placed_again_without_a_deadlock`
 //! reaches the parked copy from the worker pass (T13 step 5b, task 11a's,
 //! where `end_held_parked` gets its second call site); its guard thread is
@@ -418,23 +414,27 @@ fn a_reserve_answers_within_a_second_behind_a_queued_model() {
 }
 
 /// Python: tests/test_router.py::CardHoldReview::test_a_reserve_answers_while_an_unrelated_model_runs
-/// adapted: an unrelated running turn must not hold the answer back: it comes
-/// at the window's end (`pending`, since the landing is task 9b's), and the
-/// running turn is untouched meanwhile.
+/// adapted: an unrelated running turn must not hold the answer back. The Python
+/// takes `(200, "ok")` or `202 pending` - the worker may or may not have landed
+/// the hold inside the POST's second - and at Core level the drain runs in the
+/// pass the reserve's own event ends with, so the answer is the 200 `ok` and it
+/// comes at once: nothing stands on card 1.
 #[test]
 fn a_reserve_answers_while_an_unrelated_model_runs() {
     let mut driver = driver_co();
     let (a, _a_replica) = resident(&mut driver, "A", cards(&[0]));
     let run = running_turn(&mut driver, a);
-    reserve(&mut driver, &[1], "x", None);
-    driver.advance(Duration::ZERO);
-    assert!(reserved(driver.effects()).is_empty(), "not before the window ran out");
-    let effects = driver.advance(WINDOW);
+    let effects = reserve(&mut driver, &[1], "x", None);
     let booked = hold_on_card(&driver, 1);
     assert_eq!(
         reserved(&effects),
-        vec![(booked, ReserveAnswer::Pending)],
+        vec![(booked, ReserveAnswer::Ok)],
         "the answer comes while the unrelated model runs, within the window"
+    );
+    assert_eq!(
+        driver.core().holds.get(&booked).expect("the hold").state,
+        HoldState::Resident,
+        "the drain landed it: card 1 was clear (R2.4 step 3)"
     );
     assert_eq!(driver.core().running, 1, "the unrelated turn is still running");
     end_turn(&mut driver, run);
@@ -539,20 +539,26 @@ fn a_reserve_that_cannot_end_its_model_keeps_answering_409() {
 
 /// Python: tests/test_router.py::CardReserve::test_a_reservation_ends_with_its_holder
 /// adapted: the worker's wake and A loading on the freed card are the choice
-/// tree's; what is ported is the reap with its log line and the card going.
+/// tree's; what is ported is the reap with its log line and the card going. The
+/// reading that confirms the pid is what lets the booking stand (R2.2 step 6),
+/// and the pass it ends with drains the hold - nothing stands on card 0 - so the
+/// POST gets the 200 `ok` the Python asserts and the reap is the next report.
 #[test]
 fn a_reservation_ends_with_its_holder() {
     let mut driver = driver_co();
     reserve(&mut driver, &[0], "seedvr2", Some(100));
-    liveness(&mut driver, 100, 7, true);
+    let effects = liveness(&mut driver, 100, 7, true);
+    let booked = hold_on_card(&driver, 0);
+    assert_eq!(
+        reserved(&effects),
+        vec![(booked, ReserveAnswer::Ok)],
+        "the drain landed it once the pid was read"
+    );
     assert_eq!(
         reserved_by(&driver, 0).as_deref(),
         Some("seedvr2"),
         "it is running: the card stays reserved"
     );
-    let booked = hold_on_card(&driver, 0);
-    let effects = driver.advance(WINDOW);
-    assert_eq!(reserved(&effects), vec![(booked, ReserveAnswer::Pending)]);
     let effects = holder_exited(&mut driver, 100, 7);
     assert!(
         logs(&effects).contains("card 0 released: holder seedvr2 (pid 100) has exited"),
@@ -578,11 +584,15 @@ fn a_dead_holder_lets_its_card_go_before_the_next_request() {
         None,
         "the dead holder's card went before the next request"
     );
-    // The next request takes the card: no `held` refusal, the booking stands.
+    // The next request takes the card: no `held` refusal, the booking stands, and
+    // the drain lands it in the same pass - the dead holder took its cards with it,
+    // so nothing stands on card 1 any more.
     let effects = reserve(&mut driver, &[1], "next", None);
     assert_eq!(reserved_by(&driver, 1).as_deref(), Some("next"));
-    assert!(
-        reserved(&effects).is_empty(),
+    let booked = hold_on_card(&driver, 1);
+    assert_eq!(
+        reserved(&effects),
+        vec![(booked, ReserveAnswer::Ok)],
         "nothing refused it: the card was the router's again"
     );
 }
@@ -765,12 +775,22 @@ fn a_hold_that_failed_after_its_release_leaves_a_newer_hold_alone() {
 /// asks psutil by pid alone); rule R2.7 and `Hold::pid`'s identity (M2) do:
 /// the reading and the death report must carry the start time the hold was
 /// stamped with, or it names a different process.
+///
+/// The hold waits behind a running turn on the card (R2.3), so the reserve is
+/// still pending when the readings come: that is what makes the reap's answer the
+/// POST's, and what keeps the drain from landing the hold before them.
 #[test]
 fn a_reused_pid_is_a_different_process() {
     let mut driver = driver_co();
+    let (b, _b_replica) = resident(&mut driver, "B", cards(&[1]));
+    let run = running_turn(&mut driver, b);
     reserve(&mut driver, &[1], "x", Some(100));
-    liveness(&mut driver, 100, 5, true);
+    let effects = liveness(&mut driver, 100, 5, true);
     let booked = hold_on_card(&driver, 1);
+    assert!(
+        reserved(&effects).is_empty(),
+        "the reading confirms the pid and the drain waits behind the turn"
+    );
     assert_eq!(
         driver.core().holds.get(&booked).expect("the hold").pid,
         Some(PidIdentity {
@@ -799,6 +819,7 @@ fn a_reused_pid_is_a_different_process() {
         "the reaped hold answers the waiting reserve"
     );
     assert!(driver.core().holds.is_empty());
+    end_turn(&mut driver, run);
 }
 
 /// Python: tests/test_router.py::CardHoldReview::test_a_holder_exiting_during_load_beside_leaves_the_worker_alive
@@ -903,47 +924,41 @@ fn a_shutdown_drops_a_pick_whose_turn_is_over() {
 // ---------------------------------------------------------- parked copies on held cards (R3.7) ----
 
 /// Python: tests/test_router.py::CardHoldParked::test_a_parked_model_whose_card_is_reserved_is_dropped_and_re_placed
-/// adapted: the reserve answering 200 and the drain's step-1 evict are task
-/// 9b's (`DrainStart`, R2.3), and the walk past this step - re-running the
-/// placement when the evict answers (R3.7's Rust shape) - is the worker step
-/// of task 11a; what is ported is R3.7 at the one call site the Core has
-/// (`place()`): the parked copy on the held card is ended as the model is
-/// placed again, the model is placed off the held card, and nothing wakes it
-/// onto it.
+/// adapted: the reserve's own drain ends the parked copy - R3.6's `_end_parked_on`
+/// as rule R2.4 step 1 ("pre-existing parked copies on the cards are ended at step
+/// 1"), which is the Python's `("evict", "D on {card}")` - and its POST answers
+/// the 200 `ok` the Python asserts. D then comes back through `/v1/load` and is
+/// placed off the reserved card (R3.7: it never wakes onto it).
 #[test]
 fn a_parked_model_whose_card_is_reserved_is_dropped_and_re_placed() {
     let mut driver = driver_cache();
     let (d, d_replica, [held, free]) = parked_model(&mut driver, "D", 0, &[1, 2]);
-    reserve(&mut driver, &[0], "x", None);
+    let effects = reserve(&mut driver, &[0], "x", None);
     let booked = hold_on_card(&driver, 0);
-    assert!(
-        started_ops(driver.effects()).is_empty(),
-        "the reserve alone drained nothing: its drain is task 9b's"
+    assert_eq!(
+        reserved(&effects),
+        vec![(booked, ReserveAnswer::Ok)],
+        "the Python's 200 ok: nothing stood on the card but the parked copy"
     );
-    // D comes back: `/v1/load` places it, and the parked copy on the held card
-    // ends first - it is not woken onto it (R3.7, `place()`'s `_end_held_parked`).
-    let turn = driver.core().next_turn();
-    let effects = driver.step(Event::Load(Load { turn, model: d }));
     assert!(
         started_ops(&effects)
             .iter()
             .any(|(replica, kind)| *replica == d_replica && *kind == OpKind::Evict)
-            && logs(&effects).contains("unparked D: its cards are held"),
-        "the parked copy on the held card is ended: {} | {effects:?}",
+            && logs(&effects).contains("unparked D: the cards are held"),
+        "the drain's step 1 ended the parked copy on the held card: {}",
         logs(&effects)
     );
     assert!(!driver.core().cache.contains(&d_replica), "the copy left the cache");
+    // D comes back: `/v1/load` places it, and it is placed off the reserved card
+    // (R3.7's `_pick`: it never wakes onto a card the router may not use).
+    let turn = driver.core().next_turn();
+    driver.step(Event::Load(Load { turn, model: d }));
     assert_eq!(
         driver.core().choice.get(&d),
         Some(&free),
         "D is placed off the reserved card"
     );
     assert_ne!(driver.core().choice.get(&d), Some(&held));
-    assert_eq!(
-        started_ops(&effects),
-        vec![(d_replica, OpKind::Evict)],
-        "the ending is what the place started - it is not woken on the held card"
-    );
     let kinds = started_ops(driver.effects());
     assert!(
         kinds.iter().all(|(_, kind)| *kind != OpKind::Wake),
@@ -985,19 +1000,20 @@ fn a_reserve_during_an_idle_unload_does_not_deadlock() {
             .any(|(replica, kind)| *replica == d_replica && *kind == OpKind::Evict),
         "the idle unload's prune ended the parked copy: {effects:?}"
     );
-    // The reserve answers while the ending is under way.
-    reserve(&mut driver, &[1], "x", None);
+    // The reserve answers while the ending is under way: card 1 stands on nothing,
+    // so the drain lands the hold in the pass the reserve's event ends with and the
+    // POST gets its 200 `ok` at once (R2.4 step 3).
+    let effects = reserve(&mut driver, &[1], "x", None);
     let booked = hold_on_card(&driver, 1);
     assert_eq!(
         reserved_by(&driver, 1).as_deref(),
         Some("x"),
         "the reserve booked its card"
     );
-    let effects = driver.advance(WINDOW);
     assert_eq!(
         reserved(&effects),
-        vec![(booked, ReserveAnswer::Pending)],
-        "and answered"
+        vec![(booked, ReserveAnswer::Ok)],
+        "and answered: the idle unload's ending is on card 0, which the hold does not stand for"
     );
 }
 
@@ -1037,19 +1053,35 @@ fn a_loading_model_keeps_its_active_placement_when_its_card_is_held() {
     );
     driver.core_mut().models.get_mut(&d).expect("the model").active = Some(held);
     driver.core_mut().choice.insert(d, held);
-    // The card gets reserved under the load.
+    // The card gets reserved under the load. The drain waits for it (R2.3: an
+    // engine loading on one of the hold's cards holds the drain back - landing
+    // over it would put a resident on a card that is no longer the router's,
+    // invariant I4), so the hold stands `booked` and the placement is kept.
     reserve(&mut driver, &[0], "x", None);
+    let booked = hold_on_card(&driver, 0);
     assert_eq!(
         driver.core().models.get(&d).expect("the model").active,
         Some(held),
         "a loading model keeps its active placement while its card is held (F6)"
     );
+    assert_eq!(
+        driver.core().holds.get(&booked).expect("the hold").state,
+        HoldState::Booked,
+        "the drain waited for the load under way"
+    );
+    // The load lands on the placement it stood on - and the pass that answer ends
+    // with is the drain's: D is now a resident on a card the hold holds, so R2.4
+    // step 2 ends it for the hold, on the placement the load landed on.
     driver.complete_op(op, Ok(OpResult::Loaded { measured_mib: None }));
-    assert!(
-        matches!(
-            driver.core().replicas.get(&d_replica).map(|entry| &entry.state),
-            Some(ReplicaState::Resident { .. })
-        ),
-        "the load lands on the placement it stood on"
+    match driver.core().replicas.get(&d_replica).map(|entry| &entry.state) {
+        Some(ReplicaState::Unloading { placement, .. }) => {
+            assert_eq!(*placement, Some(held), "the drain ended D where its load landed");
+        }
+        other => panic!("the load did not land on the placement it stood on: {other:?}"),
+    }
+    assert_eq!(
+        driver.core().holds.get(&booked).expect("the hold").state,
+        HoldState::Draining,
+        "the hold is draining the resident its card took (R2.4)"
     );
 }

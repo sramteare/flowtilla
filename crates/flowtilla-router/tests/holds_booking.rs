@@ -1,16 +1,22 @@
 //! Card holds, the booking half at Core level (task 9a): the reserve checks in
 //! the Python's order (rule R2.2), the booking of a hold and its preload turn
-//! (R2.3, only as far as booking: the drain is 9b), the held answer window
-//! (R2.5) and the release (R2.6).
+//! (R2.3, only as far as booking), the held answer window (R2.5) and the release
+//! (R2.6).
 //!
 //! Python: `serve/tests/test_router.py` classes `CardReserve` and
 //! `ReserveNonCoResident`, ported without HTTP. A reserve is an
 //! `Event::Reserve`, its answer the `Reply::Reserved` effect; a release is an
 //! `Event::Release` answered by `Reply::Released`; a pid's liveness arrives as
-//! `Event::PidLiveness`; time passes by the driver's clock jump. The drain is
-//! task 9b's, so a booked hold never becomes `resident` here and the awaits
-//! answer `pending` when their window runs out; a Python hold built `resident`
-//! by the test's worker is hand-built here. The engine without `unload` of the
+//! `Event::PidLiveness`; time passes by the driver's clock jump.
+//!
+//! The drain (task 9b, rule R2.4) is ported in `tests/holds_drain.rs`, and it
+//! changes what the booking half answers: a hold with nothing standing on its
+//! cards lands `Resident` in the pass the reserve's event ends with, so its POST
+//! gets the 200 `ok` the Python asserts, while a hold whose cards a model stands
+//! on waits behind that model's running turn and answers `pending` at the
+//! window's end. A hold the booking's own checks refuse books nothing, as before,
+//! and one whose pid has not been read is not drained yet (R2.2 step 6: the
+//! reading comes before the booking stands). The engine without `unload` of the
 //! Python is at Core level a replica in `ReplicaState::Stuck`, the one state
 //! that says the engine cannot be ended (the capability bit is not a Core
 //! field yet).
@@ -28,7 +34,7 @@ use flowtilla_hw::hardware::PidIdentity;
 use flowtilla_router::bounds::{HOLD_ANSWER_S, QUEUE_DEADLINE};
 use flowtilla_router::core::state::{Config, Model, Placement, Replica};
 use flowtilla_router::core::types::{
-    Card, Cards, Effect, Event, Generation, Hold, HoldId, HoldState, ModelId, Need, OpId, Release, ReplicaId,
+    Card, Cards, Effect, Event, Generation, Hold, HoldId, HoldState, ModelId, Need, OpId, OpResult, Release, ReplicaId,
     ReplicaState, Reply, Reserve, ReserveAnswer, Turn, TurnId, TurnKind, TurnState,
 };
 use flowtilla_router::driver::Driver;
@@ -89,6 +95,17 @@ fn released(effects: &[Effect]) -> Vec<(Vec<Card>, Option<String>)> {
 /// reserve must have drained nothing.
 fn started_any_op(effects: &[Effect]) -> bool {
     effects.iter().any(|effect| matches!(effect, Effect::StartOp { .. }))
+}
+
+/// The id of the (one) hold standing for `card`, when one does.
+fn hold_on(driver: &Driver, card: Card) -> HoldId {
+    *driver
+        .core()
+        .holds
+        .iter()
+        .find(|(_, hold)| hold.cards.contains(&card))
+        .expect("the card is held")
+        .0
 }
 
 /// A POST /v1/cards reserve (R2.2): the event the handler sends, with the turn
@@ -228,33 +245,68 @@ fn end_turn(driver: &mut Driver, turn: TurnId) -> Vec<Effect> {
     })
 }
 
-/// The answer window runs out with the hold not resident: the POST answers
-/// `pending` (202), and the card stands reserved for the holder meanwhile.
+/// The reserve unloads the model on the card: the drain ends B's engine (R2.4
+/// step 2), the hold lands `Resident` once it is out (step 3), and the POST
+/// answers the 200 `ok` the Python asserts.
 ///
 /// Python: tests/test_router.py::CardReserve::test_reserve_unloads_the_model_on_the_card
-/// adapted: the booking half only; unloading the model on the card is the
-/// drain, task 9b, so the hold stays booked and the answer is `pending`.
+/// adapted: the Python's `("end", "B")` is the `Unload` the drain opens and the
+/// `OpDone` that answers it, and `state()[1]["residents"] == []` reads as B out
+/// of `residents` with the hold standing for the card. A card nothing stands on
+/// takes the same path with no olds, and lands in the pass the reserve ends with.
 #[test]
-fn a_reserve_on_a_clear_card_books_a_hold_and_answers_pending() {
+fn a_reserve_unloads_the_model_on_the_card() {
     let mut driver = driver_co();
+    let (b, b_replica) = resident(&mut driver, "B", Some(BTreeSet::from([1])));
     let effects = reserve(&mut driver, &[1], "seedvr2", None);
-    assert!(reserved(&effects).is_empty(), "the answer waits for the hold (R2.5)");
     // R2.2 step 10: the hold and its preload turn, queued like any model's (R2.3).
     assert_eq!(driver.core().holds.len(), 1);
-    let hold = driver.core().holds.values().next().expect("the booked hold");
-    assert_eq!(hold.holder, "seedvr2");
-    assert_eq!(hold.cards, BTreeSet::from([1]));
-    assert_eq!(hold.state, HoldState::Booked);
-    assert!(driver.core().queue.contains(&hold.turn));
-    let turn = driver.core().turns.get(&hold.turn).expect("the turn");
-    assert_eq!(turn.kind, TurnKind::HoldTurn);
-    assert!(!turn.holds);
+    let hold = *driver
+        .core()
+        .holds
+        .iter()
+        .find(|(_, hold)| hold.cards.contains(&1))
+        .expect("the booked hold")
+        .0;
+    let booked = driver.core().holds.get(&hold).expect("the hold");
+    assert_eq!(booked.holder, "seedvr2");
+    assert_eq!(booked.cards, BTreeSet::from([1]));
+    assert_eq!(
+        booked.state,
+        HoldState::Draining,
+        "the worker committed to the drain (R2.3)"
+    );
+    let turn = booked.turn;
+    assert!(
+        driver.core().queue.contains(&turn),
+        "its preload turn waits in the queue (R2.3)"
+    );
+    let entry = driver.core().turns.get(&turn).expect("the turn");
+    assert_eq!(entry.kind, TurnKind::HoldTurn);
+    assert!(!entry.holds);
     assert_eq!(reserved_by(&driver, 1).as_deref(), Some("seedvr2"));
-    // R2.5: the window runs out, no hold became resident: 202 pending.
-    let effects = driver.advance(HOLD_ANSWER_S);
-    let answers = reserved(&effects);
-    assert_eq!(answers.len(), 1);
-    assert_eq!(answers[0].1, ReserveAnswer::Pending);
+    // R2.4 step 2: B's engine is being ended for the hold, and the POST waits.
+    assert!(started_any_op(&effects), "the drain opened B's ending");
+    assert!(reserved(&effects).is_empty(), "the answer waits for the hold (R2.5)");
+    let op = *driver
+        .core()
+        .ops
+        .iter()
+        .find(|(_, record)| record.target == b_replica)
+        .expect("the ending is booked")
+        .0;
+    driver.complete_op(op, Ok(OpResult::Done));
+    // Step 3: B is out, so the hold holds its cards and the POST answers 200 ok.
+    assert!(!driver.core().residents.contains(&b), "B is off the card");
+    assert_eq!(
+        driver.core().holds.get(&hold).expect("the hold").state,
+        HoldState::Resident
+    );
+    assert_eq!(
+        reserved(driver.effects()),
+        vec![(hold, ReserveAnswer::Ok)],
+        "the Python's 200 ok"
+    );
     assert_eq!(reserved_by(&driver, 1).as_deref(), Some("seedvr2"));
 }
 
@@ -476,14 +528,19 @@ fn a_refused_reserve_does_not_hang_the_server() {
 /// whole reserve and books nothing for the new holder.
 ///
 /// Python: tests/test_router.py::CardReserve::test_a_reserve_over_another_holder_s_card_books_nothing
-/// adapted: x's first reserve answers `pending` at Core level (its load is
-/// 9b's) instead of `ok`; the refusal half is as written.
+/// adapted: x's first reserve answers the 200 `ok` the Python asserts - nothing
+/// stood on card 1, so the drain landed the hold in the pass the reserve's event
+/// ends with - and the refusal half is as written.
 #[test]
 fn an_overlapping_reserve_of_another_holder_books_nothing() {
     let mut driver = driver_co();
-    reserve(&mut driver, &[1], "x", None);
-    let effects = driver.advance(HOLD_ANSWER_S);
-    assert_eq!(reserved(&effects)[0].1, ReserveAnswer::Pending);
+    let effects = reserve(&mut driver, &[1], "x", None);
+    let x = hold_on(&driver, 1);
+    assert_eq!(
+        reserved(&effects),
+        vec![(x, ReserveAnswer::Ok)],
+        "x takes card 1: the Python's 200 ok"
+    );
     let effects = reserve(&mut driver, &[0, 1], "y", None);
     let answers = reserved(&effects);
     assert_eq!(answers.len(), 1);
@@ -508,9 +565,13 @@ fn an_overlapping_reserve_of_another_holder_books_nothing() {
 #[test]
 fn an_extending_reserve_takes_the_pid_to_all_its_holds() {
     let mut driver = driver_co();
-    reserve(&mut driver, &[1], "job", None);
-    let effects = driver.advance(HOLD_ANSWER_S);
-    assert_eq!(reserved(&effects)[0].1, ReserveAnswer::Pending); // card 1: no pid yet
+    let effects = reserve(&mut driver, &[1], "job", None);
+    let first = hold_on(&driver, 1);
+    assert_eq!(
+        reserved(&effects),
+        vec![(first, ReserveAnswer::Ok)],
+        "card 1: no pid yet, and nothing stood on it, so the drain landed it"
+    );
     reserve(&mut driver, &[0, 1], "job", Some(7)); // extended: both cards for the job
     let mut stamped: Vec<Option<u32>> = driver
         .core()
@@ -617,14 +678,20 @@ fn a_pid_goes_only_on_the_hold_it_belongs_to() {
 /// is refused, naming the pid that holds it, and books nothing.
 ///
 /// Python: tests/test_router.py::CardReserve::test_a_repeat_with_a_different_pid_answers_409
-/// adapted: the first reserve answers `pending` at Core level (no load yet).
+/// adapted: the first reserve answers the 200 `ok` the Python asserts, at the
+/// reading that confirms its pid - the booking stands only then (R2.2 step 6),
+/// and the pass that reading ends with drains the hold.
 #[test]
 fn a_repeat_with_a_different_pid_names_the_pid_that_holds_it() {
     let mut driver = driver_co();
     reserve(&mut driver, &[1], "bench", Some(111));
-    liveness(&mut driver, 111, 1, true);
-    let effects = driver.advance(HOLD_ANSWER_S);
-    assert_eq!(reserved(&effects)[0].1, ReserveAnswer::Pending);
+    let effects = liveness(&mut driver, 111, 1, true);
+    let hold = hold_on(&driver, 1);
+    assert_eq!(
+        reserved(&effects),
+        vec![(hold, ReserveAnswer::Ok)],
+        "card 1: job 111 holds it (the Python's 200 ok)"
+    );
     let effects = reserve(&mut driver, &[1], "bench", Some(222));
     let answers = reserved(&effects);
     assert_eq!(answers.len(), 1);
@@ -715,13 +782,18 @@ fn a_stuck_pool_replica_that_is_not_the_primary_answers_stuck() {
 ///
 /// Python: tests/test_router.py::CardReserve::test_release_gives_the_card_back
 /// adapted: the model re-placement halves are the scheduling run's; at Core
-/// level: book, then release, and no hold stands for the card.
+/// level: book, then release, and no hold stands for the card. The reserve
+/// answers the 200 `ok` the Python asserts - nothing stood on card 1.
 #[test]
 fn a_release_gives_the_card_back() {
     let mut driver = driver_co();
-    reserve(&mut driver, &[1], "seedvr2", None);
-    let effects = driver.advance(HOLD_ANSWER_S);
-    assert_eq!(reserved(&effects)[0].1, ReserveAnswer::Pending);
+    let effects = reserve(&mut driver, &[1], "seedvr2", None);
+    let hold = hold_on(&driver, 1);
+    assert_eq!(
+        reserved(&effects),
+        vec![(hold, ReserveAnswer::Ok)],
+        "the Python's 200 ok"
+    );
     assert_eq!(reserved_by(&driver, 1).as_deref(), Some("seedvr2"));
     let effects = release(&mut driver, &[1], None);
     assert_eq!(released(&effects), vec![(vec![1], None)]);
@@ -761,14 +833,17 @@ fn a_release_cancels_a_pending_reservation() {
 /// drains nothing for the card that went.
 ///
 /// Python: tests/test_router.py::CardReserve::test_a_partial_release_keeps_the_other_card_held_and_drains_nothing
-/// adapted: the running turn is on the current model B (the co-resident
-/// admission of the idle A is task 5c's, and the drain half is 9b's); the
-/// reserve answers `pending` behind the answer window.
+/// adapted: the running turn is on the current model B, so the reserve is held
+/// back behind it (R2.3) and answers `pending`. The release drains nothing for
+/// the card that went - B's engine is never touched - and the hold it keeps is
+/// now draining the card it kept: A stands on card 0 and has no running turn, so
+/// R2.4 step 2 opens A's ending. The Python's last wait is A out of `residents`
+/// once that drain runs.
 #[test]
 fn a_partial_release_keeps_the_other_card_held() {
     let mut driver = driver_co();
     let (_a, _ra) = resident(&mut driver, "A", Some(BTreeSet::from([0])));
-    let (b, _rb) = resident(&mut driver, "B", Some(BTreeSet::from([1])));
+    let (b, rb) = resident(&mut driver, "B", Some(BTreeSet::from([1])));
     let _running = driver.join(b); // a turn runs on the held card, as in the Python
     reserve(&mut driver, &[0, 1], "x", None);
     let effects = driver.advance(HOLD_ANSWER_S);
@@ -781,13 +856,14 @@ fn a_partial_release_keeps_the_other_card_held() {
         .values()
         .map(|hold| (hold.cards.iter().copied().collect(), &hold.state))
         .collect();
-    assert_eq!(holds, vec![(vec![0], &HoldState::Booked)], "the hold keeps card 0");
+    assert_eq!(holds, vec![(vec![0], &HoldState::Draining)], "the hold keeps card 0");
     assert_eq!(reserved_by(&driver, 0).as_deref(), Some("x"));
     assert_eq!(reserved_by(&driver, 1), None);
     assert!(
-        !started_any_op(driver.effects()),
+        !driver.core().ops.values().any(|record| record.target == rb),
         "B was never drained for the freed card"
     );
+    assert!(driver.core().residents.contains(&b), "B is still on its card");
 }
 
 /// A release that names a holder frees only holds of that holder: a named card
