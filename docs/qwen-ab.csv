@@ -1,3 +1,6 @@
 task,model,effort,kind,lines_changed,ported_tests,wall_min,first_try_test_pass,compile_rounds,high,medium,low,fix_rounds,later_regressions,stopped_mid_task,notes
 t-refpaths,qwen4-35b-a3b,high,tooling,151,5,~8,y,0,0,0,0,0,0,n,"env-var expansion for targets; not in the paired set"
 t-checks,qwen4-35b-a3b,high,tooling,~1100,12,~35,n (fixed own exit-code clash in-run),0,0,2,2,2,0,n,"model-attributable: missing crate-list file skipped silently; fixture env var could leak into the real check (+2 LOW). Brief-caused (not counted): no nextest timeout, path wildcards, non-flowtilla crates ignored"
+p1-t1,qwen3.8-flash-next,default,skeleton+gates,897,0,~25,y,0,1,0,0,1,0,n,"HIGH: cycle gate used cargo-modules --acyclic (item graph) - missed module cycles, failed on inherent methods; proof planted one shape only. Fixed in t1-fix1"
+p1-2c,qwen3.8-flash-next,default,port,1560,16,~11,y,0,0,0,0,0,0,n,"config file format + CLI; 16 Python tests ported/adapted; mutation proof OK"
+p1-4,qwen3.8-flash-next,default,port,1547,37,~14,y,0,0,0,0,0,0,n,"Backend trait + FakeBackend builder replacing 8 Python fakes; 9 planted bugs caught; pending batch review"
