@@ -810,6 +810,65 @@ fn a_model_that_never_served_idles_from_its_load_time() {
     d.assert_invariants();
 }
 
+/// The idle check must not sleep a resident model while a turn of it still
+/// runs, even when that turn holds nothing and is therefore counted in no
+/// running total (T1, F8: a granted preload, or a `/v1/load` turn): sleeping
+/// the engine takes the replica out of `Resident` under a `Running` turn,
+/// which is the invariant `RunningTurnNotResident`. Once the turn has ended
+/// and the bound is past, the sleep opens.
+///
+/// Python: `serve/router.py` idle sleep - the `Service._take_turn` fifo of the
+/// model (`serve/service.py` L710-716), which every ending waits on: `sleep`
+/// answers `busy` while a turn holds the fifo (L846-847), the preload turn
+/// included.
+#[test]
+fn nothing_sleeps_under_a_running_turn_that_holds_nothing() {
+    let mut d = driver();
+    let m = loaded(&mut d, "m");
+    // A preload of the resident: granted at once, it runs on its engine and
+    // holds nothing, so the running totals say nothing is running (T1, F8).
+    let turn = d.core().next_turn();
+    d.step(Event::Preload(flowtilla_router::core::types::Preload {
+        turn,
+        model: m,
+    }));
+    assert!(
+        matches!(
+            d.core().turns.get(&turn),
+            Some(entry) if matches!(entry.state, TurnState::Running { .. })
+        ),
+        "the resident's engine is up: the preload is granted"
+    );
+    assert_eq!(
+        d.core().running_by.get(&m).copied().unwrap_or(0),
+        0,
+        "a preload turn holds nothing, so no running total counts it"
+    );
+
+    // Idle past the sleep bound while the preload still runs: no sleep opens.
+    let bound = IdleBounds::sleep_after(Duration::from_secs(3600));
+    d.advance(Duration::from_secs(3600));
+    let e = check(&mut d, &bound);
+    assert!(
+        started_of(&e, OpKind::Sleep).is_empty(),
+        "the idle check slept a model under a running preload"
+    );
+    assert!(
+        matches!(replica_state(&d, m), ReplicaState::Resident { .. }),
+        "the engine stays resident under the running preload"
+    );
+
+    // The preload's `RequestEnded` runs the pass; the bound is still past, so
+    // the next round sleeps it.
+    ended(&mut d, turn);
+    let e = check(&mut d, &bound);
+    assert_eq!(
+        started_of(&e, OpKind::Sleep).len(),
+        1,
+        "the sleep opens once the preload has ended"
+    );
+}
+
 /// A loaded model that served once and was then put to sleep by the idle
 /// check (the shared opening of the wake tests).
 fn asleep_after_one_request(driver: &mut Driver) -> ModelId {
