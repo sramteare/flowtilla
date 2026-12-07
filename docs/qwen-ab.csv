@@ -4,3 +4,4 @@ t-checks,qwen4-35b-a3b,high,tooling,~1100,12,~35,n (fixed own exit-code clash in
 p1-t1,qwen3.8-flash-next,default,skeleton+gates,897,0,~25,y,0,1,0,0,1,0,n,"HIGH: cycle gate used cargo-modules --acyclic (item graph) - missed module cycles, failed on inherent methods; proof planted one shape only. Fixed in t1-fix1"
 p1-2c,qwen3.8-flash-next,default,port,1560,16,~11,y,0,0,0,0,0,0,n,"config file format + CLI; 16 Python tests ported/adapted; mutation proof OK"
 p1-4,qwen3.8-flash-next,default,port,1547,37,~14,y,0,0,0,0,0,0,n,"Backend trait + FakeBackend builder replacing 8 Python fakes; 9 planted bugs caught; pending batch review"
+p1-2ab,qwen4-35b-a3b,high,port,560,33,~17,y,0,0,0,0,0,0,n,"placements/shapes; refusal texts byte-identical; 19 plants caught; its key-order note resolved on merge by 2c preserve_order"
