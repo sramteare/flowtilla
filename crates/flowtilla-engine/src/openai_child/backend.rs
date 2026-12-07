@@ -39,7 +39,8 @@ use tokio::sync::{oneshot, watch};
 use flowtilla_config::profile::EngineProfile;
 
 use crate::backend::{
-    Backend, Exit, Generation, Health, LaunchSpec, ParkCheck, ParkOutcome, Ready, SpawnReport, Spawned,
+    Backend, Exit, Generation, Health, LaunchSpec, Metrics, ParkCheck, ParkOutcome, Parked, Ready, SlotRow,
+    SpawnReport, Spawned,
 };
 use crate::capabilities::Capabilities;
 use crate::outcome::{EngineError, EngineResult};
@@ -52,6 +53,7 @@ use crate::process::tree::read_tree;
 
 use super::probe;
 use super::profile::{launch_cwd, render_argv, render_env};
+use super::stream;
 
 /// How often the owner thread ticks: [`std::sync::mpsc::Receiver::recv_timeout`]
 /// doubles as the reap poll (a `try_wait`, free while the child runs), so a
@@ -157,6 +159,13 @@ pub struct LifeBounds {
     /// How long an engine that was ready may go without answering ready
     /// before it counts as failed: [`crate::bounds::LOADING_AFTER_READY_S`].
     pub loading_after_ready: Duration,
+    /// The per-frame bound of a streamed reply and the bound of the
+    /// checkpoint sleep call: [`crate::bounds::STREAM_STALL_S`].
+    pub stall: Duration,
+    /// The bound of the wait for a reply's response head (connect, send and
+    /// the head together: a long prefill is legitimate here) and of the wake
+    /// call that reloads the weights: [`crate::bounds::FIRST_TOKEN_S`].
+    pub first_token: Duration,
     /// The stop ladder's rungs: [`StopBounds::from_bounds`].
     pub stop: StopBounds,
 }
@@ -170,6 +179,8 @@ impl LifeBounds {
             poll: Duration::from_millis(crate::bounds::HEALTH_POLL_MS),
             probe: Duration::from_secs(crate::bounds::PROBE_S),
             loading_after_ready: Duration::from_secs(crate::bounds::LOADING_AFTER_READY_S),
+            stall: Duration::from_secs(crate::bounds::STREAM_STALL_S),
+            first_token: Duration::from_secs(crate::bounds::FIRST_TOKEN_S),
             stop: StopBounds::from_bounds(),
         }
     }
@@ -241,6 +252,10 @@ struct Launch {
     fingerprint: String,
     /// The model file the spec named.
     model_path: PathBuf,
+    /// The name the engine serves the model under: the rendered `--alias`
+    /// (the spec's alias), else the spec's model — what a request's chat
+    /// body names as `model`.
+    served: String,
 }
 
 /// A ready stamp of microseconds since `born`, gap to `now` as a
@@ -412,6 +427,11 @@ impl OpenAiChildBackend {
             log_name: self.log_name.clone(),
             // The generic HTTP child reads no commands on stdin (plan §6 P1).
             stdin: Stdin::Null,
+            // The working directory the profile names (Maya runs its launcher
+            // from its checkout); `None` inherits the router's cwd. The owner
+            // thread forks with it: `spawn` refuses a cwd that does not exist
+            // before the fork, as a start error.
+            cwd: launch_cwd(&self.profile),
         };
         // Unbounded: `send` is then a non-blocking hand-off, so delivering a
         // Stop costs no await of its own — only the ladder's answer is waited
@@ -478,6 +498,7 @@ impl OpenAiChildBackend {
             .send(Some(Launch {
                 fingerprint: fingerprint.clone(),
                 model_path: PathBuf::from(spec.model_path.as_str()),
+                served: spec.alias.clone().unwrap_or_else(|| spec.model.clone()),
             }))
             .ok();
         on_spawn(Spawned { pids, generation });
@@ -517,13 +538,27 @@ impl OpenAiChildBackend {
                 Health::Ready => {
                     self.stamp_ready();
                     guard.armed = false;
+                    // LB4 run (b): when the profile serves `/slots`, one
+                    // bounded read gives the engine's own facts — the slot
+                    // count is the number of rows, the context the largest
+                    // `n_ctx`. No endpoint, or a read that fails, keeps the
+                    // minimum a router needs to place one request at a time
+                    // (1 slot) and no context claim (0): a readiness must not
+                    // hinge on a slot table.
+                    let (slots, max_context) = match self.profile.slots.as_ref() {
+                        Some(endpoint) => match probe::slots(addr, endpoint, bounds.probe).await {
+                            Ok(rows) => {
+                                let count = u32::try_from(rows.len()).unwrap_or(u32::MAX);
+                                let largest = rows.iter().map(|row| row.n_ctx).max().unwrap_or(0);
+                                (count, largest)
+                            }
+                            Err(_) => (1, 0),
+                        },
+                        None => (1, 0),
+                    };
                     return Ok(Ready {
-                        // The slot count and the context size are the engine's
-                        // own facts, read from `/slots` by LB4 run (b); until
-                        // then this adapter reports the minimum a router needs
-                        // to place one request at a time, and no context claim.
-                        slots: 1,
-                        max_context: 0,
+                        slots,
+                        max_context,
                         info: BTreeMap::new(),
                         capabilities: Some(self.capabilities()),
                     });
@@ -567,6 +602,151 @@ impl OpenAiChildBackend {
             }
             RunState::Down | RunState::Starting { .. } | RunState::Exited { .. } => false,
         });
+    }
+
+    /// The address of the running child, or the [`EngineError::Died`] a data
+    /// plane call answers for a state that has no process: the death note of
+    /// one that ended, the words "not running" while none runs (and none has
+    /// ever run, or a start has not reached its fork yet).
+    fn running_addr(&self) -> EngineResult<SocketAddr> {
+        match self.state() {
+            RunState::Running { addr, .. } => Ok(addr),
+            RunState::Exited { exit, .. } => Err(EngineError::Died { note: exit.note }),
+            RunState::Starting { .. } | RunState::Down => Err(EngineError::Died {
+                note: "not running".to_string(),
+            }),
+        }
+    }
+
+    /// The body of [`Backend::generate`] (LB4 run b): the lease rules the
+    /// trait asks the engine itself to check, mirrored from `FakeBackend`
+    /// (`crate::fake`): a lease of an OLDER generation than the running
+    /// process names a launch this engine has left, and one of a NEWER
+    /// generation names a process that does not exist yet — both are `Died`.
+    /// The request then goes to the child's own port through
+    /// [`stream::forward`](super::stream::forward): the per-frame bound is
+    /// [`LifeBounds::stall`], the wait for the response head (a long prefill
+    /// included) [`LifeBounds::first_token`]. The served model name is the
+    /// one the launch rendered: the spec's `--alias`, else its model.
+    fn generate_engine(
+        &self,
+        lease: crate::generate::Lease,
+        request: crate::generate::GenRequest,
+    ) -> EngineResult<crate::generate::GenStream> {
+        let (addr, generation) = match self.state() {
+            RunState::Running { addr, generation, .. } => (addr, generation),
+            RunState::Exited { exit, .. } => return Err(EngineError::Died { note: exit.note }),
+            RunState::Starting { .. } | RunState::Down => {
+                return Err(EngineError::Died {
+                    note: "not running".to_string(),
+                })
+            }
+        };
+        if lease.generation < generation.0 {
+            return Err(EngineError::Died {
+                note: format!(
+                    "the request's lease names generation {}, which this engine has left: it runs {}",
+                    lease.generation, generation.0
+                ),
+            });
+        }
+        if lease.generation > generation.0 {
+            return Err(EngineError::Died {
+                note: format!(
+                    "the request's lease names generation {}, which this engine has not reached: it runs {}",
+                    lease.generation, generation.0
+                ),
+            });
+        }
+        // The name the engine serves the model under: kept with the launch
+        // record at start. The borrow is dropped at the end of this
+        // statement — no watch borrow may reach the `spawn` below.
+        let model = self
+            .launch
+            .borrow()
+            .as_ref()
+            .map_or_else(|| self.profile.name.clone(), |launch| launch.served.clone());
+        let (stream, producer) = crate::generate::channel();
+        let bounds = self.bounds;
+        tokio::spawn(async move {
+            stream::forward(addr, &model, &request, producer, bounds.stall, bounds.first_token).await;
+        });
+        Ok(stream)
+    }
+
+    /// The body of [`Backend::sleep`] (LB4 run b): the profile's checkpoint
+    /// sleep call, with the RAM-room check asked FIRST — a refusal changes
+    /// nothing and reaches no request to the engine. The measurement handed
+    /// to `fits` is empty on purpose: the generic engine reports no RAM
+    /// figure (this adapter cannot read a foreign engine's CUDA state), so
+    /// the router's own RAM books decide. The bound is
+    /// [`LifeBounds::stall`]: vLLM's `POST /sleep?level=1&mode=wait` waits
+    /// for the running requests to finish before the weights go (vLLM @
+    /// 2ee805b1f, `vllm/entrypoints/serve/sleep/serving.py` — the sleep
+    /// defers while requests run), so the call can legitimately outlast a
+    /// probe. Any error of the call is the probe's own [`EngineError`].
+    async fn sleep_engine(&self, fits: ParkCheck) -> EngineResult<ParkOutcome> {
+        let Some(calls) = self.profile.sleep.clone() else {
+            return Err(EngineError::Unsupported("sleep"));
+        };
+        let addr = self.running_addr()?;
+        if !(fits)(Parked {
+            ram_mib: None,
+            footprint_mib: Vec::new(),
+        }) {
+            return Ok(ParkOutcome::Refused);
+        }
+        probe::sleep(addr, &calls, self.bounds.stall).await?;
+        Ok(ParkOutcome::Slept)
+    }
+
+    /// The body of [`Backend::wake_from_sleep`] (LB4 run b): the profile's
+    /// wake call, bounded by [`LifeBounds::first_token`] (the wake reloads
+    /// the weights — the engine answers nothing until it is back, the same
+    /// wait a first token pays). An error while the process lives stays the
+    /// probe's own `Failed`/`TimedOut` — NEVER `WakeBlocked`: the trait
+    /// reserves that for a VRAM-room refusal on a wake path, and this
+    /// adapter has no VRAM books and makes no such refusal. If the process
+    /// died while the wake was in flight the death outranks the HTTP error:
+    /// `Died` with the death note.
+    async fn wake_from_sleep_engine(&self) -> EngineResult<()> {
+        let Some(calls) = self.profile.sleep.clone() else {
+            return Err(EngineError::Unsupported("wake_from_sleep"));
+        };
+        let addr = self.running_addr()?;
+        match probe::wake(addr, &calls, self.bounds.first_token).await {
+            Ok(()) => Ok(()),
+            Err(e) => match self.state() {
+                RunState::Exited { exit, .. } => Err(EngineError::Died { note: exit.note }),
+                RunState::Down | RunState::Starting { .. } => Err(EngineError::Died {
+                    note: "not running".to_string(),
+                }),
+                RunState::Running { .. } => Err(e),
+            },
+        }
+    }
+
+    /// The body of [`Backend::slots`] (LB4 run b): one bounded `/slots` read
+    /// of the running child. A profile that serves no slots endpoint answers
+    /// [`EngineError::Unsupported`], as a backend without the endpoint has
+    /// always answered.
+    async fn slots_engine(&self) -> EngineResult<Vec<SlotRow>> {
+        let addr = self.running_addr()?;
+        let Some(endpoint) = self.profile.slots.as_ref() else {
+            return Err(EngineError::Unsupported("slots"));
+        };
+        probe::slots(addr, endpoint, self.bounds.probe).await
+    }
+
+    /// The body of [`Backend::metrics`] (LB4 run b): one bounded `/metrics`
+    /// read of the running child, [`EngineError::Unsupported`] without a
+    /// metrics endpoint.
+    async fn metrics_engine(&self) -> EngineResult<Metrics> {
+        let addr = self.running_addr()?;
+        let Some(endpoint) = self.profile.metrics.as_ref() else {
+            return Err(EngineError::Unsupported("metrics"));
+        };
+        probe::metrics(addr, endpoint, self.bounds.probe).await
     }
 
     /// The body of [`Backend::unload`] and [`Backend::evict`]: both end the
@@ -927,8 +1107,8 @@ fn stop_owned(
 
 /// The stable launch fingerprint: the rendered argv, then the rendered env in
 /// the profile's own order, then the working directory the profile names (the
-/// child inherits the router's cwd when it names none — `SpawnRequest` carries
-/// no cwd, plan §6 P1). The same profile and spec always render the same text,
+/// child inherits the router's cwd when it names none — [`SpawnRequest`]'s
+/// `cwd`, LB4). The same profile and spec always render the same text,
 /// which is what makes a resident reusable.
 fn fingerprint_of(argv: &[String], env: &[(String, String)], cwd: Option<&Path>) -> String {
     let env_text: Vec<String> = env.iter().map(|(name, value)| format!("{name}={value}")).collect();
@@ -987,14 +1167,21 @@ impl Backend for OpenAiChildBackend {
         self.exited_engine()
     }
 
-    /// One request's generation: LB4 run (b).
+    /// One request's generation: the lease is checked here (one of another
+    /// generation than the running process is `Died`), then the request is
+    /// forwarded to the child's own HTTP port by
+    /// [`stream::forward`](super::stream::forward) on a task of its own.
+    /// Dropping the returned stream cancels: the closed producer raises the
+    /// cancel the forwarder polls between frames, and the connection to the
+    /// engine goes with the task.
     fn generate(
         &self,
         lease: crate::generate::Lease,
         request: crate::generate::GenRequest,
     ) -> impl Future<Output = EngineResult<crate::generate::GenStream>> + Send {
-        let _ = (lease, request);
-        std::future::ready(Err(EngineError::Unsupported("generate")))
+        // The checks below run no await, so the answer is ready at once: the
+        // wait for the stream's first event belongs to the returned stream.
+        std::future::ready(self.generate_engine(lease, request))
     }
 
     /// Park: the checkpoint calls are run (b)'s, and the profile's sleep is
@@ -1010,15 +1197,36 @@ impl Backend for OpenAiChildBackend {
         std::future::ready(Err(EngineError::Unsupported("wake")))
     }
 
-    /// Sleep: run (b).
+    /// Sleep (run b): the RAM check first (an empty measurement: the generic
+    /// engine reports no RAM figure), then the profile's sleep call, bounded
+    /// by [`LifeBounds::stall`] because `mode=wait` sleeps only once the
+    /// running requests are done. A profile without a sleep answers
+    /// [`EngineError::Unsupported`] (`can_sleep` is false for it).
     fn sleep(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
-        let _ = fits;
-        std::future::ready(Err(EngineError::Unsupported("sleep")))
+        self.sleep_engine(fits)
     }
 
-    /// Wake an engine put to sleep by [`Backend::sleep`]: run (b).
+    /// Wake an engine put to sleep by [`Backend::sleep`] (run b): the
+    /// profile's wake call bounded by [`LifeBounds::first_token`] (the
+    /// weights reload); a refusal while the process lives is the probe's own
+    /// `Failed` — never `WakeBlocked`, which only a VRAM-room refusal gives
+    /// — and a process that died mid-wake is `Died` with its death note.
     fn wake_from_sleep(&self) -> impl Future<Output = EngineResult<()>> + Send {
-        std::future::ready(Err(EngineError::Unsupported("wake_from_sleep")))
+        self.wake_from_sleep_engine()
+    }
+
+    /// The engine's slot table (run b): one bounded `/slots` read of the
+    /// running child; `Died` for a state with no process,
+    /// [`EngineError::Unsupported`] for a profile without the endpoint.
+    fn slots(&self) -> impl Future<Output = EngineResult<Vec<SlotRow>>> + Send {
+        self.slots_engine()
+    }
+
+    /// The engine's counters (run b): one bounded `/metrics` read of the
+    /// running child, with the same `Died`/`Unsupported` answers as
+    /// [`Backend::slots`].
+    fn metrics(&self) -> impl Future<Output = EngineResult<Metrics>> + Send {
+        self.metrics_engine()
     }
 
     /// What the profile says the engine can do. `can_unload` is true because

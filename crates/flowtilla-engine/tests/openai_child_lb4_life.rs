@@ -96,6 +96,10 @@ fn bounds(ready: Duration, loading_after_ready: Duration, term: Duration, kill: 
         poll: Duration::from_millis(20),
         probe: Duration::from_millis(500),
         loading_after_ready,
+        // LB4 run (b) fields; run (a) drives no data plane, so these bounds
+        // are never waited on here.
+        stall: Duration::from_secs(2),
+        first_token: Duration::from_secs(2),
         stop: StopBounds { quit: None, term, kill },
     }
 }
@@ -711,6 +715,8 @@ async fn a_health_probe_that_stalls_or_hangs_up_keeps_the_child() {
         poll: Duration::from_millis(20),
         probe: Duration::from_millis(200),
         loading_after_ready: Duration::from_secs(60),
+        stall: Duration::from_secs(2),
+        first_token: Duration::from_secs(2),
         stop: StopBounds {
             quit: None,
             term: Duration::from_millis(500),
@@ -902,8 +908,13 @@ async fn a_reserved_port_and_a_bad_generation_are_refused_before_any_spawn() {
     assert!(zero_seen.try_recv().is_err());
 }
 
+/// What run (b) left UNSUPPORTED for this profile: the slot and metrics
+/// endpoints it does not serve, and the park/wake pair it never drives (the
+/// data plane itself — generate, sleep, wake, slots, metrics — is proven by
+/// `tests/openai_child_lb4_data.rs`; the sleep/wake calls of a profile that
+/// does name them reach the engine's port and take its answer).
 #[tokio::test]
-async fn slots_metrics_generate_and_sleep_stay_run_b() {
+async fn slots_metrics_park_and_wake_stay_unsupported() {
     let fake = start(ready());
     let dir = scratch("run_b_stubs");
     let backend = OpenAiChildBackend::new(profile("lb4", &["sh", "-c", "sleep 600"], true), dir.clone(), "replica")
@@ -920,10 +931,16 @@ async fn slots_metrics_generate_and_sleep_stay_run_b() {
 
     assert!(matches!(bounded!(backend.slots()), Err(EngineError::Unsupported(op)) if op == "slots"));
     assert!(matches!(bounded!(backend.metrics()), Err(EngineError::Unsupported(op)) if op == "metrics"));
-    assert!(matches!(bounded!(backend.sleep(Box::new(|_| true))), Err(EngineError::Unsupported(op)) if op == "sleep"));
-    assert!(
-        matches!(bounded!(backend.wake_from_sleep()), Err(EngineError::Unsupported(op)) if op == "wake_from_sleep")
-    );
+    // Run (b): the sleep/wake calls of a profile that names them go to the
+    // engine's port — this fake routes neither, and its 404 is the answer.
+    assert!(matches!(
+        bounded!(backend.sleep(Box::new(|_| true))),
+        Err(EngineError::Failed { status: Some(404), .. })
+    ));
+    assert!(matches!(
+        bounded!(backend.wake_from_sleep()),
+        Err(EngineError::Failed { status: Some(404), .. })
+    ));
     assert!(matches!(bounded!(backend.park(Box::new(|_| true))), Err(EngineError::Unsupported(op)) if op == "park"));
     assert!(matches!(bounded!(backend.wake(&[])), Err(EngineError::Unsupported(op)) if op == "wake"));
     assert_eq!(bounded!(backend.unload()), Ok(()));
