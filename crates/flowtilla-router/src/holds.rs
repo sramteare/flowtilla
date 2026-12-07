@@ -14,6 +14,11 @@ mod release;
 mod reply;
 mod state;
 
+/// The unreadable-pid marker: the actor's pid probe reports an alive-but-
+/// unreadable process under it so the drain gate lets the hold through while
+/// the reap still matches it by pid (`holds::reap`, R2.2 step 6, R2.7).
+pub(crate) use reap::{is_unverifiable, UNVERIFIABLE_START};
+
 use std::time::Instant;
 
 use flowtilla_hw::hardware::PidIdentity;

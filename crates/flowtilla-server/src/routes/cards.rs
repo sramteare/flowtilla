@@ -99,8 +99,12 @@ pub(crate) async fn cards_post(State(shared): State<Shared>, req: Request) -> Re
         Ok(fields) => fields,
         Err(deny) => return deny,
     };
-    let reserve = fields.get("reserve");
-    let release = fields.get("release");
+    // A JSON `null` value for either key reads as absent, as the Python's
+    // `req.get(...)` yields `None` when the key's value is null
+    // (`serve/router.py` 959-961): `{"reserve": null, "release": [1]}` is a
+    // release, not "both".
+    let reserve = fields.get("reserve").filter(|value| !value.is_null());
+    let release = fields.get("release").filter(|value| !value.is_null());
     if reserve.is_some() == release.is_some() {
         return json_response(StatusCode::BAD_REQUEST, &err_body("invalid_request_error", ONE_OF));
     }

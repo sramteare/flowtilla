@@ -23,13 +23,36 @@ use flowtilla_hw::hardware::PidIdentity;
 use crate::core::state::Core;
 use crate::core::types::{Effect, HoldId, HoldState};
 
+/// The start time of a pid that is alive but cannot be read - no seam, a reader
+/// error, or the probe's bound running out (`_holder_alive`'s `OSError` arm,
+/// `serve/router.py` L147-152, which leaves the reservation alone). It is a real
+/// process, but no start time can confirm it, so it is neither the "none" of
+/// `start_time_ticks` 0 (a pid still waiting for its first reading) nor a
+/// verified start time. A non-zero marker lets the drain gate
+/// (`schedule::hold_drain`, R2.2 step 6) open for it - the Python never gates
+/// the drain on the pid at all (`serve/router.py` 1400-1416) - while
+/// [`identity_matches`] treats it as unverifiable: it is reaped only when the
+/// reader can no longer find the pid, never on a start-time change it could not
+/// read in the first place (the review's MEDIUM 3).
+pub(crate) const UNVERIFIABLE_START: u64 = u64::MAX;
+
+/// Whether `start_time_ticks` is the unverifiable marker rather than a read or
+/// "none" start time.
+#[must_use]
+pub(crate) fn is_unverifiable(start_time_ticks: u64) -> bool {
+    start_time_ticks == UNVERIFIABLE_START
+}
+
 /// Whether a reading or a death report of `reading` names the process the
-/// hold stamped as `recorded` (M2: start time 0 is "none", recorded or read).
+/// hold stamped as `recorded` (M2: start time 0 is "none", recorded or read,
+/// and an unverifiable marker matches its pid without judging the start time).
 #[must_use]
 pub(crate) fn identity_matches(recorded: PidIdentity, reading: PidIdentity) -> bool {
     recorded.pid == reading.pid
         && (recorded.start_time_ticks == 0
             || reading.start_time_ticks == 0
+            || is_unverifiable(recorded.start_time_ticks)
+            || is_unverifiable(reading.start_time_ticks)
             || recorded.start_time_ticks == reading.start_time_ticks)
 }
 
