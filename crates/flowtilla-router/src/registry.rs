@@ -41,7 +41,7 @@
 use std::time::Instant;
 
 use crate::core::state::{Core, Model};
-use crate::core::types::{Effect, Generation, ModelId, ReplicaId, ReplicaState};
+use crate::core::types::{Effect, Generation, ModelId, ReplicaId, ReplicaState, TurnState};
 
 mod checks;
 mod slots;
@@ -153,6 +153,44 @@ pub fn on_spawned(
 pub fn on_process_exited(core: &mut Core, pid: u32, _generation: Generation, _now: Instant) -> Vec<Effect> {
     // The tree is per replica and pids are never shared (the invariant checks it),
     // so at most one tree names the pid that went; the rest stand.
+    let named = core
+        .pids
+        .iter()
+        .find(|(_, tree)| tree.contains(&pid))
+        .map(|(replica, _)| *replica);
+    // "Exited, not yet ended" (the review's A-H2): a resident with a turn still
+    // running on it cannot leave `Resident` - `RunningTurnNotResident` refuses any
+    // other state under one - so the tree is left EMPTY rather than dropped. The
+    // empty tree is what `Core::pids` documents and what
+    // `schedule::grant::engine_lives` reads; `schedule::fail::end_corpse` takes the
+    // entry back out when it ends the replica on its last turn's leave.
+    let exited_not_ended = named.is_some_and(|replica| {
+        core.replicas
+            .get(&replica)
+            .is_some_and(|entry| matches!(entry.state, ReplicaState::Resident { .. }))
+            && turn_running_on(core, replica)
+    });
+    if exited_not_ended {
+        // `named` is `Some` exactly where `exited_not_ended` is, and the tree that
+        // named the pid is the one that goes empty.
+        if let Some(replica) = named {
+            core.pids.insert(replica, Vec::new());
+        }
+        return Vec::new();
+    }
     core.pids.retain(|_replica, tree| !tree.contains(&pid));
     Vec::new()
+}
+
+/// Whether any turn still runs on `replica` (T11's lease names it).
+///
+/// The registry reaches the core and its own submodules and nothing else
+/// (`tools/router-layers.toml`: `registry = ["core", "registry"]`), so this is
+/// `schedule::fail::running_on`'s reading made here rather than imported: the
+/// turns carry the replica their lease names, and neither is a counter that could
+/// drift from the state it describes.
+fn turn_running_on(core: &Core, replica: ReplicaId) -> bool {
+    core.turns
+        .values()
+        .any(|entry| matches!(&entry.state, TurnState::Running { replica: at, .. } if *at == replica))
 }

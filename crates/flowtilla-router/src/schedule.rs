@@ -64,7 +64,7 @@ use fail::{
     cleanup_opened, end_gone, end_pick_if_idle, fail_batch, fail_end, fail_head, fail_load_turns, fail_swap, kill,
     live_load_turns, load_failure, name_of, open_unload, release, unended,
 };
-use grant::{admit, admit_residents, grant, grant_batch, refused, turn_of, Grant};
+use grant::{admit, admit_residents, engine_lives, grant, grant_batch, refused, turn_of, Grant};
 use pool::{is_pool, next_loaded, next_loading, unload_targets, unloading as unloading_replicas};
 use swap::{answer_unload, ended_old, load_answered, open_ending, restart_load, start_swap};
 
@@ -222,6 +222,22 @@ pub fn on_leave(core: &mut Core, turn: TurnId, now: Instant) -> Vec<Effect> {
     }
     if let Some(entry) = core.turns.get_mut(&turn) {
         entry.state = TurnState::Left;
+    }
+    // The review's A-H2: an engine that died while this turn ran is a corpse the
+    // books still call `Resident` - `RunningTurnNotResident` refuses any other
+    // state under a running turn - and the death is reported once, by the actor's
+    // watcher, by which time the registry has left the replica's tree EMPTY rather
+    // than dropped (rule R1.2, `Core::pids`). With the last turn off *that replica*
+    // - a pool's other engines go on serving - the one owner of ends moves it to
+    // `Cold` and the pass restarts the model for the next request, instead of
+    // granting every later one to the corpse: the Python asks `engine.alive()` on
+    // every request and restarts when it is not (`serve/service.py` L266-267,
+    // L446). A replica with no turn of its own never waits here - its own death
+    // report ends it at once (`crate::placements::on_process_exited`).
+    if let Some(replica) = replica {
+        if running && is_corpse(core, replica) {
+            crate::schedule::fail::end_corpse(core, replica);
+        }
     }
     // T11 / R1.9: no turn of its model is left and nothing of it runs, so the
     // pick must not outlive it (`_end_choice`, `serve/router.py` L751-754).
@@ -1340,6 +1356,20 @@ fn restartable_head(core: &Core, head: ModelId) -> bool {
                     || matches!(replica.state, ReplicaState::Parked { .. } | ReplicaState::Asleep { .. })
                     || replica_carries_op(&replica.state))
         })
+}
+
+/// Whether `replica` is a corpse the books still call `Resident` (the review's
+/// A-H2): its engine has no process left in [`Core::pids`] and no turn runs on it
+/// any more. A resident whose engine died mid-request has to stay `Resident`
+/// while the request runs - the invariant `RunningTurnNotResident` refuses any
+/// other state under a running turn - and the death report is said once, by the
+/// actor's watcher, so this is the point where the state may finally move.
+fn is_corpse(core: &Core, replica: ReplicaId) -> bool {
+    core.replicas
+        .get(&replica)
+        .is_some_and(|entry| matches!(entry.state, ReplicaState::Resident { .. }))
+        && !engine_lives(core, replica)
+        && !fail::running_on(core, replica)
 }
 
 /// The model of the queue's head, which alone decides the next move (T13 step
