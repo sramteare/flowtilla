@@ -222,13 +222,15 @@ fn from_gen_full_request() {
     );
 }
 
-/// A u64 seed through [`from_gen`] is a [`Num::Int`]: all 20 digits of
-/// `u64::MAX`, where an `f64` field would have rounded it.
+/// An i64 seed through [`from_gen`] is a [`Num::Int`]: all 19 digits and the
+/// sign of `i64::MIN` (Python seeds go down to -2^63), where an `f64` field
+/// would have rounded it. (Was `u64::MAX`; `Sampling::seed` became `i64` in P0a
+/// round 3, merged 2026-12-07.)
 #[test]
 fn from_gen_seed_keeps_every_digit() {
     let mut req = GenRequest::text(String::new(), 8);
-    req.sampling.seed = Some(u64::MAX);
-    assert_eq!(sampling_words(&from_gen(&req)), " seed=18446744073709551615");
+    req.sampling.seed = Some(i64::MIN);
+    assert_eq!(sampling_words(&from_gen(&req)), " seed=-9223372036854775808");
 }
 
 /// A temperature through [`from_gen`] is the same float, written as `repr`

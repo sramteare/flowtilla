@@ -320,6 +320,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "flowtilla-config",
+ "flowtilla-models",
  "http-body-util",
  "hyper",
  "hyper-util",
