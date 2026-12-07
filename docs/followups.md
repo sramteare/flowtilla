@@ -29,3 +29,4 @@ LOW review findings that did not block a commit. Newest first.
 - config fix1: cargo-mutants still MISSES 10 mutants in cli.rs word classifiers (negative_number, looks_like_option, normalise guard, is_value); see flowtilla-wt/2e/logs/tmp/mutants_after.txt. The run ended without a final report (output cut); items 1-6 verified by its plant script + check.sh.
 - tooling: `cargo mutants` run in a worktree leaves mutants.out/ in the tree, which typos then scans: add `mutants.out*` to .gitignore and the typos/taplo excludes.
 - parity.sh: summary names basalt-slots-live as 1d031074e but that tree's HEAD is ccf8e80fb (plan §1a): check how the script reads the commit.
+- parity.sh: learn a 'dropped:' vocabulary so a dropped row's note is its reason, not the next bullet's 'phase 2' (6b-3 report).
