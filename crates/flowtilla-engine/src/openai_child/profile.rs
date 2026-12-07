@@ -42,11 +42,9 @@
 //! `{shares}` with none given renders every card an equal share `1` (see
 //! [`render_shares`]).
 //!
-//! Every engine line below was read from the source on this machine:
-//! llama.cpp `~/dev/engines/llama.cpp` @ `b1b770d90`, vLLM 0.33.0 installed at
-//! `~/dev/engines/vllm-env/lib/python3.13/site-packages/vllm` (no git tree;
-//! `~/dev/engines/vllm` holds only `requirements.lock`), `SGLang`
-//! `~/dev/ref/sglang` @ `30fd0df`, Maya `~/dev/maya-src` (cited as `maya.py` /
+//! Every engine line below was read from the engine's source:
+//! llama.cpp @ `b1b770d90`, vLLM 0.33.0 (the installed `vllm` package; paths
+//! are relative to it), `SGLang` @ `30fd0df`, Maya (cited as `maya.py` /
 //! `serve/server.py`). The endpoint statuses match the fixture facts of
 //! `tests/data/openai_child/README.md` — vLLM's loading status excepted: that
 //! fixture's "503 while not loaded" is doc-only and unverified (its own README
@@ -130,7 +128,7 @@
 //!   `argv[0]` is `python3` because the schema has no cwd and no interpreter
 //!   path: the `python3` found on PATH must be the interpreter sglang is
 //!   installed into — the docs launch exactly `python3 -m sglang.launch_server`
-//!   (`~/dev/ref/sglang/docs/docs/get-started/install.mdx:239`).
+//!   (SGLang `docs/docs/get-started/install.mdx:239`).
 //! - flags come from the `ServerArgs` dataclass through the auto-naming rule
 //!   `--<field-with-dashes>` (`srt/arg_groups/arg_utils.py:293`):
 //!   `--model-path` `srt/arg_groups/fields/model.py:50`, `--host`/`--port`
@@ -164,7 +162,7 @@
 //!   venv's python and the profile schema has no cwd, so `maya` must be a
 //!   launcher named `maya` on PATH that runs the checkout's venv python on
 //!   `maya.py` (e.g. a one-line wrapper:
-//!   `exec ~/dev/maya-src/venv/bin/python ~/dev/maya-src/maya.py "$@"`).
+//!   `exec <maya>/venv/bin/python <maya>/maya.py "$@"`).
 //!   `--config` takes the installed
 //!   JSON config file, not weights: at start the setup flags `--model`
 //!   (`maya.py:8208`) are ignored (`maya.py:8319-8323`) and the model and its
@@ -254,7 +252,7 @@ pub fn builtins() -> Vec<EngineProfile> {
 /// never rendered (they carry no placeholders — the router fills the template,
 /// the model entry gives engine words as they are), after the profile's words
 /// so that a repeated flag resolves to the model's word. Checked against
-/// llama.cpp on this machine (`~/dev/engines/llama.cpp` @ `b1b770d90`):
+/// llama.cpp @ `b1b770d90`:
 /// `common_params_parse_ex` walks `argv` left to right once
 /// (`common/arg.cpp:827`) and every occurrence of a flag runs that option's
 /// handler against the same `params`, so the last occurrence wins — its own

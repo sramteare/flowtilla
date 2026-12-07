@@ -1,5 +1,5 @@
 //! Port of `serve/tests/test_config.py` classes `SamplingOptions` and
-//! `ThinkingBudget` (`~/dev/basalt-builds/basalt-card-choice/serve`): the
+//! `ThinkingBudget` (Basalt's `serve/`, tree basalt-card-choice): the
 //! sampling keys are server options, consumed here, never passed to the
 //! engine; `reasoning-budget-tokens` is the launch default of the request
 //! field of the same name.

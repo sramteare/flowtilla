@@ -8,8 +8,8 @@ engine code, not recorded off a live server. When a GPU window records the real
 payloads, the recorded files replace these and drop their `# unverified:` line
 (one recorded file per endpoint, same names).
 
-Sources read this round: llama.cpp `~/dev/engines/llama.cpp` @ `b1b770d90`
-(`tools/server/*.cpp`), SGLang `~/dev/ref/sglang` @ `30fd0df`. No vLLM source is
+Sources read this round: llama.cpp @ `b1b770d90`
+(`tools/server/*.cpp`), SGLang @ `30fd0df`. No vLLM source is
 on this machine, so vLLM fixtures were not checked against source (see "Not
 checked").
 

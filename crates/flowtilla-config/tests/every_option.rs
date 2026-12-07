@@ -1,5 +1,5 @@
 //! Port of `serve/tests/test_config.py` class `EveryOption`
-//! (`~/dev/basalt-builds/basalt-card-choice/serve`): every option is accepted
+//! (Basalt's `serve/`, tree basalt-card-choice): every option is accepted
 //! in every place the Python accepts it, and refused where it refuses.
 
 #![allow(

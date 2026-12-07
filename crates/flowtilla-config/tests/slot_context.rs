@@ -1,5 +1,5 @@
 //! Port of `serve/tests/test_config.py` class `SlotContext`
-//! (`~/dev/basalt-builds/basalt-card-choice/serve`): every slot reaches the
+//! (Basalt's `serve/`, tree basalt-card-choice): every slot reaches the
 //! whole `--max-context`, the slots, their KV pool and the answer room as the
 //! startup line shows them.
 

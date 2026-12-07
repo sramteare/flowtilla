@@ -2,7 +2,7 @@
 """Golden fixtures for the engine wire codec: the exact string `ProcessEngine.sampling_keys` sends.
 
 The Python reference tree is taken from the environment: `$BASALT_REF`, defaulting to
-`~/dev/basalt-builds/basalt-slots-live`.
+Basalt, tree basalt-slots-live.
 
 Usage:
     $BASALT_REF/.venv/bin/python -I tools/wire_fixtures.py
