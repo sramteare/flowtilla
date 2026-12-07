@@ -6,7 +6,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -161,6 +161,78 @@ pub fn graph_cycles(edges: &[(String, String)]) -> Vec<Vec<String>> {
             names_in
         })
         .collect()
+}
+
+/// One concrete cycle of a directed graph, as the node sequence that closes on
+/// itself (`["a", "b", "a"]` for `a -> b -> a`); `None` when the graph is
+/// acyclic. Self-edges are ignored. A shortest cycle is returned and, among the
+/// equal-length ones, the alphabetically smallest path, so a failing run always
+/// names the same path.
+#[must_use]
+pub fn graph_shortest_cycle(edges: &[(String, String)]) -> Option<Vec<String>> {
+    let mut neighbours: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let mut nodes: BTreeSet<&str> = BTreeSet::new();
+    for (from, to) in edges {
+        nodes.insert(from);
+        nodes.insert(to);
+        if from != to {
+            neighbours.entry(from).or_default().insert(to);
+        }
+    }
+    let mut best: Option<Vec<String>> = None;
+    // One BFS per node: the shortest cycle through that node is the shortest
+    // `start -> .. -> here` plus the closing `here -> start` edge.
+    for &start in &nodes {
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        let mut previous: BTreeMap<&str, &str> = BTreeMap::new();
+        let mut queue: VecDeque<(&str, usize)> = VecDeque::new();
+        seen.insert(start);
+        queue.push_back((start, 0));
+        while let Some((here, depth)) = queue.pop_front() {
+            let Some(neighbour_list) = neighbours.get(here) else {
+                continue;
+            };
+            for &next in neighbour_list {
+                if next == start {
+                    let mut path = path_back_to_start(&previous, start, here);
+                    path.push(start.to_string());
+                    if is_improvement(best.as_ref(), &path) {
+                        best = Some(path);
+                    }
+                    continue;
+                }
+                if seen.insert(next) {
+                    previous.insert(next, here);
+                    queue.push_back((next, depth + 1));
+                }
+            }
+        }
+    }
+    best
+}
+
+/// The path `start -> .. -> from` built from a BFS predecessor map, `from` last.
+fn path_back_to_start<'a>(previous: &BTreeMap<&'a str, &'a str>, start: &'a str, from: &'a str) -> Vec<String> {
+    let mut reversed = vec![from.to_string()];
+    let mut cursor = from;
+    while cursor != start {
+        let Some(&parent) = previous.get(cursor) else { break };
+        reversed.push(parent.to_string());
+        cursor = parent;
+    }
+    reversed.reverse();
+    reversed
+}
+
+/// `true` when `candidate` beats `best`: shorter, or as long and
+/// alphabetically smaller (the tie-break keeps the reported path deterministic).
+fn is_improvement(best: Option<&Vec<String>>, candidate: &[String]) -> bool {
+    match best {
+        None => true,
+        Some(current) => {
+            candidate.len() < current.len() || (candidate.len() == current.len() && candidate < current.as_slice())
+        }
+    }
 }
 
 /// Tarjan's strongly-connected-components algorithm (iterative) over an
