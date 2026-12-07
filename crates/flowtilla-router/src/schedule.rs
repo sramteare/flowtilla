@@ -6,16 +6,23 @@
 //! queued in arrival order otherwise; a leave frees its place and grants the
 //! next queued request of the current model (T11, T8); when the current model
 //! has nothing running or queued and another model waits, the swap to the first
-//! waiting model starts (T13 steps 7 and 8, S2). The swap's own phases (S1),
-//! the co-resident admission (T4, T5), the pool's replica choice (P2) and the
-//! failed-load batch (F4) belong to tasks 5b–5e and are stubbed below.
+//! waiting model starts (T13 steps 7 and 8, S2).
+//!
+//! Task 5b owns the swap's own phases (S1): the olds end one at a time and the
+//! new model's load starts only once every one of them has, the record's phase
+//! and olds move with them (S2), the swap's success makes the new model
+//! resident and `current` and serves the batch that made it load (T13 step 9,
+//! T8), and a request for a resident asleep engine wakes it with no swap (F10's
+//! idle sleep). The co-resident admission (T4, T5), the pool's replica choice
+//! (P2) and the failed-load batch (F4) belong to tasks 5c–5e and are stubbed
+//! below.
 
 use std::time::Instant;
 
 use crate::bounds::{HOLD_BEAT_S, OP_DEADLINE, QUEUE_DEADLINE, TOMBSTONE_TTL};
 use crate::choice;
 use crate::core::state::{Core, Tombstone};
-use crate::core::transitions::{replica_carries_op, replica_generation};
+use crate::core::transitions::{replica_carries_op, replica_generation, replica_op};
 use crate::core::types::{
     Effect, Generation, Join, LoadKind, ModelId, Op, OpId, OpKind, OpResult, Outcome, PlacementId, Preload, ReplicaId,
     ReplicaState, Reply, Swap, SwapPhase, Turn, TurnId, TurnKind, TurnState, Unload,
@@ -239,11 +246,14 @@ pub fn on_stop(core: &mut Core, _now: Instant) -> Vec<Effect> {
 /// `WakeFromSleep` task 11c's, `Unload` tasks 5a and 5d's. This is the one
 /// entry point `crate::core::dispatch` calls.
 ///
-/// What is wired here is the card choice and the RAM a load's answer carries
-/// (rules R1.6, R1.9, R4.3). The swap's own phases - the olds ending one at a
-/// time, the replicas' states moving, `residents` and `current`, and a failed
-/// swap's error record and batch (F1) - are task 5b's and task 5e's.
-pub fn on_op_done(core: &mut Core, op: OpId, result: &Result<OpResult, Outcome>, _now: Instant) -> Vec<Effect> {
+/// What is wired here is the swap's two answers - an old's engine ending (S1
+/// step 5) and the new model's load (S1 step 7, then T13 step 9) - with the card
+/// choice and the RAM a load's answer carries (rules R1.6, R1.9, R4.3). A swap
+/// that failed keeps its error for F1's batch (task 5e), and a replica an answer
+/// did not settle is left to the op's own deadline sweep.
+///
+/// Rule S1, `docs/design-rules-scheduling.md` §2.
+pub fn on_op_done(core: &mut Core, op: OpId, result: &Result<OpResult, Outcome>, now: Instant) -> Vec<Effect> {
     // `crate::core::dispatch` only calls this for an op the table still holds; a
     // stale completion is logged and ignored there.
     let Some(record) = core.ops.get(&op).cloned() else {
@@ -257,32 +267,203 @@ pub fn on_op_done(core: &mut Core, op: OpId, result: &Result<OpResult, Outcome>,
     // a target that is no longer standing (the invariant `SwapTargetUnknown`).
     if let Err(error) = result {
         fail_swap(core, record.target, error);
+        // R1.9 (the worker's exception guard, `serve/router.py` L1431): a swap
+        // that failed ends the *target's* pick - it did not load, so the next try
+        // picks again. An old keeps its own: one whose engine ended has no turns
+        // left to answer and `leave` took its pick, and one still standing is
+        // still a resident.
+        if let Some(target) = core.swap.as_ref().map(|swap| swap.target) {
+            choice::end_choice(core, target);
+        }
     }
-    if record.kind != OpKind::Load {
-        // R1.9: end_choice here (task 5b) - the swap's Unload phase and its
-        // failure path own the olds' and the target's picks as it moves them.
-        return Vec::new();
+    let mut effects = Vec::new();
+    match record.kind {
+        // S1 step 5: an old's engine ending moves the swap on to its next old,
+        // or to the load.
+        OpKind::Unload => ended_old(core, op, record.target, result, now, &mut effects),
+        // S1 step 7 and T13 step 9: the new model's load.
+        OpKind::Load => load_answered(core, op, record.target, result, &mut effects),
+        // A park, an evict, a wake, a sleep and a wake from sleep belong to
+        // `park` and `sleep`; `crate::core::dispatch` routes those kinds there
+        // and never here.
+        OpKind::Park | OpKind::Evict | OpKind::Wake | OpKind::Sleep | OpKind::WakeFromSleep => {}
     }
-    let Some(model) = core.replicas.get(&record.target).map(|entry| entry.model) else {
-        return Vec::new();
+    effects
+}
+
+/// An old's `Unload` answered (S1 step 5, `serve/router.py` L1485-1488): the
+/// engine is down, the op leaves the table, the old leaves `residents` and
+/// `current` becomes the last resident left - so a failure behind it leaves only
+/// the rest. The swap then opens its next old, or with every old out flips to
+/// [`SwapPhase::Loading`] and starts the load (S1 steps 6 and 7).
+///
+/// An answer that did not end the engine leaves the old where it was and the
+/// swap on it: what a swap stuck on an old it cannot end does is the failure
+/// transaction's (F1, task 5e), and the op's own deadline is the bound on the
+/// wait.
+///
+/// Rule S1 step 5, `docs/design-rules-scheduling.md` §2.
+fn ended_old(
+    core: &mut Core,
+    op: OpId,
+    replica: ReplicaId,
+    result: &Result<OpResult, Outcome>,
+    now: Instant,
+    effects: &mut Vec<Effect>,
+) {
+    if !matches!(result, Ok(OpResult::Done | OpResult::NotLoaded | OpResult::Already)) {
+        return;
+    }
+    core.ops.remove(&op);
+    if let Some(entry) = core.replicas.get_mut(&replica) {
+        // The engine ended: nothing runs on it and nothing is in flight
+        // (design.md §4.1). Its process tree leaves the books when the actor
+        // reports it gone (`registry::on_process_exited`, rule R1.2).
+        entry.state = ReplicaState::Cold;
+    }
+    let Some(model) = core.replicas.get(&replica).map(|entry| entry.model) else {
+        return;
+    };
+    // T12 / S1 step 5: it is out now, and `current` is the last resident left.
+    let theirs = core.swap.as_ref().is_some_and(|swap| swap.olds.contains(&model));
+    core.residents.retain(|kept| *kept != model);
+    core.current = core.residents.last().copied();
+    if theirs {
+        advance_swap(core, now, effects);
+    }
+}
+
+/// The swap moves on once an old is out (S1 steps 5-7): the next old still
+/// resident gets its own ending op, and with every old out the record's olds go
+/// clear (an unload may then take their parked copy), the phase flips to loading
+/// and the load the swap claimed at its opening starts.
+///
+/// Rule S1 steps 5-7, `docs/design-rules-scheduling.md` §2.
+fn advance_swap(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) {
+    // The olds left are the ones still resident: an old leaves `residents` the
+    // moment its engine ended (S1 step 5), so the record's own list says which
+    // models the swap is ending (S5's residents order) and `residents` says
+    // which of them are left.
+    if let Some(old) = next_old(core) {
+        open_ending(core, old, now, effects);
+        return;
+    }
+    if let Some(swap) = core.swap.as_mut() {
+        swap.olds = Vec::new();
+        swap.phase = SwapPhase::Loading;
+    }
+    start_loading(core, effects);
+}
+
+/// The next old of the swap under way that is still resident and has an engine,
+/// in the record's order (S5).
+fn next_old(core: &Core) -> Option<ModelId> {
+    core.swap
+        .as_ref()?
+        .olds
+        .iter()
+        .copied()
+        .find(|old| core.residents.contains(old) && first_replica(core, *old).is_some())
+}
+
+/// Open the ending of one old (S1 step 5): its first engine's `Unload` joins the
+/// op table with its deadline and the record's own op follows it. A sleeping
+/// engine is ended without a wake, so the state that carries it is the same one
+/// a resident's is ([`opening_state`]).
+fn open_ending(core: &mut Core, old: ModelId, now: Instant, effects: &mut Vec<Effect>) {
+    let Some(replica) = first_replica(core, old) else {
+        return;
+    };
+    let op = core.next_op();
+    open_op(core, replica, op, OpKind::Unload, now);
+    if !core.ops.contains_key(&op) {
+        // The engine is not in a state an ending runs on, so there is no op and
+        // no effect: the swap waits on the old's own deadline rather than asking
+        // the actor to end an engine the core cannot name.
+        return;
+    }
+    if let Some(swap) = core.swap.as_mut() {
+        swap.op = Some(op);
+    }
+    effects.push(Effect::StartOp {
+        op,
+        replica,
+        kind: OpKind::Unload,
+        credit_mib: 0,
+    });
+}
+
+/// S1 step 7: with every old out, the new model's replicas load. The op is the
+/// one the swap claimed at its opening (S1 step 3, [`claim_load`]), so the engine
+/// was marked loading before the olds ended and the load starts on it now; a
+/// replica taken out of the cache is woken rather than weights-loaded
+/// ([`load_kind_of`], S1 step 3).
+///
+/// The wake credit R4.6 step 3 asks of a load is 0 on this path and not on one
+/// that opens on the load: the claim that keeps the swap's target standing took
+/// the replica out of the cache (S1 step 2, and the invariant
+/// `CacheEntryNotParked` will not have it both ways), so the figure the credit
+/// reads is gone by the time the effect goes out. Carrying it across the olds'
+/// phase needs a field on [`Swap`], which task 5b may not add.
+fn start_loading(core: &mut Core, effects: &mut Vec<Effect>) {
+    let Some(target) = core.swap.as_ref().map(|swap| swap.target) else {
+        return;
+    };
+    let Some(replica) = first_replica(core, target) else {
+        return;
+    };
+    let Some(op) = core.replicas.get(&replica).and_then(|entry| replica_op(&entry.state)) else {
+        // Nothing was claimed to load on: the target is standing already, which
+        // is a load beside a resident (T14, task 5c) rather than a swap.
+        settle_resident(core, target);
+        return;
+    };
+    let kind = core.ops.get(&op).map_or(OpKind::Load, |record| record.kind);
+    let credit_mib = wake_credit(core, replica, kind);
+    if let Some(swap) = core.swap.as_mut() {
+        swap.op = Some(op);
+    }
+    effects.push(Effect::StartOp {
+        op,
+        replica,
+        kind,
+        credit_mib,
+    });
+}
+
+/// A `Load` op's answer (S1 step 7's end).
+///
+/// R4.3: a weights load that ended measured its RAM, or could not. R1.6: the
+/// round-robin moves past the placement a SUCCESSFUL load used, and a failed
+/// load, a pick or a read never moves it. R1.9: the load's success ends the pick.
+/// T13 step 9: a load that ended well finishes the swap.
+///
+/// A load answers [`OpResult::Loaded`] or an error and nothing else: the other
+/// variants are the answers of the kinds `park` and `sleep` own, and one of them
+/// here would leave the swap's record pointing at an engine that never came up
+/// (F1's batch, task 5e).
+fn load_answered(
+    core: &mut Core,
+    op: OpId,
+    replica: ReplicaId,
+    result: &Result<OpResult, Outcome>,
+    effects: &mut Vec<Effect>,
+) {
+    let Some(model) = core.replicas.get(&replica).map(|entry| entry.model) else {
+        return;
     };
     match result {
-        // R4.3: a weights load that ended measured its RAM, or could not; R1.6:
-        // the round-robin moves past the placement a SUCCESSFUL load used, and a
-        // failed load, a pick or a read never moves it; R1.9: the load's success
-        // ends the pick.
         Ok(OpResult::Loaded { measured_mib }) => {
-            let effects = ram::on_load_measured(core, record.target, *measured_mib);
+            let measured = ram::on_load_measured(core, replica, *measured_mib);
             choice::round_up(core, model);
             choice::end_choice(core, model);
-            effects
+            finish_swap(core, op, replica, model);
+            effects.extend(measured);
         }
         // R1.9: a failed load ends the pick. F1's error record (`errors`) and the
         // failed batch are task 5e's.
-        // R1.9: end_choice here (task 5b) for the swap's failure path.
         Err(_) => {
             choice::end_choice(core, model);
-            Vec::new()
         }
         // A load that answered anything else ran no weights load: it moves no
         // pointer, ends no pick and remembers no need.
@@ -295,7 +476,53 @@ pub fn on_op_done(core: &mut Core, op: OpId, result: &Result<OpResult, Outcome>,
             | OpResult::EndedAsleep { .. }
             | OpResult::Refused(_)
             | OpResult::Already,
-        ) => Vec::new(),
+        ) => {}
+    }
+}
+
+/// The swap's load ended well (T13 step 9, `serve/router.py` L1400-1416): the op
+/// leaves the table, the engine is resident on the placement and generation the
+/// load ran under, the model joins `residents` and becomes `current`, the swap is
+/// counted and its record goes - after which the worker pass serves the batch
+/// that made it load (T8).
+///
+/// Rule T13 step 9, `docs/design-rules-scheduling.md` §1.
+fn finish_swap(core: &mut Core, op: OpId, replica: ReplicaId, model: ModelId) {
+    core.ops.remove(&op);
+    // The engine's own pid first, then its sidecars (rule R1.2 `_own_pids`): the
+    // books hold the tree `Event::Spawned` brought and the state names the one
+    // the router would kill. `None` where the actor has not reported one.
+    let pid = core.pids.get(&replica).and_then(|tree| tree.first().copied());
+    let (placement, generation) = core.replicas.get(&replica).map_or((None, None), |entry| {
+        (carried_placement(&entry.state), replica_generation(&entry.state))
+    });
+    let generation = generation.unwrap_or_else(|| core.next_generation());
+    if let Some(entry) = core.replicas.get_mut(&replica) {
+        entry.state = ReplicaState::Resident {
+            placement,
+            generation,
+            pid,
+            draining: None,
+            drain_deadline: None,
+        };
+    }
+    settle_resident(core, model);
+}
+
+/// T13 step 9's end of a swap: the model is resident and `current`, the swap is
+/// counted and its record goes. `current` names a resident (T12, invariant
+/// `CurrentNotResident`) and co-resident OFF keeps at most one of them. A record
+/// of another model's swap is left standing: the worker pass makes no decision
+/// while one is in flight (T13's preamble), and dropping it here would let the
+/// next pass decide over an engine that is still coming up.
+fn settle_resident(core: &mut Core, model: ModelId) {
+    if !core.residents.contains(&model) {
+        core.residents.push(model);
+    }
+    core.current = Some(model);
+    core.swaps += 1;
+    if core.swap.as_ref().is_some_and(|swap| swap.target == model) {
+        core.swap = None;
     }
 }
 
@@ -480,6 +707,40 @@ fn grant_batch(core: &mut Core, model: ModelId, now: Instant, effects: &mut Vec<
     granted
 }
 
+/// A request for a model whose engine is asleep wakes it, with no swap (rule
+/// F10's idle sleep, `serve/service.py` L991-1008: "the model stays resident
+/// asleep and the next request wakes it without a swap"). The wake is an op of
+/// its own, so the turn waits on it rather than on a swap that would end the very
+/// engine it asks for; the grant that follows the wake is task 11c's, which owns
+/// a `WakeFromSleep`'s `OpDone`.
+///
+/// Rule F10, `docs/design-rules-scheduling.md` §4. An engine an external sleep
+/// control put to sleep is never woken (E2): its turns are refused at join.
+fn wake_asleep(core: &mut Core, model: ModelId, now: Instant) -> Option<Effect> {
+    let replica = first_replica(core, model)?;
+    let asleep = core
+        .replicas
+        .get(&replica)
+        .is_some_and(|entry| matches!(entry.state, ReplicaState::Asleep { external: false, .. }));
+    if !asleep {
+        return None;
+    }
+    let op = core.next_op();
+    open_op(core, replica, op, OpKind::WakeFromSleep, now);
+    if !core.ops.contains_key(&op) {
+        // The state could not carry the wake, so there is no op and nothing to
+        // ask the actor for.
+        return None;
+    }
+    Some(Effect::StartOp {
+        op,
+        replica,
+        kind: OpKind::WakeFromSleep,
+        // The credit rides with a `Load` alone (design.md §4.2 #6).
+        credit_mib: 0,
+    })
+}
+
 /// Fail every queued turn of `model` with `error` and remove it (rule F4
 /// `_fail_batch`): the refusal of a load that cannot start, and of a head with
 /// nowhere to load (R1.10). A pick the model holds and nothing of it runs must not
@@ -529,6 +790,12 @@ fn schedule(core: &mut Core, now: Instant) -> Vec<Effect> {
         };
         if core.current == Some(head) {
             if grant_batch(core, head, now, &mut effects) == 0 {
+                // F10's idle sleep: the model stays resident asleep and the next
+                // request wakes it, with no swap - the engine it asks for is not
+                // the one a swap would end.
+                if let Some(effect) = wake_asleep(core, head, now) {
+                    effects.push(effect);
+                }
                 break;
             }
             continue;
@@ -558,6 +825,27 @@ fn head_model(core: &Core) -> Option<ModelId> {
         .and_then(|turn| core.turns.get(turn).map(|entry| entry.model))
 }
 
+/// The non-resident models queued ahead of `head`'s first turn (rule T6,
+/// `serve/router.py` L405-414): the queue walked in order, stopping at the first
+/// turn of `head` itself, each model taken once and in the order it came. A model
+/// with no turn of its own queued is every non-resident one, which is what a read
+/// made outside the queue asks for.
+///
+/// Rule T6, `docs/design-rules-scheduling.md` §1. The pick reads it so that a
+/// placement cannot be chosen onto cards a model queued ahead of the head needs.
+fn waiting_before(core: &Core, head: ModelId) -> Vec<ModelId> {
+    let mut before: Vec<ModelId> = Vec::new();
+    for turn in core.queue.iter().filter_map(|id| core.turns.get(id)) {
+        if turn.model == head {
+            break;
+        }
+        if !core.residents.contains(&turn.model) && !before.contains(&turn.model) {
+            before.push(turn.model);
+        }
+    }
+    before
+}
+
 /// Start the swap to `head` (T13 step 8, rule S2): the record, and the one
 /// effect that opens it - the first old's engine ending, or the target's
 /// loading when there is no old.
@@ -565,16 +853,23 @@ fn head_model(core: &Core) -> Option<ModelId> {
 /// Rule S2, `docs/design-rules-scheduling.md` §2. The opening op joins the
 /// core's op table with its deadline and the replica's state moves to the one
 /// that carries it ([`open_op`]); with olds, the target's first replica is
-/// claimed for the load as well (S1 step 3; [`claim_load`]). The phases
-/// themselves (rule S1: the olds ending one at a time, then the load, then
-/// `current` and `residents` moving) and the per-replica op selection are task
-/// 5b's.
+/// claimed for the load as well (S1 step 3; [`claim_load`]), and the phases
+/// themselves are [`ended_old`]'s and [`start_loading`]'s: the olds end one at a
+/// time, the load starts on the last one's answer, and `current` and `residents`
+/// move with them.
 fn start_swap(core: &mut Core, head: ModelId, now: Instant, effects: &mut Vec<Effect>) {
     // R1.8 / S1: the worker places the head before the swap opens its load, so the
     // load starts on the placement the router picked and the line it says names
-    // that placement. `waiting_before` is rule T6's list, which task 5b computes;
-    // until then the pick sees no model queued ahead of the head.
-    effects.extend(choice::place(core, head, &[]));
+    // that placement. `waiting_before` is rule T6's list - empty for the head of
+    // the queue, whose own turn is the first, and the list T14's load beside
+    // (task 5c) has models ahead of it.
+    let waiting = waiting_before(core, head);
+    effects.extend(choice::place(core, head, &waiting));
+    // T13 step 7, co-resident OFF: the old is the current model, and with co-
+    // resident OFF at most one model is resident at a time (T12). S5's list -
+    // every non-hold resident that conflicts with the head, in residents order -
+    // is the co-resident half, which task 5c opens with `admit_co`; it reads
+    // S6's cards, which is `choice.rs`'s and private there.
     let olds: Vec<ModelId> = match core.current {
         Some(current) if current != head => vec![current],
         Some(_) | None => Vec::new(),
@@ -630,8 +925,8 @@ fn start_swap(core: &mut Core, head: ModelId, now: Instant, effects: &mut Vec<Ef
 /// model's replicas are marked loading before the olds end; the invariant "a
 /// swap's target is resident or loading" reads the claim off the first
 /// replica). The load's op joins the table with its deadline; its `StartOp`
-/// effect goes with the phase that runs the load (task 5b, S1 step 7), and a
-/// replica that already carries an op needs no claim.
+/// effect goes with the phase that runs the load ([`start_loading`], S1 step 7),
+/// and a replica that already carries an op needs no claim.
 fn claim_load(core: &mut Core, target: ModelId, now: Instant) {
     let Some(replica) = first_replica(core, target) else {
         return;
@@ -728,7 +1023,7 @@ fn opening_state(state: &ReplicaState, op: OpId, kind: OpKind, generation: Gener
             }),
             OpKind::Load | OpKind::Park | OpKind::Evict | OpKind::Wake | OpKind::Sleep | OpKind::WakeFromSleep => None,
         },
-        ReplicaState::Cold | ReplicaState::Parked { .. } | ReplicaState::Asleep { .. } => match kind {
+        ReplicaState::Cold | ReplicaState::Parked { .. } => match kind {
             OpKind::Load => Some(ReplicaState::Loading {
                 op,
                 placement: carried_placement(state),
@@ -739,6 +1034,31 @@ fn opening_state(state: &ReplicaState, op: OpId, kind: OpKind, generation: Gener
             OpKind::Unload | OpKind::Park | OpKind::Evict | OpKind::Wake | OpKind::Sleep | OpKind::WakeFromSleep => {
                 None
             }
+        },
+        // S1 step 5: a sleeping engine is ended without a wake, so the swap's
+        // ending runs on it and the state that carries it is an ending's. F10's
+        // idle sleep is the other way round: the model stays resident asleep and
+        // the next request wakes it, which is a wake and not a swap.
+        ReplicaState::Asleep { .. } => match kind {
+            OpKind::Load => Some(ReplicaState::Loading {
+                op,
+                placement: carried_placement(state),
+                generation,
+                pid: None,
+                kind: load_kind_of(state),
+            }),
+            OpKind::Unload => Some(ReplicaState::Unloading {
+                op,
+                placement: carried_placement(state),
+                generation,
+                pid: None,
+            }),
+            OpKind::WakeFromSleep => Some(ReplicaState::Waking {
+                op,
+                placement: carried_placement(state),
+                generation,
+            }),
+            OpKind::Park | OpKind::Evict | OpKind::Wake | OpKind::Sleep => None,
         },
         ReplicaState::Loading { .. }
         | ReplicaState::Waking { .. }
@@ -758,8 +1078,9 @@ fn opening_state(state: &ReplicaState, op: OpId, kind: OpKind, generation: Gener
 /// fails the op when it runs out.
 ///
 /// A replica whose state cannot carry the kind keeps its state and no op is
-/// registered: the opening is then the effect alone, until the swap's phases
-/// (task 5b) run the per-replica op selection (S1 steps 5-7).
+/// registered, so nothing is asked of the actor for it: the swap's phases run
+/// the per-replica op selection for the primary ([`open_ending`] and
+/// [`start_loading`], S1 steps 5-7), and a pool's other replicas are task 5d's.
 fn open_op(core: &mut Core, replica: ReplicaId, op: OpId, kind: OpKind, now: Instant) {
     // The generation the op starts under: the replica's own where it has one,
     // a fresh one where it has none (design.md §4.1: generations are never
