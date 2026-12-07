@@ -180,17 +180,31 @@ fn child_chat_body_messages_tools_protocol_golden() {
 #[test]
 fn child_chat_body_sampling_golden() {
     let got = golden_body();
-    // The f32 fields went to the body as the doubles of their f32, so they
-    // are compared against the f32 widened back, within a float hair.
-    assert!(approx(got["temperature"].as_f64().unwrap(), f64::from(0.7f32)));
-    assert!(approx(got["top_p"].as_f64().unwrap(), f64::from(0.9f32)));
+    // The sampling numbers are `f64` (`generate.rs`), so the body carries the
+    // double that went in; `approx` only absorbs the round trip through text.
+    assert!(approx(got["temperature"].as_f64().unwrap(), 0.7));
+    assert!(approx(got["top_p"].as_f64().unwrap(), 0.9));
     assert_eq!(got["top_k"], json!(40));
-    assert!(approx(got["min_p"].as_f64().unwrap(), f64::from(0.05f32)));
-    assert!(approx(got["repeat_penalty"].as_f64().unwrap(), f64::from(1.1f32)));
-    assert!(approx(got["presence_penalty"].as_f64().unwrap(), f64::from(0.2f32)));
-    assert!(approx(got["frequency_penalty"].as_f64().unwrap(), f64::from(0.3f32)));
+    assert!(approx(got["min_p"].as_f64().unwrap(), 0.05));
+    assert!(approx(got["repeat_penalty"].as_f64().unwrap(), 1.1));
+    assert!(approx(got["presence_penalty"].as_f64().unwrap(), 0.2));
+    assert!(approx(got["frequency_penalty"].as_f64().unwrap(), 0.3));
     assert_eq!(got["seed"], json!(7));
-    assert!(approx(got["logit_bias"]["42"].as_f64().unwrap(), f64::from(1.5f32)));
+    assert!(approx(got["logit_bias"]["42"].as_f64().unwrap(), 1.5));
+}
+
+#[test]
+fn child_chat_body_sends_temperature_as_the_double_it_was_given() {
+    // The sampling numbers are `f64` (`generate.rs`): a request builder that
+    // cast one through `f32` would put 0.10000000149011612 on the wire.
+    let mut req = chat_req();
+    req.sampling = Sampling {
+        temperature: Some(0.1),
+        ..Sampling::default()
+    };
+    let (_, body) = child_chat_body("m", &req).expect("valid body");
+    let body: Value = serde_json::from_str(&body).expect("body is JSON");
+    assert_eq!(body["temperature"], serde_json::json!(0.1));
 }
 
 #[test]
@@ -311,11 +325,11 @@ fn child_chat_body_leaves_out_non_finite_numbers() {
     // "unset", so a non-finite field is not sent at all.
     let mut req = chat_req();
     req.sampling = Sampling {
-        temperature: Some(f32::NAN),
-        top_p: Some(f32::INFINITY),
+        temperature: Some(f64::NAN),
+        top_p: Some(f64::INFINITY),
         min_p: Some(0.05),
-        repeat_penalty: Some(f32::NEG_INFINITY),
-        logit_bias: vec![(1, f32::NAN), (2, 1.5)],
+        repeat_penalty: Some(f64::NEG_INFINITY),
+        logit_bias: vec![(1, f64::NAN), (2, 1.5)],
         ..Sampling::default()
     };
     let (_, body) = child_chat_body("m", &req).expect("valid body");
@@ -338,7 +352,7 @@ fn child_chat_body_sends_both_repeat_penalty_names() {
     let got = golden_body();
     // llama.cpp reads `repeat_penalty`, SGLang and vLLM read
     // `repetition_penalty`, and each ignores the other's key.
-    assert!(approx(got["repeat_penalty"].as_f64().unwrap(), f64::from(1.1f32)));
+    assert!(approx(got["repeat_penalty"].as_f64().unwrap(), 1.1));
     assert_eq!(
         got["repeat_penalty"], got["repetition_penalty"],
         "one value under both names"

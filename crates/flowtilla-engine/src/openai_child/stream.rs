@@ -438,7 +438,7 @@ fn put(body: &mut Map<String, Value>, key: &str, value: Value) {
 /// JSON `null` (`serde_json`'s rule for a non-finite float), which the engines
 /// reject or misread as "the default is `null`", so it is left out as though it
 /// were not set at all.
-fn put_finite(body: &mut Map<String, Value>, key: &str, value: Option<f32>) {
+fn put_finite(body: &mut Map<String, Value>, key: &str, value: Option<f64>) {
     if let Some(v) = value.filter(|v| v.is_finite()) {
         put(body, key, json!(v));
     }
