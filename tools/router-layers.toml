@@ -63,8 +63,14 @@ holds = ["core", "bounds", "holds"]
 "holds::state" = ["core", "holds"]
 # Task 10a (plan §6): `ram` is the core half of the RAM guard and `ram_store`
 # its pure text/table half; the guard merges into and warns about the ledger
-# through it, which is the whole reason the pair exists.
-ram = ["core", "bounds", "ram_store"]
+# through it, which is the whole reason the pair exists. Task 10b split `ram`
+# into its needs and its room making once the guard landed and the file outgrew
+# ~400 lines: the needs half reaches the ledger through `ram_store`, and the room
+# half reaches the needs (in-memory first, then saved, R4.6 step 2) through the
+# `ram` root and nothing else.
+ram = ["core", "bounds", "ram", "ram_store"]
+"ram::needs" = ["core", "bounds", "ram_store"]
+"ram::room" = ["core", "bounds", "ram"]
 ram_store = ["core", "bounds"]
 park = ["core", "bounds"]
 sleep = ["core", "bounds"]

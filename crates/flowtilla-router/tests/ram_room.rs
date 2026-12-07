@@ -1,0 +1,1111 @@
+//! Room making (R4.6), the RAM floor (R4.7) and the periodic floor guard
+//! (R4.8, R4.9) with `RamShort`'s outcome text (R4.10) - `docs/plan.md` §6,
+//! task 10b.
+//!
+//! Ported from `basalt-ram-room` `serve/tests/test_parking.py` at Core level.
+//! The translation of that fixture's machinery:
+//!
+//! * "the model is parked holding N" is a `Parked` replica and the cache's book
+//!   (the bookkeeping of rule R3.2 is task 11a's; the rig writes both, so the
+//!   invariant checker is never told a lie);
+//! * "the request loads the model" is the state the swap's claim leaves behind -
+//!   a `Loading` replica whose `kind` is `Weights` (S1 step 3) - because the room
+//!   decision runs *before* the engine start effect goes out (S1 step 7).
+//!   `ram::make_room` is called directly here: wiring it into the swap is the
+//!   integration's task, not this one;
+//! * `mock.patch("serve.router.available_ram_mib", ...)` is the `available_mib`
+//!   argument: the figure the loop re-reads after an evict, which the Python fakes
+//!   by counting the `evict` events it has already seen;
+//! * "the parked model was ended" is the `Effect::StartOp` of kind `Evict`, and
+//!   "the engine never started" is the absence of any refusal: this task emits no
+//!   engine start at all (the swap emits it on `Room::Go`), so a test that expects
+//!   no start asserts that no effect names a replica at all;
+//! * `self.router.guard_once()` is [`ram::guard_once`] and the guard's beat is the
+//!   core's [`Event::Tick`] (`ram::on_tick`, rule R4.8).
+//!
+//! What the Python reads back from `/v1/models` rows or from a `parked()` list of
+//! cache keys - the books an ended parked model leaves are task 11a's - is read
+//! here on the evict effects, which is what this task decides.
+
+#![allow(
+    clippy::doc_markdown,
+    clippy::expect_used,
+    clippy::items_after_test_module,
+    clippy::unwrap_used
+)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+use flowtilla_hw::hardware::Snapshot;
+use flowtilla_router::bounds::GUARD_BEAT_S;
+use flowtilla_router::core::state::{Config, Model, Placement, Replica};
+use flowtilla_router::core::types::{
+    Effect, Event, LoadKind, ModelId, Need, Op, OpId, OpKind, Outcome, PlacementId, RamNeedKey, ReplicaId, ReplicaState,
+};
+use flowtilla_router::driver::Driver;
+use flowtilla_router::{ram, ram_store};
+
+// ----------------------------------------------------------------- rig ----
+
+/// The `Parking` fixture: one engine per model, a model cache and a RAM floor, plus
+/// two placements for the model that needs them (R4.1's per-placement needs are
+/// exactly what the room is made for).
+struct Rig {
+    driver: Driver,
+    by_name: BTreeMap<&'static str, (ModelId, ReplicaId)>,
+    name_of: BTreeMap<ReplicaId, &'static str>,
+    /// Every effect `make_room`, the guard and the driver emitted, in order: the
+    /// Python's `self.events` and `self.out` in one place.
+    seen: Vec<Effect>,
+}
+
+impl Rig {
+    /// `Parking::setUp` with the given cache budget (0 is off, as `Router` with no
+    /// cache) and RAM floor.
+    fn new(cache_mib: u64, floor_mib: u64, names: &[&'static str]) -> Self {
+        let mut rig = Self {
+            driver: Driver::new(Config {
+                cache_mib,
+                ram_floor_mib: floor_mib,
+                ..Config::default()
+            }),
+            by_name: BTreeMap::new(),
+            name_of: BTreeMap::new(),
+            seen: Vec::new(),
+        };
+        for name in names {
+            rig.add_model(name);
+        }
+        rig
+    }
+
+    /// A cold engine of `model`, named after its model.
+    fn cold(&mut self, model: ModelId, name: &'static str) -> ReplicaId {
+        let core = self.driver.core_mut();
+        let replica = core.next_replica();
+        core.replicas.insert(
+            replica,
+            Replica {
+                model,
+                state: ReplicaState::Cold,
+                ram_need: Need::Unmeasured,
+                size_bytes: None,
+                cards: None,
+            },
+        );
+        self.name_of.insert(replica, name);
+        replica
+    }
+
+    fn add_model(&mut self, name: &'static str) -> (ModelId, ReplicaId) {
+        let model = self.driver.core_mut().next_model();
+        let replica = self.cold(model, name);
+        self.driver.core_mut().models.insert(
+            model,
+            Model {
+                name: name.to_string(),
+                pool: false,
+                replicas: vec![replica],
+                placements: Vec::new(),
+                active: None,
+                external_sleep: false,
+                last_request_at: None,
+            },
+        );
+        self.by_name.insert(name, (model, replica));
+        (model, replica)
+    }
+
+    /// A second engine on `name`, which makes the model a pool: its replicas load
+    /// as one model and their needs add up (R4.6's `replicas_for`).
+    fn add_replica(&mut self, name: &'static str) -> ReplicaId {
+        let (model, _) = self.id(name);
+        let replica = self.cold(model, name);
+        let core = self.driver.core_mut();
+        let entry = core.models.get_mut(&model).expect("the model");
+        entry.replicas.push(replica);
+        entry.pool = true;
+        replica
+    }
+
+    /// Two placements on one card each, the first one active (R1.7's written order).
+    fn add_placements(&mut self, name: &'static str, cards: &[u32]) -> Vec<PlacementId> {
+        let (model, _) = self.id(name);
+        let core = self.driver.core_mut();
+        let ids: Vec<PlacementId> = cards.iter().map(|_| core.next_placement()).collect();
+        for (id, card) in ids.iter().zip(cards) {
+            core.placements.insert(
+                *id,
+                Placement {
+                    group: 0,
+                    cards: Some(BTreeSet::from([*card])),
+                    gpu_mode: None,
+                },
+            );
+        }
+        let entry = core.models.get_mut(&model).expect("the model");
+        entry.placements.clone_from(&ids);
+        entry.active = ids.first().copied();
+        ids
+    }
+
+    /// Stand a placed replica on one of its placements, as `_place` and `use` do.
+    fn use_placement(&mut self, name: &'static str, placement: PlacementId) {
+        let (model, replica) = self.id(name);
+        let state = {
+            let core = self.driver.core_mut();
+            core.models.get_mut(&model).expect("the model").active = Some(placement);
+            core.replicas.get_mut(&replica).expect("the replica").state.clone()
+        };
+        if let ReplicaState::Loading {
+            op,
+            generation,
+            pid,
+            kind,
+            ..
+        } = state
+        {
+            self.driver
+                .core_mut()
+                .replicas
+                .get_mut(&replica)
+                .expect("the replica")
+                .state = ReplicaState::Loading {
+                op,
+                placement: Some(placement),
+                generation,
+                pid,
+                kind,
+            };
+        }
+    }
+
+    fn id(&self, name: &'static str) -> (ModelId, ReplicaId) {
+        self.by_name[name]
+    }
+
+    fn replica(&self, name: &'static str) -> ReplicaId {
+        self.id(name).1
+    }
+
+    /// `self.chat(name)`'s end state: the model is loaded (T12).
+    fn resident(&mut self, name: &'static str) {
+        let (model, replica) = self.id(name);
+        let core = self.driver.core_mut();
+        let generation = core.next_generation();
+        core.replicas.get_mut(&replica).expect("the replica").state = ReplicaState::Resident {
+            placement: None,
+            generation,
+            pid: Some(400 + u32::try_from(replica.0).expect("a small id")),
+            draining: None,
+            drain_deadline: None,
+        };
+        if !core.residents.contains(&model) {
+            core.residents.push(model);
+            core.current = Some(model);
+        }
+    }
+
+    /// Its engine died and nothing has restarted it (the state `ProcessExited`
+    /// leaves, F2): the model is no longer a resident.
+    fn engine_died(&mut self, name: &'static str) {
+        let (model, replica) = self.id(name);
+        let core = self.driver.core_mut();
+        core.replicas.get_mut(&replica).expect("the replica").state = ReplicaState::Cold;
+        core.residents.retain(|resident| *resident != model);
+        if core.current == Some(model) {
+            core.current = core.residents.last().copied();
+        }
+    }
+
+    /// `self.router._park(svc)`: in the cache, holding `held_mib`, most recently
+    /// used (R3.1, R3.2).
+    fn park(&mut self, name: &'static str, held_mib: u64) {
+        let (_model, replica) = self.id(name);
+        self.park_replica(replica, held_mib);
+    }
+
+    fn park_replica(&mut self, replica: ReplicaId, held_mib: u64) {
+        let core = self.driver.core_mut();
+        let generation = core.next_generation();
+        core.replicas.get_mut(&replica).expect("the replica").state = ReplicaState::Parked {
+            placement: None,
+            generation,
+            held_mib,
+        };
+        core.cache.add(replica, held_mib);
+    }
+
+    /// Take a parked replica out of the cache without waking it yet, as the swap's
+    /// claim does (S1 step 2) - the figure it held is then lost to the core, which
+    /// is why `make_room` is *given* the credit (R4.6 step 3).
+    fn wake_claim(&mut self, name: &'static str) -> OpId {
+        let replica = self.replica(name);
+        self.driver.core_mut().cache.take(&replica);
+        self.claim_replica(replica, OpKind::Wake)
+    }
+
+    /// The state the swap's claim leaves behind for a weights load (S1 step 3,
+    /// `LoadKind::Weights`): what `make_room` reads at S1 step 7, before the start
+    /// effect goes out.
+    fn claim_weights(&mut self, name: &'static str) -> OpId {
+        let replica = self.replica(name);
+        self.claim_replica(replica, OpKind::Load)
+    }
+
+    fn claim_replica(&mut self, replica: ReplicaId, kind: OpKind) -> OpId {
+        let now = self.driver.now();
+        let core = self.driver.core_mut();
+        // The engine this replica had before: its op is gone, as the report that
+        // ended it would have taken it.
+        if let Some(old) = crate_op_of(&core.replicas.get(&replica).expect("the replica").state) {
+            core.ops.remove(&old);
+        }
+        let op = core.next_op();
+        let generation = core.next_generation();
+        core.ops.insert(
+            op,
+            Op {
+                target: replica,
+                kind,
+                deadline: now + Duration::from_secs(3600),
+            },
+        );
+        core.replicas.get_mut(&replica).expect("the replica").state = if kind == OpKind::Load {
+            ReplicaState::Loading {
+                op,
+                placement: None,
+                generation,
+                pid: None,
+                kind: LoadKind::Weights,
+            }
+        } else {
+            ReplicaState::Waking {
+                op,
+                placement: None,
+                generation,
+            }
+        };
+        op
+    }
+
+    /// The load's measurement (R4.3): the need on the placement it loaded on (R4.1).
+    fn measured(&mut self, name: &'static str, need_mib: u64) {
+        let replica = self.replica(name);
+        self.measured_on(replica, need_mib);
+    }
+
+    fn measured_on(&mut self, replica: ReplicaId, need_mib: u64) {
+        ram::on_load_measured(self.driver.core_mut(), replica, Some(need_mib));
+    }
+
+    /// The need a previous start left in the ledger under this key (R4.4).
+    fn saved(&mut self, key: &RamNeedKey, need_mib: u64) {
+        self.driver.core_mut().ram_needs.ledger.insert(key.clone(), need_mib);
+    }
+
+    /// A reading of the machine, through the core's own door (R4.6 step 4).
+    fn reading(&mut self, available_mib: Option<u64>) {
+        let snapshot = Snapshot {
+            taken_at: self.driver.now(),
+            cards: Vec::new(),
+            available_ram_mib: available_mib,
+        };
+        let effects = self.driver.step(Event::Hw(snapshot));
+        self.seen.extend(effects);
+    }
+
+    /// `Router._make_room(svc)`: the decision for `name`'s load on this reading,
+    /// crediting `credit_mib` (R4.6 step 3's `_waking`).
+    fn make_room(
+        &mut self,
+        name: &'static str,
+        keys: &[(ReplicaId, RamNeedKey)],
+        credit_mib: u64,
+        available_mib: Option<u64>,
+    ) -> ram::Room {
+        let (model, _) = self.id(name);
+        let now = self.driver.now();
+        let (room, effects) = ram::make_room(self.driver.core_mut(), model, keys, credit_mib, available_mib, now);
+        self.seen.extend(effects);
+        self.driver.assert_invariants();
+        room
+    }
+
+    /// `Router.guard_once()`.
+    fn guard_once(&mut self, available_mib: Option<u64>) -> Vec<Effect> {
+        let now = self.driver.now();
+        let effects = ram::guard_once(self.driver.core_mut(), available_mib, now);
+        self.seen.extend(effects.iter().cloned());
+        self.driver.assert_invariants();
+        effects
+    }
+
+    /// The guard's beat: a `Tick` (R4.8).
+    fn beat(&mut self) -> Vec<Effect> {
+        let effects = self.driver.step(Event::Tick);
+        self.seen.extend(effects.iter().cloned());
+        effects
+    }
+
+    fn state_of(&self, replica: ReplicaId) -> ReplicaState {
+        self.driver.core().replicas[&replica].state.clone()
+    }
+
+    /// The models an `Evict` start op named, in the order the effects came (the
+    /// Python's `[e for e in self.events if e[0] == "evict"]`).
+    fn evicted(&self) -> Vec<&'static str> {
+        self.seen
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::StartOp { replica, kind, .. } if *kind == OpKind::Evict => Some(self.name_of[replica]),
+                Effect::Reply(_)
+                | Effect::StartOp { .. }
+                | Effect::Kill { .. }
+                | Effect::PersistRamNeeds
+                | Effect::ReadRam
+                | Effect::Log { .. } => None,
+            })
+            .collect()
+    }
+
+    /// Every effect that asks for an engine operation, of any kind (the Python's
+    /// `start`, `end` and `evict` events together).
+    fn engine_ops(&self) -> usize {
+        self.seen
+            .iter()
+            .filter(|effect| matches!(effect, Effect::StartOp { .. }))
+            .count()
+    }
+
+    /// The `Log` lines, joined (the Python's `self.out.getvalue()`).
+    fn log(&self) -> String {
+        self.seen
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Log { line } => Some(format!("{line}\n")),
+                Effect::Reply(_)
+                | Effect::StartOp { .. }
+                | Effect::Kill { .. }
+                | Effect::PersistRamNeeds
+                | Effect::ReadRam => None,
+            })
+            .collect()
+    }
+
+    /// The parked models, least recently used first (the Python's `parked()`); an
+    /// evicted one leaves the books when its op answers, which is task 11a's.
+    fn parked(&self) -> Vec<&'static str> {
+        let books = self.driver.core().cache.keys();
+        books.into_iter().map(|r| self.name_of[r]).collect()
+    }
+}
+
+/// The op a state carries, so the rig can drop it when it claims another one.
+fn crate_op_of(state: &ReplicaState) -> Option<OpId> {
+    match state {
+        ReplicaState::Loading { op, .. }
+        | ReplicaState::Waking { op, .. }
+        | ReplicaState::Parking { op, .. }
+        | ReplicaState::Sleeping { op, .. }
+        | ReplicaState::Unloading { op, .. } => Some(*op),
+        ReplicaState::Cold
+        | ReplicaState::Resident { .. }
+        | ReplicaState::Parked { .. }
+        | ReplicaState::Asleep { .. }
+        | ReplicaState::Exiting { .. }
+        | ReplicaState::Killing { .. }
+        | ReplicaState::Stuck { .. } => None,
+    }
+}
+
+/// A ledger key as the actor builds it for a load's pack (R4.4).
+fn ledger_key(pack: &str, size_bytes: u64, cards: &[u32], flags: &[&str]) -> RamNeedKey {
+    let words: Vec<String> = flags.iter().map(|flag| (*flag).to_string()).collect();
+    let cards = cards.iter().copied().collect::<BTreeSet<u32>>();
+    ram_store::ledger_key(pack, size_bytes, &cards, &words)
+}
+
+// ---------------------------------------------------- making room (R4.6) ----
+
+/// Python: `tests/test_parking.py::MakeRoom::test_a_load_ends_parked_models_least_recently_first_to_make_room`
+/// adapted: the ending itself and the cache book of an ended parked model are task
+/// 11a's `park::on_op_done`, so "C stays parked" is read on the effects (C is never
+/// named) and on the books (C is still in them, the evicts unanswered).
+#[test]
+fn a_load_ends_parked_models_least_recently_first_to_make_room() {
+    let mut rig = Rig::new(100_000, 3072, &["A", "B", "C", "D"]);
+    for name in ["A", "B", "C"] {
+        rig.resident(name);
+        rig.park(name, 30_000);
+    }
+    rig.claim_weights("D");
+    rig.measured("D", 60_000);
+
+    // 40000 available: ending A and B can make room, so the least used goes.
+    let room = rig.make_room("D", &[], 0, Some(40_000));
+    assert!(
+        matches!(room, ram::Room::Evict { replica, .. } if replica == rig.replica("A")),
+        "{room:?}"
+    );
+    // Ending A freed its RAM, and more: still short, so B goes next.
+    let room = rig.make_room("D", &[], 0, Some(55_000));
+    assert!(
+        matches!(room, ram::Room::Evict { replica, .. } if replica == rig.replica("B")),
+        "{room:?}"
+    );
+    // A and B freed enough: the loop stops and C is left alone.
+    assert_eq!(rig.make_room("D", &[], 0, Some(70_000)), ram::Room::Go);
+
+    assert_eq!(
+        rig.evicted(),
+        vec!["A", "B"],
+        "least recently first, and only as many as needed"
+    );
+    assert_eq!(rig.parked(), vec!["A", "B", "C"]);
+    assert!(
+        rig.log()
+            .contains("parked A ended to make room for D (needs 60000 MiB, 40000 MiB available)"),
+        "{}",
+        rig.log()
+    );
+    assert!(
+        rig.log()
+            .contains("parked B ended to make room for D (needs 60000 MiB, 55000 MiB available)"),
+        "{}",
+        rig.log()
+    );
+    // Every evict is followed by the re-read the loop decides on (R4.6 step 4).
+    let reads = rig.seen.iter().filter(|effect| **effect == Effect::ReadRam).count();
+    assert_eq!(reads, 2, "the loop re-reads the RAM after every evict");
+}
+
+/// Python: `tests/test_parking.py::MakeRoom::test_a_load_stops_ending_parked_models_once_the_ram_fits`
+#[test]
+fn a_load_stops_ending_parked_models_once_the_ram_fits() {
+    let mut rig = Rig::new(100_000, 3072, &["A", "B", "C", "D"]);
+    for name in ["A", "B", "C"] {
+        rig.resident(name);
+        rig.park(name, 30_000);
+    }
+    rig.claim_weights("D");
+    rig.measured("D", 60_000);
+
+    assert!(matches!(
+        rig.make_room("D", &[], 0, Some(40_000)),
+        ram::Room::Evict { .. }
+    ));
+    // Ending A freed all of its 30000: the need fits above the floor, so nothing
+    // else ends.
+    assert_eq!(rig.make_room("D", &[], 0, Some(70_000)), ram::Room::Go);
+
+    assert_eq!(rig.evicted(), vec!["A"]);
+    assert!(
+        rig.log()
+            .contains("parked A ended to make room for D (needs 60000 MiB, 40000 MiB available)"),
+        "{}",
+        rig.log()
+    );
+}
+
+/// Python: `tests/test_parking.py::MakeRoom::test_a_load_with_enough_ram_ends_nothing_parked`
+#[test]
+fn a_load_with_enough_ram_ends_nothing_parked() {
+    let mut rig = Rig::new(100_000, 3072, &["A", "B", "C", "D"]);
+    for name in ["A", "B", "C"] {
+        rig.resident(name);
+        rig.park(name, 3_000);
+    }
+    rig.claim_weights("D");
+    rig.measured("D", 60_000);
+
+    assert_eq!(rig.make_room("D", &[], 0, Some(100_000)), ram::Room::Go);
+    assert_eq!(rig.engine_ops(), 0, "{}", rig.log());
+    assert_eq!(rig.parked(), vec!["A", "B", "C"]);
+    assert!(rig.seen.is_empty(), "a load that fits emits nothing: {:?}", rig.seen);
+}
+
+/// Python: `tests/test_parking.py::MakeRoom::test_a_load_with_no_measured_need_ends_nothing_parked`
+#[test]
+fn a_load_with_no_measured_need_ends_nothing_parked() {
+    let mut rig = Rig::new(10_000, 3072, &["A", "B", "C", "D"]);
+    for name in ["A", "B", "C"] {
+        rig.resident(name);
+        rig.park(name, 3_000);
+    }
+    // D is loading and nothing has measured it: no known need, so nothing is
+    // refused and nothing is ended (R4.6 step 2).
+    rig.claim_weights("D");
+
+    assert_eq!(rig.make_room("D", &[], 0, Some(40_000)), ram::Room::Go);
+    assert_eq!(rig.engine_ops(), 0, "{}", rig.log());
+    assert_eq!(rig.parked(), vec!["A", "B", "C"]);
+}
+
+/// Python: `tests/test_parking.py::MakeRoom::test_a_wake_ends_no_parked_model_and_remeasures_nothing`
+/// adapted: a wake is not a weights load (R4.2), so with a need bigger than the RAM
+/// at hand and every reason to refuse, the wake is let through and its need is left
+/// exactly as it was.
+#[test]
+fn a_wake_ends_no_parked_model_and_remeasures_nothing() {
+    let mut rig = Rig::new(10_000, 3072, &["A", "B", "C", "D"]);
+    rig.resident("D");
+    rig.measured("D", 60_000);
+    for name in ["A", "B", "C"] {
+        rig.resident(name);
+        rig.park(name, 3_000);
+    }
+    // D is swapped back to: its parked copy wakes, holding more RAM than the need it
+    // measured - a wake neither raises the need nor ends anything.
+    rig.wake_claim("D");
+
+    assert_eq!(rig.make_room("D", &[], 3_000, Some(40_000)), ram::Room::Go);
+    assert_eq!(rig.engine_ops(), 0, "{}", rig.log());
+    assert_eq!(ram::measured_need(rig.driver.core(), rig.replica("D")), Some(60_000));
+    assert_eq!(rig.parked(), vec!["A", "B", "C"]);
+    assert!(matches!(rig.state_of(rig.replica("D")), ReplicaState::Waking { .. }));
+}
+
+/// Python: `tests/test_parking.py::MakeRoom::test_a_parked_model_survives_a_swap_whose_old_model_ends_and_frees_its_ram`
+/// adapted: the swap ending its old model is task 5b's, and the RAM it frees shows
+/// up in the reading taken after it - which is what the Python's `available()`
+/// counts with `("end", "B") in self.events`.
+#[test]
+fn a_parked_model_survives_a_swap_whose_old_model_ends_and_frees_its_ram() {
+    let mut rig = Rig::new(10_000, 3072, &["A", "B", "D"]);
+    rig.resident("A");
+    rig.park("A", 3_000);
+    rig.resident("B");
+    rig.measured("B", 60_000);
+    rig.claim_weights("D");
+    rig.measured("D", 50_000);
+
+    // The swap's old model has not ended yet: its 60000 MiB are still held, and
+    // ending A could never fit 50000 - so the load is refused having ended nothing,
+    // and A survives.
+    assert!(
+        matches!(rig.make_room("D", &[], 0, Some(20_000)), ram::Room::Refuse { .. }),
+        "the RAM the swap's old model still holds is not room"
+    );
+    assert_eq!(
+        rig.evicted(),
+        Vec::<&'static str>::new(),
+        "nothing was ended: A survives the swap"
+    );
+
+    // Its engine ended, and the same decision on the fresh reading loads D.
+    rig.engine_died("B");
+    assert_eq!(rig.make_room("D", &[], 0, Some(80_000)), ram::Room::Go);
+    assert_eq!(
+        rig.evicted(),
+        Vec::<&'static str>::new(),
+        "nothing was ended: {}",
+        rig.log()
+    );
+    assert_eq!(rig.parked(), vec!["A"]);
+}
+
+/// Python: `tests/test_parking.py::MakeRoom::test_a_placed_model_makes_room_for_the_need_of_the_placement_it_loads_on`
+/// adapted: the room half of that test - its need bookkeeping is ported in
+/// `ram_needs.rs` - because the room is made for the need of the placement that
+/// loads, not for the most the model ever needed on another one.
+#[test]
+fn a_placed_model_makes_room_for_the_need_of_the_placement_it_loads_on() {
+    let mut rig = Rig::new(100_000, 3072, &["A", "B", "C", "D"]);
+    for name in ["A", "B", "C"] {
+        rig.resident(name);
+        rig.park(name, 30_000);
+    }
+    let placements = rig.add_placements("D", &[0, 1]);
+    // D loads on its first placement and measures it, then on the second one.
+    rig.claim_weights("D");
+    rig.measured("D", 3_000);
+    rig.use_placement("D", placements[1]);
+    rig.measured("D", 40_000);
+
+    // On the first placement 3000 fits in 8000: nothing ends.
+    rig.use_placement("D", placements[0]);
+    rig.claim_weights("D");
+    assert_eq!(rig.make_room("D", &[], 0, Some(8_000)), ram::Room::Go);
+    assert_eq!(
+        rig.evicted(),
+        Vec::<&'static str>::new(),
+        "nothing was ended: {}",
+        rig.log()
+    );
+
+    // On the second placement 40000 does not fit: the least used ends.
+    rig.use_placement("D", placements[1]);
+    rig.claim_weights("D");
+    assert!(matches!(
+        rig.make_room("D", &[], 0, Some(8_000)),
+        ram::Room::Evict { .. }
+    ));
+    assert_eq!(rig.make_room("D", &[], 0, Some(48_000)), ram::Room::Go);
+    assert!(
+        rig.log()
+            .contains("parked A ended to make room for D (needs 40000 MiB, 8000 MiB available)"),
+        "{}",
+        rig.log()
+    );
+    assert_eq!(rig.evicted(), vec!["A"]);
+}
+
+/// Python: `tests/test_parking.py::MakeRoom::test_a_load_that_cannot_fit_is_refused_before_any_parked_model_is_ended`
+/// adapted: the 503 body is the API's (R4.10); what is pinned is the refusal, its
+/// text and that nothing at all was emitted before it. The worker living and a
+/// later request loading is the same decision on a better reading.
+#[test]
+fn a_load_that_cannot_fit_is_refused_before_any_parked_model_is_ended() {
+    let mut rig = Rig::new(10_000, 3072, &["A", "D"]);
+    rig.resident("A");
+    rig.park("A", 3_000);
+    rig.claim_weights("D");
+    rig.measured("D", 60_000);
+
+    let error = match rig.make_room("D", &[], 0, Some(40_000)) {
+        ram::Room::Refuse { error } => error,
+        other @ (ram::Room::Go | ram::Room::Evict { .. }) => panic!("expected a refusal, got {other:?}"),
+    };
+    // Ending A's 3000 could never have fitted 60000: it was not ended.
+    assert_eq!(rig.evicted(), Vec::<&'static str>::new());
+    assert_eq!(rig.engine_ops(), 0, "nothing was started or ended");
+    assert_eq!(
+        format!("D {error}"),
+        "D needs 60000 MiB of RAM, 40000 MiB available (floor 3072 MiB): not loaded"
+    );
+    assert_eq!(
+        error,
+        Outcome::RamShort {
+            need_mib: 60_000,
+            available_mib: 40_000,
+            floor_mib: 3072,
+        }
+    );
+    assert!(
+        rig.seen.iter().all(|effect| *effect != Effect::ReadRam),
+        "a refusal reads nothing back: {:?}",
+        rig.seen
+    );
+
+    // The worker lives: a later request on a machine with room loads.
+    assert_eq!(rig.make_room("D", &[], 0, Some(100_000)), ram::Room::Go);
+}
+
+/// Python: adapted: `MakeRoom::test_a_load_that_cannot_fit_is_refused_before_any_parked_model_is_ended`
+/// and rule R4.6 step 5's other half: the evicting can start and still run short on
+/// the re-read, and the refusal then names the last reading, not the first.
+#[test]
+fn a_refusal_after_a_partial_evict_names_the_reading_that_fell_short() {
+    let mut rig = Rig::new(100_000, 3072, &["A", "B", "D"]);
+    rig.resident("A");
+    rig.park("A", 30_000);
+    rig.resident("B");
+    rig.park("B", 30_000);
+    rig.claim_weights("D");
+    rig.measured("D", 60_000);
+
+    // Ending both parked copies could fit it, so A ends first...
+    assert!(matches!(
+        rig.make_room("D", &[], 0, Some(40_000)),
+        ram::Room::Evict { .. }
+    ));
+    // ... and the re-read falls short of the sum: the load is refused on 9000.
+    let error = match rig.make_room("D", &[], 0, Some(9_000)) {
+        ram::Room::Refuse { error } => error,
+        other @ (ram::Room::Go | ram::Room::Evict { .. }) => panic!("expected a refusal, got {other:?}"),
+    };
+    assert_eq!(
+        format!("D {error}"),
+        "D needs 60000 MiB of RAM, 9000 MiB available (floor 3072 MiB): not loaded"
+    );
+    // Only what was already decided is ended: B stays parked.
+    assert_eq!(rig.evicted(), vec!["A"]);
+}
+
+/// Python: `tests/test_parking.py::Off::test_a_load_that_cannot_fit_is_refused_without_a_cache`
+/// adapted: that router has no cache and no floor (`ram_floor_mib` 0, as one built
+/// without `set_ram_floor`), and there is no HTTP body.
+#[test]
+fn a_load_that_cannot_fit_is_refused_without_a_cache() {
+    let mut rig = Rig::new(0, 0, &["A", "B"]);
+    rig.resident("A");
+    rig.claim_weights("B");
+    rig.measured("B", 60_000);
+
+    let error = match rig.make_room("B", &[], 0, Some(40_000)) {
+        ram::Room::Refuse { error } => error,
+        other @ (ram::Room::Go | ram::Room::Evict { .. }) => panic!("expected a refusal, got {other:?}"),
+    };
+    assert_eq!(
+        format!("B {error}"),
+        "B needs 60000 MiB of RAM, 40000 MiB available (floor 0 MiB): not loaded"
+    );
+    assert_eq!(rig.engine_ops(), 0, "no engine started, ended or evicted");
+    assert_eq!(
+        rig.parked(),
+        Vec::<&'static str>::new(),
+        "with the cache off nothing is parked"
+    );
+}
+
+/// Python: adapted: rule R4.6 step 2's order: the in-memory need wins over the saved
+/// one, and a replica nothing measured adds nothing to the sum a load is refused or
+/// let through on.
+#[test]
+fn the_in_memory_need_wins_and_an_unmeasured_replica_adds_nothing() {
+    let mut rig = Rig::new(0, 3072, &["E"]);
+    let second = rig.add_replica("E");
+    let (_model, primary) = rig.id("E");
+    let measured = ledger_key("/packs/E.basalt", 1024, &[0], &[]);
+    let unmeasured = ledger_key("/packs/E.basalt", 2048, &[0], &[]);
+    rig.saved(&measured, 900_000);
+    rig.claim_replica(primary, OpKind::Load);
+    rig.claim_replica(second, OpKind::Load);
+    // The primary measured 4000 this run, so the 900000 its key holds is not read;
+    // the second replica measured nothing and nothing is saved under its key.
+    rig.measured_on(primary, 4_000);
+    let keys = [(primary, measured.clone()), (second, unmeasured)];
+
+    // The sum is the primary's 4000, so 7100 - 4000 is above the floor. On the
+    // 904000 the keys could add up to this would be a refusal.
+    assert_eq!(rig.make_room("E", &keys, 0, Some(7_100)), ram::Room::Go);
+    // And 4000 - not 904000 - is what refuses it when the RAM is short.
+    let error = match rig.make_room("E", &keys, 0, Some(5_000)) {
+        ram::Room::Refuse { error } => error,
+        other @ (ram::Room::Go | ram::Room::Evict { .. }) => panic!("expected a refusal, got {other:?}"),
+    };
+    assert_eq!(
+        error,
+        Outcome::RamShort {
+            need_mib: 4_000,
+            available_mib: 5_000,
+            floor_mib: 3072,
+        }
+    );
+}
+
+// ----------------------------------------------------- the pool sum (R4.6) ----
+
+/// Python: `tests/test_parking.py::MakeRoomPool::test_a_pool_makes_room_for_the_sum_of_its_replicas_needs`
+#[test]
+fn a_pool_makes_room_for_the_sum_of_its_replicas_needs() {
+    let mut rig = Rig::new(100_000, 3072, &["A", "B", "C", "E"]);
+    for name in ["A", "B", "C"] {
+        rig.resident(name);
+        rig.park(name, 30_000);
+    }
+    let second = rig.add_replica("E");
+    let (e_model, primary) = rig.id("E");
+    // E's two replicas load one after another, after one make room for both.
+    rig.claim_replica(primary, OpKind::Load);
+    rig.claim_replica(second, OpKind::Load);
+    rig.measured_on(primary, 30_000);
+    rig.measured_on(second, 30_000);
+    assert_eq!(rig.driver.core().models[&e_model].replicas.len(), 2);
+
+    assert!(matches!(
+        rig.make_room("E", &[], 0, Some(40_000)),
+        ram::Room::Evict { .. }
+    ));
+    assert!(matches!(
+        rig.make_room("E", &[], 0, Some(52_000)),
+        ram::Room::Evict { .. }
+    ));
+    assert_eq!(rig.make_room("E", &[], 0, Some(64_000)), ram::Room::Go);
+
+    assert_eq!(rig.evicted(), vec!["A", "B"]);
+    assert!(
+        rig.log()
+            .contains("parked A ended to make room for E (needs 60000 MiB, 40000 MiB available)"),
+        "{}",
+        rig.log()
+    );
+    assert!(
+        rig.log()
+            .contains("parked B ended to make room for E (needs 60000 MiB, 52000 MiB available)"),
+        "{}",
+        rig.log()
+    );
+}
+
+/// Python: `tests/test_parking.py::MakeRoomPool::test_a_pool_credits_the_ram_its_parked_replica_s_wake_will_free`
+/// adapted: the credit is what `make_room` is *given* (R4.6 step 3's `_waking`),
+/// because the swap's claim takes the parked copy out of the books and the core
+/// keeps no figure for what it held.
+#[test]
+fn a_pool_credits_the_ram_its_parked_replica_s_wake_will_free() {
+    let mut rig = Rig::new(10_000, 3072, &["A", "B", "E"]);
+    let second = rig.add_replica("E");
+    let (_e_model, primary) = rig.id("E");
+    rig.resident("A");
+    rig.park("A", 2_000);
+    rig.resident("B");
+    // E's first replica is parked holding 3000 and wakes; its second one loads
+    // weights and adds 5000.
+    rig.park_replica(second, 3_000);
+    rig.claim_replica(second, OpKind::Wake);
+    rig.claim_replica(primary, OpKind::Load);
+    rig.measured_on(primary, 5_000);
+
+    // Without the wake's 3000 the load cannot fit and A would have to go for
+    // nothing: with it, 4000 + 2000 (A) + 3000 - 5000 is above the floor.
+    assert!(matches!(
+        rig.make_room("E", &[], 3_000, Some(4_000)),
+        ram::Room::Evict { .. }
+    ));
+    assert_eq!(rig.make_room("E", &[], 3_000, Some(6_000)), ram::Room::Go);
+    assert_eq!(rig.evicted(), vec!["A"], "ending A plus the wake's RAM is enough");
+    assert!(matches!(rig.state_of(second), ReplicaState::Waking { .. }));
+}
+
+/// Python: `tests/test_parking.py::MakeRoom::test_a_wake_is_never_refused_for_ram`
+/// adapted: the estimate half is ported in `ram_needs.rs`; what is pinned here is
+/// the refusal half - the very need that refuses a weights load never refuses a
+/// wake, whatever the RAM reads say, and a wake emits nothing at all.
+#[test]
+fn a_wake_is_never_refused_for_ram() {
+    let mut rig = Rig::new(0, 3072, &["A"]);
+    rig.resident("A");
+    rig.measured("A", 110_000);
+
+    // The same figures refuse a weights load outright...
+    rig.claim_weights("A");
+    assert!(matches!(
+        rig.make_room("A", &[], 0, Some(1_000)),
+        ram::Room::Refuse { .. }
+    ));
+    // ... and let a wake through: it moves the state back to VRAM and frees RAM.
+    rig.claim_replica(rig.replica("A"), OpKind::Wake);
+    assert_eq!(rig.make_room("A", &[], 0, Some(1_000)), ram::Room::Go);
+    assert_eq!(rig.engine_ops(), 0, "{}", rig.log());
+}
+
+/// Python: `tests/test_parking.py::OneModel::test_a_current_model_whose_engine_died_restarts_only_if_it_fits`
+/// adapted: one model and no cache, as that fixture (its `Router([svc])` has no
+/// budget); the restart's load is the claimed `Loading` replica, and "the engine
+/// restarted" is the absence of a refusal.
+#[test]
+fn a_current_model_whose_engine_died_restarts_only_if_it_fits() {
+    let mut rig = Rig::new(0, 3072, &["A"]);
+    rig.resident("A");
+    // Its first load measured 500000, and then its engine died.
+    rig.measured("A", 500_000);
+    rig.engine_died("A");
+    rig.claim_weights("A");
+
+    let error = match rig.make_room("A", &[], 0, Some(1_000)) {
+        ram::Room::Refuse { error } => error,
+        other @ (ram::Room::Go | ram::Room::Evict { .. }) => panic!("expected a refusal, got {other:?}"),
+    };
+    assert_eq!(
+        format!("A {error}"),
+        "A needs 500000 MiB of RAM, 1000 MiB available (floor 3072 MiB): not loaded"
+    );
+    assert_eq!(rig.engine_ops(), 0, "the engine never started");
+
+    // It fits now: the engine restarts.
+    assert_eq!(rig.make_room("A", &[], 0, Some(1_000_000)), ram::Room::Go);
+}
+
+/// Python: `tests/test_parking.py::OneModelSaved::test_a_saved_need_that_does_not_fit_refuses_the_load_and_never_starts_the_engine`
+/// adapted: the ledger is the core's slots, filled by `ram::load_ledger` at start
+/// (task 10a), and the load's key is the actor's (R4.4), so the refusal is asked
+/// with the pair.
+#[test]
+fn a_saved_need_that_does_not_fit_refuses_the_load_and_never_starts_the_engine() {
+    let mut rig = Rig::new(0, 3072, &["A"]);
+    let key = ledger_key("/tmp/x/A.basalt", 1024, &[0], &["--resident-experts"]);
+    rig.saved(&key, 1_000_000_000);
+    let replica = rig.replica("A");
+    rig.claim_weights("A");
+
+    let error = match rig.make_room("A", &[(replica, key.clone())], 0, Some(1_000)) {
+        ram::Room::Refuse { error } => error,
+        other @ (ram::Room::Go | ram::Room::Evict { .. }) => {
+            panic!("expected a refusal from the saved need, got {other:?}")
+        }
+    };
+    assert_eq!(
+        format!("A {error}"),
+        "A needs 1000000000 MiB of RAM, 1000 MiB available (floor 3072 MiB): not loaded"
+    );
+    assert_eq!(rig.engine_ops(), 0, "the engine never started");
+
+    // A key the ledger does not know (a changed launch flag, R4.4) is no need, so
+    // nothing refuses the load.
+    let other = ledger_key("/tmp/x/A.basalt", 1024, &[0], &["--no-resident-experts"]);
+    assert_eq!(rig.make_room("A", &[(replica, other)], 0, Some(1_000)), ram::Room::Go);
+}
+
+/// Python: adapted: rule R4.9's `_make_room` half - a RAM figure that cannot be read
+/// makes the room check proceed; nothing is ended and nothing is refused on it. (The
+/// `short_of_ram` half of R4.9 is `unreadable_ram_leaves_the_parked_models_alone`.)
+#[test]
+fn a_load_proceeds_when_the_ram_cannot_be_read() {
+    let mut rig = Rig::new(10_000, 3072, &["A", "D"]);
+    rig.resident("A");
+    rig.park("A", 3_000);
+    rig.claim_weights("D");
+    rig.measured("D", 500_000);
+
+    assert_eq!(
+        rig.make_room("D", &[], 0, None),
+        ram::Room::Go,
+        "no reading, no refusal"
+    );
+    assert_eq!(rig.engine_ops(), 0, "and nothing was ended: {}", rig.log());
+    assert_eq!(rig.parked(), vec!["A"]);
+}
+
+// ------------------------------------------------- the floor guard (R4.8) ----
+
+/// Python: `tests/test_parking.py::Parking::test_low_ram_ends_the_least_recently_used_parked_model`
+/// adapted: the Python's `guard_once()` with a patched `available_ram_mib` is the
+/// same call with the figure in it, and the `unparked ... freed` line it reads comes
+/// from `_evict`, which is task 11a's; what is pinned is which model goes, that the
+/// line says the floor, and that a RAM figure at or above the floor ends nothing.
+#[test]
+fn low_ram_ends_the_least_recently_used_parked_model() {
+    let mut rig = Rig::new(10_000, 3072, &["A", "B", "C"]);
+    for name in ["A", "B", "C"] {
+        rig.resident(name);
+        rig.park(name, 3_000);
+    }
+
+    let effects = rig.guard_once(Some(1_000));
+    assert_eq!(rig.evicted(), vec!["A"], "the least recently used goes first");
+    assert!(
+        rig.log().contains("under the 3072 MiB floor"),
+        "the guard says why: {}",
+        rig.log()
+    );
+    assert_eq!(
+        effects.iter().filter(|e| matches!(e, Effect::StartOp { .. })).count(),
+        1,
+        "at most one: {effects:?}"
+    );
+
+    // The RAM is fine again: the guard ends nothing.
+    let effects = rig.guard_once(Some(50_000));
+    assert!(effects.is_empty(), "{effects:?}");
+    assert_eq!(rig.evicted(), vec!["A"], "and nothing more went");
+}
+
+/// Python: `tests/test_parking.py::Parking::test_low_ram_ends_the_least_recently_used_parked_model`
+/// half of it: a RAM figure that cannot be read guesses nothing (R4.9), and neither
+/// does the beat.
+#[test]
+fn unreadable_ram_leaves_the_parked_models_alone() {
+    let mut rig = Rig::new(10_000, 3072, &["A", "B"]);
+    for name in ["A", "B"] {
+        rig.resident(name);
+        rig.park(name, 3_000);
+    }
+
+    assert!(
+        rig.guard_once(None).is_empty(),
+        "the guard does nothing on a reading it cannot read"
+    );
+    rig.reading(None);
+    assert_eq!(rig.beat(), vec![], "nor does its beat evict");
+    assert_eq!(rig.evicted(), Vec::<&'static str>::new());
+    assert_eq!(rig.parked(), vec!["A", "B"]);
+}
+
+/// Python: `tests/test_parking.py::Parking::test_guard_evicting_target_around_swap_does_not_crash_and_loads_cold`
+/// adapted: that test's race is two threads and the core has one owner, so what is
+/// ported is what the race was meant to protect: a guard beat that fires around a
+/// swap ends at most one parked model, never the model the swap is waking (it left
+/// the cache at S1 step 2), and the target still comes up.
+#[test]
+fn a_guard_beat_around_a_swap_never_ends_the_target_and_loads_it_cold() {
+    let mut rig = Rig::new(10_000, 3072, &["A", "E"]);
+    rig.resident("A");
+    rig.park("A", 3_000);
+    rig.resident("E");
+    // The swap took E's parked copy out of the cache and is waking it.
+    rig.wake_claim("E");
+
+    // The beat fires with the RAM under the floor: one model goes, and it is A.
+    rig.reading(Some(1_000));
+    let effects = rig.beat();
+    assert_eq!(rig.evicted(), vec!["A"], "at most one, and never the target");
+    assert_eq!(
+        effects.iter().filter(|e| matches!(e, Effect::StartOp { .. })).count(),
+        1
+    );
+    assert!(matches!(rig.state_of(rig.replica("E")), ReplicaState::Waking { .. }));
+    assert_eq!(rig.parked(), vec!["A"], "the woken copy was never in the books");
+
+    // E's wake is never refused, so the swap finishes on it.
+    assert_eq!(rig.make_room("E", &[], 3_000, Some(1_000)), ram::Room::Go);
+}
+
+/// Python: adapted: rule R4.8's beat: while the cache is on the core arms its next
+/// look `GUARD_BEAT_S` ahead, and with the cache off the guard never runs - the
+/// Python starts its guard thread only when there is a cache (server.py 760-761).
+#[test]
+fn the_guard_beats_only_while_the_cache_is_on() {
+    // Cache off: a beat ends nothing and arms nothing.
+    let mut off = Rig::new(0, 3072, &["A"]);
+    off.resident("A");
+    off.park("A", 3_000);
+    off.reading(Some(1_000));
+    off.beat();
+    assert_eq!(off.evicted(), Vec::<&'static str>::new(), "no cache, no guard");
+    assert_eq!(off.driver.core().next_deadline, None, "and nothing is armed");
+
+    // Cache on: the beat ends the LRU under the floor and arms the next beat.
+    let mut on = Rig::new(10_000, 3072, &["A"]);
+    on.resident("A");
+    on.park("A", 3_000);
+    on.reading(Some(1_000));
+    on.beat();
+    assert_eq!(on.evicted(), vec!["A"]);
+    let armed = on.driver.core().next_deadline.expect("the guard armed its next beat");
+    assert_eq!(armed, on.driver.now() + GUARD_BEAT_S, "the next beat is one beat ahead");
+}
+
+// ------------------------------------------------------------ the floor (R4.7) ----
+
+/// Python: `tests/test_parking.py::Setting::test_the_floor_is_the_highest_reserve_and_a_margin_and_the_start_line_says_so`
+/// adapted: the start line is the server's (task 12a); the core keeps the figure.
+#[test]
+fn the_floor_is_the_highest_reserve_plus_a_margin() {
+    assert_eq!(ram::floor_of(&[Some(2_048), Some(8_192), None]), 8_192 + 1_024);
+    assert_eq!(ram::floor_of(&[Some(2_048), None]), 2_048 + 1_024);
+    // No model names a reserve: the default reserve and the margin, which is what
+    // the Python's start line prints.
+    assert_eq!(ram::floor_of(&[None, None]), 3_072);
+    assert_eq!(ram::floor_of(&[]), 3_072);
+    assert_eq!(Config::default().ram_floor_mib, ram::floor_of(&[None]));
+}
+
+/// Python: `tests/test_parking.py::Setting::test_the_floor_is_computed_with_the_cache_off_too`
+/// adapted: `ram_floor_of` sees only the reserves; the rig shows the same figure
+/// reaching a router whose cache is off, where it still refuses a load.
+#[test]
+fn the_floor_is_computed_with_the_cache_off_too() {
+    let floor = ram::floor_of(&[Some(4_096)]);
+    assert_eq!(floor, 5_120);
+    let mut rig = Rig::new(0, floor, &["A"]);
+    rig.resident("A");
+    rig.measured("A", 4_500);
+    rig.claim_weights("A");
+    let error = match rig.make_room("A", &[], 0, Some(5_000)) {
+        ram::Room::Refuse { error } => error,
+        other @ (ram::Room::Go | ram::Room::Evict { .. }) => {
+            panic!("a load that eats into the floor is refused with the cache off, got {other:?}")
+        }
+    };
+    assert_eq!(
+        error,
+        Outcome::RamShort {
+            need_mib: 4_500,
+            available_mib: 5_000,
+            floor_mib: 5_120,
+        }
+    );
+}
