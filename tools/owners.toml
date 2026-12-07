@@ -588,3 +588,13 @@ why = "LA2's tests: the Basalt argv"
 glob = "crates/flowtilla-engine/tests/data/basalt_la2/**"
 owner = "LA2"
 why = "LA2's fake engine-bin scripts (--list-flags, --gpu-plan, a refused placement)"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/openai_child_lb2*.rs"
+owner = "LB2"
+why = "LB2's tests: health/readiness poll, slots and metrics parsers, sleep calls"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/openai_child_lb4*.rs"
+owner = "LB4"
+why = "LB4's tests: the generic backend's lifecycle against the scripted fake"
