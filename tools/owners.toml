@@ -535,6 +535,26 @@ owner = "LA6"
 why = "LA6's tests: the Jinja subset and the byte tokenizer"
 
 [[own]]
+glob = "crates/flowtilla-models/tests/data/byte_tok_la6/**"
+owner = "LA6"
+why = "LA6's byte tokenizer plant script and data"
+
+[[own]]
+glob = "crates/flowtilla-models/tests/jinja_la6*.rs"
+owner = "LA6"
+why = "LA6's tests: the Jinja subset"
+
+[[own]]
+glob = "crates/flowtilla-models/tests/data/jinja_la6/**"
+owner = "LA6"
+why = "LA6's Jinja test data and plants"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/mock_la6/**"
+owner = "LA6"
+why = "LA6's mock engine test data and plants"
+
+[[own]]
 glob = "crates/flowtilla-engine/tests/openai_child_lb1*.rs"
 owner = "LB1"
 why = "LB1's tests: profile rendering and the built-in profiles' argv/env goldens"
