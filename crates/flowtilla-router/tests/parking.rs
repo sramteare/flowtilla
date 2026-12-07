@@ -535,6 +535,75 @@ fn swap_failure_before_wake_returns_target_to_cache() {
     );
 }
 
+/// A9 (phase-1 closing, `docs/plan.md` §7): the `OpKind::Wake` answer used to fold a
+/// failed wake by re-parking the replica with the 0 the `Waking` state carries, so
+/// the books under-counted what the parked copy held. That branch is unreachable -
+/// nothing opens a `OpKind::Wake` op. The swap wakes a parked replica with a `Load`
+/// (`LoadKind::Wake`, S1 step 3; `a_model_swapped_away_from_sleeps_and_wakes_for_its_
+/// next_turn` already reads the wake as a load), the sleep module owns
+/// `WakeFromSleep`, and a swap that fails before the wake hands the book back through
+/// `return_claimed_wakes` with the figure `Swap::waking` kept. This test pins the
+/// wake flow's op kinds: the wake of a parked replica is a `Load`, and no
+/// `OpKind::Wake` is ever started, so the `OpKind::Wake` answer had no caller.
+#[test]
+fn a_parked_replicas_wake_is_a_load_and_no_wake_op_is_started() {
+    let mut rig = Rig::new(BUDGET, &["A", "B"]);
+    rig.chat("A");
+    rig.chat("B");
+    assert_eq!(rig.parked(), vec!["A"], "the swap to B parked A");
+    // The request that follows wakes A's parked copy. The swap claims it for its
+    // wake (S1 step 3) - a `Load`, not a `OpKind::Wake` - and A is current again.
+    rig.chat("A");
+    assert_eq!(rig.current(), Some("A"), "A woke for its next turn");
+    assert!(
+        !rig.events().iter().any(|(_, kind)| *kind == OpKind::Wake),
+        "no `OpKind::Wake` op is ever started, so the `OpKind::Wake` answer is unreachable: {:?}",
+        rig.events()
+    );
+}
+
+/// A9 (phase-1 closing, `docs/plan.md` §7), the figure half: a swap that fails
+/// before the wake hands the claimed parked replica back to the books with the
+/// figure it held - the R3.3 hand-back (`return_claimed_wakes`, reading the figure
+/// the claim kept in `Swap::waking`) - not the 0 the removed `OpKind::Wake` answer
+/// read from the `Waking` state. This is the plant's guard: give `wake::credit` the
+/// 0 and this fails, the under-count A9 describes.
+#[test]
+fn a_swap_that_fails_before_the_wake_returns_the_book_with_the_figure_it_held() {
+    let mut rig = Rig::new(BUDGET, &["A", "B"]);
+    rig.chat("A");
+    rig.chat("B");
+    assert_eq!(rig.parked(), vec!["A"], "the swap to B parked A holding HELD");
+    // The swap back to A claims A's parked copy for its wake; the old B's park is
+    // refused, which ends B, and B's ending fails - so the swap fails before A's
+    // wake starts and A's claimed book must come back.
+    let mark = rig.driver.mark();
+    rig.driver.join(rig.model("A"));
+    let refusal = op_of(rig.driver.effects_since(mark), OpKind::Park).expect("the swap parks the old");
+    rig.driver
+        .complete_op(refusal, Ok(OpResult::Refused("RAM: 100 MiB free".to_string())));
+    // The claim took A's parked copy out of the books at S1 step 2 and kept the
+    // figure in `Swap::waking`; the book is gone until the hand-back returns it.
+    assert!(
+        !rig.driver.core().cache.contains(&rig.replica("A")),
+        "the claim took A's book out: {:?}",
+        rig.parked()
+    );
+    let ending = op_of(rig.driver.effects_since(mark), OpKind::Unload).expect("the refusal ends the old");
+    rig.driver.complete_op(
+        ending,
+        Err(Outcome::EngineStuck {
+            message: "still releasing".to_string(),
+        }),
+    );
+    assert_eq!(
+        rig.driver.core().cache.held_mib(&rig.replica("A")),
+        Some(HELD),
+        "the book comes back with the figure A held, not 0: {}",
+        rig.log()
+    );
+}
+
 /// Python: tests/test_parking.py::Parking::test_unloading_a_parked_model_evicts_it_without_waking_and_keeps_current
 ///
 /// adapted: `Router.unload` is task 5a's `schedule::on_unload`, a stub; the parked
