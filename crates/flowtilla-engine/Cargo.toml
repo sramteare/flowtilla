@@ -7,3 +7,6 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+tokio = { version = "1", features = ["sync", "time", "rt", "macros"] }
