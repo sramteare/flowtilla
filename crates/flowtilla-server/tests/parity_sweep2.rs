@@ -8,10 +8,8 @@
 //! ## Deferred, with the reason
 //!
 //! - `tests/test_server.py::SharingTheGpu::test_before_load_runs_first` -
-//!   phase 2 (Basalt adapter): `Service.before_load` is a command line the
-//!   adapter runs ahead of `ProcessEngine`'s start; the router core starts no
-//!   process and knows no hook (`docs/design.md` §4.1: only the actor touches
-//!   an engine).
+//!   dropped: plan.md non-goal (before_load is a test-only hook no flag or
+//!   config key sets).
 //! - `tests/test_server.py::SharingTheGpu::test_crashed_vision_sidecar_restarts_for_next_image` -
 //!   phase 2 (Basalt adapter): the vision sidecar is the engine's encoder
 //!   process and the crash is answered inside `/v1/chat/completions`' media

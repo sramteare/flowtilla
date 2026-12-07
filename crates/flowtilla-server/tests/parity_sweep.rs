@@ -5,18 +5,12 @@
 //!
 //! ## Deferred, with the reason
 //!
-//! - `Routing::test_status_routes_answer_for_the_loaded_model`: the `model`
-//!   field of `/health`, the `/v1/status` and `/props` routes and the engine
-//!   figures of `/metrics` are figures the Basalt adapter reads from the
-//!   engine; the adapter owns them (phase 2).
 //! - `Routing::test_count_tokens_needs_no_load`: `/v1/messages/count_tokens`
 //!   is an Anthropic-family route, on the APIs' table with the messages
 //!   route (phase 3).
 //! - `Routing::test_history_stays_with_its_model`: the per-model `requests`
 //!   list of `/metrics` is the engine session's request log, another of the
 //!   adapter's figures (phase 2).
-//! - `Turns::test_a_stream_gets_keep_alives_and_then_its_reply`: the SSE chat
-//!   stream and its queue keep-alive beat are the chat routes (task 6b-2).
 
 #![allow(
     clippy::doc_markdown,

@@ -30,9 +30,10 @@ use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
 use flowtilla_api::affinity::{pool_prefix, session_digest, session_key};
-use flowtilla_api::errors::engine_status_and_body;
+use flowtilla_api::errors::{engine_status_and_body, status_and_body};
 use flowtilla_engine::generate::{FinishReason, GenEvent, GenRequest, GenStream, Lease};
 use flowtilla_engine::outcome::EngineError;
+use flowtilla_router::actor::{ReplyWaiter, RouterError};
 use flowtilla_router::core::types::{Generation, ModelId, ReplicaId, Reply, TurnId};
 use futures_util::Stream;
 use serde_json::Value;
@@ -73,25 +74,32 @@ struct Answer {
     created: u64,
 }
 
-/// A request that reached its engine, with the answer's name and the generation
-/// to stream.
-struct Chat {
-    shared: Shared,
-    answer: Answer,
-    stream: GenStream,
-    streamed: bool,
+/// Why a request never reached its engine, in the two shapes a route answers
+/// it with: the status and the body of the answer a request that is not
+/// streamed gets, and the body alone - a streamed answer's headers are out by
+/// then, so its refusal rides the stream instead of a status code.
+struct Refusal {
+    status: StatusCode,
+    body: String,
 }
 
 /// POST /v1/chat/completions. Python: `serve/handler.py` 1036-1083 `_openai`.
 pub(crate) async fn chat_completions(State(shared): State<Shared>, req: Request) -> Response {
-    let chat = match prepare(shared, req).await {
-        Ok(chat) => chat,
+    let (ask, streamed) = match admit(&shared, req).await {
+        Ok(asked) => asked,
         Err(answer) => return answer,
     };
-    if chat.streamed {
-        sse_response(chat.shared, chat.answer, chat.stream)
+    if streamed {
+        // A streamed answer starts **before** its grant: the SSE headers go out
+        // at once and the queue's keep-alive beat carries the wait, so a client
+        // that asked for a stream is never left without one while the router
+        // weighs the grant (`serve/handler.py` 353-357).
+        sse_response(shared, ask)
     } else {
-        collect_response(chat.shared, chat.answer, chat.stream).await
+        match generate(&shared, ask).await {
+            Ok((answer, stream)) => collect_response(shared, answer, stream).await,
+            Err(answer) => answer,
+        }
     }
 }
 
@@ -146,6 +154,26 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool), Response> {
     ))
 }
 
+/// The command a request's grant is drawn from: a request holds its model once
+/// granted (T1), and every chat request asks for a generation of its own so a
+/// pool grant weighs the session (`serve/handler.py` 351:
+/// `generation=live is not None`, and `_open_live` always runs before it).
+fn join_command(
+    shared: &Shared,
+    model: ModelId,
+    messages: &[Value],
+    session: Option<[u8; 16]>,
+) -> Result<ReplyWaiter, RouterError> {
+    shared.handle.join(
+        shared.handle.ids().next_turn(),
+        model,
+        true,
+        true,
+        session,
+        pool_prefix(Some(messages), ""),
+    )
+}
+
 /// The join, the grant and the generation call under the lease
 /// (`docs/design.md` §3.2). `Err` is the answer to send instead of a
 /// generation.
@@ -156,19 +184,7 @@ async fn generate(shared: &Shared, ask: Ask) -> Result<(Answer, GenStream), Resp
         max_new,
         session,
     } = ask;
-    let turn = shared.handle.ids().next_turn();
-    let waiter = match shared.handle.join(
-        turn,
-        model,
-        // A request holds its model once granted (T1), and every chat request
-        // asks for a generation of its own so a pool grant weighs the session
-        // (`serve/handler.py` 351: `generation=live is not None`, and
-        // `_open_live` always runs before it).
-        true,
-        true,
-        session,
-        pool_prefix(Some(&messages), ""),
-    ) {
+    let waiter = match join_command(shared, model, &messages, session) {
         Ok(waiter) => waiter,
         Err(err) => return Err(router_error_response(err)),
     };
@@ -187,14 +203,31 @@ async fn generate(shared: &Shared, ask: Ask) -> Result<(Answer, GenStream), Resp
         | Reply::Metrics(_)
         | Reply::Stopped => return Err(confused_reply("chat completions", &reply)),
     };
+    start_generation(shared, turn, replica, model, &messages, max_new)
+        .await
+        .map_err(|refusal| json_response(refusal.status, &refusal.body))
+}
+
+/// The engine call under the lease and the answer's name
+/// (`docs/design.md` §3.2: "The handler submits the request to that replica's
+/// engine session with the lease"). Both ways a generation is answered go
+/// through it, so a refusal is one shape over the two.
+async fn start_generation(
+    shared: &Shared,
+    turn: TurnId,
+    replica: ReplicaId,
+    model: ModelId,
+    messages: &[Value],
+    max_new: u32,
+) -> Result<(Answer, GenStream), Refusal> {
     let Some(engine) = shared.handle.engine(replica) else {
         // The actor granted a replica this server holds no engine for: the
         // router's own books and its engine table disagree, which is a server
         // fault, not the request's.
-        return Err(json_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            &err_body("server_error", "the router granted a replica it has no engine for"),
-        ));
+        return Err(Refusal {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            body: err_body("server_error", "the router granted a replica it has no engine for"),
+        });
     };
     let generation = engine.generation;
     let lease = Lease {
@@ -202,19 +235,25 @@ async fn generate(shared: &Shared, ask: Ask) -> Result<(Answer, GenStream), Resp
         generation: generation.0,
     };
     let request = GenRequest {
-        prompt: prompt_of(&messages),
+        prompt: prompt_of(messages),
         max_new,
     };
     let stream = match tokio::time::timeout(shared.cfg.control_wait, engine.backend.generate_op(lease, request)).await {
         Ok(Ok(stream)) => stream,
         // The engine refused the lease or is not up: `flowtilla-api`'s one
         // mapping, the same door every `EngineError` answers through.
-        Ok(Err(err)) => return Err(engine_response(&err)),
+        Ok(Err(err)) => {
+            let (code, body) = engine_status_and_body(&err);
+            return Err(Refusal {
+                status: status_of(code),
+                body,
+            });
+        }
         Err(_) => {
-            return Err(json_response(
-                StatusCode::SERVICE_UNAVAILABLE,
-                &err_body("server_error", "the engine did not answer within its bound"),
-            ))
+            return Err(Refusal {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                body: err_body("server_error", "the engine did not answer within its bound"),
+            });
         }
     };
     let answer = Answer {
@@ -233,18 +272,10 @@ async fn generate(shared: &Shared, ask: Ask) -> Result<(Answer, GenStream), Resp
     Ok((answer, stream))
 }
 
-/// Everything before the engine is asked: the gates, the body, the model name,
-/// the session key, the join and the grant, and the generation call under the
-/// lease. `Err` is the answer to send instead of a generation.
-async fn prepare(shared: Shared, req: Request) -> Result<Chat, Response> {
-    let (ask, streamed) = admit(&shared, req).await?;
-    let (answer, stream) = generate(&shared, ask).await?;
-    Ok(Chat {
-        shared,
-        answer,
-        stream,
-        streamed,
-    })
+/// A status code number as a `StatusCode`, with the fallback every one of these
+/// mappings uses for a code this HTTP library does not know.
+fn status_of(code: u16) -> StatusCode {
+    StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 // The body.
@@ -448,24 +479,40 @@ async fn collect_response(shared: Shared, answer: Answer, mut stream: GenStream)
 /// Answer a streamed generation: the SSE headers now, the frames as the engine
 /// reports them, and `data: [DONE]` at the end.
 ///
-/// A task drives the engine so the response can be returned before the first
-/// token: it owns the [`GenStream`], writes each frame into the channel the
-/// body reads, and on the engine's end - or on the client going away, which
-/// closes the channel - cancels the request, waits for the engine to release
-/// it and only then ends the turn. That wait is what keeps a client that
-/// leaves from freeing the replica while the engine is still decoding
+/// A task drives everything so the response can be returned before the grant
+/// arrives: it waits for the grant under the queue's keep-alive beat, asks the
+/// engine, owns the [`GenStream`], writes each frame into the channel the body
+/// reads, and on the engine's end - or on the client going away, which closes
+/// the channel - cancels the request, waits for the engine to release it and
+/// only then ends the turn. That wait is what keeps a client that leaves from
+/// freeing the replica while the engine is still decoding, and what makes the
+/// turn end on the engine's word and never on this handler's drop
 /// (`docs/design.md` §3.2).
-fn sse_response(shared: Shared, answer: Answer, mut stream: GenStream) -> Response {
-    let Answer {
-        turn,
-        replica,
-        generation,
-        id,
-        model,
-        created,
-    } = answer;
+fn sse_response(shared: Shared, ask: Ask) -> Response {
+    let beat = shared.cfg.queue_beat;
     let (tx, rx) = mpsc::channel::<Bytes>(FRAME_CHANNEL);
     tokio::spawn(async move {
+        let (answer, mut stream) = match grant_stream(&shared, &ask, &tx, beat).await {
+            Grant::Running { answer, stream } => (answer, stream),
+            // The client went away before the grant arrived: nothing was ever
+            // asked of the engine, so there is no turn to end.
+            Grant::Gone => return,
+            Grant::Refused(refusal) => {
+                // Mid-stream there is no status code left to answer with: the
+                // refusal rides the stream, then `[DONE]`.
+                let _ = send_frame(&tx, &format!("data: {}\n\n", refusal.body)).await;
+                let _ = send_frame(&tx, DONE_FRAME).await;
+                return;
+            }
+        };
+        let Answer {
+            turn,
+            replica,
+            generation,
+            id,
+            model,
+            created,
+        } = answer;
         // The opening chunk: the assistant's role, no content yet
         // (`serve/api/openai.py` 99).
         let opening = chunk(&id, &model, created, r#"{"role": "assistant", "content": ""}"#, "null");
@@ -537,6 +584,129 @@ async fn send_frame(tx: &mpsc::Sender<Bytes>, text: &str) -> bool {
         tokio::time::timeout(WRITE_STALL, tx.send(Bytes::from(frame))).await,
         Ok(Ok(()))
     )
+}
+
+/// The queue's keep-alive beat, written verbatim: an SSE **comment**, which
+/// every client ignores and every proxy reads as "still alive"
+/// (`serve/handler.py` 353-357's `QUEUE_BEAT_S`).
+const KEEP_ALIVE: &str = ": keep-alive\n";
+
+/// One comment into the body's channel, raw - no `data: ` prefix, since a
+/// comment is not an event.
+async fn send_comment(tx: &mpsc::Sender<Bytes>, text: &str) -> bool {
+    matches!(
+        tokio::time::timeout(WRITE_STALL, tx.send(Bytes::from(text.to_string()))).await,
+        Ok(Ok(()))
+    )
+}
+
+/// What a streamed request got from the router and its engine, or why it got
+/// neither.
+enum Grant {
+    /// The turn was granted and the engine took the request.
+    Running {
+        /// The answer's name and the generation to stream.
+        answer: Answer,
+        /// The generation in flight.
+        stream: GenStream,
+    },
+    /// The router refused the request or the engine would not take it: the
+    /// answer a request that is not streamed gets, whose body a stream rides
+    /// instead of a status code.
+    Refused(Refusal),
+    /// The client went away before the grant arrived.
+    Gone,
+}
+
+/// The join and the grant of a streamed request, under the queue's keep-alive
+/// beat: the Python's handler writes `: keep-alive` every `QUEUE_BEAT_S` while
+/// its request waits in the router's queue (`serve/handler.py` 353-357), and a
+/// streamed answer's headers are already out by then - which is the whole point
+/// of a client behind a held reply reading one.
+///
+/// Every wait in here is bounded: the beat is the bound of one comment, the
+/// grant's own wait is `ServerConfig::control_wait` (through [`await_reply`])
+/// and the engine call the same.
+async fn grant_stream(shared: &Shared, ask: &Ask, tx: &mpsc::Sender<Bytes>, beat: Duration) -> Grant {
+    let waiter = match join_command(shared, ask.model, &ask.messages, ask.session) {
+        Ok(waiter) => waiter,
+        Err(err) => {
+            return Grant::Refused(Refusal {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                body: err_body("server_error", &err.to_string()),
+            })
+        }
+    };
+    // The grant's own await, held across the beats so a beat never restarts it.
+    let mut waiting = Box::pin(async { await_reply(shared, waiter).await });
+    let reply = loop {
+        tokio::select! {
+            biased;
+            reply = &mut waiting => break reply,
+            () = tx.closed() => return Grant::Gone,
+            () = tokio::time::sleep(beat) => {
+                if !send_comment(tx, KEEP_ALIVE).await {
+                    return Grant::Gone;
+                }
+            }
+        }
+    };
+    let reply = match reply {
+        Ok(reply) => reply,
+        Err(answer) => {
+            return Grant::Refused(Refusal {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                body: response_body(answer).await,
+            })
+        }
+    };
+    let (turn, replica) = match &reply {
+        Reply::Granted { turn, replica } => (*turn, *replica),
+        Reply::Failed { error, .. } | Reply::Error { error } => {
+            let (code, body) = status_and_body(error);
+            return Grant::Refused(Refusal {
+                status: status_of(code),
+                body,
+            });
+        }
+        Reply::Turn { .. }
+        | Reply::Preloaded { .. }
+        | Reply::Unloaded { .. }
+        | Reply::Reserved { .. }
+        | Reply::Released { .. }
+        | Reply::Slept { .. }
+        | Reply::Cards(_)
+        | Reply::Slots(_)
+        | Reply::Metrics(_)
+        | Reply::Stopped => {
+            return Grant::Refused(Refusal {
+                status: StatusCode::INTERNAL_SERVER_ERROR,
+                body: err_body(
+                    "server_error",
+                    &format!("the router answered {reply} to a chat completions"),
+                ),
+            })
+        }
+    };
+    match start_generation(shared, turn, replica, ask.model, &ask.messages, ask.max_new).await {
+        Ok((answer, stream)) => Grant::Running { answer, stream },
+        Err(refusal) => Grant::Refused(refusal),
+    }
+}
+
+/// The body of an answer that never became one: mid-stream there is no status
+/// code left to send, so the body rides the stream instead.
+async fn response_body(answer: Response) -> String {
+    let read = tokio::time::timeout(WRITE_STALL, axum::body::to_bytes(answer.into_body(), CHAT_BODY_MAX))
+        .await
+        .ok()
+        .and_then(Result::ok);
+    match read {
+        Some(bytes) => String::from_utf8_lossy(&bytes).to_string(),
+        // A body that cannot be read, or a read past the bound: the stream ends
+        // with what it has, as a client that cannot read the whole answer gets.
+        None => String::new(),
+    }
 }
 
 /// The body of an SSE answer: the driver task's frames, and nothing else.

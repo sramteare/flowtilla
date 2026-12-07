@@ -117,6 +117,67 @@ impl TestServer {
         Self::serve(handle, cfg, raised).await
     }
 
+    /// A server whose models all start **cold**: none is resident, none is the
+    /// current one, and every engine is wired but never started. The first
+    /// request for a model loads it and the request after that opens a swap
+    /// (S1) - which is what a two-model HTTP test needs, because
+    /// [`TestServer::start`] marks every model resident and so nothing there
+    /// ever swaps.
+    ///
+    /// The engines are started by the loads themselves, so [`TestServer::raise`]
+    /// has nothing to raise here.
+    ///
+    /// # Errors
+    ///
+    /// A short `String` when the loopback listener cannot be bound or the
+    /// machine snapshot cannot reach the actor (a gone actor).
+    pub async fn start_cold(models: &[&str], backends: Vec<Arc<dyn ReplicaBackend>>) -> Result<Self, String> {
+        Self::start_cold_with(models, backends, |_| {}).await
+    }
+
+    /// [`TestServer::start_cold`] with the config in hand before the `Core` is
+    /// built.
+    ///
+    /// # Errors
+    ///
+    /// A short `String` when the loopback listener cannot be bound or the
+    /// machine snapshot cannot reach the actor (a gone actor).
+    pub async fn start_cold_with(
+        models: &[&str],
+        backends: Vec<Arc<dyn ReplicaBackend>>,
+        adjust: impl FnOnce(&mut ServerConfig),
+    ) -> Result<Self, String> {
+        let (mut cfg, mut core) = configured(adjust);
+        let mut entries: Vec<(ModelId, String)> = Vec::new();
+        let mut map: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>> = BTreeMap::new();
+        for (index, name) in models.iter().enumerate() {
+            let model = core.next_model();
+            let replica = core.next_replica();
+            core.replicas.insert(
+                replica,
+                Replica {
+                    model,
+                    state: ReplicaState::Cold,
+                    ram_need: Need::Unmeasured,
+                    size_bytes: None,
+                    cards: Some(BTreeSet::from([u32::try_from(index).unwrap_or_default()])),
+                },
+            );
+            core.models
+                .insert(model, Model::new((*name).to_string(), vec![replica], Vec::new()));
+            entries.push((model, (*name).to_string()));
+            if let Some(backend) = backends.get(index).map(Arc::clone) {
+                map.insert(replica, backend);
+            }
+        }
+        cfg.models = entries;
+        let handle = RouterActor::spawn(core, map, None, Hooks::logging());
+        handle
+            .hw(machine_snapshot(cfg.card_count))
+            .map_err(|err| err.to_string())?;
+        Self::serve(handle, cfg, Vec::new()).await
+    }
+
     /// A server whose one model is a **pool** of `backends.len()` engines
     /// (P1): one `ModelId`, every replica resident on its own card, each with
     /// the engine handed for it.
@@ -279,6 +340,21 @@ impl TestServer {
     #[must_use]
     pub fn url(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
+    }
+
+    /// A second driver over the same server: the app and the handle are both
+    /// cloneable, so a test that has to send one request while another stands
+    /// can hand a clone to a spawned task. The engines stay with the original -
+    /// they are [`TestServer::raise`]'s, and raising twice would start an
+    /// engine twice.
+    #[must_use]
+    pub fn driver(&self) -> Self {
+        Self {
+            port: self.port,
+            app: self.app.clone(),
+            handle: self.handle.clone(),
+            engines: Vec::new(),
+        }
     }
 
     /// The start-up registry's report seam: the test stands in for the
