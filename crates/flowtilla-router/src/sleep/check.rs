@@ -125,6 +125,17 @@ pub fn idle_check(core: &mut Core, bounds: &IdleBounds, now: Instant) -> Vec<Eff
             continue;
         }
         if all_resident && bounds.sleep.is_some() {
+            // A refused idle sleep is not retried until the next request
+            // re-bases it (Python's `Service.sleep_refused_at`,
+            // `serve/service.py` L867-874): the grant clears the refusal, so
+            // this round leaves the engine awake.
+            if core
+                .models
+                .get(&model)
+                .is_some_and(|entry| entry.sleep_refused_at.is_some())
+            {
+                continue;
+            }
             // The sleep goes first where both bounds are set: the unload of a
             // sleeping engine is asked on a later round (F10: the two idle
             // threads run on their own; the sleep bound is the short one).

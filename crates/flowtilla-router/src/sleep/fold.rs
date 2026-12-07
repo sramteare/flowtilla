@@ -67,10 +67,11 @@ fn fold_sleep(
         // answer of `Service.sleep`, the `EngineDied` of the idle-sleep loop).
         Ok(OpResult::NotLoaded) | Err(Outcome::EngineDied { .. }) => (ReplicaState::Cold, "not loaded"),
         // The engine refused or cannot: it stays awake (Python: "the model
-        // stays awake ({e})", `serve/service.py` L876). Its pid is not in the
-        // core's sleep states (the I-A enum carries none), so the actor's own
-        // knowledge of the process is what the restored state stands on
-        // (11b report: pid through sleep).
+        // stays awake ({e})", `serve/service.py` L876). The sleep states carry
+        // no pid (the I-A enum gives them none), so the restored `Resident`
+        // reads the process back from the core's pid tree - the actor's own
+        // knowledge of the engine and its sidecars (rule R1.2), which lives on
+        // while the engine sleeps (11b report: pid through sleep).
         Ok(
             OpResult::Busy
             | OpResult::Unsupported
@@ -89,19 +90,31 @@ fn fold_sleep(
             ReplicaState::Resident {
                 placement,
                 generation,
-                pid: None,
+                pid: core.pids.get(&replica).and_then(|tree| tree.first().copied()),
                 draining: None,
                 drain_deadline: None,
             },
             "stays awake",
         ),
     };
+    // A refused *idle* sleep is not retried until the next request re-bases it
+    // (Python's `Service.sleep_refused_at`, `serve/service.py` L867-874): the
+    // refusal stands on the model until the grant clears it. An external
+    // transition is the control's own (E1), not the idle check's.
+    let refused = matches!(&state, ReplicaState::Resident { .. });
     if let Some(entry) = core.replicas.get_mut(&replica) {
         entry.state = state;
     }
     let mut effects = vec![Effect::Log {
         line: format!("replica {replica:?} sleep ended: {note}"),
     }];
+    if refused && !external {
+        if let Some(model) = core.replicas.get(&replica).map(|entry| entry.model) {
+            if let Some(entry) = core.models.get_mut(&model) {
+                entry.sleep_refused_at = Some(now);
+            }
+        }
+    }
     if let Some(model) = control_model {
         // E1: the control's transition folded: the claim advances or backs out.
         effects.extend(super::control::transition_done(core, model, slept, now));

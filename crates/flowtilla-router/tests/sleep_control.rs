@@ -25,8 +25,8 @@ use std::time::Duration;
 
 use flowtilla_router::core::state::{Config, Model, Replica};
 use flowtilla_router::core::types::{
-    Effect, Event, ModelId, Need, OpId, OpKind, OpResult, Outcome, ReplicaId, ReplicaState, Reply, SleepControl,
-    SleepResult, Swap, SwapPhase, TurnId, TurnState,
+    Effect, Event, ModelId, Need, OpId, OpKind, OpResult, Outcome, Preload, ReplicaId, ReplicaState, Reply,
+    SleepControl, SleepResult, Swap, SwapPhase, TurnId, TurnState,
 };
 use flowtilla_router::driver::Driver;
 
@@ -47,6 +47,7 @@ fn register(driver: &mut Driver, name: &str) -> (ModelId, ReplicaId) {
             active: None,
             external_sleep: false,
             last_request_at: None,
+            sleep_refused_at: None,
             name: name.to_string(),
             placements: Vec::new(),
             pool: false,
@@ -267,6 +268,46 @@ fn sleep_blocks_new_requests_and_wake_loads_first() {
     let (_, e) = join(&mut d, m);
     assert_eq!(granted(&e).len(), 1, "the request is admitted again");
     assert!(failed(&e).is_empty(), "and not refused");
+}
+
+/// The Python's `test_other_models_cannot_swap_while_external_owner_holds_gpu`
+/// preload half (F8's sleep gate, E2): while the external owner holds the GPU,
+/// a preload of another model is refused `GpuBusy` and starts no swap.
+///
+/// Python: tests/test_sleep_control.py::SleepControlTests::test_other_models_cannot_swap_while_external_owner_holds_gpu
+/// adapted: a preload is a turn-less command, so the refusal is a `Reply::Error`
+/// (M4) rather than a failed turn; that test's join half is the E2 refusal
+/// `sleep_blocks_new_requests_and_wake_loads_first` pins.
+#[test]
+fn a_preload_is_refused_while_the_external_owner_holds_the_gpu() {
+    let mut d = driver();
+    let m = loaded(&mut d, "m");
+    let other = cold(&mut d, "other");
+
+    // The external sleep takes the GPU control and finishes (E1).
+    let e = control(&mut d, false);
+    let sleep_op = ops_of(&e, OpKind::Sleep).pop().expect("the sleep starts");
+    d.complete_op(sleep_op, Ok(OpResult::Done));
+    assert!(externally_asleep(&d, m));
+
+    // A preload of another model is refused while the control is held (E2):
+    // the turn-less `GpuBusy` (M4), and no engine, no turn, no swap.
+    let turn = d.core().next_turn();
+    let effects = d.step(Event::Preload(Preload { turn, model: other }));
+    assert_eq!(
+        replies(&effects),
+        vec![Reply::Error {
+            error: Outcome::GpuBusy {
+                message: "GPU control is held; POST /wake before loading a model".to_string(),
+            },
+        }],
+        "the preload must be refused with the GPU-control message"
+    );
+    assert!(started(&effects).is_empty(), "a refused preload starts no engine");
+    assert!(d.core().queue.is_empty(), "the refusal books no turn");
+    assert!(!d.core().turns.contains_key(&turn), "the refusal books no turn");
+    assert!(d.core().swap.is_none(), "the refusal starts no swap");
+    d.assert_invariants();
 }
 
 /// The Python's `test_idempotence_and_explicit_wake`: both controls are

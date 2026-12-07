@@ -73,6 +73,7 @@ fn resident(core: &mut Core, cards: Cards) -> (ModelId, ReplicaId) {
             active: Some(placement),
             external_sleep: false,
             last_request_at: None,
+            sleep_refused_at: None,
         },
     );
     core.residents.push(model);

@@ -445,8 +445,11 @@ fn a_sleeping_engine_is_ended_without_a_wake() {
 /// adapted: the Python's `wake` is the engine's and its `("wake", "A")` event the
 /// effect; what is ported is that a request for a resident asleep engine starts a
 /// wake and no swap (F10's idle sleep: "the next request wakes it without a
-/// swap"). The grant that follows the wake is task 11c's, which owns a
-/// `WakeFromSleep`'s `OpDone`, so the turn is still queued here.
+/// swap"). The wake is the sleep module's and starts on the worker's beat, as the
+/// idle-sleep tests pin (`crate::sleep`'s `wake_for_the_queue_head`): the join
+/// takes the turn's place and opens neither a swap nor the wake. The grant that
+/// follows the wake is task 11c's, which owns a `WakeFromSleep`'s `OpDone`, so
+/// the turn is still queued here.
 #[test]
 fn a_request_for_a_sleeping_engine_wakes_it_with_no_swap() {
     let mut driver = driver();
@@ -457,12 +460,9 @@ fn a_request_for_a_sleeping_engine_wakes_it_with_no_swap() {
 
     let mark = driver.mark();
     let turn = driver.join(a);
-    let effects = driver.effects_since(mark);
-    assert_eq!(
-        ops(effects),
-        vec![(engine(&driver, a), OpKind::WakeFromSleep)],
-        "the request woke it, and woke it with no swap"
-    );
+    // The request takes its place and the pass decides nothing for it: no swap
+    // (the engine it asks for is not the one a swap would end) and no wake yet -
+    // the worker's beat starts that.
     assert!(driver.core().swap.is_none(), "a wake is not a swap");
     assert!(
         matches!(
@@ -471,6 +471,18 @@ fn a_request_for_a_sleeping_engine_wakes_it_with_no_swap() {
         ),
         "the turn is not waiting for its wake"
     );
+    assert_eq!(
+        ops(driver.effects_since(mark)),
+        Vec::<(ReplicaId, OpKind)>::new(),
+        "the join opened no swap and no wake"
+    );
+    let effects = driver.advance_to_next_deadline();
+    assert_eq!(
+        ops(&effects),
+        vec![(engine(&driver, a), OpKind::WakeFromSleep)],
+        "the request woke it on the beat, and woke it with no swap"
+    );
+    assert!(driver.core().swap.is_none(), "the wake opened no swap");
     assert_eq!(
         ops(driver.effects()),
         vec![

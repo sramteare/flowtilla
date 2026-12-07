@@ -623,6 +623,19 @@ fn clash(first: &Cards, second: &Cards) -> bool {
     }
 }
 
+/// Whether the cards of two models clash (rule S6): the one public place the
+/// card clash is read off the core, so the swap's olds list (S5: every non-hold
+/// resident that conflicts with the head) and the co-resident admission (T4,
+/// task 5c) share one reading. Each model is judged by [`cards_of`] with no
+/// models ahead of it - a placed model on the cards of the placement it is on or
+/// would load on, one with no placements on the union of its replicas' cards,
+/// `None` where any is unknown, which [`clash`] takes as conflicting with
+/// everything.
+#[must_use]
+pub fn conflicts(core: &Core, a: ModelId, b: ModelId) -> bool {
+    clash(&cards_of(core, a, &[]), &cards_of(core, b, &[]))
+}
+
 /// Whether a placement's cards conflict with no resident and with no model of
 /// `waiting_before` (rule R1.4 `_free_of`).
 fn free_of(core: &Core, cards: &Cards, residents: &[ModelId], waiting_before: &[ModelId]) -> bool {

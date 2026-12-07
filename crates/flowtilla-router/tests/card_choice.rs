@@ -857,3 +857,43 @@ fn left(driver: &mut Driver, turn: TurnId) {
         entry.state = TurnState::Left;
     }
 }
+
+/// The Python's `test_a_queued_model_conflicting_with_two_residents_blocks_their_new_requests`
+/// (rules S5, S6): the card clash the swap's olds list is read off.
+///
+/// Python: tests/test_router.py::CoResident::test_a_queued_model_conflicting_with_two_residents_blocks_their_new_requests
+/// adapted: the two residents standing beside each other, the queued model
+/// blocking their new requests and the swap that ends both olds are the
+/// co-resident admission's (T4) and the swap's olds list's (S5: every non-hold
+/// resident that conflicts with the head), which task 5c opens with `admit_co`.
+/// What lands here is the reading they share - `choice::conflicts` over S6's
+/// cards - so the Python's A on card 0, B on card 1 and C over both cards clash
+/// as that test sets them up, A and B do not clash with each other, and unknown
+/// cards clash with everything.
+#[test]
+fn a_model_conflicting_with_two_residents_conflicts_with_both() {
+    let mut driver = Driver::new(Config::default());
+    let a = plain(&mut driver, "A", 0);
+    let b = plain(&mut driver, "B", 1);
+    let c = {
+        let core = driver.core_mut();
+        let model = core.next_model();
+        let replica = cold_replica(core, model, Some(BTreeSet::from([0, 1])));
+        registered_model(core, "C", model, vec![replica], Vec::new())
+    };
+    let unknown = {
+        let core = driver.core_mut();
+        let model = core.next_model();
+        let replica = cold_replica(core, model, None);
+        registered_model(core, "D", model, vec![replica], Vec::new())
+    };
+
+    assert!(choice::conflicts(driver.core(), c, a), "C shares card 0 with A");
+    assert!(choice::conflicts(driver.core(), c, b), "C shares card 1 with B");
+    assert!(!choice::conflicts(driver.core(), a, b), "A and B hold disjoint cards");
+    assert!(
+        choice::conflicts(driver.core(), unknown, a),
+        "unknown cards conflict with everything (S6)"
+    );
+    driver.assert_invariants();
+}

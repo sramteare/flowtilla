@@ -8,10 +8,10 @@
 //! wakes it with no swap) or unloaded (`OpKind::Unload`, rule F10) depending on
 //! which bound the interface set. The bound values come from the server
 //! interface (`--idle-sleep`, `--idle-unload`, Python's `Service.idle_sleep_s`
-//! and `idle_unload_s`, `serve/service.py` L244-246); the core has no `Config`
-//! field for them yet (11b's report item), so [`idle_check`] takes them as
-//! [`IdleBounds`] and [`on_tick`] runs it with [`IdleBounds::off`] until
-//! `Config` carries them.
+//! and `idle_unload_s`, `serve/service.py` L244-246) and ride in the `Config`
+//! ([`crate::core::state::Config::idle_sleep`] and `idle_unload`, `None` is the
+//! Python's 0); [`idle_check`] takes them as [`IdleBounds`] and [`on_tick`]
+//! reads them from the `Config`.
 //!
 //! A sleeping engine is woken by the request that needs it: the queue's head
 //! finds it on the worker's beat, this module starts `OpKind::WakeFromSleep`,
@@ -35,12 +35,17 @@ use crate::core::types::{Effect, ReplicaState};
 
 /// The core's deadline (rules F10, E2): first the wake of the model the queue's
 /// head waits for (an idle sleep "the next request wakes it", F10), then the
-/// idle check itself - with [`IdleBounds::off`] until `Config` carries the
-/// interface's bounds (11b's report item); [`idle_check`] is the pass the
-/// server interface drives with its values.
+/// idle check itself, with the bounds the server interface put in the `Config`
+/// (`--idle-sleep`, `--idle-unload`; `None` is the Python's 0: that check does
+/// not run). [`idle_check`] is the pass the server interface drives with its
+/// values.
 pub fn on_tick(core: &mut Core, now: Instant) -> Vec<Effect> {
     let mut effects = wake_for_the_queue_head(core, now);
-    effects.extend(idle_check(core, &IdleBounds::off(), now));
+    let bounds = IdleBounds {
+        sleep: core.config.idle_sleep,
+        unload: core.config.idle_unload,
+    };
+    effects.extend(idle_check(core, &bounds, now));
     effects
 }
 

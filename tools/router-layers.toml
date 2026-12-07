@@ -43,12 +43,18 @@ bounds = []
 driver = ["core"]
 
 # feature modules reach the core and the bounds, and not each other yet.
-schedule = ["core", "bounds", "choice", "ram"]
-# Task M-B1 item 4: the worker pass wires the card choice and the RAM guard into
-# the swap it opens - `choice::nowhere` refuses a head with nowhere to load
-# (R1.10/F6), `choice::place` places it before the load (R1.8/S1), and a load's
-# `OpDone` moves the round-robin, ends the pick and remembers the measured need
-# (R1.6/R1.9/R4.3). Those are the only feature-module edges the scheduler needs.
+# `schedule` split into submodules (task M-B2 item 5, the file grew past 400
+# lines): the root keeps the entry points `crate::core::dispatch` calls and the
+# worker pass, `grant` the turn and the grant rule (T1-T8), `swap` the swap's
+# phases (S1, S2) and the state an op carries, `fail` the failure of a swap op
+# and of a batch. A submodule reaches the core, the bounds and the guard it needs
+# and never back up into the root, so the graph stays acyclic. Task M-B1 item 4's
+# choice/RAM edges into the swap now sit in `schedule::swap` (`choice::place`,
+# `ram::on_load_measured`); the root keeps `choice::nowhere` and `end_choice`.
+schedule = ["core", "bounds", "choice", "schedule"]
+"schedule::grant" = ["core"]
+"schedule::swap" = ["core", "bounds", "choice", "ram"]
+"schedule::fail" = ["core", "choice"]
 choice = ["core", "bounds"]
 placements = ["core", "bounds"]
 holds = ["core", "bounds", "holds"]

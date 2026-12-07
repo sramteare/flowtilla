@@ -12,11 +12,12 @@
 //! is when it asks and what it does with the answer.
 //!
 //! The idle bound itself comes from the server interface (`--idle-sleep`,
-//! `--idle-unload`); the core has no config field for it yet (11b's report
-//! item), so these tests hand the [`IdleBounds`] to
-//! [`flowtilla_router::sleep::idle_check`], which is exactly what
-//! [`flowtilla_router::sleep::on_tick`] will pass once `Config` carries the
-//! values. A test that needs external sleep control is 11c.
+//! `--idle-unload`) and rides in the core's `Config`
+//! ([`Config::idle_sleep`] / [`Config::idle_unload`], `None` is the Python's 0);
+//! [`flowtilla_router::sleep::on_tick`] reads them off the config, which
+//! `the_idle_bounds_come_from_the_core_config` pins, and the other tests here
+//! hand [`IdleBounds`] to [`flowtilla_router::sleep::idle_check`] - the pass
+//! `on_tick` drives. A test that needs external sleep control is 11c.
 
 #![allow(
     clippy::doc_markdown,
@@ -61,6 +62,7 @@ fn register(driver: &mut Driver, name: &str, pid: Option<u32>) -> ModelId {
         model,
         Model {
             last_request_at: None,
+            sleep_refused_at: None,
             external_sleep: false,
             active: None,
             placements: Vec::new(),
@@ -370,18 +372,21 @@ fn a_refused_wake_changes_nothing_but_the_wake() {
 /// The Python's `test_an_unlisted_engine_falls_back_to_the_cards_used_memory`:
 /// whatever reason the backend's RAM check gives (here: it fell back to the
 /// cards' used MiB and refused), a refused sleep leaves the engine exactly as
-/// it was.
+/// it was - including its process, which the sleep states cannot carry and the
+/// restored `Resident` reads back from the core's pid tree (11b's report item:
+/// pid through sleep).
 ///
 /// Python: adapted: tests/test_sleep.py::IdleSleep::test_an_unlisted_engine_falls_back_to_the_cards_used_memory
-/// the NVML fallback is the backend's; the core sees the refused answer.
+/// the NVML fallback is the backend's; the core sees the refused answer and the
+/// pid tree it restores the engine from.
 #[test]
 fn a_sleep_refused_with_a_reason_leaves_the_engine_untouched() {
     let mut d = driver();
     let m = loaded_and_used(&mut d, "m");
-    // The Python's engine is untouched; the core's `Sleeping` state carries
-    // no pid (the I-A enum gives the sleep states no process), so the
-    // comparison is over what the states can carry - the test says so rather
-    // than pretend the pid is kept (11b report: pid through sleep).
+    // The engine's process tree, as `Event::Spawned` leaves it: a refused
+    // sleep restores `Resident` from it, so the pid survives the round trip.
+    let r = engine(&d, m);
+    d.core_mut().pids.insert(r, vec![4242]);
     let before = replica_state(&d, m);
     let bound = IdleBounds::sleep_after(Duration::from_secs(3600));
     d.advance(Duration::from_secs(3600));
@@ -394,29 +399,37 @@ fn a_sleep_refused_with_a_reason_leaves_the_engine_untouched() {
             ReplicaState::Resident {
                 placement: bp,
                 generation: bg,
+                pid: bpp,
                 ..
             },
             ReplicaState::Resident {
                 placement: ap,
                 generation: ag,
+                pid: app,
                 ..
             },
-        ) => assert_eq!((bp, bg), (ap, ag), "the refusal changes nothing it can carry"),
+        ) => assert_eq!(
+            (bp, bg, bpp),
+            (ap, ag, app),
+            "the refusal changes nothing it can carry, the pid included"
+        ),
         _ => panic!("the refusal moved the engine out of Resident: {after:?}"),
     }
 }
 
-/// The Python's `test_the_ram_check_counts_the_engines_own_memory`: the core
-/// only ever acts on the answer it is given; while the model is still idle
-/// past the bound the next round asks again (the Python remembers the refusal
-/// until the next request - `Service.sleep_refused_at`, a core field 11b does
-/// not have yet, see the report).
+/// The Python's `test_the_ram_check_counts_the_engines_own_memory` together
+/// with the `sleep_refused_at` guard it leans on (11b's report item, now
+/// ported): the core only ever acts on the answer it is given, and an idle
+/// sleep the engine refused is not retried on the next round - the refusal
+/// stands on the model until the next request re-bases the idle bound and
+/// clears it.
 ///
 /// Python: adapted: tests/test_sleep.py::IdleSleep::test_the_ram_check_counts_the_engines_own_memory
-/// the engine's own MiB are an NVML read of the backend; the core-level fact
-/// kept is that a refusal is not fatal: the next idle round asks again.
+/// plus the `sleep_refused_at` guard of `Service.sleep`, `serve/service.py`
+/// L867-874; the engine's own MiB are an NVML read of the backend, the core
+/// sees only the refusal and the request that re-bases it.
 #[test]
-fn a_refused_sleep_asks_again_on_the_next_round() {
+fn a_refused_sleep_is_not_retried_until_the_next_request() {
     let mut d = driver();
     let m = loaded_and_used(&mut d, "m");
     let bound = IdleBounds::sleep_after(Duration::from_secs(3600));
@@ -425,9 +438,25 @@ fn a_refused_sleep_asks_again_on_the_next_round() {
     let first = started_of(&e, OpKind::Sleep)[0];
     d.complete_op(first, Ok(OpResult::Refused("RAM".to_string())));
     assert!(matches!(replica_state(&d, m), ReplicaState::Resident { .. }));
+    // The refusal stands: with no request in between, the next round asks
+    // nothing (Python's `sleep_refused_at` guard).
     d.advance(Duration::from_secs(3600));
     let e = check(&mut d, &bound);
-    assert_eq!(started_of(&e, OpKind::Sleep).len(), 1, "the next round asks again");
+    assert!(
+        started_of(&e, OpKind::Sleep).is_empty(),
+        "the refusal stands until the next request"
+    );
+    // A new request re-bases the bound and clears the refusal: the next round
+    // asks again.
+    let t = d.join(m);
+    ended(&mut d, t);
+    d.advance(Duration::from_secs(3600));
+    let e = check(&mut d, &bound);
+    assert_eq!(
+        started_of(&e, OpKind::Sleep).len(),
+        1,
+        "the next request lets it ask again"
+    );
 }
 
 /// The Python's `test_unload_does_not_wake_it`: an idle unload of a sleeping
@@ -697,9 +726,11 @@ fn the_idle_bound_is_measured_from_the_last_request() {
     let m = loaded(&mut d, "m");
     let bound = IdleBounds::sleep_after(Duration::from_secs(3600));
 
-    // Never served: there is no last request to measure from (the Python also
-    // waits: its `started_at` fallback is the engine's start, which 11b reads
-    // from no core state yet - see the report).
+    // Never served, and this `loaded` stands the engine up by hand rather than
+    // through a load, so there is no last request to measure from: nothing
+    // sleeps. (The `started_at` fallback - a model actually loaded but never
+    // served idles from its load time - is 11b's report item (e), pinned by
+    // `a_model_that_never_served_idles_from_its_load_time` below.)
     d.advance(Duration::from_secs(100_000));
     assert!(check(&mut d, &bound).is_empty(), "nothing is asked while busy");
 
@@ -711,6 +742,75 @@ fn the_idle_bound_is_measured_from_the_last_request() {
     d.advance(Duration::from_secs(1));
     let e = check(&mut d, &bound);
     assert_eq!(started_of(&e, OpKind::Sleep).len(), 1, "the bound ran out");
+}
+
+/// 11b's report item (d): the idle bounds come from the core's `Config`, not a
+/// hand-built [`IdleBounds`]. `sleep::on_tick` reads `Config::idle_sleep` and
+/// `idle_unload` - the server interface's `--idle-sleep`/`--idle-unload`,
+/// `serve/service.py` L244-246 - and hands them to `idle_check`; `None` is the
+/// Python's 0, so the check never runs.
+///
+/// Python: adapted: tests/test_sleep.py::IdleSleep - the bound values are the
+/// interface's and ride in the core's `Config`; every other test in this file
+/// hands `idle_check` its bounds, so this is the one that pins `on_tick` reading
+/// them off the core.
+#[test]
+fn the_idle_bounds_come_from_the_core_config() {
+    // The config says idle-sleep after 3600 s: a model idle that long is slept
+    // on the Tick, with no bounds handed to `idle_check`.
+    let mut d = Driver::new(Config {
+        idle_sleep: Some(Duration::from_secs(3600)),
+        ..Config::default()
+    });
+    let _m = loaded_and_used(&mut d, "m");
+    let e = d.advance(Duration::from_secs(3600));
+    assert_eq!(
+        started_of(&e, OpKind::Sleep).len(),
+        1,
+        "the Tick's idle check read the sleep bound from the config"
+    );
+
+    // The default config carries no idle bound, so nothing is ever idle-slept
+    // (the Python's 0: no thread is started).
+    let mut plain = Driver::new(Config::default());
+    let _m = loaded_and_used(&mut plain, "m");
+    let e = plain.advance(Duration::from_secs(100_000));
+    assert!(
+        started_of(&e, OpKind::Sleep).is_empty(),
+        "no bound in the config, no idle sleep"
+    );
+}
+
+/// 11b's report item (e): a model that has never been requested idles from its
+/// load time. `schedule::load_answered` stamps `last_request_at` when a load
+/// succeeds and no request has stamped one - Python's `started_at` fallback,
+/// `serve/service.py` L864 - so the idle bound has a base even for a model no
+/// turn was ever granted for.
+///
+/// Python: adapted: tests/test_sleep.py::IdleSleep - the `started_at` fallback
+/// of `Service.sleep`, L864. The request is unsubmitted before its load answers,
+/// so the stamp is the load's and not the grant's (T7): with nothing current the
+/// first request opens the load directly, and the unsubmitted turn leaves no
+/// grant behind for the load's answer to fold into.
+#[test]
+fn a_model_that_never_served_idles_from_its_load_time() {
+    let mut d = driver();
+    let m = cold(&mut d, "m");
+    let mark = d.mark();
+    let turn = d.join(m);
+    let load = started_of(d.effects_since(mark), OpKind::Load)
+        .pop()
+        .expect("the first request opened a load");
+    // The turn leaves before the load answers, so no grant stamps the model.
+    d.step(Event::Unsubmitted(turn));
+    let at = d.now();
+    d.complete_op(load, Ok(OpResult::Loaded { measured_mib: None }));
+    assert_eq!(
+        d.core().models.get(&m).expect("the model").last_request_at,
+        Some(at),
+        "the load did not stamp the never-requested model (11b's started_at fallback)"
+    );
+    d.assert_invariants();
 }
 
 /// A loaded model that served once and was then put to sleep by the idle
