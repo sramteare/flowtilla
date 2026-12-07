@@ -6,14 +6,14 @@
 
 Sources and abbreviations:
 
-- **CC** = `~/dev/basalt-builds/basalt-card-choice/serve/router.py` @ 9cf54085b (placements, shapes, card choice,
+- **CC** = `basalt-card-choice` tree, `serve/router.py` @ 9cf54085b (placements, shapes, card choice,
   outside processes, holds, `/v1/cards`). Tests: `CC:tr` = `serve/tests/test_router.py`, `CC:fz` =
   `serve/tests/test_router_fuzz.py`, `CC:tp` = `serve/tests/test_parking.py`. Doc: `docs/cards.md`.
   CC has **no RAM-need code at all** (it branches from 51d68801f, before RAM step 2).
-- **RR** = `~/dev/basalt-builds/basalt-ram-room/serve/router.py` @ 612bd0dd3 (= 51d68801f + e47d7aefe make-room + the
+- **RR** = `basalt-ram-room` tree, `serve/router.py` @ 612bd0dd3 (= 51d68801f + e47d7aefe make-room + the
   RAM guard). Tests: `RR:tp` = `serve/tests/test_parking.py`, `RR:tr` = `serve/tests/test_router.py`. RR still has the
   OLD first-free `_pick` (RR 343-352) and no holds: it is not a source for card choice.
-- **SL** = `~/dev/basalt-builds/basalt-slots-live` @ ccf8e80fb (live). Source only for `/slots` (`serve/handler.py`
+- **SL** = `basalt-slots-live` tree @ ccf8e80fb (live). Source only for `/slots` (`serve/handler.py`
   876-930) and its tests `SL:tr`. Its holds code is an EARLIER card-choice trial (a1565c8db) that CC supersedes; the
   differences are listed in §7.
 - Tests are cited `file::Class::test`. "Rust shape" lines name state (S), events (E) and effects (X).

@@ -440,12 +440,12 @@ All rows are basalt scope. The Flowtilla equivalent is chat templates and parser
 
 ## 11. Beyond parity (plan §5 phase 6)
 
-Not in the Python; carried so the phase has a list. Designs for the router steps: the router plan doc
-(https://claude.ai/artifact/EZcByhz9iFDc77gk7NJecZ), steps 6-8.
+Not in the Python; carried so the phase has a list. The router steps are the old router plan's steps 6-8, summarized
+in plan §5 phase 6 and in the table below.
 
 | item | where | what it does | scope |
 | --- | --- | --- | --- |
-| cold-start split | router plan step 6 | a cold start split across free cards, as the plan doc designs it | beyond |
+| cold-start split | router plan step 6 | a cold start split across free cards | beyond |
 | grow/shrink without reload | router plan step 7 | add or drop cards of a loaded model in place; the KV of the conversations on a card moves or is dropped in a stated order (the cache rule) | beyond |
 | non-LLM GPU job kind | router plan step 8 | GPU work that is not an LLM, placed by the same card choice | beyond |
 | streaming handoff without re-encoding | engine change (Basalt PR) | hand a stream between engines without re-encoding the prompt | beyond/engine |

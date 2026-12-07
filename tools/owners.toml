@@ -159,11 +159,6 @@ why = "shared process supervisor"
 # --- Phase 2 lane A: Basalt (proposed) ---------------------------------------
 
 [[own]]
-glob = "crates/flowtilla-engine/src/basalt/pyfmt.rs"
-owner = "LA1"
-why = "Python float formatting"
-
-[[own]]
 glob = "crates/flowtilla-engine/src/basalt/wire.rs"
 owner = "LA1"
 why = "wire codec"
@@ -508,11 +503,6 @@ why = "module root shared by LB1-LB4 (mod lines only)"
 glob = "crates/flowtilla-engine/src/openai_child/mod.rs"
 owner = "integrator"
 why = "module root shared by LB1-LB4 (mod lines only)"
-
-[[own]]
-glob = "crates/flowtilla-engine/tests/basalt_pyfmt.rs"
-owner = "LA1"
-why = "LA1's tests: pyfmt against tests/data/basalt"
 
 [[own]]
 glob = "crates/flowtilla-engine/tests/basalt_wire.rs"

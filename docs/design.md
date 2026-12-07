@@ -25,40 +25,43 @@ the same root causes every round. This design is built to remove those causes, n
 
 | Root cause (from the reviews) | Example | Rule here |
 | --- | --- | --- |
-| One fact kept in several hand-synced places | "who holds card N" in `reserved`, `holds`, `residents`, `current`, the queue and `hold._loaded` | State is stored once; everything else is derived by pure functions (§4.6). |
+| One fact kept in several hand-synced places | "who holds card N" in `reserved`, `holds`, `residents`, `current`, the queue and `hold._loaded` | State is stored once; everything else is derived by pure functions (§4.1). |
 | A check made outside the lock its action takes | `cards()` read the sleep gate before taking `cv`; `place()` checked, released `cv`, then placed | There is no lock. One owner task holds all router state; a check and its action happen in the same message handling step (§3). |
-| The worker acts on state it read earlier | `head.gpu_indices` read under `cv`, used after `cv` was released; "released while the drain ran" bugs | Long work runs in effect tasks that report back with an op id; the owner re-validates on the completion event, against the state of that moment (§4.4). |
-| A hold was a fake model, so every model path needed an `isinstance` guard | 11 guards, each a bug site | A hold is its own type with its own state machine (§4.3). |
-| Invariants written in comments, never checked | "no two holds share a card", "chosen implies a live turn" | `Core::check_invariants()` runs after every event in debug and test builds (§4.7). |
+| The worker acts on state it read earlier | `head.gpu_indices` read under `cv`, used after `cv` was released; "released while the drain ran" bugs | Long work runs in effect tasks that report back with an op id; the owner re-validates on the completion event, against the state of that moment (§4.1). |
+| A hold was a fake model, so every model path needed an `isinstance` guard | 11 guards, each a bug site | A hold is its own type with its own state machine (§4.1). |
+| Invariants written in comments, never checked | "no two holds share a card", "chosen implies a live turn" | `core::invariants::check` (and `check_at`) runs after every event in debug and test builds (§4.1). |
 | Query helpers that mutate | `_placement_of` discarded from `chosen`; `_reap_holds` mutated the queue inside `_nowhere` | Readers take `&self`; only event handlers take `&mut self`. The compiler enforces it. |
 | A worker thread with no crash guard and nothing to restart it | one stray NVML exception under `cv` bricked the server | The core is a pure function that returns errors as values; effect tasks are supervised and a panic in one becomes a failure event for its op (§3.3). |
 | NVML and psutil read under the lock, on handler threads | blocking calls under `cv`, 20 wakes a second | Hardware is read by a sampler task; the core sees only the last snapshot (§3.4). |
-| Waits with no bound | `cv.wait_for(...)` on shutdown, `with svc.fifo:`, engine lock acquisition | Every wait has a deadline, and the state it waits in has a timeout transition (§4.5). |
+| Waits with no bound | `cv.wait_for(...)` on shutdown, `with svc.fifo:`, engine lock acquisition | Every wait has a deadline, and the state it waits in has a timeout transition (§4.1). |
 | Lock-order inversions (`park_lock` vs `cv`) | fix round 7 | No locks shared between tasks; one owner per piece of state. |
 | Machine-specific defaults | card 1 is the desktop, two cards | Card count, VRAM and RAM are read at run time; no card numbers or counts in defaults. |
 
 ## 2. Crates
 
-One Cargo workspace. Arrows are "depends on".
+One Cargo workspace. Arrows are "depends on". The crate table and its allowed edges are plan §3 and
+`tools/deps-allowed.toml`; where this section differs, those win.
 
 ```
-basalt-server (bin) ──> basalt-api ──> basalt-router ──> basalt-engine ──> basalt-config
-        │                   │               │                  │
-        │                   └─> basalt-models (encodings, dialects, chat template, tokenizer)
-        └─> basalt-hw (NVML, /proc/meminfo, pid liveness; trait + fake)
-basalt-conformance (bin): HTTP scenarios, record/compare against any server
+flowtilla-server (bin) ──> every crate below
+flowtilla-api ──> flowtilla-router, flowtilla-engine
+flowtilla-router ──> flowtilla-engine, flowtilla-hw, flowtilla-config
+flowtilla-engine ──> flowtilla-config, flowtilla-models
+flowtilla-config, flowtilla-hw, flowtilla-models: none of ours
+flowtilla-conformance (tests only, not created yet): HTTP scenarios, record/compare against any server
 ```
 
-- **basalt-config**: the CLI (clap) and the JSON config file (`{"server": {...}, "engine": {...}, "models": [...]}`),
+- **flowtilla-config**: the CLI (clap) and the JSON config file (`{"server": {...}, "engine": {...}, "models": [...]}`),
   with the Python's precedence (command line wins, for every model). Model entries, placements and shapes (`"gpu":
   "any" | "all"` expanded per card at start from the card count read at run time). Pure: parsing and validation only,
   no I/O beyond reading the file. Errors name the key and the model.
-- **basalt-engine**: the engine process: argv building from config, spawn, the stdin/stdout wire codec, the reader
-  task, per-request streams, cancel, stderr capture into the log ring, exit detection. An `Engine` trait with two
-  implementations: `ProcessEngine` (the real binary) and `MockEngine` (byte-for-byte the Python `MockEngine`'s
-  behaviour, for conformance and tests). `ProcessEngine` is tested end to end against the Python tests' own fake
-  engine script (§5.5), without a GPU.
-- **basalt-models**: tokenizers, the chat template, streaming detokenization on UTF-8 boundaries, and the
+- **flowtilla-engine**: the `Backend` trait (`backend.rs`), capabilities, outcome types and `FakeBackend`; the shared
+  process supervisor (`process/`: spawn, stop ladder, death note from the log tail); and the adapters: `basalt` (argv
+  building, the stdin/stdout wire codec, the reader task, per-request streams, cancel) and the config-driven
+  `openai_child`. A mock engine for conformance (byte-for-byte the Python `MockEngine`'s behaviour) is phase-2 task
+  LA6. The Basalt adapter is tested end to end against the Python tests' own fake engine script (§5.5), without a
+  GPU.
+- **flowtilla-models**: tokenizers, the chat template, streaming detokenization on UTF-8 boundaries, and the
   per-architecture dialects of `serve/models/` (reasoning split, tool-call parsing, special tokens). Phase 1 carries
   the default (Qwen) dialect only; the rest come in phase 4.
   - Tokenizers: the byte tokenizer (the mock's) and Basalt's own BPE as packs ship it (`tools/tokenizer.py` in the
@@ -69,21 +72,22 @@ basalt-conformance (bin): HTTP scenarios, record/compare against any server
     `ensure_ascii=False`, Python float repr, no HTML escaping), the custom `{% generation %}` tag, and Python repr for
     non-strings. A parity corpus renders the bundled template and every pack's exported template with jinja2 and with
     the Rust side over the dialect test fixtures (`serve/tests/fixtures`), byte for byte.
-  - Python float repr: one shared formatter (shortest round-trip, Python's exponent and `.0` rules), used by the
-    template's `tojson` and the engine's sampling words, with a table test.
-- **basalt-router**: the owner task and its pure core: models, replicas, placements, card choice, turns and the
+  - Python float repr: one shared formatter, `flowtilla_models::pyfmt` (shortest round-trip, Python's exponent and
+    `.0` rules), used by the template's `tojson` and the engine's sampling words, with a table test.
+- **flowtilla-router**: the owner task and its pure core: models, replicas, placements, card choice, turns and the
   queue, holds, the RAM guard, parking, the invariant checker. Split in two layers (§3): `core` (no I/O, no clock, no
   tokio) and `actor` (the tokio task that feeds events into the core and runs the effects it returns).
-- **basalt-api**: axum routes and serde types for the OpenAI (chat/completions, completions, models), Anthropic
+- **flowtilla-api**: serde types and translation for the OpenAI (chat/completions, completions, models), Anthropic
   (messages), Responses APIs, `/v1/cards`, `/v1/load`, `/slots`, `/metrics`, health; SSE framing; error bodies with the
-  Python's exact status codes and shapes.
-- **basalt-hw**: hardware reads behind a `Hardware` trait: per-card free VRAM and processes (NVML via `nvml-wrapper`),
+  Python's exact status codes and shapes. It holds no routes: the axum routes are in flowtilla-server
+  (`server/src/routes/`), and they call it.
+- **flowtilla-hw**: hardware reads behind a `Hardware` trait: per-card free VRAM and processes (NVML via `nvml-wrapper`),
   available RAM (`/proc/meminfo`), pid liveness, the card count. A `FakeHardware` for tests that can also fail on
   demand. Only the sampler task calls it (§3.4).
-- **basalt-server**: the binary: wiring, logging (`tracing` + OTLP; the Python's `[server]` console lines are not kept: no
+- **flowtilla-server**: the binary: wiring, the axum routes, logging (`tracing` + OTLP; the Python's `[server]` console lines are not kept: no
   tool parses them, plan §10.2 / F4), telemetry, Prometheus text, the monitor, the static web UI (Basalt's `serve/web`
   files, embedded).
-- **basalt-conformance**: the parity harness (§6).
+- **flowtilla-conformance**: the parity harness (§6).
 
 ## 3. Concurrency model
 
@@ -100,8 +104,8 @@ timer (next deadline from core) ──Event::Tick──> actor
 ```
 
 `Core::handle(&mut self, event: Event, now: Instant) -> Vec<Effect>` is synchronous and does no I/O. It changes state,
-answers replies (an `Effect::Reply` carrying the oneshot), and asks for work (`Effect::Load {op, model, placement}`,
-`Effect::Unload`, `Effect::Park`, `Effect::Wake`, `Effect::Kill`, `Effect::PersistRamNeeds`, ...). The actor runs each
+answers replies (an `Effect::Reply` carrying the oneshot), and asks for work (`Effect::StartOp {op, replica, kind, ..}` with
+`OpKind::Load`, `Unload`, `Park`, `Evict`, `Sleep` or `WakeFromSleep`, `Effect::Kill`, `Effect::PersistRamNeeds`, ...). The actor runs each
 effect in its own task, with the op's deadline, and the task's result comes back as `Event::OpDone`. Because the core
 never awaits, a check and the action it guards are one step: there is no window between them for another request to
 change the state.
@@ -112,8 +116,10 @@ Time is an argument (`now`), never read inside the core, so tests drive it.
 
 A handler never holds router state. To serve a chat request it allocates a `TurnId` (a never-reused u64 from an
 atomic counter), sends `Command::Join {turn, model, kind, reply}` and awaits a `Grant` (or an error). The `Grant`
-carries an `EngineLease`: a non-cloneable handle naming the replica *and its generation* (§4.1). The handler submits
-the request to that replica's engine session (§5.4) with the lease; a session refuses a lease of an older generation.
+carries the replica's engine and its generation (`GrantedEngine`, `router/src/actor/handles.rs`); the handler
+submits the request to that replica's engine session (§5.4) with a `Lease` naming the replica *and its generation*
+(`engine/src/generate.rs`, §4.1); a session refuses a lease of an older generation. As built, both are `Clone` (the
+`Lease` is `Copy`): the stale-generation guard is that generation check, not move-only ownership.
 
 **A turn ends when the engine session says the request ended, not when the handler lets go.** Dropping the handler's
 guard (the answer finished, the client went away, the handler panicked) only sends `Cancel {turn}` to the session.
@@ -137,7 +143,7 @@ stalled client can never stall the session, the stdout reader or the engine's pi
 - An effect task that panics is caught (`JoinSet` + `catch_unwind` on the join error) and reported as `OpDone {op,
   Err(Panicked)}`; the op's state machine takes its failure transition.
 - An effect task that overruns its deadline is reported as `OpDone {op, Err(TimedOut)}` by the actor's deadline timer;
-  the task is aborted, and the model goes to a state whose exit is a hard kill (§4.5).
+  the task is aborted, and the model goes to a state whose exit is a hard kill (§4.1).
 - If the actor itself panics, the server exits with a non-zero status (systemd restarts it). A half-alive server that
   answers `/health` with a dead router is the worst outcome, so this is deliberate; it should never happen because the
   core returns errors as values, and a debug-build invariant failure is a test failure, not a production path.
@@ -149,14 +155,14 @@ stalled client can never stall the session, the stdout reader or the engine's pi
 
 ### 3.4 Hardware readings
 
-A sampler task reads `Hardware` on a fixed period (and on demand after an op finishes) and sends a `HwSnapshot {
-taken_at, cards: [free_mib, processes], avail_ram_mib }`. The core keeps the last one and its age. A decision that
+A sampler task reads `Hardware` on a fixed period (and on demand after an op finishes) and sends a snapshot
+(`flowtilla_hw::hardware::Snapshot`: per card free VRAM and processes, available RAM, taken at). The core keeps the last one and its age. A decision that
 needs a reading uses the snapshot; a snapshot older than its bound, or an unreadable card, is handled explicitly (the
 same rules as the Python: an unreadable card is not "outside-busy", and a model whose cards cannot be read is refused
 while any card is held). NVML never runs inside the core or on a handler.
 
 The RAM guard does not trust a snapshot alone: RAM promised to loads already started but not yet visible in the
-snapshot is subtracted (§4.6, "RAM ledger").
+snapshot is subtracted (§4.1, "RAM ledger").
 
 ## 4. The router's behaviour (normative) and its Rust structure
 
@@ -195,7 +201,7 @@ The earlier §4 (written before the extraction) is superseded; its review findin
   unload keeps the replica resident with its error (rules S1-S7).
 - **Holds** are records with their own states (booked, draining, resident; released, reaped, failed), a queue turn
   for ordering, and no engine: they are never RAM-checked or measured.
-- **Invariants**: the seven `check_invariants` items and the six fuzz oracles of the rules (§6 of the cards/RAM doc),
+- **Invariants**: the seven `core::invariants::check` items and the six fuzz oracles of the rules (§6 of the cards/RAM doc),
   plus the Rust-only ones: one live op per replica, every non-idle state has a deadline, no turn on a stale
   generation, every turn answered once, pids observed.
 
@@ -422,16 +428,16 @@ The refusals, each naming the location first as `serve/config.py` does:
 | a profile that names none in the section | `models[i]: "profile": '<name>' names no profile in "profiles"` |
 | a profile on a model that runs no engine which needs one | `models[i]: "profile": '<name>' needs "backend": "openai_child"; a Basalt model has no profile` |
 
-**What P0a must add to `LaunchSpec`** (`flowtilla-engine`'s `backend.rs`, which P0b does not touch). Today it
-carries `model`, `model_path`, `cards` and `flags`. The fields below are what a profile-driven launch needs and
-what `ModelSpec`/`LaunchOptions` in `flowtilla-config` already resolve, so P0a only has to carry them through:
+**What P0a added to `LaunchSpec`** (`flowtilla-engine`'s `backend.rs`, which P0b does not touch). Before P0a it
+carried `model`, `model_path`, `cards` and `flags`. The fields below, landed with P0a, are what a profile-driven
+launch needs and what `ModelSpec`/`LaunchOptions` in `flowtilla-config` already resolve, so P0a carries them through:
 
 - `card_index: CardIndexSpace` — which numbering `cards` uses, the profile's `"nvml"` or `"cuda"`. Decision
   2026-12-07 (LB1 review): there is no mapping step. Every profile of a CUDA engine sets
   `CUDA_DEVICE_ORDER=PCI_BUS_ID` in its `env`, so CUDA numbers the cards in PCI bus order, which is NVML's order:
   the router's (NVML) card numbers are the child's CUDA numbers as they are. An engine that takes NVML numbers
   itself (Maya's `--gpus`) gets them unchanged. `card_index` records which one a profile's words mean.
-- `engine_words: Vec<String>` (P0a round 4) — the entry's own engine words (`own_words` + `shared_words`:
+- `engine_words: Vec<String>` (P0a round 4) — the entry's own engine words (`shared_words` then `own_words`, the Python's order:
   ctx-size, mmproj, ...), which a profile-driven launch appends to the child's argv. `flags` holds the ROUTER's
   entry words (`--alias`, `--gpu`, `--gpu-share`, `--max-running`, sampling defaults) and never reaches a child
   engine's command line: vLLM and llama-server exit on words they do not know (LB1 review, HIGH).
@@ -445,8 +451,8 @@ what `ModelSpec`/`LaunchOptions` in `flowtilla-config` already resolve, so P0a o
   mmproj-path key (Basalt keeps the projector inside the pack as the `vision/mmproj` section,
   `serve/engine/modelfile.py:73-81`), and the entry key `vision` is a mode (`serve/config.py:27`,
   `serve/engine/vision.py:819`). It carries the mode.
-- `port: u16` and `alias: String` — the two placeholders the profile's `argv` and `env` templates need that are
-  not the model's; the router owns both.
+- `port: Option<u16>` and `alias: Option<String>` — the two placeholders the profile's `argv` and `env` templates
+  need that are not the model's; the router owns both, and each is `None` until the router assigns it.
 - `free_vram_mib: Vec<u64>`, one per card in `cards`, in the same order — passed in by the router, since the
   engine crate may not depend on `flowtilla-hw` (plan §3).
 
@@ -546,10 +552,10 @@ See [plan.md](plan.md) §5 and §6. (The earlier phase table here used different
   engine while it still counts in no running total. Every check that asked "does a turn run here?" through the
   running totals therefore missed it, and an engine was ended under a running preload. That caused four fixes on
   2026-12-07: the hold drain (5facd14, fuzz seed 2824), idle sleep (73201b4), the swap gate (9480cd4, seed 8839) and
-  `/v1/unload` (a8b67e3). The check is still written out in four places (schedule.rs:192 and :1251,
-  sleep/check.rs:210, holds/drain.rs:309, at f16bb81). Plan §6 closing task A4 replaces them with one gate, "may
-  this replica be ended", which counts every running turn on the replica, preload turns included; every path that
-  ends, parks, sleeps or unloads a replica asks it.
+  `/v1/unload` (a8b67e3). The check was written out in four places (schedule.rs:192 and :1251,
+  sleep/check.rs:210, holds/drain.rs:309, at f16bb81). Plan §6 closing task A4 (done) replaced them with one gate,
+  `core::transitions::may_end` ("may this replica be ended") and `may_end_model`, which count every running turn on
+  the replica, preload turns included; every path that ends, parks, sleeps or unloads a replica asks it.
 
 ## 9. Open questions
 
