@@ -1,6 +1,8 @@
 //! The `Backend` trait, backend capabilities, the process launch/health/readiness
 //! adapters and the outcome/error types the router consumes (`docs/plan.md` §3).
 
+#![forbid(unsafe_code)]
+
 pub mod backend;
 pub mod bounds;
 pub mod capabilities;

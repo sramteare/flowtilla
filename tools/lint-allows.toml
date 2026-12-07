@@ -1,0 +1,237 @@
+# Gated lint suppressions (plan §6 closing task C2, §7 item 14).
+#
+# One entry per (file glob, lint). `tools/lint_allows.py` (check.sh step
+# `allows`) fails on: an (file, lint) pair no entry permits, an entry that
+# matches no attribute at all (stale), an `unsafe` block/fn/impl outside the
+# `[[unsafe]]` paths, and any suppression of the `unsafe_code` lint itself
+# (the crate roots carry `#![forbid(unsafe_code)]`; report instead of allow).
+#
+# Paths are fnmatch globs relative to the repository root; `*` crosses `/`.
+# Globs are one file wide except the test-directory ones (plan C2).
+
+# --- src suppressions, one entry per file -----------------------------------
+
+[[allow]]
+path = "crates/flowtilla-api/src/errors.rs"
+lints = ["clippy::match_same_arms"]
+reason = "every outcome variant gets its own arm although several answer the same way: the Python catches them in one tuple (design-rules-cards-ram.md §7.7)"
+
+[[allow]]
+path = "crates/flowtilla-config/src/cli.rs"
+lints = ["clippy::too_many_arguments"]
+reason = "the merge's own parts, read once each"
+
+[[allow]]
+path = "crates/flowtilla-config/src/sampling.rs"
+lints = ["clippy::cast_precision_loss"]
+reason = "a seed beyond 2^53 loses its last digits as a float, as Python's `float(v)` does"
+
+[[allow]]
+path = "crates/flowtilla-config/src/sampling.rs"
+lints = ["clippy::cast_possible_truncation", "clippy::cast_sign_loss"]
+reason = "guarded whole and finite; the seed's range keeps it inside `i128`, the range guard keeps the other cast a `u32`"
+
+[[allow]]
+path = "crates/flowtilla-config/src/sampling.rs"
+lints = ["clippy::float_cmp"]
+reason = "Python's `v == OFF[k]`: the same text parsed twice matches exactly"
+
+[[allow]]
+path = "crates/flowtilla-config/src/schema.rs"
+lints = ["clippy::too_many_arguments"]
+reason = "the two shared sections, the file's dir and the card count"
+
+[[allow]]
+path = "crates/flowtilla-engine/src/capabilities.rs"
+lints = ["clippy::struct_excessive_bools"]
+reason = "the four bools are the Python's four separate capability questions (unload, park, sleep, vision); they do not form states"
+
+[[allow]]
+path = "crates/flowtilla-engine/src/fake.rs"
+lints = ["clippy::disallowed_types"]
+reason = "the fakes share state across tasks with a std Mutex; not router code"
+
+[[allow]]
+path = "crates/flowtilla-engine/src/fake.rs"
+lints = ["clippy::struct_excessive_bools"]
+reason = "the bools are the Python fake engines' own up/asleep/wake_ok/ended flags and switches; they do not form states"
+
+[[allow]]
+path = "crates/flowtilla-engine/src/fake_api.rs"
+lints = ["clippy::disallowed_types"]
+reason = "the fakes share state across tasks with a std Mutex; not router code"
+
+[[allow]]
+path = "crates/flowtilla-router/src/actor/handles.rs"
+lints = ["dead_code"]
+reason = "the `alive` field is never read: its only job is its Drop, which stops the actor when the last live handle goes"
+
+[[allow]]
+path = "crates/flowtilla-router/src/bounds.rs"
+lints = ["clippy::duration_suboptimal_units"]
+reason = "every bound is written in the unit of the rule it encodes (30 min, 15 s, 30 s)"
+
+[[allow]]
+path = "crates/flowtilla-router/src/choice.rs"
+lints = ["clippy::cast_precision_loss"]
+reason = "the ranking's keys (free MiB in steps, turn counts) are far below 2^53, so the cast loses nothing"
+
+[[allow]]
+path = "crates/flowtilla-router/src/choice.rs"
+lints = ["clippy::float_cmp"]
+reason = "the Python compares the ranking keys for equality, so the ties are exactly the candidates ranked with the winner (rule R1.6)"
+
+[[allow]]
+path = "crates/flowtilla-router/src/core/dispatch.rs"
+lints = ["clippy::too_many_lines"]
+reason = "the one match of `handle` is the file's point (design.md §4.1): an event adds an arm, and the arms stay one-liners delegating to the owner"
+
+[[allow]]
+path = "crates/flowtilla-router/src/core/types.rs"
+lints = ["clippy::match_same_arms"]
+reason = "the Display arms stay separate because the variants are: the API maps each outcome to its own status"
+
+[[allow]]
+path = "crates/flowtilla-router/src/park.rs"
+lints = ["clippy::cast_precision_loss"]
+reason = "the MiB figure is far below the 53 bits an `f64`'s mantissa carries; the Python divides an unbounded int"
+
+[[allow]]
+path = "crates/flowtilla-server/src/routes/chat.rs"
+lints = ["clippy::unwrap_used", "clippy::expect_used", "clippy::too_many_lines"]
+reason = "the crate's unit tests live in this file's `#[cfg(test)] mod tests`: tests may unwrap and expect, and one reply table is long"
+
+[[allow]]
+path = "crates/flowtilla-workspace-checks/src/lib.rs"
+lints = ["clippy::unwrap_used", "clippy::expect_used"]
+reason = "the crate's unit tests in `mod tests` inside lib.rs: tests may unwrap and expect"
+
+# --- test-directory entries (the only globs wider than one file) ------------
+
+[[allow]]
+path = "crates/flowtilla-api/tests/**"
+lints = ["clippy::doc_markdown", "clippy::expect_used", "clippy::unwrap_used"]
+reason = "tests may unwrap; test docs cite Python names"
+
+[[allow]]
+path = "crates/flowtilla-config/tests/**"
+lints = [
+  "clippy::doc_markdown",
+  "clippy::expect_used",
+  "clippy::needless_pass_by_value",
+  "clippy::type_complexity",
+  "clippy::unwrap_used",
+]
+reason = "tests may unwrap; test docs cite Python names; ported test helpers take values and build nested maps"
+
+[[allow]]
+path = "crates/flowtilla-engine/tests/**"
+lints = [
+  "clippy::disallowed_types",
+  "clippy::expect_used",
+  "clippy::unwrap_used",
+]
+reason = "tests may unwrap; the fake tests drive the fakes' state shared across tasks with a std Mutex; not router code"
+
+[[allow]]
+path = "crates/flowtilla-hw/tests/**"
+lints = ["clippy::doc_markdown", "clippy::expect_used", "clippy::unwrap_used"]
+reason = "tests may unwrap; test docs cite Python names"
+
+[[allow]]
+path = "crates/flowtilla-router/tests/**"
+lints = [
+  "clippy::assigning_clones",
+  "clippy::doc_markdown",
+  "clippy::duration_suboptimal_units",
+  "clippy::expect_used",
+  "clippy::format_collect",
+  "clippy::format_push_string",
+  "clippy::indexing_slicing",
+  "clippy::items_after_test_module",
+  "clippy::manual_async_fn",
+  "clippy::many_single_char_names",
+  "clippy::missing_docs_in_private_items",
+  "clippy::needless_pass_by_value",
+  "clippy::panic",
+  "clippy::redundant_closure_for_method_calls",
+  "clippy::semicolon_if_nothing_returned",
+  "clippy::too_many_arguments",
+  "clippy::too_many_lines",
+  "clippy::unchecked_time_subtraction",
+  "clippy::unnecessary_wraps",
+  "clippy::unwrap_used",
+  "dead_code",
+]
+reason = "tests may unwrap, expect and panic, index fixtures directly, subtract fixed durations and cite Python names in docs; the ported Python test tables stay one long fn with their helper shapes"
+
+[[allow]]
+path = "crates/flowtilla-server/tests/**"
+lints = [
+  "clippy::doc_markdown",
+  "clippy::expect_used",
+  "clippy::too_many_lines",
+  "clippy::unwrap_used",
+]
+reason = "tests may unwrap; test docs cite Python names; the ported HTTP parity tables stay one long fn"
+
+[[allow]]
+path = "crates/flowtilla-workspace-checks/tests/**"
+lints = ["clippy::expect_used", "clippy::unwrap_used", "dead_code"]
+reason = "tests may unwrap; the shared `tests/common` copy uses a part of itself in each test binary"
+
+# --- per-test-file entries where the attribute carries its own comment ------
+
+[[allow]]
+path = "crates/flowtilla-config/tests/config_file.rs"
+lints = ["clippy::too_many_lines"]
+reason = "the Python's one table of refusals"
+
+[[allow]]
+path = "crates/flowtilla-config/tests/every_option.rs"
+lints = ["clippy::too_many_lines"]
+reason = "the Python's one table over every option"
+
+[[allow]]
+path = "crates/flowtilla-engine/tests/common/mod.rs"
+lints = [
+  "dead_code",
+  "clippy::must_use_candidate",
+  "clippy::unnecessary_box_returns",
+]
+reason = "each test binary gets its own copy of this module and uses a part of it"
+
+[[allow]]
+path = "crates/flowtilla-router/tests/card_choice.rs"
+lints = ["clippy::cast_possible_truncation"]
+reason = "a test's replica ids are far below 2^32"
+
+[[allow]]
+path = "crates/flowtilla-router/tests/fuzz.rs"
+lints = [
+  "clippy::cast_possible_truncation",
+  "clippy::expect_used",
+  "clippy::match_same_arms",
+]
+reason = "the generator's own fixed ranges (expect on 1..=4, a u64/usize cast of a machine-sized count, and the Hw roll repeated across weight bands)"
+
+[[allow]]
+path = "crates/flowtilla-router/tests/fuzz.rs"
+lints = ["clippy::wildcard_enum_match_arm"]
+reason = "the harness's books read a few Event/Effect/Reply variants; the variants are too many to name for a catch-all that carries nothing the book reads"
+
+[[allow]]
+path = "crates/flowtilla-server/tests/chat.rs"
+lints = ["clippy::disallowed_types"]
+reason = "the prompt recorder is the one lock in the file: a test's bookkeeping, as the engine fake's is; not router state"
+
+# --- unsafe code -------------------------------------------------------------
+#
+# Empty: crates/ carries no unsafe code, and every crate root has
+# #![forbid(unsafe_code)]. A future low-level module (plan §7) that needs
+# unsafe gets its own entry here together with the documented allow its
+# module carries, e.g.:
+#
+# [[unsafe]]
+# path = "crates/flowtilla-hw/src/ffi.rs"
+# reason = "NVML FFI behind a safe interface (plan §7 low-level guardrails)"

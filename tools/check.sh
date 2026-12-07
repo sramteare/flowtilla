@@ -273,6 +273,17 @@ step_taplo() {
   taplo fmt --check
 }
 
+# allows -- lint-suppression and unsafe gate (plan §6 closing task C2, §7
+# item 14): every allow/expect attribute in crates/ must be permitted by an
+# entry of tools/lint-allows.toml (no stale entry either), and no `unsafe`
+# may exist outside the [[unsafe]] paths. The extractor is a python3 script
+# (stdlib only, like the other tools/*.py in this repo); --self-test runs its
+# lexer fixtures.
+step_allows() {
+  require python3 "install python3 >= 3.11 (https://www.python.org; tomllib)" || return 1
+  python3 "$ROOT/tools/lint_allows.py" --self-test && python3 "$ROOT/tools/lint_allows.py"
+}
+
 step_dup() {
   require npx "install Node.js/npm (https://nodejs.org); npx ships with npm" || return 1
   local rc=0
@@ -553,7 +564,7 @@ self_test_runner() {
 
 # ----------------------------------------------------------------- main ----
 
-FAST_STEPS=(fmt clippy deny deps cycles machete typos taplo dup test doctest)
+FAST_STEPS=(fmt clippy deny deps cycles machete typos taplo allows dup test doctest)
 SLOW_STEPS=(deny-fetch miri mutants fuzz loom coverage)
 ALL_STEPS=("${FAST_STEPS[@]}" "${SLOW_STEPS[@]}" versions)
 
@@ -561,7 +572,7 @@ usage() {
   cat <<'USAGE'
 usage: tools/check.sh [fast|slow|all|versions] [--only STEP]...
 
-  fast      fmt clippy deny deps cycles machete typos taplo dup test doctest   (default)
+  fast      fmt clippy deny deps cycles machete typos taplo allows dup test doctest   (default)
   slow      deny-fetch miri mutants fuzz loom coverage
   all       fast + slow
   versions  write tools/versions.txt with one version line per tool

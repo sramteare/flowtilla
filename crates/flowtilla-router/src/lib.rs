@@ -3,6 +3,8 @@
 //! specifics; engines are reached only through the `Backend` trait
 //! (`docs/plan.md` §3).
 
+#![forbid(unsafe_code)]
+
 pub mod actor;
 pub mod bounds;
 pub mod choice;
