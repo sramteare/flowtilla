@@ -80,6 +80,13 @@ pub struct SpawnRequest {
     /// reads commands on it (`docs/design.md` §5.2), the generic HTTP child
     /// has none (plan §6 P1).
     pub stdin: Stdin,
+    /// The working directory the child starts in, `None` = inherit the
+    /// router's (plan §6 P1 spawned without one; Maya runs `python maya.py`
+    /// from its checkout, so its profile names the directory —
+    /// `docs/design.md` §5.6, the config profile's `cwd`). A directory that
+    /// does not exist is refused by [`spawn`] before the fork, as its own
+    /// io error naming the path.
+    pub cwd: Option<PathBuf>,
 }
 
 impl SpawnRequest {
@@ -94,6 +101,7 @@ impl SpawnRequest {
             log_dir,
             log_name: log_name.into(),
             stdin: Stdin::Null,
+            cwd: None,
         }
     }
 }
@@ -168,6 +176,18 @@ pub fn spawn(req: &SpawnRequest) -> io::Result<Supervised> {
             "the argv is empty: nothing to run",
         ));
     }
+    if let Some(cwd) = &req.cwd {
+        // Checked BEFORE the fork: a missing directory is this spawn's own io
+        // error naming the path (a `Command::current_dir` that fails surfaces
+        // as an error from `spawn()` too, but with the failing syscall's
+        // words, not the path the caller should have fixed).
+        if !cwd.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("the child's working directory {} does not exist", cwd.display()),
+            ));
+        }
+    }
     fs::create_dir_all(&req.log_dir)?;
     let log_path = req.log_dir.join(format!("{}.log", req.log_name));
     logs::rotate_at_start(&log_path)?;
@@ -178,6 +198,10 @@ pub fn spawn(req: &SpawnRequest) -> io::Result<Supervised> {
     let (argv, warnings) = start_argv(&req.argv, setpriv_available());
     let mut command = Command::new(&argv[0]);
     command.args(&argv[1..]);
+    if let Some(cwd) = &req.cwd {
+        // Existence was checked above; this is where it reaches the child.
+        command.current_dir(cwd);
+    }
     for (key, value) in &req.env {
         command.env(key, value);
     }
