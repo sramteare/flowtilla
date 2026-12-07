@@ -22,3 +22,6 @@ Parked overnight (2026-12-07). Each has the default I took so work could go on; 
 8. **Python-compatible ram-needs.json.** The Rust ledger keys use the Python's `sha256(repr(words))[:12]`, so a
    ram-needs.json written by the Python router is read by Flowtilla at cutover. Default: keep compatibility.
    Alternative: a Flowtilla-own format (simpler key, no `repr` emulation).
+9. **Queue deadline outcome.** Flowtilla gives a queued request up after 30 minutes (design §8, a deliberate change:
+   the Python waits until the client leaves). Default taken: it answers 503 `server_error` (the GpuBusy refusal), and
+   an op past its deadline fails its swap as EngineStuck. Alternative: a distinct timeout outcome (e.g. 504).
