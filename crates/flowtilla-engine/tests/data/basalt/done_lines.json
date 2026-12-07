@@ -1,0 +1,365 @@
+{
+ "header": {
+  "generated_by": "crates/flowtilla-engine/tests/data/basalt/gen_wire_goldens.py",
+  "command": "BASALT/.venv/bin/python -I crates/flowtilla-engine/tests/data/basalt/gen_wire_goldens.py --basalt BASALT [--check]",
+  "basalt_commit": "0db0a4faae74abd09a8315aa6b7727118fe24b50",
+  "sources": [
+   "serve/engine/process.py:750-770",
+   "prototype/basalt-engine/tests/lines.rs:55-125",
+   "conformance/fake-engine/fake_batch.py:225-250"
+  ]
+ },
+ "cases": [
+  {
+   "name": "fields-6",
+   "source": "serve/engine/process.py:753-766",
+   "line": "DONE 5 10 5.0 0.4 stop",
+   "last": {
+    "generated": 5,
+    "prompt_tokens": 10,
+    "prompt_ms": 5.0,
+    "decode_ms": 0.4,
+    "finish": "stop"
+   }
+  },
+  {
+   "name": "fields-7",
+   "source": "serve/engine/process.py:753-766",
+   "line": "DONE 5 10 5.0 0.4 stop 0",
+   "last": {
+    "generated": 5,
+    "prompt_tokens": 10,
+    "prompt_ms": 5.0,
+    "decode_ms": 0.4,
+    "finish": "stop"
+   }
+  },
+  {
+   "name": "fields-8",
+   "source": "serve/engine/process.py:753-766",
+   "line": "DONE 5 10 5.0 0.4 stop 0 0",
+   "last": {
+    "generated": 5,
+    "prompt_tokens": 10,
+    "prompt_ms": 5.0,
+    "decode_ms": 0.4,
+    "finish": "stop"
+   }
+  },
+  {
+   "name": "fields-9",
+   "source": "serve/engine/process.py:753-766",
+   "line": "DONE 5 10 5.0 0.4 stop 0 0 0",
+   "last": {
+    "generated": 5,
+    "prompt_tokens": 10,
+    "prompt_ms": 5.0,
+    "decode_ms": 0.4,
+    "finish": "stop",
+    "drafts_accepted": 0,
+    "drafts_offered": 0,
+    "reused": 0
+   }
+  },
+  {
+   "name": "fields-10",
+   "source": "serve/engine/process.py:753-766",
+   "line": "DONE 5 10 5.0 0.4 stop 0 0 0 0",
+   "last": {
+    "generated": 5,
+    "prompt_tokens": 10,
+    "prompt_ms": 5.0,
+    "decode_ms": 0.4,
+    "finish": "stop",
+    "drafts_accepted": 0,
+    "drafts_offered": 0,
+    "reused": 0
+   }
+  },
+  {
+   "name": "fields-11",
+   "source": "serve/engine/process.py:753-766",
+   "line": "DONE 5 10 5.0 0.4 stop 0 0 0 0 0",
+   "last": {
+    "generated": 5,
+    "prompt_tokens": 10,
+    "prompt_ms": 5.0,
+    "decode_ms": 0.4,
+    "finish": "stop",
+    "drafts_accepted": 0,
+    "drafts_offered": 0,
+    "reused": 0,
+    "hits": 0,
+    "lookups": 0
+   }
+  },
+  {
+   "name": "fields-12",
+   "source": "serve/engine/process.py:753-766",
+   "line": "DONE 5 10 5.0 0.4 stop 0 0 0 0 0 0",
+   "last": {
+    "generated": 5,
+    "prompt_tokens": 10,
+    "prompt_ms": 5.0,
+    "decode_ms": 0.4,
+    "finish": "stop",
+    "drafts_accepted": 0,
+    "drafts_offered": 0,
+    "reused": 0,
+    "hits": 0,
+    "lookups": 0
+   }
+  },
+  {
+   "name": "fields-13",
+   "source": "serve/engine/process.py:753-766",
+   "line": "DONE 5 10 5.0 0.4 stop 0 0 0 0 0 0 0",
+   "last": {
+    "generated": 5,
+    "prompt_tokens": 10,
+    "prompt_ms": 5.0,
+    "decode_ms": 0.4,
+    "finish": "stop",
+    "drafts_accepted": 0,
+    "drafts_offered": 0,
+    "reused": 0,
+    "hits": 0,
+    "lookups": 0,
+    "file_reads": 0
+   }
+  },
+  {
+   "name": "fields-14",
+   "source": "serve/engine/process.py:753-766",
+   "line": "DONE 5 10 5.0 0.4 stop 0 0 0 0 0 0 0 0.0",
+   "last": {
+    "generated": 5,
+    "prompt_tokens": 10,
+    "prompt_ms": 5.0,
+    "decode_ms": 0.4,
+    "finish": "stop",
+    "drafts_accepted": 0,
+    "drafts_offered": 0,
+    "reused": 0,
+    "hits": 0,
+    "lookups": 0,
+    "file_reads": 0
+   }
+  },
+  {
+   "name": "fields-15",
+   "source": "serve/engine/process.py:753-766",
+   "line": "DONE 5 10 5.0 0.4 stop 0 0 0 0 0 0 0 0.0 0",
+   "last": {
+    "generated": 5,
+    "prompt_tokens": 10,
+    "prompt_ms": 5.0,
+    "decode_ms": 0.4,
+    "finish": "stop",
+    "drafts_accepted": 0,
+    "drafts_offered": 0,
+    "reused": 0,
+    "hits": 0,
+    "lookups": 0,
+    "file_reads": 0,
+    "prompt_read": 0
+   }
+  },
+  {
+   "name": "fields-16",
+   "source": "serve/engine/process.py:753-766",
+   "line": "DONE 5 10 5.0 0.4 stop 0 0 0 0 0 0 0 0.0 0 0",
+   "last": {
+    "generated": 5,
+    "prompt_tokens": 10,
+    "prompt_ms": 5.0,
+    "decode_ms": 0.4,
+    "finish": "stop",
+    "drafts_accepted": 0,
+    "drafts_offered": 0,
+    "reused": 0,
+    "hits": 0,
+    "lookups": 0,
+    "file_reads": 0,
+    "prompt_read": 0,
+    "offloaded": 0
+   }
+  },
+  {
+   "name": "fields-17",
+   "source": "serve/engine/process.py:753-766",
+   "line": "DONE 5 10 5.0 0.4 stop 0 0 0 0 0 0 0 0.0 0 0 0",
+   "last": {
+    "generated": 5,
+    "prompt_tokens": 10,
+    "prompt_ms": 5.0,
+    "decode_ms": 0.4,
+    "finish": "stop",
+    "drafts_accepted": 0,
+    "drafts_offered": 0,
+    "reused": 0,
+    "hits": 0,
+    "lookups": 0,
+    "file_reads": 0,
+    "prompt_read": 0,
+    "offloaded": 0,
+    "windows": 0
+   }
+  },
+  {
+   "name": "lines-rs-done-59",
+   "source": "prototype/basalt-engine/tests/lines.rs:59",
+   "line": "DONE 20 3000 1500.0 500.0 length 0 0 1000 0 0 0 0 0.0 2000 0",
+   "last": {
+    "generated": 20,
+    "prompt_tokens": 3000,
+    "prompt_ms": 1500.0,
+    "decode_ms": 500.0,
+    "finish": "length",
+    "drafts_accepted": 0,
+    "drafts_offered": 0,
+    "reused": 1000,
+    "hits": 0,
+    "lookups": 0,
+    "file_reads": 0,
+    "prompt_read": 2000,
+    "offloaded": 0
+   }
+  },
+  {
+   "name": "lines-rs-done-80",
+   "source": "prototype/basalt-engine/tests/lines.rs:80",
+   "line": "DONE 5 10 1.0 2.0 stop",
+   "last": {
+    "generated": 5,
+    "prompt_tokens": 10,
+    "prompt_ms": 1.0,
+    "decode_ms": 2.0,
+    "finish": "stop"
+   }
+  },
+  {
+   "name": "fake-227-cancel",
+   "source": "conformance/fake-engine/fake_batch.py:227",
+   "line": "DONE 0 12 5.0 0.0 cancel 0 0 0",
+   "last": {
+    "generated": 0,
+    "prompt_tokens": 12,
+    "prompt_ms": 5.0,
+    "decode_ms": 0.0,
+    "finish": "cancel",
+    "drafts_accepted": 0,
+    "drafts_offered": 0,
+    "reused": 0
+   }
+  },
+  {
+   "name": "fake-247",
+   "source": "conformance/fake-engine/fake_batch.py:247",
+   "line": "DONE 5 12 5.0 50.0 length 0 0 2",
+   "last": {
+    "generated": 5,
+    "prompt_tokens": 12,
+    "prompt_ms": 5.0,
+    "decode_ms": 50.0,
+    "finish": "length",
+    "drafts_accepted": 0,
+    "drafts_offered": 0,
+    "reused": 2
+   }
+  },
+  {
+   "name": "fake-247-windows",
+   "source": "conformance/fake-engine/fake_batch.py:246-247",
+   "line": "DONE 5 12 5.0 50.0 length 0 0 2 0 0 0 0 0.0 10 0 1",
+   "last": {
+    "generated": 5,
+    "prompt_tokens": 12,
+    "prompt_ms": 5.0,
+    "decode_ms": 50.0,
+    "finish": "length",
+    "drafts_accepted": 0,
+    "drafts_offered": 0,
+    "reused": 2,
+    "hits": 0,
+    "lookups": 0,
+    "file_reads": 0,
+    "prompt_read": 10,
+    "offloaded": 0,
+    "windows": 1
+   }
+  },
+  {
+   "name": "floats-5.0-0.4",
+   "source": "serve/engine/process.py:753-754",
+   "line": "DONE 5 10 5.0 0.4 stop",
+   "last": {
+    "generated": 5,
+    "prompt_tokens": 10,
+    "prompt_ms": 5.0,
+    "decode_ms": 0.4,
+    "finish": "stop"
+   }
+  },
+  {
+   "name": "floats-1500.0-12",
+   "source": "serve/engine/process.py:753-754",
+   "line": "DONE 20 3000 1500.0 12 length",
+   "last": {
+    "generated": 20,
+    "prompt_tokens": 3000,
+    "prompt_ms": 1500.0,
+    "decode_ms": 12.0,
+    "finish": "length"
+   }
+  },
+  {
+   "name": "finish-stop",
+   "source": "serve/engine/process.py:754",
+   "line": "DONE 5 10 1.0 2.0 stop",
+   "last": {
+    "generated": 5,
+    "prompt_tokens": 10,
+    "prompt_ms": 1.0,
+    "decode_ms": 2.0,
+    "finish": "stop"
+   }
+  },
+  {
+   "name": "finish-length",
+   "source": "serve/engine/process.py:754",
+   "line": "DONE 5 10 1.0 2.0 length",
+   "last": {
+    "generated": 5,
+    "prompt_tokens": 10,
+    "prompt_ms": 1.0,
+    "decode_ms": 2.0,
+    "finish": "length"
+   }
+  },
+  {
+   "name": "finish-cancel",
+   "source": "serve/engine/process.py:754",
+   "line": "DONE 5 10 1.0 2.0 cancel",
+   "last": {
+    "generated": 5,
+    "prompt_tokens": 10,
+    "prompt_ms": 1.0,
+    "decode_ms": 2.0,
+    "finish": "cancel"
+   }
+  },
+  {
+   "name": "fields-5",
+   "source": "serve/engine/process.py:754",
+   "line": "DONE 5 10 1.0 2.0",
+   "error": "IndexError"
+  },
+  {
+   "name": "not-a-number",
+   "source": "serve/engine/process.py:753",
+   "line": "DONE x 10 1.0 2.0 stop",
+   "error": "ValueError"
+  }
+ ]
+}

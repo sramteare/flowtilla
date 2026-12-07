@@ -1,0 +1,4269 @@
+{
+ "header": {
+  "generated_by": "crates/flowtilla-engine/tests/data/basalt/gen_wire_goldens.py",
+  "command": "BASALT/.venv/bin/python -I crates/flowtilla-engine/tests/data/basalt/gen_wire_goldens.py --basalt BASALT [--check]",
+  "basalt_commit": "0db0a4faae74abd09a8315aa6b7727118fe24b50",
+  "sources": [
+   "serve/engine/process.py:968-1040",
+   "prototype/basalt-pyfmt/tests/fixtures.json"
+  ]
+ },
+ "cases": [
+  {
+   "name": "bits-00",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "0",
+   "repr": "0.0",
+   "g": "0"
+  },
+  {
+   "name": "bits-01",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "9223372036854775808",
+   "repr": "-0.0",
+   "g": "-0"
+  },
+  {
+   "name": "bits-02",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4607182418800017408",
+   "repr": "1.0",
+   "g": "1"
+  },
+  {
+   "name": "bits-03",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "13830554455654793216",
+   "repr": "-1.0",
+   "g": "-1"
+  },
+  {
+   "name": "bits-04",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4602678819172646912",
+   "repr": "0.5",
+   "g": "0.5"
+  },
+  {
+   "name": "bits-05",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "13826050856027422720",
+   "repr": "-0.5",
+   "g": "-0.5"
+  },
+  {
+   "name": "bits-06",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4611686018427387904",
+   "repr": "2.0",
+   "g": "2"
+  },
+  {
+   "name": "bits-07",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4612811918334230528",
+   "repr": "2.5",
+   "g": "2.5"
+  },
+  {
+   "name": "bits-08",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4599676419421066581",
+   "repr": "0.3333333333333333",
+   "g": "0.333333"
+  },
+  {
+   "name": "bits-09",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4591870180066957722",
+   "repr": "0.1",
+   "g": "0.1"
+  },
+  {
+   "name": "bits-10",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4599075939470750516",
+   "repr": "0.30000000000000004",
+   "g": "0.3"
+  },
+  {
+   "name": "bits-11",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4547007122018943789",
+   "repr": "0.0001",
+   "g": "0.0001"
+  },
+  {
+   "name": "bits-12",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4532020583610935537",
+   "repr": "1e-05",
+   "g": "1e-05"
+  },
+  {
+   "name": "bits-13",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4547007121281074026",
+   "repr": "9.999999e-05",
+   "g": "0.0001"
+  },
+  {
+   "name": "bits-14",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4547007122756813552",
+   "repr": "0.00010000001",
+   "g": "0.0001"
+  },
+  {
+   "name": "bits-15",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4831355200913801216",
+   "repr": "1000000000000000.0",
+   "g": "1e+15"
+  },
+  {
+   "name": "bits-16",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4846369599423283200",
+   "repr": "1e+16",
+   "g": "1e+16"
+  },
+  {
+   "name": "bits-17",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4846369599423283199",
+   "repr": "9999999999999998.0",
+   "g": "1e+16"
+  },
+  {
+   "name": "bits-18",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4846369599423283201",
+   "repr": "1.0000000000000002e+16",
+   "g": "1e+16"
+  },
+  {
+   "name": "bits-19",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4936209963552724370",
+   "repr": "1e+22",
+   "g": "1e+22"
+  },
+  {
+   "name": "bits-20",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "1",
+   "repr": "5e-324",
+   "g": "4.94066e-324"
+  },
+  {
+   "name": "bits-21",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "9218868437227405311",
+   "repr": "1.7976931348623157e+308",
+   "g": "1.79769e+308"
+  },
+  {
+   "name": "bits-22",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "9218868437227405312",
+   "repr": "inf",
+   "g": "inf"
+  },
+  {
+   "name": "bits-23",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "18442240474082181120",
+   "repr": "-inf",
+   "g": "-inf"
+  },
+  {
+   "name": "bits-24",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "9221120237041090560",
+   "repr": "nan",
+   "g": "nan"
+  },
+  {
+   "name": "bits-25",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4683220279290232832",
+   "repr": "123456.5",
+   "g": "123456"
+  },
+  {
+   "name": "bits-26",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4696837142389719040",
+   "repr": "999999.5",
+   "g": "1e+06"
+  },
+  {
+   "name": "bits-27",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4698053236609777664",
+   "repr": "1234567.0",
+   "g": "1.23457e+06"
+  },
+  {
+   "name": "bits-28",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4712889646009286656",
+   "repr": "12345678.0",
+   "g": "1.23457e+07"
+  },
+  {
+   "name": "bits-29",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4728057454347157504",
+   "repr": "123456789.0",
+   "g": "1.23457e+08"
+  },
+  {
+   "name": "bits-30",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4832797072101665536",
+   "repr": "1234567890123456.0",
+   "g": "1.23457e+15"
+  },
+  {
+   "name": "bits-31",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4847542438873900484",
+   "repr": "1.2345678901234568e+16",
+   "g": "1.23457e+16"
+  },
+  {
+   "name": "bits-32",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4681608360884174848",
+   "repr": "100000.0",
+   "g": "100000"
+  },
+  {
+   "name": "bits-33",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4696837146684686336",
+   "repr": "1000000.0",
+   "g": "1e+06"
+  },
+  {
+   "name": "bits-34",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4547007122018943788",
+   "repr": "9.999999999999999e-05",
+   "g": "0.0001"
+  },
+  {
+   "name": "bits-35",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4547007122018943790",
+   "repr": "0.00010000000000000002",
+   "g": "0.0001"
+  },
+  {
+   "name": "bits-36",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4846369599423283199",
+   "repr": "9999999999999998.0",
+   "g": "1e+16"
+  },
+  {
+   "name": "bits-37",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4846369599423283201",
+   "repr": "1.0000000000000002e+16",
+   "g": "1e+16"
+  },
+  {
+   "name": "bits-38",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4696837146684686335",
+   "repr": "999999.9999999999",
+   "g": "1e+06"
+  },
+  {
+   "name": "bits-39",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4696837146684686337",
+   "repr": "1000000.0000000001",
+   "g": "1e+06"
+  },
+  {
+   "name": "bits-40",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "1",
+   "repr": "5e-324",
+   "g": "4.94066e-324"
+  },
+  {
+   "name": "bits-41",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4607182418800017407",
+   "repr": "0.9999999999999999",
+   "g": "1"
+  },
+  {
+   "name": "bits-42",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4845873199050653696",
+   "repr": "9007199254740992.0",
+   "g": "9.0072e+15"
+  },
+  {
+   "name": "bits-43",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4845873199050653697",
+   "repr": "9007199254740994.0",
+   "g": "9.0072e+15"
+  },
+  {
+   "name": "bits-44",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4368491638549381120",
+   "repr": "1.1102230246251565e-16",
+   "g": "1.11022e-16"
+  },
+  {
+   "name": "bits-45",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "118622047889322841",
+   "repr": "1e-300",
+   "g": "1e-300"
+  },
+  {
+   "name": "bits-46",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "9094988921128908188",
+   "repr": "1e+300",
+   "g": "1e+300"
+  },
+  {
+   "name": "bits-47",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4599075939470750515",
+   "repr": "0.3",
+   "g": "0.3"
+  },
+  {
+   "name": "bits-48",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4604480259023595110",
+   "repr": "0.7",
+   "g": "0.7"
+  },
+  {
+   "name": "bits-49",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4613937818241073152",
+   "repr": "3.0",
+   "g": "3"
+  },
+  {
+   "name": "bits-50",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4629137466983448576",
+   "repr": "30.0",
+   "g": "30"
+  },
+  {
+   "name": "bits-51",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4643985272004935680",
+   "repr": "300.0",
+   "g": "300"
+  },
+  {
+   "name": "bits-52",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4658815484840378368",
+   "repr": "3000.0",
+   "g": "3000"
+  },
+  {
+   "name": "bits-53",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4673975551164153856",
+   "repr": "30000.0",
+   "g": "30000"
+  },
+  {
+   "name": "bits-54",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4688897573220515840",
+   "repr": "300000.0",
+   "g": "300000"
+  },
+  {
+   "name": "bits-55",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4233087679066701273",
+   "repr": "1e-25",
+   "g": "1e-25"
+  },
+  {
+   "name": "bits-56",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4247835366853742247",
+   "repr": "1e-24",
+   "g": "1e-24"
+  },
+  {
+   "name": "bits-57",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4262707295203537489",
+   "repr": "1e-23",
+   "g": "1e-23"
+  },
+  {
+   "name": "bits-58",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4277919505920253670",
+   "repr": "1e-22",
+   "g": "1e-22"
+  },
+  {
+   "name": "bits-59",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4292743757239851855",
+   "repr": "1e-21",
+   "g": "1e-21"
+  },
+  {
+   "name": "bits-60",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4307583784117748259",
+   "repr": "1e-20",
+   "g": "1e-20"
+  },
+  {
+   "name": "bits-61",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4322756117994590892",
+   "repr": "1e-19",
+   "g": "1e-19"
+  },
+  {
+   "name": "bits-62",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4337655138388951980",
+   "repr": "1e-18",
+   "g": "1e-18"
+  },
+  {
+   "name": "bits-63",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4352464011485697175",
+   "repr": "1e-17",
+   "g": "1e-17"
+  },
+  {
+   "name": "bits-64",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4367597403136100796",
+   "repr": "1e-16",
+   "g": "1e-16"
+  },
+  {
+   "name": "bits-65",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4382569440205035030",
+   "repr": "1e-15",
+   "g": "1e-15"
+  },
+  {
+   "name": "bits-66",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4397347889687374747",
+   "repr": "1e-14",
+   "g": "1e-14"
+  },
+  {
+   "name": "bits-67",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4412443251819771522",
+   "repr": "1e-13",
+   "g": "1e-13"
+  },
+  {
+   "name": "bits-68",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4427486594234968593",
+   "repr": "1e-12",
+   "g": "1e-12"
+  },
+  {
+   "name": "bits-69",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4442235333156365461",
+   "repr": "1e-11",
+   "g": "1e-11"
+  },
+  {
+   "name": "bits-70",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4457293557087583675",
+   "repr": "1e-10",
+   "g": "1e-10"
+  },
+  {
+   "name": "bits-71",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4472406533629990549",
+   "repr": "1e-09",
+   "g": "1e-09"
+  },
+  {
+   "name": "bits-72",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4487126258331716666",
+   "repr": "1e-08",
+   "g": "1e-08"
+  },
+  {
+   "name": "bits-73",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4502148214488346440",
+   "repr": "1e-07",
+   "g": "1e-07"
+  },
+  {
+   "name": "bits-74",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4517329193108106637",
+   "repr": "1e-06",
+   "g": "1e-06"
+  },
+  {
+   "name": "bits-75",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4532020583610935537",
+   "repr": "1e-05",
+   "g": "1e-05"
+  },
+  {
+   "name": "bits-76",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4547007122018943789",
+   "repr": "0.0001",
+   "g": "0.0001"
+  },
+  {
+   "name": "bits-77",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4562254508917369340",
+   "repr": "0.001",
+   "g": "0.001"
+  },
+  {
+   "name": "bits-78",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4576918229304087675",
+   "repr": "0.01",
+   "g": "0.01"
+  },
+  {
+   "name": "bits-79",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4591870180066957722",
+   "repr": "0.1",
+   "g": "0.1"
+  },
+  {
+   "name": "bits-80",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4607182418800017408",
+   "repr": "1.0",
+   "g": "1"
+  },
+  {
+   "name": "bits-81",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4621819117588971520",
+   "repr": "10.0",
+   "g": "10"
+  },
+  {
+   "name": "bits-82",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4636737291354636288",
+   "repr": "100.0",
+   "g": "100"
+  },
+  {
+   "name": "bits-83",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4652007308841189376",
+   "repr": "1000.0",
+   "g": "1000"
+  },
+  {
+   "name": "bits-84",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4666723172467343360",
+   "repr": "10000.0",
+   "g": "10000"
+  },
+  {
+   "name": "bits-85",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4681608360884174848",
+   "repr": "100000.0",
+   "g": "100000"
+  },
+  {
+   "name": "bits-86",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4696837146684686336",
+   "repr": "1000000.0",
+   "g": "1e+06"
+  },
+  {
+   "name": "bits-87",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4711630319722168320",
+   "repr": "10000000.0",
+   "g": "1e+07"
+  },
+  {
+   "name": "bits-88",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4726483295884279808",
+   "repr": "100000000.0",
+   "g": "1e+08"
+  },
+  {
+   "name": "bits-89",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4741671816366391296",
+   "repr": "1000000000.0",
+   "g": "1e+09"
+  },
+  {
+   "name": "bits-90",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4756540486875873280",
+   "repr": "10000000000.0",
+   "g": "1e+10"
+  },
+  {
+   "name": "bits-91",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4771362005757984768",
+   "repr": "100000000000.0",
+   "g": "1e+11"
+  },
+  {
+   "name": "bits-92",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4786511204640096256",
+   "repr": "1000000000000.0",
+   "g": "1e+12"
+  },
+  {
+   "name": "bits-93",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4801453603149578240",
+   "repr": "10000000000000.0",
+   "g": "1e+13"
+  },
+  {
+   "name": "bits-94",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4816244402031689728",
+   "repr": "100000000000000.0",
+   "g": "1e+14"
+  },
+  {
+   "name": "bits-95",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4831355200913801216",
+   "repr": "1000000000000000.0",
+   "g": "1e+15"
+  },
+  {
+   "name": "bits-96",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4846369599423283200",
+   "repr": "1e+16",
+   "g": "1e+16"
+  },
+  {
+   "name": "bits-97",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4861130398305394688",
+   "repr": "1e+17",
+   "g": "1e+17"
+  },
+  {
+   "name": "bits-98",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4876203697187506176",
+   "repr": "1e+18",
+   "g": "1e+18"
+  },
+  {
+   "name": "bits-99",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4891288408196988160",
+   "repr": "1e+19",
+   "g": "1e+19"
+  },
+  {
+   "name": "bits-100",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4906019910204099648",
+   "repr": "1e+20",
+   "g": "1e+20"
+  },
+  {
+   "name": "bits-101",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4921056587992461136",
+   "repr": "1e+21",
+   "g": "1e+21"
+  },
+  {
+   "name": "bits-102",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4936209963552724370",
+   "repr": "1e+22",
+   "g": "1e+22"
+  },
+  {
+   "name": "bits-103",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4950912855330343671",
+   "repr": "1.0000000000000001e+23",
+   "g": "1e+23"
+  },
+  {
+   "name": "bits-104",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4965913770331839924",
+   "repr": "1e+24",
+   "g": "1e+24"
+  },
+  {
+   "name": "bits-105",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4981134201117475473",
+   "repr": "1e+25",
+   "g": "1e+25"
+  },
+  {
+   "name": "bits-106",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4233087679066701274",
+   "repr": "1.0000000000000002e-25",
+   "g": "1e-25"
+  },
+  {
+   "name": "bits-107",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4233087679066701272",
+   "repr": "9.999999999999999e-26",
+   "g": "1e-25"
+  },
+  {
+   "name": "bits-108",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4532020583610935538",
+   "repr": "1.0000000000000003e-05",
+   "g": "1e-05"
+  },
+  {
+   "name": "bits-109",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4532020583610935536",
+   "repr": "9.999999999999999e-06",
+   "g": "1e-05"
+  },
+  {
+   "name": "bits-110",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4681608360884174849",
+   "repr": "100000.00000000001",
+   "g": "100000"
+  },
+  {
+   "name": "bits-111",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4681608360884174847",
+   "repr": "99999.99999999999",
+   "g": "100000"
+  },
+  {
+   "name": "bits-112",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4696837146684686337",
+   "repr": "1000000.0000000001",
+   "g": "1e+06"
+  },
+  {
+   "name": "bits-113",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4696837146684686335",
+   "repr": "999999.9999999999",
+   "g": "1e+06"
+  },
+  {
+   "name": "bits-114",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4831355200913801217",
+   "repr": "1000000000000000.1",
+   "g": "1e+15"
+  },
+  {
+   "name": "bits-115",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4831355200913801215",
+   "repr": "999999999999999.9",
+   "g": "1e+15"
+  },
+  {
+   "name": "bits-116",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4846369599423283201",
+   "repr": "1.0000000000000002e+16",
+   "g": "1e+16"
+  },
+  {
+   "name": "bits-117",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4846369599423283199",
+   "repr": "9999999999999998.0",
+   "g": "1e+16"
+  },
+  {
+   "name": "bits-118",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4936209963552724371",
+   "repr": "1.0000000000000002e+22",
+   "g": "1e+22"
+  },
+  {
+   "name": "bits-119",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4936209963552724369",
+   "repr": "9.999999999999998e+21",
+   "g": "1e+22"
+  },
+  {
+   "name": "bits-120",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "6878935711081485947",
+   "repr": "7.492462567117133e+151",
+   "g": "7.49246e+151"
+  },
+  {
+   "name": "bits-121",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "9077475539759543805",
+   "repr": "6.715638099245035e+298",
+   "g": "6.71564e+298"
+  },
+  {
+   "name": "bits-122",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "1433451510968758581",
+   "repr": "7.664811663108635e-213",
+   "g": "7.66481e-213"
+  },
+  {
+   "name": "bits-123",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "3761446626851501576",
+   "repr": "3.081499091258824e-57",
+   "g": "3.0815e-57"
+  },
+  {
+   "name": "bits-124",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "9623665143200156911",
+   "repr": "-6.483163820617262e-282",
+   "g": "-6.48316e-282"
+  },
+  {
+   "name": "bits-125",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "16780355182997511461",
+   "repr": "-1.4855549015364886e+197",
+   "g": "-1.48555e+197"
+  },
+  {
+   "name": "bits-126",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "2960083700909548907",
+   "repr": "8.453486768274662e-111",
+   "g": "8.45349e-111"
+  },
+  {
+   "name": "bits-127",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "17091139827896114814",
+   "repr": "-8.804705441585897e+217",
+   "g": "-8.80471e+217"
+  },
+  {
+   "name": "bits-128",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "3976048137797347020",
+   "repr": "6.672558799482333e-43",
+   "g": "6.67256e-43"
+  },
+  {
+   "name": "bits-129",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "7296550097614621727",
+   "repr": "6.014638480976018e+179",
+   "g": "6.01464e+179"
+  },
+  {
+   "name": "bits-130",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "1516501743723891120",
+   "repr": "2.6958623423394443e-207",
+   "g": "2.69586e-207"
+  },
+  {
+   "name": "bits-131",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "8673512205132562822",
+   "repr": "6.446345895440485e+271",
+   "g": "6.44635e+271"
+  },
+  {
+   "name": "bits-132",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "16739091945519551536",
+   "repr": "-2.6645497757194087e+194",
+   "g": "-2.66455e+194"
+  },
+  {
+   "name": "bits-133",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "12438169477084522098",
+   "repr": "-8.765548474990253e-94",
+   "g": "-8.76555e-94"
+  },
+  {
+   "name": "bits-134",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "414553700932424227",
+   "repr": "5.781231637505722e-281",
+   "g": "5.78123e-281"
+  },
+  {
+   "name": "bits-135",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "11583600017893404580",
+   "repr": "-6.57354841876388e-151",
+   "g": "-6.57355e-151"
+  },
+  {
+   "name": "bits-136",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "2705093245551524285",
+   "repr": "7.623490373272381e-128",
+   "g": "7.62349e-128"
+  },
+  {
+   "name": "bits-137",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "7746846910538232465",
+   "repr": "7.532262552939862e+209",
+   "g": "7.53226e+209"
+  },
+  {
+   "name": "bits-138",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "3431766547466936879",
+   "repr": "2.7129639043563135e-79",
+   "g": "2.71296e-79"
+  },
+  {
+   "name": "bits-139",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "5459351675747923246",
+   "repr": "9.569331654162832e+56",
+   "g": "9.56933e+56"
+  },
+  {
+   "name": "bits-140",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "11536070708915098203",
+   "repr": "-4.541422300297959e-154",
+   "g": "-4.54142e-154"
+  },
+  {
+   "name": "bits-141",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "15757695123298357981",
+   "repr": "-6.623866939563207e+128",
+   "g": "-6.62387e+128"
+  },
+  {
+   "name": "bits-142",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "768456701443902569",
+   "repr": "2.716718309314575e-257",
+   "g": "2.71672e-257"
+  },
+  {
+   "name": "bits-143",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4754964202910467038",
+   "repr": "7791705762.829069",
+   "g": "7.79171e+09"
+  },
+  {
+   "name": "bits-144",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "7266060849894297391",
+   "repr": "5.631065966567555e+177",
+   "g": "5.63107e+177"
+  },
+  {
+   "name": "bits-145",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14720921351062496719",
+   "repr": "-3.417084510426611e+59",
+   "g": "-3.41708e+59"
+  },
+  {
+   "name": "bits-146",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "16533130467520852162",
+   "repr": "-4.533025560246774e+180",
+   "g": "-4.53303e+180"
+  },
+  {
+   "name": "bits-147",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "7369209467789684169",
+   "repr": "4.395969580832419e+184",
+   "g": "4.39597e+184"
+  },
+  {
+   "name": "bits-148",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "17323041488677752137",
+   "repr": "-2.9567961996359175e+233",
+   "g": "-2.9568e+233"
+  },
+  {
+   "name": "bits-149",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "2042872895140515740",
+   "repr": "4.1632534396368525e-172",
+   "g": "4.16325e-172"
+  },
+  {
+   "name": "bits-150",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "1987496626002740327",
+   "repr": "8.294213319962809e-176",
+   "g": "8.29421e-176"
+  },
+  {
+   "name": "bits-151",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "16806124554835378608",
+   "repr": "-8.177341839678023e+198",
+   "g": "-8.17734e+198"
+  },
+  {
+   "name": "bits-152",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4061509144182949666",
+   "repr": "3.4534957985533496e-37",
+   "g": "3.4535e-37"
+  },
+  {
+   "name": "bits-153",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "11780554094444253291",
+   "repr": "-9.719314047854642e-138",
+   "g": "-9.71931e-138"
+  },
+  {
+   "name": "bits-154",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14336704954822526338",
+   "repr": "-7.206843760603652e+33",
+   "g": "-7.20684e+33"
+  },
+  {
+   "name": "bits-155",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "10573956033711231053",
+   "repr": "-2.1415078284395668e-218",
+   "g": "-2.14151e-218"
+  },
+  {
+   "name": "bits-156",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4537096545160399157",
+   "repr": "2.1939237623066702e-05",
+   "g": "2.19392e-05"
+  },
+  {
+   "name": "bits-157",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "10710712661041375401",
+   "repr": "-3.056252683888608e-209",
+   "g": "-3.05625e-209"
+  },
+  {
+   "name": "bits-158",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "7206581708525703517",
+   "repr": "5.849800926485183e+173",
+   "g": "5.8498e+173"
+  },
+  {
+   "name": "bits-159",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "10493829872796356545",
+   "repr": "-9.495054481861559e-224",
+   "g": "-9.49505e-224"
+  },
+  {
+   "name": "bits-160",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "10917340085760709231",
+   "repr": "-1.9460290524017956e-195",
+   "g": "-1.94603e-195"
+  },
+  {
+   "name": "bits-161",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "7193706810502866607",
+   "repr": "8.185317304271112e+172",
+   "g": "8.18532e+172"
+  },
+  {
+   "name": "bits-162",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "5679786714817576733",
+   "repr": "5.150346605530828e+71",
+   "g": "5.15035e+71"
+  },
+  {
+   "name": "bits-163",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "6611502341408411310",
+   "repr": "9.525451880231143e+133",
+   "g": "9.52545e+133"
+  },
+  {
+   "name": "bits-164",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "12480503963656236226",
+   "repr": "-6.031174164861866e-91",
+   "g": "-6.03117e-91"
+  },
+  {
+   "name": "bits-165",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "5544896851223442063",
+   "repr": "4.995878046059281e+62",
+   "g": "4.99588e+62"
+  },
+  {
+   "name": "bits-166",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "17787669908802945073",
+   "repr": "-3.3375867873590238e+264",
+   "g": "-3.33759e+264"
+  },
+  {
+   "name": "bits-167",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "2165322343036995103",
+   "repr": "6.2450636597747074e-164",
+   "g": "6.24506e-164"
+  },
+  {
+   "name": "bits-168",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "2375470188092162130",
+   "repr": "7.137990425420245e-150",
+   "g": "7.13799e-150"
+  },
+  {
+   "name": "bits-169",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "2779190968344592178",
+   "repr": "6.682402879206577e-123",
+   "g": "6.6824e-123"
+  },
+  {
+   "name": "bits-170",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "1089546183975009653",
+   "repr": "7.579090169447509e-236",
+   "g": "7.57909e-236"
+  },
+  {
+   "name": "bits-171",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "2401660982521982186",
+   "repr": "3.9912278158172485e-148",
+   "g": "3.99123e-148"
+  },
+  {
+   "name": "bits-172",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "15361100513110813239",
+   "repr": "-2.071197956084656e+102",
+   "g": "-2.0712e+102"
+  },
+  {
+   "name": "bits-173",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "15217801379799726592",
+   "repr": "-5.37488182702606e+92",
+   "g": "-5.37488e+92"
+  },
+  {
+   "name": "bits-174",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14032374466585952831",
+   "repr": "-31895417789954.246",
+   "g": "-3.18954e+13"
+  },
+  {
+   "name": "bits-175",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "9004106661660775341",
+   "repr": "8.387679470543652e+293",
+   "g": "8.38768e+293"
+  },
+  {
+   "name": "bits-176",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "10800035402942569985",
+   "repr": "-2.780210697108999e-203",
+   "g": "-2.78021e-203"
+  },
+  {
+   "name": "bits-177",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "15501809577941194577",
+   "repr": "-5.258009937384411e+111",
+   "g": "-5.25801e+111"
+  },
+  {
+   "name": "bits-178",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "15121827903443363838",
+   "repr": "-2.1388660973239414e+86",
+   "g": "-2.13887e+86"
+  },
+  {
+   "name": "bits-179",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "6245863697782094616",
+   "repr": "3.495264886512941e+109",
+   "g": "3.49526e+109"
+  },
+  {
+   "name": "bits-180",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "6909237261145566513",
+   "repr": "7.768872636274685e+153",
+   "g": "7.76887e+153"
+  },
+  {
+   "name": "bits-181",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "11907820025725615480",
+   "repr": "-3.0791785487707226e-129",
+   "g": "-3.07918e-129"
+  },
+  {
+   "name": "bits-182",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "10503034887396489357",
+   "repr": "-3.949913270875197e-223",
+   "g": "-3.94991e-223"
+  },
+  {
+   "name": "bits-183",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "15943722139417834356",
+   "repr": "-1.8557994596831843e+141",
+   "g": "-1.8558e+141"
+  },
+  {
+   "name": "bits-184",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "7471348862525734592",
+   "repr": "2.812611241571463e+191",
+   "g": "2.81261e+191"
+  },
+  {
+   "name": "bits-185",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "15031835316943194965",
+   "repr": "-2.0606877452681545e+80",
+   "g": "-2.06069e+80"
+  },
+  {
+   "name": "bits-186",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "17329901750163382262",
+   "repr": "-8.037820905764315e+233",
+   "g": "-8.03782e+233"
+  },
+  {
+   "name": "bits-187",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "7418108953438958178",
+   "repr": "8.013453666762908e+187",
+   "g": "8.01345e+187"
+  },
+  {
+   "name": "bits-188",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "7306176794550914239",
+   "repr": "2.6912510189089005e+180",
+   "g": "2.69125e+180"
+  },
+  {
+   "name": "bits-189",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "7449080041295818896",
+   "repr": "9.160835623972304e+189",
+   "g": "9.16084e+189"
+  },
+  {
+   "name": "bits-190",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14456921104132800479",
+   "repr": "-7.535805093262237e+41",
+   "g": "-7.53581e+41"
+  },
+  {
+   "name": "bits-191",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "13812947401745193581",
+   "repr": "-0.06815304192182632",
+   "g": "-0.068153"
+  },
+  {
+   "name": "bits-192",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "18314702711020917690",
+   "repr": "-5.62852685294659e+299",
+   "g": "-5.62853e+299"
+  },
+  {
+   "name": "bits-193",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4647664888018831611",
+   "repr": "509.16195432482317",
+   "g": "509.162"
+  },
+  {
+   "name": "bits-194",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4423320052278239519",
+   "repr": "5.340341272542564e-13",
+   "g": "5.34034e-13"
+  },
+  {
+   "name": "bits-195",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "12494333307887970803",
+   "repr": "-5.1027204889411855e-90",
+   "g": "-5.10272e-90"
+  },
+  {
+   "name": "bits-196",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14285666253426402976",
+   "repr": "-2.6750453113714006e+30",
+   "g": "-2.67505e+30"
+  },
+  {
+   "name": "bits-197",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "8226027145900119144",
+   "repr": "8.241386923863123e+241",
+   "g": "8.24139e+241"
+  },
+  {
+   "name": "bits-198",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "13308762226925853033",
+   "repr": "-1.370841688609977e-35",
+   "g": "-1.37084e-35"
+  },
+  {
+   "name": "bits-199",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "9799713172423476664",
+   "repr": "-3.7354915356663318e-270",
+   "g": "-3.73549e-270"
+  },
+  {
+   "name": "bits-200",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "834164849925772043",
+   "repr": "6.666000925230388e-253",
+   "g": "6.666e-253"
+  },
+  {
+   "name": "bits-201",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14169001138820708162",
+   "repr": "-4.345559612022948e+22",
+   "g": "-4.34556e+22"
+  },
+  {
+   "name": "bits-202",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "8046760520273127025",
+   "repr": "8.440655893740358e+229",
+   "g": "8.44066e+229"
+  },
+  {
+   "name": "bits-203",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14052311883755642222",
+   "repr": "-698080748383149.8",
+   "g": "-6.98081e+14"
+  },
+  {
+   "name": "bits-204",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "9028373047015606993",
+   "repr": "3.477478254457471e+295",
+   "g": "3.47748e+295"
+  },
+  {
+   "name": "bits-205",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "1417907811702796664",
+   "repr": "6.82751738767571e-214",
+   "g": "6.82752e-214"
+  },
+  {
+   "name": "bits-206",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "5223571237774308085",
+   "repr": "1.6253513008896907e+41",
+   "g": "1.62535e+41"
+  },
+  {
+   "name": "bits-207",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "7807574336723906875",
+   "repr": "8.778500029968116e+213",
+   "g": "8.7785e+213"
+  },
+  {
+   "name": "bits-208",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "1191703510656856440",
+   "repr": "5.313971105506197e-229",
+   "g": "5.31397e-229"
+  },
+  {
+   "name": "bits-209",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "3888119021746864317",
+   "repr": "9.140270877296636e-49",
+   "g": "9.14027e-49"
+  },
+  {
+   "name": "bits-210",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "17120481612882060557",
+   "repr": "-8.531774621086624e+219",
+   "g": "-8.53177e+219"
+  },
+  {
+   "name": "bits-211",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "5158116894811638039",
+   "repr": "7.082275983757678e+36",
+   "g": "7.08228e+36"
+  },
+  {
+   "name": "bits-212",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "17968665549669888622",
+   "repr": "-4.088740871656952e+276",
+   "g": "-4.08874e+276"
+  },
+  {
+   "name": "bits-213",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "10432344527429670235",
+   "repr": "-7.628992919898094e-228",
+   "g": "-7.62899e-228"
+  },
+  {
+   "name": "bits-214",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "6413889703905303169",
+   "repr": "6.040426474549346e+120",
+   "g": "6.04043e+120"
+  },
+  {
+   "name": "bits-215",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "10454430331785841799",
+   "repr": "-2.2792378253992208e-226",
+   "g": "-2.27924e-226"
+  },
+  {
+   "name": "bits-216",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "12408563573405749205",
+   "repr": "-9.397782461528098e-96",
+   "g": "-9.39778e-96"
+  },
+  {
+   "name": "bits-217",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "17357590511322143802",
+   "repr": "-5.897836875255586e+235",
+   "g": "-5.89784e+235"
+  },
+  {
+   "name": "bits-218",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "951267400348600293",
+   "repr": "4.480761951507765e-245",
+   "g": "4.48076e-245"
+  },
+  {
+   "name": "bits-219",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "10608093421769128531",
+   "repr": "-4.2639753905674495e-216",
+   "g": "-4.26398e-216"
+  },
+  {
+   "name": "bits-220",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "5365135405292853124",
+   "repr": "4.8615257177070286e+50",
+   "g": "4.86153e+50"
+  },
+  {
+   "name": "bits-221",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "3857859026134383670",
+   "repr": "8.642562773590704e-51",
+   "g": "8.64256e-51"
+  },
+  {
+   "name": "bits-222",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14841789682855283239",
+   "repr": "-4.150016061312202e+67",
+   "g": "-4.15002e+67"
+  },
+  {
+   "name": "bits-223",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "1290437170548752017",
+   "repr": "2.1227150784855028e-222",
+   "g": "2.12272e-222"
+  },
+  {
+   "name": "bits-224",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "3166354608426488132",
+   "repr": "5.018560799221337e-97",
+   "g": "5.01856e-97"
+  },
+  {
+   "name": "bits-225",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "11403888700899465629",
+   "repr": "-6.512467529783866e-163",
+   "g": "-6.51247e-163"
+  },
+  {
+   "name": "bits-226",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "10128645884207575028",
+   "repr": "-3.615508324581543e-248",
+   "g": "-3.61551e-248"
+  },
+  {
+   "name": "bits-227",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "15065922251990662973",
+   "repr": "-3.9665482482239987e+82",
+   "g": "-3.96655e+82"
+  },
+  {
+   "name": "bits-228",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "5780549274975767038",
+   "repr": "2.8527095122747194e+78",
+   "g": "2.85271e+78"
+  },
+  {
+   "name": "bits-229",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14160558296355502973",
+   "repr": "-1.2047440999945958e+22",
+   "g": "-1.20474e+22"
+  },
+  {
+   "name": "bits-230",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "698287254809522963",
+   "repr": "5.339891546820711e-262",
+   "g": "5.33989e-262"
+  },
+  {
+   "name": "bits-231",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "5811259575581034047",
+   "repr": "3.222374935504729e+80",
+   "g": "3.22237e+80"
+  },
+  {
+   "name": "bits-232",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14935105313837860908",
+   "repr": "-7.121433565793861e+73",
+   "g": "-7.12143e+73"
+  },
+  {
+   "name": "bits-233",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "12079782097348614554",
+   "repr": "-9.917351828534769e-118",
+   "g": "-9.91735e-118"
+  },
+  {
+   "name": "bits-234",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "2751802699777322388",
+   "repr": "9.671489177781955e-125",
+   "g": "9.67149e-125"
+  },
+  {
+   "name": "bits-235",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "17695740437774373407",
+   "repr": "-2.3902864253275316e+258",
+   "g": "-2.39029e+258"
+  },
+  {
+   "name": "bits-236",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "16177897440591626007",
+   "repr": "-8.339670013807438e+156",
+   "g": "-8.33967e+156"
+  },
+  {
+   "name": "bits-237",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "12049501002582860523",
+   "repr": "-9.459593668206784e-120",
+   "g": "-9.45959e-120"
+  },
+  {
+   "name": "bits-238",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "18359131370351063141",
+   "repr": "-5.30121390165861e+302",
+   "g": "-5.30121e+302"
+  },
+  {
+   "name": "bits-239",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "16743309050830418575",
+   "repr": "-5.1433475785127215e+194",
+   "g": "-5.14335e+194"
+  },
+  {
+   "name": "bits-240",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "5861295972561176294",
+   "repr": "7.135173091746628e+83",
+   "g": "7.13517e+83"
+  },
+  {
+   "name": "bits-241",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "17479467750639057684",
+   "repr": "-8.340534184356034e+243",
+   "g": "-8.34053e+243"
+  },
+  {
+   "name": "bits-242",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "2107010086227881617",
+   "repr": "7.844157249079616e-168",
+   "g": "7.84416e-168"
+  },
+  {
+   "name": "bits-243",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "7625113278886103061",
+   "repr": "5.463555637367486e+201",
+   "g": "5.46356e+201"
+  },
+  {
+   "name": "bits-244",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "11397350521637782972",
+   "repr": "-2.3897348445077223e-163",
+   "g": "-2.38973e-163"
+  },
+  {
+   "name": "bits-245",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "10458084902941450334",
+   "repr": "-3.921833003794397e-226",
+   "g": "-3.92183e-226"
+  },
+  {
+   "name": "bits-246",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "13869212954794011266",
+   "repr": "-405.4812591007577",
+   "g": "-405.481"
+  },
+  {
+   "name": "bits-247",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "12256770750362530908",
+   "repr": "-6.757444325985245e-106",
+   "g": "-6.75744e-106"
+  },
+  {
+   "name": "bits-248",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "16507758749998580750",
+   "repr": "-9.458106511440835e+178",
+   "g": "-9.45811e+178"
+  },
+  {
+   "name": "bits-249",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "8193370639334384483",
+   "repr": "5.391700689796151e+239",
+   "g": "5.3917e+239"
+  },
+  {
+   "name": "bits-250",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "7238190840372531874",
+   "repr": "7.605749522930313e+175",
+   "g": "7.60575e+175"
+  },
+  {
+   "name": "bits-251",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "12068483026161375755",
+   "repr": "-1.7265396134832487e-118",
+   "g": "-1.72654e-118"
+  },
+  {
+   "name": "bits-252",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4314233236965860457",
+   "repr": "2.6457442147009744e-20",
+   "g": "2.64574e-20"
+  },
+  {
+   "name": "bits-253",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "11792227389483755233",
+   "repr": "-6.02124582989054e-137",
+   "g": "-6.02125e-137"
+  },
+  {
+   "name": "bits-254",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "850497325570740733",
+   "repr": "8.067446695116392e-252",
+   "g": "8.06745e-252"
+  },
+  {
+   "name": "bits-255",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "13359077061842262631",
+   "repr": "-3.2318358258015204e-32",
+   "g": "-3.23184e-32"
+  },
+  {
+   "name": "bits-256",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14097347387671858289",
+   "repr": "-7.14771664585767e+17",
+   "g": "-7.14772e+17"
+  },
+  {
+   "name": "bits-257",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "11930275060201997276",
+   "repr": "-9.724287472301366e-128",
+   "g": "-9.72429e-128"
+  },
+  {
+   "name": "bits-258",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "9518148456181036575",
+   "repr": "-5.9659999413651555e-289",
+   "g": "-5.966e-289"
+  },
+  {
+   "name": "bits-259",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "13724961237692655999",
+   "repr": "-9.260151593890918e-08",
+   "g": "-9.26015e-08"
+  },
+  {
+   "name": "bits-260",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "3962607230065952670",
+   "repr": "8.410287891144924e-44",
+   "g": "8.41029e-44"
+  },
+  {
+   "name": "bits-261",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "12345840294443702679",
+   "repr": "-6.068031580676823e-100",
+   "g": "-6.06803e-100"
+  },
+  {
+   "name": "bits-262",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "15771095400897826467",
+   "repr": "-5.231050422532862e+129",
+   "g": "-5.23105e+129"
+  },
+  {
+   "name": "bits-263",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "16035627495476761825",
+   "repr": "-2.5966106394132828e+147",
+   "g": "-2.59661e+147"
+  },
+  {
+   "name": "bits-264",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "18176575679461618233",
+   "repr": "-3.151449424585164e+290",
+   "g": "-3.15145e+290"
+  },
+  {
+   "name": "bits-265",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4546787202440084683",
+   "repr": "9.701953393536076e-05",
+   "g": "9.70195e-05"
+  },
+  {
+   "name": "bits-266",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "6425138292474766701",
+   "repr": "3.4442952480619543e+121",
+   "g": "3.4443e+121"
+  },
+  {
+   "name": "bits-267",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "18210637063851400860",
+   "repr": "-6.281756792166492e+292",
+   "g": "-6.28176e+292"
+  },
+  {
+   "name": "bits-268",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "12543161468946649028",
+   "repr": "-9.179807413571974e-87",
+   "g": "-9.17981e-87"
+  },
+  {
+   "name": "bits-269",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "9744382816000717155",
+   "repr": "-7.799052567022349e-274",
+   "g": "-7.79905e-274"
+  },
+  {
+   "name": "bits-270",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "1119695582767413585",
+   "repr": "8.163971445499535e-234",
+   "g": "8.16397e-234"
+  },
+  {
+   "name": "bits-271",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "15215214335502393682",
+   "repr": "-3.797050642532861e+92",
+   "g": "-3.79705e+92"
+  },
+  {
+   "name": "bits-272",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "13021147927875159257",
+   "repr": "-8.323987126964392e-55",
+   "g": "-8.32399e-55"
+  },
+  {
+   "name": "bits-273",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14397530944229203936",
+   "repr": "-8.056484516329689e+37",
+   "g": "-8.05648e+37"
+  },
+  {
+   "name": "bits-274",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "10358291929429129785",
+   "repr": "-8.074295343196886e-233",
+   "g": "-8.0743e-233"
+  },
+  {
+   "name": "bits-275",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "540122712279968129",
+   "repr": "1.4280432610093087e-272",
+   "g": "1.42804e-272"
+  },
+  {
+   "name": "bits-276",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "15120494114186821978",
+   "repr": "-1.77064709217489e+86",
+   "g": "-1.77065e+86"
+  },
+  {
+   "name": "bits-277",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "11466300152260541355",
+   "repr": "-9.378346889420921e-159",
+   "g": "-9.37835e-159"
+  },
+  {
+   "name": "bits-278",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "17656818536301322949",
+   "repr": "-6.010878806910472e+255",
+   "g": "-6.01088e+255"
+  },
+  {
+   "name": "bits-279",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "13470444180268024382",
+   "repr": "-8.598179933257088e-25",
+   "g": "-8.59818e-25"
+  },
+  {
+   "name": "bits-280",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "16611991380205505031",
+   "repr": "-8.7188242756678e+185",
+   "g": "-8.71882e+185"
+  },
+  {
+   "name": "bits-281",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "2720499461715011463",
+   "repr": "7.919887852524681e-127",
+   "g": "7.91989e-127"
+  },
+  {
+   "name": "bits-282",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "12893929210664485448",
+   "repr": "-2.4975136258243693e-63",
+   "g": "-2.49751e-63"
+  },
+  {
+   "name": "bits-283",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "10403321093892690430",
+   "repr": "-8.255571541899225e-230",
+   "g": "-8.25557e-230"
+  },
+  {
+   "name": "bits-284",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "17961740672581528008",
+   "repr": "-1.4487208986623014e+276",
+   "g": "-1.44872e+276"
+  },
+  {
+   "name": "bits-285",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "6182332251050332416",
+   "repr": "2.0108503691178584e+105",
+   "g": "2.01085e+105"
+  },
+  {
+   "name": "bits-286",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "8152107700013078605",
+   "repr": "9.210305274365268e+236",
+   "g": "9.21031e+236"
+  },
+  {
+   "name": "bits-287",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14620571653347452098",
+   "repr": "-6.795930713875837e+52",
+   "g": "-6.79593e+52"
+  },
+  {
+   "name": "bits-288",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "17315330422116588148",
+   "repr": "-8.821793944011488e+232",
+   "g": "-8.82179e+232"
+  },
+  {
+   "name": "bits-289",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "3563332046221994124",
+   "repr": "1.765721831595249e-70",
+   "g": "1.76572e-70"
+  },
+  {
+   "name": "bits-290",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14927957929143601697",
+   "repr": "-2.3640706517033454e+73",
+   "g": "-2.36407e+73"
+  },
+  {
+   "name": "bits-291",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "9545864841627369492",
+   "repr": "-4.223502503909567e-287",
+   "g": "-4.2235e-287"
+  },
+  {
+   "name": "bits-292",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "15834827282855933890",
+   "repr": "-9.430442419576376e+133",
+   "g": "-9.43044e+133"
+  },
+  {
+   "name": "bits-293",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "9078395334824543422",
+   "repr": "7.570482357988067e+298",
+   "g": "7.57048e+298"
+  },
+  {
+   "name": "bits-294",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "18205939169772523275",
+   "repr": "-3.054773784145706e+292",
+   "g": "-3.05477e+292"
+  },
+  {
+   "name": "bits-295",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "410099501512866927",
+   "repr": "2.9208301539204256e-281",
+   "g": "2.92083e-281"
+  },
+  {
+   "name": "bits-296",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "8840511201151565959",
+   "repr": "9.237242132951544e+282",
+   "g": "9.23724e+282"
+  },
+  {
+   "name": "bits-297",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "7084488163491473710",
+   "repr": "3.952250301149868e+165",
+   "g": "3.95225e+165"
+  },
+  {
+   "name": "bits-298",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "3359898684993474373",
+   "repr": "4.3131430238047385e-84",
+   "g": "4.31314e-84"
+  },
+  {
+   "name": "bits-299",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "11081163585140946653",
+   "repr": "-1.779893352482843e-184",
+   "g": "-1.77989e-184"
+  },
+  {
+   "name": "bits-300",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "2825885868854758553",
+   "repr": "9.125135878328084e-120",
+   "g": "9.12514e-120"
+  },
+  {
+   "name": "bits-301",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "5801812878409882136",
+   "repr": "7.477380679251949e+79",
+   "g": "7.47738e+79"
+  },
+  {
+   "name": "bits-302",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "3675182537765475140",
+   "repr": "5.12647440965088e-63",
+   "g": "5.12647e-63"
+  },
+  {
+   "name": "bits-303",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "648883766466344108",
+   "repr": "2.6823507913027276e-265",
+   "g": "2.68235e-265"
+  },
+  {
+   "name": "bits-304",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "7831764407836632140",
+   "repr": "3.450846479069656e+215",
+   "g": "3.45085e+215"
+  },
+  {
+   "name": "bits-305",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "10297415239603485078",
+   "repr": "-7.300047036701031e-237",
+   "g": "-7.30005e-237"
+  },
+  {
+   "name": "bits-306",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "427246004786109714",
+   "repr": "4.1156103406780974e-280",
+   "g": "4.11561e-280"
+  },
+  {
+   "name": "bits-307",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "7521963949584800043",
+   "repr": "7.07514643750572e+194",
+   "g": "7.07515e+194"
+  },
+  {
+   "name": "bits-308",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4567466013731294660",
+   "repr": "0.0023070049364705986",
+   "g": "0.002307"
+  },
+  {
+   "name": "bits-309",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "7658029394451919966",
+   "repr": "8.929991100433012e+203",
+   "g": "8.92999e+203"
+  },
+  {
+   "name": "bits-310",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "13107013252396203483",
+   "repr": "-4.589729293477748e-49",
+   "g": "-4.58973e-49"
+  },
+  {
+   "name": "bits-311",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4182284088208074417",
+   "repr": "4.1743188228275645e-29",
+   "g": "4.17432e-29"
+  },
+  {
+   "name": "bits-312",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4935623940891543004",
+   "repr": "9.107877184898733e+21",
+   "g": "9.10788e+21"
+  },
+  {
+   "name": "bits-313",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "5144792400638561454",
+   "repr": "9.1277822026806e+35",
+   "g": "9.12778e+35"
+  },
+  {
+   "name": "bits-314",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "9877598662071976897",
+   "repr": "-6.289399977143449e-265",
+   "g": "-6.2894e-265"
+  },
+  {
+   "name": "bits-315",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "7802834312852980956",
+   "repr": "4.247866374726679e+213",
+   "g": "4.24787e+213"
+  },
+  {
+   "name": "bits-316",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "16041544613936905926",
+   "repr": "-6.1965418112298686e+147",
+   "g": "-6.19654e+147"
+  },
+  {
+   "name": "bits-317",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "1598870466922937352",
+   "repr": "8.333010520857018e-202",
+   "g": "8.33301e-202"
+  },
+  {
+   "name": "bits-318",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "15804868900973118140",
+   "repr": "-9.836960115712714e+131",
+   "g": "-9.83696e+131"
+  },
+  {
+   "name": "bits-319",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "9955001491670486157",
+   "repr": "-9.459095500567809e-260",
+   "g": "-9.4591e-260"
+  },
+  {
+   "name": "bits-320",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "8176547027761017688",
+   "repr": "4.0585141518712276e+238",
+   "g": "4.05851e+238"
+  },
+  {
+   "name": "bits-321",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "17881732254253163164",
+   "repr": "-6.517775753535983e+270",
+   "g": "-6.51778e+270"
+  },
+  {
+   "name": "bits-322",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "8089901997275918227",
+   "repr": "6.553329734368968e+232",
+   "g": "6.55333e+232"
+  },
+  {
+   "name": "bits-323",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "10897260096804228618",
+   "repr": "-8.978139970852568e-197",
+   "g": "-8.97814e-197"
+  },
+  {
+   "name": "bits-324",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "8014975638838966566",
+   "repr": "6.375706680126123e+227",
+   "g": "6.37571e+227"
+  },
+  {
+   "name": "bits-325",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "10493892863652465048",
+   "repr": "-9.615972480210973e-224",
+   "g": "-9.61597e-224"
+  },
+  {
+   "name": "bits-326",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "16761565692656864195",
+   "repr": "-8.48065422941985e+195",
+   "g": "-8.48065e+195"
+  },
+  {
+   "name": "bits-327",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "1329858560504256685",
+   "repr": "9.121191978297795e-220",
+   "g": "9.12119e-220"
+  },
+  {
+   "name": "bits-328",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "7053654046368515688",
+   "repr": "3.5295267314947454e+163",
+   "g": "3.52953e+163"
+  },
+  {
+   "name": "bits-329",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "3468522329006265671",
+   "repr": "8.060448519619525e-77",
+   "g": "8.06045e-77"
+  },
+  {
+   "name": "bits-330",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "6985300847620682013",
+   "repr": "9.211938913955217e+158",
+   "g": "9.21194e+158"
+  },
+  {
+   "name": "bits-331",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "10010985606956475853",
+   "repr": "-5.022550198200781e-256",
+   "g": "-5.02255e-256"
+  },
+  {
+   "name": "bits-332",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "18250922760130095518",
+   "repr": "-3.1043064691639276e+295",
+   "g": "-3.10431e+295"
+  },
+  {
+   "name": "bits-333",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "9879743423661203161",
+   "repr": "-8.652505176387935e-265",
+   "g": "-8.65251e-265"
+  },
+  {
+   "name": "bits-334",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "5383909601258486548",
+   "repr": "8.788385198173902e+51",
+   "g": "8.78839e+51"
+  },
+  {
+   "name": "bits-335",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "3887210293002408700",
+   "repr": "7.759647620417027e-49",
+   "g": "7.75965e-49"
+  },
+  {
+   "name": "bits-336",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "401818868176689472",
+   "repr": "8.413037623453024e-282",
+   "g": "8.41304e-282"
+  },
+  {
+   "name": "bits-337",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "13931776857174632865",
+   "repr": "-6190323.592218787",
+   "g": "-6.19032e+06"
+  },
+  {
+   "name": "bits-338",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "6755407035715472187",
+   "repr": "3.90876615129046e+143",
+   "g": "3.90877e+143"
+  },
+  {
+   "name": "bits-339",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "1478503690754792861",
+   "repr": "7.870627941565154e-210",
+   "g": "7.87063e-210"
+  },
+  {
+   "name": "bits-340",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14497484083209659330",
+   "repr": "-3.882562105506939e+44",
+   "g": "-3.88256e+44"
+  },
+  {
+   "name": "bits-341",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "1601403409590933845",
+   "repr": "1.2925291809039557e-201",
+   "g": "1.29253e-201"
+  },
+  {
+   "name": "bits-342",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "16281526290442579480",
+   "repr": "-7.054715698631895e+163",
+   "g": "-7.05472e+163"
+  },
+  {
+   "name": "bits-343",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "2060355255662875433",
+   "repr": "6.172096878329181e-171",
+   "g": "6.1721e-171"
+  },
+  {
+   "name": "bits-344",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "8848224682558114018",
+   "repr": "3.160940553154893e+283",
+   "g": "3.16094e+283"
+  },
+  {
+   "name": "bits-345",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14574905785670167942",
+   "repr": "-5.982555225752336e+49",
+   "g": "-5.98256e+49"
+  },
+  {
+   "name": "bits-346",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "17089034096604604366",
+   "repr": "-6.741559065444004e+217",
+   "g": "-6.74156e+217"
+  },
+  {
+   "name": "bits-347",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "9655886848223524733",
+   "repr": "-9.145675434279003e-280",
+   "g": "-9.14568e-280"
+  },
+  {
+   "name": "bits-348",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "3092839869297344343",
+   "repr": "6.2450219137533986e-102",
+   "g": "6.24502e-102"
+  },
+  {
+   "name": "bits-349",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "8958272923075390914",
+   "repr": "7.086305955824684e+290",
+   "g": "7.08631e+290"
+  },
+  {
+   "name": "bits-350",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "12002806903778107903",
+   "repr": "-7.010098966163869e-123",
+   "g": "-7.0101e-123"
+  },
+  {
+   "name": "bits-351",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "11521753230115563481",
+   "repr": "-5.008812893694919e-155",
+   "g": "-5.00881e-155"
+  },
+  {
+   "name": "bits-352",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "16664984541034798904",
+   "repr": "-3.0518194159095824e+189",
+   "g": "-3.05182e+189"
+  },
+  {
+   "name": "bits-353",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "13608117337864494029",
+   "repr": "-1.4291128810043254e-15",
+   "g": "-1.42911e-15"
+  },
+  {
+   "name": "bits-354",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "11388592438338671917",
+   "repr": "-6.1664489481290414e-164",
+   "g": "-6.16645e-164"
+  },
+  {
+   "name": "bits-355",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "13175261805800789629",
+   "repr": "-1.6768525441354486e-44",
+   "g": "-1.67685e-44"
+  },
+  {
+   "name": "bits-356",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "18255037496264145384",
+   "repr": "-5.855679228820095e+295",
+   "g": "-5.85568e+295"
+  },
+  {
+   "name": "bits-357",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "15804125821978068186",
+   "repr": "-8.66580798901796e+131",
+   "g": "-8.66581e+131"
+  },
+  {
+   "name": "bits-358",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "5485426657643319790",
+   "repr": "5.068860294085015e+58",
+   "g": "5.06886e+58"
+  },
+  {
+   "name": "bits-359",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "12398463741376718193",
+   "repr": "-1.8951109988972985e-96",
+   "g": "-1.89511e-96"
+  },
+  {
+   "name": "bits-360",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "15318749920494573679",
+   "repr": "-3.162270320301639e+99",
+   "g": "-3.16227e+99"
+  },
+  {
+   "name": "bits-361",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "17968803456785053473",
+   "repr": "-4.1565929131047547e+276",
+   "g": "-4.15659e+276"
+  },
+  {
+   "name": "bits-362",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "6985487820118030793",
+   "repr": "9.576739615547413e+158",
+   "g": "9.57674e+158"
+  },
+  {
+   "name": "bits-363",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14493001944837787610",
+   "repr": "-1.9497827319455552e+44",
+   "g": "-1.94978e+44"
+  },
+  {
+   "name": "bits-364",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4974976524113252326",
+   "repr": "4.029825609399808e+24",
+   "g": "4.02983e+24"
+  },
+  {
+   "name": "bits-365",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14961769825645410316",
+   "repr": "-4.270809977683384e+75",
+   "g": "-4.27081e+75"
+  },
+  {
+   "name": "bits-366",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "15338937134578484029",
+   "repr": "-6.748057002476849e+100",
+   "g": "-6.74806e+100"
+  },
+  {
+   "name": "bits-367",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4093263427898196178",
+   "repr": "4.5429333904332084e-35",
+   "g": "4.54293e-35"
+  },
+  {
+   "name": "bits-368",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "5649645623199986193",
+   "repr": "5.084276248944071e+69",
+   "g": "5.08428e+69"
+  },
+  {
+   "name": "bits-369",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "2954962699134261102",
+   "repr": "3.770706517713691e-111",
+   "g": "3.77071e-111"
+  },
+  {
+   "name": "bits-370",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "7111206220780217079",
+   "repr": "2.3704631460877115e+167",
+   "g": "2.37046e+167"
+  },
+  {
+   "name": "bits-371",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14033974259316208699",
+   "repr": "-41104844196200.46",
+   "g": "-4.11048e+13"
+  },
+  {
+   "name": "bits-372",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4045983578086381721",
+   "repr": "3.265112187674114e-38",
+   "g": "3.26511e-38"
+  },
+  {
+   "name": "bits-373",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "16148386473433525187",
+   "repr": "-8.914018440126786e+154",
+   "g": "-8.91402e+154"
+  },
+  {
+   "name": "bits-374",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "2046399438083931551",
+   "repr": "7.203732606357891e-172",
+   "g": "7.20373e-172"
+  },
+  {
+   "name": "bits-375",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "17948073734499593552",
+   "repr": "-1.7628870875521007e+275",
+   "g": "-1.76289e+275"
+  },
+  {
+   "name": "bits-376",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "16267250615525371823",
+   "repr": "-7.595866288578619e+162",
+   "g": "-7.59587e+162"
+  },
+  {
+   "name": "bits-377",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "7048763011759029944",
+   "repr": "1.640913167346351e+163",
+   "g": "1.64091e+163"
+  },
+  {
+   "name": "bits-378",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "16357791674766540302",
+   "repr": "-8.75098760644361e+168",
+   "g": "-8.75099e+168"
+  },
+  {
+   "name": "bits-379",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "878853635533083270",
+   "repr": "6.395263126714735e-250",
+   "g": "6.39526e-250"
+  },
+  {
+   "name": "bits-380",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "12605605119028525534",
+   "repr": "-1.326483251548391e-82",
+   "g": "-1.32648e-82"
+  },
+  {
+   "name": "bits-381",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "9024550807863883589",
+   "repr": "1.8933403461093035e+295",
+   "g": "1.89334e+295"
+  },
+  {
+   "name": "bits-382",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "13814340061623314060",
+   "repr": "-0.08748008019883907",
+   "g": "-0.0874801"
+  },
+  {
+   "name": "bits-383",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "12152918306490773752",
+   "repr": "-7.744289468622043e-113",
+   "g": "-7.74429e-113"
+  },
+  {
+   "name": "bits-384",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "952838481645453132",
+   "repr": "5.758031048886969e-245",
+   "g": "5.75803e-245"
+  },
+  {
+   "name": "bits-385",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "16672673324875094926",
+   "repr": "-9.598603953534298e+189",
+   "g": "-9.5986e+189"
+  },
+  {
+   "name": "bits-386",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "2573068730784082428",
+   "repr": "1.1488361579094607e-136",
+   "g": "1.14884e-136"
+  },
+  {
+   "name": "bits-387",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "2394051903914717306",
+   "repr": "1.2405948369240988e-148",
+   "g": "1.24059e-148"
+  },
+  {
+   "name": "bits-388",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "5832865900671197404",
+   "repr": "8.775433748826539e+81",
+   "g": "8.77543e+81"
+  },
+  {
+   "name": "bits-389",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "476151865009330994",
+   "repr": "7.793713480626654e-277",
+   "g": "7.79371e-277"
+  },
+  {
+   "name": "bits-390",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "3297750488795549448",
+   "repr": "3.1360499937222253e-88",
+   "g": "3.13605e-88"
+  },
+  {
+   "name": "bits-391",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "13304262590346379851",
+   "repr": "-6.859504590332057e-36",
+   "g": "-6.8595e-36"
+  },
+  {
+   "name": "bits-392",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "13885031997477039411",
+   "repr": "-4491.035652946029",
+   "g": "-4491.04"
+  },
+  {
+   "name": "bits-393",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "10339852092990656787",
+   "repr": "-4.80160711580564e-234",
+   "g": "-4.80161e-234"
+  },
+  {
+   "name": "bits-394",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "13975708474622780292",
+   "repr": "-5285673636.914921",
+   "g": "-5.28567e+09"
+  },
+  {
+   "name": "bits-395",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "17433878407630333620",
+   "repr": "-7.32576960310735e+240",
+   "g": "-7.32577e+240"
+  },
+  {
+   "name": "bits-396",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4072290346106127609",
+   "repr": "1.8508503357661103e-36",
+   "g": "1.85085e-36"
+  },
+  {
+   "name": "bits-397",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "476482160008551391",
+   "repr": "8.124696874080008e-277",
+   "g": "8.1247e-277"
+  },
+  {
+   "name": "bits-398",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "17238034029496924452",
+   "repr": "-6.111735220883554e+227",
+   "g": "-6.11174e+227"
+  },
+  {
+   "name": "bits-399",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "7115030441832754384",
+   "repr": "4.3733702302308015e+167",
+   "g": "4.37337e+167"
+  },
+  {
+   "name": "bits-400",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "13885805610483153474",
+   "repr": "-5194.632583229397",
+   "g": "-5194.63"
+  },
+  {
+   "name": "bits-401",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "10989753512109227828",
+   "repr": "-1.3640158500209562e-190",
+   "g": "-1.36402e-190"
+  },
+  {
+   "name": "bits-402",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "15396369812265646192",
+   "repr": "-4.8187903697066945e+104",
+   "g": "-4.81879e+104"
+  },
+  {
+   "name": "bits-403",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "9998018730589925346",
+   "repr": "-6.700744665950968e-257",
+   "g": "-6.70074e-257"
+  },
+  {
+   "name": "bits-404",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "580196437278191417",
+   "repr": "6.9260179181257145e-270",
+   "g": "6.92602e-270"
+  },
+  {
+   "name": "bits-405",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "8268908412970730564",
+   "repr": "5.825698903933174e+244",
+   "g": "5.8257e+244"
+  },
+  {
+   "name": "bits-406",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "17324588274799890747",
+   "repr": "-3.639318949644603e+233",
+   "g": "-3.63932e+233"
+  },
+  {
+   "name": "bits-407",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "7656277748874356990",
+   "repr": "6.491093721663599e+203",
+   "g": "6.49109e+203"
+  },
+  {
+   "name": "bits-408",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "160418676963647880",
+   "repr": "6.193078356399123e-298",
+   "g": "6.19308e-298"
+  },
+  {
+   "name": "bits-409",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "3523436522512864295",
+   "repr": "3.8488634554392696e-73",
+   "g": "3.84886e-73"
+  },
+  {
+   "name": "bits-410",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "7904398665079615838",
+   "repr": "2.550827337437557e+220",
+   "g": "2.55083e+220"
+  },
+  {
+   "name": "bits-411",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4709883176419672789",
+   "repr": "7567150.001297672",
+   "g": "7.56715e+06"
+  },
+  {
+   "name": "bits-412",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "13842614076909526655",
+   "repr": "-6.711095348211187",
+   "g": "-6.7111"
+  },
+  {
+   "name": "bits-413",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14618614136719565169",
+   "repr": "-4.751695277940154e+52",
+   "g": "-4.7517e+52"
+  },
+  {
+   "name": "bits-414",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "9949720320443988433",
+   "repr": "-4.168080599253227e-260",
+   "g": "-4.16808e-260"
+  },
+  {
+   "name": "bits-415",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "5135239966634634313",
+   "repr": "2.0807894331035477e+35",
+   "g": "2.08079e+35"
+  },
+  {
+   "name": "bits-416",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "12410279926608256451",
+   "repr": "-1.2252533636350454e-95",
+   "g": "-1.22525e-95"
+  },
+  {
+   "name": "bits-417",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "6457138205608067720",
+   "repr": "4.687420451047611e+123",
+   "g": "4.68742e+123"
+  },
+  {
+   "name": "bits-418",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "13558949234925839060",
+   "repr": "-7.335824949506302e-19",
+   "g": "-7.33582e-19"
+  },
+  {
+   "name": "bits-419",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "9121553333004869784",
+   "repr": "5.964900386456252e+301",
+   "g": "5.9649e+301"
+  },
+  {
+   "name": "bits-420",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "15614158571020249500",
+   "repr": "-1.6779316699303527e+119",
+   "g": "-1.67793e+119"
+  },
+  {
+   "name": "bits-421",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "10732696088800843049",
+   "repr": "-8.855718921682e-208",
+   "g": "-8.85572e-208"
+  },
+  {
+   "name": "bits-422",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "3744393607929780149",
+   "repr": "2.2660129093685746e-58",
+   "g": "2.26601e-58"
+  },
+  {
+   "name": "bits-423",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "10807159083867315539",
+   "repr": "-8.529337367790373e-203",
+   "g": "-8.52934e-203"
+  },
+  {
+   "name": "bits-424",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "15504419310671015717",
+   "repr": "-8.045187576442632e+111",
+   "g": "-8.04519e+111"
+  },
+  {
+   "name": "bits-425",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "549866388340752859",
+   "repr": "6.476411926427543e-272",
+   "g": "6.47641e-272"
+  },
+  {
+   "name": "bits-426",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "10853434753599124339",
+   "repr": "-1.0172476984735241e-199",
+   "g": "-1.01725e-199"
+  },
+  {
+   "name": "bits-427",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "8331797214141759165",
+   "repr": "9.223702515914766e+248",
+   "g": "9.2237e+248"
+  },
+  {
+   "name": "bits-428",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "7065033613923000519",
+   "repr": "2.0185050762582123e+164",
+   "g": "2.01851e+164"
+  },
+  {
+   "name": "bits-429",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "6235519504601354938",
+   "repr": "7.343727795853547e+108",
+   "g": "7.34373e+108"
+  },
+  {
+   "name": "bits-430",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "5306804220131109406",
+   "repr": "6.153134146594039e+46",
+   "g": "6.15313e+46"
+  },
+  {
+   "name": "bits-431",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "15785115642592967745",
+   "repr": "-4.435753698972645e+130",
+   "g": "-4.43575e+130"
+  },
+  {
+   "name": "bits-432",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "12809352275113734076",
+   "repr": "-5.784345980829244e-69",
+   "g": "-5.78435e-69"
+  },
+  {
+   "name": "bits-433",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "16297908936061956964",
+   "repr": "-8.581483851744169e+164",
+   "g": "-8.58148e+164"
+  },
+  {
+   "name": "bits-434",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "18151365648913052394",
+   "repr": "-6.884159802082162e+288",
+   "g": "-6.88416e+288"
+  },
+  {
+   "name": "bits-435",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "18044476802024191546",
+   "repr": "-4.875564194488095e+281",
+   "g": "-4.87556e+281"
+  },
+  {
+   "name": "bits-436",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "17221922098417517006",
+   "repr": "-4.903207254970467e+226",
+   "g": "-4.90321e+226"
+  },
+  {
+   "name": "bits-437",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "16552815428719953646",
+   "repr": "-9.715591216290465e+181",
+   "g": "-9.71559e+181"
+  },
+  {
+   "name": "bits-438",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "2377738483258869691",
+   "repr": "9.59984244114971e-150",
+   "g": "9.59984e-150"
+  },
+  {
+   "name": "bits-439",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "11011944950415612408",
+   "repr": "-4.104459880589385e-189",
+   "g": "-4.10446e-189"
+  },
+  {
+   "name": "bits-440",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "13840721266223238084",
+   "repr": "-5.029941744071895",
+   "g": "-5.02994"
+  },
+  {
+   "name": "bits-441",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "13485344386778750745",
+   "repr": "-8.920094969638391e-24",
+   "g": "-8.92009e-24"
+  },
+  {
+   "name": "bits-442",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "9015633385646086891",
+   "repr": "4.784277063061192e+294",
+   "g": "4.78428e+294"
+  },
+  {
+   "name": "bits-443",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14319806502319237459",
+   "repr": "-5.3084011932023805e+32",
+   "g": "-5.3084e+32"
+  },
+  {
+   "name": "bits-444",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "1695350559878843234",
+   "repr": "2.471685042583667e-195",
+   "g": "2.47169e-195"
+  },
+  {
+   "name": "bits-445",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "3334878368479962526",
+   "repr": "9.598585019660456e-86",
+   "g": "9.59859e-86"
+  },
+  {
+   "name": "bits-446",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "15458726963723575414",
+   "repr": "-7.172079405648739e+108",
+   "g": "-7.17208e+108"
+  },
+  {
+   "name": "bits-447",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "10836007326506635977",
+   "repr": "-7.034849115546447e-201",
+   "g": "-7.03485e-201"
+  },
+  {
+   "name": "bits-448",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "3168873911210068942",
+   "repr": "7.63747927512657e-97",
+   "g": "7.63748e-97"
+  },
+  {
+   "name": "bits-449",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14719513751677321445",
+   "repr": "-2.789274205818568e+59",
+   "g": "-2.78927e+59"
+  },
+  {
+   "name": "bits-450",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "17235611098063318189",
+   "repr": "-4.072543441539174e+227",
+   "g": "-4.07254e+227"
+  },
+  {
+   "name": "bits-451",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "7294209197079101054",
+   "repr": "4.252733228042468e+179",
+   "g": "4.25273e+179"
+  },
+  {
+   "name": "bits-452",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "3153030864087225648",
+   "repr": "6.516264576706768e-98",
+   "g": "6.51626e-98"
+  },
+  {
+   "name": "bits-453",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4717843371098928747",
+   "repr": "26368204.017691057",
+   "g": "2.63682e+07"
+  },
+  {
+   "name": "bits-454",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "6723466684761793760",
+   "repr": "2.910639915209251e+141",
+   "g": "2.91064e+141"
+  },
+  {
+   "name": "bits-455",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "1224749147156612626",
+   "repr": "8.227006568944143e-227",
+   "g": "8.22701e-227"
+  },
+  {
+   "name": "bits-456",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14607900534381418960",
+   "repr": "-9.611039444294468e+51",
+   "g": "-9.61104e+51"
+  },
+  {
+   "name": "bits-457",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "11104868079872353516",
+   "repr": "-6.687699105947619e-183",
+   "g": "-6.6877e-183"
+  },
+  {
+   "name": "bits-458",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "15363126928032507946",
+   "repr": "-2.9104343971578037e+102",
+   "g": "-2.91043e+102"
+  },
+  {
+   "name": "bits-459",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "6559728979470833284",
+   "repr": "3.4434997405990857e+130",
+   "g": "3.4435e+130"
+  },
+  {
+   "name": "bits-460",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "17402985865705356000",
+   "repr": "-6.45506027747836e+238",
+   "g": "-6.45506e+238"
+  },
+  {
+   "name": "bits-461",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "11697024432964515905",
+   "repr": "-2.585564331203566e-143",
+   "g": "-2.58556e-143"
+  },
+  {
+   "name": "bits-462",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "17510504889681503241",
+   "repr": "-9.72873448453753e+245",
+   "g": "-9.72873e+245"
+  },
+  {
+   "name": "bits-463",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "13171918228583575642",
+   "repr": "-9.828030156890295e-45",
+   "g": "-9.82803e-45"
+  },
+  {
+   "name": "bits-464",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "8431023120427009890",
+   "repr": "3.9909880220838944e+255",
+   "g": "3.99099e+255"
+  },
+  {
+   "name": "bits-465",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "1958385556421505928",
+   "repr": "9.125508108444045e-178",
+   "g": "9.12551e-178"
+  },
+  {
+   "name": "bits-466",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "3257633043177908063",
+   "repr": "6.577409916819493e-91",
+   "g": "6.57741e-91"
+  },
+  {
+   "name": "bits-467",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "15302306676509277617",
+   "repr": "-2.4533303594097288e+98",
+   "g": "-2.45333e+98"
+  },
+  {
+   "name": "bits-468",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "2965455550653637039",
+   "repr": "1.9472264660563373e-110",
+   "g": "1.94723e-110"
+  },
+  {
+   "name": "bits-469",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "3931526396892230246",
+   "repr": "6.916198079550265e-46",
+   "g": "6.9162e-46"
+  },
+  {
+   "name": "bits-470",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "9588286074943042232",
+   "repr": "-2.7630981545689453e-284",
+   "g": "-2.7631e-284"
+  },
+  {
+   "name": "bits-471",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "3287451894769385855",
+   "repr": "6.1609741428877306e-89",
+   "g": "6.16097e-89"
+  },
+  {
+   "name": "bits-472",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "13897772741187662355",
+   "repr": "-31546.698217617417",
+   "g": "-31546.7"
+  },
+  {
+   "name": "bits-473",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "7034070314317288978",
+   "repr": "1.6892197211309002e+162",
+   "g": "1.68922e+162"
+  },
+  {
+   "name": "bits-474",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "11611458137862970652",
+   "repr": "-4.933394054831118e-149",
+   "g": "-4.93339e-149"
+  },
+  {
+   "name": "bits-475",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "5013040190083255298",
+   "repr": "1.3846711908942557e+27",
+   "g": "1.38467e+27"
+  },
+  {
+   "name": "bits-476",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "16306931413374162990",
+   "repr": "-3.438844921924285e+165",
+   "g": "-3.43884e+165"
+  },
+  {
+   "name": "bits-477",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "3635197364544477300",
+   "repr": "1.1166432865163638e-65",
+   "g": "1.11664e-65"
+  },
+  {
+   "name": "bits-478",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "17433495239597393595",
+   "repr": "-6.758452304665785e+240",
+   "g": "-6.75845e+240"
+  },
+  {
+   "name": "bits-479",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "16737274035039991158",
+   "repr": "-2.075217913393807e+194",
+   "g": "-2.07522e+194"
+  },
+  {
+   "name": "bits-480",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "17539005885844227931",
+   "repr": "-8.063824293619703e+247",
+   "g": "-8.06382e+247"
+  },
+  {
+   "name": "bits-481",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "15425095249707085608",
+   "repr": "-3.886766975798865e+106",
+   "g": "-3.88677e+106"
+  },
+  {
+   "name": "bits-482",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "12333026887429605875",
+   "repr": "-8.470009475265118e-101",
+   "g": "-8.47001e-101"
+  },
+  {
+   "name": "bits-483",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "2673403402816490873",
+   "repr": "5.82399839059836e-130",
+   "g": "5.824e-130"
+  },
+  {
+   "name": "bits-484",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "16043372226853216972",
+   "repr": "-8.594234467579957e+147",
+   "g": "-8.59423e+147"
+  },
+  {
+   "name": "bits-485",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "16368074813120820848",
+   "repr": "-4.355772361423956e+169",
+   "g": "-4.35577e+169"
+  },
+  {
+   "name": "bits-486",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "15384710237083955207",
+   "repr": "-7.825893747734966e+103",
+   "g": "-7.82589e+103"
+  },
+  {
+   "name": "bits-487",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14187214859323972318",
+   "repr": "-7.220420830695449e+23",
+   "g": "-7.22042e+23"
+  },
+  {
+   "name": "bits-488",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "970996589474761187",
+   "repr": "9.399783834802309e-244",
+   "g": "9.39978e-244"
+  },
+  {
+   "name": "bits-489",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "502943601319221077",
+   "repr": "4.8405586903339766e-275",
+   "g": "4.84056e-275"
+  },
+  {
+   "name": "bits-490",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4119266094461292479",
+   "repr": "2.5588868602602e-33",
+   "g": "2.55889e-33"
+  },
+  {
+   "name": "bits-491",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "1630582073914315998",
+   "repr": "1.1098848337336693e-199",
+   "g": "1.10988e-199"
+  },
+  {
+   "name": "bits-492",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "5363609905334063454",
+   "repr": "3.667817063139581e+50",
+   "g": "3.66782e+50"
+  },
+  {
+   "name": "bits-493",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "11521095067930059019",
+   "repr": "-4.4638268556320994e-155",
+   "g": "-4.46383e-155"
+  },
+  {
+   "name": "bits-494",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "10877631399511676293",
+   "repr": "-4.41253677788615e-198",
+   "g": "-4.41254e-198"
+  },
+  {
+   "name": "bits-495",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "7459101502228775543",
+   "repr": "4.467079043418882e+190",
+   "g": "4.46708e+190"
+  },
+  {
+   "name": "bits-496",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "8071024720510996699",
+   "repr": "3.500914033681028e+231",
+   "g": "3.50091e+231"
+  },
+  {
+   "name": "bits-497",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "8764594287285898940",
+   "repr": "8.018643895307765e+277",
+   "g": "8.01864e+277"
+  },
+  {
+   "name": "bits-498",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "3317023595250900663",
+   "repr": "6.141654452014422e-87",
+   "g": "6.14165e-87"
+  },
+  {
+   "name": "bits-499",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "530843413374677148",
+   "repr": "3.458423849592986e-273",
+   "g": "3.45842e-273"
+  },
+  {
+   "name": "bits-500",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "2646996047990147670",
+   "repr": "9.868600861725373e-132",
+   "g": "9.8686e-132"
+  },
+  {
+   "name": "bits-501",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "3753857763816255176",
+   "repr": "9.710622357775083e-58",
+   "g": "9.71062e-58"
+  },
+  {
+   "name": "bits-502",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "3432448926548119756",
+   "repr": "3.121882689548053e-79",
+   "g": "3.12188e-79"
+  },
+  {
+   "name": "bits-503",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14556685913992314052",
+   "repr": "-3.6057373052638794e+48",
+   "g": "-3.60574e+48"
+  },
+  {
+   "name": "bits-504",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "13304260120410018986",
+   "repr": "-6.856203810961311e-36",
+   "g": "-6.8562e-36"
+  },
+  {
+   "name": "bits-505",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14846093801846754986",
+   "repr": "-8.061201509340088e+67",
+   "g": "-8.0612e+67"
+  },
+  {
+   "name": "bits-506",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "1411074517051715817",
+   "repr": "2.4533803107653113e-214",
+   "g": "2.45338e-214"
+  },
+  {
+   "name": "bits-507",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "3975321635517475849",
+   "repr": "6.093866346741309e-43",
+   "g": "6.09387e-43"
+  },
+  {
+   "name": "bits-508",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "10851345016283889409",
+   "repr": "-7.747683292251468e-200",
+   "g": "-7.74768e-200"
+  },
+  {
+   "name": "bits-509",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "16534493532278668446",
+   "repr": "-5.788922820646464e+180",
+   "g": "-5.78892e+180"
+  },
+  {
+   "name": "bits-510",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "18001066597459852553",
+   "repr": "-5.897836693248606e+278",
+   "g": "-5.89784e+278"
+  },
+  {
+   "name": "bits-511",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "16059552634034297275",
+   "repr": "-9.90722302780062e+148",
+   "g": "-9.90722e+148"
+  },
+  {
+   "name": "bits-512",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "9048760459941905513",
+   "repr": "8.033969249179497e+296",
+   "g": "8.03397e+296"
+  },
+  {
+   "name": "bits-513",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14847127888491940566",
+   "repr": "-9.299274300446235e+67",
+   "g": "-9.29927e+67"
+  },
+  {
+   "name": "bits-514",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "13690590892821433200",
+   "repr": "-4.474646381025155e-10",
+   "g": "-4.47465e-10"
+  },
+  {
+   "name": "bits-515",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "8330104444826506717",
+   "repr": "7.404724802885715e+248",
+   "g": "7.40472e+248"
+  },
+  {
+   "name": "bits-516",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "8176303937360247832",
+   "repr": "3.917920859582808e+238",
+   "g": "3.91792e+238"
+  },
+  {
+   "name": "bits-517",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "16304977306890217672",
+   "repr": "-2.6392756955023405e+165",
+   "g": "-2.63928e+165"
+  },
+  {
+   "name": "bits-518",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "11091206717210985208",
+   "repr": "-8.202264235161872e-184",
+   "g": "-8.20226e-184"
+  },
+  {
+   "name": "bits-519",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "15669597115321504567",
+   "repr": "-8.92095562676186e+122",
+   "g": "-8.92096e+122"
+  },
+  {
+   "name": "bits-520",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "16439478885533266829",
+   "repr": "-2.567476176353794e+174",
+   "g": "-2.56748e+174"
+  },
+  {
+   "name": "bits-521",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "6861539217441751514",
+   "repr": "5.131906291711561e+150",
+   "g": "5.13191e+150"
+  },
+  {
+   "name": "bits-522",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "5599489699665134170",
+   "repr": "2.2519612176301583e+66",
+   "g": "2.25196e+66"
+  },
+  {
+   "name": "bits-523",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "13611844098804010415",
+   "repr": "-2.5518169267530026e-15",
+   "g": "-2.55182e-15"
+  },
+  {
+   "name": "bits-524",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "8207604613827556013",
+   "repr": "4.848726238292331e+240",
+   "g": "4.84873e+240"
+  },
+  {
+   "name": "bits-525",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "2106409676265050042",
+   "repr": "7.278946351957156e-168",
+   "g": "7.27895e-168"
+  },
+  {
+   "name": "bits-526",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "5301403063806572660",
+   "repr": "2.6214517589363537e+46",
+   "g": "2.62145e+46"
+  },
+  {
+   "name": "bits-527",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "11806710867031589170",
+   "repr": "-5.559864520391378e-136",
+   "g": "-5.55986e-136"
+  },
+  {
+   "name": "bits-528",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "11427380498212479546",
+   "repr": "-2.468485713651529e-161",
+   "g": "-2.46849e-161"
+  },
+  {
+   "name": "bits-529",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "9216531950786335287",
+   "repr": "1.3313677526854285e+308",
+   "g": "1.33137e+308"
+  },
+  {
+   "name": "bits-530",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14006917285415298523",
+   "repr": "-637944814505.183",
+   "g": "-6.37945e+11"
+  },
+  {
+   "name": "bits-531",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "17254480216927218310",
+   "repr": "-7.66703148330978e+228",
+   "g": "-7.66703e+228"
+  },
+  {
+   "name": "bits-532",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "17361229186817993575",
+   "repr": "-1.0008105031851308e+236",
+   "g": "-1.00081e+236"
+  },
+  {
+   "name": "bits-533",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "15809042009382604549",
+   "repr": "-1.863215887023161e+132",
+   "g": "-1.86322e+132"
+  },
+  {
+   "name": "bits-534",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "991263065441348860",
+   "repr": "2.070735887382238e-242",
+   "g": "2.07074e-242"
+  },
+  {
+   "name": "bits-535",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "12917273672320243856",
+   "repr": "-9.419539253419597e-62",
+   "g": "-9.41954e-62"
+  },
+  {
+   "name": "bits-536",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "15568599272282637340",
+   "repr": "-1.5157752016591289e+116",
+   "g": "-1.51578e+116"
+  },
+  {
+   "name": "bits-537",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "17486297621502531607",
+   "repr": "-2.3734932004745865e+244",
+   "g": "-2.37349e+244"
+  },
+  {
+   "name": "bits-538",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "756157592539488543",
+   "repr": "3.955855885499216e-258",
+   "g": "3.95586e-258"
+  },
+  {
+   "name": "bits-539",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "15607518934468457901",
+   "repr": "-6.315923621108751e+118",
+   "g": "-6.31592e+118"
+  },
+  {
+   "name": "bits-540",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "13374671098751335285",
+   "repr": "-3.4977306131423862e-31",
+   "g": "-3.49773e-31"
+  },
+  {
+   "name": "bits-541",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "11738585485929808622",
+   "repr": "-1.563561103891626e-140",
+   "g": "-1.56356e-140"
+  },
+  {
+   "name": "bits-542",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "15784000379133953872",
+   "repr": "-3.8864584774391827e+130",
+   "g": "-3.88646e+130"
+  },
+  {
+   "name": "bits-543",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4168067550015345557",
+   "repr": "4.7234228224435664e-30",
+   "g": "4.72342e-30"
+  },
+  {
+   "name": "bits-544",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "16371655898183567046",
+   "repr": "-7.474654913342192e+169",
+   "g": "-7.47465e+169"
+  },
+  {
+   "name": "bits-545",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "12977699728872663024",
+   "repr": "-1.037554719903601e-57",
+   "g": "-1.03755e-57"
+  },
+  {
+   "name": "bits-546",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14563544225838612436",
+   "repr": "-1.026806582480097e+49",
+   "g": "-1.02681e+49"
+  },
+  {
+   "name": "bits-547",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "9208074862433425325",
+   "repr": "3.602902759860788e+307",
+   "g": "3.6029e+307"
+  },
+  {
+   "name": "bits-548",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "16274313173040356260",
+   "repr": "-2.3371877806959216e+163",
+   "g": "-2.33719e+163"
+  },
+  {
+   "name": "bits-549",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "10882655251743163562",
+   "repr": "-9.59776717923284e-198",
+   "g": "-9.59777e-198"
+  },
+  {
+   "name": "bits-550",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "2229668527189238514",
+   "repr": "1.2357738977615327e-159",
+   "g": "1.23577e-159"
+  },
+  {
+   "name": "bits-551",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "3896548325613427201",
+   "repr": "3.304911883180582e-48",
+   "g": "3.30491e-48"
+  },
+  {
+   "name": "bits-552",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "6349298404452129561",
+   "repr": "2.8802169393095816e+116",
+   "g": "2.88022e+116"
+  },
+  {
+   "name": "bits-553",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "7906731977660282500",
+   "repr": "3.721323445978969e+220",
+   "g": "3.72132e+220"
+  },
+  {
+   "name": "bits-554",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "587656066412559128",
+   "repr": "2.2500465339749438e-269",
+   "g": "2.25005e-269"
+  },
+  {
+   "name": "bits-555",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "9994264634481292201",
+   "repr": "-3.90456094321418e-257",
+   "g": "-3.90456e-257"
+  },
+  {
+   "name": "bits-556",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "13826080436790419509",
+   "repr": "-0.5032841244165015",
+   "g": "-0.503284"
+  },
+  {
+   "name": "bits-557",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14386641075367058678",
+   "repr": "-1.5695883364662593e+37",
+   "g": "-1.56959e+37"
+  },
+  {
+   "name": "bits-558",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "6814700674062683843",
+   "repr": "3.732173098795888e+147",
+   "g": "3.73217e+147"
+  },
+  {
+   "name": "bits-559",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "7347620088468555390",
+   "repr": "1.5927762763553514e+183",
+   "g": "1.59278e+183"
+  },
+  {
+   "name": "bits-560",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "15683533290820853345",
+   "repr": "-7.636272051058519e+123",
+   "g": "-7.63627e+123"
+  },
+  {
+   "name": "bits-561",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "5885921968606800980",
+   "repr": "3.010698732654457e+85",
+   "g": "3.0107e+85"
+  },
+  {
+   "name": "bits-562",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "3357045331203632510",
+   "repr": "2.9110555858268834e-84",
+   "g": "2.91106e-84"
+  },
+  {
+   "name": "bits-563",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "7757399423828156358",
+   "repr": "3.9153566718767604e+210",
+   "g": "3.91536e+210"
+  },
+  {
+   "name": "bits-564",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "275553397032128779",
+   "repr": "3.0402950032265633e-290",
+   "g": "3.0403e-290"
+  },
+  {
+   "name": "bits-565",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "8795655542277049632",
+   "repr": "9.328888627080237e+279",
+   "g": "9.32889e+279"
+  },
+  {
+   "name": "bits-566",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "9541167328417261018",
+   "repr": "-2.0551973482351057e-287",
+   "g": "-2.0552e-287"
+  },
+  {
+   "name": "bits-567",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "10616900638656142684",
+   "repr": "-1.6540655089539858e-215",
+   "g": "-1.65407e-215"
+  },
+  {
+   "name": "bits-568",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "6315831337778392980",
+   "repr": "1.7192501094854378e+114",
+   "g": "1.71925e+114"
+  },
+  {
+   "name": "bits-569",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "17540331411763356782",
+   "repr": "-9.710146670628557e+247",
+   "g": "-9.71015e+247"
+  },
+  {
+   "name": "bits-570",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "12018547343410183750",
+   "repr": "-8.00463122455406e-122",
+   "g": "-8.00463e-122"
+  },
+  {
+   "name": "bits-571",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "9999728647154681961",
+   "repr": "-9.229395328573587e-257",
+   "g": "-9.2294e-257"
+  },
+  {
+   "name": "bits-572",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "6683940732391105056",
+   "repr": "6.74605633069734e+138",
+   "g": "6.74606e+138"
+  },
+  {
+   "name": "bits-573",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "13359067241723269731",
+   "repr": "-3.2264604673389275e-32",
+   "g": "-3.22646e-32"
+  },
+  {
+   "name": "bits-574",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "3385544428497975212",
+   "repr": "2.2953989883186025e-82",
+   "g": "2.2954e-82"
+  },
+  {
+   "name": "bits-575",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14243393424995808633",
+   "repr": "-4.13141652338456e+27",
+   "g": "-4.13142e+27"
+  },
+  {
+   "name": "bits-576",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "17358561029056255617",
+   "repr": "-6.994139126577841e+235",
+   "g": "-6.99414e+235"
+  },
+  {
+   "name": "bits-577",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "12719852387599148081",
+   "repr": "-6.078085614744543e-75",
+   "g": "-6.07809e-75"
+  },
+  {
+   "name": "bits-578",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "2968831755488577155",
+   "repr": "3.2282633633246627e-110",
+   "g": "3.22826e-110"
+  },
+  {
+   "name": "bits-579",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "12899184367356125178",
+   "repr": "-5.80634893737387e-63",
+   "g": "-5.80635e-63"
+  },
+  {
+   "name": "subnormal-min",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "1",
+   "repr": "5e-324",
+   "g": "4.94066e-324"
+  },
+  {
+   "name": "subnormal-min-neg",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "9223372036854775809",
+   "repr": "-5e-324",
+   "g": "-4.94066e-324"
+  },
+  {
+   "name": "subnormal-max",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4503599627370495",
+   "repr": "2.225073858507201e-308",
+   "g": "2.22507e-308"
+  },
+  {
+   "name": "subnormal-max-neg",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "9227875636482146303",
+   "repr": "-2.225073858507201e-308",
+   "g": "-2.22507e-308"
+  },
+  {
+   "name": "max-finite",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "9218868437227405311",
+   "repr": "1.7976931348623157e+308",
+   "g": "1.79769e+308"
+  },
+  {
+   "name": "max-finite-neg",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "18442240474082181119",
+   "repr": "-1.7976931348623157e+308",
+   "g": "-1.79769e+308"
+  },
+  {
+   "name": "1e16",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4846369599423283200",
+   "repr": "1e+16",
+   "g": "1e+16"
+  },
+  {
+   "name": "1e16-neg",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14069741636278059008",
+   "repr": "-1e+16",
+   "g": "-1e+16"
+  },
+  {
+   "name": "1e-5",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4532020583610935537",
+   "repr": "1e-05",
+   "g": "1e-05"
+  },
+  {
+   "name": "1e-5-neg",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "13755392620465711345",
+   "repr": "-1e-05",
+   "g": "-1e-05"
+  },
+  {
+   "name": "1e-4",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4547007122018943789",
+   "repr": "0.0001",
+   "g": "0.0001"
+  },
+  {
+   "name": "1e-4-neg",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "13770379158873719597",
+   "repr": "-0.0001",
+   "g": "-0.0001"
+  },
+  {
+   "name": "9.999999999999999e15",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4846369599423283200",
+   "repr": "1e+16",
+   "g": "1e+16"
+  },
+  {
+   "name": "9.999999999999999e15-neg",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14069741636278059008",
+   "repr": "-1e+16",
+   "g": "-1e+16"
+  },
+  {
+   "name": "0.1+0.2",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4599075939470750516",
+   "repr": "0.30000000000000004",
+   "g": "0.3"
+  },
+  {
+   "name": "0.1+0.2-neg",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "13822447976325526324",
+   "repr": "-0.30000000000000004",
+   "g": "-0.3"
+  },
+  {
+   "name": "1/3",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4599676419421066581",
+   "repr": "0.3333333333333333",
+   "g": "0.333333"
+  },
+  {
+   "name": "1/3-neg",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "13823048456275842389",
+   "repr": "-0.3333333333333333",
+   "g": "-0.333333"
+  },
+  {
+   "name": "2**53",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4845873199050653696",
+   "repr": "9007199254740992.0",
+   "g": "9.0072e+15"
+  },
+  {
+   "name": "2**53-neg",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14069245235905429504",
+   "repr": "-9007199254740992.0",
+   "g": "-9.0072e+15"
+  },
+  {
+   "name": "2**53+2",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4845873199050653697",
+   "repr": "9007199254740994.0",
+   "g": "9.0072e+15"
+  },
+  {
+   "name": "2**53+2-neg",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14069245235905429505",
+   "repr": "-9007199254740994.0",
+   "g": "-9.0072e+15"
+  },
+  {
+   "name": "123456789.0",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4728057454347157504",
+   "repr": "123456789.0",
+   "g": "1.23457e+08"
+  },
+  {
+   "name": "123456789.0-neg",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "13951429491201933312",
+   "repr": "-123456789.0",
+   "g": "-1.23457e+08"
+  },
+  {
+   "name": "1e22",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4936209963552724370",
+   "repr": "1e+22",
+   "g": "1e+22"
+  },
+  {
+   "name": "1e22-neg",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14159582000407500178",
+   "repr": "-1e+22",
+   "g": "-1e+22"
+  },
+  {
+   "name": "1e23",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "4950912855330343670",
+   "repr": "1e+23",
+   "g": "1e+23"
+  },
+  {
+   "name": "1e23-neg",
+   "source": "serve/engine/process.py:968 (f\"{float(t)!r}\")",
+   "bits": "14174284892185119478",
+   "repr": "-1e+23",
+   "g": "-1e+23"
+  }
+ ]
+}
