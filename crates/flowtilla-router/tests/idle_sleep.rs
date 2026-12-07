@@ -308,6 +308,7 @@ fn a_wake_into_a_full_card_names_the_holder_and_leaves_it_asleep() {
         wake_op,
         Err(Outcome::GpuBusy {
             message: why.to_string(),
+            engine_refused: false,
         }),
     );
     assert!(
@@ -319,7 +320,8 @@ fn a_wake_into_a_full_card_names_the_holder_and_leaves_it_asleep() {
         vec![(
             t,
             Outcome::GpuBusy {
-                message: why.to_string()
+                message: why.to_string(),
+                engine_refused: false,
             }
         )],
         "the request is answered with who holds the card"
@@ -353,6 +355,7 @@ fn a_refused_wake_changes_nothing_but_the_wake() {
         wake_op,
         Err(Outcome::GpuBusy {
             message: "GPU 0 is full".to_string(),
+            engine_refused: false,
         }),
     );
     assert!(

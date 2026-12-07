@@ -21,14 +21,33 @@
 //!
 //! No `unsafe` and no `libc` calls: the crate forbids unsafe code
 //! (`#![forbid(unsafe_code)]`), and the group signals go through rustix's
-//! safe wrappers (`rustix::process::kill_process_group`). Linux is where
-//! this module lives - /proc and process groups (plan §1: Windows is a
-//! non-goal; nothing Linux-only leaks out of the engine-process modules,
-//! and this is one of them).
+//! safe wrappers ([`signal`], which `stop` and the spawn's own cleanup both
+//! use). Linux is where this module lives - /proc and process groups (plan
+//! §1: Windows is a non-goal; nothing Linux-only leaks out of the
+//! engine-process modules, and this is one of them).
 
 pub mod exit;
 pub mod logs;
 pub mod port;
+pub mod signal;
 pub mod spawn;
 pub mod stop;
 pub mod tree;
+
+use std::time::{Duration, Instant};
+
+/// A bound that stands in for one that overflowed: a year, past every bound
+/// the engine has ([`bounds`](crate::bounds)).
+const FAR: Duration = Duration::from_hours(24 * 365);
+
+/// `now + bound`, never panicking (review R12).
+///
+/// `Instant + Duration` panics when the sum overflows, and a caller passing
+/// [`Duration::MAX`] as "no bound" - or a config-derived huge value - would
+/// take the stop ladder or the handle's cleanup down with it. A bound that
+/// overflows becomes [`FAR`], which is past every bound the engine has; a
+/// `now` that cannot take even [`FAR`] is already past its deadline, which
+/// ends the wait at once rather than panicking.
+pub(crate) fn deadline(now: Instant, bound: Duration) -> Instant {
+    now.checked_add(bound).or_else(|| now.checked_add(FAR)).unwrap_or(now)
+}

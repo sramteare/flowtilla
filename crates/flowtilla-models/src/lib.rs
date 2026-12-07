@@ -4,5 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub mod bpe;
+pub mod byte_tok;
+pub mod jinja;
 pub mod pyfmt;
 pub mod qwen4_encoding;

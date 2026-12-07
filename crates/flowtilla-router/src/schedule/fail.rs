@@ -120,7 +120,10 @@ pub(crate) fn end_pick_if_idle(core: &mut Core, model: ModelId) {
 pub(crate) fn load_failure(name: &str, error: &Outcome) -> Outcome {
     let text = format!("{name} did not load: {error}");
     match error {
-        Outcome::GpuBusy { .. } => Outcome::GpuBusy { message: text },
+        Outcome::GpuBusy { engine_refused, .. } => Outcome::GpuBusy {
+            message: text,
+            engine_refused: *engine_refused,
+        },
         Outcome::EngineStuck { .. } => Outcome::EngineStuck { message: text },
         // R4.10: `RamShort` is a `GpuBusy` subclass, so the Python's
         // `isinstance(e, (GpuBusy, EngineStuck))` holds and `type(e)(text)`
@@ -720,6 +723,60 @@ pub(crate) fn running_on(core: &Core, replica: ReplicaId) -> bool {
     core.turns
         .values()
         .any(|entry| matches!(&entry.state, TurnState::Running { replica: at, .. } if *at == replica))
+}
+
+/// R2.4 step 2's answer when an old a hold's drain is ending could not be ended
+/// at all: the hold goes the way a release takes it, `Failed` with the Python's
+/// `EngineStuck("{old} could not be ended: {e}")`, the cards are the router's
+/// again and the reserve's POST answers 409 with it (`serve/router.py`
+/// L1481-1484 - the old loop's `except`, which for a `CardHold` target raises
+/// that and otherwise re-raises into `_swap`'s handler at L1497).
+///
+/// It lives with the failure owner because the drain is not a [`Core::swap`] and
+/// its olds are not the swap's: [`crate::park::old`]'s `Err` arm reaches this
+/// module and nothing else (`tools/router-layers.toml`: `park::old` carries
+/// `core`, `bounds`, `park` and `schedule::fail`), and this module is the one
+/// that already reaches `holds` for R2.1's one setter - the same reach
+/// [`crate::schedule`]'s `on_op_done` drain block makes for an ending that
+/// failed. `true` when a drain was under way over `replica`'s model and was
+/// failed; `false` where there is none, which is the caller's "nothing to fail
+/// here".
+///
+/// The old itself is the caller's: it is still up, so it goes back to the
+/// `Resident` it is (`serve/router.py` L1502-1505) - [`unended`] for an ending,
+/// and `park::old`'s own arm for a park, whose answer this function does not
+/// move.
+pub(crate) fn fail_drain_old(core: &mut Core, replica: ReplicaId, error: &Outcome, effects: &mut Vec<Effect>) -> bool {
+    let Some(model) = core.replicas.get(&replica).map(|entry| entry.model) else {
+        return false;
+    };
+    let Some(id) = drain_ending(core, model) else {
+        return false;
+    };
+    let name = name_of(core, model);
+    let reason = Outcome::EngineStuck {
+        message: format!("{name} could not be ended: {error}"),
+    };
+    crate::holds::drain::fail(core, id, &reason, effects);
+    true
+}
+
+/// The hold whose drain is ending `model` (R2.4 step 2's olds, recomputed the way
+/// the pass recomputes them every event), or `None` where no drain is under way
+/// over it.
+///
+/// A hold that is `Booked` has not started its drain and one that is
+/// `Resident`/`Failed`/`Released`/`Reaped` is over, so neither is ending anything;
+/// [`crate::holds::drain::fail`] reads the same liveness for its own guard. The
+/// queue's head is not read here: a drain only ever runs while its preload turn
+/// is the head (`crate::schedule`'s `hold_drain`, S4), so a `Draining` hold whose
+/// olds name `model` is the drain that opened the ending that just failed.
+fn drain_ending(core: &Core, model: ModelId) -> Option<HoldId> {
+    core.holds
+        .iter()
+        .filter(|(_, hold)| hold.state == HoldState::Draining)
+        .map(|(id, _)| *id)
+        .find(|id| crate::holds::drain::olds(core, *id).contains(&model))
 }
 
 /// S1's exception path's graceful ends (P1, `serve/router.py` L1515-1519): every

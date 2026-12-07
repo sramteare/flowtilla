@@ -1208,6 +1208,7 @@ fn chat_parking(driver: &mut Driver, old: ModelId, fresh: ModelId) -> TurnId {
 fn blocked_wake(message: &str) -> Outcome {
     Outcome::GpuBusy {
         message: message.to_string(),
+        engine_refused: false,
     }
 }
 
@@ -1260,7 +1261,7 @@ fn a_blocked_wake_leaves_a_parked_placement_alone() {
 
     let error = refused_turn(&effects, c_turn);
     assert!(
-        matches!(&error, Outcome::GpuBusy { message } if message.contains("the cards are held by another program")),
+        matches!(&error, Outcome::GpuBusy { message, .. } if message.contains("the cards are held by another program")),
         "the wake's reason reaches the request: {error:?}"
     );
     // Nothing was touched: the copy is still parked, in the books, with the

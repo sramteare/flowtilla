@@ -36,11 +36,12 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
 use flowtilla_api::affinity::{pool_prefix, session_digest, session_key};
 use flowtilla_api::errors::{engine_status_and_body, retry_after_secs, status_and_body};
-use flowtilla_api::openai::{
-    chunk, completion_body, completion_id, max_new_of, messages_of, openai_finish, prompt_of, truthy,
-    unknown_model_body, DONE_FRAME,
+use flowtilla_api::openai::request::{
+    chat_request, messages_of, stream_options_include_usage, truthy, unknown_model_body, ChatDefaults,
 };
-use flowtilla_engine::generate::{FinishReason, GenEvent, GenRequest, GenStream, Lease};
+use flowtilla_api::openai::response::{completion_body, completion_id, openai_finish, usage_json, Collected};
+use flowtilla_api::openai::sse::{chunk, finish_chunk, usage_chunk, DONE_FRAME};
+use flowtilla_engine::generate::{FinishReason, GenEvent, GenRequest, GenStream, Lease, Timings, Usage};
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_router::api::{Generation, ModelId, ReplicaId, Reply, ReplyWaiter, RouterError, RouterHandle, TurnId};
 use futures_util::{Stream, TryStreamExt};
@@ -131,9 +132,16 @@ pub(crate) async fn chat_completions(State(shared): State<Shared>, req: Request)
 /// What the request asked for, read before the join.
 struct Ask {
     model: ModelId,
+    /// The raw `messages` of the body, for the pool prefix of the join
+    /// (`serve/handler.py` 343-346 reads the messages as received).
     messages: Vec<Value>,
-    max_new: u32,
+    /// The whole translation of the body ([`chat_request`]): the prompt, the
+    /// cap, the sampling, the tools, the grammar and the rest the engine takes.
+    gen_request: GenRequest,
     session: Option<[u8; 16]>,
+    /// `stream_options.include_usage`: whether a streamed answer ends with
+    /// `OpenAI`'s usage-only chunk (`serve/api/openai.py` 33-44).
+    include_usage: bool,
 }
 
 /// Everything before the engine is asked: the gates, the body, the model name
@@ -170,11 +178,21 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool), Response> {
             ))
         }
     };
-    // The budget is checked before anything streams, as Python checks it in
-    // `_openai` before `_take_turn` (`serve/handler.py` 1046); a bad one is
-    // the `except ValueError` 400 (845-848).
-    let max_new = match max_new_of(&fields) {
-        Ok(max_new) => max_new,
+    // The session affinity key: the `Some` of `session_key` is the conversation
+    // cache's handle, which the engine's `GenRequest` carries; the router's join
+    // takes its digest (`docs/design.md` §5.4).
+    let session_key = session_key(
+        &headers,
+        &shared.cfg.session_headers,
+        Some(&Value::Object(fields.clone())),
+    );
+    let session = session_key.as_ref().map(|key| session_digest(key));
+    // The whole translation, every Python check in its order
+    // (`serve/handler.py` 1037-1055); a refusal is the 400
+    // `invalid_request_error` the route answers with, before anything joins or
+    // streams (`serve/handler.py` 845-848, 863-867).
+    let gen_request = match chat_request(&fields, session_key, &ChatDefaults::default(), shared.cfg.gbnf_grammar) {
+        Ok(request) => request,
         Err(message) => {
             return Err(json_response(
                 StatusCode::BAD_REQUEST,
@@ -182,18 +200,17 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool), Response> {
             ))
         }
     };
-    let session = session_key(
-        &headers,
-        &shared.cfg.session_headers,
-        Some(&Value::Object(fields.clone())),
-    )
-    .map(|session| session_digest(&session));
+    // `stream_options.include_usage`, for the streamed answer's final chunk. The
+    // translation has already refused a bad one (`serve/api/openai.py` 33-44),
+    // so this only reads it; an absent flag is no usage-only chunk.
+    let include_usage = stream_options_include_usage(&fields).unwrap_or(false);
     Ok((
         Ask {
             model,
             messages,
-            max_new,
+            gen_request,
             session,
+            include_usage,
         },
         streamed,
     ))
@@ -226,8 +243,9 @@ async fn generate(shared: &Shared, ask: Ask) -> Result<(Answer, TurnGuard), Resp
     let Ask {
         model,
         messages,
-        max_new,
+        gen_request,
         session,
+        ..
     } = ask;
     let waiter = match join_command(shared, model, &messages, session) {
         Ok(waiter) => waiter,
@@ -249,7 +267,7 @@ async fn generate(shared: &Shared, ask: Ask) -> Result<(Answer, TurnGuard), Resp
         | Reply::History(_)
         | Reply::Stopped => return Err(confused_reply("chat completions", &reply)),
     };
-    start_generation(shared, turn, replica, model, &messages, max_new)
+    start_generation(shared, turn, replica, model, gen_request)
         .await
         .map_err(|refusal| json_response(refusal.status, &refusal.body))
 }
@@ -273,11 +291,10 @@ async fn start_generation(
     turn: TurnId,
     replica: ReplicaId,
     model: ModelId,
-    messages: &[Value],
-    max_new: u32,
+    gen_request: GenRequest,
 ) -> Result<(Answer, TurnGuard), Refusal> {
     let mut guard = TurnGuard::new(&shared.handle, turn, replica);
-    match start_generation_inner(shared, turn, replica, model, messages, max_new).await {
+    match start_generation_inner(shared, turn, replica, model, gen_request).await {
         Ok((answer, stream)) => {
             guard.started(answer.generation, stream);
             Ok((answer, guard))
@@ -296,8 +313,7 @@ async fn start_generation_inner(
     turn: TurnId,
     replica: ReplicaId,
     model: ModelId,
-    messages: &[Value],
-    max_new: u32,
+    gen_request: GenRequest,
 ) -> Result<(Answer, GenStream), Refusal> {
     let Some(engine) = shared.handle.engine(replica) else {
         // The actor granted a replica this server holds no engine for: the
@@ -314,28 +330,28 @@ async fn start_generation_inner(
         replica: replica.0,
         generation: generation.0,
     };
-    let request = GenRequest::text(prompt_of(messages), max_new);
-    let stream = match tokio::time::timeout(shared.cfg.control_wait, engine.backend.generate_op(lease, request)).await {
-        Ok(Ok(stream)) => stream,
-        // The engine refused the lease or is not up: `flowtilla-api`'s one
-        // mapping, the same door every `EngineError` answers through.
-        Ok(Err(err)) => {
-            let (code, body) = engine_status_and_body(&err);
-            return Err(Refusal {
-                status: status_of(code),
-                body,
-                // An engine error is never the RAM refusal, so never a retry ask.
-                retry_after: None,
-            });
-        }
-        Err(_) => {
-            return Err(Refusal {
-                status: StatusCode::SERVICE_UNAVAILABLE,
-                body: err_body("server_error", "the engine did not answer within its bound"),
-                retry_after: None,
-            });
-        }
-    };
+    let stream =
+        match tokio::time::timeout(shared.cfg.control_wait, engine.backend.generate_op(lease, gen_request)).await {
+            Ok(Ok(stream)) => stream,
+            // The engine refused the lease or is not up: `flowtilla-api`'s one
+            // mapping, the same door every `EngineError` answers through.
+            Ok(Err(err)) => {
+                let (code, body) = engine_status_and_body(&err);
+                return Err(Refusal {
+                    status: status_of(code),
+                    body,
+                    // An engine error is never the RAM refusal, so never a retry ask.
+                    retry_after: None,
+                });
+            }
+            Err(_) => {
+                return Err(Refusal {
+                    status: StatusCode::SERVICE_UNAVAILABLE,
+                    body: err_body("server_error", "the engine did not answer within its bound"),
+                    retry_after: None,
+                });
+            }
+        };
     let answer = Answer {
         generation,
         id: completion_id(turn.0),
@@ -686,7 +702,9 @@ impl Drop for TurnGuard {
 async fn collect_response(answer: Answer, mut guard: TurnGuard) -> Response {
     let Answer { id, model, created, .. } = answer;
     let mut content = String::new();
-    let mut tokens = 0_u64;
+    let mut reasoning = String::new();
+    let mut usage = Usage::default();
+    let mut timings = Timings::default();
     let mut finish = FinishReason::Stop;
     let mut stalled = false;
     let mut lost = false;
@@ -710,10 +728,20 @@ async fn collect_response(answer: Answer, mut guard: TurnGuard) -> Response {
             }
             Ok(Some(GenEvent::Delta(delta))) => {
                 content.push_str(&delta.content);
-                tokens += 1;
+                reasoning.push_str(&delta.reasoning);
+                // Tool calls are merged by index in the LA phase; no golden
+                // answer carries one and the body omits an empty `tool_calls`
+                // (`serve/api/openai.py` 195-197), so the collected fragment
+                // stays empty here.
             }
-            Ok(Some(GenEvent::Done { finish_reason, .. })) => {
+            Ok(Some(GenEvent::Done {
+                finish_reason,
+                usage: done_usage,
+                timings: done_timings,
+            })) => {
                 finish = finish_reason;
+                usage = done_usage;
+                timings = done_timings;
                 break;
             }
             Ok(Some(GenEvent::Error(err))) => {
@@ -753,10 +781,23 @@ async fn collect_response(answer: Answer, mut guard: TurnGuard) -> Response {
             ),
         );
     }
-    json_response(
-        StatusCode::OK,
-        &completion_body(&id, &model, created, &content, openai_finish(finish), tokens),
-    )
+    // `timings` rides the body only where the engine measured any: the zero
+    // default stands for "unmeasured", and Python adds the field only when the
+    // DONE line carried one (`serve/api/openai.py` 216-217).
+    let reported = if timings == Timings::default() {
+        None
+    } else {
+        Some(timings)
+    };
+    let collected = Collected {
+        content: &content,
+        reasoning: &reasoning,
+        tool_calls: "",
+        finish: openai_finish(finish),
+        usage,
+        timings: reported,
+    };
+    json_response(StatusCode::OK, &completion_body(&id, &model, created, &collected))
 }
 
 /// Answer a streamed generation.
@@ -868,6 +909,9 @@ async fn stream_driver(
             return;
         }
     }
+    // Whether the stream ends with OpenAI's usage-only chunk, read before the
+    // driver moves (the borrow of `ask` ends with the grant).
+    let include_usage = ask.include_usage;
     let drive = async move {
         let Answer { id, model, created, .. } = answer;
         // The opening chunk: the assistant's role, no content yet
@@ -900,19 +944,38 @@ async fn stream_driver(
                     false
                 }
                 Ok(Some(GenEvent::Delta(delta))) => {
-                    let frame = chunk(
-                        &id,
-                        &model,
-                        created,
-                        &format!("{{\"content\": {}}}", q(&delta.content)),
-                        "null",
-                    );
-                    send_frame(&tx, &frame).await
+                    // The thinking rides its own chunks, then the answer's
+                    // (`serve/api/openai.py` 120-127): a delta holds one or the
+                    // other, and either is a chunk of its own.
+                    let mut ok = true;
+                    if !delta.reasoning.is_empty() {
+                        let frame = chunk(
+                            &id,
+                            &model,
+                            created,
+                            &format!("{{\"reasoning_content\": {}}}", q(&delta.reasoning)),
+                            "null",
+                        );
+                        ok = send_frame(&tx, &frame).await;
+                    }
+                    if ok && !delta.content.is_empty() {
+                        let frame = chunk(
+                            &id,
+                            &model,
+                            created,
+                            &format!("{{\"content\": {}}}", q(&delta.content)),
+                            "null",
+                        );
+                        ok = send_frame(&tx, &frame).await;
+                    }
+                    ok
                 }
-                Ok(Some(GenEvent::Done { finish_reason, .. })) => {
-                    let last = chunk(&id, &model, created, "{}", &q(openai_finish(finish_reason)));
-                    let _ = send_frame(&tx, &last).await;
-                    let _ = send_frame(&tx, DONE_FRAME).await;
+                Ok(Some(GenEvent::Done {
+                    finish_reason,
+                    usage: done_usage,
+                    ..
+                })) => {
+                    write_finish(&id, &model, created, finish_reason, done_usage, include_usage, &tx).await;
                     false
                 }
                 Ok(Some(GenEvent::Error(err))) => {
@@ -932,6 +995,33 @@ async fn stream_driver(
         guard.end_now(true).await;
     };
     drive.await;
+}
+
+/// The finish chunk of a streamed answer, and - with `include_usage` - the
+/// usage-only chunk that follows it (`serve/api/openai.py` 151-158): the counts
+/// ride the finish chunk, or a null usage does and `OpenAI`'s shape puts the
+/// totals in a chunk of their own, then `[DONE]`.
+async fn write_finish(
+    id: &str,
+    model: &str,
+    created: u64,
+    finish_reason: FinishReason,
+    usage: Usage,
+    include_usage: bool,
+    tx: &mpsc::Sender<Bytes>,
+) {
+    let finish_usage = if include_usage {
+        "null".to_string()
+    } else {
+        usage_json(&usage)
+    };
+    let last = finish_chunk(id, model, created, openai_finish(finish_reason), &finish_usage);
+    let _ = send_frame(tx, &last).await;
+    if include_usage {
+        let final_chunk = usage_chunk(id, model, created, &usage_json(&usage));
+        let _ = send_frame(tx, &final_chunk).await;
+    }
+    let _ = send_frame(tx, DONE_FRAME).await;
 }
 
 /// One frame into the body's channel: `true` when it was written, `false` when
@@ -1062,7 +1152,7 @@ async fn grant_and_start(shared: &Shared, ask: &Ask, waiter: ReplyWaiter) -> Box
         Ok(reply) => match &reply {
             Reply::Granted { turn, replica } => {
                 let (turn, replica) = (*turn, *replica);
-                match start_generation(shared, turn, replica, ask.model, &ask.messages, ask.max_new).await {
+                match start_generation(shared, turn, replica, ask.model, ask.gen_request.clone()).await {
                     Ok((answer, guard)) => Grant::Running {
                         answer,
                         guard: Box::new(guard),

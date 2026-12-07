@@ -54,6 +54,45 @@ fn case_count() {
     assert_eq!(doc["cases"].as_array().unwrap().len(), 608);
 }
 
+/// `pyfmt::py_repr_str` against the Python: every expected value is the inner string of
+/// what `python3 -I -c 'for s in [...]: print(repr(repr(s)))'` printed for the input (the
+/// extra quoting in the Python output is the outer `repr`), pasted without touching it.
+/// The inputs cover the quote rules, the named escapes, the escaped non-printables of the
+/// fixed set, and printable non-ASCII, which stays raw.
+#[test]
+fn py_repr_str_table() {
+    for (s, want) in [
+        ("a", "'a'"),
+        ("'", "\"'\""),
+        ("\"", "'\"'"),
+        ("'\"", "'\\'\"'"),
+        ("\\", "'\\\\'"),
+        ("\n", "'\\n'"),
+        ("\r", "'\\r'"),
+        ("\t", "'\\t'"),
+        ("\u{0}", "'\\x00'"),
+        ("\u{1f}", "'\\x1f'"),
+        ("\u{7f}", "'\\x7f'"),
+        ("\u{80}", "'\\x80'"),
+        ("\u{9f}", "'\\x9f'"),
+        ("\u{a0}", "'\\xa0'"),
+        ("\u{ad}", "'\\xad'"),
+        ("\u{1680}", "'\\u1680'"),
+        ("\u{2000}", "'\\u2000'"),
+        ("\u{200a}", "'\\u200a'"),
+        ("\u{2028}", "'\\u2028'"),
+        ("\u{2029}", "'\\u2029'"),
+        ("\u{202f}", "'\\u202f'"),
+        ("\u{205f}", "'\\u205f'"),
+        ("\u{3000}", "'\\u3000'"),
+        ("é", "'é'"),
+        ("中", "'中'"),
+        ("\u{1f600}", "'😀'"),
+    ] {
+        assert_eq!(pyfmt::py_repr_str(s), want, "py_repr_str({s:?})");
+    }
+}
+
 /// Shortest forms that need all 17 significant digits and sit exactly on a rounding tie: Python's dtoa
 /// rounds the last digit to even, Rust's `{e}` rounds it up.  Each value is the Python `repr`.
 #[test]

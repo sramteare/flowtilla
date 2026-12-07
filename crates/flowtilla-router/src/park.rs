@@ -97,6 +97,20 @@ pub(crate) fn name(core: &Core, replica: ReplicaId) -> String {
         .map_or_else(String::new, |model| model.name.clone())
 }
 
+/// The op an answer names and the replica it ran on, or `None` where the op is
+/// gone - a stale completion, which `crate::core::dispatch` logged and which
+/// folds nothing (design.md §4.1).
+///
+/// Both of this module's answer handlers open with it: [`old::answered`] (S7,
+/// R3.2) and [`evict::answered`] (R3.4). It is one function and not two copies of
+/// the same lines because `tools/check.sh --only dup` runs `jscpd` over
+/// `crates/` at `minLines: 12` and a threshold of 0 (`.jscpd.json`), and the two
+/// heads were the same twelve.
+pub(crate) fn answered_record(core: &Core, op: OpId) -> Option<(Op, ReplicaId)> {
+    let record = core.ops.get(&op)?;
+    Some((record.clone(), record.target))
+}
+
 /// Arm the core's next deadline at `at`, keeping the earlier of the two
 /// (design.md §4.1: `next_deadline` is the actor's promise of the next `Tick`).
 /// A deadline that has already passed is left to the `Tick` that owes it

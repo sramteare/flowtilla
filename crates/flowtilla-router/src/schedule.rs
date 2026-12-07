@@ -132,6 +132,7 @@ pub fn on_join(core: &mut Core, join: &Join, now: Instant) -> Vec<Effect> {
             join,
             Outcome::GpuBusy {
                 message: GPU_CONTROL_HELD.to_string(),
+                engine_refused: false,
             },
         );
     }
@@ -303,6 +304,7 @@ pub fn on_preload(core: &mut Core, preload: Preload, now: Instant) -> Vec<Effect
         return vec![Effect::Reply(Reply::Error {
             error: Outcome::GpuBusy {
                 message: GPU_PRELOAD_HELD.to_string(),
+                engine_refused: false,
             },
         })];
     }
@@ -1243,7 +1245,14 @@ fn schedule(core: &mut Core, now: Instant) -> Vec<Effect> {
             // instead of starting a swap that cannot load. The refusal is F4's
             // `_fail_batch`, which also ends the head's pick when nothing runs.
             if let Some(message) = choice::nowhere(core, head) {
-                effects.extend(fail_batch(core, head, &Outcome::GpuBusy { message }));
+                effects.extend(fail_batch(
+                    core,
+                    head,
+                    &Outcome::GpuBusy {
+                        message,
+                        engine_refused: false,
+                    },
+                ));
                 continue;
             }
             start_swap(core, head, now, &mut effects);
@@ -1275,7 +1284,14 @@ fn co_resident(core: &mut Core, head: ModelId, now: Instant, effects: &mut Vec<E
     // may not use, so its batch is refused at once with GpuBusy instead of
     // starting a swap that cannot load.
     if let Some(message) = choice::nowhere(core, head) {
-        effects.extend(fail_batch(core, head, &Outcome::GpuBusy { message }));
+        effects.extend(fail_batch(
+            core,
+            head,
+            &Outcome::GpuBusy {
+                message,
+                engine_refused: false,
+            },
+        ));
         return true;
     }
     // T13 step 5c: the head is placed before anything reads its cards (R1.8), and
@@ -1544,6 +1560,7 @@ pub fn on_tick(core: &mut Core, now: Instant) -> Vec<Effect> {
         core.queue.retain(|kept| *kept != turn);
         let error = Outcome::GpuBusy {
             message: QUEUE_GAVE_UP.to_string(),
+            engine_refused: false,
         };
         // R2.1: a hold's turn going expired is the hold going failed - the one
         // setter takes its books with it (the turn leaves `Left`, the cards go to
