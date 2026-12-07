@@ -4,8 +4,19 @@
 //!
 //! All router state lives in the [`Core`] this task owns and is its only
 //! writer: every event goes through `Core::handle` here, and every effect the
-//! core asks for runs in its own bounded task whose answer comes back on the
-//! unbounded channel as `Event::OpDone`.
+//! core asks for runs in its own task bounded by the op's deadline, whose
+//! answer the loop reaps as `Event::OpDone` (§3.1: "the actor runs each effect
+//! in its own task, with the op's deadline").
+//!
+//! Task 12b made the loop the supervisor as well (design.md §3.3): a panic in
+//! an effect task is polled away into a failed `OpDone`, an op past its
+//! deadline has its task stopped and is reported failed, an effect task that
+//! dies without an answer at all is caught as a `JoinError` and logged, and a
+//! completion the core no longer has is the core's stale-report rule (it logs
+//! and ignores it, `crate::core::dispatch`). `Actor::finish` is the shutdown
+//! order: no new work, the running effects end bounded, every waiter answered,
+//! then the engines in the Python's order - the loaded model before the parked
+//! ones - each with a bounded wait, then the end (rule F11).
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -13,20 +24,21 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use flowtilla_engine::backend::{Generation as EngineGeneration, LaunchSpec, ParkCheck, SpawnReport, Spawned};
+use flowtilla_engine::outcome::EngineResult;
 use flowtilla_hw::hardware::{Hardware, Snapshot};
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::task::JoinSet;
+use tokio::task::{JoinError, JoinSet};
 use tokio::time::{sleep, timeout, Instant as TokioInstant};
 
 use crate::actor::backend::{
     map_engine_error, map_park_outcome, op_overrun, BoxedFuture, CatchPanic, Hooks, ReplicaBackend,
 };
-use crate::actor::channel::{Msg, ReplyOwner, MACHINE_READ_WAIT, OP_DRAIN_WAIT, PERSIST_WAIT};
-use crate::bounds::OP_DEADLINE;
+use crate::actor::channel::{Msg, ReplyOwner};
+use crate::bounds::{MACHINE_READ_WAIT, OP_DEADLINE, OP_DRAIN_WAIT, PERSIST_WAIT};
 use crate::core::state::Core;
 use crate::core::transitions::replica_generation;
 use crate::core::types::{
-    Effect, Event, Generation, HoldId, OpId, OpKind, OpResult, Outcome, ReplicaId, Reply, TurnId,
+    Effect, Event, Generation, HoldId, OpId, OpKind, OpResult, Outcome, ReplicaId, ReplicaState, Reply, TurnId,
 };
 
 /// What one select iteration took in, resolved to a decision the loop makes
@@ -36,6 +48,10 @@ enum Inbox {
     Report(Option<Event>),
     /// New work from the bounded channel.
     Work(Option<Msg>),
+    /// One effect task ended: the event it reports, or why it died without one
+    /// (design.md §3.3: a panicking effect task is caught and reported, never
+    /// lost, and never lost quietly either).
+    EffectTask(Option<Result<Event, JoinError>>),
     /// The core's next deadline (`Event::Tick`), or the stop drain's bound.
     Timer,
 }
@@ -100,8 +116,11 @@ pub(crate) struct Actor {
     /// The waiting command channels and their keys.
     pub router: ReplyRouter,
     /// The op effect tasks, each already bounded by its own deadline; the
-    /// stop drain waits for these bounded (design.md §3.3).
-    pub op_tasks: JoinSet<()>,
+    /// stop drain waits for these bounded (design.md §3.3). Each yields the
+    /// event it reports, so the actor's own reap is the one place an effect's
+    /// word reaches the core (design.md §3.1: the actor is the only writer),
+    /// and a task that dies without one is seen here rather than at the end.
+    pub op_tasks: JoinSet<Event>,
     /// The side tasks that only report (exited watchers, machine reads,
     /// persists): aborted at the end, not waited for.
     pub side_tasks: JoinSet<()>,
@@ -124,6 +143,9 @@ impl Actor {
     /// wake on send, and the drain arms its bound once.
     pub(crate) async fn run(mut self) {
         loop {
+            // The drain is over when the effect tasks ended: the work the queue
+            // held was taken with the `Stop` itself and the door has been closed
+            // since, so nothing else can arrive.
             if self.draining && self.op_tasks.is_empty() {
                 break;
             }
@@ -152,20 +174,40 @@ impl Actor {
                     report_rx,
                     cmd_rx,
                     cmd_open,
+                    op_tasks,
                     ..
                 } = &mut self;
                 tokio::select! { biased;
                     report = report_rx.recv() => Inbox::Report(report),
+                    // An effect task's report rides the same priority as the
+                    // unbounded channel's: it ends something, and a flood of
+                    // new work must not starve it (design.md §3.3).
+                    done = op_tasks.join_next(), if !op_tasks.is_empty() => Inbox::EffectTask(done),
                     msg = cmd_rx.recv(), if *cmd_open => Inbox::Work(msg),
                     () = sleep(remaining), if at.is_some() => Inbox::Timer,
                     () = std::future::pending::<()>(), if at.is_none() => Inbox::Timer,
                 }
             };
             match inbox {
-                Inbox::Report(Some(event)) => self.on_event(event, None, None),
+                // A report from the unbounded channel and an effect task's own
+                // completion are the same thing to the core: an event with no
+                // command waiting behind it.
+                Inbox::Report(Some(event)) | Inbox::EffectTask(Some(Ok(event))) => self.on_event(event, None, None),
                 Inbox::Report(None) => break,
                 Inbox::Work(Some(Msg { event, waiter, owner })) => self.on_event(event, waiter, Some(owner)),
                 Inbox::Work(None) => self.cmd_open = false,
+                // The stop drain aborted it: it was still running when the
+                // bound ran out, and that bound already reported it failed.
+                Inbox::EffectTask(Some(Err(err))) if err.is_cancelled() => {}
+                Inbox::EffectTask(Some(Err(err))) => {
+                    // design.md §3.3's JoinSet half: an effect task that died
+                    // without reporting. The op it ran stays in the core's
+                    // table, and that table's own deadline is what takes the
+                    // replica out of it (§4.1), so the state cannot hang on a
+                    // task that no longer exists - but the death stays loud.
+                    tracing::error!("an effect task died without reporting its op: {err}");
+                }
+                Inbox::EffectTask(None) => {}
                 Inbox::Timer => {
                     if draining {
                         break;
@@ -188,6 +230,24 @@ impl Actor {
             // tasks bounded and ends (docs/design.md §3.3).
             self.draining = true;
             self.drain_at = Some(now + OP_DRAIN_WAIT);
+            // F11's first word is `stopping = True`: from here the actor takes
+            // no new work. What the queue already holds is taken first - a
+            // request that arrived before the stop is one the stopping server
+            // still has to answer, and the core answers it with F11's own error
+            // (`crate::schedule::on_join`: "the server is stopping") rather than
+            // with a dropped channel - and only then is the door closed, so a
+            // later send is refused at once instead of queued behind a shutdown
+            // that will never run it. The drain of the queue is bounded by the
+            // queue's own capacity, and the loop takes no work after it.
+            let mut already_queued = Vec::new();
+            while let Ok(msg) = self.cmd_rx.try_recv() {
+                already_queued.push(msg);
+            }
+            self.cmd_rx.close();
+            self.cmd_open = false;
+            for Msg { event, waiter, owner } in already_queued {
+                self.on_event(event, waiter, Some(owner));
+            }
         }
         let owner = owner.unwrap_or(ReplyOwner::None);
         self.router.begin(waiter, owner.turn());
@@ -271,8 +331,12 @@ impl Actor {
             pid_slot: Arc::new(AtomicU32::new(0)),
             hardware: self.hardware.clone(),
         });
-        let tx = self.report_tx.clone();
         self.op_tasks.spawn(async move {
+            // `CatchPanic` is design.md §3.3's catch: the panic is polled away
+            // here, where the op it belongs to is still known, so the core's op
+            // state machine takes its failure transition instead of losing the
+            // completion. `timeout` is §3.3's deadline: past it the future is
+            // dropped, which stops the effect where it stands.
             let outcome = timeout(deadline.saturating_duration_since(now), CatchPanic::new(run)).await;
             let result = match outcome {
                 Ok(Ok(result)) => result,
@@ -284,9 +348,10 @@ impl Actor {
                 // what stops the task, and the failure is reported.
                 Err(_elapsed) => Err(op_overrun(&what)),
             };
-            // The unbounded report channel: this send never blocks, and it
-            // is the op task's only word back (design.md §3.3).
-            let _ = tx.send(Event::OpDone { op, result });
+            // The actor's own reap carries it: an effect's word reaches the
+            // core through the loop that owns the core, so a task that ends
+            // without an answer is seen where the answer would have been.
+            Event::OpDone { op, result }
         });
         if kind == OpKind::Load {
             // The worker's wait on the child (design.md §3.1): the process
@@ -423,13 +488,67 @@ impl Actor {
         });
     }
 
-    /// End: abort what the drain did not wait out, close every waiting
-    /// command (no reply is left hanging), and hand the `Core` to `stop()`
-    /// where one is waiting (docs/design.md §3.3, task 12a: stop answers
-    /// every pending oneshot).
+    /// End, in the shutdown order the rules give (rule F11, the Python's
+    /// `stop`, `serve/router.py` L756-786, made bounded, `docs/design.md`
+    /// §3.1: "every wait has a deadline"):
+    ///
+    /// 1. no new work is taken (F11's `stopping = True`, armed with the `Stop`
+    ///    event itself),
+    /// 2. the effect tasks that are already running end, bounded - in the
+    ///    Python's words the wait for the sleep-control op, in ours the wait
+    ///    for every op task - and what they answer still reaches the core,
+    /// 3. every waiter left is answered: nobody hangs on a shutdown that will
+    ///    never answer (`docs/design.md` §3.3),
+    /// 4. the engines end in the Python's order, each with a bounded wait of
+    ///    its own: the loaded model first, then the parked ones - "the loaded
+    ///    model ends first: a parked one gets its VRAM back to exit",
+    ///    `serve/router.py` L776 - and last the processes no engine call can
+    ///    end anymore, which only the actor kills (design.md §4.1),
+    /// 5. the side tasks (which only report) are aborted, not waited for,
+    /// 6. the actor ends and hands the `Core` to `stop()`.
     async fn finish(mut self) {
-        self.op_tasks.abort_all();
+        self.cmd_rx.close();
+        self.cmd_open = false;
+        self.drain_effect_tasks().await;
+        self.router.close_all();
+        self.stop_engines().await;
         self.side_tasks.abort_all();
+        while let Some(done) = self.side_tasks.join_next().await {
+            if let Err(err) = done {
+                if !err.is_cancelled() {
+                    tracing::error!("a side task died during the shutdown: {err}");
+                }
+            }
+        }
+        let Self { core, stopped_tx, .. } = self;
+        let _ = stopped_tx.send(Some(Arc::new(core)));
+    }
+
+    /// Step 2 of [`Actor::finish`]: wait out the effect tasks the drain has
+    /// left, bounded by the drain bound armed with the `Stop` event, then abort
+    /// what the bound did not wait out (design.md §3.3: shutdown "waits
+    /// (bounded) for op tasks"). A completion that arrives while this waits
+    /// still goes through the core, so the books an ending op owns move before
+    /// the shutdown closes them.
+    async fn drain_effect_tasks(&mut self) {
+        let bound = self.drain_at.map_or(OP_DRAIN_WAIT, |at| self.clock.until(at));
+        let drained = timeout(bound, async {
+            while let Some(done) = self.op_tasks.join_next().await {
+                match done {
+                    Ok(event) => self.on_event(event, None, None),
+                    Err(err) if err.is_cancelled() => {}
+                    Err(err) => tracing::error!("an effect task died during the stop drain: {err}"),
+                }
+            }
+        })
+        .await;
+        if drained.is_err() {
+            tracing::warn!(
+                "the stop drain ran out its bound: the effect tasks it still holds are aborted \
+                 (design.md §3.3; their ops are left to the core's own deadline sweep)"
+            );
+        }
+        self.op_tasks.abort_all();
         while let Some(done) = self.op_tasks.join_next().await {
             if let Err(err) = done {
                 if !err.is_cancelled() {
@@ -437,19 +556,94 @@ impl Actor {
                 }
             }
         }
-        while let Some(done) = self.side_tasks.join_next().await {
-            if let Err(err) = done {
-                if !err.is_cancelled() {
-                    tracing::error!("a side task died during the stop drain: {err}");
+    }
+
+    /// Step 4 of [`Actor::finish`]: the engines, in the Python's order.
+    ///
+    /// F11 (`serve/router.py` L756-786) marks every engine stopping, waits for
+    /// the sleep-control op, and then - only with a model cache - `close()`s
+    /// the replicas of the residents and after them the parked ones, because a
+    /// parked model gets its VRAM back only once the loaded one has left. The
+    /// engine seam's two endings are the same two steps: an `unload` ends the
+    /// engine that serves, an `evict` throws the parked state away. A state
+    /// that names a process no engine call can end anymore (a load the drain
+    /// left unfinished, an engine that survived its ladder, one already
+    /// ending) leaves by the hard kill, and only the actor kills
+    /// (design.md §4.1, §4.5).
+    async fn stop_engines(&mut self) {
+        let mut loaded = Vec::new();
+        let mut parked = Vec::new();
+        let mut mid_op = Vec::new();
+        for (replica, entry) in &self.core.replicas {
+            match &entry.state {
+                ReplicaState::Resident { .. } => loaded.push(*replica),
+                ReplicaState::Parked { .. } | ReplicaState::Asleep { .. } => parked.push(*replica),
+                // The drain aborted its engine call halfway: no call of the
+                // shutdown's own owns that engine, and the state names no
+                // process to end, so its tree is what the kill below reads.
+                ReplicaState::Loading { .. }
+                | ReplicaState::Waking { .. }
+                | ReplicaState::Parking { .. }
+                | ReplicaState::Sleeping { .. }
+                | ReplicaState::Unloading { .. } => mid_op.push(*replica),
+                // Nothing running, or an ending its own order and its own
+                // deadline are already driving: the shutdown starts no second
+                // one.
+                ReplicaState::Cold
+                | ReplicaState::Exiting { .. }
+                | ReplicaState::Killing { .. }
+                | ReplicaState::Stuck { .. } => {}
+            }
+        }
+        let mut left = self.end_engines("loaded", &loaded, ReplicaBackend::unload_op).await;
+        left.extend(self.end_engines("parked", &parked, ReplicaBackend::evict_op).await);
+        left.extend(mid_op);
+        for replica in left {
+            for pid in self.core.pids.get(&replica).cloned().unwrap_or_default() {
+                tracing::info!(
+                    "ending process {pid} on the shutdown's word: \
+                     no engine call owns its end and no kill order was given for it"
+                );
+                self.hooks.kill.kill(pid);
+            }
+        }
+    }
+
+    /// One shutdown group of engines, ended one after the other and each
+    /// bounded by the engine's own shutdown ladder ([`OP_DRAIN_WAIT`], the sum
+    /// of `QUIT_S`, `TERM_S` and `KILL_S` in `flowtilla_engine::bounds`): an
+    /// engine that overruns its own ladder is not waited past, and the
+    /// shutdown carries on without it - F11 closes every engine, and one that
+    /// cannot end is the operator's story, not a hang.
+    ///
+    /// The replicas whose engine did *not* end well come back, so
+    /// [`Actor::stop_engines`] can end their processes by the hard kill.
+    async fn end_engines(
+        &mut self,
+        what: &str,
+        replicas: &[ReplicaId],
+        end: fn(Arc<dyn ReplicaBackend>) -> BoxedFuture<EngineResult<()>>,
+    ) -> Vec<ReplicaId> {
+        let mut left = Vec::new();
+        for replica in replicas {
+            let Some(backend) = self.backends.get(replica).cloned() else {
+                continue;
+            };
+            match timeout(OP_DRAIN_WAIT, end(backend)).await {
+                Ok(Ok(())) => tracing::info!("the {what} engine of {replica:?} ended on the shutdown's word"),
+                Ok(Err(error)) => {
+                    tracing::warn!("ending the {what} engine of {replica:?} did not end well: {error}");
+                    left.push(*replica);
+                }
+                Err(_elapsed) => {
+                    tracing::warn!("ending the {what} engine of {replica:?} overran its bound; it is left");
+                    left.push(*replica);
                 }
             }
         }
-        self.router.close_all();
-        let Self { core, stopped_tx, .. } = self;
-        let _ = stopped_tx.send(Some(Arc::new(core)));
+        left
     }
 }
-
 /// Everything one op future needs, moved into it.
 struct OpEnv {
     backend: Arc<dyn ReplicaBackend>,

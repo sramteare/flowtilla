@@ -40,8 +40,9 @@ use flowtilla_engine::capabilities::{Capabilities, MemoryModel};
 use flowtilla_engine::fake::FakeBackend;
 use flowtilla_engine::outcome::{EngineError, EngineResult};
 
-use flowtilla_router::actor::{Hooks, ReplicaBackend, ReplyWaiter, Router, RouterError, WORK_QUEUE_CAPACITY};
+use flowtilla_router::actor::{Hooks, ReplicaBackend, ReplyWaiter, Router, RouterError};
 use flowtilla_router::bounds;
+use flowtilla_router::bounds::WORK_QUEUE_CAPACITY;
 use flowtilla_router::core::state::{Config, Core};
 use flowtilla_router::core::types::{ModelId, ReplicaId, ReplicaState, Reply};
 
