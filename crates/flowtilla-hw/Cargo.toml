@@ -9,6 +9,9 @@ publish.workspace = true
 workspace = true
 
 [features]
-# NVML/FFI hardware reads. Off by default; when its `nvml-wrapper` dependency
-# lands, the deps test confines that crate to this crate alone.
-nvml = []
+# NVML/FFI hardware reads. Off by default; the `nvml-wrapper` dependency is
+# confined to this crate alone by the deps test.
+nvml = ["dep:nvml-wrapper"]
+
+[dependencies]
+nvml-wrapper = { version = "0.13", optional = true }
