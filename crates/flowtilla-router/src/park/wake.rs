@@ -124,83 +124,17 @@ pub(crate) fn answered(
 /// L1512-1518): a swap that failed before the wake returns the target's parked
 /// replicas to the books, asleep, so the next turn wakes them again.
 ///
-/// The Python puts back `replica.held_mib() or mib`, the figure the engine still
-/// holds or the one the swap took at its opening. The claim took the book and its
-/// figure out of the cache at S1 step 2, and the figure the swap took at its
-/// opening is the swap's own record (`Swap::waking`, task M-C3), so the book comes
-/// back holding what the replica held when the claim took it. The Python's
-/// `parked_mib` row that reads the figure back is the views' (task 13).
+/// The hand-back itself is `Core::return_claimed_wakes`, the one body the
+/// failure-cleanup owner (`schedule::fail`) shares with this module: the owner's
+/// layer has no edge to `park`, so the hand-back lives on the core and both call
+/// it. The Python puts back `replica.held_mib() or mib`, the figure the engine
+/// still holds or the one the swap took at its opening; the claim took the book
+/// and its figure out of the cache at S1 step 2, and that figure is the swap's own
+/// record (`Swap::waking`, task M-C3), so the book comes back holding what the
+/// replica held when the claim took it. The Python's `parked_mib` row that reads
+/// the figure back is the views' (task 13).
 pub fn return_claimed(core: &mut Core, target: ModelId, now: Instant, effects: &mut Vec<Effect>) {
     budget(core);
-    if core.config.cache_mib == 0 || core.cache.budget_mib == 0 {
-        return;
-    }
-    let Some(model) = core.models.get(&target) else {
-        return;
-    };
-    let replicas = model.replicas.clone();
-    let model_name = model.name.clone();
-    for replica in replicas {
-        let claimed = matches!(
-            core.replicas.get(&replica).map(|entry| &entry.state),
-            Some(ReplicaState::Loading { kind, .. }) if *kind == crate::core::types::LoadKind::Wake
-        );
-        if !claimed || core.cache.contains(&replica) {
-            continue;
-        }
-        // The figure the claim took out of the books at S1 step 2 is the swap's own
-        // record now (`Swap::waking`, task M-C3): the books no longer carry it and
-        // the claimed state does not either, so the book comes back with what the
-        // replica held when the swap claimed it.
-        let held = core
-            .swap
-            .as_ref()
-            .and_then(|swap| {
-                swap.waking
-                    .iter()
-                    .find_map(|(waking, mib)| (*waking == replica).then_some(*mib))
-            })
-            .unwrap_or(0);
-        let Some(state) = core.replicas.get(&replica).map(|entry| entry.state.clone()) else {
-            continue;
-        };
-        let (placement, generation) = match &state {
-            ReplicaState::Loading {
-                placement, generation, ..
-            }
-            | ReplicaState::Parked {
-                placement, generation, ..
-            } => (*placement, *generation),
-            ReplicaState::Cold
-            | ReplicaState::Resident { .. }
-            | ReplicaState::Asleep { .. }
-            | ReplicaState::Waking { .. }
-            | ReplicaState::Parking { .. }
-            | ReplicaState::Sleeping { .. }
-            | ReplicaState::Unloading { .. }
-            | ReplicaState::Exiting { .. }
-            | ReplicaState::Killing { .. }
-            | ReplicaState::Stuck { .. } => continue,
-        };
-        // The claim's op never ran: the swap failed before the wake's start went
-        // out, so it leaves the table with the replica it was booked on (M9: one
-        // live op per replica, and the state that carries it).
-        if let Some(carried) = crate::core::transitions::replica_op(&state) {
-            core.ops.remove(&carried);
-        }
-        if let Some(entry) = core.replicas.get_mut(&replica) {
-            entry.state = ReplicaState::Parked {
-                placement,
-                generation,
-                held_mib: held,
-            };
-        }
-        core.cache.add(replica, held);
-        effects.push(Effect::Log {
-            line: format!(
-                "the swap of {model_name} failed before the wake: replica {replica:?} is parked again at {held} MiB"
-            ),
-        });
-    }
+    core.return_claimed_wakes(target, effects);
     let _ = now;
 }

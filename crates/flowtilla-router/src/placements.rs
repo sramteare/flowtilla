@@ -254,56 +254,21 @@ pub fn on_process_exited(core: &mut Core, pid: u32, generation: Generation, _now
 /// again", R1.9), and the processes the failed start brought up - the engine
 /// and the encoder that started before it (R1.2) - are ended.
 ///
-/// The failed *batch* is F1's (task 5e): the refused turns and the swap record
-/// move there, and `schedule` is to call this in the same step it fails the
-/// batch (the exact call is reported with this task). An engine that cannot be
-/// ended keeps its placement counted: that is the supervision report the Kill
-/// has no answer yet (task 12b), not something this cleanup can see.
+/// The body lives with the failure owner (`schedule::fail::end_placement`): the
+/// owner is the one function every failure path calls and this module is the one
+/// every caller may reach, so the F9 path below and the owner's own release step
+/// run the same books. The failed *batch* is F1's (task 5e): the refused turns
+/// and the swap record move there, and `schedule` is to call this in the same
+/// step it fails the batch (the exact call is reported with this task). An
+/// engine that cannot be ended keeps its placement counted: that is the
+/// supervision report the Kill has no answer yet (task 12b), not something this
+/// cleanup can see.
 ///
 /// A parked or asleep engine is not woken to be ended (R1.7 step 3, F7: a
 /// blocked wake touches nothing); the placement of a model with none of its
 /// copies standing is simply dropped.
 pub fn on_failed_load(core: &mut Core, model: ModelId, _now: Instant) -> Vec<Effect> {
-    let Some(entry) = core.models.get(&model) else {
-        return Vec::new();
-    };
-    if core.replicas.values().any(|replica| {
-        replica.model == model && matches!(replica.state, ReplicaState::Parked { .. } | ReplicaState::Asleep { .. })
-    }) {
-        return Vec::new();
-    }
-    let replicas: Vec<ReplicaId> = entry.replicas.clone();
-    let mut effects = Vec::new();
-    let mut seen: Vec<u32> = Vec::new();
-    for replica in &replicas {
-        let Some(one) = core.replicas.get_mut(replica) else {
-            continue;
-        };
-        // The cleanup owns the books of the load that failed: its op leaves the
-        // table with the state that carried it, so no later Tick finds an op
-        // on a replica that is no longer loading (design.md §4.1).
-        if let Some(op) = replica_op(&one.state) {
-            core.ops.remove(&op);
-        }
-        let mut kill: Vec<u32> = replica_pid(&one.state).into_iter().collect();
-        if let Some(tree) = core.pids.get(replica) {
-            kill.extend(tree.iter().copied());
-        }
-        for pid in kill {
-            if !seen.contains(&pid) {
-                seen.push(pid);
-                effects.push(Effect::Kill { pid });
-            }
-        }
-        if matches!(one.state, ReplicaState::Loading { .. }) {
-            one.state = ReplicaState::Cold;
-        }
-    }
-    if let Some(entry) = core.models.get_mut(&model) {
-        entry.active = None;
-    }
-    choice::end_choice(core, model);
-    effects
+    crate::schedule::fail::end_placement(core, model)
 }
 
 /// Start the weights load of the model's engine, if it is not up and nothing

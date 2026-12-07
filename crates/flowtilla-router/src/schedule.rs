@@ -53,17 +53,20 @@ use std::time::Instant;
 use crate::bounds::{HISTORY_LIMIT, HOLD_BEAT_S, QUEUE_DEADLINE, TOMBSTONE_TTL};
 use crate::choice;
 use crate::core::state::{Core, Tombstone};
-use crate::core::transitions::{replica_generation, replica_pid};
+use crate::core::transitions::{replica_carries_op, replica_pid};
 use crate::core::types::{
     Effect, Generation, HoldId, HoldState, Join, ModelId, OpId, OpKind, OpResult, Outcome, Preload, ReplicaId,
     ReplicaState, Reply, RequestRecord, SwapPhase, Turn, TurnId, TurnKind, TurnState, Unload,
 };
 
 use coresident::{load_beside, olds, waiting_before};
-use fail::{fail_batch, fail_head, fail_load_turns, fail_swap, live_load_turns, load_failure, name_of, worker_error};
+use fail::{
+    end_pick_if_idle, fail_batch, fail_end, fail_head, fail_load_turns, fail_swap, live_load_turns, load_failure,
+    name_of, release, unended, worker_error,
+};
 use grant::{admit, admit_residents, grant, grant_batch, refused, turn_of, Grant};
 use pool::{is_pool, loaded_beside, next_loaded, unload_targets, unloading as unloading_replicas};
-use swap::{ended_old, load_answered, open_ending, open_unload_of, restart_load, start_swap};
+use swap::{answer_unload, ended_old, load_answered, open_ending, open_unload_of, restart_load, start_swap};
 
 /// The message the Python raises for a turn refused during a stop (T2 step 1,
 /// F11): `EngineDied("the server is stopping")`, `serve/router.py` L709-710.
@@ -611,6 +614,26 @@ pub fn on_op_done(core: &mut Core, op: OpId, result: &Result<OpResult, Outcome>,
             }
         }
     }
+    // An ending that did not end the engine (the review's items 1-2): an `Err`,
+    // or a Busy/Unsupported answer, belongs to the one owner of it -
+    // [`ending_failed`]: an old of the swap under way stays the resident it is
+    // (`serve/router.py` L1485-1505) while the swap fails its batch once (F1) and
+    // the target's claimed loads go back where they were; a claimed unload's
+    // engine (F10/P3) keeps serving.
+    //
+    // Only an answer the engine itself gave inside its bound. One that ran out
+    // its deadline is reported by `crate::core::dispatch`'s sweep with the op
+    // still in the table, and the sweep owns it: it takes the op out, puts the
+    // replica in the state that names the process that survived and asks for the
+    // kill (round 2's item 2). An owner that un-ends such an engine first would
+    // leave the sweep nothing to sweep and a hung engine serving the next
+    // request.
+    if record.kind == OpKind::Unload
+        && record.deadline > now
+        && !matches!(result, Ok(OpResult::Done | OpResult::NotLoaded | OpResult::Already))
+    {
+        return ending_failed(core, op, record.target, result, now);
+    }
     // S1's exception path: an op of the swap under way that failed takes the
     // swap with it, and the swap keeps the error so F1 can fail the batch with
     // it once the cleanup is done. An op that ran out its deadline arrives here
@@ -635,7 +658,16 @@ pub fn on_op_done(core: &mut Core, op: OpId, result: &Result<OpResult, Outcome>,
             // the table with it - the Python leaves the model resident on the card
             // it was on (`serve/router.py` L1502-1505), and a second report of an
             // op the drain has already folded would have nothing to fold.
-            unended(core, op, record.target);
+            //
+            // An ending that ran out its bound is the exception (round 2's item 2,
+            // the guard [`fail::unending_olds`] reads): the sweep reports it with
+            // the op still in the table and owns it - taking the op out here and
+            // putting the engine back to the resident it is would leave the sweep
+            // nothing to sweep and a hung engine serving the next request, so the
+            // ending is left standing for the `Tick` that kills it.
+            if record.deadline > now {
+                unended(core, op, record.target);
+            }
             let mut effects = Vec::new();
             crate::holds::drain::fail(core, id, &reason, &mut effects);
             return effects;
@@ -659,104 +691,62 @@ pub fn on_op_done(core: &mut Core, op: OpId, result: &Result<OpResult, Outcome>,
         let mut effects = Vec::new();
         answered(core, op, record.target, result, now, &mut effects);
         if theirs {
-            // F1: the swap failed, so its transaction runs and the record goes -
-            // the head's pick ends, the error stands on it and its batch is failed
-            // once. The old that could not end stays `current` and resident, which
-            // is what `ended_old` left it as. The op goes with the swap: nothing is
-            // waiting on it any more, and leaving it would let the deadline sweep
-            // deliver a second failure to a swap that is gone.
-            if record.kind == OpKind::Load {
-                // The load that failed never came up: nothing runs on it and
-                // nothing is in flight (design.md §4.1). Its op goes with the swap,
-                // and leaving the state carrying it would be the invariant
-                // `OpDeadlineMissing`.
-                core.ops.remove(&op);
-                // R3.3, F7: a load that was a wake touches nothing ("nothing was
-                // touched: it stays asleep until the memory is free",
-                // `Service._wake` L798-800): the claimed replica goes back to the
-                // books asleep on the swap's own hand-back, exactly as a swap that
-                // failed before the wake hands it back (`ended_old` and
-                // `refuse_load` call the same [`crate::park::wake::return_claimed`]).
-                // `on_failed_load`'s guard below then leaves the parked copy alone,
-                // which is what rule F7 says of a blocked wake.
-                let waked = core.replicas.get(&record.target).is_some_and(|entry| {
-                    matches!(
-                        entry.state,
-                        ReplicaState::Loading {
-                            kind: crate::core::types::LoadKind::Wake,
-                            ..
-                        }
-                    )
-                });
-                if waked {
-                    if let Some(model) = core.replicas.get(&record.target).map(|entry| entry.model) {
-                        crate::park::wake::return_claimed(core, model, now, &mut effects);
-                    }
-                } else if let Some(entry) = core.replicas.get_mut(&record.target) {
-                    // Unless the load's spawn had booked its process: a start the
-                    // actor had to stop where it stands (design.md §3.3: "the model
-                    // goes to a state whose exit is a hard kill") can leave a
-                    // process running, and the state that names it ends by the kill
-                    // the actor gives - the same end the op deadline's own sweep
-                    // gives it (`crate::core::dispatch`), which this failure report
-                    // reaches first. A process the engine already ended is killed at
-                    // worst a no-op, and the exit that observes it gone clears the
-                    // books (rule R1.2). The kill itself is F7's cleanup's, below:
-                    // it ends the process the state names together with the encoder
-                    // that started before it, and ending it here as well would end
-                    // it twice. A model with a parked or asleep copy is the one
-                    // `on_failed_load` refuses to touch (F7: a blocked wake touches
-                    // nothing), and that process is left to the exit that observes
-                    // it gone and to supervision (task 12b).
-                    let ended = match replica_pid(&entry.state) {
-                        Some(pid) => {
-                            let generation = replica_generation(&entry.state).unwrap_or_default();
-                            ReplicaState::Stuck { pid, generation }
-                        }
-                        None => ReplicaState::Cold,
-                    };
-                    entry.state = ended;
-                }
-                // F7's failed-load cleanup (task 8's call, rule F7 through
-                // `Service.unload`): the placement the load tried ends - the engine
-                // and the encoder that started before it (R1.2) - the model stands on
-                // no placement any more and its pick goes, so the next try picks
-                // again (R1.9). It runs before the swap and the batch are cleaned
-                // up: this is the one step that owns a failed load's whole
-                // transaction, and the pool's cleanup below reads the replicas it
-                // leaves behind.
-                if let Some(model) = core.replicas.get(&record.target).map(|entry| entry.model) {
-                    effects.extend(crate::placements::on_failed_load(core, model, now));
-                    // F9: a failed load whose model has a waiting `/v1/load` turn
-                    // keeps the boot error (F2's text) for it, as the F9 arm's own
-                    // start does: the command's start is `ensure_loaded`'s even
-                    // where the worker's swap ran it, and `fail_batch` below fails
-                    // the turn with the same text. A worker head with no such turn -
-                    // a request's swap, a preload's (F8) - keeps none.
-                    if !live_load_turns(core, model).is_empty() {
-                        let name = name_of(core, model);
-                        core.boot_error.insert(model, load_failure(&name, error));
-                    }
-                }
+            // F1: the swap failed, so its transaction runs once and the record
+            // goes - the one owner of a swap that ended badly
+            // ([`fail::fail_end`], the review's core): every op the swap opened
+            // leaves the table, every claimed replica goes back to where it was
+            // (an old that did not end to the `Resident` it is, the target's
+            // claimed loads to Cold or - a wake - to Parked with the book and its
+            // MiB), the placement the load tried ends (F7), the head's pick ends
+            // and its batch is failed once (F4, F1), and the swap goes - only if
+            // it is that swap. The old that could not end stays `current` and
+            // resident, which is what S1 step 5 left it as. The op goes with the
+            // swap: nothing is waiting on it any more, and leaving it would let
+            // the deadline sweep deliver a second failure to a swap that is gone.
+            let Some(target) = core.swap.as_ref().map(|swap| swap.target) else {
+                return effects;
+            };
+            // The release runs first: it is the step that owns a failed load's
+            // whole transaction, and the pool's cleanup below reads the replicas
+            // it leaves behind.
+            release(core, target, now, &mut effects);
+            // F9: a failed load whose model has a waiting `/v1/load` turn keeps
+            // the boot error (F2's text) for it, as the F9 arm's own start does:
+            // the command's start is `ensure_loaded`'s even where the worker's
+            // swap ran it, and `fail_head` below fails the turn with the same
+            // text. A worker head with no such turn - a request's swap, a
+            // preload's (F8) - keeps none.
+            if !live_load_turns(core, target).is_empty() {
+                let name = name_of(core, target);
+                core.boot_error.insert(target, load_failure(&name, error));
             }
             // S1's exception path with a pool (P1, its `loaded` list): the
             // replicas whose weights did load are ended, one op each, and F1's
-            // transaction waits for the last of them. The swap stays `Failing`,
+            // transaction waits for the last of them ([`cleanup_answered`], which
+            // runs the owner again when it lands). The swap stays `Failing`,
             // which is both the record of the error and the bound on the cleanup -
             // the worker makes no decision while one stands (T13's preamble), and
             // every op carries its own deadline.
-            if record.kind == OpKind::Load {
-                if let Some(model) = core.replicas.get(&record.target).map(|entry| entry.model) {
-                    if is_pool(core, model) && cleaning_up(core, model) {
-                        cleanup_opened(core, model, record.target, now, &mut effects);
-                        return effects;
-                    }
+            let failed = if record.kind == OpKind::Load
+                && core
+                    .replicas
+                    .get(&record.target)
+                    .is_some_and(|entry| entry.model == target)
+            {
+                Some(record.target)
+            } else {
+                None
+            };
+            if let Some(failed) = failed {
+                if is_pool(core, target) && cleaning_up(core, target) {
+                    cleanup_opened(core, target, failed, now, &mut effects);
+                    return effects;
                 }
             }
-            if let Some(target) = core.swap.as_ref().map(|swap| swap.target) {
-                fail_head(core, target, error, &mut effects);
+            fail_head(core, target, error, &mut effects);
+            if core.swap.as_ref().is_some_and(|swap| swap.target == target) {
+                core.swap = None;
             }
-            core.swap = None;
         } else if record.kind == OpKind::Load && core.swap.is_none() {
             // A failed `Load` with no swap under way is F9's `ensure_loaded`
             // (`/v1/load`), and it is not F1's: the queue keeps its turns and the
@@ -807,6 +797,115 @@ pub fn on_op_done(core: &mut Core, op: OpId, result: &Result<OpResult, Outcome>,
             answer_load_turns(core, model, now, &mut effects);
         }
     }
+    effects
+}
+
+/// An ending that did not end the engine (rules S1 step 5, F10, R2.4): the op's
+/// answer was an `Err`, or a Busy/Unsupported answer - the engine is still up.
+/// The one owner of it (the review's items 1-2), by whose standing it is:
+///
+/// - an old of a hold's drain fails the hold (R2.4 step 3): the old goes back to
+///   the resident it is and the hold goes the way a release takes it, with the
+///   reason the reserve's POST answers 409 with;
+/// - a claimed unload's engine (F10/P3) keeps serving: the op leaves the table,
+///   the engine goes back to the state it serves from and the claim goes with
+///   F10's finally - no second orphan `Reply::Error` behind the answer the
+///   command took at acceptance (`Service.unload`'s "busy" changes nothing,
+///   `serve/service.py` L956-989);
+/// - an old of the swap under way stays the resident it is (`serve/router.py`
+///   L1485-1505) while the swap fails its batch once (F1) and the target's
+///   claimed loads go back where they were - the one owner of the failure's
+///   cleanup, [`fail::fail_end`], runs the transaction;
+/// - an ending of no drain, no claim and no swap under way (round 2's item 3) -
+///   a hold whose turn expired while its drain ran - leaves the old the resident
+///   it is with its op, and answers what F10's finally can.
+///
+/// An ending that ran out its op deadline never reaches here: `crate::core::dispatch`'s
+/// sweep owns it (round 2's item 2).
+fn ending_failed(
+    core: &mut Core,
+    op: OpId,
+    replica: ReplicaId,
+    result: &Result<OpResult, Outcome>,
+    now: Instant,
+) -> Vec<Effect> {
+    let mut effects = Vec::new();
+    // The note the failed end carries: the answer's own where it is one, and the
+    // stuck note S1 step 1 and R2.4 step 2 give a model that could not be ended
+    // where the engine only answered (the old is still on the card it was on,
+    // `serve/router.py` L1502-1505).
+    let name = core
+        .replicas
+        .get(&replica)
+        .map_or_else(String::new, |entry| name_of(core, entry.model));
+    let why = match result {
+        Err(error) => error.to_string(),
+        Ok(OpResult::Busy) => "the engine answered busy".to_string(),
+        Ok(OpResult::Unsupported) => "the engine answered unsupported".to_string(),
+        Ok(
+            OpResult::Parked { .. }
+            | OpResult::Loaded { .. }
+            | OpResult::EndedAsleep { .. }
+            | OpResult::Refused(_)
+            | OpResult::Already
+            | OpResult::Done
+            | OpResult::NotLoaded,
+        ) => format!("the engine could not be ended: it answered {result:?}"),
+    };
+    // R2.4 steps 2-3: an old of a hold's drain whose ending failed. The old
+    // could not be ended, so it is still on the card it was on - the Python
+    // leaves it resident there - and the hold goes the way a release takes it
+    // with the reason, which is what the reserve's POST answers 409 with.
+    if let Some(id) = drain_failed_by(core, replica) {
+        let reason = Outcome::EngineStuck {
+            message: format!("{name} could not be ended: {why}"),
+        };
+        unended(core, op, replica);
+        crate::holds::drain::fail(core, id, &reason, &mut effects);
+        return effects;
+    }
+    let Some(model) = core.replicas.get(&replica).map(|entry| entry.model) else {
+        return effects;
+    };
+    if core.unloading == Some(model) {
+        // F10/P3's claimed unload: the engine answered without ending, so it
+        // keeps serving - the op leaves the table with the state that carried it
+        // and the engine goes back to the `Resident` it is - and F10's finally
+        // runs: the claim goes and the pick ends with it.
+        unended(core, op, replica);
+        answer_unload(core, model, result, true, &mut effects);
+        return effects;
+    }
+    if core.swap.as_ref().is_some_and(|swap| swap.olds.contains(&model)) {
+        // S1 step 5: the old could not be ended - it stays resident and current
+        // and serves (`serve/router.py` L1485-1505) - and the swap fails its
+        // batch once (F1): the one owner releases every op the swap opened, the
+        // target's claimed loads go back where they were, and the queue moves on.
+        // An `Err` carries its own error into the batch; a Busy/Unsupported
+        // answer carries the stuck note above.
+        let error = match result {
+            Err(error) => error.clone(),
+            Ok(_) => Outcome::EngineStuck {
+                message: format!("{name} could not be ended: {why}"),
+            },
+        };
+        let Some(target) = core.swap.as_ref().map(|swap| swap.target) else {
+            return effects;
+        };
+        fail_end(core, target, &error, now, &mut effects);
+        return effects;
+    }
+    // A Unload op of no drain, no claim and no swap under way (round 2's item
+    // 3): the drain that opened it is gone - a hold whose turn expired mid-drain
+    // takes its books with it and leaves the in-flight ending alone - so there
+    // is nobody to fail and nothing to answer. The engine that did not end is
+    // still on the card it was on and stays the resident it is
+    // (`serve/router.py` L1502-1505), and its op leaves the table with it: left
+    // standing, `Unloading{op}` with no drain, no claim and no swap is an op
+    // nobody owns, and the model's next request queues behind an ending the
+    // drain has already given up on. F10's finally answers what it can.
+    unended(core, op, replica);
+    answer_unload(core, model, result, true, &mut effects);
     effects
 }
 
@@ -875,13 +974,24 @@ fn cleanup_answered(
     op: OpId,
     replica: ReplicaId,
     result: &Result<OpResult, Outcome>,
-    _now: Instant,
+    now: Instant,
 ) -> Vec<Effect> {
     let mut effects = Vec::new();
     let Some(model) = core.replicas.get(&replica).map(|entry| entry.model) else {
         return effects;
     };
-    core.ops.remove(&op);
+    // An ending that ran out its bound is the deadline sweep's, not this one's
+    // (round 2's item 2, the same guard the drain block of `on_op_done` and
+    // `fail::unending_olds` read): the sweep reports it with the op still in the
+    // table and owns it - taking the op out here and moving the replica would
+    // leave the sweep nothing to sweep and a hung engine serving the next
+    // request. The op and the replica carrying it are left standing for the
+    // `Tick` that makes the replica `Stuck` and asks for the kill (round 3's
+    // item 2).
+    let overrun = core.ops.get(&op).is_some_and(|record| record.deadline <= now);
+    if !overrun {
+        core.ops.remove(&op);
+    }
     let mut error = None;
     // S1's exception path: the engine is still up wherever the ending did not end
     // it - an answer of `Busy` or `Unsupported`, which the Python leaves loaded,
@@ -905,32 +1015,38 @@ fn cleanup_answered(
             | OpResult::Refused(_),
         ) => false,
     };
-    if still_up {
-        let (placement, generation, pid) = core.replicas.get(&replica).map_or((None, None, None), |entry| {
-            (
-                carried_placement_of(&entry.state),
-                crate::core::transitions::replica_generation(&entry.state),
-                crate::core::transitions::replica_pid(&entry.state),
-            )
-        });
-        let generation = generation.unwrap_or_else(|| core.next_generation());
-        if let Some(entry) = core.replicas.get_mut(&replica) {
-            entry.state = ReplicaState::Resident {
-                placement,
-                generation,
-                pid,
-                draining: None,
-                drain_deadline: None,
-            };
+    // An overran ending is left to the sweep, so its replica is not moved here:
+    // the sweep puts it in the state that names the process that survived.
+    if !overrun {
+        if still_up {
+            let (placement, generation, pid) = core.replicas.get(&replica).map_or((None, None, None), |entry| {
+                (
+                    fail::carried_placement_of(&entry.state),
+                    crate::core::transitions::replica_generation(&entry.state),
+                    crate::core::transitions::replica_pid(&entry.state),
+                )
+            });
+            let generation = generation.unwrap_or_else(|| core.next_generation());
+            if let Some(entry) = core.replicas.get_mut(&replica) {
+                entry.state = ReplicaState::Resident {
+                    placement,
+                    generation,
+                    pid,
+                    draining: None,
+                    drain_deadline: None,
+                };
+            }
+            core.residents.retain(|kept| *kept != model);
+            core.residents.push(model);
+            core.current = Some(model);
+        } else if let Some(entry) = core.replicas.get_mut(&replica) {
+            entry.state = ReplicaState::Cold;
         }
-        core.residents.retain(|kept| *kept != model);
-        core.residents.push(model);
-        core.current = Some(model);
-    } else if let Some(entry) = core.replicas.get_mut(&replica) {
-        entry.state = ReplicaState::Cold;
     }
     // Another replica's ending is still running: the transaction waits for it.
-    if !unloading_replicas(core, model).is_empty() {
+    // This replica's ending is answered here - or, when it overran, left to the
+    // deadline sweep - so it holds the transaction back for no one.
+    if unloading_replicas(core, model).into_iter().any(|one| one != replica) {
         return effects;
     }
     let Some(swap) = core.swap.as_ref() else {
@@ -943,29 +1059,23 @@ fn cleanup_answered(
         SwapPhase::Failing { error } => Some(error.clone()),
         SwapPhase::Unloading | SwapPhase::Loading => None,
     });
-    core.swap = None;
-    if let Some(kept) = kept {
-        fail_head(core, model, &kept, &mut effects);
+    let Some(kept) = kept else {
+        core.swap = None;
+        return effects;
+    };
+    // F1's transaction now that the last cleanup answered: the batch is failed
+    // once with the error the swap kept, and the swap goes - it is that swap.
+    // The release is not run here (round 3's item 2): the load's own failure ran
+    // it before the cleanup opened, and running it again would end the placement
+    // and kill every pid of the model - including the replica this very answer
+    // just kept `Resident` and `current`. Only the failed replica load's own
+    // books are owed here, and the load's failure already released them; what is
+    // left is the batch and the swap.
+    fail_head(core, model, &kept, &mut effects);
+    if core.swap.as_ref().is_some_and(|swap| swap.target == model) {
+        core.swap = None;
     }
     effects
-}
-
-/// The placement a replica's state carries, or `None` where it carries none (F7).
-fn carried_placement_of(state: &ReplicaState) -> Option<crate::core::types::PlacementId> {
-    match state {
-        ReplicaState::Loading { placement, .. }
-        | ReplicaState::Resident { placement, .. }
-        | ReplicaState::Parked { placement, .. }
-        | ReplicaState::Asleep { placement, .. }
-        | ReplicaState::Waking { placement, .. }
-        | ReplicaState::Parking { placement, .. }
-        | ReplicaState::Sleeping { placement, .. }
-        | ReplicaState::Unloading { placement, .. } => *placement,
-        ReplicaState::Cold
-        | ReplicaState::Exiting { .. }
-        | ReplicaState::Killing { .. }
-        | ReplicaState::Stuck { .. } => None,
-    }
 }
 
 /// A request ended and the engine released it (rule T11): the turn leaves, but
@@ -1073,10 +1183,15 @@ fn schedule(core: &mut Core, now: Instant) -> Vec<Effect> {
             continue;
         }
         if core.current == Some(head) {
-            if grant_batch(core, head, now, &mut effects) == 0 {
-                break;
+            if grant_batch(core, head, now, &mut effects) > 0 {
+                continue;
             }
-            continue;
+            // F7 / `Service.load` (`serve/service.py` L718-728): a resident head
+            // whose engine died while idle has nothing to grant on, and the pass
+            // would wait for a reply that never comes while the request hangs to
+            // the queue deadline (the review's item 3).
+            restart_dead_engine(core, head, now, &mut effects);
+            break;
         }
         if core.running == 0 {
             // R1.10 / F6 / T13 step 7: every card the head could use is one the
@@ -1105,8 +1220,11 @@ fn schedule(core: &mut Core, now: Instant) -> Vec<Effect> {
 /// that copy ended before its cards are read, and no wake goes onto the card.
 fn co_resident(core: &mut Core, head: ModelId, now: Instant, effects: &mut Vec<Effect>) -> bool {
     // T13 step 6: a resident head's turns were just considered by step 2, so the
-    // pass waits for one of them to end.
+    // pass waits for one of them to end - unless the resident has no engine at
+    // all to grant on and nothing in flight to wait for (round 2's item 1), which
+    // is the same dead resident the co-resident-off path restarts.
     if core.residents.contains(&head) {
+        restart_dead_engine(core, head, now, effects);
         return false;
     }
     // T13 step 5a (R1.10 / F6): every card the head could use is one the router
@@ -1150,8 +1268,50 @@ fn co_resident(core: &mut Core, head: ModelId, now: Instant, effects: &mut Vec<E
     let Some(beside) = load_beside(core) else {
         return false;
     };
+    // T13 step 5b for the model that loads beside (`serve/router.py`
+    // L1382-1384: `_held_parked(beside)` -> `_end_held_parked`): its parked copy
+    // on a card the router may not use ends before anything reads its cards -
+    // the same call the head's path makes above (the review's item 9).
+    crate::park::evict::end_held_parked(core, beside, now, effects);
     start_swap(core, beside, now, effects);
     false
+}
+
+/// F7 / `Service.load` (`serve/service.py` L718-728): a resident head whose
+/// engine died while idle - Cold, but still resident and current - has nothing
+/// to grant on, and the pass would wait for a reply that never comes while the
+/// request hangs to the queue deadline (the review's item 3). The Python grants
+/// and `ensure_loaded` restarts the engine on the placement it restarts on; the
+/// core's shape is a swap with no olds: the load restarts the engine and T13
+/// step 9's batch serves the turns that waited for it.
+///
+/// Both paths of the worker pass read it through here (round 2's item 1): with
+/// `co-resident` off the head is `current` and T13 step 7's `grant_batch` found
+/// nothing to grant, and with it on the head is a resident T13 step 6 waits for
+/// and step 2's admission passed over for want of a `Resident` engine. Only
+/// where nothing is in flight: an engine coming up or asleep is its owner's, and
+/// the wait is right.
+fn restart_dead_engine(core: &mut Core, head: ModelId, now: Instant, effects: &mut Vec<Effect>) {
+    if !restartable_head(core, head) {
+        return;
+    }
+    start_swap(core, head, now, effects);
+}
+
+/// Whether the resident head of the queue has no engine to grant on and nothing
+/// in flight to wait for (the review's item 3): none of its replicas is
+/// `Resident`, none is asleep or parked (the sleep module's wake owns those), and
+/// no op is under way on any of them. A replica in a dying state (`Exiting`,
+/// `Killing`, `Stuck`) does not open a load - a state a load cannot open on - and
+/// the pass waits for its report.
+fn restartable_head(core: &Core, head: ModelId) -> bool {
+    core.residents.contains(&head)
+        && !core.replicas.values().any(|replica| {
+            replica.model == head
+                && (matches!(replica.state, ReplicaState::Resident { .. })
+                    || matches!(replica.state, ReplicaState::Parked { .. } | ReplicaState::Asleep { .. })
+                    || replica_carries_op(&replica.state))
+        })
 }
 
 /// The model of the queue's head, which alone decides the next move (T13 step
@@ -1270,31 +1430,6 @@ fn next_ending(core: &Core, olds: &[ModelId]) -> Option<ModelId> {
     })
 }
 
-/// R2.4 step 2's answer on a hold's drain: the old could not be ended, so its
-/// engine is still up and goes back to the state that carries nothing - the
-/// Python leaves the model resident on the card it was on - and the op leaves the
-/// table with it. The shape is S1's exception path's (`cleanup_answered`'s
-/// `still_up` branch): a replica whose ending did not end it is kept counted once,
-/// at the end of `residents`, and made `current`.
-fn unended(core: &mut Core, op: OpId, replica: ReplicaId) {
-    core.ops.remove(&op);
-    let Some(state) = core.replicas.get(&replica).map(|entry| entry.state.clone()) else {
-        return;
-    };
-    let placement = carried_placement_of(&state);
-    let pid = replica_pid(&state).or_else(|| core.pids.get(&replica).and_then(|tree| tree.first().copied()));
-    let generation = replica_generation(&state).unwrap_or_else(|| core.next_generation());
-    if let Some(entry) = core.replicas.get_mut(&replica) {
-        entry.state = ReplicaState::Resident {
-            placement,
-            generation,
-            pid,
-            draining: None,
-            drain_deadline: None,
-        };
-    }
-}
-
 /// R2.4 steps 2-3: the hold whose drain an ending just failed, or `None` where no
 /// drain is under way. The queue's head is the hold's preload turn and the hold is
 /// `draining`, so this drain is the one running (S4: the head alone decides), and
@@ -1347,13 +1482,44 @@ pub fn on_tick(core: &mut Core, now: Instant) -> Vec<Effect> {
         let error = Outcome::GpuBusy {
             message: QUEUE_GAVE_UP.to_string(),
         };
+        // R2.1: a hold's turn going expired is the hold going failed - the one
+        // setter takes its books with it (the turn leaves `Left`, the cards go to
+        // `card_errors`, the waiting reserve is answered 409, R2.5): a `Booked`
+        // hold whose turn is out of the queue is the invariant
+        // `HoldTurnNotQueued` (the review's item 4).
+        if let Some(id) = hold_of_turn(core, turn) {
+            let holder = core.holds.get(&id).map_or_else(String::new, |hold| hold.holder.clone());
+            let reason = format!("hold {holder}: {error}");
+            let _ = crate::holds::hold_to(
+                core,
+                id,
+                HoldState::Failed { reason: reason.clone() },
+                Some(reason),
+                &mut effects,
+            );
+            continue;
+        }
+        let Some(model) = core.turns.get(&turn).map(|entry| entry.model) else {
+            continue;
+        };
         if let Some(entry) = core.turns.get_mut(&turn) {
             entry.state = TurnState::Failed;
             entry.error = Some(error.clone());
         }
         effects.push(Effect::Reply(Reply::Failed { turn, error }));
+        // F4's tail: the turn gave up its place and nothing of the model runs, so
+        // its pick must not outlive it (R1.9, `serve/router.py` L1313-1314) - a
+        // pick without work is the invariant `ChoiceWithoutWork` (the review's
+        // item 5).
+        end_pick_if_idle(core, model);
     }
     effects
+}
+
+/// The hold standing for `turn` (R2.3: a booked hold queues its preload turn),
+/// or `None` where the turn is a model's.
+fn hold_of_turn(core: &Core, turn: TurnId) -> Option<HoldId> {
+    core.holds.iter().find(|(_, hold)| hold.turn == turn).map(|(id, _)| *id)
 }
 
 /// Arm the worker's beat (invariant I7): a non-empty queue with nothing under

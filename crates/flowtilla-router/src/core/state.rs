@@ -13,8 +13,8 @@ use flowtilla_hw::hardware::Snapshot;
 
 use crate::bounds::{OUTSIDE_MIB, RAM_FLOOR_DEFAULT_MIB};
 use crate::core::types::{
-    Card, Cards, Generation, Hold, HoldId, IdSource, ModelId, Need, Op, OpId, Outcome, PlacementId, RamNeeds,
-    ReplicaId, ReplicaState, RequestRecord, RoomHold, RoundKey, SessionKey, Swap, Turn, TurnId, TurnKind,
+    Card, Cards, Effect, Generation, Hold, HoldId, IdSource, LoadKind, ModelId, Need, Op, OpId, Outcome, PlacementId,
+    RamNeeds, ReplicaId, ReplicaState, RequestRecord, RoomHold, RoundKey, SessionKey, Swap, Turn, TurnId, TurnKind,
 };
 
 /// The configuration values the rules read (R1.1, R3.1, R4.7).
@@ -535,5 +535,91 @@ impl Core {
     #[must_use]
     pub fn next_generation(&self) -> Generation {
         self.ids.next_generation()
+    }
+
+    /// The parked half of S1's exception path (rule R3.3, `serve/router.py`
+    /// L1512-1518): a swap or load that failed before the wake returns the target's
+    /// claimed wake replicas to the books, asleep, so the next turn wakes them
+    /// again. The claim took the book and its figure out of the cache at S1 step 2,
+    /// and the figure the claim took is the swap's own record (`Swap::waking`), so
+    /// the book comes back holding what the replica held when the claim took it.
+    ///
+    /// It lives on the core because both the wake module and the owner of a
+    /// failure's cleanup (`schedule::fail`) hand a claimed wake back this way, and
+    /// the failure owner's layer has no edge to `park`; the hand-back is core books
+    /// either way, so one body serves both (the review's one-owner rule).
+    pub fn return_claimed_wakes(&mut self, target: ModelId, effects: &mut Vec<Effect>) {
+        if self.config.cache_mib == 0 || self.cache.budget_mib == 0 {
+            return;
+        }
+        let Some(model) = self.models.get(&target) else {
+            return;
+        };
+        let replicas = model.replicas.clone();
+        let model_name = model.name.clone();
+        for replica in replicas {
+            let claimed = matches!(
+                self.replicas.get(&replica).map(|entry| &entry.state),
+                Some(ReplicaState::Loading { kind, .. }) if *kind == LoadKind::Wake
+            );
+            if !claimed || self.cache.entries.iter().any(|(kept, _)| *kept == replica) {
+                continue;
+            }
+            let held = self
+                .swap
+                .as_ref()
+                .and_then(|swap| {
+                    swap.waking
+                        .iter()
+                        .find_map(|(waking, mib)| (*waking == replica).then_some(*mib))
+                })
+                .unwrap_or(0);
+            let Some(state) = self.replicas.get(&replica).map(|entry| entry.state.clone()) else {
+                continue;
+            };
+            let (placement, generation, carried) = match &state {
+                ReplicaState::Loading {
+                    placement,
+                    generation,
+                    op,
+                    ..
+                } => (*placement, *generation, Some(*op)),
+                ReplicaState::Parked {
+                    placement, generation, ..
+                } => (*placement, *generation, None),
+                ReplicaState::Cold
+                | ReplicaState::Resident { .. }
+                | ReplicaState::Asleep { .. }
+                | ReplicaState::Waking { .. }
+                | ReplicaState::Parking { .. }
+                | ReplicaState::Sleeping { .. }
+                | ReplicaState::Unloading { .. }
+                | ReplicaState::Exiting { .. }
+                | ReplicaState::Killing { .. }
+                | ReplicaState::Stuck { .. } => continue,
+            };
+            // The claim's op never ran: the swap failed before the wake's start went
+            // out, so it leaves the table with the replica it was booked on (M9: one
+            // live op per replica, and the state that carries it).
+            if let Some(carried) = carried {
+                self.ops.remove(&carried);
+            }
+            if let Some(entry) = self.replicas.get_mut(&replica) {
+                entry.state = ReplicaState::Parked {
+                    placement,
+                    generation,
+                    held_mib: held,
+                };
+            }
+            // The book comes back the way the cache's `add` books it: the entry is
+            // removed where it stands and pushed as the most recently used (R3.1).
+            self.cache.entries.retain(|(kept, _)| *kept != replica);
+            self.cache.entries.push((replica, held));
+            effects.push(Effect::Log {
+                line: format!(
+                    "the swap of {model_name} failed before the wake: replica {replica:?} is parked again at {held} MiB"
+                ),
+            });
+        }
     }
 }

@@ -958,6 +958,66 @@ fn a_cleanup_answering_busy_leaves_the_replica_loaded() {
     driver.assert_invariants();
 }
 
+/// Round 3 item 2's kills assertion for `a_cleanup_answering_busy_leaves_the_replica_loaded`
+/// (probe `zz_cleanup_busy_kills`): the same busy cleanup, but the kept engine
+/// carries a pid, so a kill would be observable. The cleanup's one owner must not
+/// end the placement or kill the replica it just kept `Resident` and `current` -
+/// the load's own failure already ran the release before the cleanup opened, and
+/// running it again would kill every pid of the model.
+#[test]
+fn a_cleanup_answering_busy_kills_nothing() {
+    let mut driver = Driver::new(Config::default());
+    let a = pool_on(&mut driver, "A", &[("A", 0), ("A replica", 1)]);
+
+    let turn = join_generation(&mut driver, a.model, None, "chat\nA");
+    let (first_load, _) = started_op(&driver).expect("the primary's load starts");
+    driver.complete_op(first_load, Ok(OpResult::Loaded { measured_mib: None }));
+    let (second_load, _) = started_op(&driver).expect("the replica's load starts");
+    driver.complete_op(
+        second_load,
+        Err(Outcome::EngineDied {
+            message: "boom".to_string(),
+        }),
+    );
+    // S1's exception path ends the replica that loaded; give its engine a pid so
+    // a kill would be observable, then answer the ending "busy".
+    let (cleanup, kind) = started_op(&driver).expect("the loaded replica is ended");
+    assert_eq!(kind, OpKind::Unload);
+    let p = a.primary();
+    if let Some(e) = driver.core_mut().replicas.get_mut(&p) {
+        if let ReplicaState::Unloading { pid, .. } = &mut e.state {
+            *pid = Some(7777);
+        }
+    }
+    let answered = driver.complete_op(cleanup, Ok(OpResult::Busy));
+
+    let kills: Vec<u32> = answered
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Kill { pid } => Some(*pid),
+            Effect::Reply(_)
+            | Effect::StartOp { .. }
+            | Effect::PersistRamNeeds
+            | Effect::ReadRam
+            | Effect::Log { .. } => None,
+        })
+        .collect();
+    assert!(
+        kills.is_empty(),
+        "the cleanup that answered busy kills no engine, the kept one included: {kills:?}"
+    );
+    assert!(
+        matches!(
+            driver.core().replicas[&p].state,
+            ReplicaState::Resident { pid, .. } if pid == Some(7777)
+        ),
+        "the kept replica stays Resident on its engine: {:?}",
+        driver.core().replicas[&p].state
+    );
+    assert!(matches!(driver.core().turns[&turn].state, TurnState::Failed));
+    driver.assert_invariants();
+}
+
 // ------------------------------------------------------ CoResidentPoolSlots ----
 
 /// Python: tests/test_router.py::CoResidentPoolSlots::test_a_pool_stays_in_slots_while_its_primary_was_idle_unloaded
