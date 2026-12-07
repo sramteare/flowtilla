@@ -1,16 +1,18 @@
 {
   "name": "sglang",
   "argv": [
-    "python",
+    "python3",
     "-m", "sglang.launch_server",
     "--model-path", "{model_path}",
     "--port", "{port}",
     "--served-model-name", "{alias}",
     "--host", "127.0.0.1",
     "--tp-size", "{n_cards}",
-    "--enable-metrics"
+    "--enable-metrics",
+    "--tool-call-parser", "auto",
+    "--enable-cache-report"
   ],
-  "env": [["CUDA_VISIBLE_DEVICES", "{cards}"]],
+  "env": [["CUDA_DEVICE_ORDER", "PCI_BUS_ID"], ["CUDA_VISIBLE_DEVICES", "{cards}"]],
   "health": {"path": "/health", "loading_status": [503], "ready_status": 200},
   "metrics": {"path": "/metrics", "format": "prometheus_text"},
   "stop": "signals",

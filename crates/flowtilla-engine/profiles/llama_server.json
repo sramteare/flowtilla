@@ -11,11 +11,11 @@
     "--no-webui",
     "--tensor-split", "{shares}"
   ],
-  "env": [["CUDA_VISIBLE_DEVICES", "{cards}"]],
+  "env": [["CUDA_DEVICE_ORDER", "PCI_BUS_ID"], ["CUDA_VISIBLE_DEVICES", "{cards}"]],
   "health": {"path": "/health", "loading_status": [503], "ready_status": 200},
   "slots": {"path": "/slots", "format": "llama_server_json"},
   "metrics": {"path": "/metrics", "format": "prometheus_text"},
   "stop": "signals",
-  "caps": {"tools": true, "grammar": true, "logprobs": true, "vision": true, "prompt_cache": true, "multi_card": "tensor_parallel"},
+  "caps": {"tools": true, "grammar": true, "logprobs": true, "vision": false, "prompt_cache": true, "multi_card": "tensor_parallel"},
   "card_index": "nvml"
 }

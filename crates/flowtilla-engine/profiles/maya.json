@@ -1,8 +1,8 @@
 {
   "name": "maya",
   "argv": [
-    "python",
-    "maya.py",
+    "maya",
+    "--gpus", "{cards}",
     "--config", "{model_path}",
     "--host", "127.0.0.1",
     "--port", "{port}"

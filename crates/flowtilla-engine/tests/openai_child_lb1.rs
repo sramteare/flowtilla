@@ -6,17 +6,36 @@ use flowtilla_config::profile::parse_profiles;
 use flowtilla_config::profile::EngineProfile;
 use flowtilla_engine::backend::LaunchSpec;
 use flowtilla_engine::openai_child::profile::{builtin, builtins, render_argv, render_env};
-use serde_json::{json, Value};
+use serde_json::json;
 
-/// The fixed launch every golden is rendered with.
+/// The cardless refusal, exactly as `NO_CARDS` in `profile.rs` words it.
+const NO_CARDS: &str = "no cards: the router assigns the launch's cards before it renders";
+
+/// The fixed launch every golden is rendered with. The model name is `m` and
+/// the alias `a`, so no golden can confuse `{alias}` with the model. The flag
+/// `--extra` stands for the router's model-entry words
+/// (`flowtilla-config`'s `schema.rs:751` copies them verbatim from the config
+/// entry): no engine knows them (`vllm serve` exits "unrecognized arguments"),
+/// so no golden may carry it.
 fn spec() -> LaunchSpec {
-    LaunchSpec::new("x", "/m/x.gguf")
+    LaunchSpec::new("m", "/m/x.gguf")
         .with_cards(vec![1])
         .with_flags(vec!["--extra".to_string()])
         .with_shares(vec![1.0])
         .with_port(Some(18123))
-        .with_alias(Some("x".to_string()))
+        .with_alias(Some("a".to_string()))
         .with_free_vram_mib(vec![40000])
+}
+
+/// The same launch over cards `[1, 3]` with NO shares given: the multi-card
+/// golden — `{n_cards}` counts the cards and `{shares}` renders one equal
+/// share per card.
+fn multi_spec() -> LaunchSpec {
+    LaunchSpec::new("m", "/m/x.gguf")
+        .with_cards(vec![1, 3])
+        .with_port(Some(18123))
+        .with_alias(Some("a".to_string()))
+        .with_free_vram_mib(vec![40000, 20000])
 }
 
 /// A profile of these argv words and no env, parsed by the one parser.
@@ -47,6 +66,7 @@ fn the_four_builtins_parse_and_name_themselves_by_their_file_stems() {
 #[test]
 fn llama_server_golden_argv_and_env() {
     let profile = builtin("llama_server").unwrap();
+    // spec()'s --extra must not appear: spec.flags is never appended.
     assert_eq!(
         render_argv(&profile, &spec()).unwrap(),
         [
@@ -56,7 +76,7 @@ fn llama_server_golden_argv_and_env() {
             "--port",
             "18123",
             "--alias",
-            "x",
+            "a",
             "--host",
             "127.0.0.1",
             "--slots",
@@ -64,18 +84,26 @@ fn llama_server_golden_argv_and_env() {
             "--no-webui",
             "--tensor-split",
             "1",
-            "--extra",
         ]
     );
+    // CUDA_DEVICE_ORDER=PCI_BUS_ID before CUDA_VISIBLE_DEVICES: CUDA
+    // enumerates fastest-first by default, so without it the router's NVML
+    // card numbers would address other cards.
     assert_eq!(
         render_env(&profile, &spec()).unwrap(),
-        [("CUDA_VISIBLE_DEVICES".to_string(), "1".to_string())]
+        [
+            ("CUDA_DEVICE_ORDER".to_string(), "PCI_BUS_ID".to_string()),
+            ("CUDA_VISIBLE_DEVICES".to_string(), "1".to_string()),
+        ]
     );
 }
 
 #[test]
 fn vllm_golden_argv_and_env() {
     let profile = builtin("vllm").unwrap();
+    // --enable-prompt-tokens-details: cached tokens in
+    // usage.prompt_tokens_details (vLLM 0.33 entrypoints/common/
+    // cli_args.py:156, completion/serving.py:508-509). No --extra.
     assert_eq!(
         render_argv(&profile, &spec()).unwrap(),
         [
@@ -85,18 +113,25 @@ fn vllm_golden_argv_and_env() {
             "--port",
             "18123",
             "--served-model-name",
-            "x",
+            "a",
             "--host",
             "127.0.0.1",
             "--tensor-parallel-size",
             "1",
             "--enable-sleep-mode",
-            "--extra",
+            "--enable-prompt-tokens-details",
         ]
     );
+    // VLLM_SERVER_DEV_MODE=1: the /sleep and /wake_up dev routes are
+    // registered only with it (entrypoints/launchers/api_server/routers.py:46-49;
+    // envs.py:171 declares it False).
     assert_eq!(
         render_env(&profile, &spec()).unwrap(),
-        [("CUDA_VISIBLE_DEVICES".to_string(), "1".to_string())]
+        [
+            ("CUDA_DEVICE_ORDER".to_string(), "PCI_BUS_ID".to_string()),
+            ("VLLM_SERVER_DEV_MODE".to_string(), "1".to_string()),
+            ("CUDA_VISIBLE_DEVICES".to_string(), "1".to_string()),
+        ]
     );
     let sleep = profile.sleep.clone().unwrap();
     assert_eq!(
@@ -108,10 +143,14 @@ fn vllm_golden_argv_and_env() {
 #[test]
 fn sglang_golden_argv_and_env() {
     let profile = builtin("sglang").unwrap();
+    // python3 -m sglang.launch_server (docs get-started/install.mdx:239);
+    // --tool-call-parser auto: "auto" is in the flag's choices
+    // (srt/server_args.py:404-412); --enable-cache-report cached tokens in
+    // usage (srt/arg_groups/fields/serving.py:192). No --extra.
     assert_eq!(
         render_argv(&profile, &spec()).unwrap(),
         [
-            "python",
+            "python3",
             "-m",
             "sglang.launch_server",
             "--model-path",
@@ -119,45 +158,154 @@ fn sglang_golden_argv_and_env() {
             "--port",
             "18123",
             "--served-model-name",
-            "x",
+            "a",
             "--host",
             "127.0.0.1",
             "--tp-size",
             "1",
             "--enable-metrics",
-            "--extra",
+            "--tool-call-parser",
+            "auto",
+            "--enable-cache-report",
         ]
     );
     assert_eq!(
         render_env(&profile, &spec()).unwrap(),
-        [("CUDA_VISIBLE_DEVICES".to_string(), "1".to_string())]
+        [
+            ("CUDA_DEVICE_ORDER".to_string(), "PCI_BUS_ID".to_string()),
+            ("CUDA_VISIBLE_DEVICES".to_string(), "1".to_string()),
+        ]
     );
 }
 
 #[test]
 fn maya_golden_argv_and_env() {
     let profile = builtin("maya").unwrap();
+    // argv[0] is `maya`: a launcher on PATH running the checkout's venv
+    // python on maya.py (the schema has no cwd). --gpus is one of the few
+    // flags a start of an installed config applies (maya.py:8259-8260,
+    // 8317-8322) and takes nvidia-smi numbers (maya.py:1463-1467). No --extra.
     assert_eq!(
         render_argv(&profile, &spec()).unwrap(),
         [
-            "python",
-            "maya.py",
+            "maya",
+            "--gpus",
+            "1",
             "--config",
             "/m/x.gguf",
             "--host",
             "127.0.0.1",
             "--port",
             "18123",
-            "--extra"
         ]
     );
     assert_eq!(render_env(&profile, &spec()).unwrap(), []);
 }
 
 #[test]
+fn llama_server_multi_card_golden() {
+    let profile = builtin("llama_server").unwrap();
+    // shares [] renders one equal share per card: --tensor-split's parser
+    // fills devices the list does not reach with 0.0f (llama.cpp
+    // common/arg.cpp:2831-2833), so each card needs its own word and "" is
+    // never rendered.
+    assert_eq!(
+        render_argv(&profile, &multi_spec()).unwrap(),
+        [
+            "llama-server",
+            "--model",
+            "/m/x.gguf",
+            "--port",
+            "18123",
+            "--alias",
+            "a",
+            "--host",
+            "127.0.0.1",
+            "--slots",
+            "--metrics",
+            "--no-webui",
+            "--tensor-split",
+            "1,1",
+        ]
+    );
+    assert_eq!(
+        render_env(&profile, &multi_spec()).unwrap(),
+        [
+            ("CUDA_DEVICE_ORDER".to_string(), "PCI_BUS_ID".to_string()),
+            ("CUDA_VISIBLE_DEVICES".to_string(), "1,3".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn vllm_multi_card_golden() {
+    let profile = builtin("vllm").unwrap();
+    assert_eq!(
+        render_argv(&profile, &multi_spec()).unwrap(),
+        [
+            "vllm",
+            "serve",
+            "/m/x.gguf",
+            "--port",
+            "18123",
+            "--served-model-name",
+            "a",
+            "--host",
+            "127.0.0.1",
+            "--tensor-parallel-size",
+            "2",
+            "--enable-sleep-mode",
+            "--enable-prompt-tokens-details",
+        ]
+    );
+    assert_eq!(
+        render_env(&profile, &multi_spec()).unwrap(),
+        [
+            ("CUDA_DEVICE_ORDER".to_string(), "PCI_BUS_ID".to_string()),
+            ("VLLM_SERVER_DEV_MODE".to_string(), "1".to_string()),
+            ("CUDA_VISIBLE_DEVICES".to_string(), "1,3".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn sglang_multi_card_golden() {
+    let profile = builtin("sglang").unwrap();
+    assert_eq!(
+        render_argv(&profile, &multi_spec()).unwrap(),
+        [
+            "python3",
+            "-m",
+            "sglang.launch_server",
+            "--model-path",
+            "/m/x.gguf",
+            "--port",
+            "18123",
+            "--served-model-name",
+            "a",
+            "--host",
+            "127.0.0.1",
+            "--tp-size",
+            "2",
+            "--enable-metrics",
+            "--tool-call-parser",
+            "auto",
+            "--enable-cache-report",
+        ]
+    );
+    assert_eq!(
+        render_env(&profile, &multi_spec()).unwrap(),
+        [
+            ("CUDA_DEVICE_ORDER".to_string(), "PCI_BUS_ID".to_string()),
+            ("CUDA_VISIBLE_DEVICES".to_string(), "1,3".to_string()),
+        ]
+    );
+}
+
+#[test]
 fn a_word_with_two_placeholders_and_text_around_them_renders_wholly() {
     let profile = profile_with(&["pre-{port}-{alias}-post"]);
-    assert_eq!(render_argv(&profile, &spec()).unwrap(), ["pre-18123-x-post", "--extra"]);
+    assert_eq!(render_argv(&profile, &spec()).unwrap(), ["pre-18123-a-post"]);
 }
 
 #[test]
@@ -176,8 +324,8 @@ fn the_card_placeholders_join_three_cards_with_commas() {
 #[test]
 fn a_missing_port_refuses_naming_it() {
     let profile = builtin("vllm").unwrap();
-    let no_port = LaunchSpec::new("x", "/m/x.gguf")
-        .with_alias(Some("x".to_string()))
+    let no_port = LaunchSpec::new("m", "/m/x.gguf")
+        .with_alias(Some("a".to_string()))
         .with_cards(vec![1]);
     let err = render_argv(&profile, &no_port).unwrap_err();
     assert!(err.contains("{port}"), "the refusal must name the placeholder: {err}");
@@ -186,20 +334,66 @@ fn a_missing_port_refuses_naming_it() {
 #[test]
 fn a_missing_alias_refuses_naming_it() {
     let profile = builtin("llama_server").unwrap();
-    let no_alias = LaunchSpec::new("x", "/m/x.gguf").with_port(Some(18123));
+    let no_alias = LaunchSpec::new("m", "/m/x.gguf").with_port(Some(18123));
     let err = render_argv(&profile, &no_alias).unwrap_err();
     assert!(err.contains("{alias}"), "the refusal must name the placeholder: {err}");
 }
 
 #[test]
-fn flags_are_appended_after_the_rendered_argv_unrendered() {
+fn the_router_model_entry_flags_never_reach_the_rendered_argv() {
+    // spec.flags are the router's model-entry words (--alias, --gpu,
+    // --gpu-share, --max-running, --temperature — flowtilla-config's
+    // schema.rs:751), which no engine's parser accepts; render_argv returns
+    // the rendered template only.
     let profile = profile_with(&["engine", "--keep", "{port}"]);
-    let with_flags = LaunchSpec::new("x", "/m/x.gguf")
+    let with_flags = LaunchSpec::new("m", "/m/x.gguf")
         .with_port(Some(1))
         .with_flags(vec!["--flag-a".to_string(), "{port}".to_string()]);
+    let argv = render_argv(&profile, &with_flags).unwrap();
+    assert_eq!(argv, ["engine", "--keep", "1"]);
+    assert!(
+        !argv.iter().any(|w| w.contains("--flag-a") || w.contains("--alias")),
+        "the router's words must not leak into argv: {argv:?}"
+    );
+}
+
+#[test]
+fn a_launch_with_no_cards_refuses_both_card_placeholders() {
+    // An empty CUDA_VISIBLE_DEVICES hides every GPU and
+    // --tensor-parallel-size 0 is refused: the router assigns the cards
+    // before it renders.
+    for word in ["{cards}", "{n_cards}"] {
+        let profile = profile_with(&[word]);
+        let err = render_argv(&profile, &LaunchSpec::new("m", "/m/x.gguf")).unwrap_err();
+        assert_eq!(err, NO_CARDS, "{word} must refuse a cardless launch");
+    }
+    let cardless = LaunchSpec::new("m", "/m/x.gguf")
+        .with_port(Some(18123))
+        .with_alias(Some("a".to_string()));
+    assert_eq!(render_argv(&builtin("vllm").unwrap(), &cardless).unwrap_err(), NO_CARDS);
     assert_eq!(
-        render_argv(&profile, &with_flags).unwrap(),
-        ["engine", "--keep", "1", "--flag-a", "{port}"]
+        render_env(&builtin("llama_server").unwrap(), &cardless).unwrap_err(),
+        NO_CARDS
+    );
+}
+
+#[test]
+fn empty_shares_render_one_equal_share_per_card() {
+    let profile = profile_with(&["s={shares}"]);
+    let no_shares = LaunchSpec::new("m", "/m/x.gguf").with_cards(vec![1, 3]);
+    assert_eq!(render_argv(&profile, &no_shares).unwrap(), ["s=1,1"]);
+}
+
+#[test]
+fn shares_with_a_count_other_than_the_cards_refuse_naming_both_counts() {
+    let profile = profile_with(&["s={shares}"]);
+    let mismatched = LaunchSpec::new("m", "/m/x.gguf")
+        .with_cards(vec![1, 3])
+        .with_shares(vec![0.5]);
+    let err = render_argv(&profile, &mismatched).unwrap_err();
+    assert_eq!(
+        err,
+        "{shares}: 1 shares for 2 cards: the router gives one share per card, or none"
     );
 }
 
@@ -210,37 +404,44 @@ fn a_profile_with_no_env_renders_no_env() {
 }
 
 #[test]
-fn health_paths_and_statuses_match_the_payload_fixtures() {
+fn builtin_health_sections_are_the_ones_the_module_doc_cites() {
+    // llama.cpp: 503 while loading (server-http.cpp:395-411), 200 ready
+    // (server-context.cpp:5778-5780).
     let llama = builtin("llama_server").unwrap();
     assert_eq!(llama.health.path, "/health");
     assert_eq!(llama.health.loading_status, [503]);
     assert_eq!(llama.health.ready_status, 200);
 
+    // SGLang: 503 while Starting (http_server.py:776-777), 200 ready (:762).
     let sglang = builtin("sglang").unwrap();
     assert_eq!(sglang.health.path, "/health");
     assert_eq!(sglang.health.loading_status, [503]);
     assert_eq!(sglang.health.ready_status, 200);
 
+    // vLLM 0.33: its 503 answers only a dead engine (health.py:32-33) and it
+    // does not listen while loading (entry.py:130-142), so a load never
+    // answers 503 — no loading status; a 503 means the engine died.
     let vllm = builtin("vllm").unwrap();
     assert_eq!(vllm.health.path, "/health");
-    assert_eq!(vllm.health.loading_status, [503]);
+    assert!(
+        vllm.health.loading_status.is_empty(),
+        "vLLM never answers 503 while loading"
+    );
     assert_eq!(vllm.health.ready_status, 200);
 
+    // Maya: /health answers 200 also while reloading and unloaded — the
+    // status rides in the body (serve/server.py:6178-6187) — readiness
+    // unverified, no status code ever means loading.
     let maya = builtin("maya").unwrap();
     assert_eq!(maya.health.path, "/health");
+    assert!(
+        maya.health.loading_status.is_empty(),
+        "no Maya status code means loading"
+    );
     assert_eq!(maya.health.ready_status, 200);
 }
 
-#[test]
-fn no_embedded_file_carries_a_placeholder_the_parser_does_not_know() {
-    for (name, text) in [
-        ("llama_server", include_str!("../profiles/llama_server.json")),
-        ("vllm", include_str!("../profiles/vllm.json")),
-        ("sglang", include_str!("../profiles/sglang.json")),
-        ("maya", include_str!("../profiles/maya.json")),
-    ] {
-        let value: Value = serde_json::from_str(text).unwrap_or_else(|e| panic!("{name}: not valid JSON: {e}"));
-        let parsed = parse_profiles("profiles", &Value::Array(vec![value]));
-        assert!(parsed.is_ok(), "{name}: {}", parsed.unwrap_err());
-    }
-}
+// No "the four files parse" test here: `builtins()`/`builtin()` above already
+// run every embedded file through the one parser (and through its
+// `check_placeholders`) — a second parse-everything test would only repeat
+// `the_four_builtins_parse_and_name_themselves_by_their_file_stems`.
