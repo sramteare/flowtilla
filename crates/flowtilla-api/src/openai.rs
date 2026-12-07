@@ -261,13 +261,14 @@ pub fn completion_id(turn: u64) -> String {
     format!("chatcmpl-{turn:024x}")
 }
 
-/// The `OpenAI` `finish_reason`: `"length"` for the cap and the room, `"stop"`
-/// for everything else, the only word `OpenAI` has
-/// (`serve/api/openai.py` 52-55).
+/// The `OpenAI` `finish_reason`: `"length"` for the cap and the room,
+/// `"tool_calls"` for a reply that ended on a whole tool call, `"stop"` for
+/// everything else (`serve/api/openai.py` 52-55 and 150).
 #[must_use]
 pub fn openai_finish(reason: FinishReason) -> &'static str {
     match reason {
         FinishReason::Length => "length",
+        FinishReason::ToolCalls => "tool_calls",
         FinishReason::Stop | FinishReason::Cancel | FinishReason::Error => "stop",
     }
 }

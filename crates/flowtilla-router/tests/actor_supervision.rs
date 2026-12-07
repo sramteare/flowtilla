@@ -39,7 +39,7 @@ use std::time::Duration;
 use flowtilla_engine::backend::{
     Backend, Exit, Generation as EngineGeneration, LaunchSpec, ParkCheck, ParkOutcome, Ready, SpawnReport, Spawned,
 };
-use flowtilla_engine::capabilities::{Capabilities, MemoryModel};
+use flowtilla_engine::capabilities::Capabilities;
 use flowtilla_engine::outcome::{EngineError, EngineResult};
 use tokio::sync::Notify;
 
@@ -136,6 +136,7 @@ fn ready() -> Ready {
         slots: 1,
         max_context: 4096,
         info: BTreeMap::new(),
+        capabilities: None,
     }
 }
 
@@ -342,15 +343,7 @@ impl Backend for Engine {
     }
 
     fn capabilities(&self) -> Capabilities {
-        Capabilities {
-            can_unload: true,
-            can_park: false,
-            can_sleep: false,
-            can_vram: false,
-            vision: false,
-            memory_model: MemoryModel::Anonymous,
-            multi_card: Vec::new(),
-        }
+        Capabilities::new().with_can_unload(true)
     }
 
     fn death_note(&self) -> Option<String> {

@@ -15,7 +15,8 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use flowtilla_engine::backend::{
-    Backend, Exit, Generation as EngineGeneration, LaunchSpec, ParkCheck, ParkOutcome, Ready, SpawnReport,
+    Backend, Exit, Generation as EngineGeneration, Health, LaunchSpec, Metrics, ParkCheck, ParkOutcome, Ready, SlotRow,
+    SpawnReport,
 };
 use flowtilla_engine::generate::{GenRequest, GenStream, Lease as EngineLease};
 use flowtilla_engine::outcome::{EngineError, EngineResult};
@@ -77,6 +78,22 @@ pub trait ReplicaBackend: Send + Sync + 'static {
     /// lease"). Boxed like every other backend future, so a handler can hold a
     /// replica through the object-safe seam.
     fn generate_op(self: Arc<Self>, lease: EngineLease, request: GenRequest) -> BoxedFuture<EngineResult<GenStream>>;
+
+    /// [`Backend::health`]: the engine's running health (P0a). Boxed like the
+    /// rest; the actor's views read it while the engine runs.
+    fn health_op(self: Arc<Self>) -> BoxedFuture<EngineResult<Health>>;
+
+    /// [`Backend::slots`]: the engine's slot table (P0a).
+    fn slots_op(self: Arc<Self>) -> BoxedFuture<EngineResult<Vec<SlotRow>>>;
+
+    /// [`Backend::metrics`]: the engine's counters (P0a).
+    fn metrics_op(self: Arc<Self>) -> BoxedFuture<EngineResult<Metrics>>;
+
+    /// [`Backend::answer_now`]: the soft stop of one request (P0a).
+    fn answer_now_op(self: Arc<Self>, lease: EngineLease) -> BoxedFuture<EngineResult<()>>;
+
+    /// [`Backend::wrap_up`]: the thinking-budget wrap-up of one request (P0a).
+    fn wrap_up_op(self: Arc<Self>, lease: EngineLease) -> BoxedFuture<EngineResult<()>>;
 }
 
 impl<B: Backend> ReplicaBackend for B {
@@ -123,6 +140,26 @@ impl<B: Backend> ReplicaBackend for B {
 
     fn generate_op(self: Arc<Self>, lease: EngineLease, request: GenRequest) -> BoxedFuture<EngineResult<GenStream>> {
         Box::pin(async move { self.generate(lease, request).await })
+    }
+
+    fn health_op(self: Arc<Self>) -> BoxedFuture<EngineResult<Health>> {
+        Box::pin(async move { self.health().await })
+    }
+
+    fn slots_op(self: Arc<Self>) -> BoxedFuture<EngineResult<Vec<SlotRow>>> {
+        Box::pin(async move { self.slots().await })
+    }
+
+    fn metrics_op(self: Arc<Self>) -> BoxedFuture<EngineResult<Metrics>> {
+        Box::pin(async move { self.metrics().await })
+    }
+
+    fn answer_now_op(self: Arc<Self>, lease: EngineLease) -> BoxedFuture<EngineResult<()>> {
+        Box::pin(async move { self.answer_now(lease).await })
+    }
+
+    fn wrap_up_op(self: Arc<Self>, lease: EngineLease) -> BoxedFuture<EngineResult<()>> {
+        Box::pin(async move { self.wrap_up(lease).await })
     }
 }
 

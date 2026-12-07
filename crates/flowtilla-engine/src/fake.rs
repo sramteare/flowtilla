@@ -25,11 +25,11 @@ use std::time::Duration;
 use tokio::sync::Notify;
 
 use crate::backend::{
-    Backend, Exit, Generation, LaunchSpec, ParkCheck, ParkOutcome, Parked, Ready, SpawnReport, Spawned,
+    Backend, Exit, Generation, Health, LaunchSpec, ParkCheck, ParkOutcome, Parked, Ready, SpawnReport, Spawned,
 };
 use crate::capabilities::Capabilities;
 use crate::fake_api::{FakeLog, FaultInjector, FaultOp, Gate, LogEvent, GATE_WAIT_S};
-use crate::generate::{channel, FinishReason, GenRequest, GenStream, Lease};
+use crate::generate::{channel, FinishReason, GenRequest, GenStream, Lease, Timings, Usage};
 use crate::outcome::{EngineError, EngineResult, ShortCard};
 
 /// The configured behaviours of one [`FakeBackend`].
@@ -146,15 +146,7 @@ impl FakeBackend {
                 slots: 1,
                 max_context: 4096,
                 info: BTreeMap::new(),
-                capabilities: Capabilities {
-                    can_unload: true,
-                    can_park: false,
-                    can_sleep: false,
-                    can_vram: false,
-                    vision: false,
-                    memory_model: crate::capabilities::MemoryModel::Anonymous,
-                    multi_card: Vec::new(),
-                },
+                capabilities: Capabilities::new().with_can_unload(true),
                 weights_bytes: None,
                 fingerprint: format!("fake/{model}"),
                 death: None,
@@ -400,12 +392,14 @@ impl Backend for FakeBackend {
                     slots: cfg.slots,
                     max_context: cfg.max_context,
                     info: cfg.info.clone(),
+                    capabilities: None,
                 });
             }
             Ok(Ready {
                 slots: cfg.slots,
                 max_context: cfg.max_context,
                 info: cfg.info.clone(),
+                capabilities: None,
             })
         }
     }
@@ -709,6 +703,39 @@ impl Backend for FakeBackend {
         }
     }
 
+    /// The fake's health: `Ready` while it is up, `Failed` with its death note
+    /// once it has died, `Loading` before its first start (a fake has no
+    /// starting state of its own: `start` either comes up or fails).
+    fn health(&self) -> impl Future<Output = EngineResult<Health>> + Send {
+        let cfg = Arc::clone(&self.cfg);
+        let shared = Arc::clone(&self.shared);
+        async move {
+            let state = lock(&shared.state);
+            if state.up {
+                Ok(Health::Ready)
+            } else if state.dead {
+                Ok(Health::Failed(exit_note(&cfg)))
+            } else {
+                Ok(Health::Loading)
+            }
+        }
+    }
+
+    /// The fake tokenizes by bytes: each byte of the text is one token id
+    /// (the mock's byte tokenizer, `docs/design.md` §5.5).
+    fn tokenize(&self, text: &str) -> impl Future<Output = EngineResult<Vec<u32>>> + Send {
+        let ids: Vec<u32> = text.bytes().map(u32::from).collect();
+        std::future::ready(Ok(ids))
+    }
+
+    /// The fake detokenizes the inverse way: each id is one byte (an id past a
+    /// byte is NUL), and the bytes are the text with replacement, as the
+    /// engine's pipe is (`docs/design.md` §5.1).
+    fn detokenize(&self, tokens: &[u32]) -> impl Future<Output = EngineResult<String>> + Send {
+        let bytes: Vec<u8> = tokens.iter().map(|id| u8::try_from(*id).unwrap_or(0)).collect();
+        std::future::ready(Ok(String::from_utf8_lossy(&bytes).into_owned()))
+    }
+
     /// Python: the worker's wait for its child: the fake's `exited` resolves
     /// as soon as the process is gone (died by itself, killed, or ended),
     /// once per process; a new start makes the next call wait again.
@@ -787,6 +814,10 @@ impl Backend for FakeBackend {
                 }
                 let mut capped = false;
                 let mut stopped = false;
+                // The tokens the `Done` reports as `completion_tokens` (the
+                // Python's `DONE` line answers its own `generated` count,
+                // `serve/engine/process.py` L750).
+                let mut sent_tokens = 0_u32;
                 for (count, token) in tokens.iter().enumerate() {
                     if producer.cancelled() {
                         stopped = true;
@@ -809,6 +840,7 @@ impl Backend for FakeBackend {
                         stopped = true;
                         break;
                     }
+                    sent_tokens += 1;
                 }
                 let reason = if stopped {
                     FinishReason::Cancel
@@ -817,7 +849,18 @@ impl Backend for FakeBackend {
                 } else {
                     FinishReason::Stop
                 };
-                producer.done(reason);
+                // The fake reports no prompt tokens (it never counts a prompt)
+                // and no timings: the zeros of `Usage`/`Timings` stand for
+                // what an engine has not measured.
+                producer.done(
+                    reason,
+                    Usage {
+                        prompt_tokens: 0,
+                        completion_tokens: sent_tokens,
+                        cached_tokens: 0,
+                    },
+                    Timings::default(),
+                );
                 // Python: the generator's `finally`, which runs for every way
                 // out — the reply finished, the client went away, a `STOP`.
                 note_done(&running, &running_cfg, &running_log);
