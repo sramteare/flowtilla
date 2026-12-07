@@ -33,16 +33,26 @@
 //! | `PersistFailed` | `ram_store::on_persist_failed` (no pass) | R4.4 |
 //! | `KillRequested` | `load_path::on_kill_requested` | design §4.1 |
 //! | `Hw` | `choice::on_snapshot`, then `ram::on_snapshot` | R1.2, R1.3, R4.6 |
-//! | `Tick` | the core's op deadlines, `holds` (reap, pending), `park` (busy retry), `sleep` (idle), `ram` (the floor guard) | R2.3, R2.5, S7, F10, R4.8 |
+//! | `Tick` | `schedule` (the queue deadline), the core's op deadlines, `holds` (reap, pending), `park` (busy retry), `sleep` (idle), `ram` (the floor guard) | R2.3, R2.5, S7, F10, R4.8, design §8 |
 //!
 //! Every event but `Stop`, `Views` and `PersistFailed` ends with
-//! [`crate::schedule::pass`].
+//! [`crate::schedule::pass`]; those three end with [`crate::schedule::rearm`],
+//! which keeps the worker promised a wake-up without deciding anything.
 
 use std::time::Instant;
 
 use crate::core::state::Core;
 use crate::core::transitions::{replica_generation, replica_pid};
-use crate::core::types::{Effect, Event, Generation, OpId, OpKind, ReplicaState};
+use crate::core::types::{Effect, Event, Generation, OpId, OpKind, Outcome, ReplicaState};
+
+/// Why an op that ran out its deadline is reported as failed.
+///
+/// design.md §3.3 names the error `TimedOut`; the Core's [`Outcome`] has no
+/// such variant and one cannot be added here (the API answers every variant),
+/// so the overrun answers as [`Outcome::EngineStuck`]: the engine did not
+/// answer and could not be ended, which is the state the sweep moves its
+/// replica to when the bound ran out under a process.
+const OP_OVERRUN: &str = "the engine did not answer before its operation ran out its deadline";
 
 impl Core {
     /// One event in, the effects it needs out (`docs/design.md` §4.1).
@@ -137,6 +147,7 @@ impl Core {
                 effects.extend(crate::ram::on_snapshot(self, snapshot, now));
             }
             Event::Tick => {
+                effects.extend(crate::schedule::on_tick(self, now));
                 effects.extend(sweep_op_deadlines(self, now));
                 effects.extend(crate::holds::on_tick(self, now));
                 effects.extend(crate::park::on_tick(self, now));
@@ -146,6 +157,13 @@ impl Core {
         }
         if decides {
             effects.extend(crate::schedule::pass(self, now));
+        } else {
+            // An event that makes no decision still leaves the worker promised a
+            // wake-up: the beat is what re-arms a deadline that has already
+            // passed, so a report handled between the beat and its `Tick` does
+            // not leave the core holding a past deadline and nothing to replace
+            // it (invariant I7, `docs/design-rules-cards-ram.md` §6).
+            crate::schedule::rearm(self, now);
         }
         #[cfg(any(debug_assertions, test))]
         if let Err(violation) = crate::core::invariants::check_at(self, now) {
@@ -159,6 +177,14 @@ impl Core {
 /// carrying them, the actor is asked to kill the process and the run is logged
 /// (design.md §4.1: "Ops carry never-reused ids and deadlines").
 ///
+/// An overrun is also *reported*: the owner of the op's kind hears it as a
+/// failed [`Event::OpDone`], the delivery the actor's deadline timer makes
+/// (design.md §3.3), so the books the owner keeps move with it - the swap under
+/// way goes to [`crate::core::types::SwapPhase::Failing`], and a sleep op or a
+/// cache book goes with its owner. Leaving them where they were is what makes a
+/// later `Tick` find a swap pointing at a target that is no longer standing
+/// (the invariant `SwapTargetUnknown`, rule S2).
+///
 /// 12b owns supervision; this is the core's own bound on its op table, and it
 /// moves to the actor when 12b lands.
 fn sweep_op_deadlines(core: &mut Core, now: Instant) -> Vec<Effect> {
@@ -170,6 +196,10 @@ fn sweep_op_deadlines(core: &mut Core, now: Instant) -> Vec<Effect> {
         .collect();
     let mut effects = Vec::new();
     for op in expired {
+        // While the record is still in the table, so the owner can read it.
+        if let Some(kind) = core.ops.get(&op).map(|record| record.kind) {
+            effects.extend(deliver_overrun(core, op, kind, now));
+        }
         let Some(record) = core.ops.remove(&op) else {
             continue;
         };
@@ -197,4 +227,22 @@ fn sweep_op_deadlines(core: &mut Core, now: Instant) -> Vec<Effect> {
         });
     }
     effects
+}
+
+/// The failed `OpDone` an overran op is delivered as, to the owner its kind
+/// names - the same match [`Core::handle`] makes for a completion, so the owner
+/// cannot be reached by one path and not the other.
+fn deliver_overrun(core: &mut Core, op: OpId, kind: OpKind, now: Instant) -> Vec<Effect> {
+    match kind {
+        OpKind::Load | OpKind::Unload => crate::schedule::on_op_done(core, op, &Err(overrun()), now),
+        OpKind::Park | OpKind::Evict | OpKind::Wake => crate::park::on_op_done(core, op, Err(overrun()), now),
+        OpKind::Sleep | OpKind::WakeFromSleep => crate::sleep::on_op_done(core, op, Err(overrun()), now),
+    }
+}
+
+/// The error an op that ran out its deadline is reported with.
+fn overrun() -> Outcome {
+    Outcome::EngineStuck {
+        message: OP_OVERRUN.to_string(),
+    }
 }

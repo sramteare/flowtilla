@@ -27,8 +27,10 @@ pub use state::{hold_to, IllegalHoldMove};
 /// Owned by task 9a for the booking checks (rule R2.2) and task 9b for the
 /// states the drain moves through (`docs/plan.md` §6).
 pub fn on_reserve(core: &mut Core, reserve: &Reserve, now: Instant) -> Vec<Effect> {
-    // R1.9: end_choice for every pick whose placement touches freshly booked cards
-    // (`serve/router.py` L1012-1014): wired at integration.
+    // R1.9 is wired inside the booking, not here: `book` knows which cards are
+    // fresh, and `booking::end_picks` ends every pick whose placement touches
+    // one through `choice::end_choice` (`serve/router.py` L1012-1014). A pick
+    // on a held card therefore cannot outlive the reserve that took it.
     booking::reserve(core, reserve, now)
 }
 

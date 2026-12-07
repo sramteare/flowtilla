@@ -22,12 +22,16 @@ use std::time::Instant;
 use flowtilla_hw::hardware::{CardReading, Snapshot};
 use flowtilla_router::bounds::{QUEUE_DEADLINE, WORKER_BACKOFF_S};
 use flowtilla_router::choice::{self, Reason};
-use flowtilla_router::core::state::{Config, Core, Model, Placement, Replica};
+use flowtilla_router::core::state::{Config, Core, Placement};
 use flowtilla_router::core::types::{
-    Effect, Event, Hold, HoldId, HoldState, ModelId, Need, PlacementId, ReplicaId, ReplicaState, Turn, TurnId,
-    TurnKind, TurnState,
+    Effect, Event, Hold, HoldId, HoldState, ModelId, PlacementId, ReplicaId, ReplicaState, Turn, TurnId, TurnKind,
+    TurnState,
 };
 use flowtilla_router::driver::Driver;
+
+mod common;
+
+use common::{cold_replica, registered_model};
 
 /// A GiB in MiB, as the Python's `10 * 1024` free MiB figures read.
 const GIB: u64 = 1024;
@@ -103,19 +107,7 @@ fn plain(driver: &mut Driver, name: &str, card: u32) -> ModelId {
     let core = driver.core_mut();
     let model = core.next_model();
     let replica = cold_replica(core, model, Some(BTreeSet::from([card])));
-    core.models.insert(
-        model,
-        Model {
-            name: name.to_string(),
-            replicas: vec![replica],
-            pool: false,
-            placements: Vec::new(),
-            active: None,
-            external_sleep: false,
-            last_request_at: None,
-        },
-    );
-    model
+    registered_model(core, name, model, vec![replica], Vec::new())
 }
 
 /// A model wired the way `Base.placed` wires it: one placement per card set, in
@@ -138,35 +130,8 @@ fn placed(driver: &mut Driver, name: &str, cards: &[&[u32]], groups: Option<&[us
         );
         placements.push(placement);
     }
-    core.models.insert(
-        model,
-        Model {
-            name: name.to_string(),
-            replicas: vec![replica],
-            pool: false,
-            placements,
-            active: None,
-            external_sleep: false,
-            last_request_at: None,
-        },
-    );
+    registered_model(core, name, model, vec![replica], placements);
     (model, placements_for(driver.core(), model))
-}
-
-/// A replica of `model` with nothing running on it.
-fn cold_replica(core: &mut Core, model: ModelId, cards: Option<BTreeSet<u32>>) -> ReplicaId {
-    let replica = core.next_replica();
-    core.replicas.insert(
-        replica,
-        Replica {
-            model,
-            state: ReplicaState::Cold,
-            ram_need: Need::Unmeasured,
-            size_bytes: None,
-            cards,
-        },
-    );
-    replica
 }
 
 /// The model's placements, in the order it was written.
@@ -820,6 +785,16 @@ fn queued(driver: &mut Driver, model: ModelId) -> TurnId {
     queued_turn(driver.core_mut(), model, TurnKind::Request, now)
 }
 
+/// A turn's state while it waits for its place (T1): it took its place at `now`
+/// and gives up `QUEUE_DEADLINE` after it - the bound the Python does not have,
+/// which waits until the client leaves (design.md §8, M6).
+fn queued_at(now: Instant) -> TurnState {
+    TurnState::Queued {
+        at: now,
+        deadline: now + QUEUE_DEADLINE,
+    }
+}
+
 /// A turn of `kind` queued for `model` at `now`, in the table and in the queue,
 /// with the core's next deadline armed so the queue has a worker (I7).
 fn queued_turn(core: &mut Core, model: ModelId, kind: TurnKind, now: Instant) -> TurnId {
@@ -831,10 +806,7 @@ fn queued_turn(core: &mut Core, model: ModelId, kind: TurnKind, now: Instant) ->
             kind,
             holds: false,
             own_generation: false,
-            state: TurnState::Queued {
-                at: now,
-                deadline: now + QUEUE_DEADLINE,
-            },
+            state: queued_at(now),
             error: None,
             session: None,
             prefix: String::new(),

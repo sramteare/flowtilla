@@ -601,3 +601,24 @@ fn an_estimate_is_made_only_from_readable_inputs() {
     let effects = driver.step(Event::Hw(snapshot(vec![card(0, 98_000)], Some(80_000))));
     assert!(effects.is_empty(), "{effects:?}");
 }
+
+/// The estimate sums the cards' TOTAL VRAM without wrapping: a MiB figure that
+/// wrapped would read as a small one and the estimate would claim room the
+/// machine does not have, where a saturated one floors the estimate at 0 - the
+/// safe side of a figure that is "a lower bound, a logged figure, never a
+/// refusal" (rule R4.5).
+///
+/// Python: adapted: `_estimate_need` (`serve/router.py`) sums the cards' total
+/// VRAM. The figures are past what any machine has, so what is pinned is the
+/// bound of the sum and not a reading NVML could give.
+#[test]
+fn an_estimate_sums_the_cards_total_vram_without_wrapping() {
+    let mut driver = Driver::new(Config::default());
+    let (_model, replica) = model_plain(&mut driver, "G", Some(150_000 << 20), Some(vec![0, 1]));
+    let snap = snapshot(vec![card(0, u64::MAX), card(1, 1)], Some(80_000));
+    assert_eq!(
+        ram::estimate_need(driver.core(), replica, &snap),
+        Some(0),
+        "the sum saturated, so the estimate is floored at 0 instead of claiming the whole pack"
+    );
+}

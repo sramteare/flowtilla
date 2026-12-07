@@ -22,6 +22,7 @@ use std::time::Instant;
 use flowtilla_hw::hardware::PidIdentity;
 
 use crate::bounds::QUEUE_DEADLINE;
+use crate::choice;
 use crate::core::state::{Core, PendingReply, Replica};
 use crate::core::types::{
     Card, Effect, Hold, HoldId, HoldState, ModelId, ReplicaState, Reply, Reserve, ReserveAnswer, Turn, TurnId,
@@ -390,7 +391,10 @@ fn book(
 }
 
 /// A card of its pick is held: the model picks again (rule R1.9, R2.2 step 10;
-/// the re-pick itself is the scheduling run's).
+/// the re-pick itself is the scheduling run's). Every pick whose placement
+/// touches a freshly booked card ends through R1.9's one setter
+/// ([`crate::choice::end_choice`]), so a pick cannot outlive the card it chose
+/// (`serve/router.py` L1012-1014).
 fn end_picks(core: &mut Core, fresh: &BTreeSet<Card>) {
     let keep: Vec<(ModelId, bool)> = core
         .choice
@@ -406,7 +410,7 @@ fn end_picks(core: &mut Core, fresh: &BTreeSet<Card>) {
         .collect();
     for (model, untouched) in keep {
         if !untouched {
-            core.choice.remove(&model);
+            choice::end_choice(core, model);
         }
     }
 }

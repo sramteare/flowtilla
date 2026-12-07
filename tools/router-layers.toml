@@ -54,7 +54,10 @@ placements = ["core", "bounds"]
 holds = ["core", "bounds", "holds"]
 # `holds` split into submodules (task 9a, the file grew past 400 lines); a
 # submodule reaches the core, the bounds and its siblings, and nothing else.
-"holds::booking" = ["core", "bounds", "holds"]
+# `holds::booking` also reaches `choice`: R2.2 step 10 ends every pick whose
+# placement touches a freshly booked card through R1.9's one setter
+# (`choice::end_choice`), so the pick cannot outlive the card it chose.
+"holds::booking" = ["core", "bounds", "holds", "choice"]
 "holds::release" = ["core", "holds"]
 "holds::reply" = ["core", "bounds", "holds"]
 "holds::state" = ["core", "holds"]

@@ -17,18 +17,23 @@
     clippy::doc_markdown,
     clippy::expect_used,
     clippy::too_many_lines,
+    clippy::unchecked_time_subtraction,
     clippy::unwrap_used
 )]
 
 use std::time::Duration;
 
 use flowtilla_router::bounds;
-use flowtilla_router::core::state::{Config, Model, Replica};
+use flowtilla_router::core::state::Config;
 use flowtilla_router::core::types::{
-    Effect, Event, Join, LoadKind, ModelId, Need, OpKind, Outcome, ReplicaId, ReplicaState, Reply, SwapPhase, TurnId,
+    Effect, Event, Join, LoadKind, ModelId, OpKind, Outcome, ReplicaId, ReplicaState, Reply, SwapPhase, TurnId,
     TurnState,
 };
 use flowtilla_router::driver::Driver;
+
+mod common;
+
+use common::{cold_replica, registered_model};
 
 /// A driver over a new core: the router's own defaults, co-resident off (T3).
 fn driver() -> Driver {
@@ -39,30 +44,8 @@ fn driver() -> Driver {
 /// registry leaves a model that has not loaded.
 fn cold(driver: &mut Driver, name: &str) -> ModelId {
     let model = driver.core_mut().next_model();
-    let replica = driver.core_mut().next_replica();
-    driver.core_mut().replicas.insert(
-        replica,
-        Replica {
-            model,
-            state: ReplicaState::Cold,
-            ram_need: Need::Unmeasured,
-            size_bytes: None,
-            cards: None,
-        },
-    );
-    driver.core_mut().models.insert(
-        model,
-        Model {
-            name: name.to_string(),
-            replicas: vec![replica],
-            pool: false,
-            placements: Vec::new(),
-            active: None,
-            external_sleep: false,
-            last_request_at: None,
-        },
-    );
-    model
+    let replica = cold_replica(driver.core_mut(), model, None);
+    registered_model(driver.core_mut(), name, model, vec![replica], Vec::new())
 }
 
 /// A model whose engine is loaded and that is `current` and resident (T12):
@@ -794,6 +777,136 @@ fn the_swaps_opening_op_is_registered_with_its_deadline() {
             ReplicaState::Unloading { op: carried, .. } if carried == op
         ),
         "the old's engine carries the opening op"
+    );
+    driver.assert_invariants();
+}
+
+/// N1: an op that ran out its bound is delivered to its owner as a failed
+/// `OpDone`, so the swap it belongs to moves to `Failing` and its books move
+/// with it, instead of the sweep leaving the swap pointing at a target that is
+/// no longer standing (design.md §3.3: an overrun is `OpDone { Err(TimedOut) }`
+/// and "the model goes to a state whose exit is a hard kill"; rule S2's
+/// invariant `SwapTargetUnknown`).
+///
+/// Python: adapted: the swap's exception path (`serve/router.py` L1497-1523),
+/// which at Core level is reached by the op's deadline running out rather than
+/// by an error the engine raised.
+#[test]
+fn an_op_that_ran_out_its_deadline_fails_the_swap_it_belongs_to() {
+    let mut driver = driver();
+    let a = loaded(&mut driver, "A");
+    let b = cold(&mut driver, "B");
+    let first = driver.join(a);
+    let _waiting = driver.join(b);
+    ended(&mut driver, first);
+    let swap = driver.core().swap.as_ref().expect("the swap");
+    assert_eq!(swap.target, b, "the swap is to B");
+    assert_eq!(swap.olds, vec![a], "A is the old being ended");
+    assert!(!driver.core().ops.is_empty(), "the swap opened ops");
+    // The actor never answers: every op the swap opened runs out its bound.
+    let passed = driver.now() - Duration::from_secs(1);
+    for record in driver.core_mut().ops.values_mut() {
+        record.deadline = passed;
+    }
+    driver.advance_to_next_deadline();
+    assert!(
+        matches!(
+            driver.core().swap.as_ref().map(|swap| &swap.phase),
+            Some(SwapPhase::Failing { .. })
+        ),
+        "the swap is failing and keeps its error, not gone: {:?}",
+        driver.core().swap
+    );
+    assert_eq!(driver.core().ops.len(), 0, "the ops ran out and were swept");
+    driver.assert_invariants();
+}
+
+/// N2: an event that makes no decision still leaves the worker promised a wake
+/// -up. A report arriving between the beat and its `Tick` used to leave the core
+/// holding a deadline that had already passed and nothing to re-arm it, which
+/// the clock-bound invariant reads as a worker that will never be woken again
+/// (I7, `docs/design-rules-cards-ram.md` §6: "not stopping and queue non-empty
+/// ⇒ the worker is alive").
+///
+/// Python: adapted: the timer vs channel race of design.md §3.3 - the actor's
+/// deadline timer and the unbounded report channel are two paths into the actor,
+/// and a report can be handled before the tick the timer already fired.
+#[test]
+fn n2_a_report_between_the_beat_and_its_tick_leaves_no_stale_deadline() {
+    let mut driver = driver();
+    let a = loaded(&mut driver, "A");
+    let b = cold(&mut driver, "B");
+    let _running = driver.join(a);
+    let _waiting = driver.join(b);
+    assert_eq!(queued(&driver), vec![b], "B's turn waits on a running A");
+    assert!(
+        driver.core().swap.is_none() && driver.core().ops.is_empty(),
+        "nothing is under way, so the clock-bound invariant is watching"
+    );
+    // The clock runs past the beat before the beat's Tick is delivered.
+    driver.core_mut().next_deadline = Some(driver.now() - Duration::from_secs(1));
+    // A `PersistFailed` makes no decision (R4.4), so the pass does not run for
+    // it and nothing re-arms the beat but the event itself.
+    driver.step(Event::PersistFailed {
+        reason: "the ledger will not write".to_string(),
+    });
+    driver.assert_invariants();
+}
+
+/// N3: the queue deadline is the core's own bound on a turn that never takes its
+/// place (design.md §8, M6: "A queue deadline (30 min default) where the Python
+/// waits until the client leaves"). It joins the beat as the soonest thing the
+/// core waits for, so the actor is promised the `Tick` that falls on it, and
+/// that `Tick` fails the turn instead of leaving it `Queued` for ever.
+///
+/// Python: adapted: there is no queue deadline to port - `wait(turn, timeout)`
+/// (`serve/router.py` L732-738) returns without an error and the handler loops
+/// until the client hangs up - so the outcome is the one the API already answers
+/// a turn it cannot serve with: `GpuBusy`, 503 `server_error`
+/// (`handler.py:872-873`), the same refusal the scheduler answers at once with
+/// where a load cannot start (R1.10/F6).
+#[test]
+fn n3_a_queued_turn_that_ran_out_its_deadline_is_failed_by_a_tick() {
+    let mut driver = driver();
+    let a = loaded(&mut driver, "A");
+    let b = cold(&mut driver, "B");
+    let _running = driver.join(a);
+    let waiting = driver.join(b);
+    assert_eq!(queued(&driver), vec![b], "B's turn waits on a running A");
+    // The turn gives up sooner than the beat, so the queue deadline is the
+    // soonest thing the core is waiting for.
+    let sooner = driver.now() + Duration::from_millis(10);
+    {
+        let turn = driver.core_mut().turns.get_mut(&waiting).expect("the turn");
+        if let TurnState::Queued { deadline, .. } = &mut turn.state {
+            *deadline = sooner;
+        }
+    }
+    // A Tick before it runs out expires nothing and arms the soonest deadline.
+    driver.step(Event::Tick);
+    assert_eq!(
+        driver.core().next_deadline,
+        Some(sooner),
+        "the queue deadline is the one the core promises"
+    );
+    // The Tick that falls on it fails the turn and takes it out of the queue.
+    let effects = driver.advance_to_next_deadline();
+    assert!(
+        matches!(
+            driver.core().turns.get(&waiting).map(|turn| &turn.state),
+            Some(TurnState::Failed)
+        ),
+        "the turn gave up its place: {:?}",
+        driver.core().turns.get(&waiting)
+    );
+    assert!(queued(&driver).is_empty(), "and it left the queue");
+    let failed = fails(&effects);
+    assert_eq!(failed.len(), 1, "{effects:?}");
+    assert_eq!(failed[0].0, waiting, "the turn that gave up is answered");
+    assert!(
+        matches!(failed[0].1, Outcome::GpuBusy { .. }),
+        "a turn the router could not serve is answered 503: {:?}",
+        failed[0].1
     );
     driver.assert_invariants();
 }

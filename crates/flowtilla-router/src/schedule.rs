@@ -30,6 +30,17 @@ const STOPPING: &str = "the server is stopping";
 /// held (T2 step 2, E1): `serve/router.py` L711-712.
 const GPU_CONTROL_HELD: &str = "GPU control is held; POST /wake before using the model";
 
+/// The message a turn that waited past its queue deadline is failed with.
+///
+/// design.md §8 lists the queue deadline as a deliberate change from the Python,
+/// which waits until the client leaves (`wait(turn, timeout)`,
+/// `serve/router.py` L732-738, returns without an error), so there is no Python
+/// message to carry. The turn is answered the way the API already answers a turn
+/// the router cannot serve: `GpuBusy` -> 503 `server_error`
+/// (`handler.py:872-873`), the same refusal the scheduler answers at once with
+/// where a load cannot start (R1.10/F6).
+const QUEUE_GAVE_UP: &str = "the request waited past its queue deadline";
+
 /// The model a tombstone names when the report came before the model was ever
 /// known: ids are never reused and every counter starts at 1, so 0 is no model.
 const UNKNOWN_MODEL: ModelId = ModelId(0);
@@ -93,7 +104,10 @@ pub fn on_join(core: &mut Core, join: &Join, now: Instant) -> Vec<Effect> {
         }
     }
     core.queue.push_back(join.turn);
-    schedule(core, now)
+    // The worker pass is `crate::core::dispatch`'s to run, once per event
+    // (`schedule::pass`): running it here as well would decide twice on one
+    // event, the second run against the state the first one left.
+    Vec::new()
 }
 
 /// A turn leaves, before or after its grant (rule T11): the counters move, a
@@ -166,7 +180,9 @@ pub fn on_leave(core: &mut Core, turn: TurnId, now: Instant) -> Vec<Effect> {
         choice::end_choice(core, model);
     }
     record(core, turn, now, model, kind);
-    schedule(core, now)
+    // As in `on_join`: the pass is dispatch's, once per event, and every path
+    // that reaches here is an event dispatch runs it after.
+    Vec::new()
 }
 
 /// A turn the handler never submitted: its place goes and nothing is counted
@@ -230,9 +246,18 @@ pub fn on_stop(core: &mut Core, _now: Instant) -> Vec<Effect> {
 pub fn on_op_done(core: &mut Core, op: OpId, result: &Result<OpResult, Outcome>, _now: Instant) -> Vec<Effect> {
     // `crate::core::dispatch` only calls this for an op the table still holds; a
     // stale completion is logged and ignored there.
-    let Some(record) = core.ops.get(&op) else {
+    let Some(record) = core.ops.get(&op).cloned() else {
         return Vec::new();
     };
+    // S1's exception path: an op of the swap under way that failed takes the
+    // swap with it, and the swap keeps the error so F1 can fail the batch with
+    // it once the cleanup is done (task 5e). An op that ran out its deadline
+    // arrives here the same way - `crate::core::dispatch`'s sweep delivers it as
+    // a failed `OpDone` - which is what keeps a swap from being left pointing at
+    // a target that is no longer standing (the invariant `SwapTargetUnknown`).
+    if let Err(error) = result {
+        fail_swap(core, record.target, error);
+    }
     if record.kind != OpKind::Load {
         // R1.9: end_choice here (task 5b) - the swap's Unload phase and its
         // failure path own the olds' and the target's picks as it moves them.
@@ -272,6 +297,31 @@ pub fn on_op_done(core: &mut Core, op: OpId, result: &Result<OpResult, Outcome>,
             | OpResult::Already,
         ) => Vec::new(),
     }
+}
+
+/// The swap under way goes to [`SwapPhase::Failing`] when an op of it failed
+/// (S1's exception path, `serve/router.py` L1497-1523). The error is kept so F1
+/// can fail the batch with it once the cleanup is done (task 5e), and the swap
+/// stays `Failing` rather than being dropped: its olds and its target are still
+/// standing until that cleanup runs, and the worker pass makes no decision while
+/// a swap is under way (T13's preamble).
+///
+/// An op belongs to the swap when it runs on the target's engine or on one of
+/// the olds'; an op of no swap under way fails nothing here.
+fn fail_swap(core: &mut Core, target: ReplicaId, error: &Outcome) {
+    let Some(model) = core.replicas.get(&target).map(|entry| entry.model) else {
+        return;
+    };
+    let Some(swap) = &mut core.swap else {
+        return;
+    };
+    if swap.target != model && !swap.olds.contains(&model) {
+        return;
+    }
+    if matches!(swap.phase, SwapPhase::Failing { .. }) {
+        return;
+    }
+    swap.phase = SwapPhase::Failing { error: error.clone() };
 }
 
 /// A request ended and the engine released it (rule T11): the turn leaves, but
@@ -536,6 +586,17 @@ fn start_swap(core: &mut Core, head: ModelId, now: Instant, effects: &mut Vec<Ef
     let Some(replica) = replica else {
         return;
     };
+    // R1.8 / S1 step 3: a swap needs an engine on both sides - one to end on the
+    // old and one to load on the head. A head that is not resident and has no
+    // engine cannot be swapped to, and opening the swap anyway leaves a target
+    // that is neither resident nor carrying an op, which is exactly what the
+    // invariant `SwapTargetUnknown` refuses. A hold's fresh model is that head:
+    // `holds`' booking queues its preload turn (R2.3) before the drain (task
+    // 9b) has given it an engine, so no swap opens and the turn waits in the
+    // queue rather than opening a load nothing can run.
+    if !core.residents.contains(&head) && first_replica(core, head).is_none() {
+        return;
+    }
     let op = core.next_op();
     let has_olds = !olds.is_empty();
     let phase = if has_olds {
@@ -737,6 +798,40 @@ fn first_replica(core: &Core, model: ModelId) -> Option<ReplicaId> {
     core.models.get(&model)?.replicas.first().copied()
 }
 
+/// The core's `Tick` half of the schedule (design.md §8, M6): a queued turn
+/// whose queue deadline has passed gives up its place and is answered failed.
+///
+/// The Python has no such bound - `wait(turn, timeout)`
+/// (`serve/router.py` L732-738) returns without an error and the handler loops
+/// until the client hangs up - so this is the core's own, and the turn is
+/// answered the way the API answers a turn the router cannot serve
+/// ([`QUEUE_GAVE_UP`]). A turn that gave up is spent: it leaves the queue and is
+/// recorded failed once, as a refusal of a batch that cannot start is (F4).
+pub fn on_tick(core: &mut Core, now: Instant) -> Vec<Effect> {
+    let expired: Vec<TurnId> = core
+        .queue
+        .iter()
+        .copied()
+        .filter(|turn| match core.turns.get(turn) {
+            Some(entry) => matches!(&entry.state, TurnState::Queued { deadline, .. } if *deadline <= now),
+            None => false,
+        })
+        .collect();
+    let mut effects = Vec::new();
+    for turn in expired {
+        core.queue.retain(|kept| *kept != turn);
+        let error = Outcome::GpuBusy {
+            message: QUEUE_GAVE_UP.to_string(),
+        };
+        if let Some(entry) = core.turns.get_mut(&turn) {
+            entry.state = TurnState::Failed;
+            entry.error = Some(error.clone());
+        }
+        effects.push(Effect::Reply(Reply::Failed { turn, error }));
+    }
+    effects
+}
+
 /// Arm the worker's beat (invariant I7): a non-empty queue with nothing under
 /// way must have a deadline, or the actor never sends the `Tick` that re-runs
 /// the pass.
@@ -746,17 +841,46 @@ fn first_replica(core: &Core, model: ModelId) -> Option<ReplicaId> {
 /// unbounded otherwise; the Rust core has no thread to wait on, so "the worker
 /// is alive" (design.md §4.1, invariant I7) is a deadline, armed at the same
 /// bound.
+///
+/// A queued turn's own queue deadline (design.md §8, M6) joins the beat as the
+/// soonest of the two, so the actor is promised the `Tick` that falls on it
+/// rather than only the beat's. A deadline that has already passed is left to
+/// the `Tick` that expires it instead of being armed here: arming a past one is
+/// what the clock-bound invariant reads as a worker that is never woken.
 fn beat(core: &mut Core, now: Instant) {
     if core.queue.is_empty() {
         return;
     }
-    let soonest = now + HOLD_BEAT_S;
+    let bound = now + HOLD_BEAT_S;
+    let soonest = core
+        .queue
+        .iter()
+        .filter_map(|turn| core.turns.get(turn))
+        .filter_map(|turn| match &turn.state {
+            TurnState::Queued { deadline, .. } if *deadline > now => Some(*deadline),
+            TurnState::Queued { .. } | TurnState::Running { .. } | TurnState::Failed | TurnState::Left => None,
+        })
+        .min()
+        .map_or(bound, |at| at.min(bound));
     core.next_deadline = Some(match core.next_deadline {
         // A deadline that has already passed will never come (design.md §4.1,
         // M9): the beat re-arms instead of keeping it.
         Some(at) if at > now => at.min(soonest),
         _ => soonest,
     });
+}
+
+/// Keep the worker promised a wake-up after an event that makes no decision.
+///
+/// [`pass`] does not run for `Stop`, `Views` and `PersistFailed`, and the beat
+/// is what re-arms a deadline that has already passed; without this a report
+/// handled between the beat and its `Tick` would leave the core holding a
+/// deadline in the past and nothing to replace it, which the clock-bound
+/// invariant reads as a worker that is never woken again (I7,
+/// `docs/design-rules-cards-ram.md` §6: "not stopping and queue non-empty ⇒ the
+/// worker is alive").
+pub fn rearm(core: &mut Core, now: Instant) {
+    beat(core, now);
 }
 
 /// A spent turn's id: the tombstone that says so, so a report naming it later
