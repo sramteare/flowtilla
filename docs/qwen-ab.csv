@@ -55,3 +55,4 @@ p1-14,qwen3.8-flash-next,default,new,~1500,2,~55,y,0,0,0,1,0,0,n,"fuzz; found 2 
 p1-HS,qwen4-35b-a3b,high,port,~316,4,~35,y,0,0,0,0,0,0,n,"per-model request history + sampler card list; clean merge"
 p1-14fix,qwen3.8-flash-next,default,fix,~210,2,~25,y,0,0,0,1,0,0,n,"fuzz VramReserve arm + booking stamp fix; regression tests proven to fail on the old booking.rs; found+reported a pre-existing seed-2824 invariant break outside scope"
 p1-cards,qwen4-35b-a3b,high,fix,~280,6,~40,y,0,0,0,1,0,0,n,"holds review items 1,3,4,5; all plants caught; real Python names; residual: unkeyed Reserved reply still falls back to the current command (LOW, folded into holds-pid)"
+p1-chat,qwen3.8-flash-next,default,fix,~1000,9,~25,y,0,0,0,0,0,0,n,"chat review items 1-5; all plants proven; terminal slot beside the channel; fake yields per token; real Python names checked by Claude"

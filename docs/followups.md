@@ -33,3 +33,4 @@ LOW review findings that did not block a commit. Newest first.
 - fuzz.rs allows clippy::wildcard_enum_match_arm (a workspace deny) and 13 other lints at file level: narrow to the lines that need them.
 - 14fix: unstamp clears a hold that held the same unverified pid before the booking (prior stamp lost) — LOW
 - fuzz seed 2824 (overlap exposure on in fuzz.rs reserve()): RunningTurnNotResident in park/evict path, pre-existing (14fix report) — MEDIUM, goes to the sched run or a later fuzz round
+- chat collect path (pre-existing): a client that disconnects drops the handler future before request_ended / unsubmitted run; if hyper drops it, the turn leaks. Needs a drop-guard (an end-of-turn guard owned by the request) + a disconnect test — MEDIUM, verify first

@@ -16,8 +16,8 @@ identical:
 
 | status | tests |
 | --- | --- |
-| ported | 221 |
-| adapted | 209 |
+| ported | 222 |
+| adapted | 208 |
 | deferred | 42 |
 | missing | 0 |
 | **total** | **472** |
@@ -32,7 +32,7 @@ identical:
 | test_parallel.py | 1 | 2 | 5 | 0 | 8 |
 | test_parking.py | 25 | 21 | 0 | 0 | 46 |
 | test_restart_waiters.py | 1 | 4 | 6 | 0 | 11 |
-| test_router.py | 112 | 115 | 3 | 0 | 230 |
+| test_router.py | 113 | 114 | 3 | 0 | 230 |
 | test_router_fuzz.py | 0 | 0 | 2 | 0 | 2 |
 | test_server.py | 3 | 6 | 5 | 0 | 14 |
 | test_shape_drop.py | 0 | 4 | 0 | 0 | 4 |
@@ -58,11 +58,14 @@ union. Each needs a human (they are not rows of the table).
 - `test_config.py::Placements::test_a_placement_keeps_the_entry` (crates/flowtilla-config/tests/placements_entry.rs::test_a_placement_keeps_the_entries_other_options)
 - `test_parallel.py::ParallelService::test_the_session_header_pins_the_replica` (crates/flowtilla-server/tests/chat.rs::the_session_header_pins_the_replica_of_a_pool)
 - `test_router.py::Swaps::test_a_reply_that_ignores_a_stop` (crates/flowtilla-engine/src/outcome.rs::Stuck)
+- `test_router.py::Turns::test_a_reply_comes_back_as_the_answer` (crates/flowtilla-server/tests/chat.rs::a_hundred_token_reply_is_whole_when_collected)
 - `test_router.py::Turns::test_a_reply_comes_back_as_the_answer` (crates/flowtilla-server/tests/chat.rs::a_reply_comes_back_as_the_answer)
 - `test_router.py::Turns::test_a_reply_that_reaches_its_cap_keeps_length` (crates/flowtilla-engine/tests/generate.rs::a_cap_cuts_the_reply_and_says_length)
 - `test_router.py::Turns::test_a_reply_that_reaches_its_cap_keeps_length` (crates/flowtilla-server/tests/chat.rs::a_reply_that_reaches_its_cap_keeps_length)
 - `test_router.py::Turns::test_a_stream_answers_chunk_by_chunk` (crates/flowtilla-server/tests/chat.rs::a_stream_answers_chunk_by_chunk)
 - `test_router.py::Turns::test_an_unknown_model_is_a_404` (crates/flowtilla-server/tests/chat.rs::an_unknown_model_is_a_404)
+- `test_server.py::MaxTokens::test_explicit_budget_is_honoured` (crates/flowtilla-server/tests/chat.rs::explicit_budget_is_honoured)
+- `test_server.py::MaxTokens::test_unset_budget_is_the_rest_of_the_context` (crates/flowtilla-server/tests/chat.rs::unset_budget_is_the_rest_of_the_context)
 - `test_server.py::SharingTheGpu::test_min_free_vram_waits_for_memory_being_given_back` (crates/flowtilla-router/tests/load_path.rs::min_free_vram_waits_for_memory_being_given_back)
 - `test_sleep_control.py::SleepControlTests::test_sleep_blocks_new_requests_and_wake_loads_first` (crates/flowtilla-router/tests/sleep_control.rs::sleep_blocks_new_requests_and_wake_loads_first)
 
