@@ -39,10 +39,11 @@ pub const PLACEHOLDERS: &[&str] = &[
 ];
 
 /// The keys a profile object may carry, in the order a refusal names them.
-const PROFILE_KEYS: [&str; 10] = [
+const PROFILE_KEYS: [&str; 11] = [
     "name",
     "argv",
     "env",
+    "cwd",
     "health",
     "slots",
     "metrics",
@@ -196,6 +197,14 @@ pub struct EngineProfile {
     /// The child's environment, as (name, value) pairs in the order written; the
     /// values may carry the same placeholders.
     pub env: Vec<(String, String)>,
+    /// The working directory the child starts in, `None` when the profile writes
+    /// none (the launcher is then found on PATH). A path takes no placeholders:
+    /// a `{...}` span in it is a refusal.
+    ///
+    /// Python: no counterpart — `serve/` drives Basalt alone and in code
+    /// (`docs/design.md` §5.6: Maya runs `python maya.py` from its checkout, so
+    /// a config profile names the checkout).
+    pub cwd: Option<String>,
     /// Where the engine answers while it loads.
     pub health: HealthProbe,
     /// Where the engine's slot rows are, `None` when it serves none.
@@ -287,6 +296,7 @@ fn parse_profile(here: &str, value: &Value) -> Result<EngineProfile, String> {
     let name = text_at(&format!("{here}.name"), given.get("name"))?;
     let argv = argv_words(here, given.get("argv"))?;
     let env = env_pairs(here, given.get("env"))?;
+    let cwd = cwd_at(here, given.get("cwd"))?;
     let health = health_at(here, given.get("health"))?;
     let slots = endpoint_at(here, "slots", given.get("slots"))?;
     let metrics = endpoint_at(here, "metrics", given.get("metrics"))?;
@@ -301,6 +311,7 @@ fn parse_profile(here: &str, value: &Value) -> Result<EngineProfile, String> {
         name,
         argv,
         env,
+        cwd,
         health,
         slots,
         metrics,
@@ -335,6 +346,35 @@ fn env_pairs(here: &str, value: Option<&Value>) -> Result<Vec<(String, String)>,
         check_placeholders(&format!("{at}[{index}][1]"), word)?;
     }
     Ok(pairs)
+}
+
+/// A profile's "cwd": the working directory the child starts in, `None` when the
+/// profile writes none. A path takes no placeholders: a `{...}` span in it is a
+/// refusal naming the key.
+fn cwd_at(here: &str, value: Option<&Value>) -> Result<Option<String>, String> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let at = format!("{here}.cwd");
+    let path = string_at(&at, Some(value))?;
+    check_no_placeholder(&at, &path)?;
+    Ok(Some(path))
+}
+
+/// Refuse a `{...}` span in a path: a cwd takes no placeholders. A `{` with no
+/// `}` after it is a brace, not a placeholder, and is left alone, as
+/// `check_placeholders` leaves it.
+fn check_no_placeholder(at: &str, path: &str) -> Result<(), String> {
+    let Some(open) = path.find('{') else {
+        return Ok(());
+    };
+    let Some(close) = path[open..].find('}') else {
+        return Ok(());
+    };
+    let name = &path[open + 1..open + close];
+    Err(format!(
+        "{at}: unknown placeholder '{{{name}}}' (a path takes no placeholders)"
+    ))
 }
 
 /// A profile's "health": where the engine answers while it loads, and what ends

@@ -387,6 +387,7 @@ launch word needs as data (`--tensor-parallel-size {n_cards}` on vLLM, `--tp-siz
     "argv": ["llama-server", "--model", "{model_path}", "--port", "{port}", "--alias", "{alias}",
              "--tensor-split", "{shares}"],
    "env": [["CUDA_VISIBLE_DEVICES", "{cards}"], ["LLAMA_ARG_NGL", "{free_vram_mib}"]],
+   "cwd": "/opt/llama.cpp",
    "health": {"path": "/health", "loading_status": [503], "ready_status": 200},
    "slots": {"path": "/slots", "format": "llama_server_json"},
    "metrics": {"path": "/metrics", "format": "prometheus_text"},
@@ -398,8 +399,8 @@ launch word needs as data (`--tensor-parallel-size {n_cards}` on vLLM, `--tp-siz
  "models": [{"model": "m.basalt", "alias": "L", "backend": "openai_child", "profile": "llama"}]}
 ```
 
-`name`, `argv`, `env`, `health`, `stop` and `caps` are required; `slots`, `metrics`, `sleep` and `card_index`
-default to none, none, none and `"nvml"`. `"profiles"` is a **list** of profile objects, each carrying its own
+`name`, `argv`, `env`, `health`, `stop` and `caps` are required; `slots`, `metrics`, `sleep`, `cwd` and `card_index`
+default to none, none, none, none and `"nvml"`. `"profiles"` is a **list** of profile objects, each carrying its own
 `"name"` once — an object would make the user write the name twice (outer key and inner `"name"`), and the two
 could silently disagree. The profile is found by that `"name"`, which is the word a model entry's `"profile"`
 names, and a refusal names the profile by its place in the list (`profiles[0].argv`). A model entry with no
@@ -411,8 +412,9 @@ The refusals, each naming the location first as `serve/config.py` does:
 | refused | message |
 | --- | --- |
 | a `"profiles"` that is not a list | `"profiles": expected a list of profiles` |
-| a key that is not a profile setting | `profiles[<index>].<bad>: not a profile setting (name, argv, env, health, slots, metrics, stop, sleep, caps, card_index)` |
+| a key that is not a profile setting | `profiles[<index>].<bad>: not a profile setting (name, argv, env, cwd, health, slots, metrics, stop, sleep, caps, card_index)` |
 | a placeholder that is not one of the seven | `profiles[<index>].argv[i]: unknown placeholder '{foo}' (expected {model_path}, {port}, {alias}, {cards}, {free_vram_mib}, {n_cards}, {shares})` |
+| a `cwd` that carries a placeholder | `profiles[<index>].cwd: unknown placeholder '{foo}' (a path takes no placeholders)` |
 | an `argv` with no command in it | `profiles[<index>].argv: a profile needs a command to launch` |
 | two profiles with one name | `profiles: '<name>' names two profiles: give each its own name` |
 | a `"backend"` that names no engine | `models[i]: "backend": '<word>' is not one of basalt, openai_child` |
