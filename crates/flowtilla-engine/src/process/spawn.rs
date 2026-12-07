@@ -503,7 +503,17 @@ impl Supervised {
     /// Merge a fresh tree read into the snapshot. Members already recorded
     /// stay: a pid the kernel recycled is a different [`tree::Member`], and
     /// the old one is what the ladder verifies against.
+    ///
+    /// Nothing is read once the leader is reaped: its pid is free from that
+    /// moment, so `read_members(self.pid)` would read whatever process the
+    /// kernel gave that number next, and its tree, with valid start times of
+    /// their own - and the ladder and `Drop` would then signal a stranger
+    /// (re-check N1). The snapshot taken while the leader was alive (or a
+    /// zombie, whose pid cannot be reused) is the last word on the engine.
     fn merge_tree(&mut self) {
+        if self.reaped.is_some() {
+            return;
+        }
         if let Ok(more) = tree::read_members(self.pid) {
             for member in more {
                 if !self.members.contains(&member) {
