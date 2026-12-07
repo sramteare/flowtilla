@@ -202,17 +202,17 @@ pub const REGISTER_WAIT_S: Duration = Duration::from_secs(60);
 /// Python: `RETRY_AFTER_S = 5`, `serve/startup.py` L16 (rule R4.10).
 pub const RETRY_AFTER_S: u64 = 5;
 
-/// The `--ram-reserve-mib` a model gets when its entry does not name one.
+/// The `--ram-reserve-mib` a model gets when its entry does not name one, and
+/// the margin a model's RAM reserve gets on top of the floor. Task A6: these are
+/// the one source, defined once in `flowtilla-config` next to the `ram_floor_of`
+/// rule that reads them; the router's `ram::floor_of` calls into that rule. The
+/// config crate is the lower crate both may use (`tools/deps-allowed.toml`: the
+/// router may depend on config, config depends on nothing, so config cannot hold
+/// the router copy and the rule lives here instead).
 ///
-/// Python: `RAM_RESERVE_DEFAULT_MIB = 2048`, `basalt-ram-room`
-/// `serve/server.py` L487 (rule R4.7).
-pub const RAM_RESERVE_DEFAULT_MIB: u64 = 2048;
-
-/// The margin a model's RAM reserve gets on top of the floor.
-///
-/// Python: `RAM_FLOOR_BEAT_MIB = 1024`, `basalt-ram-room` `serve/server.py`
-/// L488 (rule R4.7).
-pub const RAM_FLOOR_BEAT_MIB: u64 = 1024;
+/// Python: `RAM_RESERVE_DEFAULT_MIB = 2048` and `RAM_FLOOR_BEAT_MIB = 1024`,
+/// `basalt-ram-room` `serve/server.py` L487-488 (rule R4.7).
+pub use flowtilla_config::cli::{RAM_FLOOR_BEAT_MIB, RAM_RESERVE_DEFAULT_MIB};
 
 /// The floor a server with no `--ram-reserve-mib` anywhere runs at.
 ///
