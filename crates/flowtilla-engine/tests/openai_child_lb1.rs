@@ -5,7 +5,7 @@
 use flowtilla_config::profile::parse_profiles;
 use flowtilla_config::profile::EngineProfile;
 use flowtilla_engine::backend::LaunchSpec;
-use flowtilla_engine::openai_child::profile::{builtin, builtins, render_argv, render_env};
+use flowtilla_engine::openai_child::profile::{builtin, builtins, launch_cwd, render_argv, render_env};
 use serde_json::json;
 
 /// The cardless refusal, exactly as `NO_CARDS` in `profile.rs` words it.
@@ -16,7 +16,9 @@ const NO_CARDS: &str = "no cards: the router assigns the launch's cards before i
 /// `--extra` stands for the router's model-entry words
 /// (`flowtilla-config`'s `schema.rs:751` copies them verbatim from the config
 /// entry): no engine knows them (`vllm serve` exits "unrecognized arguments"),
-/// so no golden may carry it.
+/// so no golden may carry it. `engine_words` stays as empty as `LaunchSpec::new`
+/// made it, so the goldens below are the rendered templates alone;
+/// [`engine_words_golden`] carries the one golden that appends them.
 fn spec() -> LaunchSpec {
     LaunchSpec::new("m", "/m/x.gguf")
         .with_cards(vec![1])
@@ -42,6 +44,20 @@ fn multi_spec() -> LaunchSpec {
 fn profile_with(argv: &[&str]) -> EngineProfile {
     let section = json!([{"name": "t",
         "argv": argv,
+        "env": [],
+        "health": {"path": "/health", "loading_status": [], "ready_status": 200},
+        "stop": "signals",
+        "caps": {"tools": false, "grammar": false, "logprobs": false, "vision": false,
+                 "prompt_cache": false, "multi_card": "one"}}]);
+    parse_profiles("profiles", &section).unwrap().remove("t").unwrap()
+}
+
+/// The same profile shape with a `"cwd"` the parser accepts (a path, no
+/// placeholders — P0b refuses a `{...}` span in it).
+fn profile_with_cwd(argv: &[&str], cwd: &str) -> EngineProfile {
+    let section = json!([{"name": "t",
+        "argv": argv,
+        "cwd": cwd,
         "env": [],
         "health": {"path": "/health", "loading_status": [], "ready_status": 200},
         "stop": "signals",
@@ -355,6 +371,71 @@ fn the_router_model_entry_flags_never_reach_the_rendered_argv() {
         !argv.iter().any(|w| w.contains("--flag-a") || w.contains("--alias")),
         "the router's words must not leak into argv: {argv:?}"
     );
+}
+
+/// The model's own engine words (`LaunchSpec::engine_words`: shared words then
+/// the entry's own, `config.py:350-390`) go on the child's argv last and
+/// verbatim — so where a flag repeats, the model's word wins (llama.cpp keeps
+/// the last occurrence of a repeated flag: `common/arg.cpp:827-841`).
+#[test]
+fn engine_words_are_appended_last_and_unrendered() {
+    let profile = profile_with(&["engine", "--keep", "{port}"]);
+    let s = LaunchSpec::new("m", "/m/x.gguf")
+        .with_port(Some(1))
+        .with_flags(vec!["--flag-a".to_string()])
+        .with_engine_words(vec!["--ctx-size".to_string(), "8192".to_string(), "{port}".to_string()]);
+    let argv = render_argv(&profile, &s).unwrap();
+    // the profile's {port} renders, the engine word "{port}" stays literal
+    // (engine words are rendered by nobody), and both sit after every template
+    // word. The trailing "{port}" is engine-word text no engine would accept:
+    // render_argv appends verbatim, the engine refuses it at its own parser.
+    assert_eq!(argv, ["engine", "--keep", "1", "--ctx-size", "8192", "{port}"]);
+    assert!(
+        !argv.iter().any(|w| w.contains("--flag-a")),
+        "the router's words must not leak into argv: {argv:?}"
+    );
+}
+
+/// The one golden carrying `engine_words`: the `llama_server` template, byte for
+/// byte as `llama_server_golden_argv_and_env` has it, then the model's words.
+#[test]
+fn engine_words_golden() {
+    let profile = builtin("llama_server").unwrap();
+    let s = spec().with_engine_words(vec!["--ctx-size".to_string(), "8192".to_string()]);
+    assert_eq!(
+        render_argv(&profile, &s).unwrap(),
+        [
+            "llama-server",
+            "--model",
+            "/m/x.gguf",
+            "--port",
+            "18123",
+            "--alias",
+            "a",
+            "--host",
+            "127.0.0.1",
+            "--slots",
+            "--metrics",
+            "--no-webui",
+            "--tensor-split",
+            "1",
+            "--ctx-size",
+            "8192",
+        ]
+    );
+}
+
+#[test]
+fn launch_cwd_is_the_profiles_path_or_none() {
+    // Some: the path as written — no rendering (P0b refuses a {…} span in a
+    // cwd, so there is nothing to render).
+    let profile = profile_with_cwd(&["python3", "-m", "sglang.launch_server"], "/opt/sglang");
+    assert_eq!(launch_cwd(&profile), Some(std::path::PathBuf::from("/opt/sglang")));
+    // None: the profile names no cwd, the child inherits the router's.
+    assert_eq!(launch_cwd(&profile_with(&["engine"])), None);
+    for profile in builtins() {
+        assert_eq!(launch_cwd(&profile), None, "{} writes no cwd", profile.name);
+    }
 }
 
 #[test]
