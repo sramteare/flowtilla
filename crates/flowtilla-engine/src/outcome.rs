@@ -33,9 +33,12 @@ pub enum EngineError {
     /// The engine survived QUIT, TERM and KILL; the replica keeps its process.
     ///
     /// Python: `serve/engine/errors.py::EngineStuck` raised by
-    /// `ProcessEngine.close` (message asserted by
-    /// `serve/tests/test_router.py::Swaps::test_a_reply_that_ignores_a_stop...`
-    /// family with `assertIn("still releasing", ...)`).
+    /// `ProcessEngine.close` - the message the `EngineStuck("still releasing")`
+    /// tests of `serve/tests/test_router.py` assert with
+    /// `assertIn("still releasing", ...)`: `FailedLoad`'s
+    /// `test_a_start_that_cannot_end_the_old_engine_keeps_it_current` and the
+    /// `CoResident`/`CoResidentPool` rows whose old cannot end (plain source
+    /// notes, not table references).
     Stuck {
         /// The pid of the process that will not end.
         pid: u32,
