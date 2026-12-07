@@ -519,3 +519,40 @@ fn test_a_bad_budget_is_refused() {
         assert!(msg.contains("expected"), "{bad:?}: refused with: {msg}");
     }
 }
+
+/// Python: the option's value is the launch default the server reads:
+/// `serve/config.py:859` (`--reasoning-budget-tokens`, `type=budget_count`) and
+/// `serve/server.py:507` (`svc.reasoning_budget_tokens = a.reasoning_budget_tokens
+/// or 0`). Given on the command line, in the file, or left out: the merged
+/// settings answer with the Python's figure, `0` included.
+#[test]
+fn test_a_given_budget_is_the_launch_default() {
+    assert_eq!(
+        parse_ok("budget_cli", &["--reasoning-budget-tokens", "30"], None).reasoning_budget_tokens(),
+        Some(30)
+    );
+    assert_eq!(
+        parse_ok("budget_zero", &["--reasoning-budget-tokens", "0"], None).reasoning_budget_tokens(),
+        Some(0),
+        "0 is a budget (no thinking room), not the default"
+    );
+    assert_eq!(
+        parse_ok(
+            "budget_file",
+            &[],
+            Some(&json!({"server": {"reasoning-budget-tokens": 40}}))
+        )
+        .reasoning_budget_tokens(),
+        Some(40)
+    );
+    assert_eq!(
+        parse_ok(
+            "budget_both",
+            &["--reasoning-budget-tokens", "30"],
+            Some(&json!({"server": {"reasoning-budget-tokens": 40}}))
+        )
+        .reasoning_budget_tokens(),
+        Some(30),
+        "the command line wins over the file"
+    );
+}
