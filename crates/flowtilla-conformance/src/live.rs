@@ -28,10 +28,19 @@ static LIVE: [AtomicI32; SLOTS] = [const { AtomicI32::new(0) }; SLOTS];
 static SIGNAL_THREAD_DONE: AtomicBool = AtomicBool::new(false);
 static SIGNALED: AtomicBool = AtomicBool::new(false);
 
+/// The flag store/load and the slot register/scan below all use `SeqCst` on
+/// both sides to close the spawn race: the signal thread TERMs, sleeps, KILLs
+/// every registered group, while the main thread may still be spawning. With
+/// one total modification order for the flag store and the slot store, the
+/// interleaving where the KILL sweep misses the new slot AND the spawn's
+/// `signaled()` check misses the flag cannot happen: either the sweep sees the
+/// slot, or spawn sees the flag and stops the child at once. Weaker orderings
+/// would allow both misses.
+///
 /// True once the guard thread has caught SIGINT/SIGTERM and taken over the
 /// shutdown of the process.
 pub(crate) fn signaled() -> bool {
-    SIGNALED.load(Ordering::Acquire)
+    SIGNALED.load(Ordering::SeqCst)
 }
 
 /// Claim the first empty slot for `pgid`. Returns the slot index, or `None`
@@ -46,11 +55,13 @@ pub(crate) fn release(slot: usize) {
 }
 
 /// Send `signal` to every registered (reaped-not-yet-released included)
-/// process group. Errors are ignored: a group that is already gone has
+/// process group. The `SeqCst` scan pairs with `register`: a group spawned
+/// concurrently with a sweep is seen here unless the spawner already saw the
+/// signal flag. Errors are ignored: a group that is already gone has
 /// reached exactly the state the caller wanted.
 pub(crate) fn kill_all(signal: Signal) {
     for slot in &LIVE {
-        let pgid = slot.load(Ordering::Acquire);
+        let pgid = slot.load(Ordering::SeqCst);
         if pgid == 0 {
             continue;
         }
@@ -94,7 +105,8 @@ fn signal_guard() {
     }
     // Advertise the takeover before the first kill: the main thread parks on
     // this flag so its normal-run exit code cannot race with the 130 below.
-    SIGNALED.store(true, Ordering::Release);
+    // `SeqCst` pairs with `signaled()` and `register`: see the note there.
+    SIGNALED.store(true, Ordering::SeqCst);
     kill_all(Signal::TERM);
     std::thread::sleep(Duration::from_millis(500));
     kill_all(Signal::KILL);
@@ -128,8 +140,11 @@ async fn wait_for_signal() -> bool {
 
 fn register_in(table: &[AtomicI32], pgid: i32) -> Option<usize> {
     for (slot, entry) in table.iter().enumerate() {
+        // `SeqCst` pairs with the flag store in `signal_guard`: either this
+        // store is visible to the sweep, or the spawn's `signaled()` check
+        // sees the flag.
         if entry
-            .compare_exchange(0, pgid, Ordering::AcqRel, Ordering::Relaxed)
+            .compare_exchange(0, pgid, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
         {
             return Some(slot);

@@ -65,16 +65,24 @@ pub fn select<'a>(loaded: &'a [Loaded], only: &[String]) -> Result<Vec<&'a Loade
             return Err(format!("duplicate scenario name: {name}"));
         }
     }
-    if only.is_empty() {
-        return Ok(loaded.iter().collect());
-    }
-    let mut selected = Vec::new();
-    for name in only {
-        let item = loaded
-            .iter()
-            .find(|l| l.scenario.name == *name || l.file_stem == *name)
-            .ok_or_else(|| format!("no such scenario: {name}"))?;
-        selected.push(item);
+    let mut selected: Vec<&Loaded> = if only.is_empty() {
+        loaded.iter().collect()
+    } else {
+        let mut picked = Vec::new();
+        for name in only {
+            let item = loaded
+                .iter()
+                .find(|l| l.scenario.name == *name || l.file_stem == *name)
+                .ok_or_else(|| format!("no such scenario: {name}"))?;
+            picked.push(item);
+        }
+        picked
+    };
+    if selected.is_empty() {
+        return Err(
+            "no scenarios selected: the scenarios dir is empty or nothing matches the selection"
+                .to_string(),
+        );
     }
     selected.sort_by(|a, b| a.file_stem.cmp(&b.file_stem));
     Ok(selected)
@@ -105,6 +113,12 @@ mod tests {
             return Err(format!("error does not name file and field: {err}").into());
         }
         Ok(())
+    }
+
+    #[test]
+    fn an_empty_selection_is_an_error() {
+        assert!(select(&[], &[]).is_err());
+        assert!(select(&[], &["anything".to_string()]).is_err());
     }
 
     #[test]

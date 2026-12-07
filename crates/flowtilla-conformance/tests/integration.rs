@@ -93,6 +93,12 @@ struct Run {
 }
 
 fn run_harness(args: &[&str], scratch_dir: &Path, tag: &str) -> Run {
+    run_harness_served(args, scratch_dir, tag, true)
+}
+
+/// When `fake_ports` is false the announced ports stay unanswered, so targets
+/// that exit are recorded as `did_not_start` instead of racing a fake server.
+fn run_harness_served(args: &[&str], scratch_dir: &Path, tag: &str, fake_ports: bool) -> Run {
     let stderr_path = scratch_dir.join(format!("{tag}.stderr"));
     let stderr = std::fs::File::create(&stderr_path).unwrap();
     let mut child = Command::new(harness())
@@ -113,14 +119,33 @@ fn run_harness(args: &[&str], scratch_dir: &Path, tag: &str) -> Run {
             break;
         }
         collected.push_str(&line);
-        if let Some(port) = announced_port(&line) {
-            start_fake_server(port);
+        if fake_ports {
+            if let Some(port) = announced_port(&line) {
+                start_fake_server(port);
+            }
         }
     }
     Run {
         status: child.wait().unwrap(),
         stdout: collected,
     }
+}
+
+/// CLI args of `record` for `target`, without the shared path args.
+fn record_args(target: &str, golden_dir: &Path, reference: &str) -> Vec<String> {
+    vec![
+        "record".to_string(),
+        "--target".to_string(),
+        target.to_string(),
+        "--golden-dir".to_string(),
+        golden_dir.display().to_string(),
+        "--reference".to_string(),
+        reference.to_string(),
+    ]
+}
+
+fn as_args(args: &[String]) -> Vec<&str> {
+    args.iter().map(String::as_str).collect()
 }
 
 fn announced_port(line: &str) -> Option<u16> {
@@ -133,11 +158,61 @@ fn announced_port(line: &str) -> Option<u16> {
     None
 }
 
-fn compare(dir_a: &Path, dir_b: &Path) -> Run {
+/// A scratch fixture: scenarios dir with `scenarios`, a targets file and empty
+/// normalize rules; returns the root, the scenarios dir and the shared CLI args.
+fn setup(
+    tag: &str,
+    scenarios: &[(&str, &str)],
+    targets: &Value,
+) -> (PathBuf, PathBuf, Vec<String>) {
+    let root = scratch(tag);
+    let scenarios_dir = root.join("scenarios");
+    std::fs::create_dir_all(&scenarios_dir).unwrap();
+    for (file, text) in scenarios {
+        write_json(&scenarios_dir.join(file), text);
+    }
+    let targets_path = root.join("targets.json");
+    write_json(&targets_path, &targets.to_string());
+    let normalize = root.join("normalize.json");
+    write_json(&normalize, r#"{"id_patterns": [], "mask_keys": []}"#);
+    let shared = vec![
+        "--scenarios-dir".to_string(),
+        scenarios_dir.display().to_string(),
+        "--targets".to_string(),
+        targets_path.display().to_string(),
+        "--normalize".to_string(),
+        normalize.display().to_string(),
+    ];
+    (root, scenarios_dir, shared)
+}
+
+/// Every file under `dir` as (relative path, bytes), sorted — two identical
+/// snapshots of a dir are byte-identical trees.
+fn tree_bytes(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut files = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        for entry in std::fs::read_dir(&current).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                let rel = path.strip_prefix(dir).unwrap().display().to_string();
+                files.push((rel, std::fs::read(&path).unwrap()));
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+fn compare(dir_a: &Path, dir_b: &Path, scenarios_dir: &Path) -> Run {
     let output = Command::new(harness())
         .args(["compare"])
         .arg(dir_a)
         .arg(dir_b)
+        .arg("--scenarios-dir")
+        .arg(scenarios_dir)
         .output()
         .unwrap();
     Run {
@@ -222,19 +297,15 @@ fn run_records_normalized_results_and_compare_diffs_them() {
     );
     assert!(run_b.status.success(), "{}", run_b.stdout);
 
-    let same = compare(&out_a, &out_b);
+    let same = compare(&out_a, &out_b, &scenarios);
     assert!(same.status.success(), "{}", same.stdout);
     assert!(same.stdout.ends_with("2 scenarios, 0 differ\n"), "{}", same.stdout);
 
     let golden = root.join("golden");
-    let recorded_golden = run_harness(
-        &["record", "--target", "fake", "--golden-dir", golden.to_str().unwrap()]
-            .into_iter()
-            .chain(shared.iter().copied())
-            .collect::<Vec<_>>(),
-        &root,
-        "record",
-    );
+    let golden_cmd = record_args("fake", &golden, "basalt-test @ 0db0a4fa");
+    let mut record_line = as_args(&golden_cmd);
+    record_line.extend(shared.iter().copied());
+    let recorded_golden = run_harness(&record_line, &root, "record");
     assert!(recorded_golden.status.success(), "{}", recorded_golden.stdout);
     assert!(golden.join("fake/001-models.json").is_file());
     assert!(golden.join("fake/002-not-found.json").is_file());
@@ -244,7 +315,7 @@ fn run_records_normalized_results_and_compare_diffs_them() {
     value["steps"][0]["status"] = json!(500);
     write_json(&changed, &serde_json::to_string_pretty(&value).unwrap());
 
-    let differs = compare(&out_a, &out_b);
+    let differs = compare(&out_a, &out_b, &scenarios);
     assert_eq!(differs.status.code(), Some(1), "{}", differs.stdout);
     assert!(
         differs.stdout.contains("001-models /steps/0/status: 200 != 500"),
@@ -390,4 +461,151 @@ fn a_terminated_harness_takes_its_server_group_with_it() {
 
     wait_gone_from_proc(&[server_pid, sleep_pid]);
     assert_no_process_cwds_in(&root.canonicalize().unwrap());
+}
+
+#[test]
+fn a_stale_result_file_is_replaced_by_the_next_run() {
+    let (root, scenarios, shared) = setup(
+        "stale-run",
+        &[(
+            "001-models.json",
+            r#"{"name": "001-models", "steps": [{"method": "GET", "path": "/v1/models"}]}"#,
+        )],
+        &json!({"fake": {"cmd": ["/bin/sleep", "120"], "cwd": ".", "env": {}}}),
+    );
+    let shared: Vec<&str> = shared.iter().map(String::as_str).collect();
+    let out = root.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    write_json(&out.join("001-models.json"), r#"{"stale": true}"#);
+    std::fs::write(out.join("001-models.raw.json"), "stale, not json").unwrap();
+    std::fs::write(out.join("001-models.server.log"), "stale log line\n").unwrap();
+
+    let run = run_harness(
+        &["run", "--target", "fake", "--out", out.to_str().unwrap()]
+            .into_iter()
+            .chain(shared.iter().copied())
+            .collect::<Vec<_>>(),
+        &root,
+        "run-stale",
+    );
+    assert!(run.status.success(), "{}", run.stdout);
+
+    let recorded = read_json(&out.join("001-models.json"));
+    assert!(recorded.get("stale").is_none(), "{recorded}");
+    assert_eq!(recorded["steps"][0]["status"], json!(200));
+    let raw = read_json(&out.join("001-models.raw.json"));
+    assert_eq!(raw["steps"][0]["status"], json!(200));
+    let log = std::fs::read_to_string(out.join("001-models.server.log")).unwrap();
+    assert!(!log.contains("stale log line"), "{log}");
+    let same = compare(&out, &out, &scenarios);
+    assert!(same.status.success(), "{}", same.stdout);
+}
+
+#[test]
+fn a_failing_record_leaves_the_previous_goldens_untouched() {
+    let (root, _scenarios, shared) = setup(
+        "record-fail",
+        &[(
+            "001-x.json",
+            r#"{"name": "001-x", "steps": [{"method": "GET", "path": "/v1/models"}]}"#,
+        )],
+        &json!({"crasher": {"cmd": ["sh", "-c", "exit 3"], "cwd": ".", "env": {}}}),
+    );
+    let shared: Vec<&str> = shared.iter().map(String::as_str).collect();
+    let golden = root.join("golden");
+    let previous_dir = golden.join("crasher");
+    std::fs::create_dir_all(&previous_dir).unwrap();
+    let previous = r#"{"steps":[{"status": 200, "body": "previous golden"}]}"#;
+    write_json(&previous_dir.join("001-x.json"), previous);
+    let before = tree_bytes(&previous_dir);
+
+    let crasher_cmd = record_args("crasher", &golden, "basalt-test @ 0db0a4fa");
+    let mut record_line = as_args(&crasher_cmd);
+    record_line.extend(shared.iter().copied());
+    let record = run_harness_served(&record_line, &root, "record-fail", false);
+    assert_eq!(record.status.code(), Some(1), "{}", record.stdout);
+    assert!(
+        record.stdout.contains("at least one scenario failed"),
+        "{}",
+        record.stdout
+    );
+    assert_eq!(tree_bytes(&previous_dir), before, "the old goldens changed");
+    assert_eq!(
+        read_json(&previous_dir.join("001-x.json"))["steps"][0]["body"],
+        json!("previous golden")
+    );
+    assert!(golden.join("crasher.new").is_dir(), "the staging dir was not kept");
+    assert_eq!(
+        read_json(&golden.join("crasher.new/001-x.json"))["error"]["kind"],
+        json!("did_not_start")
+    );
+    assert!(!golden.join("crasher.old").exists(), "no .old may exist after a failed record");
+}
+
+#[test]
+fn record_stamps_the_reference_and_compare_ignores_it() {
+    let (root, scenarios, shared) = setup(
+        "reference",
+        &[(
+            "001-models.json",
+            r#"{"name": "001-models", "steps": [{"method": "GET", "path": "/v1/models"}]}"#,
+        )],
+        &json!({"fake": {"cmd": ["/bin/sleep", "120"], "cwd": ".", "env": {}}}),
+    );
+    let shared: Vec<&str> = shared.iter().map(String::as_str).collect();
+    let out = root.join("out");
+    let run = run_harness(
+        &["run", "--target", "fake", "--out", out.to_str().unwrap()]
+            .into_iter()
+            .chain(shared.iter().copied())
+            .collect::<Vec<_>>(),
+        &root,
+        "run-ref",
+    );
+    assert!(run.status.success(), "{}", run.stdout);
+    let norm = read_json(&out.join("001-models.json"));
+    assert!(norm.get("_reference").is_none(), "{norm}");
+    let raw = read_json(&out.join("001-models.raw.json"));
+    assert!(raw.get("_reference").is_none(), "{raw}");
+
+    let golden = root.join("golden");
+    let ref_cmd = record_args("fake", &golden, "basalt-live-main @ 0db0a4faa");
+    let mut record_line = as_args(&ref_cmd);
+    record_line.extend(shared.iter().copied());
+    let record = run_harness(&record_line, &root, "record-ref");
+    assert!(record.status.success(), "{}", record.stdout);
+    let norm = read_json(&golden.join("fake/001-models.json"));
+    assert_eq!(norm["_reference"], json!("basalt-live-main @ 0db0a4faa"));
+    let raw = read_json(&golden.join("fake/001-models.raw.json"));
+    assert_eq!(raw["_reference"], json!("basalt-live-main @ 0db0a4faa"));
+
+    let same = compare(&golden.join("fake"), &out, &scenarios);
+    assert!(same.status.success(), "{}", same.stdout);
+    assert!(same.stdout.ends_with("1 scenarios, 0 differ\n"), "{}", same.stdout);
+}
+
+#[test]
+fn record_refuses_path_like_references() {
+    let (root, _scenarios, shared) = setup(
+        "ref-reject",
+        &[(
+            "001-x.json",
+            r#"{"name": "001-x", "steps": [{"method": "GET", "path": "/v1/models"}]}"#,
+        )],
+        &json!({"fake": {"cmd": ["/bin/sleep", "120"], "cwd": ".", "env": {}}}),
+    );
+    let shared: Vec<&str> = shared.iter().map(String::as_str).collect();
+    let golden = root.join("golden");
+    for (index, bad) in ["/home/u/checkout/tree", "~/tree", "/srv/basalt-main"].iter().enumerate() {
+        let tag = format!("reject-{index}");
+        let bad_cmd = record_args("fake", &golden, bad);
+        let mut record_line = as_args(&bad_cmd);
+        record_line.extend(shared.iter().copied());
+        let record = run_harness_served(&record_line, &root, &tag, false);
+        assert_eq!(record.status.code(), Some(2), "{bad}: {}", record.stdout);
+        let stderr = std::fs::read_to_string(root.join(format!("{tag}.stderr"))).unwrap();
+        assert!(stderr.contains("--reference"), "{bad}: {stderr}");
+    }
+    assert!(!golden.join("fake").exists());
+    assert!(!golden.join("fake.new").exists());
 }

@@ -43,6 +43,9 @@ pub struct Options {
     pub targets: PathBuf,
     pub normalize: PathBuf,
     pub only: Vec<String>,
+    /// `record` only: a tree+commit label stamped into every result as the
+    /// top-level `_reference` key. `run` keeps this `None` and stamps nothing.
+    pub reference: Option<String>,
 }
 
 /// A spawned target server plus the bookkeeping that guarantees its process
@@ -100,6 +103,24 @@ pub fn halt_if_signal_received() {
     }
 }
 
+/// The `name` field of every scenario in `scenarios_dir`, sorted — exactly the
+/// file stems `run` writes (`<name>.json`). An empty selection is an error.
+///
+/// # Errors
+///
+/// Returns an error when the scenarios cannot be loaded or the selection is
+/// empty.
+pub fn scenario_names(scenarios_dir: &Path) -> Result<Vec<String>, String> {
+    let all = scenario::load_dir(scenarios_dir)?;
+    let selected = scenario::select(&all, &[])?;
+    let mut names: Vec<String> = selected
+        .iter()
+        .map(|loaded| loaded.scenario.name.clone())
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
 /// Runs every selected scenario against the named target and writes the raw and
 /// normalized results under `out`. The exit code is the number of scenarios that
 /// failed, clamped to 0 or 1.
@@ -126,8 +147,24 @@ pub fn run(opts: &Options) -> Result<i32, String> {
     };
     let agent = agent(&bounds);
     let mut failed = 0;
-    for loaded in &selected {
-        if !run_scenario(&agent, &normalizer, target, &opts.out, loaded, bounds)? {
+    for (index, loaded) in selected.iter().enumerate() {
+        if live::signaled() {
+            println!(
+                "shutting down: not starting {} of {} scenarios",
+                selected.len() - index,
+                selected.len()
+            );
+            break;
+        }
+        if !run_scenario(
+            &agent,
+            &normalizer,
+            target,
+            &opts.out,
+            loaded,
+            bounds,
+            opts.reference.as_deref(),
+        )? {
             failed += 1;
         }
     }
@@ -142,8 +179,10 @@ fn run_scenario(
     out: &Path,
     loaded: &Loaded,
     bounds: Bounds,
+    reference: Option<&str>,
 ) -> Result<bool, String> {
     let id = loaded.scenario.name.as_str();
+    clean_stale(out, id)?;
     let log_path = out.join(format!("{id}.server.log"));
     let mut outcome: Option<(Value, bool)> = None;
     for attempt in 0..2u32 {
@@ -193,8 +232,23 @@ fn run_scenario(
         Some(result) => result,
         None => (json!({"error": {"kind": "port_taken"}}), false),
     };
-    write_results(out, id, &value, normalizer)?;
+    write_results(out, id, &value, normalizer, reference)?;
     Ok(ok)
+}
+
+/// Remove a scenario's previous result files from the out dir before running
+/// it, so a stale `<name>.json` from an earlier run can never survive into a
+/// comparison. A file that is simply absent is not an error.
+fn clean_stale(out: &Path, id: &str) -> Result<(), String> {
+    for suffix in [".json", ".raw.json", ".server.log"] {
+        let path = out.join(format!("{id}{suffix}"));
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("cannot remove {}: {e}", path.display())),
+        }
+    }
+    Ok(())
 }
 
 fn still_ours(child: &mut Child) -> bool {
@@ -230,6 +284,19 @@ fn free_port() -> Result<u16, String> {
 }
 
 fn spawn(target: &Target, port: u16, server_args: &[String], log_path: &Path) -> Result<Server, String> {
+    spawn_with(target, port, server_args, log_path, live::signaled)
+}
+
+/// The body of [`spawn`] with the shutdown check behind a seam: production
+/// passes `live::signaled`; a test can drive the check without setting the
+/// process-wide flag (tests run in parallel threads and other tests spawn).
+fn spawn_with(
+    target: &Target,
+    port: u16,
+    server_args: &[String],
+    log_path: &Path,
+    shutting_down: fn() -> bool,
+) -> Result<Server, String> {
     let argv = target::expand(&target.cmd, port, server_args);
     let Some(program) = argv.first() else {
         return Err("target cmd is empty".to_string());
@@ -269,6 +336,16 @@ fn spawn(target: &Target, port: u16, server_args: &[String], log_path: &Path) ->
     // live table is full the harness refuses to run this server.
     if let Ok(pgid) = i32::try_from(server.child.id()) {
         server.slot = live::register(pgid);
+    }
+    // The signal guard may have started its TERM/KILL sweeps between our
+    // port choice and this registration, so a child spawned now could
+    // outlive the sweep. With the `SeqCst` pairing in `live`, either the
+    // sweep already sees this slot or the flag is visible here; on the flag,
+    // take this child down at once instead of handing it out.
+    if shutting_down() {
+        eprintln!("cannot start {program}: shutting down");
+        stop(&mut server);
+        return Err("shutting down".to_string());
     }
     if server.slot.is_none() {
         eprintln!("cannot start {program}: the live process-group table is full; refusing to run this server");
@@ -529,17 +606,34 @@ fn wait_bounded(child: &mut Child, timeout: Duration) -> bool {
     }
 }
 
-fn write_results(out: &Path, id: &str, value: &Value, normalizer: &Normalizer) -> Result<(), String> {
+fn write_results(
+    out: &Path,
+    id: &str,
+    value: &Value,
+    normalizer: &Normalizer,
+    reference: Option<&str>,
+) -> Result<(), String> {
     let raw_path = out.join(format!("{id}.raw.json"));
     let normalized_path = out.join(format!("{id}.json"));
-    let raw = serde_json::to_string_pretty(value).map_err(|e| format!("cannot encode {}: {e}", raw_path.display()))?;
+    let raw_value = with_reference(value.clone(), reference);
+    let raw = serde_json::to_string_pretty(&raw_value)
+        .map_err(|e| format!("cannot encode {}: {e}", raw_path.display()))?;
     std::fs::write(&raw_path, format!("{raw}\n")).map_err(|e| format!("cannot write {}: {e}", raw_path.display()))?;
-    let norm = normalizer.normalize(value);
+    let norm = with_reference(normalizer.normalize(value), reference);
     let text =
         serde_json::to_string_pretty(&norm).map_err(|e| format!("cannot encode {}: {e}", normalized_path.display()))?;
     std::fs::write(&normalized_path, format!("{text}\n"))
         .map_err(|e| format!("cannot write {}: {e}", normalized_path.display()))?;
     Ok(())
+}
+
+/// Stamp the `_reference` header key into a result object. A reference is only
+/// ever set by `record`; `run` passes `None` and the value stays untouched.
+fn with_reference(mut value: Value, reference: Option<&str>) -> Value {
+    if let (Some(text), Some(map)) = (reference, value.as_object_mut()) {
+        map.insert("_reference".to_string(), json!(text));
+    }
+    value
 }
 
 #[cfg(test)]
@@ -675,6 +769,85 @@ mod tests {
         assert!(still_ours(&mut sleeping));
         sleeping.kill()?;
         sleeping.wait()?;
+        Ok(())
+    }
+
+    #[test]
+    fn clean_stale_removes_the_previous_result_files_of_one_scenario(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../logs/tmp")
+            .join(format!("runner-test-{}-clean-stale", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join("001-models.json"), "stale")?;
+        std::fs::write(dir.join("001-models.raw.json"), "stale")?;
+        std::fs::write(dir.join("001-models.server.log"), "stale")?;
+        std::fs::write(dir.join("002-other.json"), "keep")?;
+
+        clean_stale(&dir, "001-models")?;
+        assert!(!dir.join("001-models.json").exists());
+        assert!(!dir.join("001-models.raw.json").exists());
+        assert!(!dir.join("001-models.server.log").exists());
+        assert!(dir.join("002-other.json").exists());
+        clean_stale(&dir, "001-models")?;
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn spawn_with_shutting_down_stops_the_child_at_once() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../logs/tmp")
+            .join(format!("runner-test-{}-spawn-shutdown", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let pid_file = dir.join("spawn.pid");
+        let _ = std::fs::remove_file(&pid_file);
+        let target = Target {
+            cmd: vec![
+                "sh".to_string(),
+                "-c".to_string(),
+                format!("echo $$ > {}; sleep 30", pid_file.display()),
+            ],
+            cwd: dir.display().to_string(),
+            env: BTreeMap::new(),
+        };
+        let port = free_port()?;
+        // Always reports "shutting down"; it waits first so the child has
+        // written its pid file, which is what proves the stop below really
+        // took it down.
+        let shutting_down = || {
+            std::thread::sleep(Duration::from_millis(300));
+            true
+        };
+        let result = spawn_with(&target, port, &[], &dir.join("spawn.log"), shutting_down);
+        let Err(err) = result else {
+            return Err("spawn_with must return Err once shutdown starts".into());
+        };
+        assert_eq!(err, "shutting down");
+
+        let read_pid = |deadline: Instant| -> Result<i32, Box<dyn std::error::Error>> {
+            loop {
+                if let Ok(text) = std::fs::read_to_string(&pid_file) {
+                    if let Ok(pid) = text.trim().parse::<i32>() {
+                        return Ok(pid);
+                    }
+                }
+                if Instant::now() >= deadline {
+                    return Err("the target never wrote its pid file".into());
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let pid = read_pid(Instant::now() + Duration::from_secs(5))?;
+        let proc_path = format!("/proc/{pid}");
+        let gone = Instant::now() + Duration::from_secs(2);
+        while std::path::Path::new(&proc_path).exists() {
+            if Instant::now() >= gone {
+                let _ = std::process::Command::new("kill").args(["-KILL", &pid.to_string()]).status();
+                return Err(format!("process {pid} survived the shutdown stop").into());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         Ok(())
     }
 
