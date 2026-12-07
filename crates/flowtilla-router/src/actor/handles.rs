@@ -353,8 +353,9 @@ impl RouterHandle {
     }
 
     /// A card reservation (R2.2) on a turn drawn from [`RouterHandle::ids`];
-    /// the answer names the hold (R2.5 keys the awaited answer the same way,
-    /// through the hold's turn).
+    /// the awaited answer is keyed to that turn: the reply router maps the
+    /// holds of the reserve's pending reply (R2.5) to it when the command
+    /// ends, and the answers that come later name the booked hold.
     ///
     /// # Errors
     ///

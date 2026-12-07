@@ -107,14 +107,24 @@ pub(crate) async fn cards_post(State(shared): State<Shared>, req: Request) -> Re
     if let Some(value) = reserve {
         return reserve_cards(&shared, value, &fields).await;
     }
-    // The release: `serve/router.py` 909-921 reads no holder (a named one is
-    // the core's `R2.6` refusal, `Reply::Released`'s `held_by`).
+    // The release: `serve/router.py` 1036-1050 reads an optional `holder` -
+    // a named release frees only that holder's holds, and a named card held
+    // by another holder is the 409 naming them, with the top-level
+    // `reserved_by` the handler adds (`serve/handler.py` 771-776). A holder
+    // that is not a name is the 400 of R2.2 step 2's message (the review's
+    // item 4: the route read no holder at all, so a named release freed
+    // another holder's card and every non-name holder freed any hold).
     let value = release.unwrap_or(&serde_json::Value::Null);
     let cards = match card_numbers("release", value, shared.cfg.card_count) {
         Ok(cards) => cards,
         Err(deny) => return deny,
     };
-    let waiter = match shared.handle.release(cards, None) {
+    let holder = match fields.get("holder") {
+        None => None,
+        Some(serde_json::Value::String(name)) if !name.trim().is_empty() => Some(name.trim().to_string()),
+        Some(_) => return json_response(StatusCode::BAD_REQUEST, &err_body("invalid_request_error", BAD_HOLDER)),
+    };
+    let waiter = match shared.handle.release(cards, holder) {
         Ok(waiter) => waiter,
         Err(err) => return router_error_response(err),
     };
@@ -127,9 +137,15 @@ pub(crate) async fn cards_post(State(shared): State<Shared>, req: Request) -> Re
             held_by: Some(other), ..
         } => json_response(
             StatusCode::CONFLICT,
-            &err_body("server_error", &format!("those cards are held by {other}")),
+            &format!(
+                "{{\"error\": {{\"type\": \"server_error\", \"message\": {}}}, \"reserved_by\": {}}}",
+                super::body::q(&format!("those cards are held by {other}")),
+                super::body::q(&other)
+            ),
         ),
-        Reply::Released { held_by: None, .. } => with_cards(&shared, "{\"status\": \"ok\"}").await,
+        Reply::Released { held_by: None, .. } => {
+            with_cards(&shared, StatusCode::OK, &serde_json::json!({"status": "ok"})).await
+        }
         Reply::Error { error } | Reply::Failed { error, .. } => outcome_response(&error),
         Reply::Granted { .. }
         | Reply::Turn { .. }
@@ -184,8 +200,13 @@ async fn reserve_cards(
     };
     match reply {
         Reply::Reserved { answer, .. } => match answer {
-            ReserveAnswer::Ok => with_cards(shared, "{\"status\": \"ok\"}").await,
-            ReserveAnswer::Pending => with_cards(shared, "{\"status\": \"pending\"}").await,
+            ReserveAnswer::Ok => with_cards(shared, StatusCode::OK, &serde_json::json!({"status": "ok"})).await,
+            // R2.5 (the review's item 5): `pending` answers 202, as the
+            // Python's handler does (`serve/handler.py` 787-790:
+            // `202 if status == "pending" else 200`).
+            ReserveAnswer::Pending => {
+                with_cards(shared, StatusCode::ACCEPTED, &serde_json::json!({"status": "pending"})).await
+            }
             ReserveAnswer::Held(holder) => json_response(
                 StatusCode::CONFLICT,
                 &err_body("server_error", &format!("those cards are held by {holder}")),
@@ -235,19 +256,25 @@ async fn reserve_cards(
 }
 
 /// The R2.5 step-12 answer: `{**result, **card_state()}` - the result's
-/// status with the fresh card view behind it.
-async fn with_cards(shared: &Shared, result: &str) -> Response {
+/// status with the fresh card view behind it (`serve/handler.py` 787-790
+/// answers `out`, which `serve/router.py` 1035 built as that merge). The
+/// merge is built with `serde_json` so the body is JSON by construction (the
+/// review's item 3: the old string splice produced `{{"status": "ok"},
+/// ...}`, which no JSON reader accepts); the result's members come first,
+/// as Python's dict merge keeps them.
+async fn with_cards(shared: &Shared, status: StatusCode, result: &serde_json::Value) -> Response {
     let state = cards_state(shared).await;
     let body = axum::body::to_bytes(state.into_body(), CONTROL_BODY_MAX * 16).await;
-    match body {
-        Ok(bytes) => {
-            let text = String::from_utf8_lossy(&bytes);
-            let cards = text
-                .strip_prefix("{\"cards\": [")
-                .and_then(|t| t.strip_suffix("]}"))
-                .unwrap_or("");
-            json_response(StatusCode::OK, &format!("{{{result}, \"cards\": [{cards}]}}"))
-        }
-        Err(_) => json_response(StatusCode::OK, &format!("{{{result}}}")),
-    }
+    let cards = body
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|state| state.get("cards").cloned())
+        .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
+    let cards = serde_json::to_string(&cards).unwrap_or_else(|_| "[]".to_string());
+    let result = serde_json::to_string(result).unwrap_or_else(|_| "{}".to_string());
+    // The result is a JSON object, so its own closing brace is the merge
+    // point; an empty result object merges without a separator.
+    let head = result.strip_suffix('}').unwrap_or(&result);
+    let separator = if head.trim_end().ends_with('{') { "" } else { ", " };
+    json_response(status, &format!("{head}{separator}\"cards\": {cards}}}"))
 }

@@ -347,7 +347,7 @@ impl Actor {
                 }
             }
         }
-        self.router.begin(waiter, owner.turn());
+        self.router.begin(waiter, owner);
         let effects = self.core.handle(event, now);
         self.publish_generations();
         for effect in effects {
@@ -503,7 +503,7 @@ impl Actor {
     fn run_effect(&mut self, effect: Effect, now: Instant) {
         match effect {
             Effect::Reply(reply) => {
-                if let Some(turn) = self.router.route(&reply, &self.core) {
+                if let Some(turn) = self.router.route(&reply) {
                     // design.md §3.2: "a grant whose reply cannot be
                     // delivered (the receiver is gone) is treated as that
                     // turn's leave at once".
@@ -1024,24 +1024,33 @@ fn measure_loaded(hardware: Option<&Arc<dyn Hardware>>, pid_slot: &AtomicU32) ->
 ///
 /// The design's one channel of commands means the actor is the reply router
 /// (design.md §3.1): replies that name their turn go by turn id; a
-/// `Reply::Reserved` names its hold and reaches its command through the
-/// hold's own turn id (rule R2.5 keys the same way); the variants that carry
-/// no id at all belong to the command the core is answering right now — every
-/// such emission site in the core answers the event that produced it
-/// synchronously.
+/// `Reply::Reserved` reaches its command through the hold it names — the
+/// holds a reserve waits on (its booked one and the covering ones) are keyed
+/// to the reserve's turn when its command ends, from the pending reply's own
+/// holds (rule R2.5 keys the same way): a hold's `turn` field is the preload
+/// turn `holds::booking::book` drew for it, which no command ever waits on;
+/// the variants that carry no id at all belong to the command the core is
+/// answering right now — every such emission site in the core answers the
+/// event that produced it synchronously.
 #[derive(Default)]
 pub(crate) struct ReplyRouter {
     by_turn: BTreeMap<TurnId, oneshot::Sender<Reply>>,
     by_hold: BTreeMap<HoldId, TurnId>,
     current: Option<oneshot::Sender<Reply>>,
     current_turn: Option<TurnId>,
+    /// Whether the command being handled is a `Reserve`: a `Reply::Reserved`
+    /// emitted while it is handled is that command's own answer (a repeat or
+    /// a refusal answers at once, and a drain the booking's own pass lands
+    /// answers the booking), not a later answer routed by its hold.
+    current_reserve: bool,
 }
 
 impl ReplyRouter {
     /// The event about to be handled, and the command waiting on it.
-    fn begin(&mut self, tx: Option<oneshot::Sender<Reply>>, turn: Option<TurnId>) {
+    fn begin(&mut self, tx: Option<oneshot::Sender<Reply>>, owner: ReplyOwner) {
         self.current = tx;
-        self.current_turn = turn;
+        self.current_turn = owner.turn();
+        self.current_reserve = matches!(owner, ReplyOwner::Reserve(_));
     }
 
     fn take_turn(&mut self, turn: TurnId) -> Option<oneshot::Sender<Reply>> {
@@ -1056,20 +1065,37 @@ impl ReplyRouter {
 
     /// Route one `Reply` effect; `Some(turn)` when a grant's receiver was
     /// gone and its turn must be treated as left (design.md §3.2).
-    fn route(&mut self, reply: &Reply, core: &Core) -> Option<TurnId> {
+    fn route(&mut self, reply: &Reply) -> Option<TurnId> {
         let tx = match reply {
             Reply::Granted { turn, .. } | Reply::Failed { turn, .. } | Reply::Turn { turn } => self.take_turn(*turn),
             Reply::Reserved { hold, .. } => {
-                let turn = self
-                    .by_hold
-                    .get(hold)
-                    .copied()
-                    .or_else(|| core.holds.get(hold).map(|hold| hold.turn));
-                match turn.and_then(|turn| self.by_turn.remove(&turn)) {
-                    Some(tx) => Some(tx),
-                    // The booking's first answer arrives while the reserve's
-                    // own command is the one being handled.
-                    None => self.current.take(),
+                // A reply emitted while the reserve command itself is being
+                // handled is that command's own answer: a repeat or a refusal
+                // answers at once, and a drain the booking's own pass lands
+                // answers the booking (`holds/reply.rs`'s settle runs inside
+                // the pass). The answers that come later - the drain's
+                // completion, the window's `Tick`, a liveness reading, a
+                // release - are routed by the hold they name, which
+                // `end_event` keyed to the reserve's turn from the pending
+                // reply's holds: the hold's own `turn` is the preload turn
+                // `holds/booking.rs`'s `book` drew for it, which no command
+                // ever waits on, so keying by it left the awaited answers
+                // without a key (the review's item 1: they were dropped, or
+                // routed to whichever command happened to be current).
+                if self.current_reserve {
+                    self.current.take()
+                } else {
+                    let keyed: Option<TurnId> = self.by_hold.get(hold).copied();
+                    match keyed.and_then(|turn| {
+                        let tx = self.by_turn.remove(&turn)?;
+                        // The answered reserve keys nothing more: its holds
+                        // and its sender leave the map with it.
+                        self.by_hold.retain(|_, mapped| *mapped != turn);
+                        Some(tx)
+                    }) {
+                        Some(tx) => Some(tx),
+                        None => self.current.take(),
+                    }
                 }
             }
             // These variants carry no request id (reported, task 12a): each
@@ -1105,6 +1131,7 @@ impl ReplyRouter {
     /// channel, which is an answer, not a hang).
     fn end_event(&mut self, core: &Core, owner: ReplyOwner) {
         self.current_turn = None;
+        self.current_reserve = false;
         let Some(tx) = self.current.take() else {
             return;
         };
@@ -1122,8 +1149,24 @@ impl ReplyRouter {
             }
             ReplyOwner::Reserve(turn) => {
                 self.by_turn.insert(turn, tx);
-                for (id, _) in core.holds.iter().filter(|(_, hold)| hold.turn == turn) {
-                    self.by_hold.insert(*id, turn);
+                // The holds this reserve waits on - its booked one and the
+                // covering ones of an extending reserve - are keyed to its
+                // turn here, from the pending reply's own holds: the awaited
+                // answers name the booked hold and arrive on later events
+                // (the drain's completion, the window's `Tick`, a liveness
+                // reading, a release), and this is the only place the
+                // reserve's turn and its holds are known together. The old
+                // `hold.turn == turn` filter never matched: a hold's `turn`
+                // is the preload turn `holds/booking.rs`'s `book` drew for
+                // it, which no command ever waits on, so the awaited answers
+                // had no key to go by (the review's item 1).
+                if let Some(pending) = core.pending.get(&turn) {
+                    for id in &pending.holds {
+                        // First key wins: a hold is booked by exactly one
+                        // reserve, and a later reserve that covers it waits
+                        // on it without owning its answer.
+                        self.by_hold.entry(*id).or_insert(turn);
+                    }
                 }
             }
             ReplyOwner::None => {}
@@ -1135,6 +1178,7 @@ impl ReplyRouter {
     fn close_all(&mut self) {
         self.current = None;
         self.current_turn = None;
+        self.current_reserve = false;
         self.by_turn.clear();
         self.by_hold.clear();
     }
