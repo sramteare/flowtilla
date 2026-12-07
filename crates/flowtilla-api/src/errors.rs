@@ -28,8 +28,12 @@ const WAKE_PREFIX: &str = "the model cannot wake: ";
 /// A JSON string as Python's `json.dumps` writes it with `ensure_ascii=False`:
 /// `\"` `\\` and the control characters escaped, everything else as it stands.
 ///
+/// `pub` for the same writer in the server's route bodies: one Python string
+/// writer in the workspace, not two.
+///
 /// Python: `json.dumps` (the writer of `serve/handler.py:439`).
-pub(crate) fn py_string(text: &str) -> String {
+#[must_use]
+pub fn py_string(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('"');
     for c in text.chars() {

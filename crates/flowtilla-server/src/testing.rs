@@ -1,2 +1,253 @@
 //! The HTTP `TestServer`: an in-process server for the live tests on non-8000
 //! ports (`docs/plan.md` §6, task 6).
+//!
+//! It binds `127.0.0.1:0` - never the Python's 8000/8013 - and runs the real
+//! router actor and the real axum app. The helpers drive the app with
+//! **axum's tower `oneshot`** (not reqwest, which is banned here): the exact
+//! request bytes a socket client sends, less hyper's own framing; the bound
+//! listener still serves real connections for a live client.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+use axum::body::Body;
+use axum::extract::Request;
+use axum::http::{header, HeaderName, HeaderValue, Method, StatusCode};
+use axum::response::Response;
+use axum::Router;
+use flowtilla_engine::fake::FakeBackend;
+use flowtilla_hw::hardware::{CardReading, Snapshot};
+use flowtilla_router::actor::{Hooks, ReplicaBackend, Router as RouterActor, RouterHandle};
+use flowtilla_router::core::state::{Config, Core, Model, Replica};
+use flowtilla_router::core::types::{ModelId, Need, ReplicaId, ReplicaState};
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+use crate::routes::{app, ServerConfig};
+
+/// A fake engine for [`TestServer`]: the `flowtilla_engine::fake::FakeBackend`
+/// behind the actor's object seam.
+#[must_use]
+pub fn fake_backend(model: &str) -> Arc<dyn ReplicaBackend> {
+    Arc::new(FakeBackend::builder(model).build())
+}
+
+/// A running test server: the actor, the app and the port it holds on
+/// loopback. Dropping it drops the app's handles, and the last handle ends
+/// the actor (`handles.rs`'s `AliveGuard`).
+pub struct TestServer {
+    port: u16,
+    app: Router,
+    /// Held so the actor lives as long as the server does.
+    _handle: RouterHandle,
+}
+
+impl TestServer {
+    /// Start with the defaults (no key, co-resident off, two cards, a short
+    /// control wait so a not-yet-landed core answer fails fast): one primary
+    /// replica per model, each on its own card, each marked loaded - the
+    /// state a finished load leaves behind (T13 step 9), which the read
+    /// routes serve.
+    ///
+    /// `models` are the configured aliases; `backends` are the same length,
+    /// one engine per model, and may be empty where the test reads.
+    ///
+    /// # Errors
+    ///
+    /// A short `String` when the loopback listener cannot be bound or the
+    /// machine snapshot cannot reach the actor (a gone actor).
+    pub async fn start(models: &[&str], backends: Vec<Arc<dyn ReplicaBackend>>) -> Result<Self, String> {
+        Self::start_with(models, backends, |_| {}).await
+    }
+
+    /// [`TestServer::start`] with the config in hand before the `Core` is
+    /// built (the key, co-residency, origins, control wait).
+    ///
+    /// # Errors
+    ///
+    /// A short `String` when the loopback listener cannot be bound or the
+    /// machine snapshot cannot reach the actor (a gone actor).
+    pub async fn start_with(
+        models: &[&str],
+        backends: Vec<Arc<dyn ReplicaBackend>>,
+        adjust: impl FnOnce(&mut ServerConfig),
+    ) -> Result<Self, String> {
+        let fake_rows: crate::routes::SlotRows = Arc::new(|_replica| {
+            vec![json!({
+                "id": 0, "n_ctx": 4096, "state": "idle", "model": Value::Null, "is_processing": false,
+            })]
+        });
+        let mut cfg = ServerConfig {
+            control_wait: Duration::from_millis(250),
+            card_count: 2,
+            created: UNIX_EPOCH.elapsed().map_or(0, |since| since.as_secs()),
+            slot_rows: fake_rows,
+            ..ServerConfig::default()
+        };
+        adjust(&mut cfg);
+        let mut core = Core::new(Config {
+            co_resident: cfg.co_resident,
+            ..Config::default()
+        });
+        let mut entries: Vec<(ModelId, String)> = Vec::new();
+        let mut map: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>> = BTreeMap::new();
+        for (index, name) in models.iter().enumerate() {
+            let model = core.next_model();
+            let replica = core.next_replica();
+            let generation = core.next_generation();
+            core.replicas.insert(
+                replica,
+                Replica {
+                    model,
+                    state: ReplicaState::Resident {
+                        placement: None,
+                        generation,
+                        pid: Some(10_000 + u32::try_from(index).unwrap_or_default()),
+                        draining: None,
+                        drain_deadline: None,
+                    },
+                    ram_need: Need::Unmeasured,
+                    size_bytes: None,
+                    cards: Some(BTreeSet::from([u32::try_from(index).unwrap_or_default()])),
+                },
+            );
+            core.models.insert(
+                model,
+                Model {
+                    name: (*name).to_string(),
+                    replicas: vec![replica],
+                    pool: false,
+                    placements: Vec::new(),
+                    active: None,
+                    external_sleep: false,
+                    last_request_at: None,
+                },
+            );
+            core.residents.push(model);
+            core.current = Some(model);
+            entries.push((model, (*name).to_string()));
+            if let Some(backend) = backends.get(index).map(Arc::clone) {
+                map.insert(replica, backend);
+            }
+        }
+        cfg.models = entries;
+        let handle = RouterActor::spawn(core, map, None, Hooks::logging());
+        handle
+            .hw(machine_snapshot(cfg.card_count))
+            .map_err(|err| err.to_string())?;
+        let router = app(handle.clone(), cfg);
+        let app = router.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|err| err.to_string())?;
+        let port = listener.local_addr().map_err(|err| err.to_string())?.port();
+        tokio::spawn(async move {
+            let _ = axum::serve::serve(listener, router).await;
+        });
+        Ok(Self {
+            port,
+            app,
+            _handle: handle,
+        })
+    }
+
+    /// The bound loopback address (never 8000/8013).
+    #[must_use]
+    pub fn url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    /// Drive one request through the app in-process (axum's tower `oneshot`).
+    pub async fn request(&self, req: Request) -> (u16, Value) {
+        let response = self.app.clone().oneshot(req).await;
+        match response {
+            Ok(response) => read_response(response).await,
+            Err(_) => (
+                StatusCode::INTERNAL_SERVER_ERROR.as_u16(),
+                json!({"error": {"message": "the app refused the request"}}),
+            ),
+        }
+    }
+
+    /// `GET` with the server's own `Host`, parsed JSON answer.
+    pub async fn get_json(&self, path: &str) -> (u16, Value) {
+        let req = self.build(&Method::GET, path, Vec::new(), &[]);
+        self.request(req).await
+    }
+
+    /// `POST` with the server's own `Host`; `headers` default to
+    /// `content-type: application/json` unless one of them says otherwise.
+    pub async fn post_json(&self, path: &str, body: Vec<u8>, headers: &[(&str, &str)]) -> (u16, Value) {
+        let req = self.build(&Method::POST, path, body, headers);
+        self.request(req).await
+    }
+
+    /// A `POST` of a JSON body, no extra headers.
+    pub async fn post(&self, path: &str, body: Value) -> (u16, Value) {
+        self.post_json(path, body.to_string().into_bytes(), &[]).await
+    }
+
+    fn build(&self, method: &Method, path: &str, body: Vec<u8>, headers: &[(&str, &str)]) -> Request {
+        let mut builder = Request::builder()
+            .method(method.clone())
+            .uri(format!("{}{}", self.url(), path))
+            .header(header::HOST, format!("127.0.0.1:{}", self.port));
+        let typed = headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("content-type"));
+        if !typed && method == Method::POST {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+        }
+        if !body.is_empty() {
+            // What a real client sends: hyper's client sets it, a `oneshot`
+            // request does not, and the control routes read it like Python.
+            builder = builder.header(header::CONTENT_LENGTH, body.len().to_string());
+        }
+        for (name, value) in headers {
+            let Ok(name) = HeaderName::from_bytes(name.as_bytes()) else {
+                continue;
+            };
+            let Ok(value) = HeaderValue::from_str(value) else {
+                continue;
+            };
+            builder = builder.header(name, value);
+        }
+        builder
+            .body(Body::from(body))
+            .unwrap_or_else(|_| Request::new(Body::empty()))
+    }
+}
+
+/// A reading of a `card_count`-card machine: the `/v1/cards` rows and the
+/// card numbers `card_numbers` accepts are the reading's (R2.9, R2.2 step 4).
+fn machine_snapshot(card_count: u32) -> Snapshot {
+    Snapshot {
+        taken_at: Instant::now(),
+        cards: (0..card_count)
+            .map(|card| CardReading {
+                nvml_index: card,
+                cuda_index: Some(card),
+                total_mib: Some(24_576),
+                free_mib: Some(20_000),
+                processes: Some(Vec::new()),
+            })
+            .collect(),
+        available_ram_mib: Some(65_536),
+    }
+}
+
+/// The answer as `(status, parsed body)`; a body that is not JSON arrives as
+/// `Value::String` of its text.
+async fn read_response(response: Response) -> (u16, Value) {
+    let status = response.status().as_u16();
+    let bytes = axum::body::to_bytes(response.into_body(), 8 << 20).await;
+    let Ok(bytes) = bytes else {
+        return (status, Value::Null);
+    };
+    let text = String::from_utf8_lossy(&bytes).to_string();
+    match serde_json::from_str::<Value>(&text) {
+        Ok(value) => (status, value),
+        Err(_) => (status, Value::String(text)),
+    }
+}
