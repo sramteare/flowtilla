@@ -14,7 +14,7 @@
   "health": {"path": "/health", "loading_status": [], "ready_status": 200},
   "metrics": {"path": "/metrics", "format": "prometheus_text"},
   "stop": "signals",
-  "sleep": {"sleep_path": "/sleep", "wake_path": "/wake_up"},
+  "sleep": {"sleep_path": "/sleep?level=1&mode=wait", "wake_path": "/wake_up"},
   "caps": {"tools": false, "grammar": true, "logprobs": true, "vision": true, "prompt_cache": true, "multi_card": "tensor_parallel"},
   "card_index": "nvml"
 }

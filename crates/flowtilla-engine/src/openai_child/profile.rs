@@ -29,9 +29,11 @@
 //! `flowtilla-config`'s `schema.rs:751` (`flags: entry.argv.clone()`, admitted
 //! as entry/model options at `:843-845`). No engine knows them: `vllm serve`
 //! exits "unrecognized arguments: --alias", `llama-server` exits on
-//! `--max-running`. Per-engine engine words will come from a separate
-//! `LaunchSpec` field the integrator adds; until then `render_argv` returns the
-//! rendered profile template only.
+//! `--max-running`. The model's own engine words ride in
+//! [`LaunchSpec::engine_words`] and `render_argv` appends them unrendered after
+//! the rendered template, so the model's word wins where a flag repeats
+//! (llama.cpp keeps the last occurrence of a repeated flag —
+//! `common/arg.cpp:827-841`, see [`render_argv`]).
 //!
 //! Two launch facts are refused rather than rendered wrong: no cards where
 //! `{cards}`/`{n_cards}` appears (an empty `CUDA_VISIBLE_DEVICES` hides every
@@ -108,6 +110,12 @@
 //!   `--enable-sleep-mode`; level 1 keeps the weights in CPU RAM (offloaded,
 //!   restorable in-process; level 2 discards them):
 //!   `device_allocator/sleep_mode_backend.py:56-58`, implemented at `:127-137`.
+//!   A bare `POST /sleep` sleeps at `level=1` in `mode="abort"` — the defaults
+//!   at `api_router.py:29-30` (`PauseMode = Literal["abort", "wait", "keep"]`,
+//!   `v1/engine/__init__.py:33`) — and `abort` aborts in-flight requests, so
+//!   the profile's `sleep_path` pins the query `/sleep?level=1&mode=wait`:
+//!   `wait` finishes the in-flight requests first (parking is not guaranteed
+//!   idle-only — integrator decision).
 //! - caps: tools **false**: `"auto"` tool choice is refused unless
 //!   `--enable-auto-tool-choice` AND a model-specific `--tool-call-parser` are
 //!   set (`renderers/online_renderer.py:273-280`), and no placeholder renders
@@ -237,16 +245,32 @@ pub fn builtins() -> Vec<EngineProfile> {
         .collect()
 }
 
-/// The profile's `argv` template filled from the spec: what to exec.
+/// The profile's `argv` template filled from the spec, then [`LaunchSpec::engine_words`]
+/// appended: what to exec.
+///
+/// [`LaunchSpec::engine_words`] — the model's own engine words, shared words
+/// then the entry's own (the Python `serve/config.py:350-390` order, see the
+/// field's doc) — go on the command line **last and verbatim**:
+/// never rendered (they carry no placeholders — the router fills the template,
+/// the model entry gives engine words as they are), after the profile's words
+/// so that a repeated flag resolves to the model's word. Checked against
+/// llama.cpp on this machine (`~/dev/engines/llama.cpp` @ `b1b770d90`):
+/// `common_params_parse_ex` walks `argv` left to right once
+/// (`common/arg.cpp:827`) and every occurrence of a flag runs that option's
+/// handler against the same `params`, so the last occurrence wins — its own
+/// deprecation warning says so: `arg.cpp:841` "argument '%s' specified multiple
+/// times ... (only last value will be used)". The model's own words therefore
+/// override the profile's defaults (a model entry's `--ctx-size` beats a
+/// profile's). An *unknown* word is still refused outright
+/// (`arg.cpp:833-835` "invalid argument"), so these must be real engine words.
 ///
 /// [`LaunchSpec::flags`] is NOT appended. Those words are the router's
 /// model-entry words from the config schema (`--alias`, `--gpu`, `--gpu-share`,
 /// `--max-running`, `--temperature`: `flowtilla-config`'s `schema.rs:751`,
 /// `:840-843`), not engine words — every engine rejects them at its own arg
 /// parser (`vllm serve` exits "unrecognized arguments: --alias";
-/// `llama-server` exits on `--max-running`). Per-engine engine words will come
-/// from a separate `LaunchSpec` field the integrator adds later; until then
-/// `argv` is the rendered profile template and nothing else.
+/// `llama-server` exits on `--max-running`). They stay off the child's command
+/// line; the model's own engine words are `engine_words`, the field above.
 ///
 /// # Errors
 /// When the profile uses `{port}` or `{alias}` and the spec has none yet — the
@@ -254,11 +278,24 @@ pub fn builtins() -> Vec<EngineProfile> {
 /// while the spec has none, or `{shares}` with a count that disagrees with the
 /// cards. See [`placeholder`].
 pub fn render_argv(profile: &EngineProfile, spec: &LaunchSpec) -> Result<Vec<String>, String> {
-    let mut argv = Vec::with_capacity(profile.argv.len());
+    let mut argv = Vec::with_capacity(profile.argv.len() + spec.engine_words.len());
     for word in &profile.argv {
         argv.push(render_word(word, spec)?);
     }
+    argv.extend(spec.engine_words.iter().cloned());
     Ok(argv)
+}
+
+/// The launch's working directory as the profile names it, `None` when the
+/// profile writes none — then the child inherits the router's cwd. For the
+/// spawner (`docs/plan.md` §6 P1/LB4).
+///
+/// No rendering here and none needed: a profile's `cwd` takes no placeholders —
+/// P0b refuses a `{...}` span in it (`flowtilla-config`'s `profile.rs`
+/// `cwd_at`), so the string is the path as written.
+#[must_use]
+pub fn launch_cwd(profile: &EngineProfile) -> Option<std::path::PathBuf> {
+    profile.cwd.as_deref().map(std::path::PathBuf::from)
 }
 
 /// The profile's `env` template filled from the spec, pairs in order.
