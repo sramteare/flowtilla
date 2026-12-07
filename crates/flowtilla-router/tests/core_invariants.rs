@@ -1104,3 +1104,112 @@ fn m10_a_queue_with_a_decision_under_way_is_not_a_violation() {
     );
     assert_eq!(check(&core), Ok(()));
 }
+
+/// An old of a swap the model cache has parked (S7, R3.1, R3.2): its replica is
+/// `Parked` with its book in the cache, and `handed` says whether the swap's
+/// hand-back has already taken it out of `residents` - the state a swap with two
+/// olds reaches between the first old's answered park and the second's.
+fn parked_old(core: &mut Core, cards: Cards, handed: bool) -> (ModelId, ReplicaId) {
+    let (model, replica) = resident(core, cards);
+    core.cache.budget_mib = 40 * 1024;
+    core.cache.entries.push((replica, 1000));
+    core.replicas.get_mut(&replica).expect("the replica").state = ReplicaState::Parked {
+        placement: None,
+        generation: core.next_generation(),
+        held_mib: 1000,
+    };
+    if handed {
+        core.residents.retain(|kept| *kept != model);
+    }
+    (model, replica)
+}
+
+/// The swap's target while the olds end (S1 step 3): `claim_load` has marked its
+/// replica loading with a `Load` op of its own and the model is in no `residents`
+/// yet, which is what reads the swap's target as loading rather than
+/// [`Violation::SwapTargetUnknown`].
+fn claimed_target(core: &mut Core, cards: Cards) -> (ModelId, ReplicaId) {
+    let (model, replica) = resident(core, cards);
+    core.residents.retain(|kept| *kept != model);
+    let op = core.next_op();
+    core.replicas.get_mut(&replica).expect("the replica").state = ReplicaState::Loading {
+        op,
+        placement: None,
+        generation: core.next_generation(),
+        pid: None,
+        kind: LoadKind::Weights,
+    };
+    core.ops.insert(
+        op,
+        Op {
+            target: replica,
+            kind: OpKind::Load,
+            deadline: Instant::now(),
+        },
+    );
+    (model, replica)
+}
+
+/// A swap `Unloading` on `olds` for `target`, the shape S2 opens one with.
+fn unloading_swap(target: ModelId, olds: Vec<ModelId>) -> Swap {
+    Swap {
+        op: None,
+        target,
+        from: olds.first().copied(),
+        olds,
+        phase: SwapPhase::Unloading,
+        since: Instant::now(),
+        waiting: 1,
+        waking: Vec::new(),
+    }
+}
+
+/// Rust-only: a swap `Unloading` with no old left to end and no ending of one in
+/// flight (S1 steps 5-7) - the two-olds wedge the review found with the model
+/// cache on: the first old is parked and handed back, the second is parked and
+/// still counted, and the worker pass has nothing left to open on either, so the
+/// load of step 7 never starts and the turns behind the swap wait for ever.
+///
+/// The target's own claimed `Load` ops (S1 step 3) are no ending of an old, so
+/// they do not keep the swap alive here.
+#[test]
+fn rust_a_swap_unloading_with_no_old_left_to_end_is_a_violation() {
+    let mut core = empty();
+    let (a, _a_replica) = parked_old(&mut core, Some(BTreeSet::from([0u32])), true);
+    let (b, _b_replica) = parked_old(&mut core, Some(BTreeSet::from([1u32])), false);
+    let (c, _c_replica) = claimed_target(&mut core, Some(BTreeSet::from([0u32, 1u32])));
+    core.current = Some(b);
+    core.swap = Some(unloading_swap(c, vec![a, b]));
+    assert_eq!(check(&core), Err(Violation::SwapUnloadingIdle { target: c, old: a }));
+}
+
+/// Rust-only: the same swap while its second old still has an engine up (S1 step
+/// 5): there is an ending to open on it, so the pass is not idle. An ending
+/// already running on that old is the same answer - the pass is busy with it.
+#[test]
+fn rust_a_swap_unloading_while_an_old_is_still_up_is_not_a_violation() {
+    let mut core = empty();
+    let (a, _a_replica) = parked_old(&mut core, Some(BTreeSet::from([0u32])), true);
+    let (b, b_replica) = resident(&mut core, Some(BTreeSet::from([1u32])));
+    let (c, _c_replica) = claimed_target(&mut core, Some(BTreeSet::from([0u32, 1u32])));
+    core.current = Some(b);
+    core.swap = Some(unloading_swap(c, vec![a, b]));
+    assert_eq!(check(&core), Ok(()));
+
+    let op = core.next_op();
+    core.replicas.get_mut(&b_replica).expect("the replica").state = ReplicaState::Unloading {
+        op,
+        placement: None,
+        generation: core.next_generation(),
+        pid: None,
+    };
+    core.ops.insert(
+        op,
+        Op {
+            target: b_replica,
+            kind: OpKind::Unload,
+            deadline: Instant::now(),
+        },
+    );
+    assert_eq!(check(&core), Ok(()));
+}

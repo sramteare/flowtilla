@@ -173,10 +173,10 @@ pub(crate) fn open_unload_of(core: &mut Core, replica: ReplicaId, now: Instant) 
 
 /// S1 steps 5-7's end, the one owner of it (rule S1, `serve/router.py`
 /// L1485-1496): an old of the swap under way is out - its engine ended and it left
-/// `residents`, or it is parked - so it leaves `residents`, `current` becomes the
-/// last resident left, and the swap moves on to its next old, or with every old out
-/// the record's olds go clear, the phase flips to loading and the load the swap
-/// claimed at its opening starts.
+/// `residents`, or it is parked - so it leaves `residents` and the record's own
+/// `olds`, `current` becomes the last resident left, and the swap moves on to its
+/// next old, or with every old out the phase flips to loading and the load the
+/// swap claimed at its opening starts.
 ///
 /// The worker pass runs it once per event, which is what lets one function own it
 /// on both paths: [`ended_old`] leaves an old out of `residents` and
@@ -197,6 +197,14 @@ pub(crate) fn hand_back(core: &mut Core, now: Instant, effects: &mut Vec<Effect>
     };
     core.residents.retain(|kept| *kept != old);
     core.current = core.residents.last().copied();
+    // The old leaves the record's own list with it (S1 step 5, `serve/router.py`
+    // L1488): [`out_old`] reads that list first, and an old it has already handed
+    // back would be found on every later pass - the swap's second old would never
+    // be ended and the load would never start, which is what a swap with two olds
+    // and the model cache on did before this `retain`.
+    if let Some(swap) = core.swap.as_mut() {
+        swap.olds.retain(|kept| *kept != old);
+    }
     advance_swap(core, now, effects);
 }
 
@@ -241,7 +249,7 @@ fn open_next_ending(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) {
     let Some(old) = core.swap.as_ref().and_then(|swap| {
         swap.olds.iter().copied().find(|old| {
             core.residents.contains(old)
-                && pool::next_loaded(core, *old).is_some()
+                && pool::next_up(core, *old).is_some()
                 && !pool::unloading(core, *old).into_iter().any(|replica| {
                     core.replicas
                         .get(&replica)
@@ -273,17 +281,16 @@ fn out_old(core: &Core) -> Option<ModelId> {
         .find(|old| !core.residents.contains(old) || pool::all_parked_or_down(core, *old))
 }
 
-/// The swap moves on once an old is out (S1 steps 5-7): the next old still
-/// resident gets its own ending op, and with every old out the record's olds go
-/// clear (an unload may then take their parked copy), the phase flips to loading
-/// and the load the swap claimed at its opening starts.
+/// The swap moves on once an old is out (S1 steps 5-7): the next old still in the
+/// record gets its own ending op, and with every old out the phase flips to
+/// loading and the load the swap claimed at its opening starts.
 ///
 /// Rule S1 steps 5-7, `docs/design-rules-scheduling.md` §2.
 fn advance_swap(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) {
-    // The olds left are the ones still resident: an old leaves `residents` the
-    // moment its engine ended (S1 step 5), so the record's own list says which
-    // models the swap is ending (S5's residents order) and `residents` says
-    // which of them are left.
+    // [`hand_back`] has already taken the old it handed back out of the record, so
+    // what is left are the olds the swap has not reached yet, in S5's residents
+    // order: [`next_old`] picks the first of them that still has an engine up to
+    // end, and with none left the swap is over.
     if let Some(old) = next_old(core) {
         open_ending(core, old, now, effects);
         return;
@@ -295,15 +302,21 @@ fn advance_swap(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) {
     start_loading(core, now, effects);
 }
 
-/// The next old of the swap under way that is still resident and has an engine,
-/// in the record's order (S5).
+/// The next old of the swap under way that is still resident and has an engine
+/// still up to end, in the record's order (S5).
+///
+/// "Has an engine" is [`pool::next_up`], not [`pool::next_loaded`]: an old whose
+/// every engine the cache already **parked** has nothing left to end, and the
+/// ending [`open_ending`] would open on it is the same park it just answered -
+/// the swap would wait for an op that is never opened while the pass finds no old
+/// to hand back, wedging it on the old that is (S1 step 5's end).
 fn next_old(core: &Core) -> Option<ModelId> {
     core.swap
         .as_ref()?
         .olds
         .iter()
         .copied()
-        .find(|old| core.residents.contains(old) && pool::next_loaded(core, *old).is_some())
+        .find(|old| core.residents.contains(old) && pool::next_up(core, *old).is_some())
 }
 
 /// Open the ending of one old (S1 step 5): its first engine's `Unload` joins the

@@ -14,7 +14,8 @@ use crate::core::transitions::{
     hold_is_terminal, op_matches, replica_carries_op, replica_generation, replica_op, replica_pid,
 };
 use crate::core::types::{
-    Card, Cards, Generation, HoldId, HoldState, ModelId, OpId, ReplicaId, ReplicaState, SwapPhase, TurnId, TurnState,
+    Card, Cards, Generation, HoldId, HoldState, ModelId, OpId, ReplicaId, ReplicaState, Swap, SwapPhase, TurnId,
+    TurnState,
 };
 
 /// What broke (design.md §4.1: each invariant names itself).
@@ -263,6 +264,22 @@ pub enum Violation {
     FailingSwapIdle {
         /// The model the swap is for.
         target: ModelId,
+    },
+    /// A swap `Unloading` with no old left to end and no ending of one in flight:
+    /// the worker pass has nothing to hand back and nothing to open, so the load
+    /// of step 7 never starts, the swap never leaves the books and the turns
+    /// behind it wait for ever - a wedge (S1 steps 5-7; the two-olds review's
+    /// HIGH, a swap with two olds and the model cache on).
+    ///
+    /// The pass moves a swap on only through an old it can end
+    /// ([`engine_up`]) or an old that is already out, so an `Unloading` swap
+    /// whose every old is parked or down with no op in flight is one the pass has
+    /// nothing left to do with.
+    SwapUnloadingIdle {
+        /// The model the swap is for.
+        target: ModelId,
+        /// The first old it is stuck on.
+        old: ModelId,
     },
 }
 
@@ -609,7 +626,8 @@ fn check_cache(core: &Core) -> Result<(), Violation> {
     Ok(())
 }
 
-/// The swap and the pending reserves against what is still standing (S2, R2.5).
+/// The swap and the pending reserves against what is still standing (S2, R2.5),
+/// and the swap against the work still to be done on it (S1 steps 5-7).
 fn check_swap_and_pending(core: &Core) -> Result<(), Violation> {
     if let Some(swap) = &core.swap {
         // A swap that is failing is in its cleanup, and its target need not be
@@ -635,6 +653,12 @@ fn check_swap_and_pending(core: &Core) -> Result<(), Violation> {
             // flight nothing will fold it.
             return Err(Violation::FailingSwapIdle { target: swap.target });
         }
+        if swap.phase == SwapPhase::Unloading && unending_idle(core, swap) {
+            return Err(Violation::SwapUnloadingIdle {
+                target: swap.target,
+                old: swap.olds.first().copied().unwrap_or(swap.target),
+            });
+        }
     }
     for (turn, pending) in &core.pending {
         if !pending.holds.iter().any(|id| core.holds.contains_key(id)) {
@@ -642,6 +666,44 @@ fn check_swap_and_pending(core: &Core) -> Result<(), Violation> {
         }
     }
     Ok(())
+}
+
+/// Whether a swap `Unloading` has nothing left to be moved on by: an old of it
+/// still in [`engine_up`] is one the pass can still end, and an op of one of its
+/// olds is an ending already running, whose answer is what moves the swap on.
+///
+/// With neither, S1 steps 5-7 have no next step: the pass hands back no old, opens
+/// no ending and flips no phase, and the swap's own turns wait behind it for ever.
+/// The reading is deliberately conservative - a replica in a state that is neither
+/// down nor parked (`Stuck`, `Exiting`, `Killing`, asleep, an op in flight) still
+/// counts as an old with an ending to come, so only a swap whose every old is
+/// parked in the cache or down is refused.
+fn unending_idle(core: &Core, swap: &Swap) -> bool {
+    !swap.olds.is_empty()
+        && !core.ops.values().any(|op| {
+            core.replicas
+                .get(&op.target)
+                .is_some_and(|replica| swap.olds.contains(&replica.model))
+        })
+        && swap.olds.iter().all(|old| !engine_up(core, *old))
+}
+
+/// Whether `model` has an engine the swap can still end: one of its replicas is in
+/// a state that is neither down (`Cold`) nor already parked in the cache.
+///
+/// This is `crate::schedule::pool::next_up`'s reading, which this file cannot
+/// reach (`tools/router-layers.toml`: `core::invariants` depends on `core` and
+/// `bounds` only), so the match is written out here. An unknown model reads as
+/// nothing up, exactly as `next_up` reads an empty replica list.
+fn engine_up(core: &Core, model: ModelId) -> bool {
+    core.models.get(&model).is_some_and(|entry| {
+        entry.replicas.iter().any(|replica| {
+            !matches!(
+                core.replicas.get(replica).map(|running| &running.state),
+                None | Some(ReplicaState::Cold | ReplicaState::Parked { .. })
+            )
+        })
+    })
 }
 
 /// A `Resident` replica's model belongs to `residents`, unless a swap or an op
