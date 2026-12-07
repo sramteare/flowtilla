@@ -264,8 +264,8 @@ why = "the generic backend"
 
 [[own]]
 glob = "crates/flowtilla-engine/tests/fake_openai/**"
-owner = "LB0"
-why = "scripted HTTP fake, built early by worker lane-bc (LB0); the integrator hands this entry to LB4 when LB4 starts"
+owner = "LB4"
+why = "scripted HTTP fake, built early by worker lane-bc (LB0); handed to LB4 when LB4 started (2026-12-07)"
 
 # --- Phase 2 lane C: API and HTTP (proposed) ---------------------------------
 
@@ -608,11 +608,6 @@ why = "LB2's tests: health/readiness poll, slots and metrics parsers, sleep call
 glob = "crates/flowtilla-engine/tests/openai_child_lb4*.rs"
 owner = "LB4"
 why = "LB4's tests: the generic backend's lifecycle against the scripted fake"
-
-[[own]]
-glob = "crates/flowtilla-engine/tests/openai_child_lb4*.rs"
-owner = "LB4"
-why = "LB4's tests: the generic adapter's backend lifecycle, generate and sleep"
 
 [[own]]
 glob = "crates/flowtilla-engine/tests/data/openai_child_lb4/**"
