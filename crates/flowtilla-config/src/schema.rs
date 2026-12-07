@@ -8,7 +8,7 @@
 //! stay the raw `serde_json::Value`: the placements parser lands with the
 //! integration step.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value};
 
 use crate::placements;
+use crate::profile::{self, BackendKind, CardIndexSpace, EngineProfile};
 
 /// The config file's "version"; a file without one is this format's first.
 pub const CONFIG_VERSION: i64 = 2;
@@ -202,6 +203,86 @@ pub struct ModelEntry {
 pub struct ConfigFile {
     pub server_argv: Vec<String>,
     pub models: Vec<ModelEntry>,
+}
+
+/// What the router hands an engine at launch that the profile's template does
+/// not carry: the model's own words, and the card settings its entry gave.
+///
+/// These are the model-level settings. An entry that gives `placements` instead
+/// is refused for giving `gpu`, `gpu-mode` or `gpu-share` alongside them
+/// (`load_model_entry`), so those three are empty here and the router reads them
+/// off the [`placements::Placement`] it chose
+/// (`ModelEntry::placements`); `vision` is not in that clash and stays here.
+///
+/// Python: no counterpart as a whole — `serve/` builds these words at the call
+/// (`docs/plan.md` §3). P0a folds them into the engine's `LaunchSpec`.
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct LaunchOptions {
+    /// The model's engine words (`ModelEntry::argv`), which are today's
+    /// `LaunchSpec::flags`.
+    pub flags: Vec<String>,
+    /// The `--gpu-mode` the entry gave, `None` when it gave none or when its
+    /// `placements` give the cards themselves.
+    pub gpu_mode: Option<String>,
+    /// The per-card shares of `--gpu-share`, empty when the entry gave none or
+    /// when its `placements` give the cards themselves.
+    pub shares: Vec<f64>,
+    /// The `--vision` the entry gave, `None` when it gave none.
+    pub vision: Option<String>,
+}
+
+/// One model as the router runs it: its entry, the engine that runs it, the
+/// profile that drives it, and what a launch needs.
+///
+/// Python: no counterpart — `serve/` drives Basalt alone and in code, so a model
+/// is just its entry (`docs/plan.md` §3, §4).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct ModelSpec {
+    /// The model's config entry, as parsed.
+    pub entry: ModelEntry,
+    /// Which engine runs it.
+    pub backend: BackendKind,
+    /// The profile that drives it, `None` for a Basalt model: Basalt is driven
+    /// in code over its stdin/stdout protocol (`docs/plan.md` §4), so it has no
+    /// profile.
+    pub profile: Option<EngineProfile>,
+    /// The model's name: its `--alias`, else its model file's name, else
+    /// "basalt" — what `/v1/models` lists and what a profile's `{alias}` fills
+    /// in (`serve/server.py`, `flowtilla_router::registry::SlotEntry::name`).
+    pub name: String,
+    /// What the router hands the engine at launch beyond the profile's template.
+    pub launch: LaunchOptions,
+    /// Which numbering the model's card numbers use: the profile's, or the
+    /// router's hardware layer's when the model has no profile.
+    pub card_index: CardIndexSpace,
+}
+
+/// A loaded `--config` file: what the file said, the profiles it named, and the
+/// models it named with their engines resolved.
+///
+/// Python: no counterpart — the Python reads no `"profiles"` section
+/// (`docs/plan.md` §3).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct LoadedConfig {
+    /// The file as `load_config_file` reads it.
+    pub file: ConfigFile,
+    /// Every profile the file named, keyed by the name it writes inside itself,
+    /// which is the word a model entry's "profile" names.
+    pub profiles: BTreeMap<String, EngineProfile>,
+    /// Every model, in the file's order, with its engine resolved.
+    pub models: Vec<ModelSpec>,
+}
+
+/// One entry of "models" as the file wrote it: its `ModelEntry`, and the
+/// "backend" and "profile" words it named, which the caller resolves against the
+/// "profiles" section.
+struct RawEntry {
+    entry: ModelEntry,
+    backend: Option<String>,
+    profile: Option<String>,
 }
 
 /// `os.path.expanduser`: a leading `~` as the home directory.
@@ -458,7 +539,7 @@ fn read_config(path: &Path) -> Result<Map<String, Value>, ConfigError> {
     }
     let mut extra: Vec<&str> = map
         .keys()
-        .filter(|k| !matches!(k.as_str(), "version" | "server" | "engine" | "models"))
+        .filter(|k| !matches!(k.as_str(), "version" | "server" | "engine" | "profiles" | "models"))
         .map(String::as_str)
         .collect();
     extra.sort_unstable();
@@ -488,9 +569,31 @@ pub fn load_config_file(path: &Path) -> Result<ConfigFile, ConfigError> {
 /// # Errors
 /// As `load_config_file`, plus the placements refusal of a shape's cards.
 pub fn load_config_file_with_cards(path: &Path, card_count: u32) -> Result<ConfigFile, ConfigError> {
+    Ok(load_config(path, card_count)?.file)
+}
+
+/// `load_config_file` keeping the `"profiles"` section and resolving every
+/// model's engine into a [`ModelSpec`].
+///
+/// # Errors
+/// As `load_config_file`, plus the profile refusals: a key that is not a profile
+/// setting, a placeholder that is not one of [`profile::PLACEHOLDERS`], an empty
+/// `argv`, two profiles with one name, and a model entry whose "backend" and
+/// "profile" do not agree.
+pub fn load_config_file_with_profiles(path: &Path, card_count: u32) -> Result<LoadedConfig, ConfigError> {
+    load_config(path, card_count)
+}
+
+/// The one reader: every section of the file, the `"profiles"` section parsed,
+/// and each model's engine resolved against it.
+fn load_config(path: &Path, card_count: u32) -> Result<LoadedConfig, ConfigError> {
     let raw = read_config(path)?;
     let server = object_section(raw.get("server"), "server")?;
     let shared = object_section(raw.get("engine"), "engine")?;
+    let profiles = match raw.get("profiles") {
+        None => BTreeMap::new(),
+        Some(value) => profile::parse_profiles("profiles", value)?,
+    };
     let entries: &Vec<Value> = match raw.get("models") {
         Some(Value::Array(items)) if !items.is_empty() && items.iter().all(Value::is_object) => items,
         Some(_) | None => {
@@ -554,7 +657,7 @@ pub fn load_config_file_with_cards(path: &Path, card_count: u32) -> Result<Confi
         }
     }
 
-    let mut models: Vec<ModelEntry> = Vec::new();
+    let mut raws: Vec<RawEntry> = Vec::new();
     for (i, entry) in entries.iter().enumerate() {
         let where_ = format!("models[{i}]");
         let Some(entry) = entry.as_object() else {
@@ -562,7 +665,7 @@ pub fn load_config_file_with_cards(path: &Path, card_count: u32) -> Result<Confi
                 "\"models\" must be a list of at least one {\"model\": FILE, ...}".to_string(),
             ));
         };
-        models.push(load_model_entry(
+        raws.push(load_model_entry(
             &where_,
             entry,
             &shared_model,
@@ -571,11 +674,124 @@ pub fn load_config_file_with_cards(path: &Path, card_count: u32) -> Result<Confi
             card_count,
         )?);
     }
-    Ok(ConfigFile { server_argv, models })
+    let mut models: Vec<ModelSpec> = Vec::with_capacity(raws.len());
+    let mut file_models: Vec<ModelEntry> = Vec::with_capacity(raws.len());
+    for (i, raw) in raws.into_iter().enumerate() {
+        let spec = resolve_model(&format!("models[{i}]"), raw, &profiles)?;
+        file_models.push(spec.entry.clone());
+        models.push(spec);
+    }
+    Ok(LoadedConfig {
+        file: ConfigFile {
+            server_argv,
+            models: file_models,
+        },
+        profiles,
+        models,
+    })
+}
+
+/// One model entry resolved: its "backend" word checked, its "profile" looked up
+/// in the `"profiles"` section, and the rest of its [`ModelSpec`] filled in.
+///
+/// # Errors
+/// The refusal text for a "backend" that is not one of [`profile::BACKEND_KINDS`],
+/// for an `openai_child` with no "profile", for a "profile" on a Basalt model,
+/// and for a "profile" that names none in the section.
+fn resolve_model(
+    where_: &str,
+    raw: RawEntry,
+    profiles: &BTreeMap<String, EngineProfile>,
+) -> Result<ModelSpec, ConfigError> {
+    let RawEntry {
+        entry,
+        backend,
+        profile: name,
+    } = raw;
+    let backend = match backend.as_deref() {
+        None => BackendKind::default(),
+        Some(word) => profile::backend_kind(word).ok_or_else(|| {
+            error(format!(
+                "{where_}: \"backend\": '{word}' is not one of {}",
+                profile::BACKEND_KINDS.join(", ")
+            ))
+        })?,
+    };
+    let profile = match (backend, name.as_deref()) {
+        (BackendKind::Basalt, None) => None,
+        (BackendKind::Basalt, Some(name)) => {
+            return Err(error(format!(
+                "{where_}: \"profile\": '{name}' needs \"backend\": \"openai_child\"; \
+                 a Basalt model has no profile"
+            )));
+        }
+        (BackendKind::OpenAiChild, None) => {
+            return Err(error(format!(
+                "{where_}: \"backend\": \"openai_child\" needs a \"profile\""
+            )));
+        }
+        (BackendKind::OpenAiChild, Some(name)) => Some(
+            profiles
+                .get(name)
+                .ok_or_else(|| {
+                    error(format!(
+                        "{where_}: \"profile\": '{name}' names no profile in \"profiles\""
+                    ))
+                })?
+                .clone(),
+        ),
+    };
+    let card_index = match &profile {
+        Some(profile) => profile.card_index,
+        None => CardIndexSpace::default(),
+    };
+    Ok(ModelSpec {
+        name: model_name(&entry),
+        launch: LaunchOptions {
+            flags: entry.argv.clone(),
+            gpu_mode: flag_value(&entry.argv, "--gpu-mode").map(str::to_string),
+            shares: gpu_shares(&entry.argv),
+            vision: flag_value(&entry.argv, "--vision").map(str::to_string),
+        },
+        entry,
+        backend,
+        profile,
+        card_index,
+    })
+}
+
+/// The model's name: its `--alias`, else its model file's name, else "basalt" —
+/// what `/v1/models` lists and what a profile's `{alias}` fills in
+/// (`serve/server.py`, `flowtilla_router::registry::SlotEntry::name`).
+fn model_name(entry: &ModelEntry) -> String {
+    if let Some(alias) = flag_value(&entry.argv, "--alias") {
+        if !alias.trim().is_empty() {
+            return alias.to_string();
+        }
+    }
+    Path::new(&entry.path)
+        .file_name()
+        .and_then(OsStr::to_str)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("basalt")
+        .to_string()
+}
+
+/// The per-card shares of the entry's `--gpu-share`, which the config writes as
+/// one comma-joined value; empty when the entry gave none.
+fn gpu_shares(argv: &[String]) -> Vec<f64> {
+    flag_value(argv, "--gpu-share")
+        .map(|text| {
+            text.split(',')
+                .filter_map(|one| one.trim().parse::<f64>().ok())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// One entry of "models": the shared settings it does not override, its own,
-/// and its `placements` parsed.
+/// and its `placements` parsed. Its "backend" and "profile" are kept as the
+/// words the file wrote; [`resolve_model`] checks them against the profiles.
 #[allow(clippy::too_many_arguments)] // the two shared sections, the file's dir and the card count
 fn load_model_entry(
     where_: &str,
@@ -584,7 +800,7 @@ fn load_model_entry(
     shared_engine: &[(String, Vec<String>)],
     here: &Path,
     card_count: u32,
-) -> Result<ModelEntry, ConfigError> {
+) -> Result<RawEntry, ConfigError> {
     let model = match entry.get("model") {
         Some(Value::String(s)) if !s.trim().is_empty() => s.clone(),
         Some(
@@ -597,10 +813,33 @@ fn load_model_entry(
     let mut entry_model: Vec<(String, Vec<String>)> = Vec::new();
     let mut entry_engine: Vec<(String, Vec<String>)> = Vec::new();
     let mut placements: Vec<placements::Placement> = Vec::new();
+    let mut backend: Option<String> = None;
+    let mut profile: Option<String> = None;
     for (key, value) in entry {
         let name = placements::config_name(key);
         if name == "placements" {
             placements = placements::parse_placements(where_, value, card_count).map_err(|e| error(e.message))?;
+        } else if name == "backend" || name == "profile" {
+            let word = match value {
+                Value::String(word) if !word.trim().is_empty() => word.clone(),
+                Value::Null
+                | Value::Bool(_)
+                | Value::Number(_)
+                | Value::String(_)
+                | Value::Array(_)
+                | Value::Object(_) => {
+                    return Err(error(format!(
+                        "{where_}.{key}: expected the name of a {} as a string, not {}",
+                        if name == "backend" { "engine" } else { "profile" },
+                        placements::py_repr(value)
+                    )));
+                }
+            };
+            if name == "backend" {
+                backend = Some(word);
+            } else {
+                profile = Some(word);
+            }
         } else if is_entry_option(&name) || is_model_option(&name) {
             let kind = server_option(&name).unwrap_or(OptKind::Value);
             entry_model.push((name, option_words(where_, key, value, kind, here)?));
@@ -641,12 +880,16 @@ fn load_model_entry(
     let shared_words = kept(shared_engine, &entry_engine);
     let own_words = entry_engine.iter().flat_map(|(_, words)| words.clone()).collect();
     let path = here.join(expanduser(&model)).to_string_lossy().into_owned();
-    Ok(ModelEntry {
-        path,
-        argv,
-        shared_words,
-        own_words,
-        placements,
+    Ok(RawEntry {
+        entry: ModelEntry {
+            path,
+            argv,
+            shared_words,
+            own_words,
+            placements,
+        },
+        backend,
+        profile,
     })
 }
 

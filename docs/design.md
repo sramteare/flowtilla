@@ -364,6 +364,77 @@ reuse) extracted verbatim to `conformance/fake-engine/fake_batch.py` by `tools/e
 ported: the Rust engine session is tested end to end against the very script the Python's own tests use, and the
 engine-wire parity mode (§6) runs both servers against it.
 
+### 5.6 The config profile schema (P0b, frozen 2026-12-07)
+
+A model runs on one of two engines: Basalt, driven in code over its stdin/stdout protocol (§5.2), or any
+OpenAI-compatible server (`llama-server`, `vLLM`, `SGLang`, Maya), driven by data. The data is an **engine
+profile**, and it is frozen here so P0a's generic adapter and LB1's built-in profiles are written against one
+schema. Python: no counterpart — `serve/` drives Basalt alone (§4), so it reads no `"profiles"` section.
+
+The profile is data only (`flowtilla-config`'s `profile.rs`): no I/O, no process code, and no branching beyond
+parsing and checking what a profile says. An `if` in a profile means it should have been a code adapter (plan §6,
+LB1). Its `argv` and `env` words are templates carrying exactly five placeholders — `{model_path}`, `{port}`,
+`{alias}`, `{cards}`, `{free_vram_mib}` — which the adapter fills at launch. `{free_vram_mib}` is handed in by the
+router from its hardware snapshot, because the engine crate may not read the hardware (plan §3).
+
+```json
+{"version": 2,
+ "profiles": [{"name": "llama",
+   "argv": ["llama-server", "--model", "{model_path}", "--port", "{port}", "--alias", "{alias}"],
+   "env": [["CUDA_VISIBLE_DEVICES", "{cards}"], ["LLAMA_ARG_NGL", "{free_vram_mib}"]],
+   "health": {"path": "/health", "loading_status": [503], "ready_status": 200},
+   "slots": {"path": "/slots", "format": "llama_server_json"},
+   "metrics": {"path": "/metrics", "format": "prometheus_text"},
+   "stop": "quit_then_signals",
+   "sleep": {"sleep_path": "/sleep", "wake_path": "/wake"},
+   "caps": {"tools": true, "grammar": true, "logprobs": false, "vision": false,
+            "prompt_cache": true, "multi_card": "tensor_parallel"},
+   "card_index": "cuda"}],
+ "models": [{"model": "m.basalt", "alias": "L", "backend": "openai_child", "profile": "llama"}]}
+```
+
+`name`, `argv`, `env`, `health`, `stop` and `caps` are required; `slots`, `metrics`, `sleep` and `card_index`
+default to none, none, none and `"nvml"`. `"profiles"` is a **list** of profile objects, each carrying its own
+`"name"` once — an object would make the user write the name twice (outer key and inner `"name"`), and the two
+could silently disagree. The profile is found by that `"name"`, which is the word a model entry's `"profile"`
+names, and a refusal names the profile by its place in the list (`profiles[0].argv`). A model entry with no
+`"backend"` is Basalt, so every v2 config written before profiles existed parses exactly as it did (plan §6,
+P0b: "Basalt v2 config files unchanged").
+
+The refusals, each naming the location first as `serve/config.py` does:
+
+| refused | message |
+| --- | --- |
+| a `"profiles"` that is not a list | `"profiles": expected a list of profiles` |
+| a key that is not a profile setting | `profiles[<index>].<bad>: not a profile setting (name, argv, env, health, slots, metrics, stop, sleep, caps, card_index)` |
+| a placeholder that is not one of the five | `profiles[<index>].argv[i]: unknown placeholder '{foo}' (expected {model_path}, {port}, {alias}, {cards}, {free_vram_mib})` |
+| an `argv` with no command in it | `profiles[<index>].argv: a profile needs a command to launch` |
+| two profiles with one name | `profiles: '<name>' names two profiles: give each its own name` |
+| a `"backend"` that names no engine | `models[i]: "backend": '<word>' is not one of basalt, openai_child` |
+| an `openai_child` with no profile | `models[i]: "backend": "openai_child" needs a "profile"` |
+| a profile that names none in the section | `models[i]: "profile": '<name>' names no profile in "profiles"` |
+| a profile on a model that runs no engine which needs one | `models[i]: "profile": '<name>' needs "backend": "openai_child"; a Basalt model has no profile` |
+
+**What P0a must add to `LaunchSpec`** (`flowtilla-engine`'s `backend.rs`, which P0b does not touch). Today it
+carries `model`, `model_path`, `cards` and `flags`. The fields below are what a profile-driven launch needs and
+what `ModelSpec`/`LaunchOptions` in `flowtilla-config` already resolve, so P0a only has to carry them through:
+
+- `card_index: CardIndexSpace` — which numbering `cards` uses, the profile's `"nvml"` or `"cuda"`; the adapter
+  maps to CUDA order when it launches.
+- `gpu_mode: Option<String>` and `shares: Vec<f64>` — the entry's `--gpu-mode` and per-card `--gpu-share`, which
+  the profile's `{cards}` expansion and the engine's own multi-card words both need.
+- `vision: Option<String>` — the entry's `--vision`. Note the brief calls this an mmproj path; the Python has no
+  mmproj-path key (Basalt keeps the projector inside the pack as the `vision/mmproj` section,
+  `serve/engine/modelfile.py:73-81`), and the entry key `vision` is a mode (`serve/config.py:27`,
+  `serve/engine/vision.py:819`). It carries the mode.
+- `port: u16` and `alias: String` — the two placeholders the profile's `argv` and `env` templates need that are
+  not the model's; the router owns both.
+- `free_vram_mib: Vec<u64>`, one per card in `cards`, in the same order — passed in by the router, since the
+  engine crate may not depend on `flowtilla-hw` (plan §3).
+
+`ModelSpec::name` is the model's identity for `{alias}` and for `/v1/models`: its `--alias`, else its model
+file's name, else `"basalt"` (`serve/server.py:658`, `flowtilla-router`'s `SlotEntry::name`).
+
 ## 5a. HTTP surface (from `serve/handler.py`)
 
 The Python uses `ThreadingHTTPServer` with HTTP/1.0 (an SSE stream ends by closing the connection), a 60 s per-read

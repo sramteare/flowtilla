@@ -5,5 +5,6 @@
 
 pub mod cli;
 pub mod placements;
+pub mod profile;
 pub mod sampling;
 pub mod schema;
