@@ -6,3 +6,4 @@
 pub mod bpe;
 pub mod byte_tok;
 pub mod pyfmt;
+pub mod qwen4_encoding;
