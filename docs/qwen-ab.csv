@@ -111,3 +111,4 @@ p2-p0a4,qwen4-35b-a3b,high,interface,~120,5,~15,y,0,0,0,0,0,0,n,"Sampling widene
 p1-a11,qwen4-35b-a3b,high,bugfix,~120,3,~30,y,0,0,0,0,0,0,n,"refined Claude diagnosis (books vs engines guard), invariant, regression test fails before, 20k clean"
 p2-p0a5,qwen4-35b-a3b,high,interface,~150,6,~20,y,0,0,0,0,0,0,n,"engine_words shared-then-own cited; cwd no placeholders; 2 plants"
 p2-flag,qwen3.8-flash-next,high,interface,~40,3,~10,y,0,0,0,0,0,0,n,"Flag variant; as_whole refuses bool like Python _whole; plant caught"
+rv-cfg,qwen3.8-flash-next,high,fix,~190,6,~7,y,0,0,0,0,0,0,n,"B4 int range checks; verified against pinned Python; 3 tests failed before; plant caught"
