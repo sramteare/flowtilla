@@ -26,6 +26,7 @@ const LOOPBACK_NAMES: [&str; 3] = ["localhost", "127.0.0.1", "::1"];
 /// # Errors
 ///
 /// Names the key when it was given but holds only whitespace.
+#[allow(dead_code)] // LC5: called by the start-up wiring (main.rs); drop this when LC5 lands
 pub fn api_key_of(value: &str) -> Result<String, String> {
     if !value.is_empty() && value.trim().is_empty() {
         return Err("an API key was given but it is empty".to_owned());
@@ -40,6 +41,7 @@ pub fn api_key_of(value: &str) -> Result<String, String> {
 /// # Errors
 ///
 /// Names the path when the file cannot be read or its first line is blank.
+#[allow(dead_code)] // LC5: called by the start-up wiring (main.rs); drop this when LC5 lands
 pub fn api_key_from_file(path: &Path) -> Result<String, String> {
     let shown = path.display();
     let text = std::fs::read_to_string(path).map_err(|e| format!("--api-key-file {shown}: {e}"))?;
@@ -154,6 +156,7 @@ pub fn name_in(name: &str, names: &BTreeSet<String>) -> bool {
 /// # Errors
 ///
 /// Names the entry that is not a host name.
+#[allow(dead_code)] // LC5: called by the start-up wiring (main.rs); drop this when LC5 lands
 pub fn allowed_hosts_of(items: &[String]) -> Result<Vec<String>, String> {
     let mut out: Vec<String> = Vec::new();
     for raw in items {
@@ -175,7 +178,7 @@ pub fn allowed_hosts_of(items: &[String]) -> Result<Vec<String>, String> {
         let dotted = x.starts_with('.');
         let name = host_name(if dotted { &x[1..] } else { &x });
         if name.is_empty() {
-            return Err(format!("allowed_hosts: {raw:?} is not a host name"));
+            return Err(format!("allowed_hosts: '{raw}' is not a host name"));
         }
         let entry = if dotted { format!(".{name}") } else { name };
         if !out.contains(&entry) {
@@ -189,6 +192,7 @@ pub fn allowed_hosts_of(items: &[String]) -> Result<Vec<String>, String> {
 /// `socket.gethostname()`; the files hold the same name, so no test needs
 /// this). Thin I/O: `None` when neither file is there.
 #[must_use]
+#[allow(dead_code)] // LC5: called by the start-up wiring (main.rs); drop this when LC5 lands
 pub fn pc_name() -> Option<String> {
     for path in ["/proc/sys/kernel/hostname", "/etc/hostname"] {
         if let Ok(text) = std::fs::read_to_string(path) {
@@ -203,6 +207,7 @@ pub fn pc_name() -> Option<String> {
 /// the hostname-resolved addresses of `security.py:71-75` are not
 /// collected). Thin I/O: empty when there is no default route.
 #[must_use]
+#[allow(dead_code)] // LC5: called by the start-up wiring (main.rs); drop this when LC5 lands
 pub fn lan_addresses() -> Vec<String> {
     let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0") else {
         return Vec::new();
@@ -319,6 +324,7 @@ pub fn origin_allowed(origin: &str, host: Option<&str>, names: &BTreeSet<String>
 /// # Errors
 ///
 /// Names the entry that is not an origin.
+#[allow(dead_code)] // LC5: called by the start-up wiring (main.rs); drop this when LC5 lands
 pub fn origins_of(items: &[String], key: &str, wildcard: bool) -> Result<Vec<String>, String> {
     let mut out: Vec<String> = Vec::new();
     for raw in items {
@@ -341,7 +347,7 @@ pub fn origins_of(items: &[String], key: &str, wildcard: bool) -> Result<Vec<Str
         if bad {
             let suffix = if wildcard { "" } else { " (no wildcards)" };
             return Err(format!(
-                "{key}: {x:?} is not an origin like https://chat.example.com{suffix}"
+                "{key}: '{x}' is not an origin like https://chat.example.com{suffix}"
             ));
         }
         out.push(x.to_owned());
