@@ -12,6 +12,7 @@
 use std::fmt::Write;
 
 use flowtilla_engine::outcome::EngineError;
+use flowtilla_router::bounds::RETRY_AFTER_S;
 use flowtilla_router::core::types::Outcome;
 use serde_json::Value;
 
@@ -108,7 +109,9 @@ fn died(message: &str) -> String {
 /// is mapped (`docs/design.md:382-384`).
 ///
 /// The arms are separate although several answer the same way, because the
-/// variants are (`serve/handler.py` catches them in one tuple too).
+/// variants are (`serve/handler.py` catches them in one tuple too). The header a
+/// 503 carries is [`retry_after_secs`]'s, not this function's: it answers a body,
+/// and the route adds the header.
 #[must_use]
 #[allow(clippy::match_same_arms)]
 pub fn status_and_body(outcome: &Outcome) -> (u16, String) {
@@ -116,8 +119,11 @@ pub fn status_and_body(outcome: &Outcome) -> (u16, String) {
         // Python: `handler.py:872-873` (`except (GpuBusy, EngineStarting,
         // ModelUnavailable)`) -> 503 `server_error`.
         Outcome::GpuBusy { message } => (503, error_body("server_error", message)),
-        // Python: `RamShort` is a `GpuBusy` subclass, so the same arm answers it;
-        // its message is the figures the variant carries (`design.md:383-384`).
+        // Python: `handler.py:845-846` catches `RamShort` BEFORE `GpuBusy` and
+        // answers `_starting` - 503 `server_error` with `Retry-After` (rule
+        // R4.10). The body is the text F2's `load_failure` built and the variant
+        // carries, which names the model twice: `"<m> did not load: <m> needs
+        // ..."`. `design.md:209` (#7) is the same decision.
         Outcome::RamShort { .. } => (503, error_body("server_error", &outcome.to_string())),
         // Python: the same arm as `GpuBusy` (`handler.py:872-873`), raised at
         // `serve/router.py:574` with the start-up check's reason.
@@ -129,6 +135,31 @@ pub fn status_and_body(outcome: &Outcome) -> (u16, String) {
         Outcome::EngineStuck { message } => (503, error_body("server_error", message)),
         // Python: `handler.py:868-869` -> 409 with its own error type.
         Outcome::ModelBusy { message } => (409, error_body("model_busy", message)),
+    }
+}
+
+/// The `Retry-After` a refusal's 503 carries, in seconds, or `None` where the
+/// Python answers that 503 without the header.
+///
+/// Python: `handler.py:430-431` `_starting` answers a `RamShort` with
+/// `{"Retry-After": str(RETRY_AFTER_S)}` (`serve/startup.py:16`), and every
+/// request path catches `RamShort` before `GpuBusy` for it (L645-646, L845-846,
+/// L878-879, L1070-1071). The plain `GpuBusy` - including the quick 503 of
+/// `_nowhere` (rule R1.10) - and every other 503 are answered bare
+/// (`handler.py:847-853`). `docs/design.md:209` (#7) is the same decision.
+///
+/// A route turns this into the header beside [`status_and_body`]'s body; the
+/// start-up 503 of rule R5.1 carries the same figure from
+/// [`RETRY_AFTER_S`][flowtilla_router::bounds::RETRY_AFTER_S] directly.
+#[must_use]
+pub fn retry_after_secs(outcome: &Outcome) -> Option<u64> {
+    match outcome {
+        Outcome::RamShort { .. } => Some(RETRY_AFTER_S),
+        Outcome::GpuBusy { .. }
+        | Outcome::ModelUnavailable { .. }
+        | Outcome::EngineDied { .. }
+        | Outcome::EngineStuck { .. }
+        | Outcome::ModelBusy { .. } => None,
     }
 }
 

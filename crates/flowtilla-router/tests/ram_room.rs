@@ -868,21 +868,25 @@ fn a_load_that_cannot_fit_is_refused_before_any_parked_model_is_ended() {
             .any(|(_, kind)| matches!(kind, OpKind::Evict | OpKind::Load)),
         "nothing was ended or started: {started:?}"
     );
+    let failures = failed(since);
     assert_eq!(
-        failed(since),
+        failures
+            .iter()
+            .map(|(at, error)| (*at, error.to_string()))
+            .collect::<Vec<_>>(),
         vec![(
             turn,
-            Outcome::EngineDied {
-                message: "D did not load: needs 60000 MiB of RAM, 40000 MiB available (floor 3072 MiB): not loaded"
-                    .to_string(),
-            }
+            "D did not load: D needs 60000 MiB of RAM, 40000 MiB available (floor 3072 MiB): not loaded".to_string()
         )],
         "F1 fails the head's batch once, with F2's text"
     );
-    // R4.10 wants `RamShort`'s own type kept for the API's `Retry-After`; F2 turns
-    // everything but `GpuBusy` and `EngineStuck` into `EngineDied`, and
-    // `Outcome::RamShort` carries no message for F2's text to live in. The text is
-    // what is pinned here; keeping the type is a follow-up, not this task's.
+    // R4.10: the refusal keeps its type through F2 - the Python's `RamShort` is a
+    // `GpuBusy`, so `load_failure` rebuilds it with `type(e)(text)` - which is what
+    // lets the API answer the 503 with `Retry-After` instead of `EngineDied`.
+    assert!(
+        matches!(failures.first().map(|(_, error)| error), Some(Outcome::RamShort { .. })),
+        "the refusal keeps its type: {failures:?}"
+    );
     assert!(
         rig.driver.core().errors.contains_key(&rig.model("D")),
         "F3: the model carries the failure"
@@ -933,7 +937,7 @@ fn a_refusal_after_a_partial_evict_names_the_reading_that_fell_short() {
         other @ (ram::Room::Go | ram::Room::Evict { .. }) => panic!("expected a refusal, got {other:?}"),
     };
     assert_eq!(
-        format!("D {error}"),
+        error.to_string(),
         "D needs 60000 MiB of RAM, 9000 MiB available (floor 3072 MiB): not loaded"
     );
     // Only what was already decided is ended: B stays parked.
@@ -955,7 +959,7 @@ fn a_load_that_cannot_fit_is_refused_without_a_cache() {
         other @ (ram::Room::Go | ram::Room::Evict { .. }) => panic!("expected a refusal, got {other:?}"),
     };
     assert_eq!(
-        format!("B {error}"),
+        error.to_string(),
         "B needs 60000 MiB of RAM, 40000 MiB available (floor 0 MiB): not loaded"
     );
     assert_eq!(rig.engine_ops(), 0, "no engine started, ended or evicted");
@@ -995,9 +999,11 @@ fn the_in_memory_need_wins_and_an_unmeasured_replica_adds_nothing() {
     assert_eq!(
         error,
         Outcome::RamShort {
+            model: "E".to_string(),
             need_mib: 4_000,
             available_mib: 5_000,
             floor_mib: 3072,
+            wrapped: None,
         }
     );
 }
@@ -1116,7 +1122,7 @@ fn a_current_model_whose_engine_died_restarts_only_if_it_fits() {
         other @ (ram::Room::Go | ram::Room::Evict { .. }) => panic!("expected a refusal, got {other:?}"),
     };
     assert_eq!(
-        format!("A {error}"),
+        error.to_string(),
         "A needs 500000 MiB of RAM, 1000 MiB available (floor 3072 MiB): not loaded"
     );
     assert_eq!(rig.engine_ops(), 0, "the engine never started");
@@ -1144,7 +1150,7 @@ fn a_saved_need_that_does_not_fit_refuses_the_load_and_never_starts_the_engine()
         }
     };
     assert_eq!(
-        format!("A {error}"),
+        error.to_string(),
         "A needs 1000000000 MiB of RAM, 1000 MiB available (floor 3072 MiB): not loaded"
     );
     assert_eq!(rig.engine_ops(), 0, "the engine never started");
@@ -1319,9 +1325,11 @@ fn the_floor_is_computed_with_the_cache_off_too() {
     assert_eq!(
         error,
         Outcome::RamShort {
+            model: "A".to_string(),
             need_mib: 4_500,
             available_mib: 5_000,
             floor_mib: 5_120,
+            wrapped: None,
         }
     );
 }
@@ -1427,6 +1435,75 @@ fn a_swap_credits_the_ram_its_parked_target_s_wake_will_free() {
     rig.driver.assert_invariants();
 }
 
+/// Python: adapted: rule S1's exception path (`serve/router.py` L1512-1518) met at
+/// R4.6 step 5's refusal: the swap of a pool whose weights replica cannot fit ends
+/// before the pool's wake ran, so the replica S1 step 2 claimed for that wake is
+/// not left claimed and bookless - it goes back to the cache asleep, the way
+/// `schedule::swap::ended_old` hands back on any other failed op of the swap.
+#[test]
+fn a_refused_pool_load_returns_its_claimed_wake_to_the_cache() {
+    let mut rig = Rig::new(100_000, 3072, &["A", "E"]);
+    let second = rig.add_replica("E");
+    let (_e_model, primary) = rig.id("E");
+    // E's second replica is parked holding 3000, so S1 step 2 claims it for a wake
+    // and takes it out of the books; its primary loads weights and needs 60000,
+    // which nothing can make room for - no other parked copy, and a reading of
+    // 1000 with the wake's 3000 credited.
+    rig.park_replica(second, 3_000);
+    rig.measured_on(primary, 60_000);
+    rig.reading(Some(1_000));
+
+    let mark = rig.driver.mark();
+    let turn = rig.driver.join(rig.model("E"));
+    let since = rig.driver.effects_since(mark);
+
+    // The refusal is F1's transaction, and R4.10 keeps its type through F2.
+    let failures = failed(since);
+    assert_eq!(
+        failures
+            .iter()
+            .map(|(at, error)| (*at, error.to_string()))
+            .collect::<Vec<_>>(),
+        vec![(
+            turn,
+            "E did not load: E needs 60000 MiB of RAM, 1000 MiB available (floor 3072 MiB): not loaded".to_string()
+        )],
+        "F1 fails the head's batch once, with F2's text"
+    );
+    assert!(
+        matches!(failures[0].1, Outcome::RamShort { .. }),
+        "the refusal keeps its type: {failures:?}"
+    );
+    // Nothing was started or ended: the refusal comes before the engine start.
+    assert!(
+        !started(since)
+            .iter()
+            .any(|(_, kind)| matches!(kind, OpKind::Load | OpKind::Evict)),
+        "nothing was started or ended: {since:?}"
+    );
+
+    // S1's exception path, the parked half: the claimed wake is parked again and
+    // its book is back, so the next turn wakes it instead of finding a replica
+    // claimed with nothing in the books for it.
+    assert!(
+        matches!(rig.state_of(second), ReplicaState::Parked { .. }),
+        "the claimed wake is parked again: {:?}",
+        rig.state_of(second)
+    );
+    assert!(
+        rig.driver.core().cache.contains(&second),
+        "and its book is back in the cache: {:?}",
+        rig.driver.core().cache.keys()
+    );
+    assert!(
+        matches!(rig.state_of(primary), ReplicaState::Cold),
+        "the refused replica is cold: {:?}",
+        rig.state_of(primary)
+    );
+    assert!(rig.driver.core().swap.is_none(), "F1: the refused swap is cleared");
+    rig.driver.assert_invariants();
+}
+
 /// Python: adapted: rule R4.8's `GUARD_BEAT_S` - the guard thread sleeps the beat
 /// before every look (`start_guard`, `serve/router.py` L1146-1152), so a `Tick`
 /// that comes sooner, because another owner armed it, does not look at the RAM
@@ -1501,7 +1578,8 @@ fn a_saved_need_refuses_the_load_before_the_engine_starts() {
     assert_eq!(
         failed(since).first().map(|(_, error)| error.to_string()),
         Some(
-            "A did not load: needs 1000000000 MiB of RAM, 1000 MiB available (floor 3072 MiB): not loaded".to_string()
+            "A did not load: A needs 1000000000 MiB of RAM, 1000 MiB available (floor 3072 MiB): not loaded"
+                .to_string()
         ),
         "the saved need is what refused it"
     );
@@ -1543,7 +1621,7 @@ fn a_v1_load_is_refused_before_its_engine_starts_when_the_weights_do_not_fit() {
     );
     assert_eq!(
         failed(&effects).first().map(|(_, error)| error.to_string()),
-        Some("A did not load: needs 60000 MiB of RAM, 1000 MiB available (floor 3072 MiB): not loaded".to_string()),
+        Some("A did not load: A needs 60000 MiB of RAM, 1000 MiB available (floor 3072 MiB): not loaded".to_string()),
         "F9 answers the refusal with F2's text"
     );
     assert!(

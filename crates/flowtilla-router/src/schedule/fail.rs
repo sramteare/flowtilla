@@ -75,9 +75,9 @@ pub(crate) fn fail_batch(core: &mut Core, model: ModelId, error: &Outcome) -> Ve
 
 /// The error a waiting request gets for a failed load (rule F2
 /// `load_failure`, `serve/router.py` L139-144): the text `"<name> did not load:
-/// <e>"`, the kind the API maps to its status kept - a [`Outcome::GpuBusy`] and an
-/// [`Outcome::EngineStuck`] stay what they are - and every other error becomes
-/// [`Outcome::EngineDied`].
+/// <e>"`, the kind the API maps to its status kept - a [`Outcome::GpuBusy`], an
+/// [`Outcome::EngineStuck`] and a [`Outcome::RamShort`] stay what they are, and
+/// every other error becomes [`Outcome::EngineDied`].
 ///
 /// Python: adapted: the Python keeps `EngineStartError`'s log in the error it
 /// builds; the Core's [`Outcome`] has no variant that carries one and the actor
@@ -88,10 +88,26 @@ pub(crate) fn load_failure(name: &str, error: &Outcome) -> Outcome {
     match error {
         Outcome::GpuBusy { .. } => Outcome::GpuBusy { message: text },
         Outcome::EngineStuck { .. } => Outcome::EngineStuck { message: text },
-        Outcome::EngineDied { .. }
-        | Outcome::RamShort { .. }
-        | Outcome::ModelUnavailable { .. }
-        | Outcome::ModelBusy { .. } => Outcome::EngineDied { message: text },
+        // R4.10: `RamShort` is a `GpuBusy` subclass, so the Python's
+        // `isinstance(e, (GpuBusy, EngineStuck))` holds and `type(e)(text)`
+        // rebuilds it. The type is what the API answers with `Retry-After`
+        // (`handler.py:845-846` catches `RamShort` before `GpuBusy`), so the
+        // figures ride along with the wrapped text.
+        Outcome::RamShort {
+            need_mib,
+            available_mib,
+            floor_mib,
+            ..
+        } => Outcome::RamShort {
+            model: name.to_string(),
+            need_mib: *need_mib,
+            available_mib: *available_mib,
+            floor_mib: *floor_mib,
+            wrapped: Some(text),
+        },
+        Outcome::EngineDied { .. } | Outcome::ModelUnavailable { .. } | Outcome::ModelBusy { .. } => {
+            Outcome::EngineDied { message: text }
+        }
     }
 }
 

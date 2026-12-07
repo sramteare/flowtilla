@@ -499,9 +499,10 @@ fn a_start_that_cannot_end_the_old_engine_keeps_it_current() {
 
 /// Python: adapted: rule F2 (`load_failure`) has no Python test of its own - the
 /// class only ever fails a load with `EngineStartError`, which the actor reports as
-/// [`Outcome::EngineDied`] - so this pins the other half of it: a `GpuBusy` and an
-/// [`Outcome::EngineStuck`] keep their type and every other error becomes
-/// [`Outcome::EngineDied`], each carrying the model-naming text.
+/// [`Outcome::EngineDied`] - so this pins the other half of it: a `GpuBusy`, an
+/// [`Outcome::EngineStuck`] and a [`Outcome::RamShort`] keep their type and every
+/// other error becomes [`Outcome::EngineDied`], each carrying the model-naming
+/// text.
 #[test]
 fn a_failure_keeps_its_type_and_names_the_model() {
     let cases = [
@@ -519,6 +520,28 @@ fn a_failure_keeps_its_type_and_names_the_model() {
             },
             Outcome::EngineStuck {
                 message: "B did not load: still releasing".to_string(),
+            },
+        ),
+        // Rule R4.10: `RamShort` is a `GpuBusy` subclass, so `load_failure`'s
+        // `isinstance(e, (GpuBusy, EngineStuck))` keeps it and rebuilds it with
+        // `type(e)(text)` - the variant the API answers with `Retry-After`.
+        (
+            Outcome::RamShort {
+                model: "B".to_string(),
+                need_mib: 60_000,
+                available_mib: 1_000,
+                floor_mib: 3_072,
+                wrapped: None,
+            },
+            Outcome::RamShort {
+                model: "B".to_string(),
+                need_mib: 60_000,
+                available_mib: 1_000,
+                floor_mib: 3_072,
+                wrapped: Some(
+                    "B did not load: B needs 60000 MiB of RAM, 1000 MiB available (floor 3072 MiB): not loaded"
+                        .to_string(),
+                ),
             },
         ),
         (

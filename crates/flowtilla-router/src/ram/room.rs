@@ -150,8 +150,9 @@ pub enum Room {
     },
     /// Ending every evictable parked copy could not fit the need: nothing was
     /// evicted (R4.6 step 4's "refuse first"), and `error` is the `RamShort` the
-    /// load is answered with (R4.10). The figures it carries print the Python's
-    /// text; F2's `load_failure` puts the model's name in front of it.
+    /// load is answered with (R4.10). It carries the model's name and the figures
+    /// the Python's text is made of; F2's `load_failure` wraps that text and the
+    /// variant keeps its type (R4.10).
     Refuse {
         /// The refusal, which keeps its type through `load_failure` (R4.10).
         error: Outcome,
@@ -257,9 +258,11 @@ pub fn make_room(
         return (
             Room::Refuse {
                 error: Outcome::RamShort {
+                    model: target_name,
                     need_mib: clamped(need),
                     available_mib: clamped(available),
                     floor_mib: core.config.ram_floor_mib,
+                    wrapped: None,
                 },
             },
             Vec::new(),

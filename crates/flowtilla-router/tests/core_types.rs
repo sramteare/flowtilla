@@ -75,18 +75,33 @@ fn model_busy_carries_its_message() {
 
 /// Python: `basalt-ram-room` `serve/router.py` raises
 /// `RamShort("{m} needs {need} MiB of RAM, {avail} MiB available (floor {floor} MiB): not loaded")`;
-/// the model name is added by `load_failure` (rule F2), so the variant carries
-/// only the figures.
+/// F2's `load_failure` wraps that text and the variant keeps its type (rule
+/// R4.10), so the wrapped text is what prints once it has run.
 #[test]
 fn ram_short_names_the_figures() {
     let outcome = Outcome::RamShort {
+        model: "A".to_string(),
         need_mib: 9000,
         available_mib: 1024,
         floor_mib: 3072,
+        wrapped: None,
     };
     assert_eq!(
         outcome.to_string(),
-        "needs 9000 MiB of RAM, 1024 MiB available (floor 3072 MiB): not loaded"
+        "A needs 9000 MiB of RAM, 1024 MiB available (floor 3072 MiB): not loaded"
+    );
+    // Rule R4.10: F2 keeps the type, so the text it built is the one on the wire.
+    let wrapped = Outcome::RamShort {
+        model: "A".to_string(),
+        need_mib: 9000,
+        available_mib: 1024,
+        floor_mib: 3072,
+        wrapped: Some("A did not load: A needs 9000 MiB of RAM".to_string()),
+    };
+    assert_eq!(
+        wrapped.to_string(),
+        "A did not load: A needs 9000 MiB of RAM",
+        "F2's text is the variant's text once it has run"
     );
 }
 

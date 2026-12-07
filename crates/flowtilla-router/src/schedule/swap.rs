@@ -446,6 +446,13 @@ fn refuse_load(
     if let Some(entry) = core.replicas.get_mut(&replica) {
         entry.state = ReplicaState::Cold;
     }
+    // S1's exception path, the parked half (rule R3.3, `serve/router.py`
+    // L1512-1518): the refusal ends the swap before the wake ran, so a pool's
+    // other replicas - claimed at S1 step 2, out of the cache books and still
+    // `Loading` - go back to it asleep instead of being left claimed. The one
+    // owner of that hand-back is [`crate::park::wake::return_claimed`], which
+    // [`ended_old`] calls the same way for an op of the swap that failed.
+    crate::park::wake::return_claimed(core, model, now, effects);
     effects.extend(crate::placements::on_failed_load(core, model, now));
     super::fail::fail_head(core, model, error, effects);
     core.swap = None;

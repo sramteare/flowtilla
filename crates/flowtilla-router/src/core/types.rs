@@ -584,15 +584,27 @@ pub enum Outcome {
     /// ended (R4.6 step 5).
     ///
     /// Python: `RamShort(GpuBusy)` (`basalt-ram-room` `serve/engine/errors.py`
-    /// L78). The model name is added by `load_failure` (F2), so only the
-    /// figures are carried.
+    /// L78). The type survives F2's `load_failure` (rule R4.10: `RamShort` is a
+    /// `GpuBusy`, so `isinstance(e, (GpuBusy, EngineStuck))` holds and the Python
+    /// rebuilds it with `type(e)(text)`), so the variant carries both the figures
+    /// the room check decided on and - once F2 has run - the text it wrapped them
+    /// in. That is what lets the API answer the 503 with `Retry-After` instead of
+    /// the `EngineDied` the other refusals get.
     RamShort {
+        /// The model whose weights load was refused, in front of the figures
+        /// (the Python's `svc.model`).
+        model: String,
         /// The MiB the load needs (R4.6 step 3).
         need_mib: u64,
         /// The MiB available when it was refused (R4.6 step 5).
         available_mib: u64,
         /// The floor it was measured against (R4.7).
         floor_mib: u64,
+        /// F2's text (rule F2, `load_failure`): `"{name} did not load: {the
+        /// figures below}"`, which is what the Python's `RamShort` carries once
+        /// `load_failure` has rebuilt it. `None` on the refusal the room check
+        /// raises, whose text is the figures alone.
+        wrapped: Option<String>,
     },
     /// The model's start-up checks failed, so it was never registered.
     ///
@@ -637,15 +649,21 @@ impl fmt::Display for Outcome {
             Self::GpuBusy { message } => f.write_str(message),
             // Python: `RamShort("{m} needs {need} MiB of RAM, {avail} MiB
             // available (floor {floor} MiB): not loaded")`
-            // (`basalt-ram-room` `serve/router.py`); F2 adds the model name.
+            // (`basalt-ram-room` `serve/router.py`), and F2's
+            // `"{m} did not load: {that}"` once it has wrapped it.
             Self::RamShort {
+                model,
                 need_mib,
                 available_mib,
                 floor_mib,
-            } => write!(
-                f,
-                "needs {need_mib} MiB of RAM, {available_mib} MiB available (floor {floor_mib} MiB): not loaded"
-            ),
+                wrapped,
+            } => match wrapped {
+                Some(text) => f.write_str(text),
+                None => write!(
+                    f,
+                    "{model} needs {need_mib} MiB of RAM, {available_mib} MiB available (floor {floor_mib} MiB): not loaded"
+                ),
+            },
             Self::ModelUnavailable { message } => f.write_str(message),
             Self::EngineDied { message } => f.write_str(message),
             Self::EngineStuck { message } => f.write_str(message),

@@ -5,8 +5,9 @@
 
 #![allow(clippy::doc_markdown, clippy::expect_used, clippy::unwrap_used)]
 
-use flowtilla_api::errors::{engine_status_and_body, status_and_body};
+use flowtilla_api::errors::{engine_status_and_body, retry_after_secs, status_and_body};
 use flowtilla_engine::outcome::{EngineError, ShortCard};
+use flowtilla_router::bounds::RETRY_AFTER_S;
 use flowtilla_router::core::types::Outcome;
 
 const HINT: &str = "; the next request restarts it";
@@ -71,18 +72,30 @@ fn router_rows() -> Vec<Row> {
                    \"GPU control is held; POST /wake before loading a model\"}}",
         },
         Row {
-            // Python: adapted: `RamShort(GpuBusy)` is caught by the same handler arm
-            // (`handler.py:872`); the reference build has no RAM guard, so the text
-            // is the crate's own `Display` (design.md:383 lists RamShort with 503).
+            // Python: `serve/handler.py:845-846` catches `RamShort` BEFORE
+            // `GpuBusy` and answers `_starting` (`handler.py:430-431`): 503
+            // `server_error` with `Retry-After` (rule R4.10, `RETRY_AFTER_S`).
+            // The text is F2's `load_failure` output, which names the model twice:
+            // `"<m> did not load: <m> needs ..."`.
+            //
+            // The row's text changed with rule R4.10: `Outcome::RamShort` used to
+            // carry only the figures and F2 turned it into an `EngineDied`, so
+            // this row pinned a body no route ever answered. It now pins the
+            // refusal's own type and the Python's text.
             name: "RamShort",
             outcome: Outcome::RamShort {
+                model: "B".to_string(),
                 need_mib: 12300,
                 available_mib: 9000,
                 floor_mib: 2048,
+                wrapped: Some(
+                    "B did not load: B needs 12300 MiB of RAM, 9000 MiB available (floor 2048 MiB): not loaded"
+                        .to_string(),
+                ),
             },
             status: 503,
             body: "{\"error\": {\"type\": \"server_error\", \"message\": \
-                   \"needs 12300 MiB of RAM, 9000 MiB available (floor 2048 MiB): not loaded\"}}",
+                   \"B did not load: B needs 12300 MiB of RAM, 9000 MiB available (floor 2048 MiB): not loaded\"}}",
         },
         Row {
             // Python: tests/test_router.py::FailedLoad::test_waiting_clients_get_the_error_and_the_server_stays_up
@@ -245,6 +258,23 @@ fn every_engine_error_has_its_status_and_body() {
         let (status, body) = engine_status_and_body(&row.error);
         assert_eq!(status, row.status, "{}: status", row.name);
         assert_eq!(body, row.body, "{}: body", row.name);
+    }
+}
+
+/// Python: `handler.py:430-431` `_starting` - a `RamShort` is answered with
+/// `Retry-After` (`serve/startup.py:16`), and every request path catches it before
+/// `GpuBusy` for that (L645-646, L845-846, L878-879, L1070-1071). The plain
+/// `GpuBusy` of `_nowhere` (rule R1.10) and every other 503 are answered bare
+/// (`handler.py:847-853`). Rule R4.10, `docs/design.md:209` (#7).
+#[test]
+fn only_a_ram_refusal_asks_for_a_retry() {
+    for row in router_rows() {
+        let expected = if row.name == "RamShort" {
+            Some(RETRY_AFTER_S)
+        } else {
+            None
+        };
+        assert_eq!(retry_after_secs(&row.outcome), expected, "{}: Retry-After", row.name);
     }
 }
 
