@@ -519,3 +519,16 @@ pub async fn settle(waiter: ReplyWaiter) -> Result<Reply, RouterError> {
         .await
         .unwrap_or_else(|_| panic!("the actor never answered the waiter"))
 }
+
+// ---------------------------------------------- the paused-clock reading guards ----
+//
+// The actor tests that wait on a pid reading share one set of guards against
+// tokio's paused-clock auto-advance: the probe's `PID_PROBE_WAIT` bound runs
+// on virtual time, and a wait that PARKS while a `spawn_blocking` read is in
+// flight lets the clock jump over the bound and the reading lands as the
+// unreadable pid. The guards (`readings.rs`) never park while a reading may
+// be in flight: a scripted machine that counts its reads in flight, and the
+// spin-until-routed waits that ride them. `actor_pid.rs` and
+// `ds_holds_fixes.rs` use them.
+
+pub mod readings;
