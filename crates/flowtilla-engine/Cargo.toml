@@ -19,14 +19,16 @@ tokio = { version = "1", features = ["sync", "time", "rt", "macros", "net"] }
 # the `bytes` identifiers in fake.rs (machete_ignores stale check).
 serde_json = "1"
 hyper = { version = "1", features = ["client", "http1"] }
+# hyper 1's tokio IO glue (TokioIo), which hyper itself no longer ships.
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 http-body-util = "0.1"
+bytes = "1"
 
 [dev-dependencies]
 #  for the gate bound's real-clock test.
 tokio = { version = "1", features = ["test-util"] }
 
-# LB3 has not landed yet, so these deps are declared but not referenced in code;
-# machete would flag them as unused until then.
+# LB3 has landed: stream.rs uses serde_json, hyper and http-body-util, so they
+# are out of the ignore list below.
 [package.metadata.cargo-machete]
-# used by LB3 (engine/openai_child/stream.rs); remove from this list when LB3 lands
-ignored = ["serde_json", "hyper", "http-body-util"]
+ignored = []

@@ -274,9 +274,11 @@ dependencies = [
 name = "flowtilla-engine"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "flowtilla-config",
  "http-body-util",
  "hyper",
+ "hyper-util",
  "serde_json",
  "tokio",
 ]
