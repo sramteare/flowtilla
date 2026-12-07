@@ -5,3 +5,4 @@
 
 pub mod bpe;
 pub mod pyfmt;
+pub mod qwen4_encoding;
