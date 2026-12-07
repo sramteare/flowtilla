@@ -28,7 +28,11 @@
 core = ["core", "bounds"]
 "core::types" = ["core", "bounds"]
 "core::state" = ["core", "bounds"]
-"core::dispatch" = ["core", "bounds"]
+# The one upward edge (plan §3): `Core::handle` is the single match over
+# `Event`, and every arm hands the event to the feature module that owns its
+# rule. Without it the core could not dispatch and the feature modules could
+# not be reached from the one place that may call them.
+"core::dispatch" = ["*"]
 "core::transitions" = ["core", "bounds"]
 "core::invariants" = ["core", "bounds"]
 
