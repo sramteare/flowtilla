@@ -805,19 +805,26 @@ fn head_stopped(producer: &Producer, stop: HeadStop, head: Duration) {
 /// path reports its end with exactly one [`Producer::end`] (a guard) and
 /// calls [`Producer::done`] or [`Producer::error`] at most once before it.
 ///
-/// `stall` bounds one frame: a frame read that makes no progress for `stall`
-/// gives [`EngineError::TimedOut`] with `op: "stream"`, and the non-200
-/// error body read is bounded the same way. The bound is per frame: a reply
-/// that keeps producing frames is never timed out however long it takes.
-/// Between frames the consumer's cancel is checked every [`CANCEL_POLL`] and
-/// returns at once.
+/// `stall` bounds one **event**: once the stream has dispatched a `data:`
+/// event, a read that dispatches none for `stall` gives
+/// [`EngineError::TimedOut`] with `op: "stream"`. The non-200 error body read
+/// stays a per-frame bound of `stall`, as it was. A comment - llama.cpp's
+/// keep-alive ping is `":\n\n"` - and bytes that complete no event are not
+/// progress and restart neither bound, so an engine that pings forever and never
+/// dispatches is ended rather than held. A reply that keeps dispatching events
+/// is never timed out however long it takes. Between frames the consumer's
+/// cancel is checked every [`CANCEL_POLL`] and returns at once.
 ///
 /// `head` bounds the whole wait until the response headers arrive - connect,
 /// handshake and the request send together - because that is where a long
 /// prefill or an engine that stopped answering is spent ([`under_head`]); a
 /// long prefill legitimately takes minutes, so the caller passes the bound.
 /// Running out gives [`EngineError::TimedOut`] with `op: "first_token"`, and a
-/// cancel during the wait returns at once.
+/// cancel during the wait returns at once. Its deadline is also the bound of the
+/// stream's **first** dispatched event: the two are one `FIRST_TOKEN_S` budget
+/// for "the engine's first word", so a prefill that ate most of it leaves the
+/// body little of it and an engine that never dispatches anything is ended by
+/// this bound too.
 ///
 /// Error choice: nothing before the engine answers is a death. A connection
 /// that cannot be opened, or that breaks before a response head arrives, is
@@ -907,48 +914,85 @@ pub async fn forward(
         };
         return producer.error(http_error(status, &bytes));
     }
-    stream_body(resp_body, &producer, stall).await;
+    stream_body(
+        resp_body,
+        &producer,
+        StreamBound {
+            until_first: head_deadline,
+            first: head,
+            between: stall,
+        },
+    )
+    .await;
+}
+
+/// The bounds a stream body is read under: when the engine's first dispatched
+/// event is owed, and how long it may go quiet between two of them.
+///
+/// Both are [`crate::bounds`] figures the caller passes - `FIRST_TOKEN_S` as
+/// `head` and `STREAM_STALL_S` as `stall` - and a test shortens them through
+/// [`forward`]'s own parameters or [`crate::openai_child::backend::LifeBounds`].
+#[derive(Clone, Copy)]
+struct StreamBound {
+    /// The deadline of the stream's first dispatched event: the request's head
+    /// deadline, so the connect, the handshake, the send and the prefill spend
+    /// one `FIRST_TOKEN_S` budget between them instead of each having its own.
+    until_first: tokio::time::Instant,
+    /// `FIRST_TOKEN_S`: the whole seconds the first bound reports when it runs
+    /// out before any event was dispatched.
+    first: Duration,
+    /// `STREAM_STALL_S`: the bound between two dispatched events.
+    between: Duration,
 }
 
 /// Decode one 200 `text/event-stream` body into `producer`: the deltas in
 /// order, then `Done` on `data: [DONE]` (or at a clean EOF after a
-/// `finish_reason`), then the error that ended it. The stall is a per-frame
-/// bound: the deadline restarts when a frame arrives, so a reply that keeps
-/// producing frames is never timed out however long it runs - only a frame
-/// that takes more than `stall` to arrive is. The deadline is not restarted by
-/// a cancel tick (that would make the bound unbounded on a busy poll); between
-/// frames the consumer's cancel is still checked on every [`CANCEL_POLL`] tick
-/// of one [`tokio::time::interval`] (a sleep restarted per frame would never
-/// elapse on a stream that answers faster than the poll period), and a cancel -
-/// like a delta the consumer's full channel refused - ends the request with
-/// [`FinishReason::Cancel`].
-async fn stream_body(mut resp_body: hyper::body::Incoming, producer: &Producer, stall: Duration) {
+/// `finish_reason`), then the error that ended it.
+///
+/// The stall is a bound on **dispatched events**, not on frames: the deadline
+/// restarts when the decoder hands back a `data:` event, so a reply that keeps
+/// dispatching is never timed out however long it runs, and a body frame that
+/// completes no event - llama.cpp's `":\n\n"` keep-alive ping, or the bytes of
+/// a line still arriving - restarts nothing. Until the first event the wait runs
+/// under [`StreamBound::until_first`], the request's own head deadline, so an
+/// engine that only ever pings is ended by the first-token bound rather than
+/// holding the turn for as long as it keeps the connection warm. The deadline is
+/// not restarted by a cancel tick (that would make the bound unbounded on a busy
+/// poll); between frames the consumer's cancel is still checked on every
+/// [`CANCEL_POLL`] tick of one [`tokio::time::interval`] (a sleep restarted per
+/// frame would never elapse on a stream that answers faster than the poll
+/// period), and a cancel - like a delta the consumer's full channel refused -
+/// ends the request with [`FinishReason::Cancel`].
+async fn stream_body(mut resp_body: hyper::body::Incoming, producer: &Producer, bound: StreamBound) {
     let mut decoder = SseDecoder::new();
     let mut finish: Option<FinishReason> = None;
     let mut usage: Option<Usage> = None;
     let mut timings: Option<Timings> = None;
-    let mut stall_deadline = tokio::time::Instant::now() + stall;
+    // The wait this body is under: the first dispatched event's deadline until
+    // the engine dispatches one, the gap between two events after it.
+    let mut deadline = bound.until_first;
+    let mut dispatched = false;
     let mut cancel_tick = tokio::time::interval(CANCEL_POLL);
     loop {
         let frame = tokio::select! {
-            r = tokio::time::timeout_at(stall_deadline, BodyExt::frame(&mut resp_body)) => {
+            r = tokio::time::timeout_at(deadline, BodyExt::frame(&mut resp_body)) => {
                 match r {
                     Err(_) => {
-                        return producer.error(EngineError::TimedOut {
-                            op: "stream",
-                            after_s: stall.as_secs(),
-                        });
+                        // Which bound ran out says what the engine did: nothing
+                        // at all, or nothing since its last event.
+                        let (op, after_s) = if dispatched {
+                            ("stream", bound.between.as_secs())
+                        } else {
+                            ("first_token", bound.first.as_secs())
+                        };
+                        return producer.error(EngineError::TimedOut { op, after_s });
                     }
                     Ok(None) => break,
                     Ok(Some(Err(_))) => {
                         // The 200 stream broke: end it like an early EOF.
                         break;
                     }
-                    Ok(Some(Ok(f))) => {
-                        // Progress: the bound is one frame's, so it starts over.
-                        stall_deadline = tokio::time::Instant::now() + stall;
-                        f
-                    }
+                    Ok(Some(Ok(f))) => f,
                 }
             }
             _ = cancel_tick.tick() => {
@@ -969,33 +1013,43 @@ async fn stream_body(mut resp_body: hyper::body::Incoming, producer: &Producer, 
             Ok(e) => e,
             Err(e) => return producer.error(e),
         };
+        // A frame that dispatched nothing is not progress and leaves the
+        // deadline where it was: a comment - llama.cpp's `":\n\n"` keep-alive -
+        // and the bytes of a line still arriving both land here, and that is
+        // what ends an engine that only ever keeps the connection warm.
         for event in events {
             match event {
-                SseEvent::Data(data) => match parse_chunk(&data) {
-                    Err(e) => return producer.error(e),
-                    Ok(chunk) => {
-                        let empty = chunk.delta.content.is_empty()
-                            && chunk.delta.reasoning.is_empty()
-                            && chunk.delta.tool_calls.is_empty()
-                            && chunk.delta.logprobs.is_empty();
-                        if !empty && producer.delta(&chunk.delta).is_err() {
-                            // The consumer went away, or the channel filled and
-                            // was cancelled as too slow: the request is over,
-                            // and `Cancel` is how the engine side ends it.
-                            producer.done_simple(FinishReason::Cancel);
-                            return;
-                        }
-                        if let Some(f) = chunk.finish {
-                            finish = Some(f);
-                        }
-                        if let Some(u) = chunk.usage {
-                            usage = Some(u);
-                        }
-                        if let Some(t) = chunk.timings {
-                            timings = Some(t);
+                SseEvent::Data(data) => {
+                    // The engine dispatched an event: from here the bound is the
+                    // gap between two of them, and the first one has come.
+                    deadline = tokio::time::Instant::now() + bound.between;
+                    dispatched = true;
+                    match parse_chunk(&data) {
+                        Err(e) => return producer.error(e),
+                        Ok(chunk) => {
+                            let empty = chunk.delta.content.is_empty()
+                                && chunk.delta.reasoning.is_empty()
+                                && chunk.delta.tool_calls.is_empty()
+                                && chunk.delta.logprobs.is_empty();
+                            if !empty && producer.delta(&chunk.delta).is_err() {
+                                // The consumer went away, or the channel filled and
+                                // was cancelled as too slow: the request is over,
+                                // and `Cancel` is how the engine side ends it.
+                                producer.done_simple(FinishReason::Cancel);
+                                return;
+                            }
+                            if let Some(f) = chunk.finish {
+                                finish = Some(f);
+                            }
+                            if let Some(u) = chunk.usage {
+                                usage = Some(u);
+                            }
+                            if let Some(t) = chunk.timings {
+                                timings = Some(t);
+                            }
                         }
                     }
-                },
+                }
                 SseEvent::Done => {
                     return producer.done(
                         finish.unwrap_or(FinishReason::Stop),
