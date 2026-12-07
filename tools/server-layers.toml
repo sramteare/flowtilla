@@ -1,0 +1,114 @@
+# Allowed intra-crate `use` edges inside flowtilla-server (plan §3, §6 C5,
+# §7.16). Checked by tests/layers.rs in flowtilla-workspace-checks, which gets
+# the module->module `use` edges from
+#   cargo modules dependencies --package flowtilla-server --lib \
+#     --no-externs --no-fns --no-types --no-traits
+# plus a TEXT scan of each server module file for `crate::...` / `super::...`
+# paths, and fails on any edge not listed here (naming it).
+#
+# A key is a crate-relative module path ("routes", "routes::chat", ...). Its
+# list is the set of modules that module may `use`. An entry "<m>" allows the
+# module "<m>" itself AND any submodule "<m>::...". There is no "*" here: every
+# allowed edge is stated in full, so the acyclicity gate sees a concrete edge for
+# every line below.
+#
+# UP-NAVIGATION RULE (the server uses `Gate::allow_ancestor = true`): a module
+# may always reach its own CONTAINING module (its `super`), because the shared
+# server state - the `Shared` handle, `ServerConfig`, the `app` router builder
+# and the model-name helpers - lives in the `routes` root, and reaching your own
+# ancestor is navigation up your module path, not a layer edge. That is why no
+# handler or helper below lists a bare `"routes"`: it is implicit. Reaching a
+# SIBLING handler (`routes::chat` reaching `routes::control`) or a helper reaching
+# a handler is NOT an ancestor edge and still needs an explicit entry, which the
+# rule never grants - so the intended direction holds.
+#
+# Two crate-level rules keep the crate's shape and neither is an intra-crate edge
+# or a line of this table:
+#   - a route reaches the router only through `flowtilla_router::api`, never a
+#     router internal (`flowtilla_router::core::...` and friends). That is the
+#     cross-crate gate tests/router_api.rs (closing task C1), which already
+#     enforces the crate path; here the handlers only share server code.
+#   - the server holds HTTP (axum) and wiring and may depend on everything (plan
+#     §3), so axum/tokio/... use inside it is a crate-level fact, not an edge.
+#
+# Intended direction (the point of this table): the HTTP HANDLERS are
+# routes::{cards,chat,control,status}; the SHARED HELPERS they sit on are the
+# `routes` root (shared handle + model-name helpers), `routes::body` (every
+# response is built through it) and `routes::gates` (the request gates), with
+# `security` (the Host/Origin name sets) a leaf below them. Handlers reach the
+# shared helpers (their ancestor `routes`, and the explicit body/gates/security
+# siblings); shared helpers never reach a handler and no handler reaches another
+# handler. The edges below are exactly the code's, and every runtime edge obeys
+# handler -> helper (see the per-entry notes and the C5 report): there is NO
+# handler -> handler or helper -> handler edge in the tree.
+#
+# The two edges that are not a plain handler -> shared-helper, and why each
+# stands (both are TEST-support wiring, so they add no runtime dependency and
+# close no cycle - the shipped runtime graph is strictly handler -> helper):
+#   - `routes::gates` -> `testing`: appears only inside gates.rs's
+#     `#[cfg(test)] mod tests` (the gate tests drive a `TestServer`). Helper ->
+#     test-support in TEST code.
+#   - `testing` -> `routes`: `testing` is the shared integration-test harness -
+#     it builds the axum `app` and drives it - so it reaches the `routes` root.
+#     This is the one edge pointing "up" past the runtime layer; it is safe
+#     because no runtime module reaches `testing` (only gates's test module does),
+#     so the shipped runtime never depends on test code. The server's test-support
+#     hub, the same shape the router's `api`/`actor` hubs are. Report-only, not
+#     refactored here (C5 does not refactor); it is not a layering bug.
+#
+# There is intentionally no "crate" key: the crate root (lib.rs) is the
+# composition root - it only declares `pub mod`/`mod` children - and
+# tests/layers.rs does not constrain edges out of it. `main.rs` is a separate
+# `[[bin]]` target (`flowtilla`), not a module of the lib, so it is not in this
+# crate's module graph at all.
+#
+# The allowed-edge graph below is acyclic: handlers point at body/gates/security,
+# `routes` points at security, `testing` points at routes, `gates` points at
+# body/security/testing, and no target points back at a handler (`security` and
+# `routes::body` are leaves over this table; the implicit ancestor edges to the
+# `routes` root are not table edges). tests/layers.rs checks acyclicity for this
+# table with NO cycle waivers.
+
+[layers]
+# The `routes` root owns the `Shared` handle, `ServerConfig`, the `app` router
+# builder and the model-name helpers every handler reads. Its only table edge is
+# to `security`, where `ServerConfig::default` computes the start-up Host names
+# (helper -> helper). Its handlers are `super`-children that reach it back via
+# the up-navigation rule, not listed here, so it reaches no handler.
+routes = ["security"]
+
+# `body` is the shared response builder (JSON/text/error bodies, the status and
+# retry-after map onto HTTP). Its only intra-crate edge is up to the `routes`
+# root for the `Shared` handle its helpers take, which the up-navigation rule
+# covers, so it lists nothing. A handler reaches `body`, never the reverse.
+"routes::body" = []
+
+# The handlers. Each reaches the `routes` root implicitly (up-navigation) and the
+# shared helpers `routes::body` and `routes::gates` explicitly. `chat` also
+# reaches `security`. No handler reaches another handler.
+"routes::cards" = ["routes::body", "routes::gates"]
+"routes::chat" = ["routes::body", "routes::gates", "security"]
+"routes::control" = ["routes::body", "routes::gates"]
+"routes::status" = ["routes::body", "routes::gates"]
+
+# `gates` is a shared helper (the Python's `_authorized`, `_foreign_page`,
+# `_own_page`, `_control_body` order: key, page, same-origin, body). It reaches
+# `body` for the denial responses it builds and `security` for the Host/Origin
+# name checks (both helper -> helper / leaf), plus `testing` ONLY from its own
+# `#[cfg(test)] mod tests` (the gate tests build a `TestServer`; it adds no
+# runtime dependency and closes no cycle because `testing` reaches `routes`, not
+# `gates`). It reaches the `routes` root up-navigationally, never a handler.
+"routes::gates" = ["routes::body", "security", "testing"]
+
+# `security` is the Host/Origin/api-key name sets - a leaf over this table. It
+# reaches no other server module; helpers reach it, it reaches nothing.
+security = []
+
+# `testing` is the shared integration-test harness (builds the axum `app`, drives
+# a `TestServer`), so it reaches the `routes` root to mount and start the app.
+# The one edge pointing up past the runtime layer, justified in the header: no
+# runtime module reaches `testing`, so the shipped graph stays handler -> helper.
+# Reaching `routes` (the root, not a specific handler) keeps it a single edge and
+# the graph acyclic. `testing`'s ancestor is the crate root, so this is NOT an
+# ancestor edge and must be listed.
+testing = ["routes"]

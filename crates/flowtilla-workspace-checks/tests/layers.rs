@@ -1,26 +1,31 @@
-//! Router layering gate (plan §3, §7.4): the intra-crate `use` graph of
-//! flowtilla-router must only contain the edges listed in
-//! `tools/router-layers.toml`.
+//! Intra-crate layering gates (plan §3, §7.4, §6 C5, §7.16): the `use` graph of
+//! each gated crate (`flowtilla-router`, `flowtilla-api`, `flowtilla-server` -
+//! see `GATES`) must only contain the edges listed in its table
+//! (`tools/router-layers.toml`, `tools/api-layers.toml`,
+//! `tools/server-layers.toml`). One set of checks, run once per gate; the
+//! router's behaviour is unchanged and the api and server tables must be acyclic
+//! with no waivers.
 //!
-//! Two sources of edges, both mapped to module -> module and checked:
+//! Two sources of edges per crate, both mapped to module -> module and checked:
 //! - the cargo-modules `uses` graph, from
-//!   `cargo modules dependencies --package flowtilla-router --lib \
+//!   `cargo modules dependencies --package <crate> --lib \
 //!     --no-externs --no-fns --no-types --no-traits`;
-//! - a TEXT scan of each router module file for `crate::...` / `super::...`
+//! - a TEXT scan of each module file for `crate::...` / `super::...`
 //!   paths, because cargo-modules does not report `crate::x::Y` used only inside
 //!   a function body or `impl crate::holds::H` once items are filtered out.
 //!
 //! The parser FAILS on any `->` line it cannot parse and asserts the expected
-//! `owns` edges exist, so a cargo-modules format change cannot make the gate
-//! pass silently on zero edges. If `cargo-modules` is missing the test FAILS
-//! (with an install hint); it never silently skips. Runs in the `deps` step.
+//! `owns` edges exist for every gated crate, so a cargo-modules format change
+//! cannot make the gate pass silently on zero edges. If `cargo-modules` is
+//! missing the test FAILS (with an install hint); it never silently skips. Runs
+//! in the `deps` step.
 //!
-//! A second gate lives here: `tools/router-layers.toml`'s ALLOWED graph must
-//! itself be acyclic (see `allowed_edge_graph_has_no_cycle_outside_the_waivers`
-//! below). The per-edge membership check above cannot see a cycle a table edit
-//! adds. Set `FLOWTILLA_LAYERS_TOML` to a file of allowed edges to check that
-//! table IN ADDITION to the real one (it can never replace it) — used to prove
-//! the acyclicity gate on a planted copy.
+//! A second gate lives here: each table's ALLOWED graph must itself be acyclic
+//! (see `allowed_edge_graph_has_no_cycle_outside_the_waivers` below). The
+//! per-edge membership check above cannot see a cycle a table edit adds. Set
+//! `FLOWTILLA_LAYERS_TOML` to a file of allowed edges to check that table IN
+//! ADDITION to the real router one (it can never replace it) — used to prove the
+//! acyclicity gate on a planted copy.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -33,16 +38,70 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const CRATE: &str = "flowtilla-router";
-const LAYERS_TOML: &str = "tools/router-layers.toml";
+/// One layering gate: a crate, the table of allowed intra-crate edges for it,
+/// the cycle waivers that table's allowed-edge graph needs, and whether a module
+/// may reach its own CONTAINING module. `waivers` is empty for a crate whose
+/// table must be fully acyclic (`flowtilla-api`, `flowtilla-server`); the router
+/// keeps its one known waiver (C5, plan §6 C5, §7.16). The SAME checks run for
+/// every gate in `GATES`.
+///
+/// `allow_ancestor` is `true` for `flowtilla-api` and `flowtilla-server`, whose
+/// handlers/helpers share state that lives in their CONTAINING module (a server
+/// handler reads the `Shared` handle and the model-name helpers in the `routes`
+/// root, and the root is `super` of the handler). An edge to a strict ancestor
+/// (a module that contains you) is navigation up your own module path, not a
+/// layer edge; it is allowed without a table entry. This is the same containment
+/// reasoning the acyclicity gate uses when it refuses to expand a `"<parent>"`
+/// entry onto `"<parent>::<child>"`. Reaching a SIBLING (e.g. one handler
+/// reaching another, or a helper reaching a handler) is NOT an ancestor edge and
+/// still needs an explicit entry, so the direction rule holds.
+///
+/// `allow_ancestor` is `false` for the router: the router deliberately forbids a
+/// submodule backing up into its root (the `tools/router-layers.toml` comments
+/// say so), and none of its modules reach an ancestor today, so the flag is
+/// `false` and the router's strict membership check is unchanged.
+struct Gate {
+    krate: &'static str,
+    toml: &'static str,
+    waivers: &'static [(&'static str, &'static str)],
+    allow_ancestor: bool,
+}
+
+/// The router crate, named by the tests that stay router-specific (the
+/// load-bearing-waiver proof and the `FLOWTILLA_LAYERS_TOML` planted-copy hook).
+const ROUTER_CRATE: &str = "flowtilla-router";
+
+/// The three crates the layering gate covers: the router (its behaviour is
+/// unchanged by C5) and, added by C5, the api and server. `tools/check.sh`'s
+/// `deps` step runs every gate.
+const GATES: [Gate; 3] = [
+    Gate {
+        krate: "flowtilla-router",
+        toml: "tools/router-layers.toml",
+        waivers: &KNOWN_CYCLE_EDGES,
+        allow_ancestor: false,
+    },
+    Gate {
+        krate: "flowtilla-api",
+        toml: "tools/api-layers.toml",
+        waivers: &[],
+        allow_ancestor: true,
+    },
+    Gate {
+        krate: "flowtilla-server",
+        toml: "tools/server-layers.toml",
+        waivers: &[],
+        allow_ancestor: true,
+    },
+];
 
 #[derive(serde::Deserialize)]
 struct Layers {
     layers: BTreeMap<String, Vec<String>>,
 }
 
-fn layers_path() -> PathBuf {
-    common::workspace_root().join(LAYERS_TOML)
+fn layers_path_for(gate: &Gate) -> PathBuf {
+    common::workspace_root().join(gate.toml)
 }
 
 fn parse_layers(label: &str, text: &str) -> BTreeMap<String, Vec<String>> {
@@ -57,21 +116,22 @@ fn read_layers(path: &Path) -> BTreeMap<String, Vec<String>> {
     parse_layers(&path.display().to_string(), &text)
 }
 
-fn allow_list() -> BTreeMap<String, Vec<String>> {
-    read_layers(&layers_path())
+/// A short name for a gate's table used inside violation messages.
+fn gate_label(gate: &Gate) -> String {
+    format!("{} ({})", gate.toml, gate.krate)
 }
 
-fn src_dir() -> PathBuf {
-    common::workspace_root().join("crates/flowtilla-router/src")
+fn src_dir_for(krate: &str) -> PathBuf {
+    common::workspace_root().join(format!("crates/{krate}/src"))
 }
 
-fn router_dot() -> String {
+fn crate_dot(krate: &str) -> String {
     let out = Command::new("cargo")
         .args([
             "modules",
             "dependencies",
             "--package",
-            CRATE,
+            krate,
             "--lib",
             "--no-externs",
             "--no-fns",
@@ -80,10 +140,10 @@ fn router_dot() -> String {
         ])
         .current_dir(common::workspace_root())
         .output()
-        .unwrap_or_else(|e| panic!("cannot run cargo-modules for {CRATE}: {e}"));
+        .unwrap_or_else(|e| panic!("cannot run cargo-modules for {krate}: {e}"));
     assert!(
         out.status.success(),
-        "cargo-modules failed for {CRATE}:\n{}",
+        "cargo-modules failed for {krate}:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8_lossy(&out.stdout).into_owned()
@@ -95,21 +155,30 @@ fn edge_is_allowed(to: &str, allowed: &[String]) -> bool {
         .any(|entry| entry == "*" || to == entry || to.starts_with(&format!("{entry}::")))
 }
 
-/// Violations for `(from, to)` edges against `layers`. Edges out of the crate
-/// root (`"crate"`, the composition root) are not constrained by the table.
-fn violations_for(edges: &[(String, String)], layers: &BTreeMap<String, Vec<String>>) -> Vec<String> {
+/// Violations for `(from, to)` edges against `layers`; `label` names the table
+/// in the message. Edges out of the crate root (`"crate"`, the composition root)
+/// are not constrained by the table. When `allow_ancestor` is set, an edge to a
+/// strict ancestor (a module that contains `from`) is navigation up your own
+/// module path and is not a layer edge (see `Gate::allow_ancestor`).
+fn violations_for(
+    edges: &[(String, String)],
+    layers: &BTreeMap<String, Vec<String>>,
+    label: &str,
+    allow_ancestor: bool,
+) -> Vec<String> {
     let mut out = Vec::new();
     for (from, to) in edges {
         if from == "crate" {
             continue;
         }
+        if allow_ancestor && from.starts_with(&format!("{to}::")) {
+            continue;
+        }
         match layers.get(from) {
-            None => out.push(format!(
-                "module `{from}` uses `{to}` but has no entry in tools/router-layers.toml"
-            )),
+            None => out.push(format!("module `{from}` uses `{to}` but has no entry in {label}")),
             Some(allowed) if edge_is_allowed(to, allowed) => {}
             Some(allowed) => out.push(format!(
-                "forbidden intra-crate use edge `{from}` -> `{to}` (allowed: {allowed:?}, see tools/router-layers.toml)"
+                "forbidden intra-crate use edge `{from}` -> `{to}` (allowed: {allowed:?}, see {label})"
             )),
         }
     }
@@ -119,24 +188,25 @@ fn violations_for(edges: &[(String, String)], layers: &BTreeMap<String, Vec<Stri
 }
 
 /// `Some(file)` for a crate-relative module path (`core` -> core/mod.rs or
-/// core.rs; `core::types` -> core/types.rs).
-fn module_file(module: &str) -> Option<PathBuf> {
+/// core.rs; `core::types` -> core/types.rs), rooted at `src_dir`.
+fn module_file(src_dir: &Path, module: &str) -> Option<PathBuf> {
     let rel = module.replace("::", "/");
-    let base = src_dir();
-    [base.join(format!("{rel}.rs")), base.join(&rel).join("mod.rs")]
+    [src_dir.join(format!("{rel}.rs")), src_dir.join(&rel).join("mod.rs")]
         .into_iter()
         .find(|p| p.is_file())
 }
 
 /// Text-scan edges: for each module file, every `crate::`/`super::` path naming
-/// another router module.
-fn text_scan_edges(modules: &BTreeSet<String>) -> Vec<(String, String)> {
+/// another module of the crate rooted at `src_dir`.
+fn text_scan_edges(src_dir: &Path, modules: &BTreeSet<String>) -> Vec<(String, String)> {
     let mut edges = Vec::new();
     for module in modules {
         if module == "crate" {
             continue;
         }
-        let Some(path) = module_file(module) else { continue };
+        let Some(path) = module_file(src_dir, module) else {
+            continue;
+        };
         let src = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
         let stripped = common::strip_comments_and_strings(&src);
         for referenced in common::referenced_modules(&stripped, module, modules) {
@@ -146,56 +216,77 @@ fn text_scan_edges(modules: &BTreeSet<String>) -> Vec<(String, String)> {
     edges
 }
 
-#[test]
-fn router_module_uses_are_within_the_allow_list() {
-    common::assert_cargo_modules_present();
-    let dot = router_dot();
+/// The combined (cargo-modules `uses` + text-scan) module->module edge set for a
+/// gate, mapped to crate-relative module paths.
+fn gate_edges(gate: &Gate) -> Vec<(String, String)> {
+    let dot = crate_dot(gate.krate);
     let edges = common::parse_edges(&dot).unwrap_or_else(|e| panic!("cargo-modules output unparsable: {e}"));
     let root = common::crate_root_node(&dot);
     let modules = common::module_set(&dot, &root);
-    let uses = common::module_edges(&edges, "uses", &root, &modules);
-
-    let mut all = uses.clone();
-    all.extend(text_scan_edges(&modules));
-
-    let violations = violations_for(&all, &allow_list());
-    assert!(
-        violations.is_empty(),
-        "flowtilla-router layering violations:\n{}",
-        violations.join("\n")
-    );
+    let mut all = common::module_edges(&edges, "uses", &root, &modules);
+    all.extend(text_scan_edges(&src_dir_for(gate.krate), &modules));
+    all
 }
 
 #[test]
-fn parser_sees_expected_owns_edges_for_router_modules() {
+fn module_uses_are_within_the_allow_list() {
     common::assert_cargo_modules_present();
-    let dot = router_dot();
-    let edges = common::parse_edges(&dot).unwrap_or_else(|e| panic!("cargo-modules output unparsable: {e}"));
-    let root = common::crate_root_node(&dot);
-    let modules = common::module_set(&dot, &root);
-    let owns: BTreeSet<(String, String)> = common::module_edges(&edges, "owns", &root, &modules)
-        .into_iter()
-        .collect();
-
-    // Every non-root module must be `owns`-connected to its parent module; this
-    // is what makes the gate fail loudly on a cargo-modules format change that
-    // would otherwise yield zero edges.
-    let mut missing = Vec::new();
-    for module in &modules {
-        if module == "crate" {
-            continue;
-        }
-        let parent = common::parent_module(module).expect("non-root module has a parent");
-        if !owns.contains(&(parent.clone(), module.clone())) {
-            missing.push(format!("expected owns edge `{parent}` -> `{module}`"));
+    let mut failures = Vec::new();
+    for gate in GATES {
+        let all = gate_edges(&gate);
+        let violations = violations_for(
+            &all,
+            &read_layers(&layers_path_for(&gate)),
+            &gate_label(&gate),
+            gate.allow_ancestor,
+        );
+        if !violations.is_empty() {
+            failures.push(format!(
+                "{} layering violations:\n{}",
+                gate.krate,
+                violations.join("\n")
+            ));
         }
     }
-    assert!(!modules.is_empty(), "no router modules parsed");
-    assert!(
-        missing.is_empty(),
-        "missing owns edges (parser/format change?):\n{}",
-        missing.join("\n")
-    );
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+#[test]
+fn parser_sees_expected_owns_edges_for_gated_crates() {
+    common::assert_cargo_modules_present();
+    let mut failures = Vec::new();
+    for gate in GATES {
+        let dot = crate_dot(gate.krate);
+        let edges = common::parse_edges(&dot).unwrap_or_else(|e| panic!("cargo-modules output unparsable: {e}"));
+        let root = common::crate_root_node(&dot);
+        let modules = common::module_set(&dot, &root);
+        let owns: BTreeSet<(String, String)> = common::module_edges(&edges, "owns", &root, &modules)
+            .into_iter()
+            .collect();
+
+        // Every non-root module must be `owns`-connected to its parent module;
+        // this is what makes the gate fail loudly on a cargo-modules format
+        // change that would otherwise yield zero edges.
+        let mut missing = Vec::new();
+        for module in &modules {
+            if module == "crate" {
+                continue;
+            }
+            let parent = common::parent_module(module).expect("non-root module has a parent");
+            if !owns.contains(&(parent.clone(), module.clone())) {
+                missing.push(format!("expected owns edge `{parent}` -> `{module}`"));
+            }
+        }
+        assert!(!modules.is_empty(), "no {} modules parsed", gate.krate);
+        if !missing.is_empty() {
+            failures.push(format!(
+                "{}: missing owns edges (parser/format change?):\n{}",
+                gate.krate,
+                missing.join("\n")
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
 // ------------------------------------- allowed-edge-graph acyclicity gate ----
@@ -269,22 +360,26 @@ fn allowed_edges(layers: &BTreeMap<String, Vec<String>>) -> Vec<LayerEdge> {
     edges
 }
 
-/// `(label, text)` for every table the acyclicity gate checks: always
-/// `tools/router-layers.toml`, plus the file `FLOWTILLA_LAYERS_TOML` names
-/// (relative to the workspace root) when that variable is set. The variable only
-/// ever ADDS a table to check — the real one is always checked — so it cannot
-/// weaken the gate, and `tools/check.sh` needs no unset for it.
-fn toml_sources() -> Vec<(String, String)> {
-    let real = layers_path();
+/// `(label, text)` for every table the acyclicity gate checks for `gate`: always
+/// the gate's own table, plus - for the router only - the file
+/// `FLOWTILLA_LAYERS_TOML` names (relative to the workspace root) when that
+/// variable is set, which is the planted-copy hook the acyclicity gate is proved
+/// on. The variable only ever ADDS a table to check — the real one is always
+/// checked — so it cannot weaken the gate, and `tools/check.sh` needs no unset
+/// for it.
+fn toml_sources(gate: &Gate) -> Vec<(String, String)> {
+    let real = layers_path_for(gate);
     let mut sources = vec![(
-        LAYERS_TOML.to_string(),
+        gate.toml.to_string(),
         std::fs::read_to_string(&real).unwrap_or_else(|e| panic!("cannot read {}: {e}", real.display())),
     )];
-    if let Ok(extra) = std::env::var("FLOWTILLA_LAYERS_TOML") {
-        let path = common::workspace_root().join(&extra);
-        let text = std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("cannot read FLOWTILLA_LAYERS_TOML target {}: {e}", path.display()));
-        sources.push((extra, text));
+    if gate.krate == ROUTER_CRATE {
+        if let Ok(extra) = std::env::var("FLOWTILLA_LAYERS_TOML") {
+            let path = common::workspace_root().join(&extra);
+            let text = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("cannot read FLOWTILLA_LAYERS_TOML target {}: {e}", path.display()));
+            sources.push((extra, text));
+        }
     }
     sources
 }
@@ -349,30 +444,37 @@ fn allowed_edge_graph_has_no_cycle_outside_the_waivers() {
     // schedule::swap` landed next to `schedule::swap -> schedule::fail` and
     // nothing caught it (see the comment by `schedule::fail` in the toml and the
     // entry in docs/followups.md). So the ALLOWED graph is checked for cycles
-    // here: any cycle that does not use a waived edge fails, printing its path.
+    // here for every gated crate: any cycle that does not use a waived edge
+    // fails, printing its path. The api and server tables carry no waivers, so
+    // they must be acyclic outright (C5).
     let mut failures = Vec::new();
-    for (label, text) in toml_sources() {
-        let layers = parse_layers(&label, &text);
-        let mut reports = unwaived_cycle_reports(&layers, &KNOWN_CYCLE_EDGES);
-        reports.extend(stale_waiver_reports(&layers, &KNOWN_CYCLE_EDGES));
-        if !reports.is_empty() {
-            failures.push(format!("{label}:\n{}", reports.join("\n")));
+    for gate in GATES {
+        for (label, text) in toml_sources(&gate) {
+            let layers = parse_layers(&label, &text);
+            let mut reports = unwaived_cycle_reports(&layers, gate.waivers);
+            reports.extend(stale_waiver_reports(&layers, gate.waivers));
+            if !reports.is_empty() {
+                failures.push(format!("{label}:\n{}", reports.join("\n")));
+            }
         }
     }
     assert!(
         failures.is_empty(),
-        "the allowed-edge graph of tools/router-layers.toml must be acyclic apart from the edge(s) waived in KNOWN_CYCLE_EDGES:\n{}",
+        "the allowed-edge graph of each layer table must be acyclic apart from the edge(s) waived for its crate (KNOWN_CYCLE_EDGES for the router):\n{}",
         failures.join("\n")
     );
 }
 
 #[test]
 fn the_waived_edge_is_a_real_cycle_of_the_table() {
-    // The other side of the waiver: with the list emptied the real table must
-    // FAIL, and what fails must be the fail/swap cycle. Proves the waiver is
-    // load-bearing and describes a cycle that is still there (once the
-    // refactor removes it, this test and `stale_waiver_reports` both say so).
-    let layers = read_layers(&layers_path());
+    // The other side of the router's waiver: with the list emptied the real
+    // router table must FAIL, and what fails must be the fail/swap cycle. Proves
+    // the waiver is load-bearing and describes a cycle that is still there (once
+    // the refactor removes it, this test and `stale_waiver_reports` both say so).
+    // The api and server tables have no waiver, so this sanity check is the
+    // router's alone.
+    let router = GATES.iter().find(|g| g.krate == ROUTER_CRATE).expect("router gate");
+    let layers = read_layers(&layers_path_for(router));
     let reports = unwaived_cycle_reports(&layers, &[]);
     assert_eq!(
         reports.len(),
@@ -395,7 +497,7 @@ fn fixture_layers() -> BTreeMap<String, Vec<String>> {
 fn fixture_disallowed_edge_is_caught() {
     // a -> b is allowed (a may use b); b -> a is not (b may use nothing).
     let edges = vec![("a".to_string(), "b".to_string()), ("b".to_string(), "a".to_string())];
-    let violations = violations_for(&edges, &fixture_layers());
+    let violations = violations_for(&edges, &fixture_layers(), "fixture", false);
     assert_eq!(violations.len(), 1, "got {violations:?}");
     assert!(violations[0].contains("`b` -> `a`"), "{violations:?}");
 }
@@ -403,9 +505,33 @@ fn fixture_disallowed_edge_is_caught() {
 #[test]
 fn fixture_module_without_layer_entry_is_caught() {
     let edges = vec![("lonely".to_string(), "a".to_string())];
-    let violations = violations_for(&edges, &fixture_layers());
+    let violations = violations_for(&edges, &fixture_layers(), "fixture", false);
     assert_eq!(violations.len(), 1, "got {violations:?}");
     assert!(violations[0].contains("no entry"), "{violations:?}");
+}
+
+#[test]
+fn fixture_ancestor_edge_allowed_only_when_the_flag_is_set() {
+    // A helper `routes::body` reaching its containing `routes` root (an ancestor)
+    // is navigation up its own path, allowed under the flag; a sibling `routes::gates`
+    // (not an ancestor) is still forbidden unless it is listed.
+    let layers = fixture("[layers]\nroutes = []\n\"routes::body\" = []\n\"routes::gates\" = []\n");
+    let to_parent = vec![("routes::body".to_string(), "routes".to_string())];
+    assert!(
+        violations_for(&to_parent, &layers, "fixture", true).is_empty(),
+        "the ancestor edge must be allowed under the flag"
+    );
+    assert_eq!(
+        violations_for(&to_parent, &layers, "fixture", false).len(),
+        1,
+        "without the flag (the router) the same edge stays forbidden"
+    );
+    let to_sibling = vec![("routes::body".to_string(), "routes::gates".to_string())];
+    assert_eq!(
+        violations_for(&to_sibling, &layers, "fixture", true).len(),
+        1,
+        "a sibling (not an ancestor) is still forbidden under the flag"
+    );
 }
 
 #[test]
