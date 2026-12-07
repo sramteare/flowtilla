@@ -90,7 +90,18 @@ sleep = ["core", "bounds", "sleep"]
 "sleep::fold" = ["core", "bounds", "sleep"]
 # `sleep` gained its control submodule (task 11c, rule E1).
 "sleep::control" = ["core", "sleep"]
-registry = ["core", "bounds"]
+registry = ["core", "registry"]
+# `registry` split into submodules (task 12c, the start-up registry grew past
+# ~400 lines): `slots` holds the slots, the registry's state and everything
+# that moves it (the wait, the wake, the registration pass), `wait` the answer
+# a waiting request gets, `checks` what a pass leaves behind and the start-up
+# load failure's decision. `Registry` is defined in `slots` and every `impl`
+# of it stands there - an `impl` of a sibling's type would make
+# cargo-modules attribute its methods' uses to the defining module and read
+# as a reverse edge - so the graph is layered and stays acyclic.
+"registry::slots" = ["core", "bounds", "registry::wait", "registry::checks"]
+"registry::wait" = ["core", "bounds"]
+"registry::checks" = ["core", "registry::wait"]
 load_path = ["core", "bounds"]
 views = ["core", "bounds"]
 
