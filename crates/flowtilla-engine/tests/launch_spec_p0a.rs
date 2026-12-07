@@ -119,6 +119,45 @@ fn an_openai_child_model_spec_carries_its_profiles_card_index() {
     assert!(launched.free_vram_mib.is_empty(), "the router hands the MiB in");
 }
 
+/// A model entry carrying both engine word sources: the top-level `"engine"`
+/// section's shared words and the entry's own. `from_model_spec` carries them
+/// into `LaunchSpec::engine_words` in that order — the shared words first, then
+/// the entry's own (`serve/config.py`'s `kept + entry.own_words`,
+/// `model_settings`) — while `flags` stay the ROUTER's entry words and never
+/// reach a child engine's command line (`docs/design.md` §5.6, LB1 review).
+#[test]
+fn from_model_spec_carries_engine_words_shared_then_own() {
+    let spec = model_of(
+        "engine_words",
+        r#"{
+  "version": 2,
+  "engine": {"--kv": "int8"},
+  "models": [{"model": "m.basalt", "alias": "M", "max-context": 32768}]
+}"#,
+    );
+    assert_eq!(
+        spec.entry.shared_words,
+        vec!["--kv".to_string(), "int8".to_string()],
+        "the shared engine words"
+    );
+    assert_eq!(
+        spec.entry.own_words,
+        vec!["--max-context".to_string(), "32768".to_string()],
+        "the entry's own engine words"
+    );
+    let launched = LaunchSpec::from_model_spec(&spec);
+    assert_eq!(
+        launched.engine_words,
+        vec![
+            "--kv".to_string(),
+            "int8".to_string(),
+            "--max-context".to_string(),
+            "32768".to_string()
+        ],
+        "the shared words then the own words, in order"
+    );
+}
+
 /// The spec every launch starts from: the model and its pack, nothing else.
 /// Each field the router or the profile fills in is empty or `None` here, and
 /// the numbering is the default the router's hardware layer reports
@@ -130,6 +169,7 @@ fn a_new_spec_carries_the_model_and_nothing_else() {
     assert_eq!(launched.model_path, "/packs/A.basalt");
     assert!(launched.cards.is_empty(), "no cards yet");
     assert!(launched.flags.is_empty(), "no words yet");
+    assert!(launched.engine_words.is_empty(), "no engine words yet");
     assert_eq!(launched.card_index, CardIndexSpace::Nvml);
     assert_eq!(launched.gpu_mode, None);
     assert!(launched.shares.is_empty(), "no shares yet");
@@ -147,6 +187,7 @@ fn each_setter_sets_its_own_field() {
     let launched = LaunchSpec::new("A", "/packs/A.basalt")
         .with_cards(vec![0, 1])
         .with_flags(vec!["--max-context".to_string(), "8192".to_string()])
+        .with_engine_words(vec!["--ctx-size".to_string(), "4096".to_string()])
         .with_card_index(CardIndexSpace::Cuda)
         .with_gpu_mode(Some("tensor".to_string()))
         .with_shares(vec![0.5, 0.5])
@@ -156,6 +197,10 @@ fn each_setter_sets_its_own_field() {
         .with_free_vram_mib(vec![1000, 2000]);
     assert_eq!(launched.cards, vec![0, 1]);
     assert_eq!(launched.flags, vec!["--max-context".to_string(), "8192".to_string()]);
+    assert_eq!(
+        launched.engine_words,
+        vec!["--ctx-size".to_string(), "4096".to_string()]
+    );
     assert_eq!(launched.card_index, CardIndexSpace::Cuda);
     assert_eq!(launched.gpu_mode.as_deref(), Some("tensor"));
     assert_eq!(launched.shares, vec![0.5, 0.5]);
