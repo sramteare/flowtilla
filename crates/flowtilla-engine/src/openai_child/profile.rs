@@ -110,6 +110,12 @@
 //!   `--enable-sleep-mode`; level 1 keeps the weights in CPU RAM (offloaded,
 //!   restorable in-process; level 2 discards them):
 //!   `device_allocator/sleep_mode_backend.py:56-58`, implemented at `:127-137`.
+//!   A bare `POST /sleep` sleeps at `level=1` in `mode="abort"` — the defaults
+//!   at `api_router.py:29-30` (`PauseMode = Literal["abort", "wait", "keep"]`,
+//!   `v1/engine/__init__.py:33`) — and `abort` aborts in-flight requests, so
+//!   the profile's `sleep_path` pins the query `/sleep?level=1&mode=wait`:
+//!   `wait` finishes the in-flight requests first (parking is not guaranteed
+//!   idle-only — integrator decision).
 //! - caps: tools **false**: `"auto"` tool choice is refused unless
 //!   `--enable-auto-tool-choice` AND a model-specific `--tool-call-parser` are
 //!   set (`renderers/online_renderer.py:273-280`), and no placeholder renders

@@ -150,9 +150,13 @@ fn vllm_golden_argv_and_env() {
         ]
     );
     let sleep = profile.sleep.clone().unwrap();
+    // A bare POST /sleep defaults to level=1 mode="abort", which aborts
+    // in-flight requests (vLLM 0.33 entrypoints/serve/dev/sleep/
+    // api_router.py:29-30; PauseMode v1/engine/__init__.py:33), so the path
+    // pins the query mode=wait — finish in-flight requests first.
     assert_eq!(
         (sleep.sleep_path.as_str(), sleep.wake_path.as_str()),
-        ("/sleep", "/wake_up")
+        ("/sleep?level=1&mode=wait", "/wake_up")
     );
 }
 
