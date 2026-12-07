@@ -1,0 +1,250 @@
+//! The card routes: `GET /v1/cards` (the rule R2.9 rows) and `POST /v1/cards`
+//! (the R2.2 booking, the R2.5 answer table).
+//!
+//! Python: `serve/router.py` 88-99 and 845-921, `serve/handler.py` 723-795.
+
+use axum::extract::{Request, State};
+use axum::http::StatusCode;
+use axum::response::Response;
+use flowtilla_router::core::types::{Reply, ReserveAnswer, Views};
+
+use super::body::{
+    await_reply, card_numbers, confused_reply, err_body, json_control_body, json_response, outcome_response,
+    router_error_response, CONTROL_BODY_MAX,
+};
+use super::gates::post_gates;
+use super::Shared;
+
+/// R2.2 step 2's message (Python `serve/router.py` 964; the core guards it
+/// too - `holds::booking::BAD_HOLDER`).
+const BAD_HOLDER: &str = "\"holder\": the name of the work that takes the cards";
+/// R2.2 step 3's message (`serve/router.py` 969).
+const BAD_PID: &str = "\"pid\": the holder's process, a positive whole number";
+/// R2.2 step 1's message (`serve/router.py` 961).
+const ONE_OF: &str = "\"reserve\" or \"release\": one list of cards, not both and not neither";
+/// ... of the card reserve (`serve/handler.py` 84).
+const CARDS_WHAT: &str = "the cards can be reserved";
+
+/// GET /v1/cards: the card view. Python: `serve/handler.py` 604-606
+///
+/// `router.card_state()`; the rows rule R2.9 shapes, `views::card_rows`
+/// builds.
+pub(crate) async fn cards_get(State(shared): State<Shared>, req: Request) -> Response {
+    if let Some(deny) = super::gates::check_auth(&shared, req.headers()) {
+        return deny;
+    }
+    cards_state(&shared).await
+}
+
+/// The `card_state()` answer: `{"cards": [...]}` with each R2.9 row, in the
+/// rule's key order.
+async fn cards_state(shared: &Shared) -> Response {
+    let waiter = match shared.handle.views(Views::Cards) {
+        Ok(waiter) => waiter,
+        Err(err) => return router_error_response(err),
+    };
+    let reply = match await_reply(shared, waiter).await {
+        Ok(reply) => reply,
+        Err(answer) => return answer,
+    };
+    match reply {
+        Reply::Cards(rows) => {
+            let rows: Vec<String> = rows
+                .iter()
+                .map(|row| {
+                    format!(
+                        "{{\"card\": {}, \"free_mib\": {}, \"reserved_by\": {}, \"residents\": [{}], \"last_error\": {}}}",
+                        row.card,
+                        row.free_mib.map_or("null".to_string(), |m| m.to_string()),
+                        row.reserved_by.as_deref().map_or("null".to_string(), super::body::q),
+                        row.residents
+                            .iter()
+                            .map(|m| super::body::q(m))
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        row.last_error.as_deref().map_or("null".to_string(), super::body::q),
+                    )
+                })
+                .collect();
+            json_response(StatusCode::OK, &format!("{{\"cards\": [{}]}}", rows.join(", ")))
+        }
+        Reply::Granted { .. }
+        | Reply::Failed { .. }
+        | Reply::Turn { .. }
+        | Reply::Preloaded { .. }
+        | Reply::Unloaded { .. }
+        | Reply::Reserved { .. }
+        | Reply::Released { .. }
+        | Reply::Slept { .. }
+        | Reply::Slots(_)
+        | Reply::Metrics
+        | Reply::Stopped
+        | Reply::Error { .. } => confused_reply("card view", &reply),
+    }
+}
+
+/// POST /v1/cards: reserve or release (rules R2.2, R2.5, R2.6).
+///
+/// Python: `serve/handler.py` 764-794 and `serve/router.py` 843-921. The
+/// body checks are R2.2 steps 1-4, the HTTP's (rule and `holds/booking.rs`);
+/// the rest is the core's answer, mapped by the R2.5 HTTP table.
+pub(crate) async fn cards_post(State(shared): State<Shared>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    if let Err(deny) = post_gates(&shared, "/v1/cards", CARDS_WHAT, &parts.headers) {
+        return deny;
+    }
+    let req = Request::from_parts(parts, body);
+    let fields = match json_control_body(req).await {
+        Ok(fields) => fields,
+        Err(deny) => return deny,
+    };
+    let reserve = fields.get("reserve");
+    let release = fields.get("release");
+    if reserve.is_some() == release.is_some() {
+        return json_response(StatusCode::BAD_REQUEST, &err_body("invalid_request_error", ONE_OF));
+    }
+    if let Some(value) = reserve {
+        return reserve_cards(&shared, value, &fields).await;
+    }
+    // The release: `serve/router.py` 909-921 reads no holder (a named one is
+    // the core's `R2.6` refusal, `Reply::Released`'s `held_by`).
+    let value = release.unwrap_or(&serde_json::Value::Null);
+    let cards = match card_numbers("release", value, shared.cfg.card_count) {
+        Ok(cards) => cards,
+        Err(deny) => return deny,
+    };
+    let waiter = match shared.handle.release(cards, None) {
+        Ok(waiter) => waiter,
+        Err(err) => return router_error_response(err),
+    };
+    let reply = match await_reply(&shared, waiter).await {
+        Ok(reply) => reply,
+        Err(answer) => return answer,
+    };
+    match reply {
+        Reply::Released {
+            held_by: Some(other), ..
+        } => json_response(
+            StatusCode::CONFLICT,
+            &err_body("server_error", &format!("those cards are held by {other}")),
+        ),
+        Reply::Released { held_by: None, .. } => with_cards(&shared, "{\"status\": \"ok\"}").await,
+        Reply::Error { error } | Reply::Failed { error, .. } => outcome_response(&error),
+        Reply::Granted { .. }
+        | Reply::Turn { .. }
+        | Reply::Preloaded { .. }
+        | Reply::Unloaded { .. }
+        | Reply::Reserved { .. }
+        | Reply::Slept { .. }
+        | Reply::Cards(_)
+        | Reply::Slots(_)
+        | Reply::Metrics
+        | Reply::Stopped => confused_reply("card release", &reply),
+    }
+}
+
+/// The reserve half of `POST /v1/cards`: the R2.2 steps 1-4 that are the
+/// HTTP's, then the core's booking and the R2.5 HTTP table.
+async fn reserve_cards(
+    shared: &Shared,
+    value: &serde_json::Value,
+    fields: &serde_json::Map<String, serde_json::Value>,
+) -> Response {
+    let holder = match fields.get("holder") {
+        Some(serde_json::Value::String(name)) if !name.trim().is_empty() => name.trim().to_string(),
+        _ => return json_response(StatusCode::BAD_REQUEST, &err_body("invalid_request_error", BAD_HOLDER)),
+    };
+    // R2.2 step 3: `"pid": null` is a 400 too - the key being there is
+    // the ask (`serve/router.py` 868-873).
+    let pid = match fields.get("pid") {
+        None => None,
+        Some(serde_json::Value::Number(n)) => match n.as_i64() {
+            Some(v) if v > 0 => match u32::try_from(v) {
+                Ok(pid) => Some(pid),
+                Err(_) => return json_response(StatusCode::BAD_REQUEST, &err_body("invalid_request_error", BAD_PID)),
+            },
+            _ => return json_response(StatusCode::BAD_REQUEST, &err_body("invalid_request_error", BAD_PID)),
+        },
+        Some(_) => return json_response(StatusCode::BAD_REQUEST, &err_body("invalid_request_error", BAD_PID)),
+    };
+    let cards = match card_numbers("reserve", value, shared.cfg.card_count) {
+        Ok(cards) => cards,
+        Err(deny) => return deny,
+    };
+    let turn = shared.handle.ids().next_turn();
+    let waiter = match shared.handle.reserve(turn, cards, holder, pid) {
+        Ok(waiter) => waiter,
+        Err(err) => return router_error_response(err),
+    };
+    let reply = match await_reply(shared, waiter).await {
+        Ok(reply) => reply,
+        Err(answer) => return answer,
+    };
+    match reply {
+        Reply::Reserved { answer, .. } => match answer {
+            ReserveAnswer::Ok => with_cards(shared, "{\"status\": \"ok\"}").await,
+            ReserveAnswer::Pending => with_cards(shared, "{\"status\": \"pending\"}").await,
+            ReserveAnswer::Held(holder) => json_response(
+                StatusCode::CONFLICT,
+                &err_body("server_error", &format!("those cards are held by {holder}")),
+            ),
+            ReserveAnswer::HeldPid(pid) => json_response(
+                StatusCode::CONFLICT,
+                &err_body("server_error", &format!("those cards are held by pid {pid}")),
+            ),
+            ReserveAnswer::Stuck(models) => json_response(
+                StatusCode::CONFLICT,
+                &err_body(
+                    "server_error",
+                    &format!(
+                        "the cards are not clear: {} cannot be ended (their engines have no unload)",
+                        models.join(", ")
+                    ),
+                ),
+            ),
+            ReserveAnswer::Invalid { message } => {
+                json_response(StatusCode::BAD_REQUEST, &err_body("invalid_request_error", &message))
+            }
+            ReserveAnswer::ModelBusy { message } => {
+                json_response(StatusCode::CONFLICT, &err_body("model_busy", &message))
+            }
+            ReserveAnswer::Failed(reason) => json_response(StatusCode::CONFLICT, &err_body("server_error", &reason)),
+            ReserveAnswer::Released(reason) => json_response(
+                StatusCode::CONFLICT,
+                &err_body(
+                    "server_error",
+                    &format!("the reserve's hold left before the cards were ready: {reason}"),
+                ),
+            ),
+        },
+        Reply::Error { error } | Reply::Failed { error, .. } => outcome_response(&error),
+        Reply::Granted { .. }
+        | Reply::Turn { .. }
+        | Reply::Preloaded { .. }
+        | Reply::Unloaded { .. }
+        | Reply::Released { .. }
+        | Reply::Slept { .. }
+        | Reply::Cards(_)
+        | Reply::Slots(_)
+        | Reply::Metrics
+        | Reply::Stopped => confused_reply("card reserve", &reply),
+    }
+}
+
+/// The R2.5 step-12 answer: `{**result, **card_state()}` - the result's
+/// status with the fresh card view behind it.
+async fn with_cards(shared: &Shared, result: &str) -> Response {
+    let state = cards_state(shared).await;
+    let body = axum::body::to_bytes(state.into_body(), CONTROL_BODY_MAX * 16).await;
+    match body {
+        Ok(bytes) => {
+            let text = String::from_utf8_lossy(&bytes);
+            let cards = text
+                .strip_prefix("{\"cards\": [")
+                .and_then(|t| t.strip_suffix("]}"))
+                .unwrap_or("");
+            json_response(StatusCode::OK, &format!("{{{result}, \"cards\": [{cards}]}}"))
+        }
+        Err(_) => json_response(StatusCode::OK, &format!("{{{result}}}")),
+    }
+}
