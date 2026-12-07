@@ -57,7 +57,14 @@ driver = ["core"]
 schedule = ["core", "bounds", "choice", "schedule"]
 "schedule::grant" = ["core", "schedule::coresident"]
 "schedule::coresident" = ["core", "choice"]
-"schedule::swap" = ["core", "bounds", "choice", "ram", "schedule::coresident"]
+"schedule::swap" = [
+  "core",
+  "bounds",
+  "choice",
+  "park",
+  "ram",
+  "schedule::coresident",
+]
 "schedule::fail" = ["core", "choice"]
 choice = ["core", "bounds"]
 placements = ["core", "bounds"]
@@ -83,6 +90,18 @@ ram = ["core", "bounds", "ram", "ram_store"]
 "ram::room" = ["core", "bounds", "ram"]
 ram_store = ["core", "bounds"]
 park = ["core", "bounds"]
+# `park` split into submodules (task 11a, the file grew past ~400 lines once the
+# rules landed); a submodule reaches the core, the bounds and its siblings.
+# `park::old` is the park of an old the swap switches away from (S7, R3.2) and
+# `park::wake` the parked replica's next turn (R3.3); `park::evict` ends a parked
+# copy and reaches `choice` for R3.7's held-card read (`choice::held`, R1.1). The
+# swap reaches `park` for the one hook S7 needs - opening the park on an old - and
+# `park` never reaches back into `schedule`, whose submodules are private to it,
+# so the module graph stays a tree.
+"park::books" = ["core"]
+"park::old" = ["core", "bounds", "park"]
+"park::evict" = ["core", "bounds", "choice", "park"]
+"park::wake" = ["core", "park"]
 sleep = ["core", "bounds", "sleep"]
 # `sleep` split into submodules (task 11b, the file grew past 400 lines); a
 # submodule reaches the core, the bounds and its siblings, and nothing else.

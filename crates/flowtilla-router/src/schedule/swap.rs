@@ -44,6 +44,16 @@ pub(crate) fn ended_old(
     effects: &mut Vec<Effect>,
 ) {
     if !matches!(result, Ok(OpResult::Done | OpResult::NotLoaded | OpResult::Already)) {
+        // S1's exception path, the parked half (rule R3.3, `serve/router.py`
+        // L1512-1518): a swap that failed before the target's wake returns the
+        // target's parked replicas to the books, asleep, so the next turn wakes
+        // them again.
+        if let Err(error) = result {
+            if let Some(target) = core.swap.as_ref().map(|swap| swap.target) {
+                crate::park::wake::return_claimed(core, target, now, effects);
+                let _ = error;
+            }
+        }
         return;
     }
     core.ops.remove(&op);
@@ -106,6 +116,12 @@ fn open_ending(core: &mut Core, old: ModelId, now: Instant, effects: &mut Vec<Ef
     let Some(replica) = first_replica(core, old) else {
         return;
     };
+    if let Some(op) = open_parking(core, replica, now, effects) {
+        if let Some(swap) = core.swap.as_mut() {
+            swap.op = Some(op);
+        }
+        return;
+    }
     let op = core.next_op();
     open_op(core, replica, op, OpKind::Unload, now);
     if !core.ops.contains_key(&op) {
@@ -123,6 +139,22 @@ fn open_ending(core: &mut Core, old: ModelId, now: Instant, effects: &mut Vec<Ef
         kind: OpKind::Unload,
         credit_mib: 0,
     });
+}
+
+/// S7's park on one old (rule S7, R3.2), or `None` where the old's engine is not
+/// in a state a park runs on - the cache off, or an old that is not loaded.
+///
+/// With the model cache on an old is *parked*, not ended (`_park`,
+/// `serve/router.py` L1530-1570); the park is booked here - the swap owns the ops
+/// its phases open - and its answer, the cache's book and the hand-back back to
+/// this swap are [`crate::park::old`]'s. An old whose engine is not loaded is
+/// ended as it always was, which is the Python's `replica.swap_out()` for it
+/// (L1478-1483).
+fn open_parking(core: &mut Core, replica: ReplicaId, now: Instant, effects: &mut Vec<Effect>) -> Option<OpId> {
+    if core.config.cache_mib == 0 {
+        return None;
+    }
+    crate::park::old::open(core, replica, now, effects)
 }
 
 /// S1 step 7: with every old out, the new model's replicas load. The op is the
@@ -320,33 +352,52 @@ pub(crate) fn start_swap(core: &mut Core, head: ModelId, now: Instant, effects: 
     if !core.residents.contains(&head) && first_replica(core, head).is_none() {
         return;
     }
-    let op = core.next_op();
     let has_olds = !olds.is_empty();
     let phase = if has_olds {
         SwapPhase::Unloading
     } else {
         SwapPhase::Loading
     };
+    let first_old = olds.first().copied();
     core.swap = Some(Swap {
-        op: Some(op),
+        op: None,
         target: head,
-        from: olds.first().copied(),
+        from: first_old,
         olds,
         phase,
         since: now,
         waiting: core.queue.len(),
     });
-    let credit_mib = wake_credit(core, replica, kind);
-    open_op(core, replica, op, kind, now);
+    // S7: with the model cache on the first old is parked instead of ended (rule
+    // S7, R3.2); the park is booked here and its answer, the cache's book and the
+    // hand-back back to this swap are `crate::park::old`'s. An old the cache is
+    // off for, or one whose engine is not loaded, is ended as it always was.
+    let mut parked = Vec::new();
+    let claimed = first_old
+        .filter(|_| core.config.cache_mib != 0)
+        .and_then(|old| first_replica(core, old))
+        .and_then(|old_replica| crate::park::old::open(core, old_replica, now, &mut parked));
+    let op = if let Some(op) = claimed {
+        op
+    } else {
+        let op = core.next_op();
+        let credit_mib = wake_credit(core, replica, kind);
+        open_op(core, replica, op, kind, now);
+        effects.push(Effect::StartOp {
+            op,
+            replica,
+            kind,
+            credit_mib,
+        });
+        op
+    };
+    if let Some(swap) = core.swap.as_mut() {
+        swap.op = Some(op);
+    }
+    effects.extend(parked);
     if has_olds {
         claim_load(core, head, now);
     }
-    effects.push(Effect::StartOp {
-        op,
-        replica,
-        kind,
-        credit_mib,
-    });
 }
 
 /// Claim the target's first replica for the swap's load (S1 step 3: the new
@@ -377,23 +428,9 @@ fn wake_credit(core: &Core, replica: ReplicaId, kind: OpKind) -> u64 {
     if kind != OpKind::Load {
         return 0;
     }
-    match core.replicas.get(&replica).map(|entry| &entry.state) {
-        Some(ReplicaState::Parked { held_mib, .. }) => *held_mib,
-        Some(
-            ReplicaState::Cold
-            | ReplicaState::Loading { .. }
-            | ReplicaState::Resident { .. }
-            | ReplicaState::Asleep { .. }
-            | ReplicaState::Waking { .. }
-            | ReplicaState::Parking { .. }
-            | ReplicaState::Sleeping { .. }
-            | ReplicaState::Unloading { .. }
-            | ReplicaState::Exiting { .. }
-            | ReplicaState::Killing { .. }
-            | ReplicaState::Stuck { .. },
-        )
-        | None => 0,
-    }
+    // R3.3's figure lives with parking (rule R4.6 step 3's credit), so there is one
+    // source for it and not one per rule (`docs/plan.md` §7.4).
+    crate::park::wake::credit(core, replica)
 }
 
 /// The placement a replica's state carries, or `None` where it carries none

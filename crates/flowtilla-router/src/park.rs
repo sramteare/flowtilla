@@ -1,192 +1,147 @@
-//! Parking: the model cache, park, the wake check and evict (`docs/plan.md` §6,
-//! task 11a).
+//! Parking: the model cache, the park of an old the swap switches away from, the
+//! wake of a parked replica and the ending of a parked copy
+//! (`docs/plan.md` §6, task 11a).
+//!
+//! The books are state ([`crate::core::state::ModelCache`], task 11a-1) and
+//! [`books`] carries the bookkeeping with the rest of parking, re-exported here so
+//! `crate::park::ModelCache` is the core's cache keyed by `ReplicaId`. The file
+//! grew past the ~400-line mark once the rules landed, so it is split by concern
+//! (`docs/plan.md` §7.4, as `schedule` and `holds` were): [`books`] the LRU and
+//! its budget (R3.1), [`old`] parking an old and the answers it gives (S7, R3.2),
+//! [`wake`] the parked replica's next turn (R3.3) and [`evict`] ending a parked
+//! copy, the books of an engine that ended by itself, the held cards (R3.4,
+//! R3.6, R3.7) and the unload and stop halves that touch the parked copies.
+//!
+//! A submodule reaches the core, the bounds and its siblings; [`old`] also reaches
+//! [`crate::schedule::swap`] for the one hand-back a park owes the swap under way
+//! (S1 step 5's end, `serve/router.py` L1485-1488), which is why the swap opens
+//! the park itself and never calls back here - the module graph stays acyclic
+//! (`tools/router-layers.toml`).
+
+pub mod books;
+pub mod evict;
+pub mod old;
+pub mod wake;
 
 use std::time::Instant;
 
 use crate::core::state::Core;
 // The books are state (`core::state`, as its own comment has always said); task
-// 11a-1 owns the bookkeeping methods below and re-exports the type, so
-// `crate::park::ModelCache` is the core's cache keyed by `ReplicaId`. One
-// definition, and no `core::state -> park` edge for the cycles gate to refuse.
+// 11a-1 owns the bookkeeping methods, which live with the rest of parking in
+// [`books`], and this re-export makes `crate::park::ModelCache` the core's cache
+// keyed by `ReplicaId`. One definition, and no `core::state -> park` edge for the
+// cycles gate to refuse.
 pub use crate::core::state::ModelCache;
-use crate::core::types::{Effect, Generation};
+use crate::core::types::{Effect, Generation, Op, OpId, OpKind, OpResult, Outcome, ReplicaId};
 
-impl<K> Default for ModelCache<K> {
-    /// The off books: no budget, nothing parked (`Config::cache_mib` 0, R3.1).
-    fn default() -> Self {
-        Self {
-            budget_mib: 0,
-            entries: Vec::new(),
-        }
-    }
+/// A MiB figure the Python prints with `gib` (`serve/router.py` L80-81): one
+/// decimal of GiB. The log lines of R3.2 and R3.4 carry it, and the tests read
+/// them (`test_a_model_swapped_away_from_sleeps_and_wakes_for_its_next_turn`
+/// asserts `"parked A: 2.9 GiB in RAM, 2.9 GiB of 9.8 GiB parked"`).
+// The Python divides an unbounded int (`serve/router.py` L80-81); the figure is
+// a MiB count, far below the 53 bits an `f64`'s mantissa carries.
+#[allow(clippy::cast_precision_loss)]
+pub(crate) fn gib(mib: u64) -> String {
+    format!("{:.1} GiB", mib as f64 / 1024.0)
 }
 
-impl<K: PartialEq + Clone> ModelCache<K> {
-    /// A cache with `budget_mib` of room; below 1 MiB it is refused with the Python's text (R3.1).
-    ///
-    /// Python: `ModelCache.__init__` raising `ValueError` (`serve/parking.py` L17-19).
-    ///
-    /// # Errors
-    ///
-    /// `Err` with the Python's message when `budget_mib` is below 1.
-    pub fn new(budget_mib: u64) -> Result<Self, String> {
-        if budget_mib < 1 {
-            return Err("the model cache budget must be at least 1 MiB".to_string());
-        }
-        Ok(Self {
-            budget_mib,
-            entries: Vec::new(),
-        })
-    }
-
-    /// Whether `key` is parked (R3.1).
-    ///
-    /// Python: `__contains__` (`serve/parking.py` L22-23).
-    pub fn contains(&self, key: &K) -> bool {
-        self.entries.iter().any(|(k, _)| k == key)
-    }
-
-    /// How many models are parked (R3.1).
-    ///
-    /// Python: `__len__` (`serve/parking.py` L25-26).
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    /// Whether nothing is parked (R3.1; the `len` companion clippy asks for).
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    /// The MiB the parked models hold in total (R3.1).
-    ///
-    /// Python: `total_mib` (`serve/parking.py` L28-29).
-    #[must_use]
-    pub fn total_mib(&self) -> u64 {
-        self.entries.iter().map(|(_k, mib)| *mib).sum()
-    }
-
-    /// The MiB `key` holds, or `None` when it is not parked (R3.1; Python raises `KeyError`).
-    ///
-    /// Python: `held_mib` (`serve/parking.py` L31-32).
-    pub fn held_mib(&self, key: &K) -> Option<u64> {
-        self.entries.iter().find(|(k, _)| k == key).map(|(_k, mib)| *mib)
-    }
-
-    /// The parked models, least recently used first (R3.1).
-    ///
-    /// Python: `keys` (`serve/parking.py` L34-36).
-    #[must_use]
-    pub fn keys(&self) -> Vec<&K> {
-        self.entries.iter().map(|(k, _mib)| k).collect()
-    }
-
-    /// The models to evict, least recently used first, so that `need_mib` more fits the budget;
-    /// empty when it fits as it is; `None` when it cannot fit even with the cache empty (R3.1).
-    ///
-    /// Python: `eviction_for` (`serve/parking.py` L38-49).
-    #[must_use]
-    pub fn eviction_for(&self, need_mib: u64) -> Option<Vec<K>> {
-        if need_mib > self.budget_mib {
-            return None;
-        }
-        let mut out: Vec<K> = Vec::new();
-        let mut total = self.total_mib();
-        for (key, mib) in &self.entries {
-            if total + need_mib <= self.budget_mib {
-                break;
-            }
-            out.push(key.clone());
-            total -= *mib;
-        }
-        Some(out)
-    }
-
-    /// `key` is parked now, holding `mib`; it becomes the most recently used, and a re-park moves
-    /// it back to that place with its new figure (R3.1; Python's `max(0, int(mib))` is a `u64`).
-    ///
-    /// Python: `add` (`serve/parking.py` L51-55).
-    pub fn add(&mut self, key: K, mib: u64) {
-        if let Some(pos) = self.entries.iter().position(|(k, _mib)| *k == key) {
-            self.entries.remove(pos);
-        }
-        self.entries.push((key, mib));
-    }
-
-    /// `key` leaves the cache (woken or evicted); the MiB it held, or `None` when it was not
-    /// parked (R3.1; Python raises `KeyError`).
-    ///
-    /// Python: `take` (`serve/parking.py` L57-59).
-    pub fn take(&mut self, key: &K) -> Option<u64> {
-        let pos = self.entries.iter().position(|(k, _mib)| k == key)?;
-        Some(self.entries.remove(pos).1)
-    }
-
-    /// The models to evict, least recently used first, when the parked total exceeds the budget
-    /// (a model held more than was estimated); R3.2 names them after `add`.
-    ///
-    /// Python: `over_budget` (`serve/parking.py` L61-70).
-    #[must_use]
-    pub fn over_budget(&self) -> Vec<K> {
-        let mut out: Vec<K> = Vec::new();
-        let mut total = self.total_mib();
-        for (key, mib) in &self.entries {
-            if total <= self.budget_mib {
-                break;
-            }
-            out.push(key.clone());
-            total -= *mib;
-        }
-        out
-    }
-
-    /// The model to evict when the machine's available RAM is under `floor_mib`: the least
-    /// recently used one; `None` when RAM is fine, unreadable, or nothing is parked (R3.1).
-    ///
-    /// Python: `short_of_ram` (`serve/parking.py` L72-78).
-    #[must_use]
-    pub fn short_of_ram(&self, available_mib: Option<u64>, floor_mib: u64) -> Option<K> {
-        let available = available_mib?;
-        if available >= floor_mib {
-            return None;
-        }
-        self.entries.first().map(|(key, _mib)| key.clone())
-    }
-}
-
-/// A process was observed gone (design.md §4.1, rule R3.4): the parked copies
-/// leave the books, the holds of that pid are reaped and a dead engine's
-/// replica stops claiming its cards.
+/// The books' budget, which the `Config` names (`Config::cache_mib`, R3.1).
 ///
-/// Owned by task 11a for the books (`docs/plan.md` §6); the reap of the holds
-/// with that pid is task 9d's and the dead engine's re-pick is task 8a's.
-pub fn on_process_exited(_core: &mut Core, _pid: u32, _generation: Generation, _now: Instant) -> Vec<Effect> {
-    // owned by task 11a (plan §6)
-    Vec::new()
+/// The core's books start at 0 (task I-A's `Core::new` builds a `ModelCache`
+/// with its `Default`) and nothing else writes the figure, so parking reads it
+/// from the `Config` and keeps the books in step with it: `0` is off (R3.1), and
+/// every rule here asks the `Config` first (`cache_mib == 0` returns early).
+pub(crate) fn budget(core: &mut Core) -> u64 {
+    if core.cache.budget_mib != core.config.cache_mib {
+        core.cache.budget_mib = core.config.cache_mib;
+    }
+    core.config.cache_mib
 }
 
-/// A park, evict or wake finished (rules S7, R3.2, R3.4): the cache books take
-/// the answer, a busy park is retried until `PARK_BUSY_WAIT_S` and then the
-/// replica is ended instead.
+/// Book one op on one replica: the op joins the core's table with its deadline
+/// (M6: every non-idle state has a deadline), the core's next deadline arms at it,
+/// and the start goes out with it. The caller moves the replica to the state that
+/// carries the id it gets back (M9: one live op per replica, and it matches the
+/// state).
 ///
-/// Owned by task 11a (`docs/plan.md` §6).
-pub fn on_op_done(
-    _core: &mut Core,
-    _op: crate::core::types::OpId,
-    _result: Result<crate::core::types::OpResult, crate::core::types::Outcome>,
-    _now: Instant,
-) -> Vec<Effect> {
-    // owned by task 11a (plan §6)
-    Vec::new()
+/// Every ending and every park books this way, so the booking is one source
+/// (`docs/plan.md` §7.4) and not one per rule.
+pub(crate) fn book(
+    core: &mut Core,
+    replica: ReplicaId,
+    kind: OpKind,
+    deadline: Instant,
+    effects: &mut Vec<Effect>,
+) -> OpId {
+    let op = core.next_op();
+    core.ops.insert(
+        op,
+        Op {
+            target: replica,
+            kind,
+            deadline,
+        },
+    );
+    arm(core, deadline);
+    effects.push(Effect::StartOp {
+        op,
+        replica,
+        kind,
+        credit_mib: 0,
+    });
+    op
 }
 
-/// The core's deadline (rules S7, R3.5, R4.8): a busy park retries every
-/// `PARK_BUSY_RETRY_S` until `PARK_BUSY_WAIT_S`.
+/// A replica's model name, as the log lines and the Python's `_park` print it.
+pub(crate) fn name(core: &Core, replica: ReplicaId) -> String {
+    core.replicas
+        .get(&replica)
+        .and_then(|entry| core.models.get(&entry.model))
+        .map_or_else(String::new, |model| model.name.clone())
+}
+
+/// Arm the core's next deadline at `at`, keeping the earlier of the two
+/// (design.md §4.1: `next_deadline` is the actor's promise of the next `Tick`).
+/// A deadline that has already passed is left to the `Tick` that owes it
+/// (`docs/design.md` §4.1, M9).
+pub(crate) fn arm(core: &mut Core, at: Instant) {
+    core.next_deadline = Some(core.next_deadline.map_or(at, |now_at| now_at.min(at)));
+}
+
+/// A park, an evict or a wake finished (rules S7, R3.2, R3.3, R3.4): the op's
+/// kind picks the answer, as [`crate::core::dispatch`] routes it here.
 ///
-/// Owned by task 11a (`docs/plan.md` §6).
-pub fn on_tick(_core: &mut Core, _now: Instant) -> Vec<Effect> {
-    // owned by task 11a (plan §6)
-    Vec::new()
+/// The cache books take the answer, a busy park is retried until
+/// `PARK_BUSY_WAIT_S` and then the replica is ended instead, and a park that
+/// fitted hands the swap under way back so the new model starts (S1 step 5's end).
+pub fn on_op_done(core: &mut Core, op: OpId, result: Result<OpResult, Outcome>, now: Instant) -> Vec<Effect> {
+    let mut effects = Vec::new();
+    // `crate::core::dispatch` only calls this for an op the table still holds.
+    let Some(kind) = core.ops.get(&op).map(|record| record.kind) else {
+        return effects;
+    };
+    // The answer is moved into the one owner its kind names, so the handler that
+    // folds it consumes it (`crate::core::dispatch` owns this signature).
+    match kind {
+        OpKind::Park => old::answered(core, op, result, now, &mut effects),
+        OpKind::Evict => evict::answered(core, op, result, now, &mut effects),
+        OpKind::Wake => wake::answered(core, op, &result, now, &mut effects),
+        // The other kinds are the other owners' completions; `dispatch` never
+        // routes them here.
+        OpKind::Load | OpKind::Unload | OpKind::Sleep | OpKind::WakeFromSleep => {}
+    }
+    effects
+}
+
+/// The core's deadline (rules S7, R3.2): a park whose busy bound has run out is
+/// ended instead of parked, and the retry's look is what arms it.
+pub fn on_tick(core: &mut Core, now: Instant) -> Vec<Effect> {
+    old::on_tick(core, now)
+}
+
+/// A process was observed gone (design.md §4.1, rule R3.4): a parked copy whose
+/// engine ended by itself leaves the books, with no evict call - the engine is
+/// already gone (`prune`, `serve/router.py` L1609-1615).
+pub fn on_process_exited(core: &mut Core, pid: u32, generation: Generation, now: Instant) -> Vec<Effect> {
+    evict::on_process_exited(core, pid, generation, now)
 }
