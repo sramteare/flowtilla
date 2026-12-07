@@ -48,3 +48,4 @@ p1-15b,qwen3.8-flash-next,default,port,~900,23,~25,y,0,0,0,0,0,0,n,"parity sweep
 p1-MC3b,qwen4-35b-a3b,high,fix,273,3,~10,y,0,0,0,0,0,0,n,"RamShort type kept; pool claim returned; reported the Retry-After wire gap outside its files"
 p1-15c,qwen3.8-flash-next,default,port,~600,10,~15,y,0,0,0,0,0,0,n,"parity to 0 missing; found 2 bugs (idle unload bound, fake dead flag)"
 p1-RA,qwen4-35b-a3b,high,fix,44,3,~8,y,0,0,0,0,0,0,n,"Retry-After on the wire + MiB on returned wake"
+p1-6b2,qwen4-35b-a3b,high,new,561,12,~40 (2 runs),y,0,0,0,1,0,0,y,"chat+SSE; first run read 250 KB and wrote nothing (2nd time); continued with write-first order, then clean"
