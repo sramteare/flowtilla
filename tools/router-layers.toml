@@ -74,3 +74,14 @@ views = ["core", "bounds"]
 
 # the actor owns the crate and may use everything in it.
 actor = ["*"]
+# Task 12a split the actor into submodules once `actor.rs` outgrew ~400 lines:
+# the channel types and the actor's bounds (`actor::channel`), the boxed
+# engine seam and the effect hooks (`actor::backend`), the loop and effect
+# runner (`actor::core_task`) and the command surface (`actor::handles`). Like
+# the actor itself they own the whole crate's vocabulary, so each may reach
+# every in-crate module; none of them reaches back into the `actor` root,
+# which keeps the module graph a tree.
+"actor::backend" = ["*"]
+"actor::channel" = ["*"]
+"actor::core_task" = ["*"]
+"actor::handles" = ["*"]

@@ -19,8 +19,26 @@ flowtilla-engine = { path = "../flowtilla-engine" }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
 
+# Task 12a: the actor is one tokio task owning the `Core`: it selects over the
+# two channels, sleeps until the core's next deadline and runs every effect in
+# its own task (`docs/design.md` §3.1, §3.3). `Effect::Log` is a line for the
+# server log, so it goes to `tracing`.
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+tracing = "0.1"
+
 # Task I-A references flowtilla-config (a placement's `gpu-mode`) and
-# flowtilla-hw (`Snapshot` in `Event::Hw`); flowtilla-engine stays unreferenced
-# until the actor maps a backend error onto `Outcome` (plan §6, task 12a).
-[package.metadata.cargo-machete]
-ignored = ["flowtilla-engine"]
+# flowtilla-hw (`Snapshot` in `Event::Hw`); task 12a uses flowtilla-engine:
+# the actor calls each replica's `Backend` and maps `EngineError` onto the
+# core's `Outcome`/`OpResult` (plan §6, task 12a).
+
+[dev-dependencies]
+# The actor tests drive the task with tokio's paused clock (`start_paused`)
+# where a deadline or the `Tick` timer decides, and use `flowtilla_engine`'s
+# `FakeBackend` as the engine.
+tokio = { version = "1", features = [
+  "rt",
+  "macros",
+  "sync",
+  "time",
+  "test-util",
+] }

@@ -1,0 +1,700 @@
+//! The actor task itself: one task owning the `Core`, the biased two-channel
+//! loop with the deadline timer, and the effect runner (`docs/plan.md` §6,
+//! task 12a; `docs/design.md` §3.1, §3.3).
+//!
+//! All router state lives in the [`Core`] this task owns and is its only
+//! writer: every event goes through `Core::handle` here, and every effect the
+//! core asks for runs in its own bounded task whose answer comes back on the
+//! unbounded channel as `Event::OpDone`.
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use flowtilla_engine::backend::{Generation as EngineGeneration, LaunchSpec, ParkCheck, SpawnReport, Spawned};
+use flowtilla_hw::hardware::{Hardware, Snapshot};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinSet;
+use tokio::time::{sleep, timeout, Instant as TokioInstant};
+
+use crate::actor::backend::{
+    map_engine_error, map_park_outcome, op_overrun, BoxedFuture, CatchPanic, Hooks, ReplicaBackend,
+};
+use crate::actor::channel::{Msg, ReplyOwner, MACHINE_READ_WAIT, OP_DRAIN_WAIT, PERSIST_WAIT};
+use crate::bounds::OP_DEADLINE;
+use crate::core::state::Core;
+use crate::core::transitions::replica_generation;
+use crate::core::types::{
+    Effect, Event, Generation, HoldId, OpId, OpKind, OpResult, Outcome, ReplicaId, Reply, TurnId,
+};
+
+/// What one select iteration took in, resolved to a decision the loop makes
+/// without holding the channel borrows.
+enum Inbox {
+    /// A report or ending from the unbounded channel.
+    Report(Option<Event>),
+    /// New work from the bounded channel.
+    Work(Option<Msg>),
+    /// The core's next deadline (`Event::Tick`), or the stop drain's bound.
+    Timer,
+}
+
+/// The actor's clock. The core measures time in [`std::time::Instant`], but the
+/// actor runs on tokio, whose timers a test drives with `tokio::time`. The two
+/// are tied here: the actor reads the tokio clock and turns it back into the
+/// `std` instant the core is armed against, so advancing `tokio::time` moves
+/// the core's `now` and fires the core's deadlines too (design.md §4.1: "the
+/// actor's timer is the only clock"; plan task 12a: the test advances
+/// `tokio::time`). Against a real runtime the tokio clock is the wall clock, so
+/// this is just the wall clock.
+pub(crate) struct Clock {
+    /// The `std` instant at the tokio moment `tokio_base` was taken.
+    std_base: Instant,
+    /// The tokio instant the base was taken at.
+    tokio_base: TokioInstant,
+}
+
+impl Clock {
+    pub(crate) fn new() -> Self {
+        Self {
+            std_base: Instant::now(),
+            tokio_base: TokioInstant::now(),
+        }
+    }
+
+    /// The moment the core is measured at, in its own `std` time.
+    pub(crate) fn now(&self) -> Instant {
+        self.std_base + TokioInstant::now().saturating_duration_since(self.tokio_base)
+    }
+
+    /// How long the tokio clock still has to run before the core instant `at`
+    /// arrives: the wait the loop and the op tasks bound on.
+    pub(crate) fn until(&self, at: Instant) -> Duration {
+        at.saturating_duration_since(self.now())
+    }
+}
+
+/// The router actor: the only writer of the [`Core`] (design.md §3.1). Built
+/// by [`crate::actor::handles::Router::spawn`] and consumed by
+/// [`Actor::run`].
+pub(crate) struct Actor {
+    /// The whole router state; this task owns it (`docs/design.md` §3.1).
+    pub core: Core,
+    /// The actor's clock: tokio's timers, read back as the core's `std` time.
+    pub clock: Clock,
+    /// One engine per replica (design.md §4.1: one `Backend` instance is one
+    /// replica).
+    pub backends: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>>,
+    /// The machine seam for `Effect::ReadRam` (`docs/design.md` §3.4).
+    pub hardware: Option<Arc<dyn Hardware>>,
+    /// The kill and persist seams (`Effect::Kill`, `Effect::PersistRamNeeds`).
+    pub hooks: Hooks,
+    /// New work, bounded (`docs/design.md` §3.3).
+    pub cmd_rx: mpsc::Receiver<Msg>,
+    /// Reports and endings, unbounded (`docs/design.md` §3.3).
+    pub report_rx: mpsc::UnboundedReceiver<Event>,
+    /// The actor's own send half: effect tasks clone it; the actor never
+    /// sends to its bounded channel.
+    pub report_tx: mpsc::UnboundedSender<Event>,
+    /// The waiting command channels and their keys.
+    pub router: ReplyRouter,
+    /// The op effect tasks, each already bounded by its own deadline; the
+    /// stop drain waits for these bounded (design.md §3.3).
+    pub op_tasks: JoinSet<()>,
+    /// The side tasks that only report (exited watchers, machine reads,
+    /// persists): aborted at the end, not waited for.
+    pub side_tasks: JoinSet<()>,
+    /// Whether the bounded channel is still open.
+    pub cmd_open: bool,
+    /// `Stop` was handled: drain, then end.
+    pub draining: bool,
+    /// The stop drain's bound, armed once at `Stop`.
+    pub drain_at: Option<Instant>,
+    /// The `Core` hand-off for `stop()`: published with the actor's last act.
+    pub stopped_tx: watch::Sender<Option<Arc<Core>>>,
+}
+
+impl Actor {
+    /// The loop (design.md §3.1): select over the two channels — unbounded
+    /// first, `biased`, so a flood of new work cannot starve the reports and
+    /// endings the state machine runs on — and the sleep until
+    /// `core.next_deadline`, whose expiry is the `Tick`. Every wait in here
+    /// is bounded: the timer is a deadline, the channels are non-blocking or
+    /// wake on send, and the drain arms its bound once.
+    pub(crate) async fn run(mut self) {
+        loop {
+            if self.draining && self.op_tasks.is_empty() {
+                break;
+            }
+            let draining = self.draining;
+            let at = if draining {
+                self.drain_at
+            } else {
+                // A deadline the core armed in the past while its queue went
+                // empty says nothing is pending for a `Tick` anymore — the
+                // sweep took its op, the pass failed the turn — and the core
+                // has nothing that re-arms it (I7 only promises the worker a
+                // wake for a live queue). Park instead of spinning: every
+                // later event re-arms the deadline it needs. (Reported,
+                // task 12a: the core could clear a stale `next_deadline` when
+                // it decides with nothing pending.)
+                match self.core.next_deadline {
+                    Some(deadline) if deadline <= self.clock.now() && self.core.queue.is_empty() => None,
+                    deadline => deadline,
+                }
+            };
+            // The tokio wait to the armed instant, or a park where there is
+            // none; the two `select` guards keep exactly one timer branch live.
+            let remaining = at.map_or(Duration::MAX, |deadline| self.clock.until(deadline));
+            let inbox = {
+                let Self {
+                    report_rx,
+                    cmd_rx,
+                    cmd_open,
+                    ..
+                } = &mut self;
+                tokio::select! { biased;
+                    report = report_rx.recv() => Inbox::Report(report),
+                    msg = cmd_rx.recv(), if *cmd_open => Inbox::Work(msg),
+                    () = sleep(remaining), if at.is_some() => Inbox::Timer,
+                    () = std::future::pending::<()>(), if at.is_none() => Inbox::Timer,
+                }
+            };
+            match inbox {
+                Inbox::Report(Some(event)) => self.on_event(event, None, None),
+                Inbox::Report(None) => break,
+                Inbox::Work(Some(Msg { event, waiter, owner })) => self.on_event(event, waiter, Some(owner)),
+                Inbox::Work(None) => self.cmd_open = false,
+                Inbox::Timer => {
+                    if draining {
+                        break;
+                    }
+                    // The core's next deadline (design.md §4.1: "the actor's
+                    // timer is the only clock").
+                    self.on_event(Event::Tick, None, None);
+                }
+            }
+        }
+        self.finish().await;
+    }
+
+    /// One event through the core, then its effects (design.md §3.1: "a
+    /// check and the action it guards are one step").
+    fn on_event(&mut self, event: Event, waiter: Option<oneshot::Sender<Reply>>, owner: Option<ReplyOwner>) {
+        let now = self.clock.now();
+        if matches!(event, Event::Stop) && !self.draining {
+            // F11: the core records the stop; the actor drains its effect
+            // tasks bounded and ends (docs/design.md §3.3).
+            self.draining = true;
+            self.drain_at = Some(now + OP_DRAIN_WAIT);
+        }
+        let owner = owner.unwrap_or(ReplyOwner::None);
+        self.router.begin(waiter, owner.turn());
+        let effects = self.core.handle(event, now);
+        for effect in effects {
+            self.run_effect(effect, now);
+        }
+        self.router.end_event(&self.core, owner);
+    }
+
+    /// One effect of the core, run now or handed to a bounded task.
+    fn run_effect(&mut self, effect: Effect, now: Instant) {
+        match effect {
+            Effect::Reply(reply) => {
+                if let Some(turn) = self.router.route(&reply, &self.core) {
+                    // design.md §3.2: "a grant whose reply cannot be
+                    // delivered (the receiver is gone) is treated as that
+                    // turn's leave at once".
+                    let _ = self.report_tx.send(Event::Leave(turn));
+                }
+            }
+            Effect::StartOp {
+                op,
+                replica,
+                kind,
+                credit_mib: _credit_mib,
+            } => self.spawn_op(op, replica, kind, now),
+            Effect::Kill { pid } => {
+                // design.md §4.1: "only the actor kills". The hook must not
+                // block the loop: a signal send does not.
+                tracing::info!("ending process {pid} on the core's word");
+                self.hooks.kill.kill(pid);
+            }
+            Effect::PersistRamNeeds => self.spawn_persist(),
+            Effect::ReadRam => self.spawn_machine_read(now),
+            Effect::Log { line } => tracing::warn!("router: {line}"),
+        }
+    }
+
+    /// Start the op's engine operation in its own task, bounded by the op's
+    /// deadline read from the core's op table (design.md §3.1: "The actor
+    /// runs each effect in its own task, with the op's deadline", §3.3: an
+    /// overrun "is reported as `OpDone {op, Err(TimedOut)}` by the actor's
+    /// deadline timer; the task is aborted"). A `Load` also arms the
+    /// `exited()` watcher that reports `Event::ProcessExited`.
+    fn spawn_op(&mut self, op: OpId, replica: ReplicaId, kind: OpKind, now: Instant) {
+        let Some(backend) = self.backends.get(&replica).cloned() else {
+            tracing::error!("replica {replica:?} has no backend; op {op:?} fails");
+            let _ = self.report_tx.send(Event::OpDone {
+                op,
+                result: Err(Outcome::EngineStuck {
+                    message: format!("no backend was wired for replica {replica:?}"),
+                }),
+            });
+            return;
+        };
+        // The op's deadline from the core; where the core armed no table
+        // entry (a replica whose state could not carry the op), the actor's
+        // own op bound keeps the wait bounded all the same.
+        let deadline = self
+            .core
+            .ops
+            .get(&op)
+            .map_or(now + OP_DEADLINE, |record| record.deadline);
+        let generation = self
+            .core
+            .replicas
+            .get(&replica)
+            .and_then(|entry| replica_generation(&entry.state))
+            .unwrap_or_default();
+        let what = format!("op {op:?} on replica {replica:?} ({kind:?})");
+        let run = build_op(OpEnv {
+            backend: Arc::clone(&backend),
+            kind,
+            spec: self.launch_spec(replica),
+            generation: EngineGeneration(generation.0),
+            free_mib: self.wake_free_mib(replica),
+            room: self.ram_room(),
+            report_tx: self.report_tx.clone(),
+            replica,
+            pid_slot: Arc::new(AtomicU32::new(0)),
+            hardware: self.hardware.clone(),
+        });
+        let tx = self.report_tx.clone();
+        self.op_tasks.spawn(async move {
+            let outcome = timeout(deadline.saturating_duration_since(now), CatchPanic::new(run)).await;
+            let result = match outcome {
+                Ok(Ok(result)) => result,
+                // design.md §3.3: a panicking effect task is reported, not lost.
+                Ok(Err(())) => Err(Outcome::EngineStuck {
+                    message: format!("the effect task for {what} panicked"),
+                }),
+                // The bound ran out: the future is dropped here, which is
+                // what stops the task, and the failure is reported.
+                Err(_elapsed) => Err(op_overrun(&what)),
+            };
+            // The unbounded report channel: this send never blocks, and it
+            // is the op task's only word back (design.md §3.3).
+            let _ = tx.send(Event::OpDone { op, result });
+        });
+        if kind == OpKind::Load {
+            // The worker's wait on the child (design.md §3.1): the process
+            // going is `Event::ProcessExited`, generation echoed as the
+            // start's.
+            let wtx = self.report_tx.clone();
+            self.side_tasks.spawn(async move {
+                let exit = backend.exited_task().await;
+                let _ = wtx.send(Event::ProcessExited {
+                    pid: exit.pid,
+                    generation: Generation(exit.generation.0),
+                });
+            });
+        }
+    }
+
+    /// The launch spec the core's books allow: the model's name and its
+    /// replica's cards. The pack path and the engine flags belong to the
+    /// start-up wiring (task 12c), which will pass the full spec through the
+    /// same effect; until then this is all the core knows.
+    fn launch_spec(&self, replica: ReplicaId) -> LaunchSpec {
+        let entry = self.core.replicas.get(&replica);
+        let name = entry
+            .and_then(|replica| self.core.models.get(&replica.model))
+            .map_or_else(String::new, |model| model.name.clone());
+        let cards = entry
+            .and_then(|replica| replica.cards.clone())
+            .map_or_else(Vec::new, |cards| cards.into_iter().collect());
+        LaunchSpec {
+            model: name.clone(),
+            model_path: name,
+            cards,
+            flags: Vec::new(),
+        }
+    }
+
+    /// The free MiB per card a wake of this replica may use (rule R3.3): the
+    /// replica's own cards as the last snapshot read them.
+    fn wake_free_mib(&self, replica: ReplicaId) -> Vec<(u32, u64)> {
+        let Some(entry) = self.core.replicas.get(&replica) else {
+            return Vec::new();
+        };
+        let Some(cards) = entry.cards.as_ref() else {
+            return Vec::new();
+        };
+        let Some((snapshot, _)) = self.core.snapshot.as_ref() else {
+            return Vec::new();
+        };
+        cards
+            .iter()
+            .filter_map(|card| {
+                snapshot
+                    .cards
+                    .iter()
+                    .find(|reading| &reading.nvml_index == card)
+                    .and_then(|reading| reading.free_mib)
+                    .map(|free_mib| (*card, free_mib))
+            })
+            .collect()
+    }
+
+    /// The machine figures the mid-park RAM check answers with: the last
+    /// snapshot's available RAM and the configured floor (rules R3.2, R4.6).
+    ///
+    /// NOTE(task 12 report): the Python asks `ram_check()` again after the
+    /// cache came down, mid-park; the core has no event that carries a fresh
+    /// measurement in and a verdict out, so the actor answers with the
+    /// op-start reading. An `Event`/`Effect` pair for the mid-park check is
+    /// the missing core vocabulary.
+    fn ram_room(&self) -> (Option<u64>, u64) {
+        let available = self
+            .core
+            .snapshot
+            .as_ref()
+            .and_then(|(snapshot, _)| snapshot.available_ram_mib);
+        (available, self.core.config.ram_floor_mib)
+    }
+
+    /// `Effect::PersistRamNeeds`: the ledger write on a blocking task,
+    /// bounded; its failure comes back as `Event::PersistFailed`, which the
+    /// core only logs (rule R4.4).
+    fn spawn_persist(&mut self) {
+        let needs = self.core.ram_needs.clone();
+        let hook = Arc::clone(&self.hooks.persist);
+        let tx = self.report_tx.clone();
+        self.side_tasks.spawn(async move {
+            let write = timeout(PERSIST_WAIT, tokio::task::spawn_blocking(move || hook.persist(&needs))).await;
+            match write {
+                Ok(Ok(Ok(()))) => {}
+                Ok(Ok(Err(reason))) => {
+                    let _ = tx.send(Event::PersistFailed { reason });
+                }
+                Ok(Err(_died)) => tracing::error!("the RAM-needs persist task died"),
+                Err(_overrun) => {
+                    tracing::error!("the RAM-needs persist overran its bound; the books carry on (rule R4.4)");
+                }
+            }
+        });
+    }
+
+    /// `Effect::ReadRam`: read the machine once on a bounded blocking task
+    /// and report it as `Event::Hw` (design.md §3.4: "NVML never runs inside
+    /// the core or on a handler"; a reader that cannot produce a reading
+    /// contributes as if it were not there, never an error, as
+    /// `MachineReader::snapshot` does).
+    fn spawn_machine_read(&mut self, now: Instant) {
+        let hardware = self.hardware.clone();
+        let tx = self.report_tx.clone();
+        let read = move || match hardware.as_ref() {
+            Some(hw) => Snapshot {
+                taken_at: now,
+                cards: hw.cards().unwrap_or_else(|why| {
+                    tracing::warn!("the card reading failed: {why}");
+                    Vec::new()
+                }),
+                available_ram_mib: hw.available_ram_mib().ok(),
+            },
+            None => Snapshot {
+                taken_at: now,
+                cards: Vec::new(),
+                available_ram_mib: None,
+            },
+        };
+        self.side_tasks.spawn(async move {
+            match timeout(MACHINE_READ_WAIT, tokio::task::spawn_blocking(read)).await {
+                Ok(Ok(snapshot)) => {
+                    let _ = tx.send(Event::Hw(snapshot));
+                }
+                Ok(Err(_died)) => tracing::error!("the machine-reading task died"),
+                Err(_overrun) => {
+                    tracing::error!("the machine reading overran its bound; the core keeps its last snapshot");
+                }
+            }
+        });
+    }
+
+    /// End: abort what the drain did not wait out, close every waiting
+    /// command (no reply is left hanging), and hand the `Core` to `stop()`
+    /// where one is waiting (docs/design.md §3.3, task 12a: stop answers
+    /// every pending oneshot).
+    async fn finish(mut self) {
+        self.op_tasks.abort_all();
+        self.side_tasks.abort_all();
+        while let Some(done) = self.op_tasks.join_next().await {
+            if let Err(err) = done {
+                if !err.is_cancelled() {
+                    tracing::error!("an op task died during the stop drain: {err}");
+                }
+            }
+        }
+        while let Some(done) = self.side_tasks.join_next().await {
+            if let Err(err) = done {
+                if !err.is_cancelled() {
+                    tracing::error!("a side task died during the stop drain: {err}");
+                }
+            }
+        }
+        self.router.close_all();
+        let Self { core, stopped_tx, .. } = self;
+        let _ = stopped_tx.send(Some(Arc::new(core)));
+    }
+}
+
+/// Everything one op future needs, moved into it.
+struct OpEnv {
+    backend: Arc<dyn ReplicaBackend>,
+    kind: OpKind,
+    spec: LaunchSpec,
+    generation: EngineGeneration,
+    free_mib: Vec<(u32, u64)>,
+    room: (Option<u64>, u64),
+    report_tx: mpsc::UnboundedSender<Event>,
+    replica: ReplicaId,
+    /// The spawned main pid, for the load's RAM measure (rule R4.3).
+    pid_slot: Arc<AtomicU32>,
+    hardware: Option<Arc<dyn Hardware>>,
+}
+
+/// Build one op's future: the backend call, its success already mapped to the
+/// core's `OpResult` for its kind, its error mapped by
+/// [`map_engine_error`], and its output `Result` flattened to one value the
+/// task can report.
+fn build_op(env: OpEnv) -> BoxedFuture<Result<OpResult, Outcome>> {
+    match env.kind {
+        OpKind::Load => {
+            let OpEnv {
+                backend,
+                spec,
+                generation,
+                report_tx,
+                replica,
+                pid_slot,
+                hardware,
+                ..
+            } = env;
+            let slot = Arc::clone(&pid_slot);
+            let on_spawn: SpawnReport = Box::new(move |spawned: Spawned| {
+                if let Some(main) = spawned.pids.first() {
+                    slot.store(*main, Ordering::Relaxed);
+                }
+                // The pid tree joins the core as soon as the process exists
+                // (design.md §3.1, rule R1.2).
+                let _ = report_tx.send(Event::Spawned {
+                    replica,
+                    generation: Generation(spawned.generation.0),
+                    pids: spawned.pids,
+                });
+            });
+            Box::pin(async move {
+                match backend.start_op(spec, generation, on_spawn).await {
+                    // R4.3: a weights load that ended measures its RAM; `None`
+                    // where no machine seam can read it.
+                    Ok(_ready) => Ok(OpResult::Loaded {
+                        measured_mib: measure_loaded(hardware.as_ref(), &pid_slot),
+                    }),
+                    Err(error) => map_engine_error(error),
+                }
+            })
+        }
+        OpKind::Unload => {
+            let OpEnv { backend, .. } = env;
+            Box::pin(async move { end_with(backend.unload_op().await) })
+        }
+        OpKind::Park => {
+            let OpEnv { backend, room, .. } = env;
+            let fits = park_check(room);
+            Box::pin(async move { end_with_park(backend.park_op(fits).await) })
+        }
+        OpKind::Wake => {
+            let OpEnv { backend, free_mib, .. } = env;
+            Box::pin(async move { end_with(backend.wake_op(free_mib).await) })
+        }
+        OpKind::Evict => {
+            let OpEnv { backend, .. } = env;
+            Box::pin(async move { end_with(backend.evict_op().await) })
+        }
+        OpKind::Sleep => {
+            let OpEnv { backend, room, .. } = env;
+            let fits = park_check(room);
+            Box::pin(async move { end_with_park(backend.sleep_op(fits).await) })
+        }
+        OpKind::WakeFromSleep => {
+            let OpEnv { backend, .. } = env;
+            Box::pin(async move { end_with(backend.wake_from_sleep_op().await) })
+        }
+    }
+}
+
+/// The mid-park RAM answer, from the op-start reading (see
+/// [`Actor::ram_room`] for why it is the op-start reading): a state that
+/// would drive the available RAM under the floor is refused; an unreadable
+/// machine or an unmeasurable state is never refused on a guess (M2: a
+/// reading that cannot be read says nothing).
+fn park_check(room: (Option<u64>, u64)) -> ParkCheck {
+    let (available, floor) = room;
+    Box::new(
+        move |parked: flowtilla_engine::backend::Parked| match (parked.ram_mib, available) {
+            (Some(held), Some(avail)) => avail.saturating_sub(held) >= floor,
+            _ => true,
+        },
+    )
+}
+
+/// A plain `Ok(())` answer is the core's `OpResult::Done`.
+fn end_with(result: flowtilla_engine::outcome::EngineResult<()>) -> Result<OpResult, Outcome> {
+    match result {
+        Ok(()) => Ok(OpResult::Done),
+        Err(error) => map_engine_error(error),
+    }
+}
+
+/// A park or sleep answer, measured.
+fn end_with_park(
+    result: flowtilla_engine::outcome::EngineResult<flowtilla_engine::backend::ParkOutcome>,
+) -> Result<OpResult, Outcome> {
+    match result {
+        Ok(outcome) => Ok(map_park_outcome(outcome)),
+        Err(error) => map_engine_error(error),
+    }
+}
+
+/// The load's measured RAM (rule R4.3's `_measure`): the engine process's own
+/// anonymous RAM through the machine seam, or `None` where there is no seam
+/// or no reading to be had.
+fn measure_loaded(hardware: Option<&Arc<dyn Hardware>>, pid_slot: &AtomicU32) -> Option<u64> {
+    let hardware = hardware?;
+    let pid = pid_slot.load(Ordering::Relaxed);
+    if pid == 0 {
+        return None;
+    }
+    hardware.pid_memory_mib(pid).ok().flatten()
+}
+
+/// The waiting command channels and the keys their replies are routed by.
+///
+/// The design's one channel of commands means the actor is the reply router
+/// (design.md §3.1): replies that name their turn go by turn id; a
+/// `Reply::Reserved` names its hold and reaches its command through the
+/// hold's own turn id (rule R2.5 keys the same way); the variants that carry
+/// no id at all belong to the command the core is answering right now — every
+/// such emission site in the core answers the event that produced it
+/// synchronously.
+#[derive(Default)]
+pub(crate) struct ReplyRouter {
+    by_turn: BTreeMap<TurnId, oneshot::Sender<Reply>>,
+    by_hold: BTreeMap<HoldId, TurnId>,
+    current: Option<oneshot::Sender<Reply>>,
+    current_turn: Option<TurnId>,
+}
+
+impl ReplyRouter {
+    /// The event about to be handled, and the command waiting on it.
+    fn begin(&mut self, tx: Option<oneshot::Sender<Reply>>, turn: Option<TurnId>) {
+        self.current = tx;
+        self.current_turn = turn;
+    }
+
+    fn take_turn(&mut self, turn: TurnId) -> Option<oneshot::Sender<Reply>> {
+        self.by_turn.remove(&turn).or_else(|| {
+            if self.current_turn == Some(turn) {
+                self.current.take()
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Route one `Reply` effect; `Some(turn)` when a grant's receiver was
+    /// gone and its turn must be treated as left (design.md §3.2).
+    fn route(&mut self, reply: &Reply, core: &Core) -> Option<TurnId> {
+        let tx = match reply {
+            Reply::Granted { turn, .. } | Reply::Failed { turn, .. } | Reply::Turn { turn } => self.take_turn(*turn),
+            Reply::Reserved { hold, .. } => {
+                let turn = self
+                    .by_hold
+                    .get(hold)
+                    .copied()
+                    .or_else(|| core.holds.get(hold).map(|hold| hold.turn));
+                match turn.and_then(|turn| self.by_turn.remove(&turn)) {
+                    Some(tx) => Some(tx),
+                    // The booking's first answer arrives while the reserve's
+                    // own command is the one being handled.
+                    None => self.current.take(),
+                }
+            }
+            // These variants carry no request id (reported, task 12a): each
+            // is emitted while the command it answers is handled, so it
+            // belongs to the current command.
+            Reply::Released { .. }
+            | Reply::Error { .. }
+            | Reply::Preloaded { .. }
+            | Reply::Unloaded { .. }
+            | Reply::Slept { .. }
+            | Reply::Cards(_)
+            | Reply::Slots(_)
+            | Reply::Metrics
+            | Reply::Stopped => self.current.take(),
+        };
+        let Some(tx) = tx else {
+            tracing::debug!("reply {reply} has no waiting command; dropped");
+            return None;
+        };
+        if tx.send(reply.clone()).is_err() {
+            if let Reply::Granted { turn, .. } = reply {
+                // design.md §3.2: the grant cannot be delivered; that turn
+                // left. The actor answers it with its own Leave.
+                return Some(*turn);
+            }
+        }
+        None
+    }
+
+    /// The event finished: keep a still-waiting turn-keyed command for its
+    /// later grant or failure; drop the rest (the handler sees a closed
+    /// channel, which is an answer, not a hang).
+    fn end_event(&mut self, core: &Core, owner: ReplyOwner) {
+        self.current_turn = None;
+        let Some(tx) = self.current.take() else {
+            return;
+        };
+        match owner {
+            ReplyOwner::TurnBased(turn) => {
+                if core.turns.contains_key(&turn) {
+                    self.by_turn.insert(turn, tx);
+                } else {
+                    // The core took no turn for it (a tombstone it consumed,
+                    // an unknown model): the id is spent and the channel
+                    // closes. Task 12c's `REGISTER_WAIT_S` hold covers the
+                    // unknown model upstream.
+                    tracing::debug!("the core took no turn for {turn:?}; its handler's channel closes");
+                }
+            }
+            ReplyOwner::Reserve(turn) => {
+                self.by_turn.insert(turn, tx);
+                for (id, _) in core.holds.iter().filter(|(_, hold)| hold.turn == turn) {
+                    self.by_hold.insert(*id, turn);
+                }
+            }
+            ReplyOwner::None => {}
+        }
+    }
+
+    /// Nobody will answer these anymore: close them all (the stop path and
+    /// the actor's end).
+    fn close_all(&mut self) {
+        self.current = None;
+        self.current_turn = None;
+        self.by_turn.clear();
+        self.by_hold.clear();
+    }
+}
