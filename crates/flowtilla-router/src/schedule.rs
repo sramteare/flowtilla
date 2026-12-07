@@ -44,10 +44,10 @@ use std::time::Instant;
 use crate::bounds::{HOLD_BEAT_S, QUEUE_DEADLINE, TOMBSTONE_TTL};
 use crate::choice;
 use crate::core::state::{Core, Tombstone};
-use crate::core::transitions::replica_pid;
+use crate::core::transitions::{replica_generation, replica_pid};
 use crate::core::types::{
-    Effect, Generation, HoldId, HoldState, Join, ModelId, OpId, OpKind, OpResult, Outcome, Preload, ReplicaId, Reply,
-    TurnId, TurnKind, TurnState, Unload,
+    Effect, Generation, HoldId, HoldState, Join, ModelId, OpId, OpKind, OpResult, Outcome, Preload, ReplicaId,
+    ReplicaState, Reply, TurnId, TurnKind, TurnState, Unload,
 };
 
 use coresident::{load_beside, olds, waiting_before};
@@ -486,7 +486,24 @@ pub fn on_op_done(core: &mut Core, op: OpId, result: &Result<OpResult, Outcome>,
                 // `OpDeadlineMissing`.
                 core.ops.remove(&op);
                 if let Some(entry) = core.replicas.get_mut(&record.target) {
-                    entry.state = crate::core::types::ReplicaState::Cold;
+                    // Unless the load's spawn had booked its process: a start the
+                    // actor had to stop where it stands (design.md §3.3: "the model
+                    // goes to a state whose exit is a hard kill") can leave a
+                    // process running, and the state that names it ends by the kill
+                    // the actor gives - the same end the op deadline's own sweep
+                    // gives it (`crate::core::dispatch`), which this failure report
+                    // reaches first. A process the engine already ended is killed at
+                    // worst a no-op, and the exit that observes it gone clears the
+                    // books (rule R1.2).
+                    let ended = match replica_pid(&entry.state) {
+                        Some(pid) => {
+                            let generation = replica_generation(&entry.state).unwrap_or_default();
+                            effects.push(Effect::Kill { pid });
+                            ReplicaState::Stuck { pid, generation }
+                        }
+                        None => ReplicaState::Cold,
+                    };
+                    entry.state = ended;
                 }
             }
             if let Some(target) = core.swap.as_ref().map(|swap| swap.target) {

@@ -47,8 +47,7 @@ use flowtilla_router::actor::{Hooks, KillHook, ReplicaBackend, ReplyWaiter, Rout
 use flowtilla_router::bounds::{self, OP_DEADLINE, OP_DRAIN_WAIT, STOP_WAIT};
 use flowtilla_router::core::state::{Config, Core};
 use flowtilla_router::core::types::{
-    Effect, Event, Generation, LoadKind, ModelId, Op, OpId, OpKind, OpResult, Outcome, ReplicaId, ReplicaState, Reply,
-    SwapPhase, Views,
+    Effect, Event, Generation, LoadKind, ModelId, Op, OpId, OpKind, OpResult, ReplicaId, ReplicaState, Reply, Views,
 };
 use flowtilla_router::driver::Driver;
 
@@ -418,23 +417,18 @@ fn pid_of(driver: &Driver, replica: ReplicaId) -> Option<u32> {
         .unwrap_or_default()
 }
 
-/// The reply an op the actor had to stop carries: the core has no `TimedOut`
-/// outcome, so both the actor's bound and the core's sweep report an overrun as
-/// a stuck engine (`crate::actor::backend::op_overrun`).
-fn overrun_of(error: &Outcome) -> bool {
-    matches!(error, Outcome::EngineStuck { message } if message.contains("deadline"))
-}
-
 // --------------------------------------------------------------------------------
 // The five supervision rows
 // --------------------------------------------------------------------------------
 
 /// An effect task that panics is caught and reported as a failed `OpDone`, and
 /// the actor goes on (design.md §3.3): the core's op state machine takes its
-/// failure transition - here the swap the panicking load belonged to goes to
-/// `Failing` holding the panic as its error - and the actor still answers a
-/// stop. Without the catch the completion is simply lost: the swap stands at
-/// `Loading` forever and the only thing that ends it is the op's 30 min bound.
+/// failure transition - here F1's transaction (task 5e) runs on the panicking
+/// load: the swap's record goes, the batch it was opening is failed once with
+/// the op's outcome, and the raw failure stands on the model - and the actor
+/// still answers a stop. Without the catch the completion is simply lost: the
+/// swap stands at `Loading` forever and the only thing that ends it is the op's
+/// 30 min bound.
 #[tokio::test(start_paused = true)]
 async fn a_panicking_op_is_reported_failed_and_the_actor_goes_on() {
     // The default hook would print the panic for a test that only wants its
@@ -453,28 +447,56 @@ async fn a_panicking_op_is_reported_failed_and_the_actor_goes_on() {
     drive().await;
 
     let stopped = handle.stop().await.expect("the actor goes on after a panic");
-    let _ = settle(waiter).await;
-
-    let phase = stopped.swap.as_ref().map(|swap| &swap.phase);
-    match phase {
-        Some(SwapPhase::Failing { error }) => assert!(
+    let reply = settle(waiter).await.expect("the panicking load's batch is answered");
+    // F1 (task 5e): the failed swap's record goes - it does not stay at a
+    // `Failing` phase - and the batch it was opening is failed once with the
+    // op's outcome, the panic carried through `load_failure` (F2), while the
+    // raw failure stands on the model (F3).
+    assert!(
+        stopped.swap.is_none(),
+        "F1: the panicking load's swap is gone, not left standing: {:?}",
+        stopped.swap
+    );
+    match reply {
+        Reply::Failed { error, .. } => assert!(
             error.to_string().contains("panicked"),
-            "the swap failed with the panic as its error, not with anything else: {error}"
+            "the batch was failed with the panic as its error, not with anything else: {error}"
         ),
-        other => panic!("the panicking load left the swap at {other:?}, not at its failure"),
+        other @ (Reply::Granted { .. }
+        | Reply::Turn { .. }
+        | Reply::Preloaded { .. }
+        | Reply::Unloaded { .. }
+        | Reply::Reserved { .. }
+        | Reply::Released { .. }
+        | Reply::Slept { .. }
+        | Reply::Cards(_)
+        | Reply::Slots(_)
+        | Reply::Metrics
+        | Reply::Stopped
+        | Reply::Error { .. }) => {
+            panic!("the panicking load answered its waiter with {other:?}, not with the failure")
+        }
     }
-    assert_eq!(
-        stopped.ops.len(),
-        1,
-        "the op the panic failed is left standing for its own deadline, which is what ends the engine under it"
+    assert!(
+        stopped
+            .errors
+            .get(&model)
+            .is_some_and(|error| error.contains("panicked")),
+        "F3: the raw failure stands on the model: {:?}",
+        stopped.errors.get(&model)
+    );
+    assert!(
+        stopped.ops.is_empty(),
+        "F1: the op goes with the swap - nothing is waiting on it any more"
     );
     let _ = std::panic::take_hook();
 }
 
 /// An op past its deadline is aborted, not merely unanswered, and reported
 /// failed (design.md §3.3): the start future is dropped where it stands (its
-/// live guard runs down), the swap that was waiting on the load fails with the
-/// overrun, and the replica no longer carries the dead load.
+/// live guard runs down), the failure transaction (F1, task 5e) takes the swap
+/// gone with the overrun kept as the model's failure, and the replica no
+/// longer carries the dead load.
 #[tokio::test(start_paused = true)]
 async fn a_timed_out_op_is_aborted_and_reported_failed() {
     let mut core = Core::new(Config::default());
@@ -500,15 +522,32 @@ async fn a_timed_out_op_is_aborted_and_reported_failed() {
         "the timed-out op was stopped where it stood, not left running"
     );
     let stopped = handle.stop().await.expect("the actor stops on request");
-    let _ = settle(waiter).await;
-    let phase = stopped.swap.as_ref().map(|swap| &swap.phase);
-    match phase {
-        Some(SwapPhase::Failing { error }) => assert!(
-            overrun_of(error),
-            "the load was reported failed with the overrun: {error}"
-        ),
-        other => panic!("the timed-out load left the swap at {other:?}, not at its failure"),
-    }
+    // The waiting request is answered with a failure. Which bound's failure it
+    // is - the queue's own deadline or the op's overrun - is the queue rule's
+    // business: the two bounds are the same 30 min here and one `Tick` folds
+    // the queue's first, so this row pins that the op's own outcome was
+    // reported and kept rather than the text the waiter reads.
+    let answer = settle(waiter).await.expect("the timed-out load's waiter is answered");
+    assert!(
+        matches!(answer, Reply::Failed { .. }),
+        "the timed-out load's waiter was answered with {answer:?}, not with a failure"
+    );
+    // F1 (task 5e): the failed swap's record goes - it does not stay at a
+    // `Failing` phase - and the overrun the op was reported failed with stands
+    // on the model (F3).
+    assert!(
+        stopped.swap.is_none(),
+        "F1: the timed-out load's swap is gone, not left standing: {:?}",
+        stopped.swap
+    );
+    assert!(
+        stopped
+            .errors
+            .get(&model)
+            .is_some_and(|error| error.contains("deadline")),
+        "F3: the overrun the timed-out op was reported with stands on the model: {:?}",
+        stopped.errors.get(&model)
+    );
 }
 
 /// A completion of an op the core no longer has is stale and is ignored with a
@@ -1126,12 +1165,11 @@ async fn a_request_queued_behind_a_load_outlives_the_drain_bound() {
 //   as [`a_request_held_by_a_load_is_granted_when_the_load_ends`].
 // * `Loading.test_failed_start_up_load_answers_waiting_requests_in_each_apis_shape`
 //   - the OpenAI, Anthropic and Responses shapes of a failed load. Its router
-//   half - every waiting request answered with the load's error - needs F1's
-//   batch failure, which is task 5e's: `crate::schedule::swap::load_answered`
-//   leaves the failed load's error on the swap and fails no batch yet, so no
-//   Rust row can claim it today.
+//   half - every waiting request answered with the load's error - is F1's batch
+//   failure, which task 5e has landed and the two failure rows above pin at the
+//   actor's level; what remains unported is the API shapes, phase 2.
 // * `Loading.test_props_sent_mid_load_gets_the_failed_loads_503` - the 503 of a
-//   waiting `/props`, same dependency.
+//   waiting `/props`: the API shape, phase 2, over that same landed failure.
 // * `Loading.test_wake_from_sleep_loads_through_the_same_state` - showing a wake
 //   as the loading state (`live.load.kind == "wake"`). Its router half, a request
 //   for a sleeping engine that wakes it with no swap, is already ported at the

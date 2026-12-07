@@ -598,6 +598,18 @@ pub(crate) fn start_swap(core: &mut Core, head: ModelId, now: Instant, effects: 
         let op = core.next_op();
         let credit_mib = wake_credit(core, replica, kind);
         open_op(core, replica, op, kind, now);
+        if !core.ops.contains_key(&op) {
+            // The engine's state cannot carry this op - a `Stuck` engine whose
+            // process survived its ending, an engine already exiting - the same
+            // refusal [`open_ending`] gives an old it cannot name. Opening the swap
+            // anyway would point it at a target that is neither resident nor
+            // loading, which is exactly what the invariant `SwapTargetUnknown`
+            // refuses, and the actor would run an engine op the core never booked.
+            // No swap opens; the head waits for the engine's state to end.
+            core.swap = None;
+            effects.extend(parked);
+            return;
+        }
         // The load path's gate (`--min-free-vram-mib`): a start the free VRAM does
         // not allow yet waits for it instead of going out (`serve/service.py`
         // L485-496).
