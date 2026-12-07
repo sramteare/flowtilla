@@ -102,6 +102,21 @@ lints = ["clippy::unwrap_used", "clippy::expect_used", "clippy::too_many_lines"]
 reason = "the crate's unit tests live in this file's `#[cfg(test)] mod tests`: tests may unwrap and expect, and one reply table is long"
 
 [[allow]]
+path = "crates/flowtilla-server/src/routes/gates.rs"
+lints = ["clippy::unwrap_used", "clippy::expect_used", "clippy::too_many_lines"]
+reason = "the gates' HTTP tests live in the file's `#[cfg(test)] mod tests` (in-crate: they need TestServer and raw sockets; crates/flowtilla-server/tests/** has no LC3 owner)"
+
+[[allow]]
+path = "crates/flowtilla-server/src/security.rs"
+lints = [
+  "clippy::unwrap_used",
+  "clippy::expect_used",
+  "clippy::too_many_lines",
+  "dead_code",
+]
+reason = "unit tests in the file's `#[cfg(test)] mod tests` (like chat.rs); dead_code: the start-up helpers (api_key_of, api_key_from_file, allowed_hosts_of, origins_of, pc_name, lan_addresses) that LC5's main.rs wiring calls; drop dead_code when LC5 lands"
+
+[[allow]]
 path = "crates/flowtilla-workspace-checks/src/lib.rs"
 lints = ["clippy::unwrap_used", "clippy::expect_used"]
 reason = "the crate's unit tests in `mod tests` inside lib.rs: tests may unwrap and expect"

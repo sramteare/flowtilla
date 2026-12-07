@@ -64,6 +64,24 @@ pub struct ServerConfig {
     /// Origins a page of may control the server from (Python
     /// `shared.trusted_origins`).
     pub trusted_origins: Vec<String>,
+    /// The `--allowed-host` names, already normalised by
+    /// `security::allowed_hosts_of` (Python `serve/security.py:109-127`);
+    /// `"*"` turns the `Host` check off
+    /// (`serve/handler.py` 199-213 reads the list and the `"*"`).
+    pub allowed_hosts: Vec<String>,
+    /// The `--cors-origin` list, already normalised by
+    /// `security::origins_of` (Python `serve/security.py:224-243`; the flag
+    /// feeds it at `serve/server.py:646-652`).
+    pub cors_origins: Vec<String>,
+    /// Every non-IP name this server answers to, what
+    /// `security::host_names_for` gives at start-up (Python
+    /// `serve/security.py:130-146`, called from
+    /// `serve/server.py:653-656`).
+    pub host_names: std::collections::BTreeSet<String>,
+    /// The request body cap in bytes (`--max-payload-mib`; Python
+    /// `serve/config.py:809` defaults to 256 and `serve/server.py:643-645`
+    /// takes at least 1 and shifts by 20).
+    pub max_payload: usize,
     /// The headers a load balancer names its flows by, past the built-in ones
     /// (`--session-headers`, Python `serve/server.py:639`). A chat request's
     /// session key reads these first (`flowtilla_api::affinity::session_key`);
@@ -102,6 +120,10 @@ impl Default for ServerConfig {
             co_resident: false,
             card_count: 1,
             trusted_origins: Vec::new(),
+            allowed_hosts: Vec::new(),
+            cors_origins: Vec::new(),
+            host_names: crate::security::host_names_for("127.0.0.1", &[], &[], None, &[]),
+            max_payload: 256 << 20,
             session_headers: Vec::new(),
             control_wait: Duration::from_secs(3600),
             register_wait: REGISTER_WAIT_S,
@@ -156,6 +178,7 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
         .route("/models/unload", post(control::v1_unload))
         .route("/v1/chat/completions", post(chat::chat_completions))
         .fallback(fallback)
+        .layer(axum::middleware::from_fn_with_state(shared.clone(), gates::edge))
         .with_state(shared)
 }
 
