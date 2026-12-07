@@ -396,13 +396,27 @@ fn run_records_normalized_results_and_compare_diffs_them() {
 }
 
 /// The pids this test started, read from the pid files its own target script
-/// wrote; the Drop kills exactly those pids and nothing else.
+/// wrote; the Drop kills exactly those pids and nothing else, but only while
+/// still armed: once the test has confirmed the pids are gone, the cleanup
+/// must be `disarm`ed, or a recycled pid could get killed away from its new,
+/// unrelated owner.
 struct PidCleanup {
     pids: Vec<i32>,
+    armed: bool,
+}
+
+impl PidCleanup {
+    fn disarm(&mut self) {
+        self.armed = false;
+        self.pids.clear();
+    }
 }
 
 impl Drop for PidCleanup {
     fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
         for pid in self.pids.drain(..) {
             if let Some(pid) = rustix::process::Pid::from_raw(pid) {
                 let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
@@ -528,8 +542,9 @@ fn a_terminated_harness_takes_its_server_group_with_it() {
 
     let server_pid = read_pid_file(&root.join("server.pid"));
     let sleep_pid = read_pid_file(&root.join("sleep.pid"));
-    let _cleanup = PidCleanup {
+    let mut cleanup = PidCleanup {
         pids: vec![server_pid, sleep_pid],
+        armed: true,
     };
 
     let harness_pid = i32::try_from(harness.id()).unwrap();
@@ -540,6 +555,7 @@ fn a_terminated_harness_takes_its_server_group_with_it() {
     assert_eq!(status.code(), Some(130), "the harness must exit with 130 after SIGTERM");
 
     wait_gone_from_proc(&[server_pid, sleep_pid]);
+    cleanup.disarm();
     assert_no_process_cwds_in(&root.canonicalize().unwrap());
 }
 
@@ -715,6 +731,9 @@ fn copy_dir_all(from: &Path, to: &Path) {
 /// `/bin/sleep` placeholder — the test's fake servers answer on the ports the
 /// harness announces, serving the variant chosen for that run.
 fn self_test_setup(tag: &str) -> (PathBuf, PathBuf, Vec<String>) {
+    // The targets run with this scratch root as their cwd, so an orphaned
+    // server left by a harness is visible to `assert_no_process_cwds_in`.
+    let cwd = scratch(tag).display().to_string();
     setup(
         tag,
         &[
@@ -732,8 +751,8 @@ fn self_test_setup(tag: &str) -> (PathBuf, PathBuf, Vec<String>) {
             ),
         ],
         &json!({
-            "fake-a": {"cmd": ["/bin/sleep", "120"], "cwd": ".", "env": {}},
-            "fake-b": {"cmd": ["/bin/sleep", "120"], "cwd": ".", "env": {}},
+            "fake-a": {"cmd": ["/bin/sleep", "120"], "cwd": cwd, "env": {}},
+            "fake-b": {"cmd": ["/bin/sleep", "120"], "cwd": cwd, "env": {}},
         }),
     )
 }
@@ -841,13 +860,16 @@ fn self_test_fails_on_a_planted_golden() {
 
 #[test]
 fn a_server_that_never_answers_health_is_recorded_as_did_not_start() {
+    // The target runs in the test's scratch root so an orphan of this test is
+    // visible to `assert_no_process_cwds_in` below.
+    let cwd = scratch("no-health").display().to_string();
     let (root, scenarios, shared) = setup(
         "no-health",
         &[(
             "01-json.json",
             r#"{"name": "01-json", "steps": [{"method": "GET", "path": "/self/models"}]}"#,
         )],
-        &json!({"sleepy": {"cmd": ["/bin/sleep", "120"], "cwd": ".", "env": {}}}),
+        &json!({"sleepy": {"cmd": ["/bin/sleep", "120"], "cwd": cwd, "env": {}}}),
     );
     let shared: Vec<&str> = shared.iter().map(String::as_str).collect();
     let out = root.join("out");

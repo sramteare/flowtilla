@@ -86,10 +86,12 @@ impl Drop for Server {
     }
 }
 
-/// Install the process-wide SIGINT/SIGTERM guard that takes down every server
-/// group the harness started and has not reaped. Call it once at the start of
-/// the `run`/`record` subcommands (never `compare`); it is a no-op once
-/// installed, and warns on stderr if the handler cannot be built.
+/// Install the process-wide SIGINT/SIGTERM/SIGHUP guard that takes down every
+/// server group the harness started and has not reaped. Call it once at the
+/// start of the `run`/`record` subcommands (never `compare`); it is a no-op
+/// once installed, returns only once the handlers are actually registered
+/// (or building them failed, warned on stderr), so a signal arriving after
+/// this returns can never hit the default action.
 pub fn install_signal_guard() {
     live::install_signal_thread();
 }
@@ -195,9 +197,9 @@ fn run_scenario(
             }
         };
 
-        let result = match wait_health(agent, port, &mut server, &log_path) {
+        let result = match wait_health(agent, port, &server, &log_path) {
             Ok(()) => {
-                if still_ours(&mut server) {
+                if still_ours(&server) {
                     let steps = run_steps(agent, port, &loaded.scenario.steps, bounds, id);
                     let ok = !steps.iter().any(|step| step.get("error").is_some());
                     if ok {
@@ -249,8 +251,37 @@ fn clean_stale(out: &Path, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn still_ours(child: &mut Child) -> bool {
-    matches!(child.try_wait(), Ok(None))
+/// Has the server's leader exited, and with what code? `None` code mirrors
+/// `ExitStatus::code()` for a death by signal.
+#[derive(Clone, Copy)]
+struct ExitStatusish {
+    code: Option<i32>,
+}
+
+/// Has the leader process exited, and with what code? Uses `waitid` with
+/// `NOWAIT` so the answer does NOT reap: the leader stays a zombie, which
+/// keeps its pid — the process group id — allocated and impossible to
+/// recycle while group members still live. The leader is reaped in exactly
+/// one place, at the end of [`stop`]. `Ok(None)` (no state change yet) and
+/// `Err` (already reaped elsewhere) both report "did not exit"; every caller
+/// that then reaps bounds the wait itself.
+fn leader_exited(child: &Child) -> Option<ExitStatusish> {
+    let pid = i32::try_from(child.id())
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)?;
+    let options = rustix::process::WaitIdOptions::EXITED
+        | rustix::process::WaitIdOptions::NOWAIT
+        | rustix::process::WaitIdOptions::NOHANG;
+    match rustix::process::waitid(rustix::process::WaitId::Pid(pid), options) {
+        Ok(Some(status)) => Some(ExitStatusish {
+            code: status.exit_status(),
+        }),
+        Ok(None) | Err(_) => None,
+    }
+}
+
+fn still_ours(child: &Child) -> bool {
+    leader_exited(child).is_none()
 }
 
 fn agent(bounds: &Bounds) -> Agent {
@@ -365,28 +396,22 @@ fn health_wait() -> Duration {
         .map_or(HEALTH_WAIT, Duration::from_millis)
 }
 
-fn wait_health(agent: &Agent, port: u16, child: &mut Child, log_path: &Path) -> Result<(), (Value, String)> {
+fn wait_health(agent: &Agent, port: u16, child: &Child, log_path: &Path) -> Result<(), (Value, String)> {
     let url = format!("http://127.0.0.1:{port}/health");
     let wait = health_wait();
     let deadline = Instant::now() + wait;
     loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                return Err((
-                    json!({"kind": "did_not_start", "exit": status.code()}),
-                    format!(
-                        "server did not start: process exited with {status}{}",
-                        log_tail(log_path)
-                    ),
-                ));
-            }
-            Ok(None) => {}
-            Err(e) => {
-                return Err((
-                    json!({"kind": "did_not_start", "exit": null}),
-                    format!("server did not start: cannot wait for the child: {e}"),
-                ));
-            }
+        // Non-reaping check: an exited leader is reported by `leader_exited`
+        // but left a zombie so `stop` can still signal its whole group.
+        if let Some(exit) = leader_exited(child) {
+            return Err((
+                json!({"kind": "did_not_start", "exit": exit.code}),
+                format!(
+                    "server did not start: process exited with code {:?}{}",
+                    exit.code,
+                    log_tail(log_path)
+                ),
+            ));
         }
         if let Ok(response) = agent.get(&url).call() {
             if response.status().as_u16() == 200 {
@@ -547,9 +572,22 @@ fn join_header_values(values: &[&http::HeaderValue]) -> Option<String> {
 }
 
 /// Takes the server's process group down and reaps the child, returning how
-/// many signals it sent. Once the child has been reaped (`try_wait` returned
-/// `Some`, or waiting errored) the group is never signalled again: a repeat
-/// `stop`, including the one from `Drop`, sends nothing and returns 0.
+/// many signals it sent.
+///
+/// The invariant of this whole file: the leader is reaped in exactly ONE
+/// place, the `child.wait()` at the end of this function. Every other
+/// "has it exited?" question — in `wait_health`, in `still_ours`, and in the
+/// waits below — is answered by `leader_exited`, the non-reaping `waitid`
+/// with `NOWAIT`, so an exited leader stays a zombie until this one wait.
+/// A zombie leader keeps its pid — the process group id — allocated, so a
+/// group id can never be recycled under a slot that is still registered, and
+/// a group signal here can only ever reach survivors of THIS group.
+///
+/// Hence the group KILL is unconditional: members of the group may outlive
+/// the leader (a `sh` wrapper's child, an engine worker) and the leader
+/// exiting tells us nothing about them. Once `reaped` is set the group is
+/// never signalled again: a repeat `stop`, including the one from `Drop`,
+/// sends nothing and returns 0.
 fn stop(server: &mut Server) -> i32 {
     if server.reaped {
         return 0;
@@ -566,44 +604,54 @@ fn stop(server: &mut Server) -> i32 {
             sent += 1;
         }
     }
-    if wait_bounded(&mut server.child, STOP_WAIT) {
-        mark_reaped(server);
-        return sent;
-    }
+    // Let the leader take the TERM itself; the group's stubborn survivors are
+    // the KILL's job below, so this wait is only about the leader.
+    poll_leader_exited(&server.child, STOP_WAIT);
+    // Unconditional group KILL. The zombie leader keeps the pgid valid, so
+    // this cannot hit a recycled pgid and reaches exactly this group's members
+    // that outlived the leader or ignored the TERM.
     if let Some(pgid) = server.pgid() {
         if rustix::process::kill_process_group(pgid, rustix::process::Signal::KILL).is_ok() {
             sent += 1;
         }
     }
-    if wait_bounded(&mut server.child, STOP_WAIT) {
-        mark_reaped(server);
-    } else {
+    // Reap here — the one and only reap. `wait` returns at once when the
+    // leader already exited; if it is somehow still alive after the KILL
+    // (e.g. no pgid could be derived to signal it), bound the wait by
+    // polling the non-reaping check before handing `wait` the child.
+    if !poll_leader_exited(&server.child, STOP_WAIT) {
         eprintln!("warning: process {} did not exit", server.child.id());
+        return sent;
     }
+    let _ = server.child.wait();
+    mark_reaped(server);
     sent
 }
 
-/// Mark the child as reaped and release its live-registry slot before
-/// returning. Between the reap and this store the slot still names a dead
-/// group; see the window note in `live`.
-fn mark_reaped(server: &mut Server) {
-    server.reaped = true;
-    if let Some(slot) = server.slot.take() {
-        live::release(slot);
-    }
-}
-
-fn wait_bounded(child: &mut Child, timeout: Duration) -> bool {
+/// Polls the non-reaping [`leader_exited`] until the leader reports exited
+/// (it stays a zombie — this never reaps) or the timeout passes.
+fn poll_leader_exited(child: &Child, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     loop {
-        match child.try_wait() {
-            Ok(None) => {}
-            Ok(Some(_)) | Err(_) => return true,
+        if leader_exited(child).is_some() {
+            return true;
         }
         if Instant::now() >= deadline {
             return false;
         }
         std::thread::sleep(STOP_POLL);
+    }
+}
+
+/// Mark the child as reaped and release its live-registry slot before
+/// returning. Invariant: a slot is released only after its group was sent
+/// `KILL` and its leader reaped (both at the end of `stop`), so a registered slot
+/// always names a group that is either still alive or a zombie-leader group
+/// whose pgid cannot have been recycled.
+fn mark_reaped(server: &mut Server) {
+    server.reaped = true;
+    if let Some(slot) = server.slot.take() {
+        live::release(slot);
     }
 }
 
@@ -754,22 +802,123 @@ mod tests {
         Ok(())
     }
 
+    /// `/proc/<pid>/stat` field 3 must read `Z`: the non-reaping checks
+    /// `still_ours`/`leader_exited` have to leave an exited leader a zombie,
+    /// otherwise its pgid could be recycled while its group is signalled.
+    fn assert_proc_state_zombie(pid: u32) -> Result<(), Box<dyn std::error::Error>> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
+        // The comm field is parenthesized and may contain spaces or parens,
+        // so the state char follows the last ')'.
+        let (_, rest) = stat.rsplit_once(')').ok_or("malformed /proc stat")?;
+        let state = rest.trim_start().chars().next().ok_or("no state field")?;
+        assert_eq!(state, 'Z', "process {pid} is in state {state}, expected Z");
+        Ok(())
+    }
+
     #[test]
     fn still_ours_follows_the_child_process() -> Result<(), Box<dyn std::error::Error>> {
-        let mut exited = Command::new("sh").arg("-c").arg("exit 0").spawn()?;
+        let exited = Command::new("sh").arg("-c").arg("exit 0").spawn()?;
         let deadline = Instant::now() + Duration::from_secs(5);
-        while still_ours(&mut exited) {
+        while still_ours(&exited) {
             if Instant::now() >= deadline {
                 return Err("the sh child never exited".into());
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(!still_ours(&mut exited));
+        assert!(!still_ours(&exited));
+        // The check answered without reaping: the leader is still a zombie.
+        assert_proc_state_zombie(exited.id())?;
 
         let mut sleeping = Command::new("sleep").arg("5").spawn()?;
-        assert!(still_ours(&mut sleeping));
+        assert!(still_ours(&sleeping));
         sleeping.kill()?;
         sleeping.wait()?;
+        Ok(())
+    }
+
+    #[test]
+    fn stop_kills_a_group_member_that_outlived_the_leader() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../logs/tmp")
+            .join(format!("runner-test-{}-stop-member", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let member_file = dir.join("member.pid");
+        let _ = std::fs::remove_file(&member_file);
+        // The leader `sh` ignores TERM (the trap is inherited as SIG_IGN by
+        // the backgrounded member too) and exits on its own after ~1 s; the
+        // member survives the TERM and may only be taken down by the
+        // unconditional group KILL in `stop`.
+        let child = Command::new("sh")
+            .arg("-c")
+            .arg(format!(
+                "trap '' TERM; sleep 300 & echo $! > {}; exec sleep 1",
+                member_file.display()
+            ))
+            .process_group(0)
+            .spawn()?;
+        let member = {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Ok(text) = std::fs::read_to_string(&member_file) {
+                    if let Ok(pid) = text.trim().parse::<i32>() {
+                        break pid;
+                    }
+                }
+                if Instant::now() >= deadline {
+                    return Err("the target never wrote its member pid file".into());
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let mut server = Server {
+            child,
+            reaped: false,
+            slot: None,
+        };
+        let sent = stop(&mut server);
+        assert!(sent >= 2, "stop sent {sent} signals, expected TERM and KILL");
+        assert!(server.reaped, "stop must reap the exited leader");
+
+        let proc_path = format!("/proc/{member}");
+        let gone = Instant::now() + Duration::from_secs(2);
+        while std::path::Path::new(&proc_path).exists() {
+            if Instant::now() >= gone {
+                let _ = Command::new("kill").args(["-KILL", &member.to_string()]).status();
+                return Err(format!("member process {member} survived the stop").into());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stop_on_an_exited_leader_still_kills_the_group_and_reaps() -> Result<(), Box<dyn std::error::Error>> {
+        let child = Command::new("sh").arg("-c").arg("exit 0").process_group(0).spawn()?;
+        let pid = child.id();
+        let mut server = Server {
+            child,
+            reaped: false,
+            slot: None,
+        };
+        // Let the leader exit; `leader_exited` may observe it but must not
+        // reap it.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let exit = loop {
+            if let Some(exit) = leader_exited(&server.child) {
+                break exit;
+            }
+            if Instant::now() >= deadline {
+                return Err("the sh leader never exited".into());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(exit.code, Some(0), "unexpected exit code from leader_exited");
+        assert_proc_state_zombie(pid)?;
+
+        let sent = stop(&mut server);
+        assert!(sent >= 2, "stop sent {sent} signals, expected TERM and KILL even for an exited leader");
+        assert!(server.reaped, "stop must reap an already exited leader");
+        assert_eq!(stop(&mut server), 0, "a stop after the reap sends nothing");
         Ok(())
     }
 

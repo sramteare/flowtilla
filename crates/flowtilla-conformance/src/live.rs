@@ -1,21 +1,24 @@
-//! Registry of process groups started by the harness, plus the SIGINT/SIGTERM
-//! sweeper that takes them down when the harness itself is killed.
+//! Registry of process groups started by the harness, plus the
+//! SIGINT/SIGTERM/SIGHUP sweeper that takes them down when the harness
+//! itself is killed.
 //!
 //! Every target server is spawned with `process_group(0)`, so its pid is its
 //! process group id. `register` remembers such a pgid from right after spawn
 //! until `stop` has reaped the child and `release`d the slot. `kill_all`
 //! signals every still-registered group.
 //!
-//! Reaping and slot release are two separate steps. `stop` releases its slot
-//! right after the reap and before returning, but between the reap and that
-//! one store the slot still names a dead group: if the kernel recycled the
-//! pgid for a brand-new process group inside the window, `kill_all` could in
-//! theory signal the wrong group. The window is a single store wide, which is
-//! the smallest this design can offer without holding a lock (locks are
-//! banned in this crate).
+//! A slot is released only after `stop` has sent its group `KILL` and reaped the
+//! leader at its very end — the one place the leader is ever reaped. Every
+//! other "has the leader exited?" probe uses `waitid` with `WNOWAIT`
+//! (`runner::leader_exited`), so an exited leader stays a zombie and its
+//! pgid cannot be recycled while the slot is still registered. A registered
+//! pgid therefore always names a live process group, or a group whose leader
+//! is our own zombie: `kill_all` can neither signal a recycled pgid nor miss
+//! a group that still has members.
 
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::mpsc::{channel, Sender};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -54,8 +57,9 @@ pub(crate) fn release(slot: usize) {
     release_in(&LIVE, slot);
 }
 
-/// Send `signal` to every registered (reaped-not-yet-released included)
-/// process group. The `SeqCst` scan pairs with `register`: a group spawned
+/// Send `signal` to every registered process group; a slot is registered
+/// exactly while its group may still have live members (see the module
+/// note). The `SeqCst` scan pairs with `register`: a group spawned
 /// concurrently with a sweep is seen here unless the spawner already saw the
 /// signal flag. Errors are ignored: a group that is already gone has
 /// reached exactly the state the caller wanted.
@@ -72,11 +76,15 @@ pub(crate) fn kill_all(signal: Signal) {
     }
 }
 
-/// Spawn the single signal-guard thread once per process. On SIGINT/SIGTERM
-/// it TERMs every live group, waits 500 ms for them to exit, then KILLs them
-/// and exits the harness with 130. If the thread, the runtime, or a signal
-/// handler cannot be built, a warning goes to stderr and the harness runs
-/// without the handler.
+/// Spawn the single signal-guard thread once per process and return only
+/// once the thread reports that its signal handlers are registered (or that
+/// installing them failed) — bounded by a 5 s wait, because until the
+/// handlers exist an incoming signal still kills the harness with the
+/// default action and orphans every started server group. On
+/// SIGINT/SIGTERM/SIGHUP the guard TERMs every live group, waits 500 ms for
+/// them to exit, then KILLs them and exits the harness with 130. If the
+/// thread cannot be spawned, or it has not reported readiness in time, a
+/// warning goes to stderr and the harness runs without the handler.
 pub(crate) fn install_signal_thread() {
     if SIGNAL_THREAD_DONE
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
@@ -84,20 +92,29 @@ pub(crate) fn install_signal_thread() {
     {
         return;
     }
+    // The guard sends on this channel once both `signal(...)` handlers are
+    // registered, or once it has failed and printed its own warning. A
+    // timed-out or disconnected receive means no handler was installed.
+    let (ready_tx, ready_rx) = channel();
     if let Err(e) = std::thread::Builder::new()
         .name("flowtilla-signal-guard".to_owned())
-        .spawn(signal_guard)
+        .spawn(move || signal_guard(ready_tx))
     {
         eprintln!("signal guard: cannot spawn signal thread: {e}; running without handler");
+        return;
+    }
+    if ready_rx.recv_timeout(Duration::from_secs(5)).is_err() {
+        eprintln!("signal guard: no readiness report within 5 s; running without handler");
     }
 }
 
-fn signal_guard() {
+fn signal_guard(ready: Sender<()>) {
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
         eprintln!("signal guard: cannot build tokio runtime; running without signal handler");
+        let _ = ready.send(());
         return;
     };
-    if !runtime.block_on(wait_for_signal()) {
+    if !runtime.block_on(wait_for_signal(ready)) {
         return;
     }
     // Advertise the takeover before the first kill: the main thread parks on
@@ -110,24 +127,33 @@ fn signal_guard() {
     std::process::exit(130);
 }
 
-/// Wait for SIGINT or SIGTERM without the `macros` feature: drive both
-/// `recv()` futures by hand through `poll_fn`. Returns `true` on signal,
-/// `false` when a handler could not be installed (warning already printed).
-async fn wait_for_signal() -> bool {
-    let (Ok(mut interrupt), Ok(mut terminate)) = (
+/// Wait for SIGINT, SIGTERM or SIGHUP without the `macros` feature: drive
+/// all three `recv()` futures by hand through `poll_fn`. Reports readiness
+/// once all three handlers are installed, or immediately when installing
+/// them failed (warning already printed). Returns `true` on signal, `false`
+/// when a handler could not be installed.
+async fn wait_for_signal(ready: Sender<()>) -> bool {
+    let (Ok(mut interrupt), Ok(mut terminate), Ok(mut hangup)) = (
         install_unix_signal(SignalKind::interrupt()),
         install_unix_signal(SignalKind::terminate()),
+        install_unix_signal(SignalKind::hangup()),
     ) else {
         eprintln!("signal guard: cannot install signal handlers; running without signal handler");
+        let _ = ready.send(());
         return false;
     };
+    let _ = ready.send(());
     let mut interrupt = Box::pin(interrupt.recv());
     let mut terminate = Box::pin(terminate.recv());
+    let mut hangup = Box::pin(hangup.recv());
     std::future::poll_fn(|cx| {
         if Future::poll(interrupt.as_mut(), cx).is_ready() {
             return Poll::Ready(true);
         }
         if Future::poll(terminate.as_mut(), cx).is_ready() {
+            return Poll::Ready(true);
+        }
+        if Future::poll(hangup.as_mut(), cx).is_ready() {
             return Poll::Ready(true);
         }
         Poll::Pending
