@@ -1,0 +1,4 @@
+# unverified: from docs/code
+# source: sglang python/sglang/srt/entrypoints/http_server.py:757 (/ready: 503 while not ready, empty body)
+status: 503
+

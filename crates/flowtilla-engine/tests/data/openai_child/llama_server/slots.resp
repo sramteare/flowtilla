@@ -1,0 +1,31 @@
+# unverified: from docs/code
+# source: llama.cpp tools/server/server-context.cpp (server_slot::to_json)
+status: 200
+header: Content-Type: application/json
+
+[
+  {
+    "id": 0,
+    "n_ctx": 16384,
+    "speculative": false,
+    "is_processing": true,
+    "id_task": 3,
+    "n_prompt_tokens": 120,
+    "n_prompt_tokens_processed": 96,
+    "n_prompt_tokens_cache": 64,
+    "params": {"n_predict": 256, "temperature": 0.8, "top_k": 40, "top_p": 0.95},
+    "next_token": [{"has_next_token": true, "has_new_line": false, "n_remain": 210, "n_decoded": 46}]
+  },
+  {
+    "id": 1,
+    "n_ctx": 16384,
+    "speculative": false,
+    "is_processing": false,
+    "id_task": -1,
+    "n_prompt_tokens": 0,
+    "n_prompt_tokens_processed": 0,
+    "n_prompt_tokens_cache": 0,
+    "params": {"n_predict": -1, "temperature": 1.0, "top_k": 40, "top_p": 1.0},
+    "next_token": [{"has_next_token": false, "has_new_line": false, "n_remain": 0, "n_decoded": 0}]
+  }
+]

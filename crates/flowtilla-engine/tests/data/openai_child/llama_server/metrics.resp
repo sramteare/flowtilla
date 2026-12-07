@@ -1,0 +1,35 @@
+# unverified: from docs/code
+# source: llama.cpp tools/server/README.md (/metrics, the llamacpp: metric set)
+status: 200
+header: Content-Type: text/plain; version=0.0.4
+
+# HELP llamacpp:prompt_tokens_total Number of prompt tokens processed.
+# TYPE llamacpp:prompt_tokens_total counter
+llamacpp:prompt_tokens_total 12345
+# HELP llamacpp:prompt_seconds_total Prompt evaluation time spent.
+# TYPE llamacpp:prompt_seconds_total counter
+llamacpp:prompt_seconds_total 10.512
+# HELP llamacpp:tokens_predicted_total Number of generation tokens processed.
+# TYPE llamacpp:tokens_predicted_total counter
+llamacpp:tokens_predicted_total 6789
+# HELP llamacpp:tokens_predicted_seconds_total Generation evaluation time spent.
+# TYPE llamacpp:tokens_predicted_seconds_total counter
+llamacpp:tokens_predicted_seconds_total 4.217
+# HELP llamacpp:prompt_tokens_seconds Average prompt drawn tokens processing time in seconds.
+# TYPE llamacpp:prompt_tokens_seconds gauge
+llamacpp:prompt_tokens_seconds 0.000852
+# HELP llamacpp:predicted_tokens_seconds Average processing time of single token in seconds.
+# TYPE llamacpp:predicted_tokens_seconds gauge
+llamacpp:predicted_tokens_seconds 0.000621
+# HELP llamacpp:requests_processing Number of requests processing.
+# TYPE llamacpp:requests_processing gauge
+llamacpp:requests_processing 1
+# HELP llamacpp:requests_deferred Number of requests deferred.
+# TYPE llamacpp:requests_deferred gauge
+llamacpp:requests_deferred 0
+# HELP llamacpp:n_decode_total Total number of decoded tokens.
+# TYPE llamacpp:n_decode_total counter
+llamacpp:n_decode_total 6789
+# HELP llamacpp:n_busy_slots_per_decode Average number of busy slots per decode batch.
+# TYPE llamacpp:n_busy_slots_per_decode gauge
+llamacpp:n_busy_slots_per_decode 1.0

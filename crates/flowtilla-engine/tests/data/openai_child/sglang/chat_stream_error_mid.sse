@@ -1,0 +1,13 @@
+# unverified: from docs/code
+# source: sglang python/sglang/srt/entrypoints/openai/serving_base.py:218 (create_streaming_error_response) then serving_chat.py:2887 (`data: [DONE]`)
+status: 200
+header: Content-Type: text/event-stream
+
+data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"m","choices":[{"index":0,"delta":{"content":"Hel"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"m","choices":[{"index":0,"delta":{"content":"lo"},"finish_reason":null}]}
+
+data: {"error": {"object": "error", "message": "1 validation error: 'messages' Field required", "type": "BadRequestError", "param": null, "code": 400}}
+
+data: [DONE]
+

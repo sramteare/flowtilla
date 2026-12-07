@@ -1,0 +1,6 @@
+# unverified: from docs/code
+# source: llama.cpp tools/server/README.md (/v1/models, OpenAI-compatible model list)
+status: 200
+header: Content-Type: application/json
+
+{"object":"list","data":[{"id":"model.gguf","object":"model","created":1700000000,"owned_by":"llamacpp","meta":{"n_ctx_train":131072}}]}

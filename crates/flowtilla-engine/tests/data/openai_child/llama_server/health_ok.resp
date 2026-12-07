@@ -1,0 +1,6 @@
+# unverified: from docs/code
+# source: llama.cpp tools/server/README.md (/health: model loaded answers {"status": "ok"})
+status: 200
+header: Content-Type: application/json
+
+{"status": "ok" }
