@@ -65,7 +65,7 @@ use fail::{
     load_failure, name_of, release, unended, worker_error,
 };
 use grant::{admit, admit_residents, grant, grant_batch, refused, turn_of, Grant};
-use pool::{is_pool, next_loaded, unload_targets, unloading as unloading_replicas};
+use pool::{is_pool, next_loaded, next_loading, unload_targets, unloading as unloading_replicas};
 use swap::{answer_unload, ended_old, load_answered, open_ending, open_unload_of, restart_load, start_swap};
 
 /// The message the Python raises for a turn refused during a stop (T2 step 1,
@@ -814,9 +814,18 @@ pub fn on_op_done(core: &mut Core, op: OpId, result: &Result<OpResult, Outcome>,
     // restart, is answered here with the turn it took, and leaves with the
     // answer. A load with no turn of its own answers nothing: the worker's loads
     // are the batch's, and their turns are served by the grant (T8).
+    //
+    // P1: a pool's load is the whole pool's, so the command is answered when the
+    // last of its replicas has loaded and not when the first does - Python's
+    // `Router.load` calls `load()` on every replica of the service before it
+    // returns (`serve/router.py` L515-526), so the 200 the handler carries is the
+    // last replica's. Answered on the first one, the client would see 200 while
+    // the pool's next engine is still `Loading` and the swap is still in flight.
     if record.kind == OpKind::Load && matches!(result, Ok(OpResult::Loaded { .. })) {
         if let Some(model) = core.replicas.get(&record.target).map(|entry| entry.model) {
-            answer_load_turns(core, model, now, &mut effects);
+            if next_loading(core, model).is_none() {
+                answer_load_turns(core, model, now, &mut effects);
+            }
         }
     }
     effects
@@ -1187,8 +1196,30 @@ fn schedule(core: &mut Core, now: Instant) -> Vec<Effect> {
         // grant needs an engine the load has not started yet. The load op joins
         // the table here and the load's end answers the turn
         // ([`on_op_done`]'s load-turn hooks).
+        //
+        // The start this earns passes the same VRAM gate as the swap's step 7
+        // (rule R1.3's sibling, `--min-free-vram-mib`, `serve/service.py`
+        // L485-496: every weights start waits for the free VRAM it needs and is
+        // refused with `GpuBusy` once the bound has run out). The gate lives in
+        // [`vram`], which `placements` may not reach
+        // (`tools/router-layers.toml`), so the claim and the room check come back
+        // from there and the start is gated here (the review's MEDIUM 4).
         if core.current == Some(head) && head_is_load(core) {
-            effects.extend(crate::placements::load_engine(core, head, now));
+            let (mut made, start) = crate::placements::load_engine(core, head, now);
+            if let Some((op, replica)) = start {
+                if vram::gate(core, head, replica, op, 0, now, &mut made) {
+                    made.push(Effect::StartOp {
+                        op,
+                        replica,
+                        kind: OpKind::Load,
+                        credit_mib: 0,
+                    });
+                    // The engine start carries the machine's VRAM reserve like
+                    // every other start (S1 step 7's figure, task 15d).
+                    made.extend(crate::core::transitions::reserve_note(core, replica, false));
+                }
+            }
+            effects.extend(made);
         }
         if core.config.co_resident {
             if !co_resident(core, head, now, &mut effects) {

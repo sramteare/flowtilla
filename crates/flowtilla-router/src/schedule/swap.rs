@@ -81,10 +81,18 @@ pub(crate) fn ended_old(
     // F10's finally: an unload the core claimed is answered here, and its claim is
     // cleared whatever the engine said (`serve/router.py` L860-869). A pool's
     // claim outlives one replica's answer (P3), so `last` says whether this was
-    // its last. A swap's own move-on is [`hand_back`]'s, which the worker pass runs
-    // once per event on either path - the ending this function folds and the park
-    // in `crate::park::old`.
-    answer_unload(core, model, result, pool::all_down(core, model), effects);
+    // its last - and "its last" is **no ending of the claim is left**, not "every
+    // replica is down": an idle unload of one replica (P3 step 1, `replicas =
+    // (svc,)`, `serve/router.py` L887) leaves the rest of the pool resident and
+    // serving, so `all_down` never comes and the claim would stand forever,
+    // wedging the worker pass (T13 step 4) and answering every later unload
+    // `Busy`. Python's `_unload_pool` clears `_unloading` in its `finally`
+    // whatever the replicas answered (`serve/router.py` L900-912). This replica's
+    // own state is already `Cold` above, so the list read here is the ones still
+    // carrying an ending. A swap's own move-on is [`hand_back`]'s, which the
+    // worker pass runs once per event on either path - the ending this function
+    // folds and the park in `crate::park::old`.
+    answer_unload(core, model, result, pool::unloading(core, model).is_empty(), effects);
 }
 
 /// F10's end of an unload the core claimed (rule F10, `serve/router.py`
@@ -246,23 +254,23 @@ fn open_next_ending(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) {
     open_ending(core, old, now, effects);
 }
 
-/// The swap's old that is out: one that is no longer a resident - its engine ended
-/// - or one whose engine is parked in the books (S1 step 5's end on the park path).
+/// The swap's old that is out: one that is no longer a resident (its engine
+/// ended), or one whose **every** engine is parked in the books or down (S1 step
+/// 5's end on the park path).
+///
+/// A pool's old is every one of its replicas (P1), so the first one being parked
+/// is not enough while another still runs: Python parks every replica of the old
+/// before it removes the old from `residents` (`serve/router.py` L1478-1488), and
+/// a swap that read the first replica alone let the old leave with its second
+/// still `Resident` - an `OrphanResident` - and started the new model's load over
+/// a card the old was still running on.
 fn out_old(core: &Core) -> Option<ModelId> {
-    core.swap.as_ref()?.olds.iter().copied().find(|old| {
-        !core.residents.contains(old)
-            || pool::all_down(core, *old)
-            || core
-                .models
-                .get(old)
-                .and_then(|entry| entry.replicas.first().copied())
-                .is_some_and(|replica| {
-                    matches!(
-                        core.replicas.get(&replica).map(|entry| &entry.state),
-                        Some(ReplicaState::Parked { .. })
-                    )
-                })
-    })
+    core.swap
+        .as_ref()?
+        .olds
+        .iter()
+        .copied()
+        .find(|old| !core.residents.contains(old) || pool::all_parked_or_down(core, *old))
 }
 
 /// The swap moves on once an old is out (S1 steps 5-7): the next old still
@@ -303,6 +311,12 @@ fn next_old(core: &Core) -> Option<ModelId> {
 /// engine is ended without a wake, so the state that carries it is the same one
 /// a resident's is ([`opening_state`]).
 ///
+/// P1 / S1 step 5 with the model cache on: the replica chosen is the first whose
+/// engine is up and is **not** already parked in the books ([`pool::next_up`]),
+/// so a pool's old is parked one replica at a time - Python parks every replica
+/// of the old (`serve/router.py` L1478-1483) - and a replica the cache already
+/// holds is never asked to park twice.
+///
 /// The `pub(crate)` is a hold's drain (R2.4 step 2): a drain is not a
 /// [`Swap`][crate::core::types::Swap] - the invariant `SwapTargetUnknown` refuses
 /// a target that is neither resident nor loading, and a hold is neither until it
@@ -311,7 +325,7 @@ fn next_old(core: &Core) -> Option<ModelId> {
 pub(crate) fn open_ending(core: &mut Core, old: ModelId, now: Instant, effects: &mut Vec<Effect>) {
     // P1 / S1 step 5: a pool's old ends one replica at a time, in pool order, so
     // the next one whose engine is still up is the one this ending runs on.
-    let Some(replica) = pool::next_loaded(core, old) else {
+    let Some(replica) = pool::next_up(core, old) else {
         return;
     };
     if let Some(op) = open_parking(core, replica, now, effects) {

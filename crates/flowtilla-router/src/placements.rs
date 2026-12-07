@@ -303,13 +303,29 @@ pub fn on_failed_load(core: &mut Core, model: ModelId, now: Instant) -> Vec<Effe
 ///   owner; a parked or asleep copy wakes through the sleep module's ops
 ///   (R3.3, E1), never through this one, and a blocked wake touches no
 ///   placement (F7).
-pub(crate) fn load_engine(core: &mut Core, model: ModelId, now: Instant) -> Vec<Effect> {
+///
+/// ## What comes back, and why the start is not here
+///
+/// The room check is this module's (rule R4.6, the same check S1 step 7 runs), but
+/// the **VRAM gate is the worker pass's**: R1.3's sibling (`--min-free-vram-mib`,
+/// `serve/service.py` L485-496) applies to *every* weights start and its one owner
+/// is [`crate::schedule::vram`], which `placements` may not reach
+/// (`tools/router-layers.toml`: `placements` reaches the core, the bounds,
+/// `choice`, `park`, `ram` and `schedule::fail`, and nothing of `schedule`'s). So
+/// this claims the load, makes its room and hands the start back for the caller to
+/// gate; the review's MEDIUM 4 is what that missing gate cost - an F9 start of the
+/// current model went out at once with no wait and no `GpuBusy` refusal.
+///
+/// Returns the effects the claim and the room check made, and the engine start they
+/// earned - the op and the replica it runs on - or `None` where nothing was claimed,
+/// the room is being made, or the load is refused.
+pub(crate) fn load_engine(core: &mut Core, model: ModelId, now: Instant) -> (Vec<Effect>, Option<(OpId, ReplicaId)>) {
     let Some(replica) = core
         .models
         .get(&model)
         .and_then(|entry| entry.replicas.first().copied())
     else {
-        return Vec::new();
+        return (Vec::new(), None);
     };
     // A load held for room (rule R4.6 step 4) decides again here: its claim stands -
     // the replica is loading and its op is booked - so this is the same step the
@@ -327,7 +343,7 @@ pub(crate) fn load_engine(core: &mut Core, model: ModelId, now: Instant) -> Vec<
         )
     );
     if !open && !held {
-        return Vec::new();
+        return (Vec::new(), None);
     }
     let op = if held {
         core.replicas.get(&replica).and_then(|one| replica_op(&one.state))
@@ -335,29 +351,20 @@ pub(crate) fn load_engine(core: &mut Core, model: ModelId, now: Instant) -> Vec<
         claim_load_engine(core, model, replica, now)
     };
     let Some(op) = op else {
-        return Vec::new();
+        return (Vec::new(), None);
     };
     let mut effects = Vec::new();
     match ram::check_load(core, model, replica, 0, now, &mut effects) {
         RoomCheck::Go => {}
         // The room is being made: the evict went out with the reading to decide on,
         // and no engine start goes out until it answers.
-        RoomCheck::Hold => return effects,
+        RoomCheck::Hold => return (effects, None),
         RoomCheck::Refuse(error) => {
             refuse_load_engine(core, model, replica, op, &error, now, &mut effects);
-            return effects;
+            return (effects, None);
         }
     }
-    effects.push(Effect::StartOp {
-        op,
-        replica,
-        kind: OpKind::Load,
-        credit_mib: 0,
-    });
-    // The engine start carries the machine's VRAM reserve like every other
-    // start (S1 step 7's figure, task 15d).
-    effects.extend(crate::core::transitions::reserve_note(core, replica, false));
-    effects
+    (effects, Some((op, replica)))
 }
 
 /// F9's claim of one weights load: the op joins the core's table with its deadline

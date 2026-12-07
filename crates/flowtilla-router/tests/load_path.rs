@@ -454,6 +454,48 @@ fn min_free_vram_waits_for_memory_being_given_back() {
     driver.assert_invariants();
 }
 
+/// The review's MEDIUM 4 (logs/review.md): F9's `/v1/load` of the **current**
+/// model passes the same `min_free_vram_mib` gate as every other weights start.
+/// Python's `Service._ensure_loaded` applies the bounded min-free-VRAM wait to
+/// every start (`serve/service.py` L485-496), and the Core's one gate for it is
+/// `schedule::vram::gate` - which the swap's step 7 runs and the F9 hook did not,
+/// so the start went out at once with no wait and no `GpuBusy` refusal.
+#[test]
+fn the_f9_load_of_the_current_model_waits_for_the_free_vram() {
+    let mut driver = driver_with_min_free_vram(8000);
+    let a = pinned(&mut driver, "A", 0);
+    let replica = engine(&driver, a);
+    sample(&mut driver, &[(0, Some(2000))]);
+    // A is current and its engine died without the router seeing it: the replica is
+    // `Cold` and the model stays resident and current, which is the state F7's
+    // restart reads and `load_engine`'s `open` arm takes.
+    driver.core_mut().residents.push(a);
+    driver.core_mut().current = Some(a);
+
+    let mark = driver.mark();
+    let turn = driver.core_mut().next_turn();
+    driver.step(Event::Load(Load { turn, model: a }));
+    assert!(
+        loads(driver.effects_since(mark)).is_empty(),
+        "the engine is not started while the VRAM is short (serve/service.py L485-496)"
+    );
+    assert!(
+        driver.core().vram_wait.contains_key(&replica),
+        "the F9 start waits like every other one"
+    );
+
+    // The memory comes back inside the bound: the held `StartOp` goes out.
+    driver.advance(Duration::from_millis(600));
+    sample(&mut driver, &[(0, Some(9000))]);
+    driver.advance(Duration::from_secs(1));
+    assert!(
+        !driver.core().vram_wait.contains_key(&replica),
+        "the wait ended on the reading that came up"
+    );
+    assert!(!loads(driver.effects_since(mark)).is_empty(), "and the load started");
+    driver.assert_invariants();
+}
+
 /// Python: tests/test_server.py::RestartWindow::test_restart_retries_a_start_that_fails
 #[test]
 fn restart_retries_a_start_that_fails() {
