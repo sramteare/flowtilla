@@ -471,7 +471,7 @@ async fn a_panicking_op_is_reported_failed_and_the_actor_goes_on() {
         | Reply::Slept { .. }
         | Reply::Cards(_)
         | Reply::Slots(_)
-        | Reply::Metrics
+        | Reply::Metrics(_)
         | Reply::Stopped
         | Reply::Error { .. }) => {
             panic!("the panicking load answered its waiter with {other:?}, not with the failure")

@@ -16,6 +16,45 @@ use std::task::{Context, Poll};
 use tokio::sync::oneshot;
 
 use crate::core::types::{Event, Reply, TurnId};
+use crate::registry::Checked;
+
+/// What the start-up wiring reports about one configured model, on the
+/// actor's registry channel (task 12c's wiring, connected by the integration
+/// task): the registration pass's per-model verdict and the start's end. The
+/// actor owns the [`crate::registry::Registry`] and is its only writer; this
+/// channel is how the check that runs outside the loop - the adapter's engine
+/// probe in the running server, the test's stand-in for it - reports in, the
+/// way an op's completion reports in as `Event::OpDone`. Unbounded like every
+/// report channel (`docs/design.md` §3.3): a reporter never blocks.
+#[derive(Debug)]
+pub(crate) enum RegCmd {
+    /// The slot's checks passed: the model registers under the Service's
+    /// names and the requests waiting for it go on (rule 12c,
+    /// `add_service` -> `Registry.ready`).
+    Ready {
+        /// The slot's position in the config's order.
+        index: usize,
+        /// The Service as the registry sees it.
+        checked: Checked,
+    },
+    /// The slot's checks failed: the model is refused alone (rule 12c,
+    /// `refuse()` -> `Registry.failed`).
+    Failed {
+        /// The slot's position in the config's order.
+        index: usize,
+        /// The reason the refused model's answer carries.
+        why: String,
+    },
+    /// Every slot has left `starting`: the registration is over (rule 12c,
+    /// `Registry.finish`) and a name nothing answers to is spent from now on.
+    Finish,
+    /// A failure of the whole start, not of one model (rule 12c,
+    /// `give_up()` -> `Registry.abort`): the server ends.
+    Abort {
+        /// The reason the server ends with.
+        why: String,
+    },
+}
 
 /// Why a command did not reach the actor, or never got an answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

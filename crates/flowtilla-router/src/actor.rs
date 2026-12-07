@@ -28,4 +28,4 @@ mod handles;
 
 pub use backend::{BoxedFuture, Hooks, KillHook, PersistHook, ReplicaBackend};
 pub use channel::{ReplyWaiter, RouterError};
-pub use handles::{Router, RouterHandle};
+pub use handles::{RegistryCtl, Router, RouterHandle};

@@ -15,7 +15,9 @@ use std::time::Instant;
 use flowtilla_config::placements::GpuMode;
 
 use crate::core::state::Core;
-use crate::core::types::{Card, CardRow, Cards, Effect, ModelId, ReplicaId, Reply, SlotTarget, Views};
+use crate::core::types::{
+    Card, CardRow, Cards, Effect, ModelId, ModelStatus, ModelValue, ReplicaId, ReplicaState, Reply, SlotTarget, Views,
+};
 
 /// A read-only view (rules R2.9, R5): the rows the core can answer with, in one
 /// [`Effect::Reply`]. A read changes nothing, so no scheduling pass follows it
@@ -26,13 +28,99 @@ pub fn on_views(core: &mut Core, views: Views, _now: Instant) -> Vec<Effect> {
     let reply = match views {
         Views::Slots => Reply::Slots(slot_targets(core)),
         Views::Cards => Reply::Cards(card_rows(core)),
-        // The `/metrics` model statuses the page reads are deferred to task 6b
-        // with the rest of the page surface (`docs/plan.md` §6): the load
-        // percent is the engine's own (task 12d) and the statuses are computed
-        // with it, so the core answers a bare `Metrics` for now.
-        Views::Metrics => Reply::Metrics,
+        Views::Metrics => Reply::Metrics(model_statuses(core)),
     };
     vec![Effect::Reply(reply)]
+}
+
+/// The `/metrics` statuses the page reads (rule F3, the `Page` tests): one
+/// [`ModelStatus`] per registered model, in the books' order - the order the
+/// models registered in, since ids are never reused. The state word comes
+/// from the model's replicas (the lifecycle of `docs/design.md` §4.1), the
+/// error from `Core::errors` where the row would otherwise say `unloaded`
+/// (F3), and the held RAM from the states that stand asleep (R3.2). The load
+/// percent is the engine session's own measure (task 12d), so the core read
+/// answers `None` for it.
+fn model_statuses(core: &Core) -> Vec<ModelStatus> {
+    core.models
+        .iter()
+        .map(|(model, entry)| {
+            let (value, parked_mib) = model_value(core, *model);
+            ModelStatus {
+                name: entry.name.clone(),
+                // F3: the error travels with the row only while it says
+                // `failed`; a loaded or loading model has outlived it.
+                error: match value {
+                    ModelValue::Failed => core.errors.get(model).cloned(),
+                    ModelValue::Loaded
+                    | ModelValue::Unloaded
+                    | ModelValue::Loading
+                    | ModelValue::Parked
+                    | ModelValue::Asleep => None,
+                },
+                value,
+                progress_percent: None,
+                parked_mib,
+            }
+        })
+        .collect()
+}
+
+/// The state word of one model and the RAM its asleep states hold: the first
+/// of the readings that stands - a resident engine (loaded), a start or wake
+/// under way (loading), a copy in the cache (parked), an engine asleep outside
+/// it (asleep) - else unloaded, or failed where the model's last load failed
+/// and nothing has loaded since (F3). A park in flight still stands loaded:
+/// the engine is resident until the park ends (S7); a sleep in flight already
+/// reads asleep (E1).
+fn model_value(core: &Core, model: ModelId) -> (ModelValue, Option<u64>) {
+    let Some(entry) = core.models.get(&model) else {
+        return (ModelValue::Unloaded, None);
+    };
+    let mut parked_mib = 0_u64;
+    let mut asleep = false;
+    let mut parked = false;
+    let mut loading = false;
+    for replica in &entry.replicas {
+        let Some(replica) = core.replicas.get(replica) else {
+            continue;
+        };
+        match &replica.state {
+            ReplicaState::Resident { .. } | ReplicaState::Parking { .. } => return (ModelValue::Loaded, None),
+            ReplicaState::Loading { .. } | ReplicaState::Waking { .. } => loading = true,
+            ReplicaState::Parked { held_mib, .. } => {
+                parked = true;
+                parked_mib = parked_mib.saturating_add(*held_mib);
+            }
+            ReplicaState::Asleep { held_mib, .. } => {
+                asleep = true;
+                parked_mib = parked_mib.saturating_add(*held_mib);
+            }
+            // `Sleeping` is a sleep under way: the engine goes to sleep on
+            // this op's `OpDone` and the RAM it will hold is not measured yet -
+            // E1 reads it as the sleep state, never as loaded.
+            ReplicaState::Sleeping { .. } => asleep = true,
+            ReplicaState::Cold
+            | ReplicaState::Unloading { .. }
+            | ReplicaState::Exiting { .. }
+            | ReplicaState::Killing { .. }
+            | ReplicaState::Stuck { .. } => {}
+        }
+    }
+    if loading {
+        return (ModelValue::Loading, None);
+    }
+    if parked {
+        return (ModelValue::Parked, Some(parked_mib));
+    }
+    if asleep {
+        return (ModelValue::Asleep, Some(parked_mib));
+    }
+    if core.errors.contains_key(&model) {
+        (ModelValue::Failed, None)
+    } else {
+        (ModelValue::Unloaded, None)
+    }
 }
 
 /// The `/slots` snapshot: with the option on, for each resident in order,

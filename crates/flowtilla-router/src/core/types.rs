@@ -645,6 +645,72 @@ pub enum Views {
     Metrics,
 }
 
+/// Where one model's engine stands, as the `/metrics` page reads it (F3 and
+/// the replica lifecycle of `docs/design.md` §4.1): `loaded` while a replica
+/// serves, `loading` while one starts or wakes, `parked` asleep in the model
+/// cache, `asleep` outside it, `failed` with the last load error where the
+/// row would otherwise say `unloaded` (F3), and `unloaded` with nothing.
+///
+/// Python: the model row's `status["value"]` and the page's model state
+/// (`serve/service.py`, `serve/tests/test_router.py` `Page`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelValue {
+    /// A replica's engine is resident and serving (T12).
+    Loaded,
+    /// Nothing runs on it (F3: the row's plain state).
+    Unloaded,
+    /// The last load failed and nothing loaded since (F3: the row says
+    /// `failed` only where it would otherwise say `unloaded`).
+    Failed,
+    /// A load or a wake is under way (T13, R3.3).
+    Loading,
+    /// Every replica stands asleep in the model cache (R3.1).
+    Parked,
+    /// A replica stands asleep outside the cache: idle or externally (F10, E2).
+    Asleep,
+}
+
+impl ModelValue {
+    /// The word the Python's row and the page read.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Loaded => "loaded",
+            Self::Unloaded => "unloaded",
+            Self::Failed => "failed",
+            Self::Loading => "loading",
+            Self::Parked => "parked",
+            Self::Asleep => "asleep",
+        }
+    }
+}
+
+impl fmt::Display for ModelValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// One model's status as `GET /metrics` answers it and the page reads it
+/// (`docs/plan.md` §6 task 6b, rule F3): the name, the state word, the last
+/// load error where the state is `failed`, the load's progress percent and the
+/// RAM a parked state holds. Built by [`crate::views`] from the core's books.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelStatus {
+    /// The model's name, as the books and the page name it.
+    pub name: String,
+    /// Where its engine stands.
+    pub value: ModelValue,
+    /// The last load failure, kept while the row says `failed` (F3).
+    pub error: Option<String>,
+    /// The load's progress percent. The load percent is the engine session's
+    /// own measure (task 12d), so a core read answers `None` until it lands.
+    pub progress_percent: Option<u8>,
+    /// The MiB the parked state holds (R3.2's `held_mib`), summed over the
+    /// replicas; `None` where nothing stands asleep.
+    pub parked_mib: Option<u64>,
+}
+
 /// What a command's answer carries (T10, R2.5, R2.6, F10, E1, R2.9, R5).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Reply {
@@ -702,8 +768,9 @@ pub enum Reply {
     Cards(Vec<CardRow>),
     /// A `/slots` read: the replicas to ask, in resident order (R5.3).
     Slots(Vec<SlotTarget>),
-    /// A metrics or page read answered.
-    Metrics,
+    /// A metrics or page read answered (F3): one [`ModelStatus`] per
+    /// registered model, in the books' order.
+    Metrics(Vec<ModelStatus>),
     /// A stop answered (F11).
     Stopped,
     /// A command with no turn of its own was refused: a preload's `GpuBusy`
@@ -731,7 +798,7 @@ impl fmt::Display for Reply {
             Self::Slept { .. } => f.write_str("slept"),
             Self::Cards(rows) => write!(f, "{} cards", rows.len()),
             Self::Slots(rows) => write!(f, "{} slots", rows.len()),
-            Self::Metrics => f.write_str("metrics"),
+            Self::Metrics(rows) => write!(f, "{} model statuses", rows.len()),
             Self::Stopped => f.write_str("stopped"),
         }
     }

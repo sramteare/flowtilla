@@ -8,7 +8,7 @@ use super::body::{
     json_control_body, json_response, outcome_response, router_error_response, status_json,
 };
 use super::gates::post_gates;
-use super::{shown_model, Shared};
+use super::{await_name, shown_or_answer, Shared};
 
 /// The `OWN_PAGE_ROUTES` sentence of the sleep control (`serve/handler.py` 73-74).
 const SLEEP_WHAT: &str = "the model can be put to sleep or woken";
@@ -76,7 +76,7 @@ async fn sleep_control_route(shared: Shared, req: Request, wake: bool) -> Respon
         | Reply::Released { .. }
         | Reply::Cards(_)
         | Reply::Slots(_)
-        | Reply::Metrics
+        | Reply::Metrics(_)
         | Reply::Stopped => confused_reply("sleep control", &reply),
     }
 }
@@ -105,8 +105,9 @@ pub(crate) async fn load_route(State(shared): State<Shared>, req: Request) -> Re
     if let Err(deny) = drain_control_body(req).await {
         return deny;
     }
-    let Some(model) = shown_model(&shared.cfg) else {
-        return json_response(StatusCode::NOT_FOUND, &err_body_plain_not_found());
+    let model = match shown_or_answer(&shared) {
+        Ok(model) => model,
+        Err(answer) => return answer,
     };
     load_command(&shared, model, "load").await
 }
@@ -133,8 +134,9 @@ pub(crate) async fn unload_route(State(shared): State<Shared>, req: Request) -> 
     if let Err(deny) = drain_control_body(req).await {
         return deny;
     }
-    let Some(model) = shown_model(&shared.cfg) else {
-        return json_response(StatusCode::NOT_FOUND, &err_body_plain_not_found());
+    let model = match shown_or_answer(&shared) {
+        Ok(model) => model,
+        Err(answer) => return answer,
     };
     unload_command(&shared, model, false).await
 }
@@ -150,7 +152,7 @@ pub(crate) async fn v1_load(State(shared): State<Shared>, req: Request) -> Respo
         Ok(fields) => fields,
         Err(answer) => return answer,
     };
-    let model = match target_model(&shared, &fields) {
+    let model = match target_model(&shared, &fields).await {
         Target::Model(model) => model,
         Target::Missing(answer) => return answer,
     };
@@ -165,7 +167,7 @@ pub(crate) async fn v1_unload(State(shared): State<Shared>, req: Request) -> Res
         Ok(fields) => fields,
         Err(answer) => return answer,
     };
-    let model = match target_model(&shared, &fields) {
+    let model = match target_model(&shared, &fields).await {
         Target::Model(model) => model,
         Target::Missing(answer) => return answer,
     };
@@ -191,16 +193,19 @@ enum Target {
 
 /// The `{"model": ...}` name of a load/unload body: `router.service_for`
 /// answers a name nothing has - a non-string included - and the handler 404s
-/// (`serve/handler.py` 672-676). No name is the shown model (671).
-fn target_model(shared: &Shared, fields: &serde_json::Map<String, serde_json::Value>) -> Target {
+/// (`serve/handler.py` 672-676). No name is the shown model (671); with the
+/// start-up registry the name first waits out its slot, as Python's
+/// `await_model` before `service_for` (rule 12c), and no name with nothing
+/// shown is the start-up 503, not a 404 (rule R5.1).
+async fn target_model(shared: &Shared, fields: &serde_json::Map<String, serde_json::Value>) -> Target {
     match fields.get("model") {
-        None | Some(serde_json::Value::Null) => match shown_model(&shared.cfg) {
-            Some(model) => Target::Model(model),
-            None => Target::Missing(json_response(StatusCode::NOT_FOUND, &err_body_plain_not_found())),
+        None | Some(serde_json::Value::Null) => match shown_or_answer(shared) {
+            Ok(model) => Target::Model(model),
+            Err(answer) => Target::Missing(answer),
         },
-        Some(serde_json::Value::String(name)) => match shared.cfg.models.iter().find(|(_id, m)| m == name) {
-            Some((id, _)) => Target::Model(*id),
-            None => Target::Missing(json_response(StatusCode::NOT_FOUND, &err_body_plain_not_found())),
+        Some(serde_json::Value::String(name)) => match await_name(shared, name).await {
+            Ok(model) => Target::Model(model),
+            Err(answer) => Target::Missing(answer),
         },
         Some(_) => Target::Missing(json_response(StatusCode::NOT_FOUND, &err_body_plain_not_found())),
     }
@@ -228,7 +233,7 @@ async fn load_command(shared: &Shared, model: ModelId, route: &str) -> Response 
         | Reply::Slept { .. }
         | Reply::Cards(_)
         | Reply::Slots(_)
-        | Reply::Metrics
+        | Reply::Metrics(_)
         | Reply::Stopped => confused_reply(route, &reply),
     }
 }
@@ -275,7 +280,7 @@ async fn unload_command(shared: &Shared, model: ModelId, plain: bool) -> Respons
         | Reply::Slept { .. }
         | Reply::Cards(_)
         | Reply::Slots(_)
-        | Reply::Metrics
+        | Reply::Metrics(_)
         | Reply::Stopped => confused_reply("unload", &reply),
     }
 }
