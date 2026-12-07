@@ -91,9 +91,11 @@ pub(crate) enum ReplyOwner {
     /// A `Join`/`Preload`/`Load`: its reply answers the turn it carries, and
     /// a turn the core took stays keyed until its grant or failure.
     TurnBased(TurnId),
-    /// A `Reserve` (rule R2.5): its reply is answered by the hold it books
-    /// (`Reply::Reserved` names the hold, and a hold's `turn` is this
-    /// command's turn id), so it keys both ways.
+    /// A `Reserve` (rule R2.5): its awaited answers are routed by the holds
+    /// it books - `Reply::Reserved` names the hold, and the reply router keys
+    /// the holds of the pending reply to this command's turn when the command
+    /// ends (a hold's own `turn` is the preload turn the booking drew, which
+    /// no command waits on).
     Reserve(TurnId),
     /// A command whose reply carries no id at all: it belongs to the command
     /// the core is answering right now, and nothing later.
