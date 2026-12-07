@@ -37,7 +37,13 @@ fn round_trips(digits: &str, exp: i32, x: f64) -> bool {
 fn shortest(x: f64) -> (String, i32) {
     let (digits, exp) = split_sci(&format!("{x:e}"));
     if round_trips(&digits, exp, x) {
-        return (digits, exp);
+        // A 17-digit shortest form can sit exactly on a rounding tie, where Rust's `{e}` rounds the last
+        // digit up but Python's dtoa rounds it to even.  `{:.16e}` is fixed precision, correctly rounded.
+        return if digits.len() == 17 {
+            split_sci(&format!("{x:.16e}"))
+        } else {
+            (digits, exp)
+        };
     }
     let mut last = (String::from("0"), 0);
     for p in 0..=17usize {

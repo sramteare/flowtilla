@@ -6,8 +6,11 @@ hand-built case must notice it.  Per plant: keep the target file's text in
 memory, apply the plant, run `tools/check.sh --only test` and capture its exit
 code, write the original text back from memory (never from git), and report.
 
-A plant that PASSES (check.sh exits 0) is a hole in the test suite: the script
-prints `PASSED (bad)` for it and exits 1.
+A plant counts as caught only when the run FAILED A TEST: logs/check/test.log
+carries nextest's `FAIL [` marker and no compile error (`error[E`, `could not
+compile`).  A plant that PASSES is a hole in the test suite: the script prints
+`PASSED (bad)`.  A plant that does not compile proves nothing about the tests:
+the script prints `BROKEN (does not compile)`.  Either way it exits 1.
 
 usage: python3 crates/flowtilla-engine/tests/data/basalt/plants_la1_wire.py
 """
@@ -18,6 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[5]
 WIRE = ROOT / "crates/flowtilla-engine/src/basalt/wire.rs"
+TEST_LOG = ROOT / "logs/check/test.log"
 
 # (name, file, exact text to replace, replacement)
 PLANTS = [
@@ -59,36 +63,46 @@ PLANTS = [
 ]
 
 
-def run_plant(name: str, path: Path, old: str, new: str) -> int:
-    """Plant, run the tests, restore; the tests' exit code comes back."""
+def run_plant(name: str, path: Path, old: str, new: str) -> str:
+    """Plant, run the tests, restore; "caught", "passed" or "broken" comes back.
+
+    Caught means the run failed a TEST, not merely exited non-zero: a plant that
+    does not compile would fail the run too while proving nothing.
+    """
     text = path.read_text()
     count = text.count(old)
     if count != 1:
         sys.exit(f"plant {name}: pattern occurs {count} times in {path.name}, must be 1")
     path.write_text(text.replace(old, new))
     try:
-        proc = subprocess.run(
+        subprocess.run(
             [str(ROOT / "tools/check.sh"), "--only", "test"],
             cwd=ROOT,
             capture_output=True,
             text=True,
             check=False,
         )
-        return proc.returncode
+        log = TEST_LOG.read_text()
     finally:
         path.write_text(text)
+    if "error[E" in log or "could not compile" in log:
+        return "broken"
+    return "caught" if "FAIL [" in log else "passed"
 
 
 def main() -> int:
-    passed = 0
+    bad = 0
     for name, path, old, new in PLANTS:
-        rc = run_plant(name, path, old, new)
-        if rc == 0:
+        verdict = run_plant(name, path, old, new)
+        if verdict == "broken":
+            print(f"PLANT {name}: BROKEN (does not compile)")
+            bad += 1
+        elif verdict == "passed":
             print(f"PLANT {name}: PASSED (bad)")
-            passed += 1
+            bad += 1
         else:
             print(f"PLANT {name}: FAILED as expected")
-    return 1 if passed else 0
+    return 1 if bad else 0
 
 
 if __name__ == "__main__":

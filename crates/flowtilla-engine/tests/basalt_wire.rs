@@ -314,7 +314,7 @@ fn kinds_prompt_reads_batch_and_replies() {
     let got = parse("PMATCH 7 3:12 0:0");
     if let Pmatch { handle, pairs } = got {
         assert_eq!(handle, 7);
-        assert_eq!(pairs, vec![(3, 12), (0, 0)]);
+        assert_eq!(pairs, Some(vec![(3, 12), (0, 0)]));
     } else {
         panic!("got {got:?}");
     }
@@ -368,6 +368,24 @@ fn kinds_prompt_reads_batch_and_replies() {
             1 => assert!(matches!(got, Xmap(s) if s == line), "XMAP"),
             _ => assert!(matches!(got, Xgap(s) if s == line), "XGAP"),
         }
+    }
+}
+
+#[test]
+fn pmatch_a_malformed_pair_refuses_the_whole_line() {
+    // process.py:1925-1938 reads the pairs positionally, one per slot: skipping a malformed pair would shift
+    // the later slots, so any bad pair refuses the whole line.
+    if let Pmatch { handle, pairs } = parse("PMATCH 7 3:4 x 5:6") {
+        assert_eq!(handle, 7);
+        assert_eq!(pairs, None);
+    } else {
+        panic!("not a PMATCH line");
+    }
+    if let Pmatch { handle, pairs } = parse("PMATCH 7 3:4 5:6") {
+        assert_eq!(handle, 7);
+        assert_eq!(pairs, Some(vec![(3, 4), (5, 6)]));
+    } else {
+        panic!("not a PMATCH line");
     }
 }
 
@@ -487,6 +505,7 @@ fn gent_header_and_body() {
         keys: " top_p=0.9".into(),
         clip: true,
         plain: vec![(0, 5)],
+        cuts: vec![],
         body: b"hello".to_vec(),
     };
     let (head, body) = c.to_parts();
@@ -500,16 +519,28 @@ fn gent_header_and_body() {
         keys: String::new(),
         clip: false,
         plain: vec![],
+        cuts: vec![],
         body: "héllo".as_bytes().to_vec(),
     };
     assert_eq!(c.to_line(), "GENT 8 6\n");
     assert_eq!(c.to_parts().1.as_deref(), Some("héllo".as_bytes()));
+    // the ` cut=` word comes right after ` plain=`, only when there are cuts (prompt.py:91-95)
+    let c = Command::GenT {
+        max_new: 8,
+        keys: " top_p=0.9".into(),
+        clip: true,
+        plain: vec![(0, 5)],
+        cuts: vec![40, 80],
+        body: b"hello".to_vec(),
+    };
+    assert_eq!(c.to_line(), "GENT 8 top_p=0.9 clip=1 5 plain=0:5 cut=40,80\n");
 }
 
 #[test]
 fn prompt_and_prompti() {
     let c = Command::Prompt {
         plain: vec![(2, 4)],
+        cuts: vec![],
         body: b"abc".to_vec(),
     };
     assert_eq!(c.to_line(), "PROMPT 3 plain=2:4\n");
@@ -517,9 +548,27 @@ fn prompt_and_prompti() {
     assert_eq!(
         write(&Command::Prompt {
             plain: vec![],
+            cuts: vec![],
             body: vec![]
         }),
         "PROMPT 0\n"
+    );
+    // ` plain=` then ` cut=`, each only when non-empty (prompt.py:91-95); the n is the body's byte count
+    assert_eq!(
+        write(&Command::Prompt {
+            plain: vec![(0, 5)],
+            cuts: vec![40, 80],
+            body: b"hello".to_vec()
+        }),
+        "PROMPT 5 plain=0:5 cut=40,80\n"
+    );
+    assert_eq!(
+        write(&Command::Prompt {
+            plain: vec![],
+            cuts: vec![3],
+            body: b"hi".to_vec()
+        }),
+        "PROMPT 2 cut=3\n"
     );
     assert_eq!(
         write(&Command::PromptI {

@@ -53,3 +53,18 @@ fn case_count() {
     let doc = golden();
     assert_eq!(doc["cases"].as_array().unwrap().len(), 608);
 }
+
+/// Shortest forms that need all 17 significant digits and sit exactly on a rounding tie: Python's dtoa
+/// rounds the last digit to even, Rust's `{e}` rounds it up.  Each value is the Python `repr`.
+#[test]
+fn seventeen_digit_ties_round_to_even() {
+    for (bits, want) in [
+        (4_821_898_931_730_261_060u64, "235966564725026.12"),
+        (4_835_620_688_670_602_533, "1940472032357705.2"),
+        (4_835_109_893_643_702_129, "1812773275632604.2"),
+        (4_835_004_628_736_656_691, "1786457048871244.8"),
+        (4_836_172_441_580_186_577, "2078410259753716.2"),
+    ] {
+        assert_eq!(pyfmt::repr(f64::from_bits(bits)), want, "bits {bits}");
+    }
+}

@@ -200,10 +200,12 @@ pub enum EngineLine {
     },
     /// `PROMPT ERR <why>` (process.py:1899-1901).
     PromptErr(String),
-    /// `PMATCH <handle> <match>:<held> ...` (process.py:1910-1921).
+    /// `PMATCH <handle> <match>:<held> ...` (process.py:1910-1921).  The pairs are `Some` only when every one of
+    /// them is `int:int`: the engine reads them positionally, one per slot, so a malformed pair shifts the later
+    /// slots and the whole line is refused (`None`), as Python's `_meet` raises (process.py:1925-1938).
     Pmatch {
         handle: i64,
-        pairs: Vec<(i64, i64)>,
+        pairs: Option<Vec<(i64, i64)>>,
     },
     /// `VRAM k=v ...`: the expert cache's figures after a resize (process.py:844-852).
     Vram(Vec<(String, String)>),
@@ -337,13 +339,17 @@ fn parse_startup(s: &str) -> Option<EngineLine> {
         let f = fields(s);
         if let Some(handle) = f.get(1).copied().and_then(int) {
             let mut pairs = Vec::new();
+            let mut malformed = false;
             for w in &f[2..] {
                 if let Some((a, b)) = w.split_once(':') {
                     if let (Some(a), Some(b)) = (int(a), int(b)) {
                         pairs.push((a, b));
+                        continue;
                     }
                 }
+                malformed = true;
             }
+            let pairs = if malformed { None } else { Some(pairs) };
             return Some(EngineLine::Pmatch { handle, pairs });
         }
         return Some(EngineLine::Other(s.to_string()));
@@ -641,17 +647,26 @@ pub enum Command {
         embeddings: String,
         ids: Ids,
     },
-    /// `GENT <max_new><keys>[ clip=1] <nbytes>[ plain=a:b,...]` then the raw text on the next line
-    /// (process.py:2026-2027).  [`Command::to_parts`] returns the header and the bytes.
+    /// `GENT <max_new><keys>[ clip=1] <nbytes>[ plain=a:b,...][ cut=c,...]` then the raw text on the next line
+    /// (process.py:2026-2027, prompt.py:91-95).  [`Command::to_parts`] returns the header and the bytes.
     GenT {
         max_new: i64,
         keys: String,
         clip: bool,
         plain: Vec<(i64, i64)>,
+        /// The ` cut=c,...` word, written as given: the caller delivers the cuts as ascending, deduplicated byte
+        /// offsets (prompt.py:86-89).
+        cuts: Vec<i64>,
         body: Vec<u8>,
     },
-    /// `PROMPT <nbytes>[ plain=a:b,...]` then the raw text (process.py:1877-1878).
-    Prompt { plain: Vec<(i64, i64)>, body: Vec<u8> },
+    /// `PROMPT <nbytes>[ plain=a:b,...][ cut=c,...]` then the raw text (process.py:1877-1878, prompt.py:91-95).
+    Prompt {
+        plain: Vec<(i64, i64)>,
+        /// The ` cut=c,...` word, written as given: the caller delivers the cuts as ascending, deduplicated byte
+        /// offsets (prompt.py:86-89).
+        cuts: Vec<i64>,
+        body: Vec<u8>,
+    },
     /// `PROMPTI[ img] <ids>` (process.py:1880-1881).
     PromptI { ids: Vec<i64>, img: bool },
     /// `PMATCH <handle>` (process.py:1910).
@@ -741,11 +756,16 @@ impl Command {
                 keys,
                 clip,
                 plain,
+                cuts,
                 body,
-            } => (gent_head(*max_new, keys, *clip, plain, body.len()), Some(body.clone())),
-            Command::Prompt { plain, body } => {
-                (format!("PROMPT {}{}", body.len(), plain_key(plain)), Some(body.clone()))
-            }
+            } => (
+                gent_head(*max_new, keys, *clip, plain, cuts, body.len()),
+                Some(body.clone()),
+            ),
+            Command::Prompt { plain, cuts, body } => (
+                format!("PROMPT {}{}{}", body.len(), plain_key(plain), cut_key(cuts)),
+                Some(body.clone()),
+            ),
             Command::PromptI { ids, img } => (
                 format!(
                     "PROMPTI{} {}",
@@ -800,13 +820,7 @@ impl Command {
             Command::Stop => ("STOP".to_string(), None),
             Command::BStop { slot } => (format!("BSTOP {slot}"), None),
             Command::BYield { slot } => (format!("BYIELD {slot}"), None),
-            Command::Vram(mib) => (
-                match mib {
-                    None => "VRAM".to_string(),
-                    Some(m) => format!("VRAM {m}"),
-                },
-                None,
-            ),
+            Command::Vram(mib) => (vram_head(*mib), None),
             Command::Sleep => ("SLEEP".to_string(), None),
             Command::Wake => ("WAKE".to_string(), None),
             Command::Trace => ("TRACE".to_string(), None),
@@ -827,16 +841,25 @@ impl Command {
     }
 }
 
-/// `GENT <max_new><keys>[ clip=1] <nbytes>[ plain=a:b,...]`, the header of [`Command::GenT`]
+/// `VRAM[ <mib>]`, the head of [`Command::Vram`] (process.py:772).
+fn vram_head(mib: Option<i64>) -> String {
+    match mib {
+        None => "VRAM".to_string(),
+        Some(m) => format!("VRAM {m}"),
+    }
+}
+
+/// `GENT <max_new><keys>[ clip=1] <nbytes>[ plain=a:b,...][ cut=c,...]`, the header of [`Command::GenT`]
 /// (process.py:2026-2027).
-fn gent_head(max_new: i64, keys: &str, clip: bool, plain: &[(i64, i64)], nbytes: usize) -> String {
+fn gent_head(max_new: i64, keys: &str, clip: bool, plain: &[(i64, i64)], cuts: &[i64], nbytes: usize) -> String {
     format!(
-        "GENT {}{}{} {}{}",
+        "GENT {}{}{} {}{}{}",
         max_new,
         keys,
         if clip { " clip=1" } else { "" },
         nbytes,
-        plain_key(plain)
+        plain_key(plain),
+        cut_key(cuts)
     )
 }
 
@@ -853,7 +876,8 @@ fn bgeni_head(slot: i64, max_new: i64, keys: &str, more: bool, embeddings: &str,
     )
 }
 
-/// ` plain=a:b,...` of a text prompt's literal spans (process.py:1876, 2025), or nothing.
+/// ` plain=a:b,...` of a text prompt's literal spans (process.py:1876, 2025), or nothing.  The plain and cut
+/// words come in this order, as Python's `PromptText.header_words()` emits them (prompt.py:91-95).
 fn plain_key(plain: &[(i64, i64)]) -> String {
     if plain.is_empty() {
         return String::new();
@@ -866,6 +890,15 @@ fn plain_key(plain: &[(i64, i64)]) -> String {
             .collect::<Vec<_>>()
             .join(",")
     )
+}
+
+/// ` cut=c,...` of a text prompt's cut offsets (prompt.py:91-95), or nothing.  Written as given: the caller
+/// delivers them ascending and deduplicated, like Python's `PromptText.byte_cuts()` (prompt.py:86-89).
+fn cut_key(cuts: &[i64]) -> String {
+    if cuts.is_empty() {
+        return String::new();
+    }
+    format!(" cut={}", cuts.iter().map(i64::to_string).collect::<Vec<_>>().join(","))
 }
 
 /// The engine's `self.last` dict, as `_parse_done` writes it and `_bdone_last` updates it
