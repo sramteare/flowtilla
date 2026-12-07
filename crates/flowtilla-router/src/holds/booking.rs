@@ -95,17 +95,26 @@ pub(crate) fn reserve(core: &mut Core, reserve: &Reserve, now: Instant) -> Vec<E
         .copied()
         .filter(|card| !standing.contains(card))
         .collect();
+    // Steps 7-11 wait behind step 6 for a reserve that names a pid: the pid's
+    // reading cannot be had synchronously, so the booking is provisional (the
+    // hold is the reservation's standing record) and the answer is owed only
+    // when the reading arrives (R2.2's Rust shape: "`PidProbe` is an input").
+    // The provisional booking applies NONE of step 10's side effects: clearing
+    // `card_errors` and ending the picks over the fresh cards belong to the
+    // moment the booking actually stands (`pid_liveness`'s `step_ten`), exactly
+    // as Python clears them only inside the booking branch at L1000-1014, once
+    // `_holder_alive`, `other`, `stuck` and `clash` have all cleared. A reserve
+    // that named a pid but meets a held / stuck / clashing card is refused on
+    // the reading and must leave those cards' `last_error` and the picks over
+    // them untouched - all or nothing (the review's MEDIUM 4). The `held` /
+    // `held_pid` / `stuck` gates are re-checked on the reading in `pid_liveness`.
     if let Some(pid) = reserve.pid {
         if !fresh.is_empty() {
-            // Steps 7-11 wait behind step 6: park the booking (the hold is
-            // the reservation's standing record) and answer nothing yet. The
-            // reading step 6 waits for is the actor's to take (R2.2's Rust
-            // shape: "`PidProbe` is an input"), so the park ends with the ask.
-            let (id, stamped) = book(core, &fresh, name, Some(unverified(pid)), &covering, now);
+            let (id, stamped) = book(core, &fresh, name, Some(unverified(pid)), &covering, now, false);
             wait(core, reserve, id, stamped, &covering, name, now);
             return vec![probe(pid, now)];
         }
-        // A repeat books nothing and cannot park: it answers now, and its
+        // A pure repeat books nothing and cannot park: it answers now, and its
         // stamped pid is verified by the reading that follows.
     }
     // Step 7 (R2.2): the GPU control is held while a model is externally
@@ -144,15 +153,28 @@ pub(crate) fn reserve(core: &mut Core, reserve: &Reserve, now: Instant) -> Vec<E
         return refused(ReserveAnswer::Stuck(stuck));
     }
     if !fresh.is_empty() {
-        // Step 10: the hold, its preload turn, and the side effects; step 11
-        // then awaits (R2.5), answered here no earlier than a hold lands or
-        // the window runs out.
-        let (id, stamped) = book(core, &fresh, name, None, &covering, now);
+        // Step 10 (the pid-less path): the hold, its preload turn, and its
+        // side effects. The gates above have just cleared, so the booking
+        // applies the `card_errors` clear and the pick ends now - the Python
+        // does the same inside the booking branch (`serve/router.py` 1001-1014).
+        let (id, stamped) = book(core, &fresh, name, None, &covering, now, true);
         wait(core, reserve, id, stamped, &covering, name, now);
         return Vec::new();
     }
     // Step 11's repeat branch: every covering hold takes the pid, and the
-    // answer is ok when all of them are resident, pending otherwise.
+    // answer is ok when all of them are resident, pending otherwise. The
+    // reserve also starts watching the pid, as the Python's repeat does
+    // (`serve/router.py` 1023-1026: `hold.pid = pid` then `cv.notify_all()`
+    // "the idle worker starts watching the pid now"). Without the watch the
+    // stamped identity is never read - the holder beat only reports pids that
+    // are *gone* - so a booked/draining hold keeps `start_time_ticks` 0 and the
+    // drain gate (`schedule::hold_drain`, R2.2 step 6) refuses to drain it for
+    // ever, wedging its preload turn at the head of the queue. The probe makes
+    // the reading arrive and verify the stamp, which is what the gate waits
+    // for (the review's HIGH 2; the drain itself never gates on the pid, so an
+    // unreadable reading - see `actor::core_task::spawn_pid_probe` - also lets
+    // it through).
+    let watched = reserve.pid;
     if let Some(pid) = reserve.pid {
         for id in &covering {
             if let Some(hold) = core.holds.get_mut(id) {
@@ -168,10 +190,14 @@ pub(crate) fn reserve(core: &mut Core, reserve: &Reserve, now: Instant) -> Vec<E
     } else {
         ReserveAnswer::Pending
     };
-    vec![Effect::Reply(Reply::Reserved {
+    let mut effects = vec![Effect::Reply(Reply::Reserved {
         hold: covering.first().copied().unwrap_or(NO_HOLD),
         answer,
-    })]
+    })];
+    if let Some(pid) = watched {
+        effects.push(probe(pid, now));
+    }
+    effects
 }
 
 /// A pid liveness reading (rule R2.2 step 6, R2.7): the reserve that parked
@@ -392,6 +418,15 @@ fn probe(pid: u32, now: Instant) -> Effect {
 /// holds the stamp changed from carrying no pid - the ones a refusal takes back
 /// ([`unstamp`]); a cover that already carried the same unverified pid is not
 /// in it, because the booking changed nothing there (followups "14fix").
+///
+/// `apply_side_effects` gates the two effects the reservation owes the rest of
+/// the system - clearing `card_errors` and ending the picks over the fresh
+/// cards. They are applied only once the booking stands: for a pid-less reserve
+/// the synchronous gates have just cleared so the booking passes `true`, while a
+/// reserve that parked on a pid passes `false` and lets [`step_ten`] run them
+/// when the reading accepts it. A parked reserve that the reading then refuses is
+/// taken back whole (`unbook` + [`unstamp`]), so it must not have cleared or
+/// ended anything in the meantime (R2.2 all or nothing, the review's MEDIUM 4).
 fn book(
     core: &mut Core,
     fresh: &[Card],
@@ -399,12 +434,15 @@ fn book(
     pid: Option<PidIdentity>,
     covering: &[HoldId],
     now: Instant,
+    apply_side_effects: bool,
 ) -> (HoldId, Vec<HoldId>) {
     let id = core.next_hold();
     let model = core.next_model();
     let turn = core.next_turn();
-    for card in fresh {
-        core.card_errors.remove(card);
+    if apply_side_effects {
+        for card in fresh {
+            core.card_errors.remove(card);
+        }
     }
     core.turns.insert(
         turn,
@@ -459,7 +497,9 @@ fn book(
             }
         }
     }
-    end_picks(core, &fresh.iter().copied().collect());
+    if apply_side_effects {
+        end_picks(core, &fresh.iter().copied().collect());
+    }
     (id, stamped)
 }
 

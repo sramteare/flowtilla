@@ -584,8 +584,18 @@ impl Actor {
                 Some(Some(read)) => (true, read),
                 // The reader says the pid is gone.
                 Some(None) => (false, identity),
-                // No seam, no reading, or no time left: the unreadable pid.
-                None => (true, identity),
+                // No seam, no reading, or no time left: the unreadable pid. It
+                // is taken as alive (the Python's `OSError` arm), but it is not
+                // "none" either: it gets the unverifiable marker so the drain
+                // gate lets the hold through while it is still watched by pid
+                // (`holds::reap::UNVERIFIABLE_START`; the review's MEDIUM 3).
+                None => (
+                    true,
+                    PidIdentity {
+                        pid: identity.pid,
+                        start_time_ticks: crate::holds::UNVERIFIABLE_START,
+                    },
+                ),
             };
             let _ = tx.send(Event::PidLiveness {
                 identity: confirmed,
@@ -634,9 +644,14 @@ impl Actor {
                 };
                 // A start time that moved is another process in the same pid: the
                 // one the hold stamped is gone too (M2). An identity that was
-                // never read (`start_time_ticks` 0) matches any start time, as
+                // never read (`start_time_ticks` 0), and an unreadable one
+                // ([`crate::holds::reap::UNVERIFIABLE_START`]), match any start
+                // time - they are reaped only when the pid itself is gone, as
                 // `holds::reap::identity_matches` reads it.
-                if identity.start_time_ticks != 0 && found.start_time_ticks != identity.start_time_ticks {
+                if identity.start_time_ticks != 0
+                    && !crate::holds::is_unverifiable(identity.start_time_ticks)
+                    && found.start_time_ticks != identity.start_time_ticks
+                {
                     gone.push(identity);
                 }
             }
