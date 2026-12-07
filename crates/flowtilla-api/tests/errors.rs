@@ -7,8 +7,7 @@
 
 use flowtilla_api::errors::{engine_status_and_body, retry_after_secs, status_and_body};
 use flowtilla_engine::outcome::{EngineError, ShortCard};
-use flowtilla_router::bounds::RETRY_AFTER_S;
-use flowtilla_router::core::types::Outcome;
+use flowtilla_router::api::{Outcome, RETRY_AFTER_S};
 
 const HINT: &str = "; the next request restarts it";
 

@@ -1,7 +1,7 @@
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use flowtilla_router::core::types::{ModelId, Reply, SleepResult};
+use flowtilla_router::api::{ModelId, Reply, SleepResult};
 
 use super::body::{
     await_reply, confused_reply, control_body, drain_control_body, err_body, err_body_plain_not_found,
@@ -254,8 +254,8 @@ async fn unload_command(shared: &Shared, model: ModelId, plain: bool) -> Respons
     };
     match reply {
         Reply::Unloaded { ref result, .. } => match result {
-            flowtilla_router::core::types::OpResult::Done => status_json(StatusCode::OK, "unloaded"),
-            flowtilla_router::core::types::OpResult::Busy => {
+            flowtilla_router::api::OpResult::Done => status_json(StatusCode::OK, "unloaded"),
+            flowtilla_router::api::OpResult::Busy => {
                 if plain {
                     status_json(StatusCode::CONFLICT, "busy")
                 } else {
@@ -265,13 +265,13 @@ async fn unload_command(shared: &Shared, model: ModelId, plain: bool) -> Respons
                     )
                 }
             }
-            flowtilla_router::core::types::OpResult::NotLoaded => status_json(StatusCode::OK, "not loaded"),
-            flowtilla_router::core::types::OpResult::Unsupported => status_json(StatusCode::OK, "unsupported"),
-            flowtilla_router::core::types::OpResult::Parked { .. }
-            | flowtilla_router::core::types::OpResult::Loaded { .. }
-            | flowtilla_router::core::types::OpResult::EndedAsleep { .. }
-            | flowtilla_router::core::types::OpResult::Refused(_)
-            | flowtilla_router::core::types::OpResult::Already => confused_reply("unload", &reply),
+            flowtilla_router::api::OpResult::NotLoaded => status_json(StatusCode::OK, "not loaded"),
+            flowtilla_router::api::OpResult::Unsupported => status_json(StatusCode::OK, "unsupported"),
+            flowtilla_router::api::OpResult::Parked { .. }
+            | flowtilla_router::api::OpResult::Loaded { .. }
+            | flowtilla_router::api::OpResult::EndedAsleep { .. }
+            | flowtilla_router::api::OpResult::Refused(_)
+            | flowtilla_router::api::OpResult::Already => confused_reply("unload", &reply),
         },
         Reply::Error { error } | Reply::Failed { error, .. } => outcome_response(&error),
         Reply::Turn { .. }

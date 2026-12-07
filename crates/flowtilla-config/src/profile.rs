@@ -26,7 +26,7 @@ use crate::placements;
 /// of cards in the launch, decimal, and `{shares}` the per-card shares as a
 /// comma-separated list in the order of `{cards}`, each the shortest decimal of
 /// its `f64` — what a multi-card launch word needs (`--tensor-parallel-size
-/// {n_cards}`, `--tp {n_cards}`, `--tensor-split {shares}`). Any other `{...}`
+/// {n_cards}`, `--tp-size {n_cards}`, `--tensor-split {shares}`). Any other `{...}`
 /// in an argv or env word is a refusal.
 pub const PLACEHOLDERS: &[&str] = &[
     "model_path",

@@ -27,7 +27,7 @@ use std::time::Duration;
 
 use flowtilla_engine::fake::FakeBackend;
 use flowtilla_engine::fake_api::Gate;
-use flowtilla_router::actor::ReplicaBackend;
+use flowtilla_router::api::ReplicaBackend;
 use flowtilla_server::testing::{fake_backend, TestServer};
 use serde_json::{json, Value};
 

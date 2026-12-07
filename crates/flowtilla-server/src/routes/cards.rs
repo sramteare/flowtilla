@@ -6,7 +6,7 @@
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use flowtilla_router::core::types::{Reply, ReserveAnswer, Views};
+use flowtilla_router::api::{Reply, ReserveAnswer, Views};
 
 use super::body::{
     await_reply, card_numbers, confused_reply, err_body, json_control_body, json_response, outcome_response,

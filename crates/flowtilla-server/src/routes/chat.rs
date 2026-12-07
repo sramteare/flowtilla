@@ -42,8 +42,7 @@ use flowtilla_api::openai::{
 };
 use flowtilla_engine::generate::{FinishReason, GenEvent, GenRequest, GenStream, Lease};
 use flowtilla_engine::outcome::EngineError;
-use flowtilla_router::actor::{ReplyWaiter, RouterError, RouterHandle};
-use flowtilla_router::core::types::{Generation, ModelId, ReplicaId, Reply, TurnId};
+use flowtilla_router::api::{Generation, ModelId, ReplicaId, Reply, ReplyWaiter, RouterError, RouterHandle, TurnId};
 use futures_util::{Stream, TryStreamExt};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
