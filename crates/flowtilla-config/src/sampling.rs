@@ -28,28 +28,46 @@ pub enum SamplingValue {
     Whole(i128),
     /// `float`
     Decimal(f64),
+    /// `bool`: a switch whose wire text differs from a number's —
+    /// `relaxed_drafting: false` sends `relax=0` where the number `0` sends
+    /// `relax=0.0`, and `experimental_speed_projection` is sent only as a
+    /// bool (`cvec=0|1`) (`serve/engine/process.py`). A `Flag` comes only
+    /// from a JSON request: this crate's command-line parser never produces
+    /// one.
+    Flag(bool),
 }
 
 impl SamplingValue {
-    /// The value as a float (Python `float(v)`).
+    /// The value as a float (Python `float(v)`; a `Flag` is the bool-is-int
+    /// `1.0`/`0.0`, as `float(True)` is `1.0`).
     #[must_use]
     #[allow(clippy::cast_precision_loss)] // a seed beyond 2^53 loses its last digits as a float, as Python's `float(v)` does
     pub fn as_f64(self) -> f64 {
         match self {
             Self::Whole(v) => v as f64,
             Self::Decimal(v) => v,
+            Self::Flag(on) => {
+                if on {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
         }
     }
 
     /// The value as a whole number; a `float` counts as whole when it has no
-    /// fraction (Python `_whole`).
+    /// fraction (Python `_whole`). A `Flag` is not whole: `_whole` refuses a
+    /// bool as it refuses a string, so a `Flag` converts to no number here —
+    /// the bool-is-int reading lives in [`Self::as_f64`], where Python's
+    /// `float(v)` accepts the bool.
     #[must_use]
     #[allow(clippy::cast_possible_truncation)] // guarded whole and finite; the seed's range keeps it inside `i128`
     pub fn as_whole(self) -> Option<i128> {
         match self {
             Self::Whole(v) => Some(v),
             Self::Decimal(v) if v.is_finite() && v.fract() == 0.0 => Some(v as i128),
-            Self::Decimal(_) => None,
+            Self::Decimal(_) | Self::Flag(_) => None,
         }
     }
 }
@@ -487,11 +505,12 @@ pub fn check_launch_values(words: &[String]) -> Result<(), ConfigError> {
 }
 
 /// The value as the console and the refusals print it (Python `f"{v}"` and
-/// `repr`): a whole `float` keeps its `.0`.
+/// `repr`): a whole `float` keeps its `.0`, a `bool` prints `True`/`False`.
 fn value_text(value: SamplingValue) -> String {
     match value {
         SamplingValue::Whole(n) => n.to_string(),
         SamplingValue::Decimal(f) if f.is_finite() && f.fract() == 0.0 => format!("{f:.1}"),
         SamplingValue::Decimal(f) => f.to_string(),
+        SamplingValue::Flag(on) => (if on { "True" } else { "False" }).to_string(),
     }
 }

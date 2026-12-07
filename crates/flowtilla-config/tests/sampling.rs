@@ -82,7 +82,14 @@ fn merged_of(tag: &str, cli_words: &[&str], cfg: Option<&Value>) -> Result<cli::
 }
 
 fn parse_ok(tag: &str, cli_words: &[&str], cfg: Option<&Value>) -> cli::ModelSettings {
-    merged_of(tag, cli_words, cfg).unwrap_or_else(|e| panic!("expected {cli_words:?} to parse, refused: {e}"))
+    let a = merged_of(tag, cli_words, cfg).unwrap_or_else(|e| panic!("expected {cli_words:?} to parse, refused: {e}"));
+    assert!(
+        a.sampling_launch()
+            .iter()
+            .all(|(_, v)| !matches!(v, SamplingValue::Flag(_))),
+        "the command line and the config file never type a value as a Flag: only a JSON request does"
+    );
+    a
 }
 
 fn refuse(tag: &str, cli_words: &[&str], cfg: Option<&Value>) -> String {
