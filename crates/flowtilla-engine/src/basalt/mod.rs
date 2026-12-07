@@ -2,3 +2,4 @@
 //! binary's flag probes and its argv.
 
 pub mod probe;
+pub mod argv;
