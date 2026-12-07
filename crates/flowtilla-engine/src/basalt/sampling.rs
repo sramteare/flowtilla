@@ -5,7 +5,7 @@
 //! `projection_key` (process.py:1047-1050), `bias_key` (`serve/api/logit_bias.py:36-41`),
 //! `grammar_key`/`gprompt_key` (`serve/api/grammar.py:66-77`) and `logprobs_key`
 //! (`serve/api/logprobs.py:28-34`).  Floats go out as Python's `repr` writes them and
-//! `logit_bias` values as `%g`, both from [`pyfmt`](super::pyfmt).
+//! `logit_bias` values as `%g`, both from [`pyfmt`](flowtilla_models::pyfmt).
 //!
 //! The grammar arrives as the compact-JSON text `GenRequest.grammar` already carries —
 //! `json.dumps(spec, separators=(",", ":"))` — and [`grammar_key`] does to that text
@@ -22,7 +22,7 @@
 
 use std::fmt::Write;
 
-use super::pyfmt::{g, repr};
+use flowtilla_models::pyfmt::{g, repr};
 
 /// The penalty window of a request that sets a penalty but no `penalty_last_n` (process.py:191).
 pub const PENALTY_LAST_N_DEFAULT: i128 = 64;

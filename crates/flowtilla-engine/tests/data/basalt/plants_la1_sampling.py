@@ -18,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[5]
 SAMPLING = ROOT / "crates/flowtilla-engine/src/basalt/sampling.rs"
-PYFMT = ROOT / "crates/flowtilla-engine/src/basalt/pyfmt.rs"
+PYFMT = ROOT / "crates/flowtilla-models/src/pyfmt.rs"
 
 # (name, file, exact text to replace, replacement)
 PLANTS = [
