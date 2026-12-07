@@ -13,3 +13,4 @@ p1-3-fix1,qwen4-35b-a3b,high,fix,542,11 new,~14,y,0,0,0,1,1,0,n,"6 review items;
 p1-6a,qwen3.8-flash-next,default,port,305,29,~22,y,0,0,0,0,0,0,n,"affinity + error mapping; 24 plants; mutants found 2 gaps it fixed itself; no review yet"
 p1-5a,qwen4-35b-a3b,high,port,~700,12 (+5 rust, 10 deferred),~20,y,0,0,0,0,0,0,n,"grant/leave/turns; stopped and listed interface needs instead of editing shared files (followed brief)"
 p1-config-fix1,qwen3.8-flash-next,default,fix,648,~18 new,~30,y,0,0,0,1,1,0,y,"review items 1-6 done (11 plants); ended without final report; left mutants.out in tree (typos fail)"
+p1-11a1,qwen3.8-flash-next,default,port,158,9,~10,y,0,0,0,0,0,0,n,"ModelCache books; both trees compared; waits for M-A to merge"
