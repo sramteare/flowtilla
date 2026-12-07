@@ -172,6 +172,18 @@ pub fn idle_check(core: &mut Core, bounds: &IdleBounds, now: Instant) -> Vec<Eff
 /// a sleep transition claims the control, the model is externally asleep, a
 /// hold stands, or a turn of it runs or waits (rule T7's counters, the
 /// Python's `live_reqs or status.busy or status.queued`).
+///
+/// The running total is not the whole fifo: a preload or a `/v1/load` turn
+/// holds nothing (T1, F8) so it is counted nowhere, yet it runs on its engine,
+/// and the Python's idle `sleep` waits on the model's fifo all the same
+/// (`Service._take_turn`, `serve/service.py` L710-716; `Service.sleep` L846).
+/// Sleeping or unloading the engine under such a turn takes the replica out of
+/// `Resident` and leaves the turn unresident - the invariant
+/// `RunningTurnNotResident`. The turn's own end (`RequestEnded` or `Leave`)
+/// runs the pass, and the next idle round sleeps the model then; the same wait
+/// is `holds::drain::running_on` on the drain path, written inline here
+/// because the module layering (`tools/router-layers.toml`) forbids the
+/// `sleep -> holds` edge.
 fn idle_blocked(core: &Core, model: ModelId) -> bool {
     if core.stopping
         || core.swap.is_some()
@@ -190,6 +202,13 @@ fn idle_blocked(core: &Core, model: ModelId) -> bool {
         return true;
     }
     if core.running_by.get(&model).copied().unwrap_or_default() > 0 {
+        return true;
+    }
+    if core
+        .turns
+        .values()
+        .any(|entry| entry.model == model && matches!(entry.state, TurnState::Running { .. }))
+    {
         return true;
     }
     core.queue.iter().any(|turn| {

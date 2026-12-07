@@ -40,8 +40,12 @@
 use std::time::Duration;
 
 use flowtilla_hw::hardware::{CardReading, Snapshot};
-use flowtilla_router::core::state::Config;
-use flowtilla_router::core::types::{Effect, Event, OpKind, OpResult, Outcome, ReplicaState, Reply, TurnState};
+use flowtilla_router::core::invariants::{check, Violation};
+use flowtilla_router::core::state::{Config, Core};
+use flowtilla_router::core::types::{
+    Effect, Event, LoadKind, ModelId, Need, Op, OpId, OpKind, OpResult, Outcome, ReplicaId, ReplicaState, Reply, Swap,
+    SwapPhase, TurnId, TurnState,
+};
 use flowtilla_router::driver::Driver;
 
 mod common;
@@ -1180,5 +1184,734 @@ fn a_pool_cleanup_answering_busy_does_not_kill_the_replica_it_keeps() {
         "the model is kept counted once, at the end of `residents`"
     );
     assert_eq!(d.core().current, Some(p), "and it is current");
+    d.assert_invariants();
+}
+
+// ------------------------------------------------ a pool load that fails (P1, S1) ----
+//
+// The probe `zr_primary_pid_at_failure` (`logs/zz_pool_probe.rs`): a pool whose
+// second replica's load fails. S1's exception path ends the replicas that did
+// load with one graceful `Unload` each (`serve/router.py` L1515-1519,
+// `replica.swap_out()`), and the release that runs ahead of it
+// (`schedule::on_op_done`'s `release`) must not kill them first: a kill of a
+// loaded replica leaves the cleanup's `Busy` answer - which keeps a replica it
+// could not end `Resident` and `current` - standing on a process the router
+// already ended, so the next request is sent to a dead engine.
+//
+// What the Python does kill, the fix keeps killing: a start that hung, which
+// `ProcessEngine` kills so the turn is not held (`serve/engine/process.py`
+// L409-411), and an engine that survived its ending (`ProcessEngine.close`,
+// L2185-2213, whose `EngineStuck` is the replica's `Stuck`).
+
+/// A pool of `engines.len()` replicas, each on its own card, none loaded (P1):
+/// the fixture `PoolRouting.make_router` builds and `tests/pools.rs`'s `pool_on`
+/// stands up, over the cards the pool test above uses.
+fn pool_of(driver: &mut Driver, name: &str, engines: &[&str]) -> (ModelId, Vec<ReplicaId>) {
+    let model = driver.core().next_model();
+    let replicas: Vec<ReplicaId> = engines
+        .iter()
+        .enumerate()
+        .map(|(index, _)| {
+            let card = u32::try_from(index).expect("a small card");
+            cold_replica(driver.core_mut(), model, cards(&[card]))
+        })
+        .collect();
+    registered_model(driver.core_mut(), name, model, replicas.clone(), Vec::new());
+    driver.core_mut().models.get_mut(&model).expect("the model").pool = true;
+    (model, replicas)
+}
+
+/// Book `pid` as `replica`'s engine process (`Event::Spawned`, rule R1.2): the
+/// report must name the generation the replica's `Loading` state carries, so the
+/// helper reads it off the state instead of the test naming it.
+fn spawn_engine(driver: &mut Driver, replica: ReplicaId, pid: u32) {
+    let generation = match &driver.core().replicas[&replica].state {
+        ReplicaState::Loading { generation, .. } => *generation,
+        other @ (ReplicaState::Cold
+        | ReplicaState::Resident { .. }
+        | ReplicaState::Parked { .. }
+        | ReplicaState::Asleep { .. }
+        | ReplicaState::Waking { .. }
+        | ReplicaState::Parking { .. }
+        | ReplicaState::Sleeping { .. }
+        | ReplicaState::Unloading { .. }
+        | ReplicaState::Exiting { .. }
+        | ReplicaState::Killing { .. }
+        | ReplicaState::Stuck { .. }) => panic!("the replica is {other:?}, not loading"),
+    };
+    driver.step(Event::Spawned {
+        replica,
+        generation,
+        pids: vec![pid],
+    });
+}
+
+/// One replica of a pool load that ends well (S1 step 7, `serve/router.py`
+/// L1493-1496): its engine is spawned on `pid` and its claimed `Load` op is
+/// answered `Loaded`. The effects the answer carried are where the pool's next
+/// replica's load starts (`swap::finish_swap`).
+fn loads_well(driver: &mut Driver, replica: ReplicaId, op: OpId, pid: u32) -> Vec<Effect> {
+    spawn_engine(driver, replica, pid);
+    driver.complete_op(op, Ok(OpResult::Loaded { measured_mib: None }))
+}
+
+/// The `Unload` ops an effect list started, in order (P1: S1's exception path
+/// ends a pool's loaded replicas one op each).
+fn unload_ops(effects: &[Effect]) -> Vec<OpId> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::StartOp {
+                op,
+                kind: OpKind::Unload,
+                ..
+            } => Some(*op),
+            Effect::Reply(_)
+            | Effect::StartOp { .. }
+            | Effect::Kill { .. }
+            | Effect::PersistRamNeeds
+            | Effect::ReadRam
+            | Effect::PidProbe { .. }
+            | Effect::Log { .. } => None,
+        })
+        .collect()
+}
+
+/// The probe `zr_primary_pid_at_failure`: a two-replica pool whose second
+/// replica's load fails. The release that runs first kills no loaded replica -
+/// the primary is ended by the graceful `Unload` S1's exception path opens for
+/// it - and that ending answering `Busy` keeps the primary `Resident` and
+/// `current` on the process the router never ended, so the model's next request
+/// has a live engine to go to.
+#[test]
+fn a_pool_load_failure_does_not_kill_the_replica_that_loaded() {
+    let mut d = Driver::new(Config::default());
+    let (p, replicas) = pool_of(&mut d, "pool", &["A", "A replica"]);
+    let (primary, sibling) = (replicas[0], replicas[1]);
+
+    let mark = d.mark();
+    let turn = d.join(p);
+    let first = started_op_of(d.effects_since(mark), OpKind::Load).expect("the primary's load starts");
+    let after_first = loads_well(&mut d, primary, first, 7001);
+    assert!(
+        matches!(
+            d.core().replicas[&primary].state,
+            ReplicaState::Resident { pid: Some(7001), .. }
+        ),
+        "the primary loaded on its engine: {:?}",
+        d.core().replicas[&primary].state
+    );
+
+    let second = started_op_of(&after_first, OpKind::Load).expect("the sibling's load starts");
+    let failed = d.complete_op(second, Err(Outcome::EngineDied { message: "boom".into() }));
+    assert!(
+        killed(&failed).is_empty(),
+        "a failed pool load kills no replica that loaded (serve/router.py L1515-1519 ends it with \
+         `swap_out()`): {:?}",
+        killed(&failed)
+    );
+    assert_eq!(
+        started_ops(&failed),
+        vec![(primary, OpKind::Unload)],
+        "the replica that loaded is ended gracefully, one op of its own"
+    );
+    assert_eq!(
+        d.core().replicas[&sibling].state,
+        ReplicaState::Cold,
+        "the replica whose load failed never came up, so its claim goes back to Cold"
+    );
+
+    // The ending answers `Busy`: the engine could not be ended, so it stays the
+    // resident it is - on the process the router never ended.
+    let cleanup = started_op_of(&failed, OpKind::Unload).expect("the loaded replica is ended");
+    let answered = d.complete_op(cleanup, Ok(OpResult::Busy));
+    assert!(
+        !killed(&answered).contains(&7001),
+        "the cleanup that answered busy keeps a live engine: {answered:?}"
+    );
+    assert_eq!(
+        d.core().replicas[&primary].state,
+        ReplicaState::Resident {
+            placement: None,
+            generation: resident_generation(d.core(), primary),
+            pid: Some(7001),
+            draining: None,
+            drain_deadline: None,
+        },
+        "the kept replica stays Resident on the engine that was never killed"
+    );
+    assert_eq!(d.core().current, Some(p), "and the model may still run");
+    assert!(
+        matches!(d.core().turns[&turn].state, TurnState::Failed),
+        "F1's transaction ran once the cleanup answered"
+    );
+    d.assert_invariants();
+}
+
+/// The probe's other half: the same failure with the ending answering `Done`.
+/// The replica that loaded is down - `Cold`, and the model out of `residents` -
+/// and no pid of it was killed on the way there.
+#[test]
+fn a_pool_load_failure_leaves_the_loaded_replica_cold_when_its_ending_answers_done() {
+    let mut d = Driver::new(Config::default());
+    let (p, replicas) = pool_of(&mut d, "pool", &["A", "A replica"]);
+    let (primary, sibling) = (replicas[0], replicas[1]);
+
+    let mark = d.mark();
+    let turn = d.join(p);
+    let first = started_op_of(d.effects_since(mark), OpKind::Load).expect("the primary's load starts");
+    let after_first = loads_well(&mut d, primary, first, 7002);
+    let second = started_op_of(&after_first, OpKind::Load).expect("the sibling's load starts");
+    let failed = d.complete_op(second, Err(Outcome::EngineDied { message: "boom".into() }));
+    assert!(
+        killed(&failed).is_empty(),
+        "a failed pool load kills no replica that loaded (serve/router.py L1515-1519): {:?}",
+        killed(&failed)
+    );
+    assert_eq!(
+        d.core().replicas[&sibling].state,
+        ReplicaState::Cold,
+        "the replica whose load failed never came up, so its claim goes back to Cold"
+    );
+
+    let cleanup = started_op_of(&failed, OpKind::Unload).expect("the loaded replica is ended");
+    let answered = d.complete_op(cleanup, Ok(OpResult::Done));
+    assert!(
+        killed(&answered).is_empty(),
+        "an ending that ended it kills nothing: {answered:?}"
+    );
+    assert_eq!(
+        d.core().replicas[&primary].state,
+        ReplicaState::Cold,
+        "the replica whose ending answered well is down"
+    );
+    assert!(!d.core().residents.contains(&p), "and the model is not resident");
+    assert_eq!(d.core().current, None, "`current` is the last resident left");
+    assert!(d.core().swap.is_none(), "F1: the swap goes");
+    assert!(
+        matches!(d.core().turns[&turn].state, TurnState::Failed),
+        "the batch is failed once"
+    );
+    d.assert_invariants();
+}
+
+/// A three-replica variant where one replica's load is still in flight when the
+/// pool's load fails: the third replica's engine is up and its `Load` op is the
+/// one being abandoned, so that engine alone is killed - the two that loaded are
+/// ended by their own graceful `Unload`s and never killed. The Python kills a
+/// start that hung so the turn is not held (`serve/engine/process.py` L409-411),
+/// and the actor's report of one is an `EngineStuck`, which `swap::restart_load`
+/// does not retry (it retries an `EngineDied` alone).
+#[test]
+fn a_pool_load_failure_kills_only_the_load_it_abandoned() {
+    let mut d = Driver::new(Config::default());
+    let (p, replicas) = pool_of(&mut d, "pool", &["A", "A replica", "A replica two"]);
+    let (first_replica, second_replica, third) = (replicas[0], replicas[1], replicas[2]);
+
+    let mark = d.mark();
+    let turn = d.join(p);
+    let one = started_op_of(d.effects_since(mark), OpKind::Load).expect("the first replica loads");
+    let after_one = loads_well(&mut d, first_replica, one, 8001);
+    let two = started_op_of(&after_one, OpKind::Load).expect("the second replica loads");
+    let after_two = loads_well(&mut d, second_replica, two, 8002);
+    let three = started_op_of(&after_two, OpKind::Load).expect("the third replica loads");
+    spawn_engine(&mut d, third, 8003);
+    let failed = d.complete_op(
+        three,
+        Err(Outcome::EngineStuck {
+            message: "the start hung".into(),
+        }),
+    );
+
+    assert_eq!(
+        killed(&failed),
+        vec![8003],
+        "only the abandoned load's own engine is ended; the two that loaded are not \
+         (serve/router.py L1515-1519, serve/engine/process.py L409-411): {:?}",
+        killed(&failed)
+    );
+    assert_eq!(
+        unload_ops(&failed).len(),
+        2,
+        "S1's exception path ends each replica that loaded, one op each"
+    );
+    for op in unload_ops(&failed) {
+        let answered = d.complete_op(op, Ok(OpResult::Done));
+        assert!(
+            killed(&answered).is_empty(),
+            "an ending that ended it kills nothing: {answered:?}"
+        );
+    }
+    assert_eq!(
+        d.core().replicas[&first_replica].state,
+        ReplicaState::Cold,
+        "the first replica is down"
+    );
+    assert_eq!(
+        d.core().replicas[&second_replica].state,
+        ReplicaState::Cold,
+        "and so is the second"
+    );
+    assert!(
+        matches!(
+            d.core().replicas[&third].state,
+            ReplicaState::Stuck { pid, .. } if pid == 8003
+        ),
+        "the abandoned load's engine survived its start, so it is Stuck on it: {:?}",
+        d.core().replicas[&third].state
+    );
+    assert!(!d.core().residents.contains(&p), "the pool never became resident");
+    assert!(
+        matches!(d.core().turns[&turn].state, TurnState::Failed),
+        "the batch is failed once"
+    );
+    d.assert_invariants();
+}
+
+// ------------------------------------------- round 2: the three paths (a)(b)(c) ----
+//
+// The probes `probe_ram_refuse`, `probe_vram_give_up` and `probe_worker_error`
+// (`logs/zz_probe_poolkill.rs`): a pool whose primary loaded and whose sibling's
+// load ends badly on one of the three paths that reach the failure owner
+// without `on_op_done`'s Load-Err arm - the RAM refusal (`swap::refuse_load`),
+// the VRAM give-up (`vram::give_up`) and the worker error (`fail::worker_error`).
+// Round 1 stopped `end_placement` killing the replica that loaded, but those
+// paths never opened S1's exception path's graceful ends (`serve/router.py`
+// L1515-1519: every replica that loaded gets `swap_out()`), so the loaded
+// replica was orphaned: `Resident{pid}` while the model was in no `residents`,
+// `current` None, no swap and no op - the engine lived for ever and the pool's
+// next request stayed Queued behind a swap that could not open on a `Resident`
+// replica the books did not count. The fix makes the graceful end part of the
+// one cleanup owner: every replica of the failed target that is `Resident` gets
+// the same `Unload`, and the swap stays `Failing` until they answer, exactly as
+// the S1 exception path does.
+
+/// A machine reading for the pool fixtures: cards 0 and 1's free MiB and the
+/// machine's free RAM.
+fn machine(d: &Driver, card0_free: u64, card1_free: u64, ram_mib: u64) -> Snapshot {
+    let reading = |card: u32, free: u64| CardReading {
+        nvml_index: card,
+        cuda_index: Some(card),
+        total_mib: Some(40_960),
+        free_mib: Some(free),
+        processes: Some(Vec::new()),
+    };
+    Snapshot {
+        taken_at: d.now(),
+        cards: vec![reading(0, card0_free), reading(1, card1_free)],
+        available_ram_mib: Some(ram_mib),
+    }
+}
+
+/// The round-2 shape: a two-replica pool on cards 0 and 1, the turn that made
+/// it load, the primary's `Load` op started and its engine up on `pid`. The
+/// sibling's load has not started yet - what starts it is the failure's own
+/// trigger, which differs per path.
+fn pool_with_primary_up(d: &mut Driver, pid: u32) -> (ModelId, ReplicaId, ReplicaId, TurnId, OpId) {
+    let (p, replicas) = pool_of(d, "pool", &["A", "A replica"]);
+    let (primary, sibling) = (replicas[0], replicas[1]);
+    let mark = d.mark();
+    let turn = d.join(p);
+    let first = started_op_of(d.effects_since(mark), OpKind::Load).expect("the primary's load starts");
+    spawn_engine(d, primary, pid);
+    assert!(
+        matches!(d.core().replicas[&primary].state, ReplicaState::Loading { .. }),
+        "the primary's load is in flight: {:?}",
+        d.core().replicas[&primary].state
+    );
+    (p, primary, sibling, turn, first)
+}
+
+/// The failure ran: nothing of the replica that loaded was killed - S1's
+/// exception path ends it with `swap_out()` (`serve/router.py` L1515-1519),
+/// never a kill - and the graceful `Unload` is open for it, one op of its own.
+fn the_failure_left_a_graceful_end(failure: &[Effect], primary: ReplicaId, pid: u32) {
+    assert!(
+        !killed(failure).contains(&pid),
+        "the failure kills no replica that loaded: {:?}",
+        killed(failure)
+    );
+    assert_eq!(
+        started_ops(failure),
+        vec![(primary, OpKind::Unload)],
+        "the replica that loaded is ended gracefully, one op of its own"
+    );
+}
+
+/// The graceful end's two answers, the way the S1 exception path's own cleanup
+/// answers them (round 1's tests): `Done` ends the replica - `Cold`, the model
+/// out of `residents` - and the pool's next request starts a load instead of
+/// hanging Queued behind the swap the orphaned replica could never open; `Busy`
+/// keeps it - `Resident` on the engine the router never ended, the model
+/// `current` and counted once, its batch failed once (`serve/router.py`
+/// L1518-1522).
+fn the_graceful_end_answered(
+    d: &mut Driver,
+    failure: &[Effect],
+    answer: OpResult,
+    model: ModelId,
+    primary: ReplicaId,
+    pid: u32,
+    turn: TurnId,
+) {
+    let cleanup = started_op_of(failure, OpKind::Unload).expect("the loaded replica is ended");
+    let done = matches!(answer, OpResult::Done);
+    let answered = d.complete_op(cleanup, Ok(answer));
+    if done {
+        assert!(
+            killed(&answered).is_empty(),
+            "an ending that ended it kills nothing: {answered:?}"
+        );
+        assert_eq!(
+            d.core().replicas[&primary].state,
+            ReplicaState::Cold,
+            "the replica whose ending answered well is down"
+        );
+        assert!(!d.core().residents.contains(&model), "and the model is not resident");
+        // The probes showed the orphan's next request stuck Queued: the swap
+        // could not open on a `Resident` replica the books did not count.
+        let mark = d.mark();
+        let _retry = d.join(model);
+        assert!(
+            started_op_of(d.effects_since(mark), OpKind::Load).is_some(),
+            "the next request for the pool starts a load instead of hanging Queued"
+        );
+    } else {
+        assert!(
+            !killed(&answered).contains(&pid),
+            "the cleanup that answered busy keeps a live engine: {answered:?}"
+        );
+        assert!(
+            matches!(
+                d.core().replicas[&primary].state,
+                ReplicaState::Resident { pid: at, .. } if at == Some(pid)
+            ),
+            "the kept replica stays Resident on the engine that was never killed: {:?}",
+            d.core().replicas[&primary].state
+        );
+        assert_eq!(d.core().current, Some(model), "and the model may still run");
+        assert_eq!(
+            d.core().residents.iter().filter(|m| **m == model).count(),
+            1,
+            "the model is kept counted once, at the end of `residents`"
+        );
+        assert!(
+            matches!(d.core().turns[&turn].state, TurnState::Failed),
+            "F1's transaction ran once the cleanup answered"
+        );
+    }
+    d.assert_invariants();
+}
+
+/// Round 2 item (a) (probe `probe_ram_refuse`): the RAM refusal at S1 step 7
+/// (`swap::refuse_load`) reaches the failure owner through `fail_end`, and the
+/// replica that loaded gets S1's exception path's graceful end like every other
+/// path's - not a kill and not an orphan.
+#[test]
+fn a_ram_refusal_ends_the_replica_that_loaded_with_a_graceful_unload() {
+    for answer in [OpResult::Done, OpResult::Busy] {
+        let mut d = Driver::new(Config {
+            ram_floor_mib: 0,
+            ..Config::default()
+        });
+        let (p, primary, sibling, turn, first) = pool_with_primary_up(&mut d, 7001);
+        // The sibling's need is measured and the machine's RAM falls while the
+        // primary's load is in flight: the sibling's load is refused inside the
+        // primary's answer (S1 step 7 loads one replica at a time).
+        d.core_mut().replicas.get_mut(&sibling).expect("the sibling").ram_need = Need::Scalar(20_000);
+        let short = machine(&d, 40_000, 40_000, 1_000);
+        d.step(Event::Hw(short));
+        let failure = d.complete_op(first, Ok(OpResult::Loaded { measured_mib: None }));
+        the_failure_left_a_graceful_end(&failure, primary, 7001);
+        assert_eq!(
+            d.core().replicas[&sibling].state,
+            ReplicaState::Cold,
+            "the refused load's claim goes back to Cold"
+        );
+        // The machine has room again for the retry the `Done` answer leaves.
+        let roomy = machine(&d, 40_000, 40_000, 65_536);
+        d.step(Event::Hw(roomy));
+        the_graceful_end_answered(&mut d, &failure, answer, p, primary, 7001, turn);
+    }
+}
+
+/// Round 2 item (b) (probe `probe_vram_give_up`): the VRAM give-up
+/// (`vram::give_up`, the bounded wait's refusal) reaches the failure owner
+/// through `fail_end`, and the replica that loaded gets the graceful end.
+#[test]
+fn a_vram_give_up_ends_the_replica_that_loaded_with_a_graceful_unload() {
+    for answer in [OpResult::Done, OpResult::Busy] {
+        let mut d = Driver::new(Config {
+            min_free_vram_mib: 10_000,
+            ..Config::default()
+        });
+        // Card 0 has the room, card 1 does not: the primary loads, the sibling's
+        // load is held by the VRAM gate and gives up when the bound runs out.
+        let tight = machine(&d, 40_000, 1_000, 65_536);
+        d.step(Event::Hw(tight));
+        let (p, primary, sibling, turn, first) = pool_with_primary_up(&mut d, 7001);
+        let _held = d.complete_op(first, Ok(OpResult::Loaded { measured_mib: None }));
+        let failure = d.advance(Duration::from_secs(16));
+        the_failure_left_a_graceful_end(&failure, primary, 7001);
+        assert_eq!(
+            d.core().replicas[&sibling].state,
+            ReplicaState::Cold,
+            "the given-up load's claim goes back to Cold"
+        );
+        the_graceful_end_answered(&mut d, &failure, answer, p, primary, 7001, turn);
+    }
+}
+
+/// Round 2 item (c) (probe `probe_worker_error`): the worker error
+/// (`fail::worker_error` -> `release`) reaches the failure owner, and the
+/// replica that loaded gets the graceful end - the abandoned load's own engine
+/// is still killed (it survived its start, `ProcessEngine.close` L2185-2213),
+/// the loaded one is ended, not killed.
+#[test]
+fn a_worker_error_ends_the_replica_that_loaded_with_a_graceful_unload() {
+    for answer in [OpResult::Done, OpResult::Busy] {
+        let mut d = Driver::new(Config::default());
+        let (p, primary, sibling, turn, first) = pool_with_primary_up(&mut d, 7001);
+        let after_first = d.complete_op(first, Ok(OpResult::Loaded { measured_mib: None }));
+        let _second = started_op_of(&after_first, OpKind::Load).expect("the sibling's load starts");
+        spawn_engine(&mut d, sibling, 7002);
+        let error = Outcome::EngineDied {
+            message: "the pass fell".into(),
+        };
+        let now = d.now();
+        let failure = flowtilla_router::schedule::on_worker_error(d.core_mut(), Some(p), &error, now);
+        the_failure_left_a_graceful_end(&failure, primary, 7001);
+        assert!(
+            matches!(
+                d.core().replicas[&sibling].state,
+                ReplicaState::Stuck { pid, .. } if pid == 7002
+            ),
+            "the abandoned load's engine survived its start, so it is Stuck on it: {:?}",
+            d.core().replicas[&sibling].state
+        );
+        the_graceful_end_answered(&mut d, &failure, answer, p, primary, 7001, turn);
+    }
+}
+
+/// Round 2 item 2 (LOW, invariant): a `Resident` replica belongs to a model in
+/// `core.residents`, unless a swap or an op accounts for it. The round-1 orphan
+/// is exactly the state it refuses: the primary's engine up on 7001 while the
+/// pool is in no `residents`, no swap, no `current` and no op - the shape the
+/// three paths above left behind before the fix (the probes
+/// `logs/zz_probe_poolkill.rs` printed). With the item-1 fix planted out - the
+/// graceful ends removed from the failure owner - the invariant fires on that
+/// state inside every step that produces it
+/// (`logs/tmp/mutate-poolkill.sh`'s invariant plant).
+///
+/// The states that account for a `Resident` replica outside `residents`, and why
+/// (the checker's allowances): a model that stands on several engines only - the
+/// pool's shape (P1), the one S1 step 7 loads one replica at a time, so a
+/// replica that loaded mid-load is `Resident` while its model is not yet counted
+/// (T13 step 9 counts it with the last answer) - and within that shape, a swap
+/// under way for the model or an op any of its replicas carries, a load or an
+/// ending in flight moving the model's books with its answer. A single-engine
+/// model's engine only reaches `Resident` through a load that counts the model,
+/// so the check has nothing to read there (the `views` and `grant` fixtures hand
+/// one up on a single-engine model; they stay green).
+#[test]
+fn an_orphan_resident_replica_is_a_violation() {
+    let mut core = Core::new(Config::default());
+    let model = core.next_model();
+    let primary = cold_replica(&mut core, model, cards(&[0]));
+    let sibling = cold_replica(&mut core, model, cards(&[1]));
+    registered_model(&mut core, "pool", model, vec![primary, sibling], Vec::new());
+    core.models.get_mut(&model).expect("the pool").pool = true;
+    let generation = core.next_generation();
+    core.replicas.get_mut(&primary).expect("the replica").state = ReplicaState::Resident {
+        placement: None,
+        generation,
+        pid: Some(7001),
+        draining: None,
+        drain_deadline: None,
+    };
+    // The round-1 orphan: the engine is up, the model is counted nowhere.
+    assert_eq!(
+        check(&core),
+        Err(Violation::OrphanResident {
+            replica: primary,
+            model
+        })
+    );
+    // The pool mid-load (S1 step 7): the primary loaded, the sibling's load is
+    // in flight under the swap - the swap's record accounts for the primary
+    // while the model is not yet counted, so the checker must not fire here.
+    let op = core.next_op();
+    core.replicas.get_mut(&sibling).expect("the sibling").state = ReplicaState::Loading {
+        op,
+        placement: None,
+        generation: core.next_generation(),
+        pid: None,
+        kind: LoadKind::Weights,
+    };
+    core.ops.insert(
+        op,
+        Op {
+            target: sibling,
+            kind: OpKind::Load,
+            deadline: std::time::Instant::now() + Duration::from_secs(60),
+        },
+    );
+    core.swap = Some(Swap {
+        op: Some(op),
+        target: model,
+        from: None,
+        olds: Vec::new(),
+        phase: SwapPhase::Loading,
+        since: std::time::Instant::now(),
+        waiting: 0,
+        waking: Vec::new(),
+    });
+    assert_eq!(check(&core), Ok(()));
+}
+
+/// Step-in (Claude), after the round-2 check's MEDIUM 1 (probe
+/// `probe_worker_error_double_fail_and_late_turn`): F5's guard fails the head's
+/// batch at once (`serve/router.py` L1416-1440 fails only the batch it handled).
+/// The graceful end it opens must not fail the model's turns a second time when
+/// it answers: a request that joined after the error is not refused - on `Busy`
+/// the pool is resident and current and serves it; on `Done` it waits for the
+/// next load.
+#[test]
+fn a_worker_error_fails_its_batch_once_and_spares_a_later_request() {
+    for answer in [OpResult::Done, OpResult::Busy] {
+        let mut d = Driver::new(Config::default());
+        let (p, _primary, sibling, turn, first) = pool_with_primary_up(&mut d, 7001);
+        let after_first = d.complete_op(first, Ok(OpResult::Loaded { measured_mib: None }));
+        let _second = started_op_of(&after_first, OpKind::Load).expect("the sibling's load starts");
+        spawn_engine(&mut d, sibling, 7002);
+        let error = Outcome::EngineDied {
+            message: "the pass fell".into(),
+        };
+        let now = d.now();
+        let failure = flowtilla_router::schedule::on_worker_error(d.core_mut(), Some(p), &error, now);
+        let at_error = failed_turns(&failure).iter().filter(|(one, _)| *one == turn).count();
+        assert_eq!(at_error, 1, "F5 fails the head's batch at once, once");
+        let later = d.join(p);
+        let cleanup = started_op_of(&failure, OpKind::Unload).expect("the graceful end of the primary");
+        let answered = d.complete_op(cleanup, Ok(answer.clone()));
+        assert!(
+            failed_turns(&answered)
+                .iter()
+                .all(|(one, _)| *one != turn && *one != later),
+            "{answer:?}: the answer fails neither the batch again nor the request that joined after the error: {:?}",
+            failed_turns(&answered)
+        );
+        assert!(
+            !matches!(
+                d.core().turns.get(&later).map(|entry| &entry.state),
+                Some(TurnState::Failed)
+            ),
+            "{answer:?}: the later request is not refused: {:?}",
+            d.core().turns.get(&later).map(|entry| &entry.state)
+        );
+        // The failed swap is over; on `Done` the later request may already have
+        // opened the next one (a fresh load), never a `Failing` one.
+        assert!(
+            !d.core()
+                .swap
+                .as_ref()
+                .is_some_and(|swap| matches!(swap.phase, SwapPhase::Failing { .. })),
+            "{answer:?}: the failed swap is over: {:?}",
+            d.core().swap.as_ref().map(|swap| &swap.phase)
+        );
+        d.assert_invariants();
+    }
+}
+
+/// Step-in (Claude), after the round-2 check's MEDIUM 2 (probe
+/// `probe_worker_error_during_cleanup`): a worker error that lands while a
+/// failed swap's graceful end is in flight leaves that cleanup alone. It neither
+/// kills the replica being ended nor clears the swap the end's answer folds into
+/// (which left the op to no fold and broke `OpDeadlineMissing`, then panicked on
+/// the answer).
+#[test]
+fn a_worker_error_during_a_cleanup_leaves_the_cleanup_alone() {
+    for answer in [OpResult::Done, OpResult::Busy] {
+        let mut d = Driver::new(Config {
+            ram_floor_mib: 0,
+            ..Config::default()
+        });
+        let (p, primary, sibling, turn, first) = pool_with_primary_up(&mut d, 7001);
+        d.core_mut().replicas.get_mut(&sibling).expect("the sibling").ram_need = Need::Scalar(20_000);
+        let short = machine(&d, 40_000, 40_000, 1_000);
+        d.step(Event::Hw(short));
+        let failure = d.complete_op(first, Ok(OpResult::Loaded { measured_mib: None }));
+        let cleanup = started_op_of(&failure, OpKind::Unload).expect("the graceful end of the primary");
+        let now = d.now();
+        let error = Outcome::EngineDied { message: "x".into() };
+        let during = flowtilla_router::schedule::on_worker_error(d.core_mut(), Some(p), &error, now);
+        assert!(
+            !killed(&during).contains(&7001),
+            "the error does not kill the replica its cleanup is ending: {:?}",
+            killed(&during)
+        );
+        assert!(d.core().swap.is_some(), "the cleanup's swap stands for its fold");
+        assert_eq!(check(d.core()), Ok(()), "no op is left without its record");
+        let answered = d.complete_op(cleanup, Ok(answer.clone()));
+        let fails = failed_turns(&failure)
+            .iter()
+            .chain(failed_turns(&during).iter())
+            .chain(failed_turns(&answered).iter())
+            .filter(|(one, _)| *one == turn)
+            .count();
+        assert_eq!(fails, 1, "{answer:?}: the batch is failed once in all");
+        assert!(d.core().swap.is_none(), "{answer:?}: the fold ends the swap");
+        if answer == OpResult::Busy {
+            assert!(
+                matches!(d.core().replicas[&primary].state, ReplicaState::Resident { .. }),
+                "Busy keeps the primary serving"
+            );
+        }
+        d.assert_invariants();
+    }
+}
+
+/// Step-in review's HIGH (probe `probe_a_pool_first_load_fails`): a pool whose
+/// first load fails before any replica loaded has nothing to end gracefully, so
+/// its failure is F1's at once - the batch failed once and the swap cleared - and
+/// the router is not left with a `Failing` swap no op will ever fold.
+#[test]
+fn a_pool_whose_first_load_fails_fails_its_batch_and_clears_the_swap() {
+    let mut d = Driver::new(Config::default());
+    let (p, _primary, _sibling, turn, first) = pool_with_primary_up(&mut d, 7001);
+    let failure = d.complete_op(first, Err(Outcome::EngineStuck { message: "boom".into() }));
+    assert_eq!(
+        failed_turns(&failure).iter().filter(|(one, _)| *one == turn).count(),
+        1,
+        "the batch is failed once at the load's failure"
+    );
+    assert!(d.core().swap.is_none(), "no swap is left standing: {:?}", d.core().swap);
+    // A worker error afterwards finds no cleanup to leave alone; the later
+    // request waits in the queue (the primary is Stuck and the worker backs
+    // off), never behind a `Failing` swap no op will fold.
+    let now = d.now();
+    let _ = flowtilla_router::schedule::on_worker_error(
+        d.core_mut(),
+        Some(p),
+        &Outcome::EngineDied { message: "w".into() },
+        now,
+    );
+    let later = d.join(p);
+    let _ = d.advance(Duration::from_secs(5));
+    assert!(
+        !d.core()
+            .swap
+            .as_ref()
+            .is_some_and(|swap| matches!(swap.phase, SwapPhase::Failing { .. })),
+        "no Failing swap stands with nothing in flight: {:?}",
+        d.core().swap
+    );
+    assert!(
+        matches!(
+            d.core().turns.get(&later).map(|entry| &entry.state),
+            Some(TurnState::Queued { .. })
+        ),
+        "the later request waits for its load, it is not refused"
+    );
     d.assert_invariants();
 }

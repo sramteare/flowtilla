@@ -939,6 +939,7 @@ fn m9_a_pending_reserve_whose_holds_are_gone_is_a_violation() {
             cards: vec![0],
             holder: "alice".to_string(),
             deadline: Instant::now(),
+            stamped: vec![],
         },
     );
     core.holds.remove(&id);

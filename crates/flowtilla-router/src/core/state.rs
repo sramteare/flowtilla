@@ -264,6 +264,12 @@ pub struct PendingReply {
     pub holder: String,
     /// When it answers `pending` (R2.5, `HOLD_ANSWER_S`).
     pub deadline: Instant,
+    /// The covering holds the booking stamped: the ones its stamp changed from
+    /// carrying no pid of its own (R2.2 step 10, the fuzz's FIX-14). A refusal
+    /// takes exactly these back - and only these: a covering hold that already
+    /// carried the same unverified pid before the booking, or another holder's,
+    /// keeps the pid it carried (followups "14fix").
+    pub stamped: Vec<HoldId>,
 }
 
 /// A card's free VRAM, kept for `FREE_CACHE_S` (R1.3).
