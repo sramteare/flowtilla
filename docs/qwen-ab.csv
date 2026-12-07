@@ -51,3 +51,4 @@ p1-RA,qwen4-35b-a3b,high,fix,44,3,~8,y,0,0,0,0,0,0,n,"Retry-After on the wire + 
 p1-6b2,qwen4-35b-a3b,high,new,561,12,~40 (2 runs),y,0,0,0,1,0,0,y,"chat+SSE; first run read 250 KB and wrote nothing (2nd time); continued with write-first order, then clean"
 p1-15d,qwen3.8-flash-next,default,port,998,16,~45,y,0,0,0,0,0,0,n,"16 audit ports; scratch mutation script in python (logs/tmp only)"
 p1-6b3,qwen4-35b-a3b,high,port,~620,7,~20 (2 runs),y,0,0,1,0,1,0,n,"HTTP parity ports; added before_load against a plan non-goal (brief-caused: I passed the audit item on), removed in round 2"
+p1-14,qwen3.8-flash-next,default,new,~1500,2,~55,y,0,0,0,1,0,0,n,"fuzz; found 2 real bugs (fixed 1 with regression test, reported 1); broad clippy allow list; thin final report"
