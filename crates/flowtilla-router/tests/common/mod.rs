@@ -3,7 +3,7 @@
 // Each test binary gets its own copy of this module and uses a part of it.
 // `cards` wraps a `BTreeSet` in the `Cards` option S6 reads, as the hold tests'
 // own copies of it do; the rest of the fixtures are read by one binary each.
-#![allow(dead_code, clippy::unnecessary_wraps)]
+#![allow(dead_code, clippy::expect_used, clippy::unnecessary_wraps)]
 
 use std::collections::BTreeSet;
 use std::time::Duration;

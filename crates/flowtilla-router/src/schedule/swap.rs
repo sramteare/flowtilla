@@ -750,7 +750,19 @@ pub(crate) fn start_swap(core: &mut Core, head: ModelId, now: Instant, effects: 
     // `holds`' booking queues its preload turn (R2.3) before the drain (task
     // 9b) has given it an engine, so no swap opens and the turn waits in the
     // queue rather than opening a load nothing can run.
-    if !core.residents.contains(&head) && first_replica(core, head).is_none() {
+    if !core.residents.contains(&head)
+        && !core.models.get(&head).is_some_and(|entry| {
+            entry.replicas.iter().any(|replica| {
+                core.replicas.get(replica).is_some_and(|replica| {
+                    replica.model == head
+                        && matches!(
+                            replica.state,
+                            ReplicaState::Cold | ReplicaState::Parked { .. } | ReplicaState::Asleep { .. }
+                        )
+                })
+            })
+        })
+    {
         return;
     }
     let has_olds = !olds.is_empty();
