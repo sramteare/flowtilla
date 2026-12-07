@@ -1,0 +1,4 @@
+# unverified: from docs/code
+# source: sglang python/sglang/srt/entrypoints/http_server.py:772-774 (30fd0df) health_generate; gracefully_exit -> 503
+status: 503
+

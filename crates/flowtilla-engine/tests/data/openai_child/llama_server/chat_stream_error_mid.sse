@@ -1,5 +1,5 @@
 # unverified: from docs/code
-# source: llama.cpp tools/server/README.md (/v1/chat/completions stream=true: an error event on the stream; no [DONE] follows it)
+# source: llama.cpp tools/server/server-context.cpp:5582-5586 + server-common.cpp:1827 format_oai_sse(json{{"error",res_json}}) (b1b770d90); no [DONE] after the error
 status: 200
 header: Content-Type: text/event-stream
 
@@ -7,5 +7,5 @@ data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"
 
 data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"model.gguf","choices":[{"index":0,"delta":{"content":"lo"},"finish_reason":null}]}
 
-data: {"error": {"code": 500, "message": "failed to decode: an internal error occurred", "type": "server_error"}}
+data: {"error":{"code":500,"message":"failed to decode: an internal error occurred","type":"server_error"}}
 

@@ -1,6 +1,6 @@
 # unverified: from docs/code
-# source: llama.cpp tools/server/README.md (/health: model loaded answers {"status": "ok"})
+# source: llama.cpp tools/server/server-context.cpp:5778-5790 (b1b770d90) get_health -> res->ok (server-context.cpp:5321-5324)
 status: 200
-header: Content-Type: application/json
+header: Content-Type: application/json; charset=utf-8
 
-{"status": "ok" }
+{"status":"ok"}

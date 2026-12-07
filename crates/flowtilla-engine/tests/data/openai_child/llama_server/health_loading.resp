@@ -1,6 +1,6 @@
 # unverified: from docs/code
-# source: llama.cpp tools/server/README.md (/health: loading model answers 503 with an unavailable_error)
+# source: llama.cpp tools/server/server-http.cpp:401-411 (b1b770d90) middleware_server_state, /health while not ready
 status: 503
-header: Content-Type: application/json
+header: Content-Type: application/json; charset=utf-8
 
-{"error": {"code": 503, "message": "Loading model", "type": "unavailable_error"}}
+{"error":{"message":"Loading model","type":"unavailable_error","code":503}}

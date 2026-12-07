@@ -1,6 +1,6 @@
 # unverified: from docs/code
-# source: llama.cpp tools/server/README.md (/v1/models, OpenAI-compatible model list)
+# source: llama.cpp tools/server/server-context.cpp:6454 (b1b770d90) get_models; server-models.cpp:1971-1974 res_ok (OpenAI model list)
 status: 200
-header: Content-Type: application/json
+header: Content-Type: application/json; charset=utf-8
 
 {"object":"list","data":[{"id":"model.gguf","object":"model","created":1700000000,"owned_by":"llamacpp","meta":{"n_ctx_train":131072}}]}

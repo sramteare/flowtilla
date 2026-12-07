@@ -1,6 +1,6 @@
 # unverified: from docs/code
-# source: llama.cpp tools/server/README.md (/slots with slots disabled answers 501 not_supported_error)
+# source: llama.cpp tools/server/server-context.cpp:5853-5857 (b1b770d90) get_slots + server-common.cpp:97-139 format_error_response
 status: 501
-header: Content-Type: application/json
+header: Content-Type: application/json; charset=utf-8
 
-{"error": {"code": 501, "message": "This server does not support slots endpoint.", "type": "not_supported_error"}}
+{"error":{"code":501,"message":"This server does not support slots endpoint. Start it with `--slots`","type":"not_supported_error"}}

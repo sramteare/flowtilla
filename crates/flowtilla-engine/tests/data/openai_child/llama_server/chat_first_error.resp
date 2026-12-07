@@ -1,0 +1,6 @@
+# unverified: from docs/code
+# source: llama.cpp tools/server/server-context.cpp:5483-5485 (b1b770d90) first-result error -> res->error; server-common.cpp:113-116 format_error_response (ERROR_TYPE_SERVER)
+status: 500
+header: Content-Type: application/json; charset=utf-8
+
+{"error":{"code":500,"message":"unable to process the prompt: decoding failed","type":"server_error"}}

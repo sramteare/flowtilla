@@ -1,23 +1,23 @@
 # unverified: from docs/code
-# source: sglang python/sglang/srt/observability/metrics_collector.py:385,391,409,425,1985,1990
+# source: sglang python/sglang/srt/entrypoints/server_utils.py:61-65 (30fd0df) MultiProcessCollector; metrics_collector.py:384-428 (scheduler gauges) labels from :1467-1473, and :1984-1993 (tokenizer counters) labels from :1936-1941
 status: 200
-header: Content-Type: text/plain; version=0.0.4
+header: Content-Type: text/plain; version=0.0.4; charset=utf-8
 
-# HELP sglang:num_running_reqs The number of running requests.
-# TYPE sglang:num_running_reqs gauge
-sglang:num_running_reqs 2.0
-# HELP sglang:num_queue_reqs The number of requests in the waiting queue.
-# TYPE sglang:num_queue_reqs gauge
-sglang:num_queue_reqs 1.0
-# HELP sglang:token_usage The token usage.
-# TYPE sglang:token_usage gauge
-sglang:token_usage 0.35
-# HELP sglang:cache_hit_rate The prefix cache hit rate.
+# HELP sglang:cache_hit_rate Multiprocess metric
 # TYPE sglang:cache_hit_rate gauge
-sglang:cache_hit_rate 0.12
-# HELP sglang:prompt_tokens_total Number of prefill tokens processed.
-# TYPE sglang:prompt_tokens_total counter
-sglang:prompt_tokens_total{is_streaming="true"} 4096.0
-# HELP sglang:generation_tokens_total Number of generation tokens processed.
-# TYPE sglang:generation_tokens_total counter
-sglang:generation_tokens_total{is_streaming="true"} 1024.0
+sglang:cache_hit_rate{model_name="Llama-3.1-8B-Instruct",engine_type="unified",tp_rank="0",pp_rank="0",moe_ep_rank="0"} 0.12
+# HELP sglang:generation_tokens Multiprocess metric
+# TYPE sglang:generation_tokens counter
+sglang:generation_tokens_total{model_name="Llama-3.1-8B-Instruct",engine_type="unified",is_streaming="true"} 1024.0
+# HELP sglang:num_queue_reqs Multiprocess metric
+# TYPE sglang:num_queue_reqs gauge
+sglang:num_queue_reqs{model_name="Llama-3.1-8B-Instruct",engine_type="unified",tp_rank="0",pp_rank="0",moe_ep_rank="0"} 1.0
+# HELP sglang:num_running_reqs Multiprocess metric
+# TYPE sglang:num_running_reqs gauge
+sglang:num_running_reqs{model_name="Llama-3.1-8B-Instruct",engine_type="unified",tp_rank="0",pp_rank="0",moe_ep_rank="0"} 2.0
+# HELP sglang:prompt_tokens Multiprocess metric
+# TYPE sglang:prompt_tokens counter
+sglang:prompt_tokens_total{model_name="Llama-3.1-8B-Instruct",engine_type="unified",is_streaming="true"} 4096.0
+# HELP sglang:token_usage Multiprocess metric
+# TYPE sglang:token_usage gauge
+sglang:token_usage{model_name="Llama-3.1-8B-Instruct",engine_type="unified",tp_rank="0",pp_rank="0",moe_ep_rank="0"} 0.35
