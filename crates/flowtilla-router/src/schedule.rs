@@ -50,13 +50,13 @@ mod vram;
 
 use std::time::Instant;
 
-use crate::bounds::{HOLD_BEAT_S, QUEUE_DEADLINE, TOMBSTONE_TTL};
+use crate::bounds::{HISTORY_LIMIT, HOLD_BEAT_S, QUEUE_DEADLINE, TOMBSTONE_TTL};
 use crate::choice;
 use crate::core::state::{Core, Tombstone};
 use crate::core::transitions::{replica_generation, replica_pid};
 use crate::core::types::{
     Effect, Generation, HoldId, HoldState, Join, ModelId, OpId, OpKind, OpResult, Outcome, Preload, ReplicaId,
-    ReplicaState, Reply, SwapPhase, Turn, TurnId, TurnKind, TurnState, Unload,
+    ReplicaState, Reply, RequestRecord, SwapPhase, Turn, TurnId, TurnKind, TurnState, Unload,
 };
 
 use coresident::{load_beside, olds, waiting_before};
@@ -162,7 +162,8 @@ pub fn on_join(core: &mut Core, join: &Join, now: Instant) -> Vec<Effect> {
 }
 
 /// A turn leaves, before or after its grant (rule T11): the counters move, a
-/// queued turn loses its place, the turn is `Left`, its model's pick goes when
+/// queued turn loses its place, the turn is `Left`, a request that ran leaves
+/// its record with its model (F3's `requests` row), its model's pick goes when
 /// no turn of it is left, and the worker re-decides.
 ///
 /// Rule T11, `docs/design-rules-scheduling.md` §1. The session sends this only
@@ -229,6 +230,22 @@ pub fn on_leave(core: &mut Core, turn: TurnId, now: Instant) -> Vec<Effect> {
             .any(|queued| core.turns.get(queued).is_some_and(|entry| entry.model == model))
     {
         choice::end_choice(core, model);
+    }
+    // F3's `requests` row: a request that ran leaves its record with its model
+    // (`Service.history`, `serve/service.py` L226) - newest last, bounded by
+    // `HISTORY_LIMIT` - and the record stays with the model across the swap's
+    // ends (`Routing::test_history_stays_with_its_model`). A turn that never
+    // ran - queued, failed, or left before its grant - leaves no record: a
+    // request that never reached its engine is no one's finished request, and
+    // a preload or a `/v1/load` turn is no request.
+    if running && kind == TurnKind::Request {
+        if let Some(replica) = replica {
+            let records = core.history.entry(model).or_default();
+            records.push_back(RequestRecord { turn, replica });
+            while records.len() > HISTORY_LIMIT {
+                records.pop_front();
+            }
+        }
     }
     record(core, turn, now, model, kind);
     // As in `on_join`: the pass is dispatch's, once per event, and every path

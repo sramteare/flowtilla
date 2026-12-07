@@ -116,6 +116,13 @@ pub const CLIENT_WATCH_S: Duration = Duration::from_millis(500);
 /// Python: `QUEUE_BEAT_S = 10.0`, `serve/service.py` L69 (rule T10).
 pub const QUEUE_BEAT_S: Duration = Duration::from_secs(10);
 
+/// How many finished requests a model's history keeps, newest last.
+///
+/// Python: `collections.deque(maxlen=500)`, `serve/service.py` L226
+/// ("finished requests, newest last") - the `requests` log
+/// `GET /metrics?model=` reads (rule F3).
+pub const HISTORY_LIMIT: usize = 500;
+
 /// The shortest idle period an idle check runs at.
 ///
 /// Python: the lower bound of `max(1, min(30, s/4))`, `serve/service.py` L949

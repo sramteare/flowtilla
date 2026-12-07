@@ -1,5 +1,7 @@
 //! Read-only views: the `/slots` snapshot of residents, pools and holds
-//! (`docs/plan.md` §6, task 13) and the `GET /v1/cards` view (R2.9).
+//! (`docs/plan.md` §6, task 13), the `GET /v1/cards` view (R2.9) and the
+//! per-model finished-request history `GET /metrics?model=` reads beside its
+//! status rows (F3's `requests`).
 //!
 //! The core answers an [`Event::Views`](crate::core::types::Event::Views) with a
 //! [`Reply`](crate::core::types::Reply): the plain data the read shows, never the
@@ -8,6 +10,10 @@
 //! each replica outside the core, by the actor/HTTP task (R5.4). The `shown()`
 //! 503 + Retry-After while the server is starting is the start-up registry's
 //! (task 12c/6b), not a read's.
+//!
+//! The module also says the one reading the actor's sampler keeps beside the
+//! reads - [`watched_cards`], the cards the hardware sampler watches per model
+//! (`Router.start_telemetry`'s union, `serve/router.py` L1223).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
@@ -16,7 +22,8 @@ use flowtilla_config::placements::GpuMode;
 
 use crate::core::state::Core;
 use crate::core::types::{
-    Card, CardRow, Cards, Effect, ModelId, ModelStatus, ModelValue, ReplicaId, ReplicaState, Reply, SlotTarget, Views,
+    Card, CardRow, Cards, Effect, ModelId, ModelStatus, ModelValue, ReplicaId, ReplicaState, Reply, RequestRecord,
+    SlotTarget, Views,
 };
 
 /// A read-only view (rules R2.9, R5): the rows the core can answer with, in one
@@ -29,8 +36,18 @@ pub fn on_views(core: &mut Core, views: Views, _now: Instant) -> Vec<Effect> {
         Views::Slots => Reply::Slots(slot_targets(core)),
         Views::Cards => Reply::Cards(card_rows(core)),
         Views::Metrics => Reply::Metrics(model_statuses(core)),
+        Views::History(model) => Reply::History(history_of(core, model)),
     };
     vec![Effect::Reply(reply)]
+}
+
+/// One model's finished-request records, newest last (F3's `requests` row,
+/// `Service.history`): what `GET /metrics?model=` reads beside the status rows.
+/// A model with no finished request answers none.
+fn history_of(core: &Core, model: ModelId) -> Vec<RequestRecord> {
+    core.history
+        .get(&model)
+        .map_or_else(Vec::new, |records| records.iter().copied().collect())
 }
 
 /// The `/metrics` statuses the page reads (rule F3, the `Page` tests): one
@@ -294,4 +311,47 @@ fn resident_cards(core: &Core, model: ModelId) -> Cards {
         cards.extend(own.iter().copied());
     }
     Some(cards)
+}
+
+/// The cards the hardware sampler watches for `model`: a placed model's is
+/// every placement's, in the order it was written and each sorted - the router
+/// picks between them and the model's own cards follow only the one loaded -
+/// and a plain model's is the cards it always used: its replicas' own, card 0
+/// where they are unknown or none. The sampler narrows to this list
+/// (`Router.start_telemetry`'s union over the engines, `serve/router.py`
+/// L1223); the reading is said here, the one public place a sampler keeps.
+///
+/// Python: `_watched_cards` (`serve/router.py` L116-126). adapted: a plain
+/// model's encoder card is folded into its replica's own cards at the Core
+/// (S6), so the plain reading has no separate figure to leave out - it is the
+/// model's cards, and the books keep them as a set, so the list comes out
+/// sorted; a placement's cards are the placement's own entry, its encoder card
+/// included as the config built it, and a placement with no cards of its own
+/// is watched on card 0, as `sorted(cards) if cards else [0]` says.
+#[must_use]
+pub fn watched_cards(core: &Core, model: ModelId) -> Vec<Card> {
+    let Some(entry) = core.models.get(&model) else {
+        return Vec::new();
+    };
+    if !entry.placements.is_empty() {
+        let mut watched: Vec<Card> = Vec::new();
+        for placement in &entry.placements {
+            match core.placements.get(placement).and_then(|entry| entry.cards.as_ref()) {
+                Some(cards) if !cards.is_empty() => watched.extend(cards.iter().copied()),
+                _ => watched.push(0),
+            }
+        }
+        return watched;
+    }
+    let mut cards: BTreeSet<Card> = BTreeSet::new();
+    for replica in &entry.replicas {
+        if let Some(own) = core.replicas.get(replica).and_then(|replica| replica.cards.as_ref()) {
+            cards.extend(own.iter().copied());
+        }
+    }
+    if cards.is_empty() {
+        vec![0]
+    } else {
+        cards.into_iter().collect()
+    }
 }

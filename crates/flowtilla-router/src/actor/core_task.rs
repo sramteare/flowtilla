@@ -1083,6 +1083,7 @@ impl ReplyRouter {
             | Reply::Cards(_)
             | Reply::Slots(_)
             | Reply::Metrics(_)
+            | Reply::History(_)
             | Reply::Stopped => self.current.take(),
         };
         let Some(tx) = tx else {

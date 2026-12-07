@@ -77,6 +77,7 @@ async fn sleep_control_route(shared: Shared, req: Request, wake: bool) -> Respon
         | Reply::Cards(_)
         | Reply::Slots(_)
         | Reply::Metrics(_)
+        | Reply::History(_)
         | Reply::Stopped => confused_reply("sleep control", &reply),
     }
 }
@@ -234,6 +235,7 @@ async fn load_command(shared: &Shared, model: ModelId, route: &str) -> Response 
         | Reply::Cards(_)
         | Reply::Slots(_)
         | Reply::Metrics(_)
+        | Reply::History(_)
         | Reply::Stopped => confused_reply(route, &reply),
     }
 }
@@ -281,6 +283,7 @@ async fn unload_command(shared: &Shared, model: ModelId, plain: bool) -> Respons
         | Reply::Cards(_)
         | Reply::Slots(_)
         | Reply::Metrics(_)
+        | Reply::History(_)
         | Reply::Stopped => confused_reply("unload", &reply),
     }
 }

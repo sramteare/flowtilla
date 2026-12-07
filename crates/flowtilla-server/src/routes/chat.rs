@@ -201,6 +201,7 @@ async fn generate(shared: &Shared, ask: Ask) -> Result<(Answer, GenStream), Resp
         | Reply::Cards(_)
         | Reply::Slots(_)
         | Reply::Metrics(_)
+        | Reply::History(_)
         | Reply::Stopped => return Err(confused_reply("chat completions", &reply)),
     };
     start_generation(shared, turn, replica, model, &messages, max_new)
@@ -678,6 +679,7 @@ async fn grant_stream(shared: &Shared, ask: &Ask, tx: &mpsc::Sender<Bytes>, beat
         | Reply::Cards(_)
         | Reply::Slots(_)
         | Reply::Metrics(_)
+        | Reply::History(_)
         | Reply::Stopped => {
             return Grant::Refused(Refusal {
                 status: StatusCode::INTERNAL_SERVER_ERROR,

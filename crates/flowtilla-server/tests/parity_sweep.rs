@@ -1,16 +1,14 @@
 //! The task 15b parity sweep of the `test_router.py` class `Routing` rows in
-//! `docs/parity/router.csv` that belong to HTTP: what a method mistake answers
-//! and what `/v1/models` lists. Requests run in-process through axum's tower
-//! `oneshot`, as in `tests/routes.rs`.
+//! `docs/parity/router.csv` that belong to HTTP: what a method mistake answers,
+//! what `/v1/models` lists and what a model's `/metrics` history keeps.
+//! Requests run in-process through axum's tower `oneshot`, as in
+//! `tests/routes.rs`.
 //!
 //! ## Deferred, with the reason
 //!
 //! - `Routing::test_count_tokens_needs_no_load`: `/v1/messages/count_tokens`
 //!   is an Anthropic-family route, on the APIs' table with the messages
 //!   route (phase 3).
-//! - `Routing::test_history_stays_with_its_model`: the per-model `requests`
-//!   list of `/metrics` is the engine session's request log, another of the
-//!   adapter's figures (phase 2).
 
 #![allow(
     clippy::doc_markdown,
@@ -19,8 +17,10 @@
     clippy::unwrap_used
 )]
 
+use std::time::Duration;
+
 use flowtilla_server::testing::{fake_backend, TestServer};
-use serde_json::json;
+use serde_json::{json, Value};
 
 /// Python: adapted: `tests/test_router.py::Routing::test_a_get_on_a_post_only_route_names_the_method`
 /// (adapted: the chat routes arrive with task 6b-2, so the probe runs on the
@@ -87,4 +87,51 @@ async fn models_lists_every_one_loaded_or_not() {
         assert_eq!(row["object"], "model", "{id}");
         assert_eq!(row["owned_by"], "flowtilla", "{id}");
     }
+}
+
+/// Python: adapted: `tests/test_router.py::Routing::test_history_stays_with_its_model`
+/// (adapted: the cold server is what makes the middle chat's swap real - the
+/// Python's A-then-B-then-B leaves A's record behind the swap that ended A,
+/// and the read is the same `GET /metrics?model=`. The turn's end lands from
+/// the actor's own task after the answer is out, so each log is read under a
+/// bounded poll; and the record is the core's - the turn and the replica that
+/// served it - while the record's engine figures (the path, the tokens, the
+/// timings) are the Basalt adapter's and stay phase 2.)
+#[tokio::test]
+async fn history_stays_with_its_model() {
+    let server = TestServer::start_cold(&["A", "B"], vec![fake_backend("A"), fake_backend("B")])
+        .await
+        .expect("server");
+    for name in ["A", "B", "B"] {
+        let (status, body) = server.post("/v1/chat/completions", chat(name)).await;
+        assert_eq!(status, 200, "{name}: {body}");
+    }
+    assert!(
+        wait_for_requests(&server, "A", 1).await,
+        "A's one finished request is in its history, behind the swap that ended it"
+    );
+    assert!(
+        wait_for_requests(&server, "B", 2).await,
+        "B's two finished requests are in its history"
+    );
+}
+
+/// One chat request's body, as the Python's `ROUTES` entries carry it.
+fn chat(model: &str) -> Value {
+    json!({"model": model, "messages": [{"role": "user", "content": "hi"}]})
+}
+
+/// Wait, bounded, for `name`'s `/metrics?model=` `requests` log to hold
+/// `wanted` records: the turn's end lands from the actor's own task after the
+/// answer is out, so the read polls rather than stands for one answer.
+async fn wait_for_requests(server: &TestServer, name: &str, wanted: usize) -> bool {
+    let path = format!("/metrics?model={name}");
+    for _ in 0..600 {
+        let (status, body) = server.get_json(&path).await;
+        if status == 200 && body["requests"].as_array().is_some_and(|rows| rows.len() == wanted) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    false
 }
