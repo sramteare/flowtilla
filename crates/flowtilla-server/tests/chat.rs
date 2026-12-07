@@ -25,7 +25,7 @@ use flowtilla_engine::backend::{
 use flowtilla_engine::capabilities::Capabilities;
 use flowtilla_engine::fake::FakeBackend;
 use flowtilla_engine::fake_api::Gate;
-use flowtilla_engine::generate::{GenRequest, GenStream, Lease as EngineLease, Prompt};
+use flowtilla_engine::generate::{ContentPart, GenRequest, GenStream, Lease as EngineLease, Prompt};
 use flowtilla_engine::outcome::EngineResult;
 use flowtilla_router::api::ReplicaBackend;
 use flowtilla_server::testing::{fake_backend, TestServer};
@@ -1108,8 +1108,34 @@ impl Backend for PromptSpy {
         request: GenRequest,
     ) -> impl Future<Output = EngineResult<GenStream>> + Send {
         if let Ok(mut got) = self.prompts.lock() {
-            if let Prompt::Text(text) = &request.input {
-                got.push(text.clone());
+            // Record the prompt text whichever way the request carries it. The
+            // route now translates through `chat_request`, which hands the
+            // conversation as `Prompt::Messages`; rendering each message's
+            // content-part texts (the way `message_text` does) and joining the
+            // messages with newlines (the way `prompt_of` does) gives
+            // `content_parts_text_reaches_the_prompt` the same text to assert
+            // on through the new path as it asserted through the old one.
+            match &request.input {
+                Prompt::Text(text) => {
+                    got.push(text.clone());
+                }
+                Prompt::Messages(messages) => {
+                    let rendered: Vec<String> = messages
+                        .iter()
+                        .map(|message| {
+                            message
+                                .content
+                                .iter()
+                                .filter_map(|part| match part {
+                                    ContentPart::Text(text) => Some(text.as_str()),
+                                    ContentPart::Image { .. } => None,
+                                })
+                                .collect::<String>()
+                        })
+                        .collect();
+                    got.push(rendered.join("\n"));
+                }
+                Prompt::Tokens(_) => {}
             }
         }
         self.inner.generate(lease, request)
