@@ -25,7 +25,7 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use axum::Router;
 use flowtilla_router::actor::RouterHandle;
-use flowtilla_router::bounds::{REGISTER_WAIT_S, RETRY_AFTER_S};
+use flowtilla_router::bounds::{QUEUE_BEAT_S, REGISTER_WAIT_S, RETRY_AFTER_S};
 use flowtilla_router::core::types::ModelId;
 use flowtilla_router::registry::{Await, StartupView};
 use tokio::sync::watch;
@@ -80,6 +80,12 @@ pub struct ServerConfig {
     /// [`await_name`]). The default is [`REGISTER_WAIT_S`]; a test arms a short
     /// one so the bound is proven without standing for the real 60 s.
     pub register_wait: Duration,
+    /// How often a streamed answer writes its queue keep-alive while the grant
+    /// it waits for has not arrived (Python `QUEUE_BEAT_S`,
+    /// `serve/handler.py` 353-357). The default is
+    /// [`QUEUE_BEAT_S`]; a test arms a short one so the beat is proven without
+    /// standing for the real 10 s.
+    pub queue_beat: Duration,
     /// The `/v1/models` row's `created`: the server's start, in unix seconds
     /// (Python `int(svc.started_at)`).
     pub created: u64,
@@ -99,6 +105,7 @@ impl Default for ServerConfig {
             session_headers: Vec::new(),
             control_wait: Duration::from_secs(3600),
             register_wait: REGISTER_WAIT_S,
+            queue_beat: QUEUE_BEAT_S,
             created: 0,
             slot_rows: empty_rows,
         }
@@ -136,6 +143,8 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
         .route("/models", get(status::models))
         .route("/slots", get(status::slots))
         .route("/metrics", get(status::metrics))
+        .route("/v1/status", get(status::v1_status))
+        .route("/props", get(status::props))
         .route("/v1/cards", get(cards::cards_get).post(cards::cards_post))
         .route("/sleep", post(control::sleep_route))
         .route("/wake", post(control::wake_route))
@@ -202,6 +211,33 @@ pub(crate) fn shown_model(shared: &Shared) -> Option<ModelId> {
         Some(startup) => startup.borrow().shown(),
         None => shared.cfg.models.first().map(|(id, _name)| *id),
     }
+}
+
+/// The shown model's alias, or `None` where the server shows none yet: the
+/// `model` figure `/health` and `/v1/status` name (`serve/handler.py` 566 and
+/// `serve/service.py` 1271 read `shown.model` / `self.model`).
+pub(crate) fn shown_alias(shared: &Shared) -> Option<String> {
+    shown_model(shared).map(|model| alias_of(shared, model))
+}
+
+/// One model's alias as the config names it, or the placeholder the `/slots`
+/// rows use for a model the config does not list.
+pub(crate) fn alias_of(shared: &Shared, model: ModelId) -> String {
+    shared
+        .cfg
+        .models
+        .iter()
+        .find(|(known, _)| *known == model)
+        .map_or_else(|| format!("model-{}", model.0), |(_, name)| name.clone())
+}
+
+/// `parse_qs(urlsplit(self.path).query).get("model", [None])[0]`: the first
+/// `model=` pair of the query, as `/slots`, `/metrics` and `/props` read it
+/// (`serve/handler.py` 73, 515, 870).
+pub(crate) fn query_model(req: &Request) -> Option<&str> {
+    req.uri()
+        .query()
+        .and_then(|q| q.split('&').find_map(|pair| pair.strip_prefix("model=")))
 }
 
 /// The model a route with no `model` names, or the answer that route must

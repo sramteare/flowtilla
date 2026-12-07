@@ -4,24 +4,33 @@
 //! Python: `serve/handler.py` 560-568 (`/health`), 585-589 (`/v1/models`)
 //! and 879-928 (`_slots` / `_slot_rows`, rule R5).
 
+use std::time::Duration;
+
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use flowtilla_config::placements::GpuMode;
-use flowtilla_router::core::types::{Reply, Views};
+use flowtilla_router::core::types::{ModelStatus, ModelValue, Reply, Views};
 use serde_json::{Map, Value};
 
-use super::body::{await_reply, confused_reply, json_response, router_error_response};
+use super::body::{await_reply, confused_reply, err_body, json_response, q, router_error_response};
 use super::gates::check_auth;
-use super::{await_name, starting_gate, Shared};
+use super::{alias_of, await_name, query_model, shown_alias, shown_or_answer, starting_gate, Shared};
 
 /// GET /health, /api/health. Python: `serve/handler.py` 560-568; the figures
 /// that need a live engine and the start-up registry (`max_context`,
 /// `loading`, `percent`, `swap`, `startup`) arrive with the registry and the
 /// engine session (tasks 12c/12d) - until then the route answers the same
 /// shape without them, and unlike the rest of the surface it needs no key.
-pub(crate) async fn health(State(_shared): State<Shared>, _req: Request) -> Response {
-    json_response(StatusCode::OK, "{\"status\": \"ok\", \"service\": \"flowtilla\"}")
+/// The one figure the router already holds is `model`: the shown model's alias
+/// (`shown.model`, L566), in the Python's key order between `status` and
+/// `service`.
+pub(crate) async fn health(State(shared): State<Shared>, _req: Request) -> Response {
+    let model = shown_alias(&shared).map_or_else(|| "null".to_string(), |name| q(&name));
+    json_response(
+        StatusCode::OK,
+        &format!("{{\"status\": \"ok\", \"model\": {model}, \"service\": \"flowtilla\"}}"),
+    )
 }
 
 /// GET /v1/models, /models. Python: `serve/handler.py` 585-589 -
@@ -70,10 +79,7 @@ pub(crate) async fn slots(State(shared): State<Shared>, req: Request) -> Respons
         return answer;
     }
     // `parse_qs(...).get("model")`: the first `model=` of the query.
-    let name = req
-        .uri()
-        .query()
-        .and_then(|q| q.split('&').find_map(|pair| pair.strip_prefix("model=")));
+    let name = query_model(&req);
     let wanted = match name {
         None => None,
         Some(given) => match await_name(&shared, given).await {
@@ -154,31 +160,24 @@ pub(crate) async fn metrics(State(shared): State<Shared>, req: Request) -> Respo
     if let Some(answer) = starting_gate(&shared) {
         return answer;
     }
-    let waiter = match shared.handle.views(Views::Metrics) {
-        Ok(waiter) => waiter,
-        Err(err) => return router_error_response(err),
+    // `?model=` narrows the read to one model - `router.metrics(shown)` of
+    // that one Service (`serve/handler.py` 539-541) - and a name nothing
+    // answers to is the caller's 404. The engine figures of the row
+    // (`engine.model`, the `requests` log) are the adapter's and stay phase 2.
+    let wanted = match query_model(&req) {
+        None => None,
+        Some(given) => match await_name(&shared, given).await {
+            Ok(id) => Some(alias_of(&shared, id)),
+            Err(answer) => return answer,
+        },
     };
-    let reply = match await_reply(&shared, waiter).await {
-        Ok(reply) => reply,
+    let statuses = match metrics_rows(&shared, "metrics read").await {
+        Ok(statuses) => statuses,
         Err(answer) => return answer,
-    };
-    let statuses = match reply {
-        Reply::Metrics(statuses) => statuses,
-        Reply::Granted { .. }
-        | Reply::Failed { .. }
-        | Reply::Turn { .. }
-        | Reply::Preloaded { .. }
-        | Reply::Unloaded { .. }
-        | Reply::Reserved { .. }
-        | Reply::Released { .. }
-        | Reply::Slept { .. }
-        | Reply::Cards(_)
-        | Reply::Slots(_)
-        | Reply::Stopped
-        | Reply::Error { .. } => return confused_reply("metrics read", &reply),
     };
     let rows: Vec<Value> = statuses
         .iter()
+        .filter(|status| wanted.as_ref().is_none_or(|name| &status.name == name))
         .map(|status| {
             let mut row = Map::new();
             row.insert("name".to_string(), Value::String(status.name.clone()));
@@ -205,6 +204,155 @@ pub(crate) async fn metrics(State(shared): State<Shared>, req: Request) -> Respo
     ))
     .unwrap_or_else(|_| "{\"models\": []}".to_string());
     json_response(StatusCode::OK, &body)
+}
+
+/// GET /v1/status. Python: `serve/handler.py` 601-605 - the shown model's
+/// `v1_status()` merged with the model list, the swap and the start-up
+/// registry's status, and `{"service": "basalt"}` alone while no service is up.
+/// The router half is the two words the Python's dict opens with
+/// (`serve/service.py` 1271: `"service"`, `"model"`); the context, the APIs,
+/// the activity and the last timings are the engine session's figures and stay
+/// with the Basalt adapter (phase 2), and `models` is what `/v1/models`
+/// already answers.
+pub(crate) async fn v1_status(State(shared): State<Shared>, req: Request) -> Response {
+    if let Some(deny) = check_auth(&shared, req.headers()) {
+        return deny;
+    }
+    let model = shown_alias(&shared).map_or_else(|| "null".to_string(), |name| q(&name));
+    json_response(
+        StatusCode::OK,
+        &format!("{{\"service\": \"flowtilla\", \"model\": {model}}}"),
+    )
+}
+
+/// GET /props. Python: `serve/handler.py` 869-905 `_props`: `?model=` names the
+/// model (none: the shown one), a name nothing answers to is the 404, and a load
+/// under way is waited for rather than refused (`svc.wait_load()`, L875) - so a
+/// load that fails answers this route its error instead of a body.
+///
+/// The props themselves - the sampling defaults, the context, the chat template,
+/// the slots, the modalities - are the engine session's figures and stay with
+/// the Basalt adapter (phase 2); what the router answers is the model's name
+/// and whether its engine is up, both of which are the core's books.
+pub(crate) async fn props(State(shared): State<Shared>, req: Request) -> Response {
+    if let Some(deny) = check_auth(&shared, req.headers()) {
+        return deny;
+    }
+    let name = match query_model(&req) {
+        None => match shown_or_answer(&shared) {
+            Ok(model) => model,
+            Err(answer) => return answer,
+        },
+        Some(given) => match await_name(&shared, given).await {
+            Ok(model) => model,
+            Err(answer) => return answer,
+        },
+    };
+    let alias = alias_of(&shared, name);
+    let sleeping = match wait_for_load(&shared, &alias).await {
+        Ok(sleeping) => sleeping,
+        Err(answer) => return answer,
+    };
+    json_response(
+        StatusCode::OK,
+        &format!("{{\"model_alias\": {}, \"is_sleeping\": {sleeping}}}", q(&alias)),
+    )
+}
+
+/// How often the load wait looks at the core again. The Python blocks on
+/// `Service.loading`'s condition variable (`serve/handler.py` 875); the router
+/// publishes no such notification, so the read is polled - the same 10 ms step
+/// `GenState::wait_ended` and the fake's gates poll with.
+const LOAD_POLL: Duration = Duration::from_millis(10);
+
+/// The reason a failed load answers with when the core kept no text for it.
+const FAILED_LOAD: &str = "the load failed";
+
+/// The Python's `svc.wait_load()` (`serve/handler.py` 875): a load under way is
+/// waited for, not refused, and a load that failed answers the route the
+/// `GpuBusy`/`EngineDied` 503 of L877-880 instead of a body. `Ok(true)` is the
+/// engine up, `Ok(false)` the model down and asleep - `is_sleeping`'s value.
+///
+/// The wait is bounded by `ServerConfig::control_wait`, the bound every other
+/// router answer here carries (design.md §3.1): the core has no condition
+/// variable to block on, so its status word is polled, and a wait that runs out
+/// answers the bounded-wait 503 rather than standing.
+async fn wait_for_load(shared: &Shared, alias: &str) -> Result<bool, Response> {
+    let deadline = tokio::time::Instant::now() + shared.cfg.control_wait;
+    loop {
+        let standing = match model_standing(shared, alias).await {
+            Ok(standing) => standing,
+            Err(answer) => return Err(answer),
+        };
+        match standing {
+            // A load or a wake under way: look again, until the bound.
+            Some((ModelValue::Loading, _)) => {}
+            // The load failed: the 503 the route owes, with the reason the core
+            // kept for it (F3: the error travels with the row while it says
+            // `failed`).
+            Some((ModelValue::Failed, error)) => {
+                return Err(json_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    &err_body("server_error", &error.unwrap_or_else(|| FAILED_LOAD.to_string())),
+                ))
+            }
+            Some((ModelValue::Loaded, _)) => return Ok(false),
+            // Down and asleep, or the config lists no such model at all:
+            // nothing stands on it.
+            Some((ModelValue::Unloaded | ModelValue::Parked | ModelValue::Asleep, _)) | None => return Ok(true),
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &err_body("server_error", "the router did not answer within its bound"),
+            ));
+        }
+        tokio::time::sleep(LOAD_POLL).await;
+    }
+}
+
+/// One model's state word and the reason its last load failed, from the core's
+/// status read; `None` where the read holds no row for it.
+async fn model_standing(shared: &Shared, alias: &str) -> Result<Option<(ModelValue, Option<String>)>, Response> {
+    let statuses = metrics_rows(shared, "props read").await?;
+    Ok(statuses
+        .iter()
+        .find(|status| status.name == alias)
+        .map(|status| (status.value, status.error.clone())))
+}
+
+/// One read of the core's status rows: the command, its bounded await, and the
+/// answer a reply no read asked for owes. `/metrics` answers them and `/props`'
+/// load wait polls them, so the read is one function and not two.
+///
+/// The rows come out of the reply by copy: the reply owns them and its other
+/// variants are what the confused answer names, and a read answers a handful of
+/// models.
+async fn metrics_rows(shared: &Shared, route: &str) -> Result<Vec<ModelStatus>, Response> {
+    let waiter = match shared.handle.views(Views::Metrics) {
+        Ok(waiter) => waiter,
+        Err(err) => return Err(router_error_response(err)),
+    };
+    let reply = match await_reply(shared, waiter).await {
+        Ok(reply) => reply,
+        Err(answer) => return Err(answer),
+    };
+    let statuses = match &reply {
+        Reply::Metrics(statuses) => statuses.clone(),
+        Reply::Granted { .. }
+        | Reply::Failed { .. }
+        | Reply::Turn { .. }
+        | Reply::Preloaded { .. }
+        | Reply::Unloaded { .. }
+        | Reply::Reserved { .. }
+        | Reply::Released { .. }
+        | Reply::Slept { .. }
+        | Reply::Cards(_)
+        | Reply::Slots(_)
+        | Reply::Stopped
+        | Reply::Error { .. } => return Err(confused_reply(route, &reply)),
+    };
+    Ok(statuses)
 }
 
 /// R5.4: every row gets `resident` (the alias), `cards` (sorted; `null`
