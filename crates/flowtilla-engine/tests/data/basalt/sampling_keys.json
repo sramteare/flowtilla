@@ -4,14 +4,14 @@
   "command": "BASALT/.venv/bin/python -I crates/flowtilla-engine/tests/data/basalt/gen_wire_goldens.py --basalt BASALT [--check]",
   "basalt_commit": "0db0a4faae74abd09a8315aa6b7727118fe24b50",
   "sources": [
-   "serve/engine/process.py:968-1040",
+   "serve/engine/process.py:968-1050",
    "prototype/basalt-engine/tests/fixtures/sampling.json",
    "serve/api/grammar.py:1-90",
    "serve/api/logit_bias.py",
    "serve/api/logprobs.py"
   ],
   "input_rules": [
-   "_logit_bias: the JSON object's keys are token ids; the reference was given {int(key): float(value)}, as the handler's normalize stores it (serve/api/logit_bias.py:11-41)"
+   "_logit_bias: the reference converts the map to {int(key): float(value)} only when every key is an int or an ASCII digit string and every value is a non-bool number; otherwise the map is fed unchanged, with string keys (serve/api/logit_bias.py:11-41)"
   ]
  },
  "cases": [
@@ -2930,7 +2930,7 @@
    "keys": " logit_bias=2:0.25,7:-100"
   },
   {
-   "name": "branch-logit-bias-non-number",
+   "name": "branch-logit-bias-non-number-fed-as-strings",
    "source": "serve/engine/process.py:1043",
    "sampling": {
     "_logit_bias": {

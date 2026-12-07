@@ -23,7 +23,31 @@
    }
   },
   {
+   "name": "fields-6-zeros",
+   "source": "serve/engine/process.py:753-766",
+   "line": "DONE 5 10 5.0 0.4 stop",
+   "last": {
+    "generated": 5,
+    "prompt_tokens": 10,
+    "prompt_ms": 5.0,
+    "decode_ms": 0.4,
+    "finish": "stop"
+   }
+  },
+  {
    "name": "fields-7",
+   "source": "serve/engine/process.py:753-766",
+   "line": "DONE 5 10 5.0 0.4 stop 11",
+   "last": {
+    "generated": 5,
+    "prompt_tokens": 10,
+    "prompt_ms": 5.0,
+    "decode_ms": 0.4,
+    "finish": "stop"
+   }
+  },
+  {
+   "name": "fields-7-zeros",
    "source": "serve/engine/process.py:753-766",
    "line": "DONE 5 10 5.0 0.4 stop 0",
    "last": {
@@ -37,6 +61,18 @@
   {
    "name": "fields-8",
    "source": "serve/engine/process.py:753-766",
+   "line": "DONE 5 10 5.0 0.4 stop 11 12",
+   "last": {
+    "generated": 5,
+    "prompt_tokens": 10,
+    "prompt_ms": 5.0,
+    "decode_ms": 0.4,
+    "finish": "stop"
+   }
+  },
+  {
+   "name": "fields-8-zeros",
+   "source": "serve/engine/process.py:753-766",
    "line": "DONE 5 10 5.0 0.4 stop 0 0",
    "last": {
     "generated": 5,
@@ -48,6 +84,21 @@
   },
   {
    "name": "fields-9",
+   "source": "serve/engine/process.py:753-766",
+   "line": "DONE 5 10 5.0 0.4 stop 11 12 13",
+   "last": {
+    "generated": 5,
+    "prompt_tokens": 10,
+    "prompt_ms": 5.0,
+    "decode_ms": 0.4,
+    "finish": "stop",
+    "drafts_accepted": 11,
+    "drafts_offered": 12,
+    "reused": 13
+   }
+  },
+  {
+   "name": "fields-9-zeros",
    "source": "serve/engine/process.py:753-766",
    "line": "DONE 5 10 5.0 0.4 stop 0 0 0",
    "last": {
@@ -64,6 +115,21 @@
   {
    "name": "fields-10",
    "source": "serve/engine/process.py:753-766",
+   "line": "DONE 5 10 5.0 0.4 stop 11 12 13 14",
+   "last": {
+    "generated": 5,
+    "prompt_tokens": 10,
+    "prompt_ms": 5.0,
+    "decode_ms": 0.4,
+    "finish": "stop",
+    "drafts_accepted": 11,
+    "drafts_offered": 12,
+    "reused": 13
+   }
+  },
+  {
+   "name": "fields-10-zeros",
+   "source": "serve/engine/process.py:753-766",
    "line": "DONE 5 10 5.0 0.4 stop 0 0 0 0",
    "last": {
     "generated": 5,
@@ -78,6 +144,23 @@
   },
   {
    "name": "fields-11",
+   "source": "serve/engine/process.py:753-766",
+   "line": "DONE 5 10 5.0 0.4 stop 11 12 13 14 15",
+   "last": {
+    "generated": 5,
+    "prompt_tokens": 10,
+    "prompt_ms": 5.0,
+    "decode_ms": 0.4,
+    "finish": "stop",
+    "drafts_accepted": 11,
+    "drafts_offered": 12,
+    "reused": 13,
+    "hits": 14,
+    "lookups": 15
+   }
+  },
+  {
+   "name": "fields-11-zeros",
    "source": "serve/engine/process.py:753-766",
    "line": "DONE 5 10 5.0 0.4 stop 0 0 0 0 0",
    "last": {
@@ -96,6 +179,23 @@
   {
    "name": "fields-12",
    "source": "serve/engine/process.py:753-766",
+   "line": "DONE 5 10 5.0 0.4 stop 11 12 13 14 15 16",
+   "last": {
+    "generated": 5,
+    "prompt_tokens": 10,
+    "prompt_ms": 5.0,
+    "decode_ms": 0.4,
+    "finish": "stop",
+    "drafts_accepted": 11,
+    "drafts_offered": 12,
+    "reused": 13,
+    "hits": 14,
+    "lookups": 15
+   }
+  },
+  {
+   "name": "fields-12-zeros",
+   "source": "serve/engine/process.py:753-766",
    "line": "DONE 5 10 5.0 0.4 stop 0 0 0 0 0 0",
    "last": {
     "generated": 5,
@@ -112,6 +212,24 @@
   },
   {
    "name": "fields-13",
+   "source": "serve/engine/process.py:753-766",
+   "line": "DONE 5 10 5.0 0.4 stop 11 12 13 14 15 16 17",
+   "last": {
+    "generated": 5,
+    "prompt_tokens": 10,
+    "prompt_ms": 5.0,
+    "decode_ms": 0.4,
+    "finish": "stop",
+    "drafts_accepted": 11,
+    "drafts_offered": 12,
+    "reused": 13,
+    "hits": 14,
+    "lookups": 15,
+    "file_reads": 17
+   }
+  },
+  {
+   "name": "fields-13-zeros",
    "source": "serve/engine/process.py:753-766",
    "line": "DONE 5 10 5.0 0.4 stop 0 0 0 0 0 0 0",
    "last": {
@@ -131,6 +249,24 @@
   {
    "name": "fields-14",
    "source": "serve/engine/process.py:753-766",
+   "line": "DONE 5 10 5.0 0.4 stop 11 12 13 14 15 16 17 18.5",
+   "last": {
+    "generated": 5,
+    "prompt_tokens": 10,
+    "prompt_ms": 5.0,
+    "decode_ms": 0.4,
+    "finish": "stop",
+    "drafts_accepted": 11,
+    "drafts_offered": 12,
+    "reused": 13,
+    "hits": 14,
+    "lookups": 15,
+    "file_reads": 17
+   }
+  },
+  {
+   "name": "fields-14-zeros",
+   "source": "serve/engine/process.py:753-766",
    "line": "DONE 5 10 5.0 0.4 stop 0 0 0 0 0 0 0 0.0",
    "last": {
     "generated": 5,
@@ -148,6 +284,25 @@
   },
   {
    "name": "fields-15",
+   "source": "serve/engine/process.py:753-766",
+   "line": "DONE 5 10 5.0 0.4 stop 11 12 13 14 15 16 17 18.5 19",
+   "last": {
+    "generated": 5,
+    "prompt_tokens": 10,
+    "prompt_ms": 5.0,
+    "decode_ms": 0.4,
+    "finish": "stop",
+    "drafts_accepted": 11,
+    "drafts_offered": 12,
+    "reused": 13,
+    "hits": 14,
+    "lookups": 15,
+    "file_reads": 17,
+    "prompt_read": 19
+   }
+  },
+  {
+   "name": "fields-15-zeros",
    "source": "serve/engine/process.py:753-766",
    "line": "DONE 5 10 5.0 0.4 stop 0 0 0 0 0 0 0 0.0 0",
    "last": {
@@ -168,6 +323,26 @@
   {
    "name": "fields-16",
    "source": "serve/engine/process.py:753-766",
+   "line": "DONE 5 10 5.0 0.4 stop 11 12 13 14 15 16 17 18.5 19 20",
+   "last": {
+    "generated": 5,
+    "prompt_tokens": 10,
+    "prompt_ms": 5.0,
+    "decode_ms": 0.4,
+    "finish": "stop",
+    "drafts_accepted": 11,
+    "drafts_offered": 12,
+    "reused": 13,
+    "hits": 14,
+    "lookups": 15,
+    "file_reads": 17,
+    "prompt_read": 19,
+    "offloaded": 20
+   }
+  },
+  {
+   "name": "fields-16-zeros",
+   "source": "serve/engine/process.py:753-766",
    "line": "DONE 5 10 5.0 0.4 stop 0 0 0 0 0 0 0 0.0 0 0",
    "last": {
     "generated": 5,
@@ -187,6 +362,27 @@
   },
   {
    "name": "fields-17",
+   "source": "serve/engine/process.py:753-766",
+   "line": "DONE 5 10 5.0 0.4 stop 11 12 13 14 15 16 17 18.5 19 20 21",
+   "last": {
+    "generated": 5,
+    "prompt_tokens": 10,
+    "prompt_ms": 5.0,
+    "decode_ms": 0.4,
+    "finish": "stop",
+    "drafts_accepted": 11,
+    "drafts_offered": 12,
+    "reused": 13,
+    "hits": 14,
+    "lookups": 15,
+    "file_reads": 17,
+    "prompt_read": 19,
+    "offloaded": 20,
+    "windows": 21
+   }
+  },
+  {
+   "name": "fields-17-zeros",
    "source": "serve/engine/process.py:753-766",
    "line": "DONE 5 10 5.0 0.4 stop 0 0 0 0 0 0 0 0.0 0 0 0",
    "last": {

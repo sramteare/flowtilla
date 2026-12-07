@@ -201,7 +201,7 @@ class Gen:
         t("gprompt-with-grammar", "1040", {self.GRAMMAR_KEY: {"kind": "json_object"}, self.GPROMPT_KEY: 7})
         t("reply-7", "1041", {self.REPLY_KEY: 7})
         t("logit-bias", "1043", {self.BIAS_KEY: {7: -100.0, 2: 0.25}})
-        t("logit-bias-non-number", "1043", {self.BIAS_KEY: {"5": "x"}})
+        t("logit-bias-non-number-fed-as-strings", "1043", {self.BIAS_KEY: {"5": "x"}})
         t("logit-bias-empty", "1043", {self.BIAS_KEY: {}})
         t("logprobs-4", "1044", {self.LOGPROBS_KEY: 4})
         t(
@@ -240,7 +240,7 @@ class Gen:
         names = [c["name"] for c in cases]
         assert len(names) == len(set(names)), "duplicate case name"
         sources = [
-            "serve/engine/process.py:968-1040",
+            "serve/engine/process.py:968-1050",
             "prototype/basalt-engine/tests/fixtures/sampling.json",
             "serve/api/grammar.py:1-90",
             "serve/api/logit_bias.py",
@@ -248,8 +248,9 @@ class Gen:
         ]
         header = self.header(sources)
         header["input_rules"] = [
-            "_logit_bias: the JSON object's keys are token ids; the reference was given "
-            "{int(key): float(value)}, as the handler's normalize stores it "
+            "_logit_bias: the reference converts the map to {int(key): float(value)} only "
+            "when every key is an int or an ASCII digit string and every value is a non-bool "
+            "number; otherwise the map is fed unchanged, with string keys "
             "(serve/api/logit_bias.py:11-41)"
         ]
         return {"header": header, "cases": cases}
@@ -257,7 +258,10 @@ class Gen:
     # ------------------------------------------------ pyfmt.json
 
     def gen_pyfmt(self):
-        source = 'serve/engine/process.py:968 (f"{float(t)!r}")'
+        source = (
+            'serve/engine/process.py:968-1040 (f"{float(x)!r}"); '
+            'serve/api/logit_bias.py:41 (f"{b:g}")'
+        )
         cases = []
 
         def add(name, bits, x):
@@ -298,7 +302,11 @@ class Gen:
 
         names = [c["name"] for c in cases]
         assert len(names) == len(set(names)), "duplicate case name"
-        sources = ["serve/engine/process.py:968-1040", "prototype/basalt-pyfmt/tests/fixtures.json"]
+        sources = [
+            "serve/engine/process.py:968-1040",
+            "serve/api/logit_bias.py:41",
+            "prototype/basalt-pyfmt/tests/fixtures.json",
+        ]
         return {"header": self.header(sources), "cases": cases}
 
     # ------------------------------------------------ done_lines.json
@@ -317,10 +325,15 @@ class Gen:
     def gen_done_lines(self):
         P = "serve/engine/process.py:"
         cases = []
-        tail = ["0", "0", "0", "0", "0", "0", "0", "0.0", "0", "0", "0"]
+        tail = ["11", "12", "13", "14", "15", "16", "17", "18.5", "19", "20", "21"]
+        zeros = ["0", "0", "0", "0", "0", "0", "0", "0.0", "0", "0", "0"]
         for n in range(6, 18):
             tokens = ["DONE", "5", "10", "5.0", "0.4", "stop"] + tail[: n - 6]
             cases.append(self.done_case(f"fields-{n}", P + "753-766", " ".join(tokens)))
+            zero_tokens = ["DONE", "5", "10", "5.0", "0.4", "stop"] + zeros[: n - 6]
+            cases.append(
+                self.done_case(f"fields-{n}-zeros", P + "753-766", " ".join(zero_tokens))
+            )
         for n, line in load_rs_lines():
             if line.startswith("DONE"):
                 cases.append(
@@ -392,10 +405,15 @@ class Gen:
     def gen_bdone_lines(self):
         P = "serve/engine/process.py:"
         cases = []
-        tail = ["4", "6", "2", "0", "0", "0"]
+        tail = ["31", "32", "33", "34", "35", "36"]
+        zeros = ["0", "0", "0", "0", "0", "0"]
         for n in range(5, 12):
             tokens = ["BDONE", "2", "12", "length", "300.0"] + tail[: n - 5]
             cases.append(self.bdone_case(f"fields-{n}", P + "1270-1285", " ".join(tokens)))
+            zero_tokens = ["BDONE", "2", "12", "length", "300.0"] + zeros[: n - 5]
+            cases.append(
+                self.bdone_case(f"fields-{n}-zeros", P + "1270-1285", " ".join(zero_tokens))
+            )
         for n, line in load_rs_lines():
             if line.startswith("BDONE"):
                 cases.append(
