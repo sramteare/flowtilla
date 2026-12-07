@@ -203,8 +203,11 @@ pub(crate) fn pid_liveness(core: &mut Core, identity: PidIdentity, alive: bool, 
         let mut effects = Vec::new();
         for (turn, pending) in parked {
             // A holder that has already exited keeps no cards: the refusal
-            // ends with nothing booked (all or nothing, R2.2).
+            // ends with nothing booked (all or nothing, R2.2). The booking's
+            // stamps go back first, so the reap below follows only the pids
+            // of bookings that stood (the fuzz's FIX-14 finding).
             core.pending.remove(&turn);
+            unstamp(core, &pending, &waiting);
             let booked = pending.holds.first().copied();
             effects.push(Effect::Reply(Reply::Reserved {
                 hold: booked.unwrap_or(NO_HOLD),
@@ -249,18 +252,21 @@ pub(crate) fn pid_liveness(core: &mut Core, identity: PidIdentity, alive: bool, 
                 },
             ));
             unbook(core, &pending, &mut effects);
+            unstamp(core, &pending, &waiting);
             continue;
         }
         if let Some(other) = covering_other(core, &pending) {
             core.pending.remove(&turn);
             effects.push(answer_of(&pending, ReserveAnswer::Held(other)));
             unbook(core, &pending, &mut effects);
+            unstamp(core, &pending, &waiting);
             continue;
         }
         if let Some(clash) = covering_clash(core, &pending, identity.pid) {
             core.pending.remove(&turn);
             effects.push(answer_of(&pending, ReserveAnswer::HeldPid(clash)));
             unbook(core, &pending, &mut effects);
+            unstamp(core, &pending, &waiting);
             continue;
         }
         let wanted: BTreeSet<Card> = pending.cards.iter().copied().collect();
@@ -269,6 +275,7 @@ pub(crate) fn pid_liveness(core: &mut Core, identity: PidIdentity, alive: bool, 
             core.pending.remove(&turn);
             effects.push(answer_of(&pending, ReserveAnswer::Stuck(stuck)));
             unbook(core, &pending, &mut effects);
+            unstamp(core, &pending, &waiting);
             continue;
         }
         // The booking stands: its step 10 side effects belong to the moment
@@ -337,6 +344,23 @@ fn unbook(core: &mut Core, pending: &PendingReply, effects: &mut Vec<Effect>) {
     }
 }
 
+/// A refusal takes the booking's stamps back: the covering holds in `waiting`
+/// are the ones the booking stamped with its unverified pid at `book` time (an
+/// alive reading has just confirmed them); they go back to carrying no pid, so
+/// a death reading of the refused reserve's pid follows only the processes a
+/// booking actually stood for (R2.2: all or nothing, the fuzz's FIX-14
+/// finding - a refused reserve that left its pid on another booking's hold
+/// handed that hold to the wrong process's reap).
+fn unstamp(core: &mut Core, pending: &PendingReply, waiting: &[HoldId]) {
+    for id in pending.holds.iter().skip(1) {
+        if waiting.contains(id) {
+            if let Some(hold) = core.holds.get_mut(id) {
+                hold.pid = None;
+            }
+        }
+    }
+}
+
 /// The identity of a pid whose liveness has not been read yet: `start_time_ticks`
 /// 0, the "none" of the identity (M2, R2.2 steps 3 and 6).
 fn unverified(pid: u32) -> PidIdentity {
@@ -348,8 +372,8 @@ fn unverified(pid: u32) -> PidIdentity {
 
 /// Step 10 (R2.2): the hold for the fresh cards, its preload turn queued like
 /// any model's (R2.3), the `card_errors` of the fresh cards cleared, the
-/// covering holds taking the pid, and the picks on the fresh cards ended
-/// (R1.9).
+/// covering holds of the reserve's own holder taking the pid, and the picks on
+/// the fresh cards ended (R1.9).
 fn book(
     core: &mut Core,
     fresh: &[Card],
@@ -394,11 +418,19 @@ fn book(
         },
     );
     if let Some(identity) = pid {
-        // Every covering hold takes the pid - never a hold of a card the
-        // reserve does not cover (R2.2 step 10, FIX-10 E / FIX-12 B).
+        // The covering holds of the reserve's own holder that carry no
+        // identity yet take the pid - never a hold of a card the reserve
+        // does not cover (R2.2 step 10, FIX-10 E / FIX-12 B), never another
+        // holder's hold and never one with a pid of its own: a reserve that
+        // a deferred check refuses must write nothing on a hold it never
+        // booked - not even a pid, which a death reading would follow
+        // (R2.2: all or nothing, the fuzz's FIX-14 finding). `unstamp`
+        // takes back what a booking here stamps.
         for hold_id in covering {
             if let Some(hold) = core.holds.get_mut(hold_id) {
-                hold.pid = Some(identity);
+                if hold.holder == name && hold.pid.is_none_or(|recorded| recorded == unverified(identity.pid)) {
+                    hold.pid = Some(identity);
+                }
             }
         }
     }
