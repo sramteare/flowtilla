@@ -42,3 +42,4 @@ p1-MC2,qwen4-35b-a3b,high,integration,~590,7 new,~14,y,0,0,0,0,0,0,n,"5 fixes + 
 p1-F9,qwen4-35b-a3b,high,fix,366,3,~16,y,0,0,0,0,0,0,n,"F9 load turn; reused entry points; clean"
 p1-MC4,qwen3.8-flash-next,default,integration,1703,~12,~30,y,0,0,1,0,0,0,n,"registry wiring + metrics; one write outside Core::handle (MEDIUM)"
 p1-MC4b,qwen3.8-flash-next,default,fix,140,1,~8,y,0,0,0,0,0,0,n,"one-writer fix + injectable wait; clean"
+p1-9b,qwen4-35b-a3b,high,port,732,14+18,~18,y,0,0,0,0,0,0,n,"drain + R3.7 seam; strengthened a 9a test; design departures documented"
