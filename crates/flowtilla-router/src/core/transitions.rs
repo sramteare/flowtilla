@@ -6,7 +6,7 @@
 //! carries, so the invariants and the feature modules read one source.
 
 use crate::core::state::Core;
-use crate::core::types::{Effect, Generation, HoldState, OpId, OpKind, ReplicaId, ReplicaState};
+use crate::core::types::{Effect, Generation, HoldState, ModelId, OpId, OpKind, ReplicaId, ReplicaState, TurnState};
 
 /// True where a hold is in one of the three terminal states (R2.1).
 ///
@@ -70,6 +70,78 @@ pub fn replica_op(state: &ReplicaState) -> Option<OpId> {
 #[must_use]
 pub fn replica_carries_op(state: &ReplicaState) -> bool {
     replica_op(state).is_some()
+}
+
+/// Whether a turn still runs on `replica` (A4's running-turn read): every kind
+/// of turn counts.
+///
+/// The running total is not the whole of it: a preload or a `/v1/load` turn
+/// holds nothing (T1, F8/F9), so `Core::running` and `Core::running_by` count it
+/// nowhere, yet it runs on its engine - the deviation design.md §8 records from
+/// the Python, where a granted preload does no engine work at all
+/// (`docs/design-rules-scheduling.md`:23, `serve/router.py` L728, L1005). At
+/// Core level the running turn *is* the model's fifo, which every ending waits
+/// on: `swap_out` and `evict` take it and wait (`Service._take_turn`,
+/// `serve/service.py` L710-716, taken at L738 and L784) and `park` answers busy
+/// while it is held (`Service.sleep` L846-847). Ending the engine under a
+/// running turn takes the replica out of `Resident` and leaves the turn
+/// unresident - the invariant `RunningTurnNotResident`.
+///
+/// It is the read behind [`may_end`]; the four copies of it (the swap gate's and
+/// the co-resident gate's and `/v1/unload`'s `schedule::runs_a_turn`, the idle
+/// sleep's `sleep::check::idle_blocked` and the drain's `holds::drain::running_on`)
+/// were the four fixes of 2026-12-07 (5facd14, 73201b4, 9480cd4, a8b67e3) and
+/// plan §6 closing task A4 folds them into this one gate.
+fn turn_runs_on(core: &Core, replica: ReplicaId) -> bool {
+    core.turns
+        .values()
+        .any(|entry| matches!(&entry.state, TurnState::Running { replica: at, .. } if *at == replica))
+}
+
+/// Whether `replica` may be ended now (A4's one gate, design.md §8): no turn
+/// runs on it - a granted preload or `/v1/load` turn included, which the running
+/// totals count nowhere - and no op stands on it.
+///
+/// Every path that ends, parks, sleeps, unloads or evicts an engine asks this:
+/// the swap gate and the co-resident gate (S5, T13 steps 5d and 7), `/v1/unload`
+/// (F10), the idle sleep and idle unload (F10), and the hold drain (R2.4 step 2,
+/// whose `ending` is this read over the old's replicas). The op half is M9's one
+/// live op per replica: an ending opened over an op already standing on the
+/// replica would be a second one.
+///
+/// A replica the core does not know carries no engine and no turn, so it may be
+/// ended - there is nothing to wait for.
+///
+/// Tests: `may_end::a_running_preload_blocks_the_end`,
+/// `may_end::a_running_request_blocks_the_end`,
+/// `may_end::nothing_running_leaves_the_end_open`,
+/// `may_end::an_op_standing_blocks_the_end`.
+#[must_use]
+pub fn may_end(core: &Core, replica: ReplicaId) -> bool {
+    let Some(entry) = core.replicas.get(&replica) else {
+        return true;
+    };
+    !turn_runs_on(core, replica) && !replica_carries_op(&entry.state)
+}
+
+/// The model-level read of [`may_end`] (A4): whether every replica of `model`
+/// may be ended now. The worker pass and the commands read a model, not one of
+/// its engines, so this is the gate they ask - true only when no engine of the
+/// model holds a running turn (a preload included) and no op stands on any of
+/// them.
+///
+/// A model the core does not know - a hold's stand-in (R2.1), which is in
+/// `residents` and `current` but carries no engine - has nothing to wait for and
+/// may be ended, exactly as the running-turn scan it replaces reads it (a turn
+/// of an unknown model is never `Running`: a grant needs an engine the core
+/// knows, T7).
+///
+/// Tests: `may_end::the_model_gate_reads_every_engine_of_the_model`.
+#[must_use]
+pub fn may_end_model(core: &Core, model: ModelId) -> bool {
+    core.models
+        .get(&model)
+        .is_none_or(|entry| entry.replicas.iter().all(|replica| may_end(core, *replica)))
 }
 
 /// The process a replica's state names, or `None` where it names none.
