@@ -17,9 +17,9 @@ identical:
 | status | tests |
 | --- | --- |
 | ported | 209 |
-| adapted | 152 |
-| deferred | 26 |
-| missing | 85 |
+| adapted | 165 |
+| deferred | 19 |
+| missing | 79 |
 | **total** | **472** |
 
 ## Per file
@@ -32,7 +32,7 @@ identical:
 | test_parallel.py | 1 | 2 | 0 | 5 | 8 |
 | test_parking.py | 21 | 23 | 0 | 2 | 46 |
 | test_restart_waiters.py | 1 | 2 | 0 | 8 | 11 |
-| test_router.py | 104 | 80 | 17 | 29 | 230 |
+| test_router.py | 104 | 93 | 10 | 23 | 230 |
 | test_router_fuzz.py | 0 | 0 | 0 | 2 | 2 |
 | test_server.py | 3 | 1 | 0 | 10 | 14 |
 | test_shape_drop.py | 0 | 0 | 0 | 4 | 4 |
@@ -52,7 +52,6 @@ identical:
 | task 13 | 1 |
 | task 5e | 6 |
 | task 8b | 1 |
-| task 9b | 7 |
 | tasks 5a | 1 |
 
 ## Rust references naming no Python test
