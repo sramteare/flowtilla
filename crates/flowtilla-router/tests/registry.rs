@@ -832,9 +832,11 @@ fn a_start_up_ram_short_answers_503_instead_of_exiting() {
     // for a registered model, task 5e).
     assert_eq!(
         start_load_failure(&Outcome::RamShort {
+            model: "Alpha".to_string(),
             need_mib: 60_000,
             available_mib: 40_000,
             floor_mib: 3072,
+            wrapped: None,
         }),
         StartLoad::AnswerAndLoadLater,
         "a start-up RamShort does not end the server (morning-questions 5)"

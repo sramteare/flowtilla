@@ -268,9 +268,11 @@ fn stays_awake_when_the_sleep_is_refused_for_ram() {
     let e = d.complete_op(
         sleep_op,
         Err(Outcome::RamShort {
+            model: "m".to_string(),
             need_mib: 40_000,
             available_mib: 44_000,
             floor_mib: 3_072,
+            wrapped: None,
         }),
     );
     assert!(
