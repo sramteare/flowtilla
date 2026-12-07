@@ -22,3 +22,6 @@ rustix = { version = "1.1", default-features = false, features = [
   "std",
   "process",
 ] }
+# Item 2: SIGINT/SIGTERM in one helper thread on a current-thread runtime
+# (tokio signal needs only signal-hook-registry; no unsafe in this crate).
+tokio = { version = "1", default-features = false, features = ["rt", "signal"] }
