@@ -79,13 +79,22 @@ schedule = [
 # core and the bounds, like `coresident`.
 "schedule::pool" = ["core", "bounds"]
 "schedule::coresident" = ["core", "choice"]
+# Task M-C3 item 1 added two edges here: `schedule::fail`, because R4.6 step 5's
+# refusal at S1 step 7 is F1's transaction and `fail` is the one owner of it
+# (`fail_head`); and `placements`, for the F7 cleanup a refused load owes - the
+# placement the load tried ends, exactly as the root's own F1 path gives it
+# (`placements::on_failed_load`). `fail` reaches the core, the bounds, `choice` and
+# `holds`, and `placements` the core, the bounds, `choice`, `park`, `ram` and
+# `schedule::fail`; neither reaches back here, so the graph stays a tree.
 "schedule::swap" = [
   "core",
   "bounds",
   "choice",
   "park",
+  "placements",
   "ram",
   "schedule::coresident",
+  "schedule::fail",
   "schedule::pool",
   "schedule::vram",
 ]
@@ -104,7 +113,14 @@ choice = ["core", "bounds"]
 # left (R1.8) and the death/failed-load steps of F7. It reads the choice (R1.8's
 # `place`, R1.9's `end_choice`) and R3.7's held-parked eviction, and nothing
 # else; the choice never reaches back here (it is a pure reading, its own file).
-placements = ["core", "bounds", "choice", "park"]
+# Task M-C3 item 1 added two edges here: `ram` for the room check a weights load
+# passes before its engine starts on the F9 path (rule R4.6, the same check S1 step 7
+# runs), and `schedule::fail` for F2's text and the `/v1/load` turns a refused load
+# answers - the books a refusal leaves are the ones a failed start's answer leaves
+# (`schedule::on_op_done`'s in-bound arm), and only that module owns them. Neither
+# reaches back here: `ram` is a leaf over the core and `schedule::fail` over the core,
+# `choice` and `holds`, so the graph stays a tree.
+placements = ["core", "bounds", "choice", "park", "ram", "schedule::fail"]
 holds = ["core", "bounds", "holds"]
 # `holds` split into submodules (task 9a, the file grew past 400 lines); a
 # submodule reaches the core, the bounds and its siblings, and nothing else.

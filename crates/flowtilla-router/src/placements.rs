@@ -19,9 +19,10 @@ use crate::choice;
 use crate::core::state::Core;
 use crate::core::transitions::{replica_generation, replica_op, replica_pid};
 use crate::core::types::{
-    Effect, Generation, Load, LoadKind, ModelId, Op, OpKind, Outcome, PlacementId, ReplicaId, ReplicaState, Reply,
-    Turn, TurnKind, TurnState,
+    Effect, Generation, Load, LoadKind, ModelId, Op, OpId, OpKind, Outcome, PlacementId, ReplicaId, ReplicaState,
+    Reply, RoomCheck, Turn, TurnKind, TurnState,
 };
+use crate::ram;
 
 /// The message the Python answers a model control with while requests of the
 /// model are active or queued (F9: the handler raises `ModelBusy` when the
@@ -317,6 +318,11 @@ pub fn on_failed_load(core: &mut Core, model: ModelId, _now: Instant) -> Vec<Eff
 /// for a head that is not current, and the grant needs an engine the load has
 /// not started yet. The load's end answers the turn (`schedule::on_op_done`).
 ///
+/// The room the load needs is made before its engine starts, as it is on the swap's
+/// step 7 (rule R4.6; R4.2: `Service._ensure_loaded` calls `before_weights` right
+/// before the engine start, and a wake is not one). A load held for RAM keeps its
+/// claim and decides again on the next event, which is what the pass runs it on.
+///
 /// - `Cold`: nothing runs - load.
 /// - `Resident { pid: None, .. }` with no drain: the engine died unobserved
 ///   (`types.rs`: "None where it died without being observed"), and
@@ -335,6 +341,10 @@ pub(crate) fn load_engine(core: &mut Core, model: ModelId, now: Instant) -> Vec<
     else {
         return Vec::new();
     };
+    // A load held for room (rule R4.6 step 4) decides again here: its claim stands -
+    // the replica is loading and its op is booked - so this is the same step the
+    // first pass ran, with the room it was making and the reading that came back.
+    let held = core.room.as_ref().is_some_and(|hold| hold.replica == replica);
     let open = matches!(
         core.replicas.get(&replica).map(|one| &one.state),
         Some(
@@ -346,9 +356,42 @@ pub(crate) fn load_engine(core: &mut Core, model: ModelId, now: Instant) -> Vec<
                 }
         )
     );
-    if !open {
+    if !open && !held {
         return Vec::new();
     }
+    let op = if held {
+        core.replicas.get(&replica).and_then(|one| replica_op(&one.state))
+    } else {
+        claim_load_engine(core, model, replica, now)
+    };
+    let Some(op) = op else {
+        return Vec::new();
+    };
+    let mut effects = Vec::new();
+    match ram::check_load(core, model, replica, 0, now, &mut effects) {
+        RoomCheck::Go => {}
+        // The room is being made: the evict went out with the reading to decide on,
+        // and no engine start goes out until it answers.
+        RoomCheck::Hold => return effects,
+        RoomCheck::Refuse(error) => {
+            refuse_load_engine(core, model, replica, op, &error, now, &mut effects);
+            return effects;
+        }
+    }
+    effects.push(Effect::StartOp {
+        op,
+        replica,
+        kind: OpKind::Load,
+        credit_mib: 0,
+    });
+    effects
+}
+
+/// F9's claim of one weights load: the op joins the core's table with its deadline
+/// and the replica moves to the state that carries it (design.md §4.1), on the
+/// placement the model now stands on (R1.8's `use` already moved it). `None` where
+/// the replica is not in the books.
+fn claim_load_engine(core: &mut Core, model: ModelId, replica: ReplicaId, now: Instant) -> Option<OpId> {
     let placement = core.models.get(&model).and_then(|entry| entry.active);
     let generation = core
         .replicas
@@ -356,9 +399,7 @@ pub(crate) fn load_engine(core: &mut Core, model: ModelId, now: Instant) -> Vec<
         .and_then(|one| replica_generation(&one.state))
         .unwrap_or_else(|| core.next_generation());
     let op = core.next_op();
-    let Some(one) = core.replicas.get_mut(&replica) else {
-        return Vec::new();
-    };
+    let one = core.replicas.get_mut(&replica)?;
     one.state = ReplicaState::Loading {
         op,
         placement,
@@ -376,12 +417,38 @@ pub(crate) fn load_engine(core: &mut Core, model: ModelId, now: Instant) -> Vec<
         },
     );
     core.next_deadline = Some(core.next_deadline.map_or(deadline, |at| at.min(deadline)));
-    vec![Effect::StartOp {
-        op,
-        replica,
-        kind: OpKind::Load,
-        credit_mib: 0,
-    }]
+    Some(op)
+}
+
+/// R4.6 step 5's refusal on the F9 path (rules R4.10, F9 and F3): nothing was
+/// started, so the load ends the way a failed one does - F7's cleanup of the
+/// placement it tried, the raw failure on the model so its row says failed, and the
+/// boot error kept for the requests that waited for that start - and the `/v1/load`
+/// turns still waiting on it are answered with F2's text. The queue keeps its other
+/// turns and the worker retries them.
+fn refuse_load_engine(
+    core: &mut Core,
+    model: ModelId,
+    replica: ReplicaId,
+    op: OpId,
+    error: &Outcome,
+    now: Instant,
+    effects: &mut Vec<Effect>,
+) {
+    core.room = None;
+    core.ops.remove(&op);
+    if let Some(entry) = core.replicas.get_mut(&replica) {
+        entry.state = ReplicaState::Cold;
+    }
+    effects.extend(on_failed_load(core, model, now));
+    let name = core
+        .models
+        .get(&model)
+        .map_or_else(|| model.0.to_string(), |entry| entry.name.clone());
+    let failure = crate::schedule::fail::load_failure(&name, error);
+    core.errors.insert(model, error.to_string());
+    core.boot_error.insert(model, failure.clone());
+    crate::schedule::fail::fail_load_turns(core, model, &failure, effects);
 }
 
 /// The non-resident models queued before `model`'s first turn (rule T6), each

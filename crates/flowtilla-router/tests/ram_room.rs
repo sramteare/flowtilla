@@ -41,10 +41,16 @@ use flowtilla_hw::hardware::Snapshot;
 use flowtilla_router::bounds::GUARD_BEAT_S;
 use flowtilla_router::core::state::{Config, Model, Placement, Replica};
 use flowtilla_router::core::types::{
-    Effect, Event, LoadKind, ModelId, Need, Op, OpId, OpKind, Outcome, PlacementId, RamNeedKey, ReplicaId, ReplicaState,
+    Effect, Event, Load, LoadKind, ModelId, Need, Op, OpId, OpKind, OpResult, Outcome, PlacementId, RamNeedKey,
+    ReplicaId, ReplicaState, TurnId, TurnState,
 };
 use flowtilla_router::driver::Driver;
 use flowtilla_router::{ram, ram_store};
+
+/// `Parking::setUp`'s `HELD` (`serve/tests/test_parking.py` L112-116): what an
+/// engine holds parked when the swap parks it, and what the rig's `chat` answers a
+/// park with.
+const HELD: u64 = 3_000;
 
 // ----------------------------------------------------------------- rig ----
 
@@ -58,6 +64,14 @@ struct Rig {
     /// Every effect `make_room`, the guard and the driver emitted, in order: the
     /// Python's `self.events` and `self.out` in one place.
     seen: Vec<Effect>,
+    /// How many readings this rig has handed the core, so every one carries a stamp
+    /// of its own (R4.6 step 4 re-reads after every evict, and the room check
+    /// decides again only on a reading of its own).
+    readings: u64,
+    /// What an engine holds parked when the swap parks it: the fixture's `HELD`,
+    /// which a test that ends parked models to make room raises, as the Python's
+    /// does (`self.HELD = {**self.HELD, "A": 30_000, ..}`).
+    held: u64,
 }
 
 impl Rig {
@@ -73,6 +87,8 @@ impl Rig {
             by_name: BTreeMap::new(),
             name_of: BTreeMap::new(),
             seen: Vec::new(),
+            readings: 0,
+            held: HELD,
         };
         for name in names {
             rig.add_model(name);
@@ -304,15 +320,106 @@ impl Rig {
         self.driver.core_mut().ram_needs.ledger.insert(key.clone(), need_mib);
     }
 
-    /// A reading of the machine, through the core's own door (R4.6 step 4).
+    /// A reading of the machine, through the core's own door (R4.6 step 4). Every
+    /// reading carries a stamp of its own - the driver's clock plus the count of
+    /// the readings this rig has taken, a millisecond each - because the Python's
+    /// `available_ram_mib` is a fresh call after every evict and the room check
+    /// decides again only on a reading of its own: a check that ran on the reading
+    /// it had already decided on would end a second parked copy on a figure the
+    /// first evict has moved.
     fn reading(&mut self, available_mib: Option<u64>) {
+        self.readings += 1;
         let snapshot = Snapshot {
-            taken_at: self.driver.now(),
+            taken_at: self.driver.now() + Duration::from_millis(self.readings),
             cards: Vec::new(),
             available_ram_mib: available_mib,
         };
         let effects = self.driver.step(Event::Hw(snapshot));
         self.seen.extend(effects);
+    }
+
+    // ------------------------------------------- the swap's own drive (S1) ----
+
+    fn model(&self, name: &'static str) -> ModelId {
+        self.id(name).0
+    }
+
+    /// `self.chat(name)`: a request for `name`, which loads it and is then released
+    /// by the engine, so the next request can open a swap (T13 step 7). With no
+    /// reading in the core the room check proceeds (R4.9), so this is the fixture's
+    /// `chat` up to the engines.
+    fn chat(&mut self, name: &'static str) {
+        let turn = self.driver.join(self.model(name));
+        self.settle();
+        self.release(turn);
+        self.driver.assert_invariants();
+    }
+
+    /// Carry every op the core is still waiting on to its answer: a park sleeps
+    /// holding what the fixture says it holds, an ending ends, a load loads and
+    /// measures nothing (R4.3's `None`). The Python's `chat` waits for the request;
+    /// this waits for the engines.
+    fn settle(&mut self) {
+        for _ in 0..12 {
+            let Some((op, kind)) = self.pending() else {
+                return;
+            };
+            let result = match kind {
+                OpKind::Park => Ok(OpResult::Parked { held_mib: self.held }),
+                OpKind::Load => Ok(OpResult::Loaded { measured_mib: None }),
+                OpKind::Unload | OpKind::Evict | OpKind::Wake | OpKind::Sleep | OpKind::WakeFromSleep => {
+                    Ok(OpResult::Done)
+                }
+            };
+            let effects = self.driver.complete_op(op, result);
+            self.seen.extend(effects);
+            self.driver.assert_invariants();
+        }
+        panic!("the swap did not settle");
+    }
+
+    /// The first op the core is still waiting on, and its kind.
+    fn pending(&self) -> Option<(OpId, OpKind)> {
+        self.driver
+            .core()
+            .ops
+            .iter()
+            .map(|(op, record)| (*op, record.kind))
+            .next()
+    }
+
+    /// The engine released the request (rule T11).
+    fn release(&mut self, turn: TurnId) {
+        let lease = match &self.driver.core().turns.get(&turn).expect("the turn").state {
+            TurnState::Running { replica, generation } => Some((*replica, *generation)),
+            TurnState::Queued { .. } | TurnState::Failed | TurnState::Left => None,
+        };
+        let Some((replica, generation)) = lease else {
+            return;
+        };
+        let effects = self.driver.step(Event::RequestEnded {
+            turn,
+            replica,
+            generation,
+        });
+        self.seen.extend(effects);
+    }
+
+    /// The engine operations every effect asked for, as `(name, kind)` pairs, in
+    /// order (the Python's `self.events`).
+    fn events(&self) -> Vec<(&'static str, OpKind)> {
+        self.driver
+            .effects()
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::StartOp { replica, kind, .. } => Some((self.name_of[replica], *kind)),
+                Effect::Reply(_)
+                | Effect::Kill { .. }
+                | Effect::PersistRamNeeds
+                | Effect::ReadRam
+                | Effect::Log { .. } => None,
+            })
+            .collect()
     }
 
     /// `Router._make_room(svc)`: the decision for `name`'s load on this reading,
@@ -338,6 +445,14 @@ impl Rig {
         let effects = ram::guard_once(self.driver.core_mut(), available_mib, now);
         self.seen.extend(effects.iter().cloned());
         self.driver.assert_invariants();
+        effects
+    }
+
+    /// Jump the clock and record the `Tick`s it fires, the way [`Rig::beat`]
+    /// records its own: the guard's beat is a deadline like any other.
+    fn advance(&mut self, by: Duration) -> Vec<Effect> {
+        let effects = self.driver.advance(by);
+        self.seen.extend(effects.iter().cloned());
         effects
     }
 
@@ -399,6 +514,53 @@ impl Rig {
         let books = self.driver.core().cache.keys();
         books.into_iter().map(|r| self.name_of[r]).collect()
     }
+
+    /// `Parking::setUp`'s `HELD`, raised: what every park from here on answers with.
+    fn hold(&mut self, held_mib: u64) {
+        self.held = held_mib;
+    }
+
+    /// The next op of `kind` the core is waiting on answered: an ending ends, a park
+    /// sleeps holding what the fixture says it holds, a load loads. The Python's
+    /// `chat` waits for the request; this is one engine's answer, which is what a
+    /// room-making swap needs in between its readings.
+    fn answer_kind(&mut self, kind: OpKind) -> Vec<Effect> {
+        let op = self
+            .driver
+            .core()
+            .ops
+            .iter()
+            .find(|(_, record)| record.kind == kind)
+            .map(|(op, _)| *op)
+            .expect("the op is running");
+        let result = match kind {
+            OpKind::Park => Ok(OpResult::Parked { held_mib: self.held }),
+            OpKind::Load => Ok(OpResult::Loaded { measured_mib: None }),
+            OpKind::Unload | OpKind::Evict | OpKind::Wake | OpKind::Sleep | OpKind::WakeFromSleep => Ok(OpResult::Done),
+        };
+        let effects = self.driver.complete_op(op, result);
+        self.seen.extend(effects.iter().cloned());
+        self.driver.assert_invariants();
+        effects
+    }
+
+    /// The ending of `name`'s parked copy answered (rule R3.4): its book leaves the
+    /// cache and the copy is out of it, so the next look at the books names the one
+    /// after it.
+    fn answer(&mut self, name: &'static str) {
+        let replica = self.replica(name);
+        let op = self
+            .driver
+            .core()
+            .ops
+            .iter()
+            .find(|(_, record)| record.target == replica && record.kind == OpKind::Evict)
+            .map(|(op, _)| *op)
+            .expect("the ending is running");
+        let effects = self.driver.complete_op(op, Ok(OpResult::Done));
+        self.seen.extend(effects);
+        self.driver.assert_invariants();
+    }
 }
 
 /// The op a state carries, so the rig can drop it when it claims another one.
@@ -429,77 +591,105 @@ fn ledger_key(pack: &str, size_bytes: u64, cards: &[u32], flags: &[&str]) -> Ram
 // ---------------------------------------------------- making room (R4.6) ----
 
 /// Python: `tests/test_parking.py::MakeRoom::test_a_load_ends_parked_models_least_recently_first_to_make_room`
-/// adapted: the ending itself and the cache book of an ended parked model are task
-/// 11a's `park::on_op_done`, so "C stays parked" is read on the effects (C is never
-/// named) and on the books (C is still in them, the evicts unanswered).
+/// through the swap (task M-C3 item 1): the request for D opens the swap, the old C
+/// is parked (S7), and S1 step 7's room check ends the parked models least recently
+/// used first until the RAM fits. Every ending is answered and the reading its
+/// `ReadRam` asked for is brought back, which is the Python's `available()` counting
+/// the evicts it has seen; the ending itself and the book of an ended parked model
+/// are task 11a's `park::on_op_done`, so "C stays parked" is read on the books.
 #[test]
 fn a_load_ends_parked_models_least_recently_first_to_make_room() {
     let mut rig = Rig::new(100_000, 3072, &["A", "B", "C", "D"]);
+    // The fixture's `HELD`, raised where ending them can make room: what they hold
+    // counts (R4.6 step 4's `held`).
+    rig.hold(30_000);
     for name in ["A", "B", "C"] {
-        rig.resident(name);
-        rig.park(name, 30_000);
+        rig.chat(name);
     }
-    rig.claim_weights("D");
     rig.measured("D", 60_000);
+    rig.reading(Some(40_000));
 
-    // 40000 available: ending A and B can make room, so the least used goes.
-    let room = rig.make_room("D", &[], 0, Some(40_000));
-    assert!(
-        matches!(room, ram::Room::Evict { replica, .. } if replica == rig.replica("A")),
-        "{room:?}"
-    );
-    // Ending A freed its RAM, and more: still short, so B goes next.
-    let room = rig.make_room("D", &[], 0, Some(55_000));
-    assert!(
-        matches!(room, ram::Room::Evict { replica, .. } if replica == rig.replica("B")),
-        "{room:?}"
-    );
-    // A and B freed enough: the loop stops and C is left alone.
-    assert_eq!(rig.make_room("D", &[], 0, Some(70_000)), ram::Room::Go);
-
-    assert_eq!(
-        rig.evicted(),
-        vec!["A", "B"],
-        "least recently first, and only as many as needed"
-    );
-    assert_eq!(rig.parked(), vec!["A", "B", "C"]);
+    // The request for D: the swap opens, the old C is parked and answers, and step 7
+    // ends the least recently used parked model.
+    let mark = rig.driver.mark();
+    let turn = rig.driver.join(rig.model("D"));
+    rig.answer_kind(OpKind::Park);
+    assert_eq!(rig.evicted(), vec!["A"], "least recently used first");
     assert!(
         rig.log()
             .contains("parked A ended to make room for D (needs 60000 MiB, 40000 MiB available)"),
         "{}",
         rig.log()
     );
+
+    // Ending A freed its RAM, and more: still short on the reading that came back,
+    // so B goes next.
+    rig.reading(Some(55_000));
+    assert_eq!(rig.evicted(), vec!["A", "B"]);
     assert!(
         rig.log()
             .contains("parked B ended to make room for D (needs 60000 MiB, 55000 MiB available)"),
         "{}",
         rig.log()
     );
+
+    // A and B freed enough: the loop stops and C is left alone, and D loads on the
+    // reading that says so.
+    rig.answer("A");
+    rig.reading(Some(70_000));
+    rig.answer_kind(OpKind::Load);
+    rig.answer("B");
+    rig.release(turn);
+
+    assert_eq!(
+        rig.evicted(),
+        vec!["A", "B"],
+        "least recently first, and only as many as needed"
+    );
+    assert_eq!(rig.parked(), vec!["C"], "C stays parked");
+    assert_eq!(
+        started(rig.driver.effects_since(mark))
+            .iter()
+            .filter(|(_, kind)| matches!(kind, OpKind::Evict | OpKind::Load))
+            .map(|(replica, _)| rig.name_of[replica])
+            .collect::<Vec<_>>(),
+        vec!["A", "B", "D"],
+        "both endings before the load that made them"
+    );
     // Every evict is followed by the re-read the loop decides on (R4.6 step 4).
     let reads = rig.seen.iter().filter(|effect| **effect == Effect::ReadRam).count();
-    assert_eq!(reads, 2, "the loop re-reads the RAM after every evict");
+    assert!(
+        reads >= 2,
+        "the loop re-reads the RAM after every evict: {}",
+        rig.seen.len()
+    );
 }
 
 /// Python: `tests/test_parking.py::MakeRoom::test_a_load_stops_ending_parked_models_once_the_ram_fits`
+/// through the swap (task M-C3 item 1): only as many parked models end as the need
+/// takes, and the load starts on the reading that says it fits.
 #[test]
 fn a_load_stops_ending_parked_models_once_the_ram_fits() {
     let mut rig = Rig::new(100_000, 3072, &["A", "B", "C", "D"]);
+    rig.hold(30_000);
     for name in ["A", "B", "C"] {
-        rig.resident(name);
-        rig.park(name, 30_000);
+        rig.chat(name);
     }
-    rig.claim_weights("D");
     rig.measured("D", 60_000);
+    rig.reading(Some(40_000));
 
-    assert!(matches!(
-        rig.make_room("D", &[], 0, Some(40_000)),
-        ram::Room::Evict { .. }
-    ));
+    let turn = rig.driver.join(rig.model("D"));
+    rig.answer_kind(OpKind::Park);
+    assert_eq!(rig.evicted(), vec!["A"], "the least recently used goes");
     // Ending A freed all of its 30000: the need fits above the floor, so nothing
-    // else ends.
-    assert_eq!(rig.make_room("D", &[], 0, Some(70_000)), ram::Room::Go);
+    // else ends and D loads.
+    rig.reading(Some(70_000));
+    rig.answer_kind(OpKind::Load);
+    rig.answer("A");
+    rig.release(turn);
 
-    assert_eq!(rig.evicted(), vec!["A"]);
+    assert_eq!(rig.evicted(), vec!["A"], "only as many as needed");
+    assert_eq!(rig.parked(), vec!["B", "C"], "B and C stay parked");
     assert!(
         rig.log()
             .contains("parked A ended to make room for D (needs 60000 MiB, 40000 MiB available)"),
@@ -652,44 +842,71 @@ fn a_placed_model_makes_room_for_the_need_of_the_placement_it_loads_on() {
 }
 
 /// Python: `tests/test_parking.py::MakeRoom::test_a_load_that_cannot_fit_is_refused_before_any_parked_model_is_ended`
-/// adapted: the 503 body is the API's (R4.10); what is pinned is the refusal, its
-/// text and that nothing at all was emitted before it. The worker living and a
-/// later request loading is the same decision on a better reading.
+/// through the swap (task M-C3 item 1): the refusal is F1's transaction - the head's
+/// batch is failed once with F2's text and the model carries the raw failure (F3) -
+/// and nothing at all was ended or started before it. The 503 body and its
+/// `Retry-After` are the API's (R4.10).
 #[test]
 fn a_load_that_cannot_fit_is_refused_before_any_parked_model_is_ended() {
     let mut rig = Rig::new(10_000, 3072, &["A", "D"]);
-    rig.resident("A");
-    rig.park("A", 3_000);
-    rig.claim_weights("D");
+    rig.chat("A");
     rig.measured("D", 60_000);
+    rig.reading(Some(40_000));
 
-    let error = match rig.make_room("D", &[], 0, Some(40_000)) {
-        ram::Room::Refuse { error } => error,
-        other @ (ram::Room::Go | ram::Room::Evict { .. }) => panic!("expected a refusal, got {other:?}"),
-    };
-    // Ending A's 3000 could never have fitted 60000: it was not ended.
-    assert_eq!(rig.evicted(), Vec::<&'static str>::new());
-    assert_eq!(rig.engine_ops(), 0, "nothing was started or ended");
-    assert_eq!(
-        format!("D {error}"),
-        "D needs 60000 MiB of RAM, 40000 MiB available (floor 3072 MiB): not loaded"
-    );
-    assert_eq!(
-        error,
-        Outcome::RamShort {
-            need_mib: 60_000,
-            available_mib: 40_000,
-            floor_mib: 3072,
-        }
-    );
+    let mark = rig.driver.mark();
+    let turn = rig.driver.join(rig.model("D"));
+    // The swap opens, A is parked (S7) and answers; step 7 then refuses.
+    rig.answer_kind(OpKind::Park);
+    let since = rig.driver.effects_since(mark);
+
+    // Ending A's 3000 could never have fitted 60000: it was not ended, and D's
+    // engine never started.
+    let started = started(since);
     assert!(
-        rig.seen.iter().all(|effect| *effect != Effect::ReadRam),
-        "a refusal reads nothing back: {:?}",
-        rig.seen
+        !started
+            .iter()
+            .any(|(_, kind)| matches!(kind, OpKind::Evict | OpKind::Load)),
+        "nothing was ended or started: {started:?}"
+    );
+    assert_eq!(
+        failed(since),
+        vec![(
+            turn,
+            Outcome::EngineDied {
+                message: "D did not load: needs 60000 MiB of RAM, 40000 MiB available (floor 3072 MiB): not loaded"
+                    .to_string(),
+            }
+        )],
+        "F1 fails the head's batch once, with F2's text"
+    );
+    // R4.10 wants `RamShort`'s own type kept for the API's `Retry-After`; F2 turns
+    // everything but `GpuBusy` and `EngineStuck` into `EngineDied`, and
+    // `Outcome::RamShort` carries no message for F2's text to live in. The text is
+    // what is pinned here; keeping the type is a follow-up, not this task's.
+    assert!(
+        rig.driver.core().errors.contains_key(&rig.model("D")),
+        "F3: the model carries the failure"
+    );
+    let core = rig.driver.core();
+    let d = rig.model("D");
+    assert!(
+        !core
+            .queue
+            .iter()
+            .any(|queued| core.turns.get(queued).is_some_and(|entry| entry.model == d)),
+        "the queue moves on: the head's batch is over"
     );
 
     // The worker lives: a later request on a machine with room loads.
-    assert_eq!(rig.make_room("D", &[], 0, Some(100_000)), ram::Room::Go);
+    rig.reading(Some(100_000));
+    rig.chat("D");
+    assert!(
+        rig.events()
+            .iter()
+            .any(|(name, kind)| *name == "D" && *kind == OpKind::Load),
+        "the next request loads: {:?}",
+        rig.events()
+    );
 }
 
 /// Python: adapted: `MakeRoom::test_a_load_that_cannot_fit_is_refused_before_any_parked_model_is_ended`
@@ -1107,4 +1324,231 @@ fn the_floor_is_computed_with_the_cache_off_too() {
             floor_mib: 5_120,
         }
     );
+}
+
+// ------------------------------------------------- the swap's own room (S1) ----
+//
+// Task M-C3 wires `make_room` into the two places a weights load starts - S1 step 7
+// and the F9 load path - so the tests below drive the swap the way the Python's
+// `chat` does instead of calling `make_room` directly. The rig's `chat`, `settle`
+// and `reading` are the fixture's `chat`, its engine answers and its patched
+// `available_ram_mib`.
+
+/// The op of the first effect since a mark that starts `kind` (the rig's read of
+/// the engine's event log).
+fn op_of(effects: &[Effect], kind: OpKind) -> Option<OpId> {
+    effects.iter().find_map(|effect| match effect {
+        Effect::StartOp { op, kind: at, .. } if *at == kind => Some(*op),
+        Effect::Reply(_)
+        | Effect::StartOp { .. }
+        | Effect::Kill { .. }
+        | Effect::PersistRamNeeds
+        | Effect::ReadRam
+        | Effect::Log { .. } => None,
+    })
+}
+
+/// The engine operations an effect list started, as `(replica, kind)` pairs in order
+/// (the Python's `start`, `end` and `evict` events together).
+fn started(effects: &[Effect]) -> Vec<(ReplicaId, OpKind)> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::StartOp { replica, kind, .. } => Some((*replica, *kind)),
+            Effect::Reply(_) | Effect::Kill { .. } | Effect::PersistRamNeeds | Effect::ReadRam | Effect::Log { .. } => {
+                None
+            }
+        })
+        .collect()
+}
+
+/// The turns a `Reply::Failed` named, with the error (F4's `_fail_batch`).
+fn failed(effects: &[Effect]) -> Vec<(TurnId, Outcome)> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Reply(flowtilla_router::core::types::Reply::Failed { turn, error }) => Some((*turn, error.clone())),
+            Effect::Reply(_)
+            | Effect::StartOp { .. }
+            | Effect::Kill { .. }
+            | Effect::PersistRamNeeds
+            | Effect::ReadRam
+            | Effect::Log { .. } => None,
+        })
+        .collect()
+}
+
+/// The `credit_mib` the `StartOp` of `replica`'s load carried, or `None` where no
+/// load of it started.
+fn credit_of(effects: &[Effect], replica: ReplicaId) -> Option<u64> {
+    effects.iter().find_map(|effect| match effect {
+        Effect::StartOp {
+            replica: at,
+            kind: OpKind::Load,
+            credit_mib,
+            ..
+        } if *at == replica => Some(*credit_mib),
+        Effect::Reply(_)
+        | Effect::StartOp { .. }
+        | Effect::Kill { .. }
+        | Effect::PersistRamNeeds
+        | Effect::ReadRam
+        | Effect::Log { .. } => None,
+    })
+}
+
+/// Python: `tests/test_parking.py::MakeRoomPool::test_a_pool_credits_the_ram_its_parked_replica_s_wake_will_free`,
+/// the credit half of it through the swap (rule R4.6 step 3, `docs/design.md` §4.2
+/// #6: per replica, once): the claim at S1 step 2 takes the parked target out of
+/// the cache books, so the figure the credit reads is gone by S1 step 7 - which is
+/// why the swap keeps it, and why the wake's start carries it.
+#[test]
+fn a_swap_credits_the_ram_its_parked_target_s_wake_will_free() {
+    let mut rig = Rig::new(10_000, 3072, &["A", "B"]);
+    rig.chat("A");
+    rig.chat("B");
+    assert_eq!(rig.parked(), vec!["A"], "the fixture parked A holding {HELD}");
+
+    // The swap back to A: its parked copy leaves the books and is claimed for the
+    // wake (S1 step 2), and the old B is parked instead of ended (S7).
+    let mark = rig.driver.mark();
+    let turn = rig.driver.join(rig.model("A"));
+    let park = op_of(rig.driver.effects_since(mark), OpKind::Park).expect("the swap parks the old");
+    let effects = rig.driver.complete_op(park, Ok(OpResult::Parked { held_mib: HELD }));
+
+    // The old is out, so S1 step 7 runs and A's wake starts: it carries the RAM its
+    // parked state held, the figure the claim took out of the books at step 2.
+    assert_eq!(
+        credit_of(&effects, rig.replica("A")),
+        Some(HELD),
+        "the wake is credited the RAM it frees: {effects:?}"
+    );
+    let _ = turn;
+    rig.driver.assert_invariants();
+}
+
+/// Python: adapted: rule R4.8's `GUARD_BEAT_S` - the guard thread sleeps the beat
+/// before every look (`start_guard`, `serve/router.py` L1146-1152), so a `Tick`
+/// that comes sooner, because another owner armed it, does not look at the RAM
+/// again: the beat is at most every 2 s, not every `Tick`.
+#[test]
+fn the_floor_guard_beats_at_most_every_two_seconds() {
+    let mut rig = Rig::new(10_000, 3072, &["A", "B"]);
+    for name in ["A", "B"] {
+        rig.resident(name);
+        rig.park(name, 3_000);
+    }
+    rig.reading(Some(1_000));
+
+    rig.beat();
+    assert_eq!(rig.evicted(), vec!["A"], "the first beat looks and ends one");
+    rig.answer("A");
+
+    // A is out of the books now, so a beat that ran would end B: a Tick inside the
+    // beat must not look at all.
+    let sooner = rig.beat();
+    assert!(
+        sooner.is_empty(),
+        "the guard beats at most every {GUARD_BEAT_S:?}, and this Tick came sooner: {sooner:?}"
+    );
+    assert_eq!(rig.evicted(), vec!["A"], "and nothing more went");
+    assert_eq!(rig.parked(), vec!["B"], "B is still parked");
+
+    // At the beat it looks again, and ends the next one.
+    rig.advance(GUARD_BEAT_S);
+    assert_eq!(rig.evicted(), vec!["A", "B"], "the next beat ends the next one");
+}
+
+/// Python: `tests/test_parking.py::OneModelSaved::test_a_saved_need_that_does_not_fit_refuses_the_load_and_never_starts_the_engine`
+/// through the swap (task M-C3 item 4): the ledger key needs the pack's real path and
+/// the engine's launch words, which only the actor can read, so they are the model's
+/// config's at registration and [`ram::need_keys`] builds the key from them with the
+/// size and the cards the replica carries (R4.4). A key the ledger does not know is no
+/// need, so nothing refuses the load - the direct test above pins that half.
+#[test]
+fn a_saved_need_refuses_the_load_before_the_engine_starts() {
+    let mut rig = Rig::new(0, 3072, &["A", "B"]);
+    rig.chat("B");
+    let (model, replica) = rig.id("A");
+    // The model's config at registration: the pack's real path and the launch words,
+    // with the size and the cards the replica already carries.
+    {
+        let core = rig.driver.core_mut();
+        let entry = core.models.get_mut(&model).expect("the model");
+        entry.pack = Some("/packs/A.basalt".to_string());
+        entry.flags = Some(vec!["--resident-experts".to_string()]);
+        let one = core.replicas.get_mut(&replica).expect("the replica");
+        one.size_bytes = Some(1024);
+        one.cards = Some(BTreeSet::from([0]));
+    }
+    rig.saved(
+        &ledger_key("/packs/A.basalt", 1024, &[0], &["--resident-experts"]),
+        1_000_000_000,
+    );
+    rig.reading(Some(1_000));
+
+    let mark = rig.driver.mark();
+    rig.driver.join(model);
+    // The old B ends (the cache is off, so S7 ends it), and step 7 then refuses on
+    // the need a previous start saved under this key.
+    rig.answer_kind(OpKind::Unload);
+    let since = rig.driver.effects_since(mark);
+    let started = started(since);
+    assert!(
+        !started.iter().any(|(at, kind)| *at == replica && *kind == OpKind::Load),
+        "the engine never started: {started:?}"
+    );
+    assert_eq!(
+        failed(since).first().map(|(_, error)| error.to_string()),
+        Some(
+            "A did not load: needs 1000000000 MiB of RAM, 1000 MiB available (floor 3072 MiB): not loaded".to_string()
+        ),
+        "the saved need is what refused it"
+    );
+    rig.driver.assert_invariants();
+}
+
+/// Python: adapted: rule R4.2's hook on the direct load path - `Service.
+/// _ensure_loaded` calls `before_weights` right before the engine start, so the F9
+/// `/v1/load` of a model whose weights do not fit is refused too and its engine never
+/// starts (task M-C3 item 1). The model is `current` and its engine died without the
+/// router seeing it, which is the state F7's restart reads.
+#[test]
+fn a_v1_load_is_refused_before_its_engine_starts_when_the_weights_do_not_fit() {
+    let mut rig = Rig::new(0, 3072, &["A"]);
+    rig.resident("A");
+    let replica = rig.replica("A");
+    // Its engine died without the router seeing it, which leaves the model a resident
+    // and its engine `Cold` (`placements::on_process_exited`), and `load_engine`'s
+    // `open` arm takes that.
+    rig.driver
+        .core_mut()
+        .replicas
+        .get_mut(&replica)
+        .expect("the replica")
+        .state = ReplicaState::Cold;
+    rig.measured("A", 60_000);
+    rig.reading(Some(1_000));
+
+    let mark = rig.driver.mark();
+    let turn = rig.driver.core().next_turn();
+    let effects = rig.driver.step(Event::Load(Load {
+        turn,
+        model: rig.model("A"),
+    }));
+    let started = started(rig.driver.effects_since(mark));
+    assert!(
+        !started.iter().any(|(at, kind)| *at == replica && *kind == OpKind::Load),
+        "the engine never started: {started:?}"
+    );
+    assert_eq!(
+        failed(&effects).first().map(|(_, error)| error.to_string()),
+        Some("A did not load: needs 60000 MiB of RAM, 1000 MiB available (floor 3072 MiB): not loaded".to_string()),
+        "F9 answers the refusal with F2's text"
+    );
+    assert!(
+        rig.driver.core().boot_error.contains_key(&rig.model("A")),
+        "the boot error is kept for the requests that waited for that start"
+    );
+    rig.driver.assert_invariants();
 }

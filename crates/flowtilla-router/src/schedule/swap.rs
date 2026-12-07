@@ -18,7 +18,7 @@ use crate::core::state::Core;
 use crate::core::transitions::{replica_carries_op, replica_generation, replica_op};
 use crate::core::types::{
     Effect, Generation, LoadKind, ModelId, Op, OpId, OpKind, OpResult, Outcome, PlacementId, ReplicaId, ReplicaState,
-    Reply, Swap, SwapPhase,
+    Reply, RoomCheck, Swap, SwapPhase,
 };
 use crate::ram;
 use crate::schedule::coresident;
@@ -166,9 +166,14 @@ pub(crate) fn open_unload_of(core: &mut Core, replica: ReplicaId, now: Instant) 
 ///
 /// The worker pass runs it once per event, which is what lets one function own it
 /// on both paths: [`ended_old`] leaves an old out of `residents` and
-/// `crate::park::old::books` leaves one `Parked`, and neither reaches into the
-/// other (`tools/router-layers.toml`: no `park -> schedule` edge).
+/// `crate::park::old::books` leaves one `Parked`, and neither reaches into
+/// the other (`tools/router-layers.toml`: no `park -> schedule` edge).
+///
+/// It is also where a load held for RAM decides again (rule R4.6 step 4's "re-read
+/// and repeat"): the evict's answer or the reading its `ReadRam` brought back both
+/// arrive as an event, and the pass runs once per event.
 pub(crate) fn hand_back(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) {
+    resume_room(core, now, effects);
     let Some(old) = out_old(core) else {
         // P1 / S1 step 5: a pool's old ends one replica at a time, so the next
         // one's ending opens on the pass that follows the answer - there is no old
@@ -179,6 +184,38 @@ pub(crate) fn hand_back(core: &mut Core, now: Instant, effects: &mut Vec<Effect>
     core.residents.retain(|kept| *kept != old);
     core.current = core.residents.last().copied();
     advance_swap(core, now, effects);
+}
+
+/// S1 step 7's retry (rule R4.6 step 4): the weights load held for RAM decides again
+/// on the evict's answer or on the reading its `ReadRam` brought back.
+///
+/// The hold names the replica, so this is that replica's load and no other's: a
+/// pool's earlier replica may already have started and be coming up, and starting it
+/// twice would put two `StartOp`s on one op. A hold whose replica is no longer
+/// coming up with weights - a wake (R4.2: never checked), a swap that failed, an
+/// engine that died - is spent and goes. With no swap under way the F9 load path
+/// resumes its own hold ([`crate::placements::load_engine`], which the worker pass
+/// runs for a `/v1/load` head), so the hold is left to it.
+fn resume_room(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) {
+    let Some(hold) = core.room else {
+        return;
+    };
+    let Some(target) = core.swap.as_ref().map(|swap| swap.target) else {
+        return;
+    };
+    if !weights_load(core, hold.replica) {
+        core.room = None;
+        return;
+    }
+    let Some(op) = core
+        .replicas
+        .get(&hold.replica)
+        .and_then(|entry| replica_op(&entry.state))
+    else {
+        core.room = None;
+        return;
+    };
+    start_load_on(core, target, hold.replica, op, now, effects);
 }
 
 /// Open the ending of the next replica of a pool old that is still up (P1, S1
@@ -318,12 +355,11 @@ fn open_parking(core: &mut Core, replica: ReplicaId, now: Instant, effects: &mut
 /// replica taken out of the cache is woken rather than weights-loaded
 /// ([`load_kind_of`], S1 step 3).
 ///
-/// The wake credit R4.6 step 3 asks of a load is 0 on this path and not on one
-/// that opens on the load: the claim that keeps the swap's target standing took
-/// the replica out of the cache (S1 step 2, and the invariant
-/// `CacheEntryNotParked` will not have it both ways), so the figure the credit
-/// reads is gone by the time the effect goes out. Carrying it across the olds'
-/// phase needs a field on [`Swap`], which task 5b may not add.
+/// The wake credit R4.6 step 3 asks of a load is what the swap's own record holds
+/// once the claim at S1 step 2 has taken the parked target out of the cache books
+/// (and the invariant `CacheEntryNotParked` will not have it both ways), so
+/// [`wake_credit`] reads [`Swap::waking`][crate::core::types::Swap::waking] and
+/// the state only where no claim has been made yet.
 fn start_loading(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) {
     let Some(target) = core.swap.as_ref().map(|swap| swap.target) else {
         return;
@@ -342,9 +378,15 @@ fn start_loading(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) {
     start_load_on(core, target, replica, op, now, effects);
 }
 
-/// Start one replica's claimed load (S1 step 7): the `StartOp` goes out with the
-/// wake credit it earns, the record's op follows it, and the VRAM gate holds the
+/// Start one replica's claimed load (S1 step 7): the room the load needs is made
+/// first (rule R4.6, and R4.2 - a wake is never checked), the `StartOp` goes out with
+/// the wake credit it earns, the record's op follows it, and the VRAM gate holds the
 /// start back where the free VRAM is not there yet.
+///
+/// The room check runs before the VRAM one because the VRAM wait releases its own
+/// held `StartOp` when the reading comes up (`schedule::vram`), and a start that
+/// goes out that way has had no check of its own: a load the VRAM holds waits with
+/// its room already made.
 ///
 /// P1 / S1 step 7: a pool's replicas load one at a time, and [`finish_swap`] calls
 /// this for the next one on every answer but the last.
@@ -361,6 +403,18 @@ fn start_load_on(
     if let Some(swap) = core.swap.as_mut() {
         swap.op = Some(op);
     }
+    if kind == OpKind::Load && weights_load(core, replica) {
+        match ram::check_load(core, model, replica, waking_credit(core, model), now, effects) {
+            RoomCheck::Go => {}
+            // The room is being made: the evict went out with the reading to decide
+            // on, and no engine start goes out until it answers ([`resume_room`]).
+            RoomCheck::Hold => return,
+            RoomCheck::Refuse(error) => {
+                refuse_load(core, model, replica, op, &error, now, effects);
+                return;
+            }
+        }
+    }
     if kind == OpKind::Load && !vram::gate(core, model, replica, op, credit_mib, now, effects) {
         return;
     }
@@ -370,6 +424,63 @@ fn start_load_on(
         kind,
         credit_mib,
     });
+}
+
+/// R4.6 step 5's refusal at S1 step 7 (rules R4.10 and F1): the load is answered
+/// `RamShort` and the swap goes the way a failed load's does - the claim and the op
+/// that carried it leave, F7's cleanup ends the placement the load tried, the head's
+/// pick ends, its batch is failed once with F2's text and the raw failure stands on
+/// the model (F3). Nothing was started and nothing more was ended, and the queue
+/// moves on: a later request tries again.
+fn refuse_load(
+    core: &mut Core,
+    model: ModelId,
+    replica: ReplicaId,
+    op: OpId,
+    error: &Outcome,
+    now: Instant,
+    effects: &mut Vec<Effect>,
+) {
+    core.room = None;
+    core.ops.remove(&op);
+    if let Some(entry) = core.replicas.get_mut(&replica) {
+        entry.state = ReplicaState::Cold;
+    }
+    effects.extend(crate::placements::on_failed_load(core, model, now));
+    super::fail::fail_head(core, model, error, effects);
+    core.swap = None;
+}
+
+/// True where this replica's engine is coming up with weights (rule R4.6 step 1): a
+/// wake is not a weights load, so the RAM guard neither checks nor refuses it
+/// (rule R4.2).
+fn weights_load(core: &Core, replica: ReplicaId) -> bool {
+    matches!(
+        core.replicas.get(&replica).map(|entry| &entry.state),
+        Some(ReplicaState::Loading {
+            kind: LoadKind::Weights,
+            ..
+        })
+    )
+}
+
+/// The RAM this swap's wakes of `model`'s own replicas free during the load (rule
+/// R4.6 step 3: `credit = Σ _waking[r]` over the replicas of `svc` the swap is
+/// waking; `docs/design.md` §4.2 #6: per replica, once). The claim at S1 step 2 took
+/// the parked copies out of the cache books, which is where their held figure was, so
+/// the swap's own record is what is left to read.
+fn waking_credit(core: &Core, model: ModelId) -> u64 {
+    let replicas = core
+        .models
+        .get(&model)
+        .map_or_else(Vec::new, |entry| entry.replicas.clone());
+    core.swap.as_ref().map_or(0, |swap| {
+        swap.waking
+            .iter()
+            .filter(|(replica, _)| replicas.contains(replica))
+            .map(|(_, held_mib)| *held_mib)
+            .sum()
+    })
 }
 
 /// The restart of a start that exited before its READY line (task 12d's, landed
@@ -649,6 +760,7 @@ pub(crate) fn start_swap(core: &mut Core, head: ModelId, now: Instant, effects: 
         phase,
         since: now,
         waiting: core.queue.len(),
+        waking: Vec::new(),
     });
     // S7: with the model cache on the first old is parked instead of ended (rule
     // S7, R3.2); the park is booked here and its answer, the cache's book and the
@@ -663,7 +775,6 @@ pub(crate) fn start_swap(core: &mut Core, head: ModelId, now: Instant, effects: 
         op
     } else {
         let op = core.next_op();
-        let credit_mib = wake_credit(core, replica, kind);
         open_op(core, replica, op, kind, now);
         if !core.ops.contains_key(&op) {
             // The engine's state cannot carry this op - a `Stuck` engine whose
@@ -677,22 +788,6 @@ pub(crate) fn start_swap(core: &mut Core, head: ModelId, now: Instant, effects: 
             effects.extend(parked);
             return;
         }
-        // The load path's gate (`--min-free-vram-mib`): a start the free VRAM does
-        // not allow yet waits for it instead of going out (`serve/service.py`
-        // L485-496).
-        if kind == OpKind::Load && !vram::gate(core, head, replica, op, credit_mib, now, effects) {
-            if let Some(swap) = core.swap.as_mut() {
-                swap.op = Some(op);
-            }
-            effects.extend(parked);
-            return;
-        }
-        effects.push(Effect::StartOp {
-            op,
-            replica,
-            kind,
-            credit_mib,
-        });
         op
     };
     if let Some(swap) = core.swap.as_mut() {
@@ -702,6 +797,23 @@ pub(crate) fn start_swap(core: &mut Core, head: ModelId, now: Instant, effects: 
     // S1 step 3 runs on every swap, with olds or not: the target's replicas are
     // all marked loading before the first `StartOp` goes out (P1).
     claim_load(core, head, now);
+    if claimed.is_none() {
+        if kind == OpKind::Load {
+            // S1 step 7 on the opening itself: a swap with no old starts its load
+            // here, so the room the load needs is made before this engine start too
+            // (R4.6, and R4.2: a wake - a parked target's own load - is never
+            // checked). With an old the opening effect is the park or the ending,
+            // which [`open_parking`] and the branch above booked.
+            start_load_on(core, head, replica, op, now, effects);
+        } else {
+            effects.push(Effect::StartOp {
+                op,
+                replica,
+                kind,
+                credit_mib: 0,
+            });
+        }
+    }
 }
 
 /// Claim the target's first replica for the swap's load (S1 step 3: the new
@@ -725,13 +837,30 @@ fn claim_load(core: &mut Core, target: ModelId, now: Instant) {
 /// The wake credit a `Load` carries (`docs/design.md` §4.2 #6, R4.6 step 3):
 /// the RAM the wake of this replica will free - what its parked state holds -
 /// and 0 for every other kind and every state that is not parked.
+///
+/// The swap's claim takes a parked replica out of the cache books at S1 step 2, so
+/// once it has claimed one the figure is the `Swap::waking` record of it; a swap
+/// that has not claimed it yet - the opening of one with no olds, which reads the
+/// credit before it claims - still reads the state, and R3.3's figure stays with
+/// parking so there is one source for it (`docs/plan.md` §7.4).
 fn wake_credit(core: &Core, replica: ReplicaId, kind: OpKind) -> u64 {
     if kind != OpKind::Load {
         return 0;
     }
-    // R3.3's figure lives with parking (rule R4.6 step 3's credit), so there is one
-    // source for it and not one per rule (`docs/plan.md` §7.4).
+    if let Some(held_mib) = claimed_credit(core, replica) {
+        return held_mib;
+    }
     crate::park::wake::credit(core, replica)
+}
+
+/// The RAM the wake of `replica` this swap claimed will free, or `None` where the
+/// swap has not claimed it (rule R4.6 step 3's `_waking`: per replica, once).
+fn claimed_credit(core: &Core, replica: ReplicaId) -> Option<u64> {
+    core.swap
+        .as_ref()?
+        .waking
+        .iter()
+        .find_map(|(waking, held_mib)| (*waking == replica).then_some(*held_mib))
 }
 
 /// The placement a replica's state carries, or `None` where it carries none
@@ -856,6 +985,10 @@ fn open_op(core: &mut Core, replica: ReplicaId, op: OpId, kind: OpKind, now: Ins
         .get(&replica)
         .and_then(|entry| replica_generation(&entry.state))
         .unwrap_or_else(|| core.next_generation());
+    // S1 step 2's figure, read before the state that carries it moves: what a
+    // parked replica holds is what rule R4.6 step 3 credits, and the claim takes it
+    // out of the cache books below - the books are where it lived and nowhere else.
+    let held_mib = crate::park::wake::credit(core, replica);
     let Some(entry) = core.replicas.get_mut(&replica) else {
         return;
     };
@@ -866,6 +999,16 @@ fn open_op(core: &mut Core, replica: ReplicaId, op: OpId, kind: OpKind, now: Ins
         // S1 step 2: a swap takes every replica of its target that is parked
         // out of the cache before it loads it.
         core.cache.entries.retain(|(booked, _)| booked != &replica);
+        // ... and the swap keeps the figure it held, once per replica: the room
+        // check at S1 step 7 credits it from here, because the books no longer
+        // carry it (rule R4.6 step 3's `_waking`, `docs/design.md` §4.2 #6). A
+        // `Parked` replica is claimed by a `Load` only, and only for the swap under
+        // way, so the record it lands in is that swap's.
+        if let Some(swap) = core.swap.as_mut() {
+            if !swap.waking.iter().any(|(waking, _)| *waking == replica) {
+                swap.waking.push((replica, held_mib));
+            }
+        }
     }
     entry.state = state;
     let deadline = now + OP_DEADLINE;

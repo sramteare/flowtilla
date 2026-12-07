@@ -12,8 +12,119 @@ use std::time::Instant;
 
 use crate::bounds::{GUARD_BEAT_S, OP_DEADLINE, RAM_FLOOR_BEAT_MIB, RAM_RESERVE_DEFAULT_MIB};
 use crate::core::state::Core;
-use crate::core::types::{Effect, LoadKind, ModelId, Op, OpId, OpKind, Outcome, RamNeedKey, ReplicaId, ReplicaState};
-use crate::ram::needs::{measured_need, saved_need};
+use crate::core::types::{
+    Effect, LoadKind, ModelId, Op, OpId, OpKind, Outcome, RamNeedKey, ReplicaId, ReplicaState, RoomCheck, RoomHold,
+};
+use crate::ram::needs::{measured_need, need_keys, saved_need};
+
+/// The room check a weights load passes before its engine starts (rule R4.6, at S1
+/// step 7 and on the F9 load path of rule F9, where `Service._ensure_loaded` calls
+/// `before_weights` right before the engine start - R4.2): [`make_room`] with the
+/// figures the core cannot read for itself, and the hold that keeps the load from
+/// starting while the room is being made.
+///
+/// The caller emits no engine start until this answers [`RoomCheck::Go`], and fails
+/// its batch with a [`RoomCheck::Refuse`] outcome the way a failed load's answer
+/// does (F1 for a swap, F9 for a `/v1/load`).
+///
+/// * `replica` - the one whose load is being checked, which is what the hold names.
+/// * `credit_mib` - the RAM this swap's wakes of the model's own replicas free
+///   during the load (R4.6 step 3's `_waking`); 0 where no swap claimed one, as on
+///   the F9 path.
+/// * `now` - the actor's clock, for the evict op's deadline.
+pub fn check_load(
+    core: &mut Core,
+    model: ModelId,
+    replica: ReplicaId,
+    credit_mib: u64,
+    now: Instant,
+    effects: &mut Vec<Effect>,
+) -> RoomCheck {
+    // A hold of another load is spent: this one decides for itself.
+    if core.room.as_ref().is_some_and(|hold| hold.replica != replica) {
+        core.room = None;
+    }
+    if !room_ready(core, effects) {
+        return RoomCheck::Hold;
+    }
+    let available = core
+        .snapshot
+        .as_ref()
+        .and_then(|(snapshot, _)| snapshot.available_ram_mib);
+    let keys = need_keys(core, model);
+    let (decision, made) = make_room(core, model, &keys, credit_mib, available, now);
+    effects.extend(made);
+    match decision {
+        Room::Go => {
+            core.room = None;
+            RoomCheck::Go
+        }
+        Room::Evict { op, .. } => {
+            core.room = Some(RoomHold {
+                replica,
+                evict: Some(op),
+                at: core.snapshot.as_ref().map(|(_, at)| *at),
+            });
+            RoomCheck::Hold
+        }
+        Room::Refuse { error } => {
+            core.room = None;
+            RoomCheck::Refuse(error)
+        }
+    }
+}
+
+/// True where a held weights load decides again (rule R4.6 step 4's "re-read and
+/// repeat"): the evict the check booked has answered or been swept, or a reading of
+/// its own has come in since it decided.
+///
+/// An ending that answered leaves the RAM it freed out of the core until the reading
+/// its [`Effect::ReadRam`] brings back, so a check that ran then would decide on a
+/// figure the evict has moved and could end a second parked copy: it asks for the
+/// reading instead, which is the Python's loop re-reading under `park_lock`. A hold
+/// whose replica is no longer one a weights load runs on is spent - the load ended, a
+/// swap that failed or an engine that died - and goes, so it never gates the next
+/// one.
+fn room_ready(core: &mut Core, effects: &mut Vec<Effect>) -> bool {
+    let Some(hold) = core.room else {
+        return true;
+    };
+    // A hold whose replica is no longer one a weights load runs on is spent: `Cold`,
+    // which is what the F9 path's hold leaves while its claim stands down, or the
+    // weights load itself (`loads_weights`, R4.6 step 1).
+    let standing = matches!(
+        core.replicas.get(&hold.replica).map(|entry| &entry.state),
+        Some(ReplicaState::Cold)
+    ) || loads_weights(core, hold.replica);
+    if !standing {
+        core.room = None;
+        return true;
+    }
+    // A reading of its own came in: the check decides on it, which is the Python's
+    // loop re-reading under `park_lock` after every evict.
+    if core.snapshot.as_ref().is_none_or(|(_, at)| Some(*at) != hold.at) {
+        return true;
+    }
+    // No reading of its own, so the evict's answer is the other trigger. An ending
+    // that answered leaves the RAM it freed out of the core until the reading its
+    // `ReadRam` brings back, so a check that ran then would decide on a figure the
+    // evict has moved and could end a second parked copy: it asks for the reading
+    // instead. A hold that already asked decides on whatever came back - a machine
+    // that cannot be read decides on the last figure it has (R4.9).
+    let Some(evict) = hold.evict else {
+        return true;
+    };
+    if core.ops.contains_key(&evict) {
+        return false;
+    }
+    effects.push(Effect::ReadRam);
+    core.room = Some(RoomHold {
+        replica: hold.replica,
+        evict: None,
+        at: hold.at,
+    });
+    false
+}
 
 /// What one step of the room-making loop (rule R4.6) decided about a model's
 /// weights load.
@@ -235,15 +346,20 @@ pub fn guard_once(core: &mut Core, available_mib: Option<u64>, now: Instant) -> 
 /// The floor guard's beat (rule R4.8, `start_guard` L1146-1152): while the cache is
 /// on, look at the RAM every `GUARD_BEAT_S` until the router is stopping, evicting
 /// at most one parked model per look. The beat is armed here because the core owns
-/// no thread: `next_deadline` is the actor's promise of the next `Tick`, and the
-/// guard runs on every `Tick` it is given (a beat that fires early because another
-/// owner armed a sooner deadline looks at the same RAM again, which the Python's
-/// own thread would do a moment later).
+/// no thread: `next_deadline` is the actor's promise of the next `Tick`, and
+/// `Core::guard_next` is when the guard itself looks again - the Python's thread
+/// sleeps the beat before every look, so a `Tick` that comes sooner, because
+/// another owner armed it, does not look at the RAM a second time.
 pub fn on_tick(core: &mut Core, now: Instant) -> Vec<Effect> {
     if core.config.cache_mib == 0 || core.stopping {
         return Vec::new();
     }
     let next = now + GUARD_BEAT_S;
+    if let Some(due) = core.guard_next.filter(|due| *due > now) {
+        core.next_deadline = Some(core.next_deadline.map_or(due, |at| at.min(due)));
+        return Vec::new();
+    }
+    core.guard_next = Some(next);
     core.next_deadline = Some(match core.next_deadline {
         // A deadline that has already passed will never come (design.md §4.1, M9):
         // the beat re-arms instead of keeping it.

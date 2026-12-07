@@ -427,6 +427,50 @@ pub enum SwapPhase {
     },
 }
 
+/// What one weights load's room check decided (rule R4.6, at S1 step 7 and on the
+/// F9 load path of rule F9, where `Service._ensure_loaded` calls `before_weights`
+/// right before the engine start - R4.2).
+///
+/// Python: adapted: `_make_room` raises `RamShort` and returns; the core is pure, so
+/// the refusal is a value the caller fails its batch with (rule R4.10) and the
+/// evictions are effects it emits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoomCheck {
+    /// The load may start: nothing to check, the need fits above the floor, or the
+    /// RAM cannot be read (R4.9).
+    Go,
+    /// The room is being made (R4.6 step 4's "re-read and repeat"): the evict went
+    /// out with the [`Effect::ReadRam`] to decide on, and the load waits for the
+    /// ending's answer or for that reading. No engine start goes out.
+    Hold,
+    /// The load is refused with this `RamShort` (R4.6 step 5, R4.10): nothing was
+    /// started and nothing more was ended. The caller fails its batch with it, the
+    /// way a failed load's answer does (F1).
+    Refuse(Outcome),
+}
+
+/// A weights load held for RAM (rule R4.6 step 4's "re-read and repeat"): what the
+/// room check booked and the reading it decided on.
+///
+/// The load's `StartOp` is not emitted while the hold stands, and the next check
+/// needs a reason to run - the evict's answer or a reading of its own - because a
+/// check that ran on the reading it had already decided on would end a second parked
+/// copy on a figure the first evict has moved. The Python holds `park_lock` across
+/// its loop and re-reads inside it; the core decides one step per call, so the loop
+/// is this record and the worker pass that runs it once per event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RoomHold {
+    /// The replica whose weights load is held, so the pass finds it again on the
+    /// next event and a hold whose load ended is spent instead of gating the next.
+    pub replica: ReplicaId,
+    /// The evict the check booked to end, or `None` where it booked none and asked
+    /// for the reading instead.
+    pub evict: Option<OpId>,
+    /// The reading's stamp (`Snapshot::taken_at`, which is what `Core::snapshot`
+    /// pairs it with) the check decided on.
+    pub at: Option<Instant>,
+}
+
 /// The one swap under way (S2).
 ///
 /// Python: `Router.swap`, `{svc, from, olds, phase, since}` plus `waiting`
@@ -448,6 +492,12 @@ pub struct Swap {
     pub since: Instant,
     /// How many turns were queued when it started (S2 `waiting`).
     pub waiting: usize,
+    /// The wakes this swap claimed, per replica and the MiB each parked copy held
+    /// (S1 step 2, rule R4.6 step 3's `_waking`; `docs/design.md` §4.2 #6: the
+    /// credit is per replica and counted once). The claim takes a parked replica out
+    /// of the cache books, which is where its `held_mib` lived, so the figure the
+    /// room check credits is the one recorded here and nowhere else.
+    pub waking: Vec<(ReplicaId, u64)>,
 }
 
 /// What an op does (design.md §4.1).
