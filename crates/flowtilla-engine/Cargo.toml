@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 flowtilla-config = { path = "../flowtilla-config" }
+flowtilla-models = { path = "../flowtilla-models" }
 tokio = { version = "1", features = ["sync", "time", "rt", "macros", "net"] }
 # The generic OpenAI-HTTP child's stream client (LB3, engine/openai_child/
 # stream.rs). These crates were already in Cargo.lock through axum (no version
