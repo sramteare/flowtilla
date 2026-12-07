@@ -4,9 +4,9 @@
 use std::collections::BTreeSet;
 
 use axum::extract::Request;
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use flowtilla_api::errors::status_and_body;
+use flowtilla_api::errors::{retry_after_secs, status_and_body};
 use flowtilla_router::actor::{ReplyWaiter, RouterError};
 use flowtilla_router::core::types::{Card, Reply};
 
@@ -163,11 +163,20 @@ pub(crate) fn confused_reply(route: &str, reply: &Reply) -> Response {
     )
 }
 
-/// `flowtilla-api`'s one mapping, as a `Response`.
+/// `flowtilla-api`'s one mapping, as a `Response`: the status and the body of
+/// [`status_and_body`], and the `Retry-After` of [`retry_after_secs`] where a
+/// refusal carries one - the RAM refusal's 503 asks for a retry (rule R4.10),
+/// every other answers bare (`serve/handler.py` 845-853).
 pub(crate) fn outcome_response(outcome: &flowtilla_router::core::types::Outcome) -> Response {
     let (code, body) = status_and_body(outcome);
     let status = StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    json_response(status, &body)
+    let mut response = json_response(status, &body);
+    if let Some(secs) = retry_after_secs(outcome) {
+        if let Ok(value) = HeaderValue::from_str(&secs.to_string()) {
+            response.headers_mut().insert(header::RETRY_AFTER, value);
+        }
+    }
+    response
 }
 /// The Python's `card_numbers` (`serve/router.py` 88-99), rule R2.2 step 4:
 /// the list checks of a reserve/release body, in the Python's message order

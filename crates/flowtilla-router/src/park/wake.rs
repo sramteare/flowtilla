@@ -125,12 +125,11 @@ pub(crate) fn answered(
 /// replicas to the books, asleep, so the next turn wakes them again.
 ///
 /// The Python puts back `replica.held_mib() or mib`, the figure the engine still
-/// holds or the one the swap took at its opening. The core's claim took the book
-/// and the figure it carried is not kept anywhere the core may write it in this
-/// task (`Swap` may not grow a field, `docs/plan.md` §6 task 11a), so the book
-/// comes back with the figure the cache still has for it - nothing, when the claim
-/// took it - and says so in the log. The Python's `parked_mib` row that reads the
-/// figure back is the views' (task 13).
+/// holds or the one the swap took at its opening. The claim took the book and its
+/// figure out of the cache at S1 step 2, and the figure the swap took at its
+/// opening is the swap's own record (`Swap::waking`, task M-C3), so the book comes
+/// back holding what the replica held when the claim took it. The Python's
+/// `parked_mib` row that reads the figure back is the views' (task 13).
 pub fn return_claimed(core: &mut Core, target: ModelId, now: Instant, effects: &mut Vec<Effect>) {
     budget(core);
     if core.config.cache_mib == 0 || core.cache.budget_mib == 0 {
@@ -149,7 +148,19 @@ pub fn return_claimed(core: &mut Core, target: ModelId, now: Instant, effects: &
         if !claimed || core.cache.contains(&replica) {
             continue;
         }
-        let held = core.cache.held_mib(&replica).unwrap_or(0);
+        // The figure the claim took out of the books at S1 step 2 is the swap's own
+        // record now (`Swap::waking`, task M-C3): the books no longer carry it and
+        // the claimed state does not either, so the book comes back with what the
+        // replica held when the swap claimed it.
+        let held = core
+            .swap
+            .as_ref()
+            .and_then(|swap| {
+                swap.waking
+                    .iter()
+                    .find_map(|(waking, mib)| (*waking == replica).then_some(*mib))
+            })
+            .unwrap_or(0);
         let Some(state) = core.replicas.get(&replica).map(|entry| entry.state.clone()) else {
             continue;
         };
