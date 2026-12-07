@@ -199,7 +199,7 @@ fn engine_events(driver: &Driver) -> Vec<String> {
                 let word = match kind {
                     OpKind::Load => "start",
                     OpKind::Unload => "end",
-                    OpKind::Park | OpKind::Evict | OpKind::Wake | OpKind::Sleep | OpKind::WakeFromSleep => {
+                    OpKind::Park | OpKind::Evict | OpKind::Sleep | OpKind::WakeFromSleep => {
                         return None;
                     }
                 };
@@ -298,7 +298,7 @@ fn answer_open(driver: &mut Driver) {
         let result = match kind {
             OpKind::Unload => Ok(OpResult::Done),
             OpKind::Load => Ok(OpResult::Loaded { measured_mib: None }),
-            OpKind::Park | OpKind::Evict | OpKind::Wake | OpKind::Sleep | OpKind::WakeFromSleep => {
+            OpKind::Park | OpKind::Evict | OpKind::Sleep | OpKind::WakeFromSleep => {
                 panic!("the pass opened {kind:?}, which no rule of this task answers")
             }
         };

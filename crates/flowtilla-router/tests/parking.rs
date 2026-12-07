@@ -212,9 +212,7 @@ impl Rig {
                     }),
                 },
                 OpKind::Load => Ok(OpResult::Loaded { measured_mib: None }),
-                OpKind::Unload | OpKind::Evict | OpKind::Wake | OpKind::Sleep | OpKind::WakeFromSleep => {
-                    Ok(OpResult::Done)
-                }
+                OpKind::Unload | OpKind::Evict | OpKind::Sleep | OpKind::WakeFromSleep => Ok(OpResult::Done),
             };
             self.driver.complete_op(op, result);
             self.driver.assert_invariants();
@@ -536,31 +534,24 @@ fn swap_failure_before_wake_returns_target_to_cache() {
     );
 }
 
-/// A9 (phase-1 closing, `docs/plan.md` §7): the `OpKind::Wake` answer used to fold a
-/// failed wake by re-parking the replica with the 0 the `Waking` state carries, so
-/// the books under-counted what the parked copy held. That branch is unreachable -
-/// nothing opens a `OpKind::Wake` op. The swap wakes a parked replica with a `Load`
-/// (`LoadKind::Wake`, S1 step 3; `a_model_swapped_away_from_sleeps_and_wakes_for_its_
-/// next_turn` already reads the wake as a load), the sleep module owns
-/// `WakeFromSleep`, and a swap that fails before the wake hands the book back through
-/// `return_claimed_wakes` with the figure `Swap::waking` kept. This test pins the
-/// wake flow's op kinds: the wake of a parked replica is a `Load`, and no
-/// `OpKind::Wake` is ever started, so the `OpKind::Wake` answer had no caller.
+/// A9 (phase-1 closing, `docs/plan.md` §7): the swap wakes a parked replica with
+/// a `Load` under `LoadKind::Wake` (S1 step 3) - there is no `OpKind::Wake` any
+/// more (task A9 removed it; the answer it folded was unreachable, and it re-parked
+/// a failed wake with the 0 the `Waking` state carries, under-counting the books).
+/// The sleep module owns `WakeFromSleep`, and a swap that fails before the wake
+/// hands the book back through `return_claimed_wakes` with the figure `Swap::waking`
+/// kept. This test pins the wake flow's shape: a request for a parked model wakes
+/// it - a load, not a separate op kind - and the model is current again.
 #[test]
-fn a_parked_replicas_wake_is_a_load_and_no_wake_op_is_started() {
+fn a_parked_replicas_wake_is_a_load() {
     let mut rig = Rig::new(BUDGET, &["A", "B"]);
     rig.chat("A");
     rig.chat("B");
     assert_eq!(rig.parked(), vec!["A"], "the swap to B parked A");
-    // The request that follows wakes A's parked copy. The swap claims it for its
-    // wake (S1 step 3) - a `Load`, not a `OpKind::Wake` - and A is current again.
+    // The request that follows wakes A's parked copy: the swap claims it for its
+    // wake as a `Load` under `LoadKind::Wake` (S1 step 3), and A is current again.
     rig.chat("A");
     assert_eq!(rig.current(), Some("A"), "A woke for its next turn");
-    assert!(
-        !rig.events().iter().any(|(_, kind)| *kind == OpKind::Wake),
-        "no `OpKind::Wake` op is ever started, so the `OpKind::Wake` answer is unreachable: {:?}",
-        rig.events()
-    );
 }
 
 /// A9 (phase-1 closing, `docs/plan.md` §7), the figure half: a swap that fails

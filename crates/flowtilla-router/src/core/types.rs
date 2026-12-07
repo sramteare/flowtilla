@@ -529,8 +529,6 @@ pub enum OpKind {
     Unload,
     /// Put a resident in the model cache (S7, R3.2).
     Park,
-    /// Bring a parked state back (R3.3).
-    Wake,
     /// End a parked copy (R3.4, R3.6).
     Evict,
     /// Put an engine to sleep (E1, F10).
@@ -1251,6 +1249,20 @@ pub enum Event {
     Hw(Snapshot),
     /// The core's next deadline (design.md §4.1).
     Tick,
+    /// The worker's error guard (rule F5, `docs/design-rules-scheduling.md` §4):
+    /// an effect task the actor could not reap - it died without reporting its
+    /// op - is a worker error, and the core is driven through this event like
+    /// every other (task A5: the core is driven only through `Core::handle`, and
+    /// the guard used to be a side door the actor called with a mutable core).
+    /// The head is the queue's head model - the turn the next pass would take -
+    /// or `None` where the queue is empty; the error is what the guard logs,
+    /// releases the swap under way with, and fails the head's batch with.
+    WorkerError {
+        /// The queue's head model, if any.
+        head: Option<ModelId>,
+        /// The error the worker hit.
+        error: Outcome,
+    },
 }
 
 /// The state the round-robin pointers are keyed by (R1.6).

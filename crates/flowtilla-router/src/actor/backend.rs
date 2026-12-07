@@ -49,10 +49,6 @@ pub trait ReplicaBackend: Send + Sync + 'static {
     /// [`Backend::park`], with the actor's RAM-room answer as `fits`.
     fn park_op(self: Arc<Self>, fits: ParkCheck) -> BoxedFuture<EngineResult<ParkOutcome>>;
 
-    /// [`Backend::wake`]: `free_mib` entries are `(card, mib)` the wake may
-    /// use on the replica's cards.
-    fn wake_op(self: Arc<Self>, free_mib: Vec<(u32, u64)>) -> BoxedFuture<EngineResult<()>>;
-
     /// [`Backend::evict`].
     fn evict_op(self: Arc<Self>) -> BoxedFuture<EngineResult<()>>;
 
@@ -95,10 +91,6 @@ impl<B: Backend> ReplicaBackend for B {
 
     fn park_op(self: Arc<Self>, fits: ParkCheck) -> BoxedFuture<EngineResult<ParkOutcome>> {
         Box::pin(async move { self.park(fits).await })
-    }
-
-    fn wake_op(self: Arc<Self>, free_mib: Vec<(u32, u64)>) -> BoxedFuture<EngineResult<()>> {
-        Box::pin(async move { self.wake(&free_mib).await })
     }
 
     fn evict_op(self: Arc<Self>) -> BoxedFuture<EngineResult<()>> {

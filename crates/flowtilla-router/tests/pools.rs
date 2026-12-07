@@ -241,7 +241,7 @@ fn engine_word(kind: OpKind) -> Option<&'static str> {
     match kind {
         OpKind::Load => Some("start"),
         OpKind::Unload => Some("end"),
-        OpKind::Park | OpKind::Evict | OpKind::Wake | OpKind::Sleep | OpKind::WakeFromSleep => None,
+        OpKind::Park | OpKind::Evict | OpKind::Sleep | OpKind::WakeFromSleep => None,
     }
 }
 
@@ -258,7 +258,7 @@ fn settle(driver: &mut Driver, turn: TurnId) -> Vec<Effect> {
         let result = match kind {
             OpKind::Load => Ok(OpResult::Loaded { measured_mib: None }),
             OpKind::Unload => Ok(OpResult::Done),
-            OpKind::Park | OpKind::Evict | OpKind::Wake | OpKind::Sleep | OpKind::WakeFromSleep => {
+            OpKind::Park | OpKind::Evict | OpKind::Sleep | OpKind::WakeFromSleep => {
                 panic!("the pass opened {kind:?}, which no rule of this task answers")
             }
         };
@@ -932,9 +932,7 @@ fn a_pool_load_command_is_answered_only_when_the_whole_pool_has_loaded() {
         };
         let result = match kind {
             OpKind::Load => Ok(OpResult::Loaded { measured_mib: None }),
-            OpKind::Unload | OpKind::Park | OpKind::Evict | OpKind::Wake | OpKind::Sleep | OpKind::WakeFromSleep => {
-                Ok(OpResult::Done)
-            }
+            OpKind::Unload | OpKind::Park | OpKind::Evict | OpKind::Sleep | OpKind::WakeFromSleep => Ok(OpResult::Done),
         };
         let effects = driver.complete_op(op, result);
         let answered = effects
@@ -1297,7 +1295,7 @@ fn drive_until_granted(driver: &mut Driver, turn: TurnId, limit: usize) -> Vec<(
         let result = match kind {
             OpKind::Load => Ok(OpResult::Loaded { measured_mib: None }),
             OpKind::Park => Ok(OpResult::Parked { held_mib: 1000 }),
-            OpKind::Unload | OpKind::Evict | OpKind::Sleep | OpKind::Wake | OpKind::WakeFromSleep => Ok(OpResult::Done),
+            OpKind::Unload | OpKind::Evict | OpKind::Sleep | OpKind::WakeFromSleep => Ok(OpResult::Done),
         };
         driver.complete_op(op, result);
         driver.assert_invariants();

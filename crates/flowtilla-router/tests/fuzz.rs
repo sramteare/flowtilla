@@ -1,6 +1,8 @@
-//! A seeded property fuzz of the router `Core` (`docs/plan.md` §6, task 14).
+//! A seeded property fuzz of the router `Core` (`docs/plan.md` §6, tasks 14a-14b).
 //!
-//! The Python's `CC:fz` (`serve/tests/test_router_fuzz.py`) runs one seed as a
+//! The Python's `CC:fz` (`serve/tests/test_router_fuzz.py`, the `RouterFuzz`
+//! class: `test_fuzz` and `test_sticky_choice`, the parity table's two deferred
+//! fuzz rows) runs one seed as a
 //! burst of threads over one live router and reads its oracles off the wall
 //! clock. The Rust shape is the same property over the same books, with no
 //! threads and no wall clock: the Core is driven through [`Driver`]
@@ -26,11 +28,10 @@
 //! free VRAM and outside processes, an `OpDone` for the ops the Core started
 //! (ok, an error, busy, or never: left to its deadline), `ProcessExited` for a
 //! live engine, `SleepControl`, a `VramReserve` figure, clock jumps (to the
-//! next deadline, or a small step), and a worker error (F5: the guard call
-//! `schedule::on_worker_error` the actor runs when an effect task reports a
-//! panic, with the queue's head model - there is no `Event` for it, so the
-//! harness calls it on the driver's core and folds its effects like any other
-//! action). Around them the harness plays the actor: it
+//! next deadline, or a small step), and a worker error (F5: `Event::WorkerError`
+//! the actor sends when an effect task dies without reporting its op, with the
+//! queue's head model - the core is driven through it like every other event,
+//! task A5). Around them the harness plays the actor: it
 //! reports a `Spawned`
 //! for a load it is asked to start, answers an `Effect::ReadRam` with a fresh
 //! reading, and reads the liveness of every pid a reserve named (R2.2 step 6).
@@ -75,7 +76,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use flowtilla_hw::hardware::{CardReading, GpuProcess, PidIdentity, Snapshot};
 use flowtilla_router::core::state::{Config, Core, Placement};
@@ -85,7 +86,6 @@ use flowtilla_router::core::types::{
     Unload, Views,
 };
 use flowtilla_router::driver::Driver;
-use flowtilla_router::schedule;
 
 mod common;
 
@@ -238,7 +238,7 @@ impl Machine {
 // The harness's own `expect`s on fixed, unfailable ranges (1..=4 cards/models, a
 // model it just registered).
 #[allow(clippy::expect_used)]
-fn build(rng: &mut Rng) -> (Driver, Machine) {
+fn build(rng: &mut Rng, drawn: &mut BTreeSet<&'static str>) -> (Driver, Machine) {
     let card_count = usize::try_from(rng.between(1, 4)).expect("1..=4 cards");
     let cards: Vec<Card> = (0..u32::try_from(card_count).expect("a small card count")).collect();
     let cache_on = rng.chance(45);
@@ -262,10 +262,12 @@ fn build(rng: &mut Rng) -> (Driver, Machine) {
         let id = driver.core().next_model();
         // The registration is the actor's event, so the invariant checker runs
         // over the model as it joins the books (`registry::on_registered`).
-        driver.step(Event::Registered {
+        let registered = Event::Registered {
             model: id,
             name: name.clone(),
-        });
+        };
+        drawn.insert(event_kind(&registered));
+        driver.step(registered);
         let placed = rng.chance(45);
         let pool = false;
         let unknown = false;
@@ -352,7 +354,7 @@ enum Act {
     Join(usize, bool),
     /// A client goes away, waiting or granted (T11).
     Leave(usize),
-    /// A turn the handler never submitted (task 5a).
+    /// A turn the handler never submitted (task 5a, `docs/plan.md` §6).
     Unsubmitted(usize),
     /// The engine released a granted request (T11's `RequestEnded`).
     Ended(usize),
@@ -367,7 +369,7 @@ enum Act {
     /// A `POST /v1/cards` release: card indexes and the named holder, where a
     /// `None` is the operator's release of anything (R2.6).
     Release(Vec<usize>, Option<usize>),
-    /// A `POST /v1/vram`: the MiB every engine keeps free (S1, task 6b-3).
+    /// A `POST /v1/vram`: the MiB every engine keeps free (task A10).
     VramReserve(u64),
     /// A holder's process was observed gone (R2.7).
     HolderExit(usize),
@@ -381,9 +383,24 @@ enum Act {
     TickNext,
     /// The clock jumps a small amount.
     Step(u64),
-    /// The worker pass died (F5): the actor's guard call
-    /// `schedule::on_worker_error` with the queue's head model, if any.
+    /// The worker pass died (F5): `Event::WorkerError` with the queue's head
+    /// model, if any (task A5: the guard is an event, not a side door).
     WorkerError,
+    /// An engine was observed gone (design.md §4.1): `Event::ProcessExited` for
+    /// a live engine pid and the generation its replica carries (task A5: the
+    /// fuzz draws every `Event` variant). A no-op where no engine is live.
+    EngineExit,
+    /// Something asked for a process to be ended (design §4.1): `Event::
+    /// KillRequested`. The Core answers with the one `Effect::Kill` and changes
+    /// no book, and the harness's `observe` lets a Kill pass (task A5).
+    KillRequested,
+    /// The RAM needs ledger could not be written (R4.4): `Event::PersistFailed`,
+    /// which the Core only logs (task A5).
+    PersistFailed,
+    /// An `/wake` (E1): `Event::SleepControl` with `wake: true`. Waking is the
+    /// safe direction to draw - a sleep would set `external_sleep` and refuse
+    /// every join until the finish wakes it again (task A5).
+    SleepControl,
 }
 
 /// An action with the op-answer policy that follows it.
@@ -430,6 +447,10 @@ impl Step {
             Act::TickNext => format!("{head} the clock to the next deadline"),
             Act::Step(ms) => format!("{head} the clock {ms} ms"),
             Act::WorkerError => format!("{head} the worker pass dies: {WORKER_ERROR_MESSAGE}"),
+            Act::EngineExit => format!("{head} an engine's process exits"),
+            Act::KillRequested => format!("{head} a live engine is asked to end"),
+            Act::PersistFailed => format!("{head} the needs ledger fails to write"),
+            Act::SleepControl => format!("{head} /wake"),
         }
     }
 
@@ -452,6 +473,10 @@ impl Step {
             Act::TickNext => "tick",
             Act::Step(_) => "step",
             Act::WorkerError => "worker-error",
+            Act::EngineExit => "engine-exit",
+            Act::KillRequested => "kill-requested",
+            Act::PersistFailed => "persist-failed",
+            Act::SleepControl => "sleep-control",
         }
     }
 }
@@ -516,11 +541,15 @@ fn draw(rng: &mut Rng, machine: &Machine) -> Vec<Step> {
         let holder = rng.index(HOLDERS.len());
         let cards = random_cards(rng, machine);
         let named = if rng.chance(55) { Some(holder) } else { None };
-        // The worker error takes its four points from the join band: every roll
-        // from 22 on draws what it drew before, so the seeds that never roll
-        // 18-21 keep the action list they had.
+        // The worker error and the three task-A5 draws each take their points
+        // from the join band: every roll from 22 on draws what it drew before,
+        // so the seeds that never roll 14-21 keep the action list they had.
         let act = match roll {
-            0..=17 => Act::Join(model, rng.chance(30)),
+            0..=13 => Act::Join(model, rng.chance(30)),
+            14 => Act::EngineExit,
+            15 => Act::KillRequested,
+            16 => Act::PersistFailed,
+            17 => Act::SleepControl,
             18..=21 => Act::WorkerError,
             22..=28 => Act::Leave(slot),
             29..=32 => Act::Unsubmitted(slot),
@@ -783,12 +812,16 @@ struct Run {
     failed_replies: BTreeMap<TurnId, u32>,
     reference: Reference,
     findings: Vec<String>,
+    /// Every `Event` kind the core has received in this run (task A5): the
+    /// coverage test reads it to show the fuzz draws every variant.
+    drawn: RefCell<BTreeSet<&'static str>>,
 }
 
 impl Run {
     fn new(seed: u64) -> Self {
         let mut rng = Rng::new(seed);
-        let (driver, machine) = build(&mut rng);
+        let mut drawn = BTreeSet::new();
+        let (driver, machine) = build(&mut rng, &mut drawn);
         let config = &driver.core().config;
         let shape = format!(
             "co_resident={} cache_mib={} idle_sleep={:?} idle_unload={:?} cards={:?}",
@@ -823,6 +856,7 @@ impl Run {
             failed_replies: BTreeMap::new(),
             reference: Reference::default(),
             findings: Vec::new(),
+            drawn: RefCell::new(drawn),
         }
     }
 
@@ -882,6 +916,17 @@ impl Run {
         }
     }
 
+    /// Marks an event's kind as drawn (task A5: the coverage test reads `drawn`).
+    /// Every path that hands an event to the core records here, so the kind is
+    /// marked whether the act, the harness's own play or a beat delivered it.
+    fn record(&self, event: &Event) {
+        self.record_kind(event_kind(event));
+    }
+
+    fn record_kind(&self, kind: &'static str) {
+        self.drawn.borrow_mut().insert(kind);
+    }
+
     // ---------- one event through the core, with the harness's reports around it ----------
 
     fn step(&mut self, line: String, event: Event) {
@@ -891,6 +936,7 @@ impl Run {
 
     /// One event, then whatever the effects asked the harness to report back.
     fn pump(&mut self, event: Event) {
+        self.record(&event);
         self.book_event(&event);
         let effects = self.driver.step(event);
         self.apply_effects(&effects);
@@ -944,6 +990,7 @@ impl Run {
             let owed = self.due.remove(0);
             let described = describe_event(&owed);
             self.note(format!("  (actor) {described}"));
+            self.record(&owed);
             self.book_event(&owed);
             let effects = self.driver.step(owed);
             self.observe(&effects);
@@ -1121,7 +1168,9 @@ impl Run {
     // A card read always answers with its rows; the `expect` names that promise.
     #[allow(clippy::expect_used)]
     fn view(&mut self) -> Vec<CardRow> {
-        let effects = self.driver.step(Event::Views(Views::Cards));
+        let views = Event::Views(Views::Cards);
+        self.record(&views);
+        let effects = self.driver.step(views);
         let rows = effects
             .iter()
             .find_map(|effect| match effect {
@@ -1155,6 +1204,10 @@ impl Run {
     /// overdue one delivered at once, and a small step when nothing is armed.
     /// The clock never moves backwards.
     fn tick(&mut self) {
+        // Every branch below hands the core a `Tick` (an overdue one, the one at
+        // the next deadline, or the one `advance` arms), so the kind is recorded
+        // here the way `pump` records every other event (task A5).
+        self.record(&Event::Tick);
         let effects = match self.driver.core().next_deadline {
             Some(at) if at < self.driver.now() => self.driver.step(Event::Tick),
             Some(_) => self.driver.advance_to_next_deadline(),
@@ -1165,6 +1218,9 @@ impl Run {
 
     /// A clock jump of `by`, delivering every deadline the core armed on the way.
     fn jump(&mut self, by: Duration) {
+        // `advance` arms a `Tick` at the target whatever the way held, so the
+        // kind is recorded here too (task A5).
+        self.record(&Event::Tick);
         let mut guard = 0;
         while self
             .driver
@@ -1245,6 +1301,9 @@ impl Run {
                 .get(&op)
                 .is_some_and(|pid| !self.alive_engine_pids.contains(pid));
             let result = answer_of(kind, ans, *attempts == 1, engine_died, &mut self.rng);
+            // `complete_op` is the core's `OpDone` (driver.rs), so the kind is
+            // recorded here the way `pump` records every other event (task A5).
+            self.record_kind("OpDone");
             let effects = self.driver.complete_op(op, result);
             self.apply_effects(&effects);
             if !self.driver.core().ops.contains_key(&op) {
@@ -1269,11 +1328,13 @@ impl Run {
             })
             .collect();
         for (turn, replica, generation) in running {
-            let effects = self.driver.step(Event::RequestEnded {
+            let ended = Event::RequestEnded {
                 turn,
                 replica,
                 generation,
-            });
+            };
+            self.record(&ended);
+            let effects = self.driver.step(ended);
             self.observe(&effects);
             self.fold_replies();
         }
@@ -1527,7 +1588,6 @@ impl Run {
                 self.jump(Duration::from_millis(ms));
             }
             Act::WorkerError => {
-                self.note(line);
                 self.worker_error_seen = true;
                 // The head the actor hands the guard is the pass's choice; the
                 // fuzz reads the queue's head model, the turn the next pass
@@ -1542,12 +1602,33 @@ impl Run {
                 let error = Outcome::EngineDied {
                     message: WORKER_ERROR_MESSAGE.to_string(),
                 };
-                let now = self.driver.now();
-                // There is no `Event` for the guard: the actor calls it with a
-                // mutable core, and the harness folds its effects like every
-                // other action's.
-                let effects = schedule::on_worker_error(self.driver.core_mut(), head, &error, now);
-                self.apply_effects(&effects);
+                // The guard is an event now (task A5): the core is driven only
+                // through `Core::handle`, like every other action's.
+                self.step(line, Event::WorkerError { head, error });
+            }
+            Act::EngineExit => match self.live_engine() {
+                Some((pid, generation)) => {
+                    self.step(format!("{line} (pid {pid})"), Event::ProcessExited { pid, generation });
+                }
+                None => self.note(format!("{line} - no engine is live")),
+            },
+            Act::KillRequested => {
+                // The Core answers with the one `Effect::Kill` and keeps every
+                // book, and `observe` lets the Kill pass, so any pid is safe; a
+                // live engine's is named when one is live (task A5).
+                let pid = self.live_engine().map_or(FIRST_ENGINE_PID, |(pid, _)| pid);
+                self.step(line, Event::KillRequested { pid });
+            }
+            Act::PersistFailed => {
+                self.step(
+                    line,
+                    Event::PersistFailed {
+                        reason: "the ledger write failed".to_string(),
+                    },
+                );
+            }
+            Act::SleepControl => {
+                self.step(line, Event::SleepControl(SleepControl { wake: true }));
             }
         }
         if !matches!(step.act, Act::Answer) {
@@ -1555,8 +1636,29 @@ impl Run {
         }
     }
 
+    /// A live engine's pid and the generation its replica carries, for the
+    /// `ProcessExited` the `EngineExit` action draws (task A5): the first pid of
+    /// a replica's tree that the harness still says is alive. `None` where no
+    /// spawned engine stands on a replica any more.
+    fn live_engine(&self) -> Option<(u32, Generation)> {
+        let core = self.driver.core();
+        for (replica, tree) in &core.pids {
+            let Some(pid) = tree.first().copied() else {
+                continue;
+            };
+            if !self.alive_engine_pids.contains(&pid) {
+                continue;
+            }
+            let Some(generation) = core.replicas.get(replica).and_then(|entry| generation_of(&entry.state)) else {
+                continue;
+            };
+            return Some((pid, generation));
+        }
+        None
+    }
+
     /// A turn is taken out of the queue: `Leave` (T11) or the handler's
-    /// `Unsubmitted` (task 5a), which the core folds the same way.
+    /// `Unsubmitted` (task 5a, `docs/plan.md` §6), which the core folds the same way.
     // `line` is the caller's already-formatted action line, handed over whole.
     #[allow(clippy::needless_pass_by_value)]
     fn gone(&mut self, line: String, slot: usize, leave: bool) {
@@ -1949,9 +2051,12 @@ impl Run {
     }
 
     /// A model still stands in `residents` with no engine left in any state that
-    /// could answer for it. Retiring the books of a dead engine is supervision's
-    /// unfinished step (task 12b), so the fuzz cannot call a queue behind that
-    /// record its own liveness bug.
+    /// could answer for it: its engine died while idle, the `ProcessExited` report
+    /// moved the replica to `Cold`, and the model stays resident and current for the
+    /// pass to restart it (`schedule::restart_dead_engine`, a restartable head's
+    /// swap with no olds). The fuzz cannot tell that restart wait from a queue
+    /// stuck for good, so it does not call a queue behind that record its own
+    /// liveness bug.
     fn current_resident_gap(&self) -> bool {
         self.driver
             .core()
@@ -2008,6 +2113,12 @@ impl Run {
             self.final_request(index);
         }
         self.oracles("after the final requests");
+        // The server stops (F11): the epilogue every seed ends with, so the fuzz
+        // draws `Event::Stop` too (task A5). `on_stop` releases the books, fails
+        // what is queued and asks for the engines to end; the core is stopping -
+        // which the invariants read (I7's exemption) - and they still hold.
+        self.step("server stop".to_string(), Event::Stop);
+        self.driver.assert_invariants();
     }
 
     /// E2 keeps every automatic turn out while a model is externally asleep, so
@@ -2057,11 +2168,13 @@ impl Run {
             match self.turn_state(turn) {
                 Some(TurnState::Running { replica, generation }) => {
                     served = true;
-                    let effects = self.driver.step(Event::RequestEnded {
+                    let release = Event::RequestEnded {
                         turn,
                         replica,
                         generation,
-                    });
+                    };
+                    self.record(&release);
+                    let effects = self.driver.step(release);
                     self.observe(&effects);
                     self.fold_replies();
                     ended = true;
@@ -2259,6 +2372,40 @@ fn describe_event(event: &Event) -> String {
         Event::PersistFailed { reason } => format!("the needs ledger failed: {reason}"),
         Event::Hw(snapshot) => format!("a reading of {} cards", snapshot.cards.len()),
         Event::Tick => "a tick".to_string(),
+        Event::WorkerError { head, error } => format!("the worker pass dies for {head:?}: {error}"),
+    }
+}
+
+/// The kind of an event - its variant's name - for the coverage test that shows
+/// the fuzz draws every variant (task A5). The match is exhaustive (no `_`), so
+/// a new variant breaks the build until it is named here; the test then checks
+/// the fuzz actually delivered one (see `the_fuzz_draws_every_event_variant`).
+fn event_kind(event: &Event) -> &'static str {
+    match event {
+        Event::Join(_) => "Join",
+        Event::Leave(_) => "Leave",
+        Event::Unsubmitted(_) => "Unsubmitted",
+        Event::Preload(_) => "Preload",
+        Event::Load(_) => "Load",
+        Event::Unload(_) => "Unload",
+        Event::Reserve(_) => "Reserve",
+        Event::Release(_) => "Release",
+        Event::SleepControl(_) => "SleepControl",
+        Event::VramReserve { .. } => "VramReserve",
+        Event::Stop => "Stop",
+        Event::Views(_) => "Views",
+        Event::Registered { .. } => "Registered",
+        Event::Spawned { .. } => "Spawned",
+        Event::OpDone { .. } => "OpDone",
+        Event::RequestEnded { .. } => "RequestEnded",
+        Event::ProcessExited { .. } => "ProcessExited",
+        Event::KillRequested { .. } => "KillRequested",
+        Event::HolderExited { .. } => "HolderExited",
+        Event::PidLiveness { .. } => "PidLiveness",
+        Event::PersistFailed { .. } => "PersistFailed",
+        Event::Hw(_) => "Hw",
+        Event::Tick => "Tick",
+        Event::WorkerError { .. } => "WorkerError",
     }
 }
 
@@ -2285,7 +2432,6 @@ fn answer_of(kind: OpKind, ans: Ans, first: bool, engine_died: bool, rng: &mut R
         OpKind::Park if rng.chance(15) => Ok(OpResult::EndedAsleep { held_mib: 2 * 1024 }),
         OpKind::Park => Ok(OpResult::Parked { held_mib: 4 * 1024 }),
         OpKind::Evict => Ok(OpResult::Done),
-        OpKind::Wake => Ok(OpResult::Done),
         OpKind::Sleep if rng.chance(20) => Ok(OpResult::Already),
         OpKind::Sleep => Ok(OpResult::Done),
         OpKind::WakeFromSleep if rng.chance(20) => Ok(OpResult::Already),
@@ -2395,6 +2541,144 @@ fn fuzz_seeds() {
         failed.is_empty(),
         "the fuzz found {} seed(s) of {seeds}: {failed:?}; each is printed above with its last 50 actions",
         failed.len()
+    );
+}
+
+/// How many seeds the every-variant coverage test runs: the default count, so a
+/// variant whose act is drawn at one point in a hundred (`VramReserve`, and the
+/// three task-A5 acts) is drawn many times over.
+const COVERAGE_SEEDS: u64 = 300;
+
+/// One seed driven the way `run_seed` drives it - every drawn action, then the
+/// drain, the finish and its stop epilogue - and the run handed back for its
+/// `drawn` book. The oracles run as they do in a real seed, so a seed that
+/// breaks the core fails this test too.
+fn drive_seed(seed: u64) -> Run {
+    let mut run = Run::new(seed);
+    let steps = draw(&mut run.rng, &run.machine);
+    for step in &steps {
+        run.apply(step);
+        run.settle(BURST_TICKS, step.ans);
+        run.oracles("after the action");
+    }
+    run.drain();
+    run.finish();
+    run
+}
+
+/// Task A5: the fuzz draws every `Event` variant. The list below holds one event
+/// of every variant, and `event_kind`'s match is exhaustive over `Event`, so a
+/// new variant breaks the build until it is named in both - and then this test
+/// fails until the fuzz actually delivers one, which is what "the fuzz draws
+/// every `Event` variant" asks of a closing task's gate.
+// The list is the gate's whole point: one event of every `Event` variant, so the
+// function is long by design (the same reason `Core::handle`'s one match is).
+#[allow(clippy::too_many_lines)]
+#[test]
+fn the_fuzz_draws_every_event_variant() {
+    let every_variant = [
+        Event::Join(Join {
+            turn: TurnId(0),
+            model: ModelId(0),
+            holds: false,
+            own_generation: false,
+            session: None,
+            prefix: String::new(),
+        }),
+        Event::Leave(TurnId(0)),
+        Event::Unsubmitted(TurnId(0)),
+        Event::Preload(Preload {
+            turn: TurnId(0),
+            model: ModelId(0),
+        }),
+        Event::Load(Load {
+            turn: TurnId(0),
+            model: ModelId(0),
+        }),
+        Event::Unload(Unload {
+            model: ModelId(0),
+            replica: None,
+            idle_for: None,
+            started_at: None,
+        }),
+        Event::Reserve(Reserve {
+            cards: Vec::new(),
+            holder: String::new(),
+            pid: None,
+            turn: TurnId(0),
+        }),
+        Event::Release(Release {
+            cards: Vec::new(),
+            holder: None,
+        }),
+        Event::SleepControl(SleepControl { wake: true }),
+        Event::VramReserve { reserve_mib: 0 },
+        Event::Stop,
+        Event::Views(Views::Cards),
+        Event::Registered {
+            model: ModelId(0),
+            name: String::new(),
+        },
+        Event::Spawned {
+            replica: ReplicaId(0),
+            generation: Generation(1),
+            pids: Vec::new(),
+        },
+        Event::OpDone {
+            op: OpId(0),
+            result: Ok(OpResult::Done),
+        },
+        Event::RequestEnded {
+            turn: TurnId(0),
+            replica: ReplicaId(0),
+            generation: Generation(1),
+        },
+        Event::ProcessExited {
+            pid: 0,
+            generation: Generation(1),
+        },
+        Event::KillRequested { pid: 0 },
+        Event::HolderExited {
+            identity: PidIdentity {
+                pid: 0,
+                start_time_ticks: 0,
+            },
+        },
+        Event::PidLiveness {
+            identity: PidIdentity {
+                pid: 0,
+                start_time_ticks: 0,
+            },
+            alive: true,
+        },
+        Event::PersistFailed { reason: String::new() },
+        Event::Hw(Snapshot {
+            taken_at: Instant::now(),
+            cards: Vec::new(),
+            available_ram_mib: None,
+        }),
+        Event::Tick,
+        Event::WorkerError {
+            head: None,
+            error: Outcome::EngineDied { message: String::new() },
+        },
+    ];
+    let expected: BTreeSet<&'static str> = every_variant.iter().map(event_kind).collect();
+    assert_eq!(
+        expected.len(),
+        every_variant.len(),
+        "the list names every variant exactly once"
+    );
+
+    let mut drawn = BTreeSet::new();
+    for seed in 0..COVERAGE_SEEDS {
+        drawn.extend(drive_seed(seed).drawn.borrow().iter().copied());
+    }
+    let missing: Vec<&'static str> = expected.iter().copied().filter(|kind| !drawn.contains(kind)).collect();
+    let unknown: Vec<&'static str> = drawn.iter().copied().filter(|kind| !expected.contains(kind)).collect();
+    assert!(
+        missing.is_empty() && unknown.is_empty(),
+        "the fuzz draws every Event variant: never drawn {missing:?}; drawn but not a variant {unknown:?}"
     );
 }
 

@@ -14,7 +14,7 @@
 
 use std::time::Instant;
 
-use crate::bounds::{OP_DEADLINE, PARK_BUSY_RETRY_S, PARK_BUSY_WAIT_S};
+use crate::bounds::{PARK_BUSY_RETRY_S, PARK_BUSY_WAIT_S};
 use crate::core::state::Core;
 use crate::core::types::{Effect, Generation, OpId, OpKind, OpResult, Outcome, PlacementId, ReplicaId, ReplicaState};
 use crate::park::{arm, book, budget, evict, gib, name};
@@ -312,7 +312,11 @@ fn end_engine(core: &mut Core, replica: ReplicaId, now: Instant, effects: &mut V
         | ReplicaState::Stuck { .. } => (None, core.next_generation()),
     };
     let pid = core.pids.get(&replica).and_then(|tree| tree.first().copied());
-    let op = book(core, replica, OpKind::Unload, now + OP_DEADLINE, effects);
+    // The one door for an unload (task A5): the ungated one, because the state a
+    // park left behind (`Parking`) is not one the gated opener carries, and the
+    // ending must run on it anyway (R3.2's "not parked: ..., ended"). The books
+    // are `park::book`'s; the state that carries the op is this function's.
+    let op = crate::schedule::fail::book_unload(core, replica, now, effects);
     if let Some(entry) = core.replicas.get_mut(&replica) {
         entry.state = ReplicaState::Unloading {
             op,

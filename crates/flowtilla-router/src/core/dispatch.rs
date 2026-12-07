@@ -27,7 +27,7 @@
 //! | `Views` | `views::on_views` (no pass: a read changes nothing) | R2.9, R5 |
 //! | `Registered` | `registry::on_registered` | 12c |
 //! | `Spawned` | `registry::on_spawned` | 12c |
-//! | `OpDone` | by the op's kind: `Load`/`Unload` to `schedule`, `Park`/`Evict`/`Wake` to `park`, `Sleep`/`WakeFromSleep` to `sleep`; a stale op is logged and ignored | design §4.1, S1, S7, E1 |
+//! | `OpDone` | by the op's kind: `Load`/`Unload` to `schedule`, `Park`/`Evict` to `park`, `Sleep`/`WakeFromSleep` to `sleep`; a stale op is logged and ignored | design §4.1, S1, S7, E1 |
 //! | `RequestEnded` | `schedule::on_request_ended`, which checks the lease itself | T11, design §3.2 |
 //! | `ProcessExited` | `registry` (the replica goes Cold and its op fails), `park` (the cache books), `placements` (a dead non-resident is re-picked), `holds` | R3.4, F7, R2.7 |
 //! | `HolderExited` | `holds::on_holder_exited` | R2.7 |
@@ -36,6 +36,7 @@
 //! | `KillRequested` | `load_path::on_kill_requested` | design §4.1 |
 //! | `Hw` | `choice::on_snapshot`, then `ram::on_snapshot` | R1.2, R1.3, R4.6 |
 //! | `Tick` | `schedule` (the queue deadline), the core's op deadlines, `holds` (reap, pending), `park` (busy retry), `sleep` (idle), `ram` (the floor guard) | R2.3, R2.5, S7, F10, R4.8, design §8 |
+//! | `WorkerError` | `schedule::fail::worker_error` (the guard F5: an effect task the actor could not reap; the core is driven through the event, task A5) | F5 |
 //!
 //! Every event but `Stop`, `Views`, `VramReserve` and `PersistFailed` ends
 //! with [`crate::schedule::pass`]; those four end with [`crate::schedule::rearm`],
@@ -122,7 +123,7 @@ impl Core {
                     Some(OpKind::Load | OpKind::Unload) => {
                         effects.extend(crate::schedule::on_op_done(self, op, &result, now));
                     }
-                    Some(OpKind::Park | OpKind::Evict | OpKind::Wake) => {
+                    Some(OpKind::Park | OpKind::Evict) => {
                         effects.extend(crate::park::on_op_done(self, op, result, now));
                     }
                     Some(OpKind::Sleep | OpKind::WakeFromSleep) => {
@@ -167,6 +168,9 @@ impl Core {
                 effects.extend(crate::park::on_tick(self, now));
                 effects.extend(crate::sleep::on_tick(self, now));
                 effects.extend(crate::ram::on_tick(self, now));
+            }
+            Event::WorkerError { head, error } => {
+                effects.extend(crate::schedule::fail::worker_error(self, head, &error, now));
             }
         }
         if decides {
@@ -234,7 +238,7 @@ fn sweep_op_deadlines(core: &mut Core, now: Instant) -> Vec<Effect> {
             };
         }
         if let Some(pid) = pid {
-            effects.push(Effect::Kill { pid });
+            crate::schedule::fail::kill(&mut effects, pid);
         }
         effects.push(Effect::Log {
             line: format!("op {op:?} on replica {target:?} ran out its deadline"),
@@ -249,7 +253,7 @@ fn sweep_op_deadlines(core: &mut Core, now: Instant) -> Vec<Effect> {
 fn deliver_overrun(core: &mut Core, op: OpId, kind: OpKind, now: Instant) -> Vec<Effect> {
     match kind {
         OpKind::Load | OpKind::Unload => crate::schedule::on_op_done(core, op, &Err(overrun()), now),
-        OpKind::Park | OpKind::Evict | OpKind::Wake => crate::park::on_op_done(core, op, Err(overrun()), now),
+        OpKind::Park | OpKind::Evict => crate::park::on_op_done(core, op, Err(overrun()), now),
         OpKind::Sleep | OpKind::WakeFromSleep => crate::sleep::on_op_done(core, op, Err(overrun()), now),
     }
 }

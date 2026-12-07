@@ -151,26 +151,6 @@ pub(crate) fn answer_unload(
     }
 }
 
-/// Open the ending of one replica the core is unloading (rules F10, P3): the op
-/// joins the table with its deadline and the replica moves to the state that
-/// carries it. `None` where the replica's state cannot carry an ending, which the
-/// caller reads as "nothing to end" and the Python answers "not loaded".
-///
-/// The command's answer is **not** here: a pool's unload ends every replica with
-/// one claim and one answer (P3), so [`super::on_unload`] pushes the
-/// `Reply::Unloaded` ahead of the `StartOp`s itself. The actor closes a turn-less
-/// command's channel when the event ends (`actor::core_task`'s `ReplyOwner::None`
-/// arm) and the Python's `svc.unload()` is synchronous where the Core's ending is
-/// an op, so the command is answered with the outcome it was accepted for and the
-/// engine's own answer folds into the books when it lands ([`answer_unload`]) - the
-/// way E1's sleep control answers `Asleep` before its transition runs
-/// (`crate::sleep::control`).
-pub(crate) fn open_unload_of(core: &mut Core, replica: ReplicaId, now: Instant) -> Option<OpId> {
-    let op = core.next_op();
-    open_op(core, replica, op, OpKind::Unload, now);
-    core.ops.contains_key(&op).then_some(op)
-}
-
 /// S1 steps 5-7's end, the one owner of it (rule S1, `serve/router.py`
 /// L1485-1496): an old of the swap under way is out - its engine ended and it left
 /// `residents`, or it is parked - so it leaves `residents` and the record's own
@@ -347,23 +327,16 @@ pub(crate) fn open_ending(core: &mut Core, old: ModelId, now: Instant, effects: 
         }
         return;
     }
-    let op = core.next_op();
-    open_op(core, replica, op, OpKind::Unload, now);
-    if !core.ops.contains_key(&op) {
-        // The engine is not in a state an ending runs on, so there is no op and
-        // no effect: the swap waits on the old's own deadline rather than asking
-        // the actor to end an engine the core cannot name.
+    // The one door (task A5): the op and its start go out together. Where the
+    // engine is not in a state an ending runs on, there is no op and no effect:
+    // the swap waits on the old's own deadline rather than asking the actor to
+    // end an engine the core cannot name.
+    let Some(op) = super::fail::open_unload(core, replica, now, effects) else {
         return;
-    }
+    };
     if let Some(swap) = core.swap.as_mut() {
         swap.op = Some(op);
     }
-    effects.push(Effect::StartOp {
-        op,
-        replica,
-        kind: OpKind::Unload,
-        credit_mib: 0,
-    });
 }
 
 /// S7's park on one old (rule S7, R3.2), or `None` where the old's engine is not
@@ -809,9 +782,13 @@ pub(crate) fn start_swap(core: &mut Core, head: ModelId, now: Instant, effects: 
             Some(_) | None => Vec::new(),
         }
     };
-    let (replica, kind) = match olds.first() {
-        Some(old) => (first_replica(core, *old), OpKind::Unload),
-        None => (first_replica(core, head), OpKind::Load),
+    // S1 step 5's first old ends before the target loads; with no old the
+    // opening is the load itself (S1 step 7). The opening's kind is this flag
+    // and nothing else: the ending opens through the unload's one door
+    // (`super::fail::open_unload`, task A5), the load through [`open_op`].
+    let (replica, ending) = match olds.first() {
+        Some(old) => (first_replica(core, *old), true),
+        None => (first_replica(core, head), false),
     };
     let Some(replica) = replica else {
         return;
@@ -867,17 +844,27 @@ pub(crate) fn start_swap(core: &mut Core, head: ModelId, now: Instant, effects: 
         .and_then(|old_replica| crate::park::old::open(core, old_replica, now, &mut parked));
     let op = if let Some(op) = claimed {
         op
+    } else if ending {
+        // The one door (task A5): the old's ending opens through the unload's
+        // owner, and its start goes out with the op. Where the engine's state
+        // cannot carry the op - a `Stuck` engine whose process survived its
+        // ending, an engine already exiting - the same refusal [`open_ending`]
+        // gives an old it cannot name: opening the swap anyway would point it
+        // at a target that is neither resident nor loading, which is exactly
+        // what the invariant `SwapTargetUnknown` refuses, and the actor would
+        // run an engine op the core never booked. No swap opens; the head waits
+        // for the engine's state to end.
+        let Some(op) = super::fail::open_unload(core, replica, now, effects) else {
+            core.swap = None;
+            effects.extend(parked);
+            return;
+        };
+        op
     } else {
         let op = core.next_op();
-        open_op(core, replica, op, kind, now);
+        open_op(core, replica, op, OpKind::Load, now);
         if !core.ops.contains_key(&op) {
-            // The engine's state cannot carry this op - a `Stuck` engine whose
-            // process survived its ending, an engine already exiting - the same
-            // refusal [`open_ending`] gives an old it cannot name. Opening the swap
-            // anyway would point it at a target that is neither resident nor
-            // loading, which is exactly what the invariant `SwapTargetUnknown`
-            // refuses, and the actor would run an engine op the core never booked.
-            // No swap opens; the head waits for the engine's state to end.
+            // The engine's state cannot carry this op - the same refusal above.
             core.swap = None;
             effects.extend(parked);
             return;
@@ -891,22 +878,13 @@ pub(crate) fn start_swap(core: &mut Core, head: ModelId, now: Instant, effects: 
     // S1 step 3 runs on every swap, with olds or not: the target's replicas are
     // all marked loading before the first `StartOp` goes out (P1).
     claim_load(core, head, now);
-    if claimed.is_none() {
-        if kind == OpKind::Load {
-            // S1 step 7 on the opening itself: a swap with no old starts its load
-            // here, so the room the load needs is made before this engine start too
-            // (R4.6, and R4.2: a wake - a parked target's own load - is never
-            // checked). With an old the opening effect is the park or the ending,
-            // which [`open_parking`] and the branch above booked.
-            start_load_on(core, head, replica, op, now, effects);
-        } else {
-            effects.push(Effect::StartOp {
-                op,
-                replica,
-                kind,
-                credit_mib: 0,
-            });
-        }
+    if claimed.is_none() && !ending {
+        // S1 step 7 on the opening itself: a swap with no old starts its load
+        // here, so the room the load needs is made before this engine start too
+        // (R4.6, and R4.2: a wake - a parked target's own load - is never
+        // checked). With an old the opening effect is the park or the ending,
+        // which [`open_parking`] and the branch above booked.
+        start_load_on(core, head, replica, op, now, effects);
     }
 }
 
@@ -991,7 +969,7 @@ fn opening_state(state: &ReplicaState, op: OpId, kind: OpKind, generation: Gener
                 generation,
                 pid: *pid,
             }),
-            OpKind::Load | OpKind::Park | OpKind::Evict | OpKind::Wake | OpKind::Sleep | OpKind::WakeFromSleep => None,
+            OpKind::Load | OpKind::Park | OpKind::Evict | OpKind::Sleep | OpKind::WakeFromSleep => None,
         },
         ReplicaState::Cold | ReplicaState::Parked { .. } => match kind {
             OpKind::Load => Some(ReplicaState::Loading {
@@ -1001,9 +979,7 @@ fn opening_state(state: &ReplicaState, op: OpId, kind: OpKind, generation: Gener
                 pid: None,
                 kind: load_kind_of(state),
             }),
-            OpKind::Unload | OpKind::Park | OpKind::Evict | OpKind::Wake | OpKind::Sleep | OpKind::WakeFromSleep => {
-                None
-            }
+            OpKind::Unload | OpKind::Park | OpKind::Evict | OpKind::Sleep | OpKind::WakeFromSleep => None,
         },
         // S1 step 5: a sleeping engine is ended without a wake, so the swap's
         // ending runs on it and the state that carries it is an ending's. F10's
@@ -1028,7 +1004,7 @@ fn opening_state(state: &ReplicaState, op: OpId, kind: OpKind, generation: Gener
                 placement: carried_placement(state),
                 generation,
             }),
-            OpKind::Park | OpKind::Evict | OpKind::Wake | OpKind::Sleep => None,
+            OpKind::Park | OpKind::Evict | OpKind::Sleep => None,
         },
         ReplicaState::Loading { .. }
         | ReplicaState::Waking { .. }
@@ -1051,7 +1027,10 @@ fn opening_state(state: &ReplicaState, op: OpId, kind: OpKind, generation: Gener
 /// registered, so nothing is asked of the actor for it: the swap's phases run
 /// the per-replica op selection over every replica of a pool ([`open_ending`],
 /// [`start_loading`] and [`finish_swap`], S1 steps 3, 5 and 7; rule P1).
-fn open_op(core: &mut Core, replica: ReplicaId, op: OpId, kind: OpKind, now: Instant) {
+///
+/// The `pub(crate)` is the unload's one door (task A5): [`super::fail::open_unload`]
+/// is the only place an `Unload` op is opened, and it opens through this gate.
+pub(crate) fn open_op(core: &mut Core, replica: ReplicaId, op: OpId, kind: OpKind, now: Instant) {
     // The generation the op starts under: the replica's own where it has one,
     // a fresh one where it has none (design.md §4.1: generations are never
     // reused).

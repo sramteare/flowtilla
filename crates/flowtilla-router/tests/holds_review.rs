@@ -979,11 +979,6 @@ fn a_parked_model_whose_card_is_reserved_is_dropped_and_re_placed() {
         "D is placed off the reserved card"
     );
     assert_ne!(driver.core().choice.get(&d), Some(&held));
-    let kinds = started_ops(driver.effects());
-    assert!(
-        kinds.iter().all(|(_, kind)| *kind != OpKind::Wake),
-        "D was never woken on the held card: {kinds:?}"
-    );
     // The hold the reserve booked stands the whole way (the Python's
     // `[h.gpu_indices for h in r.holds] == [[card]]`).
     assert_eq!(
@@ -1080,7 +1075,7 @@ fn a_parked_model_on_a_held_card_is_placed_again_without_a_deadlock() {
         let result = match kind {
             OpKind::Evict | OpKind::Unload => Ok(OpResult::Done),
             OpKind::Load => Ok(OpResult::Loaded { measured_mib: None }),
-            OpKind::Park | OpKind::Wake | OpKind::Sleep | OpKind::WakeFromSleep => {
+            OpKind::Park | OpKind::Sleep | OpKind::WakeFromSleep => {
                 panic!("the pass opened {kind:?} for a held-card park")
             }
         };
@@ -1088,17 +1083,13 @@ fn a_parked_model_on_a_held_card_is_placed_again_without_a_deadlock() {
     }
 
     // The copy is out of the books, D stands on the placement off the held
-    // card and serves - and it was never woken on the card it must not use.
+    // card and serves - the placement below is what keeps it off the card it
+    // must not use (a wake is a `Load` under `LoadKind::Wake` now, task A9).
     assert!(!driver.core().cache.contains(&d_replica), "the copy left the cache");
     assert_eq!(
         driver.core().models[&d].active,
         Some(free),
         "D is placed off the held card"
-    );
-    assert!(
-        all_started(&driver).iter().all(|(_, kind)| *kind != OpKind::Wake),
-        "D was never woken on the held card: {:?}",
-        all_started(&driver)
     );
     assert!(
         matches!(
