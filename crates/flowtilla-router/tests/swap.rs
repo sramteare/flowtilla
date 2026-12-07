@@ -34,7 +34,7 @@ use flowtilla_router::driver::Driver;
 
 mod common;
 
-use common::{cold_replica, registered_model};
+use common::{cold_replica, registered_model, resident_generation, resident_with_pid};
 
 /// A driver over a new core: the router's own defaults, co-resident off (T3).
 fn driver() -> Driver {
@@ -282,6 +282,68 @@ fn the_same_model_does_not_swap() {
     );
     assert_eq!(driver.core().swaps, 1);
     assert!(driver.core().queue.is_empty());
+    driver.assert_invariants();
+}
+
+/// The restart of a resident whose engine died counts no swap. T13 step 7's
+/// `head is current` branch goes to `_grant_batch` and never opens a swap, and
+/// the engine restart is `Service.load`'s own `ensure_loaded`
+/// (`serve/service.py` L718-728 -> L441-460): the worker's `_swap` does not run,
+/// so `self.swaps += 1` (`serve/router.py` L1409, on the `_swap` success alone)
+/// is not reached. The core shapes the restart as the swap with no olds (round
+/// 2's item 1, `schedule::restart_dead_engine`), so the count is what has to
+/// give: it belongs to the load that made the model a resident, not to the one
+/// that put its engine back.
+///
+/// Python: adapted - the counter is the router's own and no Python test reads it
+/// across a restart (`tests/test_router.py::Swap` counts the swaps of loads).
+#[test]
+fn a_restart_of_a_dead_engine_counts_no_swap() {
+    let mut driver = driver();
+    let (a, ra) = resident_with_pid(&mut driver, "A", 4242);
+    let generation = resident_generation(driver.core(), ra);
+    assert_eq!(driver.core().swaps, 0, "the fixture built a resident, it loaded none");
+
+    // The engine exits while idle: the model stays resident and `current` (F7)
+    // and its engine goes Cold.
+    driver.step(Event::ProcessExited { pid: 4242, generation });
+    assert_eq!(
+        driver.core().replicas[&ra].state,
+        ReplicaState::Cold,
+        "the engine is gone"
+    );
+    assert_eq!(driver.core().residents, vec![a], "the model stays resident (F7)");
+    assert_eq!(driver.core().swaps, 0, "an exit is not a swap");
+
+    // Its request restarts the engine through the swap with no olds, and the
+    // restart is not a swap the Python counts.
+    let mark = driver.mark();
+    let turn = driver.join(a);
+    let load = op_of(driver.effects_since(mark), OpKind::Load).expect("the dead engine restarts");
+    driver.complete_op(load, Ok(OpResult::Loaded { measured_mib: None }));
+    assert!(
+        running(&driver, turn),
+        "the batch that made it load is served (T13 step 9)"
+    );
+    assert_eq!(
+        driver.core().swaps,
+        0,
+        "the Python's ensure_loaded restart counts no swap"
+    );
+    driver.assert_invariants();
+
+    // And a load that makes the model a resident still counts: B is no resident.
+    released(&mut driver, turn);
+    let b = cold(&mut driver, "B");
+    let back = driver.mark();
+    let b1 = driver.join(b);
+    finish_swap(&mut driver, back);
+    assert!(running(&driver, b1), "B serves");
+    assert_eq!(
+        driver.core().swaps,
+        1,
+        "a load that made the model a resident is a swap"
+    );
     driver.assert_invariants();
 }
 

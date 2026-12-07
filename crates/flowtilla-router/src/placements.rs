@@ -267,8 +267,13 @@ pub fn on_process_exited(core: &mut Core, pid: u32, generation: Generation, _now
 /// A parked or asleep engine is not woken to be ended (R1.7 step 3, F7: a
 /// blocked wake touches nothing); the placement of a model with none of its
 /// copies standing is simply dropped.
-pub fn on_failed_load(core: &mut Core, model: ModelId, _now: Instant) -> Vec<Effect> {
-    crate::schedule::fail::end_placement(core, model)
+///
+/// Every failure of an F9 start owes it, the one the deadline sweep reports
+/// included: `schedule::on_op_done`'s F9 arm runs it whatever the bound, so a
+/// start that overran leaves no `active` placement behind either (F9's RAM
+/// refusal below runs the same call).
+pub fn on_failed_load(core: &mut Core, model: ModelId, now: Instant) -> Vec<Effect> {
+    crate::schedule::fail::end_placement(core, model, now)
 }
 
 /// Start the weights load of the model's engine, if it is not up and nothing

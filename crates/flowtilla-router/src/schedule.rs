@@ -430,7 +430,7 @@ pub fn on_unload(core: &mut Core, unload: Unload, now: Instant) -> Vec<Effect> {
     effects
 }
 
-/// End a resident the core is unloading (rules F10, P3): the running count is the
+/// End a resident the core is unloading (rules F10, P3): the running turn is the
 /// last busy check, the model is claimed and its pick ends with the claim - the
 /// next load picks a placement again (R1.9's `finally`, `serve/router.py` L867) -
 /// and every replica the unload names gets an ending of its own (S1 step 5's
@@ -441,8 +441,19 @@ pub fn on_unload(core: &mut Core, unload: Unload, now: Instant) -> Vec<Effect> {
 /// [`open_unload_of`] answers a single replica's. Nothing to end - a model with no
 /// engine, or one whose engines cannot carry an ending - is the Python's "not
 /// loaded", and the claim goes with it.
+///
+/// The busy check reads [`runs_a_turn`] and not only the running count: a preload
+/// or a `/v1/load` turn holds nothing (T1, F8/F9), so `running_by` counts it
+/// nowhere, yet it runs on the engine - and ending that engine takes the replica
+/// out of `Resident` under a `Running` turn, the invariant `RunningTurnNotResident`.
+/// It is the same wait the swap gate makes (S5, T13 steps 5d and 7) and the idle
+/// sleep makes, and the answer is the `Busy` a counted running turn gets: at Core
+/// level the running turn *is* the model's fifo, which every ending waits on
+/// (`Service._take_turn`, `serve/service.py` L710-716, taken at L738 and L784).
+///
+/// Tests: `failed_loads::an_unload_under_a_running_preload_is_busy`.
 fn unload_resident(core: &mut Core, model: ModelId, targeted: Option<ReplicaId>, now: Instant) -> Vec<Effect> {
-    if core.running_by.get(&model).copied().unwrap_or(0) > 0 {
+    if core.running_by.get(&model).copied().unwrap_or(0) > 0 || runs_a_turn(core, model) {
         return vec![Effect::Reply(Reply::Unloaded {
             model,
             result: OpResult::Busy,
@@ -764,18 +775,26 @@ pub fn on_op_done(core: &mut Core, op: OpId, result: &Result<OpResult, Outcome>,
             // worker head carries one: a swap's target (F1) and a preload (F8)
             // both go through [`fail::fail_head`], which records none.
             //
-            // The books below are the in-bound start's alone: an op that ran out
+            // The books are the in-bound start's alone: an op that ran out
             // its deadline is reported by `crate::core::dispatch`'s sweep, which
             // owns its books - it takes the op, moves the replica and says the
             // line - and a start it sweeps is not a start the actor failed inside
             // its bound. The load's turn is answered whatever the bound: the
             // sweep's report is the load's end too, and the command is never
             // left hanging on a start no engine will answer.
+            //
+            // F7's cleanup is not one of those books, and it runs whatever the
+            // bound: the Python's `Router.load` exception path ends the placement
+            // through `Service.unload` for every failure it catches
+            // (`serve/router.py` L1497-1505), so a start the sweep reported left
+            // `active` standing would put the next `/v1/load` on the placement the
+            // failed start never left - R1.9's "it did not load: the next try
+            // picks again".
             if let Some(model) = core.replicas.get(&record.target).map(|entry| entry.model) {
                 let name = name_of(core, model);
                 let failure = load_failure(&name, error);
+                effects.extend(crate::placements::on_failed_load(core, model, now));
                 if record.deadline > now {
-                    effects.extend(crate::placements::on_failed_load(core, model, now));
                     core.errors.insert(model, error.to_string());
                     core.boot_error.insert(model, failure.clone());
                 }
@@ -945,7 +964,11 @@ fn cleaning_up(core: &Core, model: ModelId) -> bool {
 /// could not be ended - the model may still run, so it is kept counted once at the
 /// end of `residents` and made `current`, exactly as the Python's `except` does.
 /// F1's transaction runs once every replica has answered, with the error the swap
-/// kept.
+/// kept: the cleanup's own answer - a failure's, or an overran ending's, which the
+/// deadline sweep reports with the text of its own bound - moves the books and not
+/// the text (`serve/router.py` L1519's `return e`).
+///
+/// Tests: `failure_paths::an_overran_pool_cleanup_fails_the_batch_with_the_loads_own_error`.
 fn cleanup_answered(
     core: &mut Core,
     op: OpId,
@@ -973,8 +996,9 @@ fn cleanup_answered(
     // S1's exception path: the engine is still up wherever the ending did not end
     // it - an answer of `Busy` or `Unsupported`, which the Python leaves loaded,
     // or a failure - and then the replica stays a resident one and the model is
-    // counted once, at the end of `residents`. A failure carries its own error into
-    // F1's batch; the two answers above leave the swap's own to be that error.
+    // counted once, at the end of `residents`. The answer's own error is kept for
+    // the arm below that has no swap to read one from; the batch is failed with
+    // the swap's, whatever this answer said.
     let still_up = match result {
         Ok(OpResult::Busy | OpResult::Unsupported) => true,
         Err(why) => {
@@ -1035,10 +1059,16 @@ fn cleanup_answered(
     // A batch F5's guard already failed is not failed again (`answered`): the
     // turns of the model by now joined after the error.
     let answered = matches!(swap.phase, SwapPhase::Failing { answered: true, .. });
-    let kept = error.or_else(|| match &swap.phase {
+    // F1 fails the batch with the error the swap kept, and not with the cleanup's
+    // own answer: the Python's `_swap` prints the cleanup's failure as a warning
+    // (`serve/router.py` L1515-1518, "warning: ending {new.model} replica failed
+    // ({cleanup})") and its `return e` (L1519) is the load's. An overran ending -
+    // which `crate::core::dispatch`'s sweep reports with the text of its own bound
+    // - is not a reason of the swap's, so it does not replace one.
+    let kept = match &swap.phase {
         SwapPhase::Failing { error, .. } => Some(error.clone()),
-        SwapPhase::Unloading | SwapPhase::Loading => None,
-    });
+        SwapPhase::Unloading | SwapPhase::Loading => error,
+    };
     if answered {
         core.swap = None;
         return effects;

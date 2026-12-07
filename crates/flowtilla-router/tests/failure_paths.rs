@@ -1187,6 +1187,59 @@ fn a_pool_cleanup_answering_busy_does_not_kill_the_replica_it_keeps() {
     d.assert_invariants();
 }
 
+/// Round 3's check LOW: an overran pool cleanup fails the batch with the swap's
+/// own load error, and not with the sweep's. The graceful end of the replica that
+/// loaded ran out its op deadline, so `crate::core::dispatch`'s sweep reports it
+/// as a failed `OpDone` carrying the overrun's own text - while the swap under way
+/// stands `Failing` on the error its load failed with. That kept error is the one
+/// F1 fails the batch with: the Python's `_swap` prints the cleanup's own failure
+/// as a warning (`serve/router.py` L1515-1518, "warning: ending {new.model}
+/// replica failed ({cleanup})") and its `return e` (L1519) is the load's.
+#[test]
+fn an_overran_pool_cleanup_fails_the_batch_with_the_loads_own_error() {
+    let mut d = Driver::new(Config::default());
+    let (p, _primary, _sibling, turn, first) = pool_with_primary_up(&mut d, 7001);
+    let after_first = d.complete_op(first, Ok(OpResult::Loaded { measured_mib: None }));
+    let second = started_op_of(&after_first, OpKind::Load).expect("the sibling's load starts");
+    let failure = d.complete_op(second, Err(Outcome::EngineDied { message: "boom".into() }));
+    // S1's exception path ends the replica that loaded, and that ending is the one
+    // whose bound goes: the sweep reports it with the op still in the table.
+    let cleanup = started_op_of(&failure, OpKind::Unload).expect("the loaded replica is ended");
+    assert!(
+        d.core().ops.contains_key(&cleanup),
+        "the cleanup's op is in the table for the sweep to report: {:?}",
+        d.core().ops
+    );
+    d.core_mut().ops.get_mut(&cleanup).expect("the cleanup").deadline = d.now() + Duration::from_secs(1);
+
+    let mark = d.mark();
+    let _ = d.advance(Duration::from_secs(2));
+    let swept = d.effects_since(mark).to_vec();
+    let failures = failed_turns(&swept);
+    assert_eq!(failures.len(), 1, "F1 fails the batch once: {swept:?}");
+    assert_eq!(failures[0].0, turn, "the batch that made the pool load is failed");
+    assert!(
+        matches!(
+            &failures[0].1,
+            Outcome::EngineDied { message } if message == "pool did not load: boom"
+        ),
+        "the batch is failed with the swap's own load error, not the sweep's overrun text: {:?}",
+        failures[0].1
+    );
+    assert!(
+        killed(&swept).contains(&7001),
+        "the sweep still owns the engine that survived its bound: {:?}",
+        killed(&swept)
+    );
+    assert_eq!(
+        d.core().errors.get(&p).map(String::as_str),
+        Some("boom"),
+        "F3: the raw failure stands on the model, and not the sweep's: {:?}",
+        d.core().errors.get(&p)
+    );
+    d.assert_invariants();
+}
+
 // ------------------------------------------------ a pool load that fails (P1, S1) ----
 //
 // The probe `zr_primary_pid_at_failure` (`logs/zz_pool_probe.rs`): a pool whose

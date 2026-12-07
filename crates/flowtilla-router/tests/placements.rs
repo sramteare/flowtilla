@@ -46,6 +46,7 @@
 )]
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use flowtilla_hw::hardware::{CardReading, GpuProcess, Snapshot};
 use flowtilla_router::choice::{self, Reason};
@@ -646,6 +647,58 @@ fn a_failed_load_leaves_no_active_placement() {
     assert_eq!(driver.core().replicas[&engine(&driver, t.c)].state, ReplicaState::Cold);
     assert_eq!(driver.core().models[&t.c].active, None);
     assert!(!driver.core().residents.contains(&t.c)); // not loaded, not resident
+    driver.assert_invariants();
+}
+
+/// The same rule on the F9 load's overrun arm. A `/v1/load` start that ran out
+/// its op deadline is reported by `crate::core::dispatch`'s sweep, which owns
+/// that op's books - the op, the replica's state and the line - but the placement
+/// the start tried is F7's cleanup's, and the Python's `Router.load` exception
+/// path ends it whatever the engine did (`Service.unload` through
+/// `serve/router.py` L1497-1505, the one call the in-bound failure makes). A
+/// placement left standing would put the next `/v1/load` on the placement the
+/// failed start never left, which is R1.9's "it did not load: the next try picks
+/// again".
+#[test]
+fn an_overran_load_leaves_no_active_placement() {
+    let (mut driver, t) = table();
+    // F9's `/v1/load` on a model the router counts but has not loaded: the
+    // command places it and the worker's load hook starts its engine, and no
+    // swap is under way, so its failure is F9's and not F1's.
+    driver.core_mut().residents.push(t.c);
+    driver.core_mut().current = Some(t.c);
+    driver.step(Event::Load(Load {
+        turn: driver.core().next_turn(),
+        model: t.c,
+    }));
+    let (op, _) = started_ops(&driver).first().copied().expect("the load is open");
+    assert!(
+        driver.core().models[&t.c].active.is_some(),
+        "the load command placed C: {:?}",
+        driver.core().models[&t.c].active
+    );
+    assert!(
+        driver.core().swap.is_none(),
+        "F9's load opens no swap: {:?}",
+        driver.core().swap
+    );
+    // The start overruns its bound, so the sweep is what reports it - with the
+    // op still in the table, as `deliver_overrun` delivers it.
+    driver
+        .core_mut()
+        .ops
+        .get_mut(&op)
+        .expect("the load is in the table")
+        .deadline = driver.now();
+
+    let mark = driver.mark();
+    let _ = driver.advance(Duration::from_secs(1));
+    let swept = driver.effects_since(mark).to_vec();
+    assert_eq!(
+        driver.core().models[&t.c].active,
+        None,
+        "F7's cleanup ran on the overrun too, as it does on an in-bound failure: {swept:?}"
+    );
     driver.assert_invariants();
 }
 

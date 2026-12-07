@@ -679,12 +679,29 @@ fn finish_swap(core: &mut Core, op: OpId, replica: ReplicaId, model: ModelId, no
 /// of another model's swap is left standing: the worker pass makes no decision
 /// while one is in flight (T13's preamble), and dropping it here would let the
 /// next pass decide over an engine that is still coming up.
+///
+/// The count belongs to the model joining `residents`, and not to every settle:
+/// the restart of a resident whose engine died (round 2's item 1,
+/// [`super::restart_dead_engine`]) reaches here through a swap with no olds, and
+/// the Python counts no swap for it. T13 step 7's `head is current` branch goes
+/// to `_grant_batch` and never opens a swap, and the restart is `Service.load`'s
+/// own `ensure_loaded` (`serve/service.py` L718-728 -> L441-460), so the worker's
+/// `_swap` does not run and `self.swaps += 1` (`serve/router.py` L1409, on the
+/// `_swap` success alone) is not reached. Both of the Python's swap openings -
+/// step 5 (`head not in residents`) and step 7 (`head is not current`, which with
+/// co-resident off is the same reading, T12) - are over a head that is not a
+/// resident, so "was not already counted" is exactly the Python's condition.
+///
+/// Tests: `swap::a_restart_of_a_dead_engine_counts_no_swap`.
 fn settle_resident(core: &mut Core, model: ModelId) {
-    if !core.residents.contains(&model) {
+    let joined = !core.residents.contains(&model);
+    if joined {
         core.residents.push(model);
     }
     core.current = Some(model);
-    core.swaps += 1;
+    if joined {
+        core.swaps += 1;
+    }
     if core.swap.as_ref().is_some_and(|swap| swap.target == model) {
         core.swap = None;
     }
