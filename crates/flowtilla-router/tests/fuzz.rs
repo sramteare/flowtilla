@@ -61,26 +61,6 @@
 //! replays exactly it. `FLOWTILLA_FUZZ_SEEDS=<n>` raises the seed count: 300 by
 //! default, 10 000 for the slow tier.
 
-#![allow(
-    clippy::assigning_clones,
-    clippy::cast_possible_truncation,
-    clippy::doc_markdown,
-    clippy::expect_used,
-    clippy::float_arithmetic,
-    clippy::format_collect,
-    clippy::format_push_string,
-    clippy::indexing_slicing,
-    clippy::items_after_statements,
-    clippy::match_same_arms,
-    clippy::needless_pass_by_value,
-    clippy::redundant_closure_for_method_calls,
-    clippy::semicolon_if_nothing_returned,
-    clippy::too_many_lines,
-    clippy::unnested_or_patterns,
-    clippy::unwrap_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{self, AssertUnwindSafe};
@@ -217,6 +197,9 @@ impl Machine {
             .map_or_else(|| "?".to_string(), |one| one.name.clone())
     }
 
+    // A one-line machine summary: cards by `to_string` closures, appended with
+    // `format!` into one `String`.
+    #[allow(clippy::redundant_closure_for_method_calls, clippy::format_push_string)]
     fn describe(&self) -> String {
         let mut out = String::new();
         for one in &self.models {
@@ -232,6 +215,9 @@ impl Machine {
 
 /// The machine and its driver: `co-resident` and the model cache on or off, the
 /// idle checks sometimes armed, and 1-4 models over 1-4 cards.
+// The harness's own `expect`s on fixed, unfailable ranges (1..=4 cards/models, a
+// model it just registered).
+#[allow(clippy::expect_used)]
 fn build(rng: &mut Rng) -> (Driver, Machine) {
     let card_count = usize::try_from(rng.between(1, 4)).expect("1..=4 cards");
     let cards: Vec<Card> = (0..u32::try_from(card_count).expect("a small card count")).collect();
@@ -452,6 +438,9 @@ fn name_at(machine: &Machine, index: usize) -> String {
         .map_or_else(|| "?".to_string(), |one| one.name.clone())
 }
 
+// Each index is shown by `to_string`, kept as a closure rather than a trait fn
+// path so the mapping reads with the surrounding formatting.
+#[allow(clippy::redundant_closure_for_method_calls)]
 fn listed(list: &[usize]) -> String {
     list.iter().map(|index| index.to_string()).collect::<Vec<_>>().join(",")
 }
@@ -476,6 +465,9 @@ fn identity(pid: u32) -> PidIdentity {
 /// The seed's action list: two joins and a reserve first so every seed walks the
 /// grant and the booking, the rest drawn by weight, each with the op-answer
 /// policy that follows it.
+// The generator's own fixed ranges (`expect` on 1..=4, a `u64`/`usize` cast of a
+// machine-sized count, and the `Hw` roll repeated across weight bands).
+#[allow(clippy::expect_used, clippy::cast_possible_truncation, clippy::match_same_arms)]
 fn draw(rng: &mut Rng, machine: &Machine) -> Vec<Step> {
     // How often an engine fails a start or an ending: the Python arms its
     // `runtime_fault` for some seeds only, and never for the drain phase.
@@ -728,6 +720,8 @@ impl Run {
         }
     }
 
+    // `line` is the caller's already-formatted action line, handed over whole.
+    #[allow(clippy::needless_pass_by_value)]
     fn note(&mut self, line: String) {
         let at = self.log.borrow().len();
         let line = format!("{at:>3}. {line}");
@@ -770,6 +764,9 @@ impl Run {
 
     /// What the core's books should know about an event the harness itself
     /// delivers, before the core reads it.
+    // Only spawn and exit change the harness's pid book; `Event` has far too many
+    // variants to enumerate them all here.
+    #[allow(clippy::wildcard_enum_match_arm)]
     fn book_event(&mut self, event: &Event) {
         match event {
             Event::Spawned { replica, pids, .. } => {
@@ -822,6 +819,9 @@ impl Run {
     }
 
     /// What the effects mean for the harness's books.
+    // Only the reply effects record an answered turn; the other `Reply` variants
+    // carry nothing this book reads, so the catch-all stays.
+    #[allow(clippy::wildcard_enum_match_arm)]
     fn observe(&mut self, effects: &[Effect]) {
         for effect in effects {
             match effect {
@@ -878,6 +878,9 @@ impl Run {
     }
 
     /// The answers the effects carried, folded into the harness's books.
+    // Only the reserve/release replies move the book; the other `Reply` variants
+    // carry nothing the harness reads, and naming all of them would be noise.
+    #[allow(clippy::wildcard_enum_match_arm)]
     fn fold_replies(&mut self) {
         let replies = std::mem::take(&mut self.replies);
         let reserved: Vec<ReserveAnswer> = replies
@@ -960,13 +963,20 @@ impl Run {
 
     // ---------- the card view (R2.9): the public face the oracles read ----------
 
+    // A card read always answers with its rows; the `expect` names that promise.
+    #[allow(clippy::expect_used)]
     fn view(&mut self) -> Vec<CardRow> {
         let effects = self.driver.step(Event::Views(Views::Cards));
         let rows = effects
             .iter()
             .find_map(|effect| match effect {
                 Effect::Reply(Reply::Cards(rows)) => Some(rows.clone()),
-                _ => None,
+                Effect::Reply(_)
+                | Effect::StartOp { .. }
+                | Effect::Kill { .. }
+                | Effect::PersistRamNeeds
+                | Effect::ReadRam
+                | Effect::Log { .. } => None,
             })
             .expect("the read answers its rows");
         // The read is an oracle's read, not a reply the harness is answering:
@@ -1188,6 +1198,13 @@ impl Run {
 
     // ---------- the actions ----------
 
+    // One arm per `Act` variant, so the whole action vocabulary is one read away;
+    // the harness's own books are handed over whole where a clone would do.
+    #[allow(
+        clippy::too_many_lines,
+        clippy::semicolon_if_nothing_returned,
+        clippy::assigning_clones
+    )]
     fn apply(&mut self, step: &Step) {
         let line = step.describe(&self.machine);
         match step.act.clone() {
@@ -1364,6 +1381,8 @@ impl Run {
 
     /// A turn is taken out of the queue: `Leave` (T11) or the handler's
     /// `Unsubmitted` (task 5a), which the core folds the same way.
+    // `line` is the caller's already-formatted action line, handed over whole.
+    #[allow(clippy::needless_pass_by_value)]
     fn gone(&mut self, line: String, slot: usize, leave: bool) {
         let Some(turn) = self.slot_turn(slot) else {
             self.note(format!("{line} - nothing standing"));
@@ -1376,7 +1395,7 @@ impl Run {
         };
         self.note(format!("{line} (turn {turn:?})"));
         self.pump(event);
-        if matches!(self.turn_state(turn), Some(TurnState::Left) | Some(TurnState::Failed)) {
+        if matches!(self.turn_state(turn), Some(TurnState::Left | TurnState::Failed)) {
             self.free_slot(turn);
         }
     }
@@ -1394,6 +1413,8 @@ impl Run {
     /// reserve stands unanswered, so an answer can be matched with the booking
     /// it belongs to; a POST that does not answer within its window is the
     /// liveness finding (oracle a, the Python's `CARDS_S`).
+    // `line` is the caller's already-formatted action line, handed over whole.
+    #[allow(clippy::needless_pass_by_value)]
     fn reserve(&mut self, line: String, cards: Vec<usize>, holder: usize) {
         if !self.settle_reserve() {
             self.found("LIVENESS", "a reserve's POST was not answered within its window");
@@ -1491,6 +1512,9 @@ impl Run {
 
     // ---------- the oracles ----------
 
+    // The oracles are one long read of the whole state; splitting them would
+    // spread the books they share across several functions.
+    #[allow(clippy::too_many_lines)]
     fn oracles(&mut self, where_: &str) {
         // (b) the core's own checker, over the state the last event left.
         self.driver.assert_invariants();
@@ -1984,6 +2008,8 @@ impl Run {
 
     /// The replay report: the findings, the last 50 lines of the action log and
     /// what the core said last.
+    // The report is built by appending formatted lines to one `String`.
+    #[allow(clippy::format_push_string)]
     fn report(&self, seed: u64) -> String {
         let mut out = format!("fuzz seed {seed} found {} finding(s):\n", self.findings.len());
         for line in &self.findings {
@@ -2077,6 +2103,9 @@ fn describe_event(event: &Event) -> String {
 /// The answer a fake engine of one kind gives under one policy: what its owner
 /// reads (`Load` takes `Loaded` or an error and nothing else, `Park` a `Parked`,
 /// and the other kinds their success result).
+// Several `OpKind`s share the same `Done` answer; the arms stay spelled out so a
+// new kind does not silently fall into one of them.
+#[allow(clippy::match_same_arms)]
 fn answer_of(kind: OpKind, ans: Ans, first: bool, engine_died: bool, rng: &mut Rng) -> Result<OpResult, Outcome> {
     let died = || Outcome::EngineDied {
         message: "the engine exited before it was ready".to_string(),
@@ -2104,6 +2133,8 @@ fn answer_of(kind: OpKind, ans: Ans, first: bool, engine_died: bool, rng: &mut R
 
 /// One seed on its own: the same path the seed loop takes, so a single seed can
 /// be replayed under a debugger.
+// Builds the panic report's log by appending one formatted line per entry.
+#[allow(clippy::format_collect)]
 fn run_seed(seed: u64) -> Option<String> {
     PANIC_LOG.with(|log| log.borrow_mut().clear());
     LAST_DEBUG.with(|last| *last.borrow_mut() = None);

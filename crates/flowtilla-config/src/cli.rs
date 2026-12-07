@@ -949,3 +949,74 @@ pub fn model_cache_plan(
         )),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{is_value, looks_like_option, negative_number, normalise};
+
+    fn words(items: &[&str]) -> Vec<String> {
+        items.iter().copied().map(String::from).collect()
+    }
+
+    /// `argparse`'s `_negative_number_matcher` is `^-\d+$|^-\d*\.\d+$`: a
+    /// leading dash, then all digits, or optional digits, one dot, and at
+    /// least one digit after the dot.
+    #[test]
+    fn negative_number_matches_the_argparse_matcher() {
+        assert!(negative_number("-1"));
+        assert!(negative_number("-42"));
+        assert!(negative_number("-3.5"));
+        assert!(negative_number("-.5"));
+        assert!(!negative_number(""));
+        assert!(!negative_number("1"));
+        assert!(!negative_number("abc"));
+        assert!(!negative_number("-"));
+        assert!(!negative_number("-x"));
+        assert!(!negative_number("-1a"));
+        assert!(!negative_number("-."));
+        assert!(!negative_number("-3."));
+        assert!(!negative_number("-x.5"));
+        assert!(!negative_number("-1.2.3"));
+    }
+
+    /// A dash opens an option (argparse's prefix char), except the bare `-`
+    /// (length 1 is a positional) and a negative number, and `--`, which is
+    /// an option word (argparse treats it as the end-of-options marker).
+    #[test]
+    fn looks_like_option_follows_argparse_prefix_rules() {
+        assert!(looks_like_option("--flag"));
+        assert!(looks_like_option("--flag=1"));
+        assert!(looks_like_option("-x"));
+        assert!(looks_like_option("--"));
+        assert!(!looks_like_option(""));
+        assert!(!looks_like_option("x"));
+        assert!(!looks_like_option("-"));
+        assert!(!looks_like_option("-1"));
+        assert!(!looks_like_option("-3.5"));
+    }
+
+    /// A value is any word that does not open an option.
+    #[test]
+    fn is_value_is_the_negation_of_looks_like_option() {
+        assert!(is_value("x"));
+        assert!(is_value("-"));
+        assert!(is_value("-1"));
+        assert!(is_value("-3.5"));
+        assert!(!is_value("--flag"));
+        assert!(!is_value("-x"));
+        assert!(!is_value("--"));
+    }
+
+    /// Only a `--flag=VALUE` word whose flag is longer than `--` splits:
+    /// `--` alone ends options and takes no explicit value, a single-dash
+    /// word is no long option, and a positional keeps its `=`.
+    #[test]
+    fn normalise_splits_only_long_double_dash_flags() {
+        assert_eq!(normalise(&words(&["--port=8080"])), words(&["--port", "8080"]));
+        assert_eq!(normalise(&words(&["--=x"])), words(&["--=x"]));
+        assert_eq!(normalise(&words(&["-=x"])), words(&["-=x"]));
+        assert_eq!(normalise(&words(&["-x=1"])), words(&["-x=1"]));
+        assert_eq!(normalise(&words(&["a=1"])), words(&["a=1"]));
+        assert_eq!(normalise(&words(&["--", "-1", "x"])), words(&["--", "-1", "x"]));
+    }
+}
