@@ -267,15 +267,29 @@ pub enum Violation {
 }
 
 /// The cards a resident stands on, as the invariant reads them: the active
-/// placement's, `None` where there is none.
+/// placement's where the model has placements, and - a model without them (a
+/// pool, an unplaced model) - the union of every replica's own cards, `None`
+/// where any of them is unknown (S6: unknown cards conflict with everything).
 ///
-/// Python: `_cards` (`serve/router.py` L388-399); the full reading, with the
-/// union over a pool's replicas, is task 7a's.
+/// Python: `_cards` (`serve/router.py` L388-399): the placement it is on or
+/// would load on; a model without placements, every replica's own and its image
+/// encoders'. The union is what lets I4 see a pool's or an unplaced model's
+/// cards at all (the review's M2): reading only `Model::active` left one
+/// contributing the empty set, so a pool replica on a resident hold's card went
+/// unflagged.
 fn resident_cards(core: &Core, model: ModelId) -> Cards {
-    match core.models.get(&model).and_then(|entry| entry.active) {
-        None => None,
-        Some(placement) => core.placements.get(&placement).and_then(|p| p.cards.clone()),
+    let entry = core.models.get(&model)?;
+    if !entry.placements.is_empty() {
+        return entry
+            .active
+            .and_then(|placement| core.placements.get(&placement).and_then(|p| p.cards.clone()));
     }
+    let mut union = BTreeSet::new();
+    for replica in &entry.replicas {
+        let own = core.replicas.get(replica).and_then(|r| r.cards.clone())?;
+        union.extend(own);
+    }
+    Some(union)
 }
 
 /// True where a model has work in hand: a queued or a running turn, or a

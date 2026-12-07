@@ -247,6 +247,57 @@ fn i4_a_resident_on_a_held_card_is_a_violation() {
     );
 }
 
+/// The review's M2: I4 reads the cards of an unplaced resident's replicas too.
+/// Python's `_cards` (`serve/router.py` L388-399) unions an unplaced model's
+/// replica cards, so a pool replica standing on a resident hold's card is the
+/// violation `ResidentOnHeldCard`, and the checker must see it - reading only
+/// `Model::active` left an unplaced model contributing the empty set.
+#[test]
+fn i4_sees_a_pool_replica_on_a_held_card() {
+    let mut core = empty();
+    // A pool: two replicas, one on each card, no placement and no active (P1).
+    let model = core.next_model();
+    let mut replicas = Vec::new();
+    for card in [0u32, 1] {
+        let replica = core.next_replica();
+        let generation = core.next_generation();
+        core.replicas.insert(
+            replica,
+            Replica {
+                model,
+                state: ReplicaState::Resident {
+                    placement: None,
+                    generation,
+                    pid: Some(4242 + card),
+                    draining: None,
+                    drain_deadline: None,
+                },
+                ram_need: Need::Unmeasured,
+                size_bytes: None,
+                cards: Some(BTreeSet::from([card])),
+            },
+        );
+        replicas.push(replica);
+    }
+    let mut entry = Model::new("pool".to_string(), replicas, Vec::new());
+    entry.pool = true;
+    core.models.insert(model, entry);
+    core.residents.push(model);
+    core.current = Some(model);
+    // A resident hold on card 0: the pool's first replica stands on it.
+    let id = hold(&mut core, &[0], "alice", HoldState::Resident);
+    let held = core.holds.get(&id).expect("the hold").model;
+    core.residents.push(held);
+    assert_eq!(
+        check(&core),
+        Err(Violation::ResidentOnHeldCard {
+            resident: model,
+            hold: id,
+            card: 0
+        })
+    );
+}
+
 /// I5: a model with a choice but no queued or running turn and not loading.
 ///
 /// Python: `check_invariants` item 5 (`docs/design-rules-cards-ram.md` §6 I5).

@@ -146,11 +146,20 @@ fn fold_wake(
     let model = core.replicas.get(&replica).map(|entry| entry.model);
     let woke = matches!(result, Ok(OpResult::Done | OpResult::Already));
     if woke {
+        // The wake does not change the process identity (Python: wake does not
+        // touch the service's process): the `Waking` state carries no pid, so the
+        // restored `Resident` reads it back from the core's pid tree - the actor's
+        // own knowledge of the engine, which lives on while it sleeps (rule R1.2,
+        // as the sleep fold's "stays awake" branch does). Leaving it `None` would
+        // make the engine's later `ProcessExited` unmatchable
+        // (`placements::on_process_exited` requires `replica_pid == Some(pid)`)
+        // and leave a dead engine `Resident` (the review's M3).
+        let pid = core.pids.get(&replica).and_then(|tree| tree.first().copied());
         if let Some(entry) = core.replicas.get_mut(&replica) {
             entry.state = ReplicaState::Resident {
                 placement,
                 generation,
-                pid: None,
+                pid,
                 draining: None,
                 drain_deadline: None,
             };

@@ -54,6 +54,14 @@ pub fn on_tick(core: &mut Core, now: Instant) -> Vec<Effect> {
 /// transition holds the control, the head's model - resident-asleep, its own
 /// turn unable to grant (rule T7 asks for a `Resident` engine) - is woken, and
 /// the pass that follows the wake's completion grants the queued turns.
+///
+/// The head's model is the only thing read: with `co-resident` on a resident
+/// that is not `current` sleeps like any other, and its own request queues on
+/// its sleeping engine while the pass waits for this wake
+/// (`schedule::restartable_head` leaves an asleep replica to it), so the wake
+/// is not gated on `current` (Python: `Service.ensure_loaded`,
+/// `serve/service.py` L718-728, wakes the engine the request names whatever
+/// else stands resident).
 fn wake_for_the_queue_head(core: &mut Core, now: Instant) -> Vec<Effect> {
     if core.stopping || core.swap.is_some() || core.unloading.is_some() || core.sleep.op.is_some() {
         return Vec::new();
@@ -64,7 +72,7 @@ fn wake_for_the_queue_head(core: &mut Core, now: Instant) -> Vec<Effect> {
     let Some(model) = core.turns.get(&head).map(|entry| entry.model) else {
         return Vec::new();
     };
-    if core.current != Some(model) || core.models.get(&model).is_none_or(|entry| entry.external_sleep) {
+    if core.models.get(&model).is_none_or(|entry| entry.external_sleep) {
         return Vec::new();
     }
     for replica in core

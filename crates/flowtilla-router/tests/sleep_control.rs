@@ -762,3 +762,52 @@ fn a_control_claim_holds_the_idle_check() {
     assert_eq!(started(&e), Vec::new(), "the check does not touch a claimed model");
     assert!(externally_asleep(&d, m));
 }
+
+/// The review's M3: a successful wake restores the replica's process identity.
+/// The `Asleep` and `Waking` states carry no pid (the enum gives them none), so
+/// the fold reads it back from the core's pid tree - the actor's own knowledge
+/// of the engine, which lives on while the engine sleeps (rule R1.2, as the
+/// sleep fold's "stays awake" branch already does). Leaving it `None` makes the
+/// engine's later `ProcessExited` unmatchable
+/// (`placements::on_process_exited` requires `replica_pid == Some(pid)`) and
+/// the replica stays `Resident` over a dead engine; an `Unload` opened from it
+/// would carry `pid: None` too, so an overrun could not kill the corpse.
+///
+/// Python: wake does not change the service's process identity.
+#[test]
+fn a_wake_restores_the_replicas_pid() {
+    let mut d = driver();
+    let m = loaded(&mut d, "m");
+    let replica = engine(&d, m);
+    // The engine's process is the router's (rule R1.2): the tree lives on while
+    // the engine sleeps.
+    d.core_mut().pids.insert(replica, vec![4242]);
+
+    let e = control(&mut d, false);
+    let sleep_op = ops_of(&e, OpKind::Sleep).pop().expect("one sleep");
+    d.complete_op(sleep_op, Ok(OpResult::Done));
+    assert!(externally_asleep(&d, m));
+
+    let e = control(&mut d, true);
+    let wake_op = ops_of(&e, OpKind::WakeFromSleep).pop().expect("one wake");
+    d.complete_op(wake_op, Ok(OpResult::Done));
+    assert!(matches!(state_of(&d, m), ReplicaState::Resident { .. }));
+    assert!(
+        matches!(state_of(&d, m), ReplicaState::Resident { pid: Some(4242), .. }),
+        "the wake restored the pid: {:?}",
+        state_of(&d, m)
+    );
+
+    // The engine's process exits: the report names the pid and the generation
+    // the replica is at, and the placement fold takes the dead engine to Cold.
+    let ReplicaState::Resident { generation, .. } = state_of(&d, m) else {
+        panic!("the engine is not resident: {:?}", state_of(&d, m));
+    };
+    d.step(Event::ProcessExited { pid: 4242, generation });
+    assert_eq!(
+        state_of(&d, m),
+        ReplicaState::Cold,
+        "the dead engine is not left resident over its corpse"
+    );
+    d.assert_invariants();
+}

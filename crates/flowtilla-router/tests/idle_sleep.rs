@@ -881,3 +881,142 @@ fn asleep_after_one_request(driver: &mut Driver) -> ModelId {
     assert!(matches!(replica_state(driver, m), ReplicaState::Asleep { .. }));
     m
 }
+
+/// The review's H2: with `co-resident` on, an idle sleep of a resident that is
+/// NOT `current` still wakes for its own queued request. The wake is not gated
+/// on `current` (Python: `Service.ensure_loaded`, `serve/service.py` L718-728:
+/// the request grants and wakes the engine it names, whatever else stands
+/// resident), and the pass waits for it - `schedule::restartable_head` leaves an
+/// asleep replica to the sleep module - so a wake gated on `current` wedges the
+/// request until `QUEUE_DEADLINE`.
+#[test]
+fn the_idle_sleep_of_a_non_current_resident_wakes_for_its_request() {
+    let mut d = Driver::new(Config {
+        co_resident: true,
+        ..Config::default()
+    });
+    // Two residents: A `current`, B resident beside it (T9, T13 step 2).
+    let a = register(&mut d, "a", Some(4242));
+    let b = register(&mut d, "b", Some(4343));
+    d.core_mut().current = Some(a);
+    // A keeps a running turn, so the round's idle check sleeps B alone (A's own
+    // `idle_blocked` is the running turn, rule T7's counters).
+    d.join(a);
+    let tb = d.join(b);
+    ended(&mut d, tb);
+
+    let bound = IdleBounds::sleep_after(Duration::from_secs(3600));
+    d.advance(Duration::from_secs(3600));
+    let e = check(&mut d, &bound);
+    let sleeps = started_of(&e, OpKind::Sleep);
+    assert_eq!(sleeps.len(), 1, "only B is idle past the bound");
+    let rb = engine(&d, b);
+    assert_eq!(started(&e)[0].1, rb, "the one slept is B's engine");
+    d.complete_op(sleeps[0], Ok(OpResult::Done));
+    assert!(matches!(replica_state(&d, b), ReplicaState::Asleep { .. }));
+
+    // A request for B: no `Resident` replica to grant on, so it queues, and the
+    // pass waits for the sleep module's wake (the head is a resident whose
+    // engine is asleep).
+    let t2 = d.join(b);
+    assert!(
+        matches!(d.core().turns.get(&t2), Some(entry) if matches!(entry.state, TurnState::Queued { .. })),
+        "the request for the sleeping engine queues"
+    );
+
+    // The worker's beat: the wake of B - not of `current` - starts.
+    let e = d.advance_to_next_deadline();
+    let wakes = started_of(&e, OpKind::WakeFromSleep);
+    assert_eq!(
+        wakes.len(),
+        1,
+        "the request for the non-current resident wakes it (the review's H2)"
+    );
+    assert_eq!(started(&e)[0].1, rb, "the wake is on B's engine");
+    let e = d.complete_op(wakes[0], Ok(OpResult::Done));
+    assert_eq!(granted(&e), vec![t2], "and the queued turn is then granted");
+    ended(&mut d, t2);
+    d.assert_invariants();
+}
+
+/// A pool of `n` resident engines (P1): the model with `pool = true` and `n`
+/// replicas, all `Resident`, `current` and resident-listed - what a finished
+/// pool load leaves behind (`start_pool_with`'s shape).
+fn pool_resident(driver: &mut Driver, name: &str, n: usize) -> ModelId {
+    let model = driver.core_mut().next_model();
+    let mut replicas = Vec::new();
+    for _ in 0..n {
+        let replica = driver.core_mut().next_replica();
+        let generation = driver.core_mut().next_generation();
+        driver.core_mut().replicas.insert(
+            replica,
+            Replica {
+                model,
+                state: ReplicaState::Resident {
+                    placement: None,
+                    generation,
+                    // two engines may not claim one pid (invariant): one per replica.
+                    pid: Some(u32::try_from(replica.0).expect("a small pid").saturating_add(5000)),
+                    draining: None,
+                    drain_deadline: None,
+                },
+                ram_need: Need::Unmeasured,
+                size_bytes: None,
+                cards: None,
+            },
+        );
+        replicas.push(replica);
+    }
+    let mut entry = Model::new(name.to_string(), replicas, Vec::new());
+    entry.pool = true;
+    driver.core_mut().models.insert(model, entry);
+    driver.core_mut().residents.push(model);
+    driver.core_mut().current = Some(model);
+    model
+}
+
+/// The review's M4: the idle check applies to a pool too. The Python installs the
+/// idle threads on an unplaced model's replicas (`replicas[:1] if placed else
+/// replicas`, `serve/server.py` L777-779), so a pool's engines sleep and unload
+/// like any other model's; skipping `entry.pool` left a pool server's replicas
+/// resident and serving for ever, holding RAM (and VRAM under idle sleep).
+#[test]
+fn an_idle_pool_is_slept() {
+    let mut d = Driver::new(Config {
+        co_resident: true,
+        ..Config::default()
+    });
+    let p = pool_resident(&mut d, "p", 2);
+    // The pool served once, so its idle bound has a base (rule T7).
+    let turn = d.join(p);
+    ended(&mut d, turn);
+
+    let bound = IdleBounds::sleep_after(Duration::from_secs(3600));
+    d.advance(Duration::from_secs(3600));
+    let e = check(&mut d, &bound);
+    let sleeps = started_of(&e, OpKind::Sleep);
+    assert_eq!(
+        sleeps.len(),
+        2,
+        "both engines of the idle pool sleep (the review's M4): {e:?}"
+    );
+    for (op, replica, kind) in started(&e) {
+        assert_eq!(kind, OpKind::Sleep);
+        let state = d.core().replicas.get(&replica).expect("the engine").state.clone();
+        assert!(
+            matches!(state, ReplicaState::Sleeping { .. }),
+            "the engine carries its sleep: {state:?}"
+        );
+        d.complete_op(op, Ok(OpResult::Done));
+    }
+    for replica in d.core().models.get(&p).expect("the model").replicas.clone() {
+        assert!(
+            matches!(
+                d.core().replicas.get(&replica).expect("the engine").state,
+                ReplicaState::Asleep { external: false, .. }
+            ),
+            "the engine is asleep"
+        );
+    }
+    d.assert_invariants();
+}

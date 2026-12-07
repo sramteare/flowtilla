@@ -173,6 +173,11 @@ pub fn idle_check(core: &mut Core, bounds: &IdleBounds, now: Instant) -> Vec<Eff
 /// hold stands, or a turn of it runs or waits (rule T7's counters, the
 /// Python's `live_reqs or status.busy or status.queued`).
 ///
+/// A pool is not blocked here: the Python installs the idle threads on an
+/// unplaced model's replicas (`replicas[:1] if placed else replicas`,
+/// `serve/server.py` L777-779), so a pool's engines sleep and unload like any
+/// other model's (the review's M4).
+///
 /// The running total is not the whole fifo: a preload or a `/v1/load` turn
 /// holds nothing (T1, F8) so it is counted nowhere, yet it runs on its engine,
 /// and the Python's idle `sleep` waits on the model's fifo all the same
@@ -194,11 +199,7 @@ fn idle_blocked(core: &Core, model: ModelId) -> bool {
     {
         return true;
     }
-    if core
-        .models
-        .get(&model)
-        .is_none_or(|entry| entry.external_sleep || entry.pool)
-    {
+    if core.models.get(&model).is_none_or(|entry| entry.external_sleep) {
         return true;
     }
     if core.running_by.get(&model).copied().unwrap_or_default() > 0 {
