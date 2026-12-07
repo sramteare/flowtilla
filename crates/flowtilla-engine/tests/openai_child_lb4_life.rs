@@ -11,7 +11,9 @@
 //! never a built-in, and the deadlines come from
 //! [`OpenAiChildBackend::with_bounds`] so no test waits for a production
 //! bound. No test touches port 8000 or 8013, and every await sits under
-//! [`bounded`].
+//! [`bounded`]. Every started child also carries a [`KillGuard`], so a
+//! failing assertion still ends it (the unload on all paths, as a drop
+//! guard), and each child is unloaded explicitly on the green path too.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -23,6 +25,7 @@ mod fake;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::time::Duration;
 
 use fake::{fixture, sse_steps, start, Resp, Route, Seen, Step};
@@ -121,6 +124,26 @@ impl SpawnReportIn {
 /// never reaped would still be there as a zombie, so "gone" means gone.
 fn alive(pid: u32) -> bool {
     Path::new(&format!("/proc/{pid}")).exists()
+}
+
+/// The drop guard every started child gets: an assertion failing below still
+/// ends the child on unwind (the unload on all paths, as a guard). On the
+/// green path the pid is already gone and the kill just fails harmlessly.
+/// Tests that end a child through the backend also exercise the backend's
+/// own drop path (dropping the backend stops the child), so no test that
+/// starts a child can leak one.
+struct KillGuard(u32);
+
+impl KillGuard {
+    fn new(pid: u32) -> Self {
+        Self(pid)
+    }
+}
+
+impl Drop for KillGuard {
+    fn drop(&mut self) {
+        let _ = Command::new("kill").args(["-9", &self.0.to_string()]).status();
+    }
 }
 
 /// Waits until `/proc/<pid>` is gone, bounded: false when it never went.
@@ -229,8 +252,17 @@ async fn start_reaches_ready_and_reports_the_spawned_tree() {
 
     let spawned = seen.try_recv().expect("start reported the spawn");
     assert_eq!(spawned.generation, Generation(1));
-    assert_eq!(spawned.pids.first().copied(), Some(spawned.pids[0]));
-    assert!(wait_seen(spawned.pids[0]).await, "the reported pid exists");
+    let root = spawned.pids.first().copied().expect("a reported tree has a root");
+    assert!(root > 0, "the reported root pid is real: {root}");
+    assert!(spawned.pids.contains(&root), "the tree contains its own root");
+    let cmdline = std::fs::read(format!("/proc/{root}/cmdline")).unwrap_or_default();
+    assert!(
+        String::from_utf8_lossy(&cmdline).contains("sleep"),
+        "the reported root pid is the process that was spawned: {:?}",
+        String::from_utf8_lossy(&cmdline)
+    );
+    let _guard = KillGuard::new(root);
+    assert!(wait_seen(root).await, "the reported pid exists");
     assert_eq!(backend.death_note(), None, "a live child has no death note");
     assert_eq!(
         bounded!(backend.health()).expect("health of a live child"),
@@ -302,6 +334,7 @@ async fn a_start_that_never_gets_ready_times_out_and_stops_its_child() {
         "the readiness bound is named with the operation: {error:?}"
     );
     let spawned = seen.try_recv().expect("the child was reported before the deadline");
+    let _guard = KillGuard::new(spawned.pids[0]);
     assert!(
         wait_gone(spawned.pids[0]).await,
         "the timed-out start stopped its child"
@@ -341,6 +374,7 @@ async fn a_second_start_while_running_is_refused() {
     assert!(second_seen.try_recv().is_err(), "the refused start spawned nothing");
 
     let spawned = first_seen.try_recv().expect("one spawn happened");
+    let _guard = KillGuard::new(spawned.pids[0]);
     assert_eq!(bounded!(backend.unload()), Ok(()));
     assert!(wait_gone(spawned.pids[0]).await);
 }
@@ -364,6 +398,7 @@ async fn a_reused_generation_is_refused() {
     let (first, first_seen) = spawn_report();
     bounded!(backend.start(&spec(fake.port), Generation(7), first.into_report())).expect("generation 7 starts");
     let first_pid = first_seen.try_recv().expect("the spawn was reported").pids[0];
+    let _first_guard = KillGuard::new(first_pid);
     assert_eq!(bounded!(backend.unload()), Ok(()));
     assert!(wait_gone(first_pid).await, "the first child is gone");
 
@@ -387,6 +422,7 @@ async fn a_reused_generation_is_refused() {
     let (later, later_seen) = spawn_report();
     bounded!(backend.start(&spec(fake.port), Generation(8), later.into_report())).expect("the next generation starts");
     let next_pid = later_seen.try_recv().expect("the new child was reported").pids[0];
+    let _next_guard = KillGuard::new(next_pid);
     assert_ne!(next_pid, first_pid, "a new generation is a new process");
     assert_eq!(bounded!(backend.unload()), Ok(()));
     assert!(wait_gone(next_pid).await);
@@ -410,6 +446,7 @@ async fn exited_resolves_when_the_child_is_killed_from_outside() {
     let (report, seen) = spawn_report();
     bounded!(backend.start(&spec(fake.port), Generation(4), report.into_report())).expect("the child starts");
     let pid = seen.try_recv().expect("the spawn was reported").pids[0];
+    let _guard = KillGuard::new(pid);
 
     Command::new("kill")
         .args(["-9", &pid.to_string()])
@@ -433,7 +470,7 @@ async fn exited_resolves_when_the_child_is_killed_from_outside() {
 }
 
 #[tokio::test]
-async fn unload_stops_the_child_and_leaves_its_death_note() {
+async fn unload_stops_the_child_and_reports_an_ordered_end() {
     let fake = start(ready());
     let dir = scratch("unload");
     let backend = OpenAiChildBackend::new(
@@ -450,13 +487,21 @@ async fn unload_stops_the_child_and_leaves_its_death_note() {
     let (report, seen) = spawn_report();
     bounded!(backend.start(&spec(fake.port), Generation(2), report.into_report())).expect("the child starts");
     let pid = seen.try_recv().expect("the spawn was reported").pids[0];
+    let _guard = KillGuard::new(pid);
 
     assert_eq!(bounded!(backend.unload()), Ok(()));
     let exit = bounded!(backend.exited());
     assert_eq!(exit.pid, pid, "the exit names the process that was stopped");
+    assert_eq!(exit.generation, Generation(2));
+    assert!(
+        exit.note.contains("killed by SIGTERM"),
+        "the ladder's TERM rung ended it: {}",
+        exit.note
+    );
     assert!(wait_gone(pid).await, "the child is gone");
-    let note = backend.death_note().expect("an ended child leaves a note");
-    assert!(note.contains("the engine"), "the note is a death note: {note}");
+    // (F) an end the adapter asked for is not a death on its own: the note
+    // belongs to `exited()`, `death_note()` answers None.
+    assert_eq!(backend.death_note(), None, "an unload is not a death on its own");
     // Both endings of the ladder are a success, and nothing to stop is one too.
     assert_eq!(bounded!(backend.unload()), Ok(()), "unloading an ended engine is fine");
     assert_eq!(bounded!(backend.evict()), Ok(()), "evicting an ended engine is fine");
@@ -480,10 +525,11 @@ async fn evict_stops_a_running_child() {
     let (report, seen) = spawn_report();
     bounded!(backend.start(&spec(fake.port), Generation(2), report.into_report())).expect("the child starts");
     let pid = seen.try_recv().expect("the spawn was reported").pids[0];
+    let _guard = KillGuard::new(pid);
 
     assert_eq!(bounded!(backend.evict()), Ok(()));
     assert!(wait_gone(pid).await, "evict ended the process");
-    assert!(backend.death_note().is_some());
+    assert_eq!(backend.death_note(), None, "an evict is an end on request, not a death");
 }
 
 #[tokio::test]
@@ -506,6 +552,7 @@ async fn a_child_that_ignores_term_is_killed() {
     let (report, seen) = spawn_report();
     bounded!(backend.start(&spec(fake.port), Generation(1), report.into_report())).expect("the child starts");
     let pid = seen.try_recv().expect("the spawn was reported").pids[0];
+    let _guard = KillGuard::new(pid);
 
     assert_eq!(bounded!(backend.unload()), Ok(()), "KILL ends what TERM could not");
     let exit = bounded!(backend.exited());
@@ -517,9 +564,40 @@ async fn a_child_that_ignores_term_is_killed() {
 async fn loading_after_ready_fails_only_past_its_bound() {
     // Ready for the first probe (the start's readiness), 503 for ever after:
     // a wedged engine, which answers 503 and not nothing (`SGLang` @ `30fd0df`,
-    // srt/entrypoints/http_server.py:772-777).
-    let fake = start(vec![Route::get("/health", vec![reply(200), reply(503)])]);
+    // srt/entrypoints/http_server.py:772-777). Both halves use their OWN
+    // fake and their OWN bound, and the Failed side POLLS until it flips —
+    // no fixed sleep next to a 300 ms bound decides the outcome.
     let dir = scratch("loading_after_ready");
+
+    // Long bound (600 s, this test never reaches it): the same 503s are only
+    // loading, deterministically — no race against the bound exists.
+    let long_fake = start(vec![Route::get("/health", vec![reply(200), reply(503)])]);
+    let long = OpenAiChildBackend::new(profile("lb4", &["sh", "-c", "sleep 600"], false), dir.clone(), "long")
+        .with_bounds(bounds(
+            Duration::from_secs(5),
+            Duration::from_secs(600),
+            Duration::from_millis(500),
+            Duration::from_secs(2),
+        ));
+    let (report, seen) = spawn_report();
+    bounded!(long.start(&spec(long_fake.port), Generation(1), report.into_report())).expect("the engine becomes ready");
+    let long_pid = seen.try_recv().expect("the spawn was reported").pids[0];
+    let _long_guard = KillGuard::new(long_pid);
+    for _ in 0..4 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            bounded!(long.health()).expect("health of a live child"),
+            Health::Loading,
+            "a 503 inside a 600 s bound is loading"
+        );
+    }
+    assert_eq!(bounded!(long.unload()), Ok(()));
+    assert!(wait_gone(long_pid).await);
+
+    // Short bound (300 ms) on a second backend and a fresh fake: polling
+    // until Failed keeps scheduling out of the assertion; the 10 s polling
+    // bound only says the flip must come soon after the 300 ms.
+    let short_fake = start(vec![Route::get("/health", vec![reply(200), reply(503)])]);
     let short = OpenAiChildBackend::new(profile("lb4", &["sh", "-c", "sleep 600"], false), dir.clone(), "short")
         .with_bounds(bounds(
             Duration::from_secs(5),
@@ -528,14 +606,10 @@ async fn loading_after_ready_fails_only_past_its_bound() {
             Duration::from_secs(2),
         ));
     let (report, seen) = spawn_report();
-    bounded!(short.start(&spec(fake.port), Generation(1), report.into_report())).expect("the engine becomes ready");
-    let pid = seen.try_recv().expect("the spawn was reported").pids[0];
-
-    // Inside the bound: still only loading.
-    let early = bounded!(short.health()).expect("health of a live child");
-    assert_eq!(early, Health::Loading, "a 503 right after ready is loading");
-
-    // Past the bound: the same 503s mean a wedged engine.
+    bounded!(short.start(&spec(short_fake.port), Generation(1), report.into_report()))
+        .expect("the engine becomes ready");
+    let short_pid = seen.try_recv().expect("the spawn was reported").pids[0];
+    let _short_guard = KillGuard::new(short_pid);
     let mut failed = None;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while tokio::time::Instant::now() < deadline {
@@ -548,31 +622,7 @@ async fn loading_after_ready_fails_only_past_its_bound() {
     let text = failed.expect("a ready engine that stops answering ready is failed");
     assert!(text.contains("not ready for"), "{text}");
     assert_eq!(bounded!(short.unload()), Ok(()));
-    assert!(wait_gone(pid).await);
-
-    // A fresh fake with the same one-ready-then-wedged script, and a loading
-    // bound this test never reaches: loading only.
-    let other_fake = start(vec![Route::get("/health", vec![reply(200), reply(503)])]);
-    let never = OpenAiChildBackend::new(profile("lb4", &["sh", "-c", "sleep 600"], false), dir.clone(), "long")
-        .with_bounds(bounds(
-            Duration::from_secs(5),
-            Duration::from_secs(600),
-            Duration::from_millis(500),
-            Duration::from_secs(2),
-        ));
-    let (report, seen) = spawn_report();
-    bounded!(never.start(&spec(other_fake.port), Generation(1), report.into_report()))
-        .expect("the engine becomes ready");
-    let other = seen.try_recv().expect("the spawn was reported").pids[0];
-    for _ in 0..4 {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert_eq!(
-            bounded!(never.health()).expect("health of a live child"),
-            Health::Loading
-        );
-    }
-    assert_eq!(bounded!(never.unload()), Ok(()));
-    assert!(wait_gone(other).await);
+    assert!(wait_gone(short_pid).await);
 }
 
 #[tokio::test]
@@ -606,6 +656,7 @@ async fn a_start_that_never_becomes_ready_leaves_the_state_not_running() {
     let (again, again_seen) = spawn_report();
     bounded!(backend.start(&spec(second.port), Generation(2), again.into_report())).expect("the retry starts");
     let live = again_seen.try_recv().expect("the retry was reported").pids[0];
+    let _live_guard = KillGuard::new(live);
     assert_eq!(bounded!(backend.unload()), Ok(()));
     assert!(wait_gone(live).await);
 }
@@ -628,6 +679,7 @@ async fn dropping_the_backend_stops_its_child() {
     let (report, seen) = spawn_report();
     bounded!(backend.start(&spec(fake.port), Generation(9), report.into_report())).expect("the child starts");
     let pid = seen.try_recv().expect("the spawn was reported").pids[0];
+    let _guard = KillGuard::new(pid);
     assert!(alive(pid), "the child runs while its backend does");
 
     drop(backend);
@@ -669,6 +721,7 @@ async fn a_health_probe_that_stalls_or_hangs_up_keeps_the_child() {
     bounded!(backend.start(&spec(fake.port), Generation(1), report.into_report()))
         .expect("a stalling engine still gets ready");
     let pid = seen.try_recv().expect("the spawn was reported").pids[0];
+    let _guard = KillGuard::new(pid);
     assert!(alive(pid), "the stalls cost the engine nothing");
     assert_eq!(
         bounded!(backend.health()).expect("health of a live child"),
@@ -707,6 +760,7 @@ async fn the_lifecycle_never_touches_the_data_plane() {
     let (report, seen) = spawn_report();
     bounded!(backend.start(&spec(fake.port), Generation(1), report.into_report())).expect("the child starts");
     let pid = seen.try_recv().expect("the spawn was reported").pids[0];
+    let _guard = KillGuard::new(pid);
     assert_eq!(
         bounded!(backend.health()).expect("health of a live child"),
         Health::Ready
@@ -764,6 +818,7 @@ async fn fingerprint_weights_and_capabilities_report_the_launch() {
     launch.model_path = weights.to_string_lossy().into_owned();
     bounded!(backend.start(&launch, Generation(1), report.into_report())).expect("the child starts");
     let pid = seen.try_recv().expect("the spawn was reported").pids[0];
+    let _guard = KillGuard::new(pid);
 
     assert_eq!(backend.weights_bytes(), Some(1234), "the launch named the file");
     let after = backend.launch_fingerprint();
@@ -801,6 +856,7 @@ async fn an_engine_that_answers_a_wrong_status_is_failed_health() {
     let (report, seen) = spawn_report();
     bounded!(backend.start(&spec(fake.port), Generation(1), report.into_report())).expect("the engine becomes ready");
     let pid = seen.try_recv().expect("the spawn was reported").pids[0];
+    let _guard = KillGuard::new(pid);
 
     let health = bounded!(backend.health()).expect("a live child answers health");
     let Health::Failed(text) = health else {
@@ -860,6 +916,7 @@ async fn slots_metrics_generate_and_sleep_stay_run_b() {
     let (report, seen) = spawn_report();
     bounded!(backend.start(&spec(fake.port), Generation(1), report.into_report())).expect("the child starts");
     let pid = seen.try_recv().expect("the spawn was reported").pids[0];
+    let _guard = KillGuard::new(pid);
 
     assert!(matches!(bounded!(backend.slots()), Err(EngineError::Unsupported(op)) if op == "slots"));
     assert!(matches!(bounded!(backend.metrics()), Err(EngineError::Unsupported(op)) if op == "metrics"));
@@ -869,6 +926,216 @@ async fn slots_metrics_generate_and_sleep_stay_run_b() {
     );
     assert!(matches!(bounded!(backend.park(Box::new(|_| true))), Err(EngineError::Unsupported(op)) if op == "park"));
     assert!(matches!(bounded!(backend.wake(&[])), Err(EngineError::Unsupported(op)) if op == "wake"));
+    assert_eq!(bounded!(backend.unload()), Ok(()));
+    assert!(wait_gone(pid).await);
+}
+
+#[tokio::test]
+async fn exited_reports_each_end_once_and_ignores_the_previous_process() {
+    // (H1/D) A watcher armed BEFORE the restart's start() must not return the
+    // old process's Exited: exited() reports a generation once and then waits
+    // for the next process's end.
+    let fake1 = start(ready());
+    let dir = scratch("exited_per_generation");
+    let backend = Arc::new(
+        OpenAiChildBackend::new(
+            profile("lb4", &["sh", "-c", "sleep 600"], false),
+            dir.clone(),
+            "replica",
+        )
+        .with_bounds(bounds(
+            Duration::from_secs(5),
+            Duration::from_secs(60),
+            Duration::from_millis(500),
+            Duration::from_secs(2),
+        )),
+    );
+    let (report, seen) = spawn_report();
+    bounded!(backend.start(&spec(fake1.port), Generation(1), report.into_report())).expect("generation 1 starts");
+    let pid1 = seen.try_recv().expect("the first spawn was reported").pids[0];
+    let _guard1 = KillGuard::new(pid1);
+    assert_eq!(bounded!(backend.unload()), Ok(()));
+    let first = bounded!(backend.exited());
+    assert_eq!(first.pid, pid1);
+    assert_eq!(first.generation, Generation(1));
+
+    // Arm the watcher first, on a task of its own, and let it POLL while the
+    // old process's `Exited` is still the current state — that is the moment
+    // it must refuse to answer — THEN start generation 2.
+    let waiter = {
+        let backend = Arc::clone(&backend);
+        tokio::spawn(async move { backend.exited().await })
+    };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let fake2 = start(ready());
+    let (report, seen) = spawn_report();
+    bounded!(backend.start(&spec(fake2.port), Generation(2), report.into_report())).expect("generation 2 starts");
+    let pid2 = seen.try_recv().expect("the second spawn was reported").pids[0];
+    let _guard2 = KillGuard::new(pid2);
+    assert_ne!(pid2, pid1, "generation 2 is a new process");
+
+    Command::new("kill")
+        .args(["-9", &pid2.to_string()])
+        .status()
+        .expect("kill generation 2 from outside");
+    let second = bounded!(waiter).expect("the watcher resolves");
+    assert_eq!(second.pid, pid2, "the armed watcher waited for the new process");
+    assert_eq!(second.generation, Generation(2));
+    assert!(wait_gone(pid2).await);
+    assert_eq!(
+        backend.death_note(),
+        Some(second.note),
+        "killed from outside is a death on its own"
+    );
+}
+
+#[tokio::test]
+async fn a_start_cancelled_mid_readiness_leaves_no_child() {
+    // (M1) Dropping the start future after the fork must stop the child:
+    // the start guard hands the owner thread a Stop, so no engine runs
+    // behind an abandoned start. The engine is wedged, so readiness never
+    // comes and the future is genuinely dropped mid-poll.
+    let fake = start(wedged());
+    let dir = scratch("cancel_start");
+    let backend = OpenAiChildBackend::new(
+        profile("lb4", &["sh", "-c", "sleep 600"], false),
+        dir.clone(),
+        "replica",
+    )
+    .with_bounds(bounds(
+        Duration::from_secs(10),
+        Duration::from_secs(60),
+        Duration::from_millis(500),
+        Duration::from_millis(200),
+    ));
+    let (report, seen) = spawn_report();
+    let launch = spec(fake.port);
+    // Box::pin (not tokio::pin!): `drop` must drop the FUTURE itself — the
+    // shadowed Pin wrapper would leave the future polling to the test's end.
+    let mut future = Box::pin(backend.start(&launch, Generation(1), report.into_report()));
+    let pid = loop {
+        tokio::select! {
+            done = &mut future => panic!("the wedged engine must not reach ready, got {done:?}"),
+            () = tokio::time::sleep(Duration::from_millis(20)) => {
+                if let Ok(spawned) = seen.try_recv() {
+                    break spawned.pids[0];
+                }
+            }
+        }
+    };
+    let _guard = KillGuard::new(pid);
+    assert!(alive(pid), "the child runs while the start polls");
+
+    drop(future);
+    assert!(wait_gone(pid).await, "a dropped start left no child behind");
+    let exit = bounded!(backend.exited());
+    assert_eq!(exit.pid, pid);
+    assert_eq!(exit.generation, Generation(1));
+    assert_eq!(backend.death_note(), None, "the guard ended it on request");
+
+    // The backend is free again: the next generation starts a fresh process.
+    let second = start(ready());
+    let (report, seen) = spawn_report();
+    bounded!(backend.start(&spec(second.port), Generation(2), report.into_report()))
+        .expect("a cancelled start frees the backend");
+    let live = seen.try_recv().expect("the retry was reported").pids[0];
+    let _live_guard = KillGuard::new(live);
+    assert_eq!(bounded!(backend.unload()), Ok(()));
+    assert!(wait_gone(live).await);
+}
+
+#[tokio::test]
+async fn two_concurrent_starts_spawn_exactly_one_child() {
+    // (M2) The start claim is atomic before any await: racing starts cannot
+    // both pass a check-then-set, so exactly one of them forks.
+    let fake = start(ready());
+    let dir = scratch("concurrent_starts");
+    let backend = OpenAiChildBackend::new(
+        profile("lb4", &["sh", "-c", "sleep 600"], false),
+        dir.clone(),
+        "replica",
+    )
+    .with_bounds(bounds(
+        Duration::from_secs(5),
+        Duration::from_secs(60),
+        Duration::from_millis(500),
+        Duration::from_secs(2),
+    ));
+    let (first_report, first_seen) = spawn_report();
+    let (second_report, second_seen) = spawn_report();
+    let launch = spec(fake.port);
+    let (first, second) = tokio::join!(
+        backend.start(&launch, Generation(1), first_report.into_report()),
+        backend.start(&launch, Generation(2), second_report.into_report()),
+    );
+    let mut started = 0;
+    let mut refused = Vec::new();
+    for outcome in [first, second] {
+        match outcome {
+            Ok(ready) => {
+                assert_eq!(ready.slots, 1);
+                started += 1;
+            }
+            Err(EngineError::Start(text)) => refused.push(text),
+            Err(error) => panic!("the losing start is refused as Start, got {error:?}"),
+        }
+    }
+    assert_eq!(started, 1, "exactly one start won the claim: {refused:?}");
+    let text = refused.join(" + ");
+    assert!(
+        text.contains("already starting") || text.contains("already running"),
+        "the loser names the claim: {text}"
+    );
+    let mut spawned = Vec::new();
+    while let Ok(row) = first_seen.try_recv() {
+        spawned.push(row);
+    }
+    while let Ok(row) = second_seen.try_recv() {
+        spawned.push(row);
+    }
+    assert_eq!(spawned.len(), 1, "exactly one spawn happened: {spawned:?}");
+    let pid = spawned[0].pids[0];
+    let _guard = KillGuard::new(pid);
+    assert_eq!(bounded!(backend.unload()), Ok(()));
+    assert!(wait_gone(pid).await);
+}
+
+#[tokio::test]
+async fn an_engine_survives_the_blocking_pools_idle_retirement() {
+    // H2 REGRESSION, and this is why this test takes 12 s:
+    // `PR_SET_PDEATHSIG` follows the THREAD that forked (`process/spawn.rs`,
+    // the anchor-thread caveat — `serve/engine/lifeline.py` L9-13). While the
+    // fork ran on tokio's blocking pool, that pool thread was retired after
+    // ~10 s of idleness and the engine took its parent-death signal although
+    // the router was alive. The owner is a dedicated std thread now, so an
+    // engine idling for 12 s — past the pool's idle timeout, with no other
+    // blocking work running — must still be up.
+    let fake = start(ready());
+    let dir = scratch("anchor_thread");
+    let backend = OpenAiChildBackend::new(
+        profile("lb4", &["sh", "-c", "sleep 600"], false),
+        dir.clone(),
+        "replica",
+    )
+    .with_bounds(bounds(
+        Duration::from_secs(5),
+        Duration::from_secs(600),
+        Duration::from_millis(500),
+        Duration::from_secs(2),
+    ));
+    let (report, seen) = spawn_report();
+    bounded!(backend.start(&spec(fake.port), Generation(1), report.into_report())).expect("the child starts");
+    let pid = seen.try_recv().expect("the spawn was reported").pids[0];
+    let _guard = KillGuard::new(pid);
+
+    tokio::time::sleep(Duration::from_secs(12)).await;
+
+    assert!(alive(pid), "the engine outlived the blocking pool's idle retirement");
+    assert_eq!(
+        bounded!(backend.health()).expect("health after the long wait"),
+        Health::Ready
+    );
+    assert_eq!(backend.death_note(), None, "nothing died on its own during the wait");
     assert_eq!(bounded!(backend.unload()), Ok(()));
     assert!(wait_gone(pid).await);
 }

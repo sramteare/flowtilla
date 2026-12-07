@@ -6,9 +6,19 @@
 //! a `tokio::sync::watch` sender: every reader `borrow()`s the value and drops
 //! the borrow before any `.await` (the workspace bans `Mutex`/`RwLock`, and a
 //! watch borrow held across an await would hold the value's read lock). The
-//! child process itself has exactly ONE owner: an actor task that holds the
-//! `Supervised` handle, reaps it, and takes stop commands over an `mpsc`, so
-//! no two tasks ever signal or reap the same pid.
+//! child process itself has exactly ONE owner: a dedicated `std` thread that
+//! forked the child itself, reaps it on a 100 ms tick and takes stop commands
+//! over a `std::sync::mpsc`, so no two tasks ever signal or reap the same pid.
+//!
+//! Why a `std` thread and not a tokio task or a blocking-pool job:
+//! `PR_SET_PDEATHSIG` follows the THREAD that forked (plan §6 P1,
+//! `process/spawn.rs`: "the adapter should spawn from a long-lived task, as
+//! the Python's anchor thread does", `serve/engine/lifeline.py` L9-13). A
+//! tokio blocking-pool thread is retired after ~10 s of idleness, and the
+//! engine would take its parent-death signal then while the router lives —
+//! so this adapter keeps one named thread per process, exactly the anchor
+//! thread the Python keeps (`serve/engine/process.py` spawns from one such
+//! thread too).
 //!
 //! Python: the `ProcessEngine` of `serve/engine/process.py` behind
 //! `serve/service.py` — `restart()`, `alive()`, `unload()`, `death_note()` —
@@ -18,13 +28,13 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{oneshot, watch};
 
 use flowtilla_config::profile::EngineProfile;
 
@@ -43,23 +53,30 @@ use crate::process::tree::read_tree;
 use super::probe;
 use super::profile::{launch_cwd, render_argv, render_env};
 
-/// How often the owner task polls its child with [`Supervised::reap`]. A
-/// process that died on its own is reported within this interval; the poll is
-/// a `try_wait`, so it costs nothing while the child runs.
+/// How often the owner thread ticks: [`std::sync::mpsc::Receiver::recv_timeout`]
+/// doubles as the reap poll (a `try_wait`, free while the child runs), so a
+/// process that died on its own is reported within this interval.
 const REAP_POLL: Duration = Duration::from_millis(100);
 
 /// Slack added to a stop ladder's own bound when waiting for its answer: the
-/// ladder bounds the rungs, the slack covers the scheduling of the blocking
-/// task that runs it, so no wait here is unbounded.
+/// ladder bounds the rungs, the slack covers the owner thread's scheduling,
+/// so no wait here is unbounded.
 const STOP_SLACK: Duration = Duration::from_secs(5);
 
-/// The one command the owner task takes for the child it owns.
+/// The bound of the wait for the owner thread to report its fork/exec. The
+/// thread runs `spawn` and one `/proc` scan itself and waits on no other
+/// process; the bound exists so that no await on `start`'s path is open-ended,
+/// and covers a pathologically slow exec. On the bound the state goes `Down`
+/// (no pid is known) — and no child is orphaned either way: the owner thread
+/// holds the `Supervised` from the moment of the fork and stops the child when
+/// this backend's command sender goes away.
+const SPAWN_REPLY: Duration = Duration::from_secs(30);
+
+/// The one command the owner thread takes for the child it owns. The ready
+/// stamp is not a command: the readiness loop and every `health` answer
+/// publish it into the watch themselves (`send_modify`), so the owner's queue
+/// can never delay it.
 enum Command {
-    /// The readiness loop saw the first `Ready`: publish it into the state.
-    Ready {
-        /// When the engine first answered ready.
-        at: Instant,
-    },
     /// End the child through the stop ladder and report how it ended.
     Stop {
         /// Where the outcome goes: `Err` only when the ladder itself failed.
@@ -68,14 +85,29 @@ enum Command {
 }
 
 /// The lifecycle state of the child. Readers `borrow()` it and NEVER hold the
-/// borrow across an `.await`; the owner task is the only writer.
+/// borrow across an `.await`. The writers are: `start` (claims `Starting`,
+/// restores on a failure that spawned nothing), the owner thread (`Running`,
+/// `Exited`), and `health`/the readiness loop (`send_modify` on the ready
+/// stamps of a `Running` process) — and `send_if_modified`/`send_modify` only
+/// touch the states each of them is allowed to touch, so no writer can lose
+/// another's transition.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RunState {
-    /// No process: never started, or a launch that has not spawned one yet.
+    /// No process: never started, a launch that failed before the fork, or a
+    /// spawn whose owner thread never got a pid.
     Down,
+    /// A start claimed this backend and has not reported a pid yet. It ends
+    /// as `Running` (the thread forked), `Down` (no process ever existed) or
+    /// `Exited` (the pid came and went before `start` noticed).
+    Starting {
+        /// The generation the router gave this start.
+        generation: Generation,
+    },
     /// A process exists (ready or still loading): its pid tree, the
     /// generation the router gave this start, the address its HTTP port
-    /// listens on, when it first answered ready, and the launch fingerprint.
+    /// listens on, its ready stamps and the launch fingerprint. Both stamps
+    /// are microseconds since the backend was made `born` — a plain u64, so
+    /// a stamp older than `u32::MAX` microseconds (71 min) stays exact.
     Running {
         /// The engine's own pid.
         pid: u32,
@@ -86,14 +118,26 @@ pub enum RunState {
         generation: Generation,
         /// The engine's HTTP address (`127.0.0.1:{port}`).
         addr: SocketAddr,
-        /// When this process first answered ready; `None` until it does. The
-        /// first `Ready` is the one kept, never refreshed.
-        ready_since: Option<Instant>,
+        /// When this process first answered ready, in microseconds since
+        /// `born`; `None` until it does. The first ready is the one kept.
+        ready_since: Option<u64>,
+        /// When a health probe LAST answered ready, microseconds since
+        /// `born`; `None` until one does. Per process: a restart gets a
+        /// fresh `Running` and can never see the old process's stamp.
+        last_ready: Option<u64>,
         /// The stable launch fingerprint: rendered argv + env + cwd joined.
         fingerprint: String,
     },
-    /// The last process ended: its pid, its generation, and the death note.
-    Exited(Exit),
+    /// The last process ended: its pid, its generation, the death note, and
+    /// whether the end was one this adapter asked for (`unload`, `evict`, a
+    /// cancelled or timed-out start, the backend's drop) or the process
+    /// ended on its own — the distinction [`Backend::death_note`] answers.
+    Exited {
+        /// The ended process: pid, generation and death note.
+        exit: Exit,
+        /// True when this adapter ended it on request.
+        by_request: bool,
+    },
 }
 
 /// The deadlines [`OpenAiChildBackend`] runs its waits against. Production
@@ -129,6 +173,14 @@ impl LifeBounds {
             stop: StopBounds::from_bounds(),
         }
     }
+
+    /// The whole time a stop ladder may take, plus [`STOP_SLACK`]: the bound
+    /// of the wait for its answer, and the `after_s` a lost answer is
+    /// reported with.
+    #[must_use]
+    pub fn stop_bound(&self) -> Duration {
+        self.stop.quit.unwrap_or(Duration::ZERO) + self.stop.term + self.stop.kill + STOP_SLACK
+    }
 }
 
 /// One replica's OpenAI-compatible child engine: the profile that says how to
@@ -144,28 +196,27 @@ pub struct OpenAiChildBackend {
     log_dir: PathBuf,
     /// The replica's name: the log file's stem.
     log_name: String,
-    /// The child's lifecycle state; the owner task is the only writer.
+    /// The child's lifecycle state; see [`RunState`] for who writes what.
     run: watch::Sender<RunState>,
-    /// The command channel to the owner task of the current child, `None`
-    /// when no child was ever started or the current one was never spawned
-    /// through this backend. It lives here (and not in a field a `&self`
-    /// method could not set) because [`Backend::start`] takes `&self` and a
-    /// watch `send`s through `&self`; the owner holds the receiving half and
-    /// ends when this sender goes, which is how a dropped backend stops its
-    /// child.
-    ctl: watch::Sender<Option<mpsc::Sender<Command>>>,
+    /// The command channel to the owner thread of the current child. It
+    /// lives here (and not in a field a `&self` method could not set)
+    /// because [`Backend::start`] takes `&self` and a watch `send`s through
+    /// `&self`; the owner thread holds the receiving half and ends — after
+    /// stopping its child — when this sender goes, which is how a dropped
+    /// backend stops its child even though a `std` thread cannot be
+    /// cancelled by a runtime's shutdown.
+    ctl: watch::Sender<Option<Sender<Command>>>,
     /// What the last launch named itself: the fingerprint and the weights
     /// file, kept across the child's end so [`Backend::launch_fingerprint`]
     /// stays stable and [`Backend::weights_bytes`] keeps its answer.
     launch: watch::Sender<Option<Launch>>,
-    /// The instant the backend was made, the zero point of `last_ready`.
+    /// The instant the backend was made: the zero point of the ready stamps.
     born: Instant,
-    /// Microseconds since `born` when a health probe last answered ready, 0
-    /// when none ever did. A `watch` would need a receiver to be writable and
-    /// a plain number needs none: the readiness loop and every `health` stamp
-    /// it, and it is read as a copy, so no borrow lives anywhere near an await.
-    last_ready: AtomicU64,
-    /// The last generation handed to a successful spawn. The router's counter
+    /// The highest generation [`Backend::exited`] has already returned, 0
+    /// when none. A watcher armed before a restart ignores the old process's
+    /// `Exited` this way and waits for the new one.
+    last_reported: AtomicU64,
+    /// The last generation handed to a successful claim. The router's counter
     /// starts at 1 (`flowtilla-router`'s never-reused counter), so a
     /// generation at or below this one was already used.
     last_generation: AtomicU64,
@@ -177,7 +228,7 @@ pub struct OpenAiChildBackend {
     /// have. Held, never read — reads go through `run` (`state`, `exited`).
     _run_seen: watch::Receiver<RunState>,
     /// The receiver of `ctl`, held for the same reason as `_run_seen`.
-    _ctl_seen: watch::Receiver<Option<mpsc::Sender<Command>>>,
+    _ctl_seen: watch::Receiver<Option<Sender<Command>>>,
     /// The receiver of `launch`, held for the same reason as `_run_seen`.
     _launch_seen: watch::Receiver<Option<Launch>>,
 }
@@ -191,6 +242,21 @@ struct Launch {
     /// The model file the spec named.
     model_path: PathBuf,
 }
+
+/// A ready stamp of microseconds since `born`, gap to `now` as a
+/// [`Duration`]: saturating, so a stamp that never came is never an
+/// underflow. A pure function of two plain numbers so the arithmetic that
+/// used to run through a `u32` (and broke past 71 min of uptime) has a unit
+/// test — `ready_gap(2 h in micros, 2 h in micros + 1000)` is 1 ms.
+#[must_use]
+pub fn ready_gap(stamp_micros: u64, now_micros: u64) -> Duration {
+    Duration::from_micros(now_micros.saturating_sub(stamp_micros))
+}
+
+/// The rendered launch (argv, env, chosen port, fingerprint) or the `Start`
+/// text of the refusal — everything [`OpenAiChildBackend::plan_launch`]
+/// answers, kept out of its signature for clarity.
+type LaunchPlan = Result<(Vec<String>, Vec<(String, String)>, u16, String), String>;
 
 impl OpenAiChildBackend {
     /// A backend for `profile`, logging to `<log_dir>/<log_name>.log`. It
@@ -208,7 +274,7 @@ impl OpenAiChildBackend {
             ctl,
             launch,
             born: Instant::now(),
-            last_ready: AtomicU64::new(0),
+            last_reported: AtomicU64::new(0),
             last_generation: AtomicU64::new(0),
             bounds: LifeBounds::production(),
             _run_seen: keep_run,
@@ -240,74 +306,99 @@ impl OpenAiChildBackend {
 
     /// A snapshot of the lifecycle state. The borrow is dropped here, so a
     /// caller never holds it across an `.await`.
-    fn state(&self) -> RunState {
+    #[must_use]
+    pub fn state(&self) -> RunState {
         self.run.borrow().clone()
     }
 
-    /// Note that the engine answered a ready health probe now.
-    fn stamp_ready(&self, at: Instant) {
-        let since = at.duration_since(self.born).as_micros();
-        self.last_ready
-            .store(u64::try_from(since).unwrap_or(u64::MAX), Ordering::SeqCst);
+    /// The ready-stamp unit: microseconds since `born`, saturated (an `u64`
+    /// of micros runs 500 000 years, the saturation is only for form).
+    fn stamp_now(&self, at: Instant) -> u64 {
+        let micros = at.saturating_duration_since(self.born).as_micros();
+        u64::try_from(micros).unwrap_or(u64::MAX)
     }
 
-    /// When a health probe last answered ready, `None` when none ever did.
-    fn was_ready(&self) -> Option<Instant> {
-        match self.last_ready.load(Ordering::SeqCst) {
-            0 => None,
-            micros => Some(self.born + Duration::from_micros(u64::from(u32::try_from(micros).unwrap_or(u32::MAX)))),
-        }
-    }
-
-    /// The command sender of the live owner task, when a child is running.
-    fn commands(&self) -> Option<mpsc::Sender<Command>> {
+    /// The command sender of the live owner thread, when a start has claimed
+    /// this backend or a child runs.
+    fn commands(&self) -> Option<Sender<Command>> {
         match self.state() {
-            RunState::Running { .. } => self.ctl.borrow().clone(),
-            RunState::Down | RunState::Exited(_) => None,
+            RunState::Running { .. } | RunState::Starting { .. } => self.ctl.borrow().clone(),
+            RunState::Down | RunState::Exited { .. } => None,
         }
     }
 
-    /// The body of [`Backend::start`]: the checks, the spawn, the pid report,
-    /// the owner task and the readiness poll.
+    /// Render argv/env, pick the port, build the fingerprint — every refusal
+    /// here happens before the fork, so a failure needs to clean nothing up.
+    fn plan_launch(&self, spec: &LaunchSpec) -> LaunchPlan {
+        let argv = render_argv(&self.profile, spec)?;
+        let env = render_env(&self.profile, spec)?;
+        let port = match spec.port {
+            Some(port) => {
+                if is_reserved(port) {
+                    return Err(format!(
+                        "port {port} is one of the reserved ports {:?}, a child never takes it",
+                        crate::process::port::RESERVED_PORTS
+                    ));
+                }
+                port
+            }
+            None => pick_port().map_err(|e| format!("no free port for the engine: {e}"))?,
+        };
+        let fingerprint = fingerprint_of(&argv, &env, launch_cwd(&self.profile).as_deref());
+        Ok((argv, env, port, fingerprint))
+    }
+
+    /// The body of [`Backend::start`]: the atomic claim, the checks, the
+    /// owner thread that forks, the pid report and the readiness poll.
     async fn start_engine(
         &self,
         spec: &LaunchSpec,
         generation: Generation,
         on_spawn: SpawnReport,
     ) -> EngineResult<Ready> {
-        let bounds = self.bounds;
-        if matches!(self.state(), RunState::Running { .. }) {
-            return Err(EngineError::Start("already running".to_string()));
+        // (M2) The claim is atomic and happens before ANY await: two
+        // concurrent starts cannot both pass a check-then-set, exactly one
+        // of them ever reaches a fork.
+        let mut prior = RunState::Down;
+        let claimed = self.run.send_if_modified(|s| {
+            let free = matches!(s, RunState::Down | RunState::Exited { .. });
+            if free {
+                prior = s.clone();
+                *s = RunState::Starting { generation };
+            }
+            free
+        });
+        if !claimed {
+            return Err(EngineError::Start(match self.state() {
+                RunState::Running { .. } => "already running".to_string(),
+                RunState::Starting { .. } => "already starting".to_string(),
+                // A racing start gave up in the window between our failed
+                // claim and reading the state again.
+                RunState::Down | RunState::Exited { .. } => "the previous start just gave up, retry".to_string(),
+            }));
         }
         // The generation is the caller's and is never reused: `fetch_max` only
-        // ever raises the high-water mark, so a refused start leaves it as it
-        // was.
+        // ever raises the high-water mark. A refused start restores the state
+        // it claimed from, but the generation stays spent (a generation is
+        // never tried twice, not even after a failed start).
         let previous = self.last_generation.fetch_max(generation.0, Ordering::SeqCst);
         if previous >= generation.0 {
+            self.run.send(prior).ok();
             return Err(EngineError::Start(format!(
                 "generation {} was already used",
                 generation.0
             )));
         }
-        let argv = render_argv(&self.profile, spec).map_err(EngineError::Start)?;
-        let env = render_env(&self.profile, spec).map_err(EngineError::Start)?;
-        let port = match spec.port {
-            Some(port) => {
-                if is_reserved(port) {
-                    return Err(EngineError::Start(format!(
-                        "port {port} is one of the reserved ports {:?}, a child never takes it",
-                        crate::process::port::RESERVED_PORTS
-                    )));
-                }
-                port
+        let (argv, env, port, fingerprint) = match self.plan_launch(spec) {
+            Ok(plan) => plan,
+            Err(note) => {
+                self.run.send(prior).ok();
+                return Err(EngineError::Start(note));
             }
-            None => pick_port().map_err(|e| EngineError::Start(format!("no free port for the engine: {e}")))?,
         };
         // The child is probed on the loopback: the profiles all bind `--host`
         // there (LB1), and `pick_port` binds the same address it hands back.
         let addr = SocketAddr::from(([127, 0, 0, 1], port));
-        let cwd = launch_cwd(&self.profile);
-        let fingerprint = fingerprint_of(&argv, &env, cwd.as_deref());
         let request = SpawnRequest {
             argv,
             env,
@@ -322,90 +413,110 @@ impl OpenAiChildBackend {
             // The generic HTTP child reads no commands on stdin (plan §6 P1).
             stdin: Stdin::Null,
         };
-        let log_path = self.log_path();
-        // The one step here that carries no deadline: fork/exec of the profile's
-        // argv and one `/proc` scan (`read_tree`) wait on no other process, and
-        // a timeout could only drop the `Supervised` handle — which would
-        // orphan the child it owns. What ends an engine that outlives this task
-        // is the parent-death signal the spawn installed (`setpriv --pdeathsig`,
-        // plan §6 P1, `process::spawn::NO_PDEATHSIG_WARNING`).
-        let (child, pids) = tokio::task::spawn_blocking(move || -> io::Result<(Supervised, Vec<u32>)> {
-            let child = spawn(&request)?;
-            // The tree: the engine plus the children it forked (an engine's
-            // own worker/sidecar processes), so the report covers them and the
-            // ladder signals the whole group. A tree that cannot be read
-            // reports the engine's own pid alone.
-            let pids = read_tree(child.pid()).unwrap_or_else(|_| vec![child.pid()]);
-            Ok((child, pids))
-        })
-        .await
-        .map_err(|e| EngineError::Start(format!("the spawn task died: {e}")))?
-        .map_err(|e| EngineError::Start(format!("the engine did not start: {e}")))?;
-        let pid = child.pid();
+        // Unbounded: `send` is then a non-blocking hand-off, so delivering a
+        // Stop costs no await of its own — only the ladder's answer is waited
+        // for, and bounded.
+        let (tx, rx) = mpsc::channel::<Command>();
+        let (reply_tx, reply_rx) = oneshot::channel::<Result<(u32, Vec<u32>), String>>();
+        self.ctl.send(Some(tx.clone())).ok();
+        let owner = Owner {
+            rx,
+            reply: reply_tx,
+            run: self.run.clone(),
+            request,
+            generation,
+            addr,
+            fingerprint: fingerprint.clone(),
+            bounds: self.bounds,
+            log_path: self.log_path(),
+        };
+        if let Err(note) = Self::spawn_owner(format!("openai-child-{}", self.log_name), owner) {
+            self.ctl.send(None).ok();
+            self.run.send(prior).ok();
+            return Err(EngineError::Start(note));
+        }
+        // The owner thread forks on its own thread (H2: `PR_SET_PDEATHSIG`
+        // anchors to the thread that forked) and publishes the `Running`
+        // state itself right after the fork, before answering here: the one
+        // writer of `Running`/`Exited` for this generation is the thread
+        // that owns the process, so a child that dies at once can never be
+        // covered back over by `start` publishing its own `Running`.
+        let (_pid, pids) = match tokio::time::timeout(SPAWN_REPLY, reply_rx).await {
+            Err(_) => {
+                // No answer inside [`SPAWN_REPLY`]: no pid is known, so the
+                // state goes Down (C: `Exited` needs a pid to name). Stop is
+                // still sent — if the thread forked after all, it owns the
+                // child and ends it on this command.
+                let (abandon, _gone) = oneshot::channel();
+                let _ = tx.send(Command::Stop { reply: abandon });
+                self.run.send(RunState::Down).ok();
+                return Err(EngineError::TimedOut {
+                    op: "start",
+                    after_s: whole_secs(SPAWN_REPLY),
+                });
+            }
+            Ok(Err(_)) => {
+                self.run.send(RunState::Down).ok();
+                return Err(EngineError::Start(
+                    "the engine's owner thread died before it reported the spawn".to_string(),
+                ));
+            }
+            Ok(Ok(Err(note))) => {
+                // The thread published Down before answering: no process
+                // ever existed (C: Down when no process existed).
+                return Err(EngineError::Start(note));
+            }
+            Ok(Ok(Ok(spawned))) => spawned,
+        };
+        // (M1) From here on the child EXISTS and the thread owns it. If this
+        // future is dropped before readiness succeeds, the guard ends the
+        // child through the owner thread (fire and forget): a dropped start
+        // never leaves a child behind, and a `std` thread is never cancelled
+        // by a runtime shutdown.
+        let mut guard = StopOnDrop { tx, armed: true };
         self.launch
             .send(Some(Launch {
                 fingerprint: fingerprint.clone(),
                 model_path: PathBuf::from(spec.model_path.as_str()),
             }))
             .ok();
-        on_spawn(Spawned {
-            pids: pids.clone(),
-            generation,
-        });
+        on_spawn(Spawned { pids, generation });
+        self.wait_until_ready(addr, &mut guard).await
+    }
 
-        let (tx, rx) = mpsc::channel::<Command>(8);
-        self.ctl.send(Some(tx.clone())).ok();
-        let owner = Owner {
-            child: Some(child),
-            pid,
-            generation,
-            log_path,
-            bounds,
-            run: self.run.clone(),
-        };
-        // The state of the new process is published here, while the owner task
-        // that reports its death does not exist yet: `Exited` of a *previous*
-        // process must not be read as the fate of this one, and the owner never
-        // writes `Running`, so the two writers can never lose each other's
-        // value.
-        self.run
-            .send(RunState::Running {
-                pid,
-                pids: pids.clone(),
-                generation,
-                addr,
-                ready_since: None,
-                fingerprint,
-            })
-            .ok();
-        // One owner task per process: it alone holds the `Supervised` handle,
-        // so exactly one task reaps and signals this pid tree.
-        tokio::spawn(owner.run(rx));
-
-        self.wait_until_ready(addr, &tx).await
+    /// The owner thread: one dedicated, named `std` thread per child process
+    /// (`PLANT_TARGET(h)`: the fork must NOT move back to `spawn_blocking` —
+    /// the blocking pool retires its idle threads after ~10 s, and
+    /// `PR_SET_PDEATHSIG` would then kill the engine while the router
+    /// lives). Its spawn error is a `Start` error, never a panic.
+    fn spawn_owner(name: String, owner: Owner) -> Result<(), String> {
+        std::thread::Builder::new()
+            .name(name)
+            .spawn(move || owner.run())
+            .map(|_| ())
+            .map_err(|e| format!("the engine's owner thread could not start: {e}"))
     }
 
     /// Readiness: poll the profile's health endpoint until it says ready, the
     /// child ends, or the startup bound runs out. A start that ends on the
-    /// deadline stops the child it spawned: no engine is left running behind a
-    /// failed start.
-    async fn wait_until_ready(&self, addr: SocketAddr, tx: &mpsc::Sender<Command>) -> EngineResult<Ready> {
+    /// deadline stops the child it spawned and disarms the guard — it ran the
+    /// bounded stop itself. If that stop came back `Stuck` or with a ladder
+    /// error, `start` still answers `TimedOut` (the readiness bound is the
+    /// failure), the state keeps `Running` with that pid (the replica still
+    /// owns the process — `health` says so and `death_note` stays `None`),
+    /// and no death note is claimed for a process that never ended.
+    async fn wait_until_ready(&self, addr: SocketAddr, guard: &mut StopOnDrop) -> EngineResult<Ready> {
         let bounds = self.bounds;
         let deadline = tokio::time::Instant::now() + bounds.ready;
         loop {
-            if let RunState::Exited(exit) = self.state() {
+            if let RunState::Exited { exit, .. } = self.state() {
+                guard.armed = false;
                 return Err(EngineError::Start(exit.note));
             }
             match probe::health(addr, &self.profile.health, bounds.probe).await {
                 Health::Ready => {
-                    let at = Instant::now();
-                    self.stamp_ready(at);
-                    // The owner task stamps the state. `try_send`, so the
-                    // ready answer waits on nothing: a publish that does not
-                    // land (its queue full, its task gone) leaves the state
-                    // `Running` without a ready stamp, and the engine itself
-                    // still answers.
-                    tx.try_send(Command::Ready { at }).ok();
+                    self.stamp_ready();
+                    guard.armed = false;
                     return Ok(Ready {
                         // The slot count and the context size are the engine's
                         // own facts, read from `/slots` by LB4 run (b); until
@@ -424,7 +535,8 @@ impl OpenAiChildBackend {
                 Health::Loading | Health::Failed(_) => {}
             }
             if tokio::time::Instant::now() >= deadline {
-                let _ = request_stop(tx, bounds.stop).await;
+                guard.armed = false;
+                let _ = request_stop(&guard.tx, bounds.stop).await;
                 return Err(EngineError::TimedOut {
                     op: "start",
                     after_s: whole_secs(bounds.ready),
@@ -434,63 +546,108 @@ impl OpenAiChildBackend {
         }
     }
 
+    /// Publish "answered ready now" into the `Running` state: the first ready
+    /// is kept as `ready_since`, every one refreshes `last_ready`. A
+    /// `send_modify` on the watch: no lock of ours, no await, and a state
+    /// that moved out of `Running` keeps its own counsel (false).
+    fn stamp_ready(&self) {
+        let stamp = self.stamp_now(Instant::now());
+        self.run.send_if_modified(|s| match s {
+            RunState::Running {
+                ready_since,
+                last_ready,
+                ..
+            } => {
+                let changed = ready_since.is_none() || *last_ready != Some(stamp);
+                if ready_since.is_none() {
+                    *ready_since = Some(stamp);
+                }
+                *last_ready = Some(stamp);
+                changed
+            }
+            RunState::Down | RunState::Starting { .. } | RunState::Exited { .. } => false,
+        });
+    }
+
     /// The body of [`Backend::unload`] and [`Backend::evict`]: both end the
     /// process, and the difference between them (giving the GPU state back or
     /// not) only exists for a parked engine, which run (a) never makes.
     ///
-    /// A child that was never started, or one that already ended, is a success
-    /// for both: nothing is left to release.
+    /// A child that was never started, or one that already ended, is a
+    /// success for both: nothing is left to release.
     async fn stop_engine(&self) -> EngineResult<()> {
-        if !matches!(self.state(), RunState::Running { .. }) {
-            return Ok(());
+        match self.state() {
+            RunState::Running { .. } | RunState::Starting { .. } => {}
+            RunState::Down | RunState::Exited { .. } => return Ok(()),
         }
-        match self.stop_running().await {
-            // Ended on the ladder, or the owner task is gone and stops the
-            // child on its way out: nothing this call can still wait for.
-            None | Some(Ok(StopOutcome::Exited { .. } | StopOutcome::Killed { .. })) => Ok(()),
-            // The ladder itself could not run (a signal refused): the process
-            // is still there and owned, which is a start-side failure of the
-            // end attempt, named with the ladder's own words.
-            Some(Err(note)) => Err(EngineError::Start(note)),
-            Some(Ok(StopOutcome::Stuck { pid })) => Err(EngineError::Stuck { pid }),
+        let Some(tx) = self.commands() else {
+            // The claim has not reached a spawn yet (no channel published):
+            // there is nothing this call could stop.
+            return Ok(());
+        };
+        match request_stop(&tx, self.bounds.stop).await {
+            None => {
+                // The owner thread is gone (it stops its child on its way
+                // out) or never answered. If the state moved out of
+                // Running/Starting, its end is reported; (F) a stop whose
+                // outcome stayed unknown is a timeout, never a silent Ok.
+                if matches!(self.state(), RunState::Running { .. } | RunState::Starting { .. }) {
+                    Err(EngineError::TimedOut {
+                        op: "unload",
+                        after_s: whole_secs(self.bounds.stop_bound()),
+                    })
+                } else {
+                    Ok(())
+                }
+            }
+            outcome => end_outcome_to_result(outcome, whole_secs(self.bounds.stop_bound())),
         }
     }
 
     /// The body of [`Backend::health`]: the profile's health probe for a live
     /// child, the death note for one that ended, `Failed("not running")` when
-    /// no process was ever started.
+    /// no process was ever started, `Loading` while a start is still in
+    /// flight (its thread has not published a process yet).
     ///
     /// `ready_since` in the state is the **first** ready and is never
     /// refreshed; every answer of `Ready` — here and in the startup poll —
-    /// stamps `last_ready` instead. A `Loading` after the engine was ready is
-    /// only tolerated for [`LifeBounds::loading_after_ready`]: a wedged
-    /// `SGLang` answers 503 for ever once its health generation timed out
-    /// (`SGLang` @ `30fd0df`, `srt/entrypoints/http_server.py:772-777`), so a
-    /// 503 also means wedged and a probe that timed out reads as `Loading`
-    /// (`probe::health`) — the deadline is what tells the two apart.
+    /// refreshes the per-process `last_ready` instead. A `Loading` after the
+    /// engine was ready is only tolerated for
+    /// [`LifeBounds::loading_after_ready`]: a wedged `SGLang` answers 503 for
+    /// ever once its health generation timed out (`SGLang` @ `30fd0df`,
+    /// `srt/entrypoints/http_server.py:772-777`), so a 503 also means wedged
+    /// and a probe that timed out reads as `Loading` (`probe::health`) — the
+    /// deadline is what tells the two apart.
     async fn health_engine(&self) -> EngineResult<Health> {
         let bounds = self.bounds;
-        let (addr, ready_since) = match self.state() {
-            RunState::Running { addr, ready_since, .. } => (addr, ready_since),
-            RunState::Exited(exit) => return Ok(Health::Failed(exit.note)),
+        let (addr, ready_since, last_ready) = match self.state() {
+            RunState::Running {
+                addr,
+                ready_since,
+                last_ready,
+                ..
+            } => (addr, ready_since, last_ready),
+            RunState::Starting { .. } => return Ok(Health::Loading),
+            RunState::Exited { exit, .. } => return Ok(Health::Failed(exit.note)),
             RunState::Down => return Ok(Health::Failed("not running".to_string())),
         };
         match probe::health(addr, &self.profile.health, bounds.probe).await {
             Health::Ready => {
-                self.stamp_ready(Instant::now());
+                self.stamp_ready();
                 Ok(Health::Ready)
             }
             // A status the profile maps to neither ready nor loading is a
             // broken engine, and the probe already said so.
             Health::Failed(note) => Ok(Health::Failed(note)),
             Health::Loading => {
-                let quiet = self.was_ready().or(ready_since).map(|was| was.elapsed());
-                if ready_since.is_some() && quiet.is_some_and(|gap| gap > bounds.loading_after_ready) {
-                    let gap = quiet.unwrap_or(Duration::ZERO);
-                    return Ok(Health::Failed(format!(
-                        "not ready for {} s after it was ready",
-                        whole_secs(gap)
-                    )));
+                let now = self.stamp_now(Instant::now());
+                if let Some(quiet) = last_ready.or(ready_since).map(|stamp| ready_gap(stamp, now)) {
+                    if ready_since.is_some() && quiet > bounds.loading_after_ready {
+                        return Ok(Health::Failed(format!(
+                            "not ready for {} s after it was ready",
+                            whole_secs(quiet)
+                        )));
+                    }
                 }
                 // Before it was ever ready the startup deadline owns the wait,
                 // and that deadline belongs to `start`.
@@ -499,26 +656,50 @@ impl OpenAiChildBackend {
         }
     }
 
-    /// The body of [`Backend::exited`]: resolves when the state says the
-    /// process is gone.
+    /// The body of [`Backend::exited`]: resolves with the exit of a process
+    /// whose end was not reported yet — never twice for one generation.
     async fn exited_engine(&self) -> Exit {
         let mut rx = self.run.subscribe();
-        if rx.wait_for(|state| matches!(*state, RunState::Exited(_))).await.is_ok() {
-            if let RunState::Exited(exit) = rx.borrow_and_update().clone() {
-                return exit;
+        loop {
+            // (H1) The floor is re-read every round: a watcher armed before a
+            // restart's `start` ignores the old process's `Exited` (its
+            // generation is at or below `last_reported`) and waits for the
+            // new one. This is the one unbounded wait by design — waiting for
+            // a death can take any long time; everything else here is
+            // bounded.
+            let floor = self.last_reported.load(Ordering::SeqCst);
+            if rx
+                .wait_for(|state| matches!(state, RunState::Exited { exit, .. } if exit.generation.0 > floor))
+                .await
+                .is_err()
+            {
+                break;
+            }
+            if let RunState::Exited { exit, .. } = rx.borrow_and_update().clone() {
+                // The claim: only the caller that raised `last_reported`
+                // past this generation reports it; a co-watcher loops and
+                // waits for a newer death.
+                let seen = self.last_reported.fetch_max(exit.generation.0, Ordering::SeqCst);
+                if exit.generation.0 > seen {
+                    return exit;
+                }
             }
         }
-        // The sender is gone (the backend was dropped) or a newer start won the
-        // race before this call read the state: report what the state holds.
-        // Cloned out first — the borrow must not outlive the local it is read
-        // from, and nothing here may hold one across an await.
+        // The sender is gone (the backend was dropped): report what the
+        // state holds. Cloned out first — the borrow must not outlive the
+        // local it is read from, and nothing here may hold one across an await.
         let last = rx.borrow_and_update().clone();
         match last {
-            RunState::Exited(exit) => exit,
+            RunState::Exited { exit, .. } => exit,
             RunState::Running { pid, generation, .. } => Exit {
                 pid,
                 generation,
                 note: "the backend went away with the engine still running".to_string(),
+            },
+            RunState::Starting { generation } => Exit {
+                pid: 0,
+                generation,
+                note: "the backend went away while a start was in flight".to_string(),
             },
             RunState::Down => Exit {
                 pid: 0,
@@ -527,198 +708,221 @@ impl OpenAiChildBackend {
             },
         }
     }
-
-    /// Send [`Command::Stop`] to the live owner and wait for its answer,
-    /// bounded by the stop ladder plus [`STOP_SLACK`]. `None` when the owner
-    /// is gone (nothing left to stop) or never answered.
-    async fn stop_running(&self) -> Option<Result<StopOutcome, String>> {
-        let tx = self.commands()?;
-        request_stop(&tx, self.bounds.stop).await
-    }
 }
 
-/// Stop the child through the ladder and report the outcome: the whole ladder
-/// runs on a blocking thread ([`stop`] waits on the child), never on the
-/// runtime.
-async fn request_stop(tx: &mpsc::Sender<Command>, stop_bounds: StopBounds) -> Option<Result<StopOutcome, String>> {
-    let (reply, answered) = oneshot::channel();
-    // Getting the command across is itself a bounded wait: a queue that will
-    // not take it in [`STOP_SLACK`] means an owner that is not serving, which
-    // is a failed end and not a silent success.
-    let queued = tokio::time::timeout(STOP_SLACK, tx.send(Command::Stop { reply })).await;
-    match queued {
-        Err(_) => Some(Err("the engine's owner task is not taking commands".to_string())),
-        // The owner ended: it stopped the child on its way out.
-        Ok(Err(_)) => None,
-        Ok(Ok(())) => {
-            let ladder = stop_bounds.quit.unwrap_or(Duration::ZERO) + stop_bounds.term + stop_bounds.kill + STOP_SLACK;
-            match tokio::time::timeout(ladder, answered).await {
-                Ok(Ok(outcome)) => Some(outcome),
-                // The owner died mid-ladder or never answered: the ladder's own
-                // bound was spent, so nothing more is owed to the caller.
-                Ok(Err(_)) | Err(_) => None,
-            }
+/// The armed state of (M1): a [`start_engine`] future that was cancelled
+/// after the fork and before readiness ends its child through the owner
+/// thread. Fire and forget — the owner stops the child and publishes the
+/// `Exited` state; the receiver of the answer is dropped unread. `Disarmed`
+/// paths are: readiness succeeded, the child died, and the readiness
+/// deadline (which runs its own bounded stop and leaves a `Stuck` child
+/// `Running` by design).
+struct StopOnDrop {
+    /// The owner thread's command channel.
+    tx: Sender<Command>,
+    /// Whether dropping still owes a stop.
+    armed: bool,
+}
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        if self.armed {
+            let (reply, _unread) = oneshot::channel();
+            let _ = self.tx.send(Command::Stop { reply });
         }
     }
 }
 
-/// The one owner of a child process: the sole holder of its [`Supervised`]
-/// handle, the only writer of the state that describes it, and the only task
-/// that may signal it.
+/// Map the owner thread's stop answer onto the adapter's error vocabulary
+/// (F): an unknown outcome (`None`) is a timeout, a ladder that could not run
+/// is `Failed` with kind `unload` — not `Start`, which is only for ends that
+/// never began — and a child that survived the ladder is [`EngineError::Stuck`].
+fn end_outcome_to_result(outcome: Option<Result<StopOutcome, String>>, stop_after_s: u64) -> EngineResult<()> {
+    match outcome {
+        None => Err(EngineError::TimedOut {
+            op: "unload",
+            after_s: stop_after_s,
+        }),
+        Some(Ok(StopOutcome::Exited { .. } | StopOutcome::Killed { .. })) => Ok(()),
+        Some(Ok(StopOutcome::Stuck { pid })) => Err(EngineError::Stuck { pid }),
+        Some(Err(note)) => Err(EngineError::Failed {
+            status: None,
+            kind: "unload".to_string(),
+            message: note,
+        }),
+    }
+}
+
+/// Send [`Command::Stop`] to the live owner thread and wait for its answer,
+/// bounded by the stop ladder plus [`STOP_SLACK`]. `None` when the owner is
+/// gone (nothing left to stop, it stops its child on its way out) or never
+/// answered.
+async fn request_stop(tx: &Sender<Command>, stop_bounds: StopBounds) -> Option<Result<StopOutcome, String>> {
+    let (reply, answered) = oneshot::channel();
+    // The channel is unbounded, so handing the command over is not a wait at
+    // all: only the ladder's answer is awaited, under the ladder's bound.
+    if tx.send(Command::Stop { reply }).is_err() {
+        // The owner thread ended: it stopped the child on its way out.
+        return None;
+    }
+    let ladder = stop_bounds.quit.unwrap_or(Duration::ZERO) + stop_bounds.term + stop_bounds.kill + STOP_SLACK;
+    match tokio::time::timeout(ladder, answered).await {
+        Ok(Ok(outcome)) => Some(outcome),
+        // The owner died mid-ladder or never answered: the ladder's own
+        // bound was spent, so nothing more is owed to the caller.
+        Ok(Err(_)) | Err(_) => None,
+    }
+}
+
+/// The one owner of a child process: the dedicated thread that forked it, the
+/// sole holder of its [`Supervised`] handle, one of the writers of the state
+/// that describes it (`Running` right after the fork, then `Exited`), and the
+/// only thread that may signal it.
 struct Owner {
-    /// The child, taken out to run a blocking ladder and put back after.
-    child: Option<Supervised>,
-    /// The engine's own pid.
-    pid: u32,
-    /// The generation this process was started under.
-    generation: Generation,
-    /// The child's log file, for the death note.
-    log_path: PathBuf,
-    /// The deadlines this child runs on.
-    bounds: LifeBounds,
+    /// The commands for this child; disconnected means the backend is gone.
+    rx: Receiver<Command>,
+    /// Where the spawn answer goes: the pid tree, or the spawn error.
+    reply: oneshot::Sender<Result<(u32, Vec<u32>), String>>,
     /// Where lifecycle states go.
     run: watch::Sender<RunState>,
+    /// What to fork.
+    request: SpawnRequest,
+    /// The generation this process was started under.
+    generation: Generation,
+    /// The HTTP address to publish with the process.
+    addr: SocketAddr,
+    /// The launch fingerprint to publish with the process.
+    fingerprint: String,
+    /// The deadlines this child runs on.
+    bounds: LifeBounds,
+    /// The child's log file, for the death note.
+    log_path: PathBuf,
 }
 
 impl Owner {
-    /// Serve the child until it is gone: reap it on every [`REAP_POLL`], take
-    /// commands between the polls, and stop it when the command channel closes
-    /// (the backend was dropped) so that no child outlives its owner. The
-    /// `Running` state of this child is the backend's own publication; this
-    /// task only ever reports the ready stamp and the death.
-    async fn run(mut self, mut commands: mpsc::Receiver<Command>) {
+    /// Fork, report, then serve until the child is gone. Every step runs
+    /// inline on this thread — `spawn`, `read_tree`, the `try_wait` reap tick
+    /// and the stop ladder are all plain syscalls, and it is exactly this
+    /// thread that the child's `PR_SET_PDEATHSIG` follows, so it lives as
+    /// long as the child must. The thread ends only after its child was
+    /// reaped or stopped.
+    fn run(self) {
+        let Owner {
+            rx,
+            reply,
+            run,
+            request,
+            generation,
+            addr,
+            fingerprint,
+            bounds,
+            log_path,
+        } = self;
+        let mut child = match spawn(&request) {
+            Ok(child) => child,
+            Err(e) => {
+                // No process ever existed: (C) the state goes Down, and the
+                // error is the start's `Start`.
+                run.send(RunState::Down).ok();
+                let _ = reply.send(Err(format!("the engine did not start: {e}")));
+                return;
+            }
+        };
+        let pid = child.pid();
+        // The tree: the engine plus the children it forked (an engine's own
+        // worker/sidecar processes), so the report covers them and the ladder
+        // signals the whole group. A tree that cannot be read reports the
+        // engine's own pid alone.
+        let pids = read_tree(pid).unwrap_or_else(|_| vec![pid]);
+        // The owner is the writer of this process's `Running` — published
+        // before the answer below, so a child that died at once is already
+        // `Exited` by the time `start` resumes, and can never be covered
+        // back over.
+        run.send(RunState::Running {
+            pid,
+            pids: pids.clone(),
+            generation,
+            addr,
+            ready_since: None,
+            last_ready: None,
+            fingerprint,
+        })
+        .ok();
+        let _ = reply.send(Ok((pid, pids)));
         loop {
-            tokio::select! {
-                command = commands.recv() => {
-                    match command {
-                        Some(Command::Ready { at }) => {
-                            self.run.send_if_modified(|state| match state {
-                                RunState::Running { ready_since, .. } => {
-                                    *ready_since = Some(at);
-                                    true
-                                }
-                                RunState::Down | RunState::Exited(_) => false,
-                            });
-                        }
-                        Some(Command::Stop { reply }) => {
-                            let outcome = self.stop_child().await;
-                            let _ = reply.send(match &outcome {
-                                Ok(outcome) => Ok(outcome.clone()),
-                                Err(note) => Err(note.clone()),
-                            });
-                            if matches!(outcome, Ok(StopOutcome::Exited { .. } | StopOutcome::Killed { .. })) {
-                                return;
-                            }
-                        }
-                        // The backend is gone: leave nothing running behind it.
-                        None => {
-                            let _ = self.stop_child().await;
-                            return;
-                        }
-                    }
-                }
-                () = tokio::time::sleep(REAP_POLL) => {
-                    if self.reap_once().await {
+            // The 100 ms receive timeout doubles as the reap tick: a process
+            // that died on its own is noticed within it, and the poll is a
+            // `try_wait`, so it costs nothing while the child runs.
+            match rx.recv_timeout(REAP_POLL) {
+                Ok(Command::Stop { reply: answer }) => {
+                    let outcome = stop_owned(&mut child, pid, generation, &bounds, &log_path, &run);
+                    let ended = matches!(outcome, Ok(StopOutcome::Exited { .. } | StopOutcome::Killed { .. }));
+                    let _ = answer.send(match &outcome {
+                        Ok(outcome) => Ok(outcome.clone()),
+                        Err(note) => Err(note.clone()),
+                    });
+                    if ended {
                         return;
                     }
                 }
-            }
-        }
-    }
-
-    /// One non-blocking poll of the child: true when it is gone and the
-    /// `Exited` state was published.
-    async fn reap_once(&mut self) -> bool {
-        let Some(child) = self.child.take() else {
-            return false;
-        };
-        let log_path = self.log_path.clone();
-        let outcome = tokio::task::spawn_blocking(move || {
-            let mut child = child;
-            let note = match child.reap() {
-                Ok(Some(status)) => Some(death_note_of(&log_path, &ExitSummary::of(&status))),
-                Ok(None) => None,
-                Err(e) => Some(format!("the engine could not be waited for: {e}")),
-            };
-            (child, note)
-        })
-        .await;
-        let (child, note) = match outcome {
-            Ok(pair) => pair,
-            // The blocking task died with the child handle: the process is
-            // unrecoverable here; the parent-death signal the spawn installed
-            // (`setpriv --pdeathsig`, plan §6 P1) is what keeps it from
-            // outliving the router.
-            Err(e) => {
-                self.run
-                    .send(RunState::Exited(Exit {
-                        pid: self.pid,
-                        generation: self.generation,
-                        note: format!("the reaper died: {e}"),
-                    }))
-                    .ok();
-                return true;
-            }
-        };
-        self.child = Some(child);
-        if let Some(note) = note {
-            self.run
-                .send(RunState::Exited(Exit {
-                    pid: self.pid,
-                    generation: self.generation,
-                    note,
-                }))
-                .ok();
-            return true;
-        }
-        false
-    }
-
-    /// Run the stop ladder, publish `Exited` when the child ended, and answer
-    /// how it ended. A child that survives the ladder (`Stuck`) keeps its
-    /// `Running` state: the replica still owns the process.
-    async fn stop_child(&mut self) -> Result<StopOutcome, String> {
-        let Some(child) = self.child.take() else {
-            return Ok(StopOutcome::Exited {
-                status: ExitSummary {
-                    code: None,
-                    signal: None,
-                },
-            });
-        };
-        let bounds = self.bounds.stop;
-        let log_path = self.log_path.clone();
-        let outcome = tokio::task::spawn_blocking(move || {
-            let mut child = child;
-            let outcome = stop(&mut child, &bounds);
-            let note = match &outcome {
-                Ok(StopOutcome::Exited { status } | StopOutcome::Killed { status }) => {
-                    Some(death_note_of(&log_path, status))
+                Err(RecvTimeoutError::Timeout) => {
+                    let note = match child.reap() {
+                        Ok(Some(status)) => Some(death_note_of(&log_path, &ExitSummary::of(&status))),
+                        Ok(None) => None,
+                        Err(e) => Some(format!("the engine could not be waited for: {e}")),
+                    };
+                    if let Some(note) = note {
+                        // Ended on its own: the death note is this backend's
+                        // to give.
+                        run.send(RunState::Exited {
+                            exit: Exit { pid, generation, note },
+                            by_request: false,
+                        })
+                        .ok();
+                        return;
+                    }
                 }
-                // Still running (the ladder ran out) or the ladder failed: the
-                // process lives on and no death note belongs to it.
-                Ok(StopOutcome::Stuck { .. }) | Err(_) => None,
-            };
-            (child, outcome, note)
-        })
-        .await;
-        let (child, outcome, note) = match outcome {
-            Ok(triple) => triple,
-            Err(e) => return Err(format!("the stop task died: {e}")),
-        };
-        self.child = Some(child);
-        let outcome = outcome.map_err(|e| format!("stopping the engine failed: {e}"))?;
-        if let Some(note) = note {
-            self.run
-                .send(RunState::Exited(Exit {
-                    pid: self.pid,
-                    generation: self.generation,
-                    note,
-                }))
-                .ok();
+                Err(RecvTimeoutError::Disconnected) => {
+                    // The backend is gone: leave nothing running behind it.
+                    // A `std` thread is immune to the runtime's shutdown —
+                    // this is the path that makes the drop clean.
+                    let _ = stop_owned(&mut child, pid, generation, &bounds, &log_path, &run);
+                    return;
+                }
+            }
         }
-        Ok(outcome)
     }
+}
+
+/// Run the stop ladder inline on the owner thread, publish `Exited`
+/// (`by_request: true`) when the child ended, and answer how it ended. A
+/// child that survives the ladder (`Stuck`) keeps its `Running` state: the
+/// replica still owns the process, and `death_note` stays `None`.
+fn stop_owned(
+    child: &mut Supervised,
+    pid: u32,
+    generation: Generation,
+    bounds: &LifeBounds,
+    log_path: &Path,
+    run: &watch::Sender<RunState>,
+) -> Result<StopOutcome, String> {
+    let outcome = stop(child, &bounds.stop).map_err(|e| format!("stopping the engine failed: {e}"))?;
+    match &outcome {
+        StopOutcome::Exited { status } | StopOutcome::Killed { status } => {
+            run.send(RunState::Exited {
+                exit: Exit {
+                    pid,
+                    generation,
+                    note: death_note_of(log_path, status),
+                },
+                by_request: true,
+            })
+            .ok();
+        }
+        // Still running (the ladder ran out) or no note belongs to it.
+        StopOutcome::Stuck { .. } => {}
+    }
+    Ok(outcome)
 }
 
 /// The stable launch fingerprint: the rendered argv, then the rendered env in
@@ -739,10 +943,14 @@ fn whole_secs(bound: Duration) -> u64 {
 }
 
 impl Backend for OpenAiChildBackend {
-    /// Start the engine: refuse a second process and a reused generation,
-    /// render the profile's argv/env, pick a port the router did not name,
-    /// spawn through the supervisor, report the pid tree, and poll the
-    /// profile's health endpoint until the engine says ready.
+    /// Start the engine: atomically claim this backend (`Starting`), refuse a
+    /// second process, a concurrent start and a reused generation, render the
+    /// profile's argv/env, pick a port the router did not name, hand the
+    /// launch to a dedicated owner thread (the one that forks), report the
+    /// pid tree, and poll the profile's health endpoint until the engine says
+    /// ready. A future dropped after the fork stops its child; the failed
+    /// start's state is `Exited` when a process ended and `Down` when none
+    /// ever existed.
     fn start(
         &self,
         spec: &LaunchSpec,
@@ -753,7 +961,9 @@ impl Backend for OpenAiChildBackend {
     }
 
     /// End the engine and release its GPU/RAM, keeping the launch config:
-    /// the stop ladder, `Stuck` when the child survives it.
+    /// the stop ladder, `Stuck` when the child survives it, `TimedOut` when
+    /// the end's outcome stayed unknown, `Failed` when the ladder could not
+    /// run.
     fn unload(&self) -> impl Future<Output = EngineResult<()>> + Send {
         self.stop_engine()
     }
@@ -769,9 +979,10 @@ impl Backend for OpenAiChildBackend {
         self.health_engine()
     }
 
-    /// Resolves once the current process is gone: its pid, its generation and
-    /// the death note. A start made afterwards leaves a later call waiting for
-    /// that next process instead — the watch carries one process at a time.
+    /// Resolves once a process this backend ran is gone: its pid, its
+    /// generation and the death note. Each end is reported ONCE — a call
+    /// armed before a restart ignores the old process's `Exited` and waits
+    /// for the next process's. The one unbounded wait by design.
     fn exited(&self) -> impl Future<Output = Exit> + Send {
         self.exited_engine()
     }
@@ -827,12 +1038,20 @@ impl Backend for OpenAiChildBackend {
             .with_prompt_cache(caps.prompt_cache)
     }
 
-    /// Why the process last ended: the note of the `Exited` state, `None`
-    /// while one runs or when none ever ended.
+    /// Why the process last ended — and only if it ever died ON ITS OWN
+    /// (the trait's words): an end the adapter asked for (`unload`, `evict`,
+    /// a cancelled or timed-out start, the backend's drop) keeps the note in
+    /// the `Exited` state for `exited()` to report but answers `None` here.
     fn death_note(&self) -> Option<String> {
         match self.state() {
-            RunState::Exited(exit) => Some(exit.note),
-            RunState::Down | RunState::Running { .. } => None,
+            RunState::Exited {
+                exit,
+                by_request: false,
+            } => Some(exit.note),
+            RunState::Exited { by_request: true, .. }
+            | RunState::Down
+            | RunState::Running { .. }
+            | RunState::Starting { .. } => None,
         }
     }
 
@@ -859,5 +1078,60 @@ impl Backend for OpenAiChildBackend {
             },
             |launch| launch.fingerprint.clone(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The stamp arithmetic that used to run through a `u32` and broke past
+    /// 71 min of uptime: a stamp taken at `born + 2 h` must still compare
+    /// exactly. (The integration suite cannot wait 2 h, so the pure gap
+    /// function carries the proof.)
+    #[test]
+    fn a_ready_stamp_past_u32_micros_still_compares_exact() {
+        let two_hours = 2 * 60 * 60 * 1_000_000;
+        assert!(two_hours > u64::from(u32::MAX));
+        assert_eq!(ready_gap(two_hours, two_hours + 1_000), Duration::from_millis(1));
+        assert_eq!(ready_gap(two_hours, two_hours), Duration::ZERO);
+        // A stamp in the future can never underflow into a huge gap.
+        assert_eq!(ready_gap(two_hours + 5_000, two_hours), Duration::ZERO);
+    }
+
+    /// `unload`'s outcome mapping (F), incl. the `Stuck` end no real child
+    /// can be made to reach (KILL is the ladder's last rung), so the mapping
+    /// itself is what is tested here: an unknown outcome is a timeout, a
+    /// refused ladder is `Failed`/`unload`, a survivor is `Stuck`.
+    #[test]
+    fn unload_outcomes_map_to_their_own_errors() {
+        match end_outcome_to_result(None, 7) {
+            Err(EngineError::TimedOut { op, after_s }) => {
+                assert_eq!(op, "unload");
+                assert_eq!(after_s, 7);
+            }
+            other => panic!("an unknown stop outcome is a timed-out unload, got {other:?}"),
+        }
+        let stuck = end_outcome_to_result(Some(Ok(StopOutcome::Stuck { pid: 4242 })), 7);
+        assert!(matches!(stuck, Err(EngineError::Stuck { pid }) if pid == 4242));
+        let refused = end_outcome_to_result(Some(Err("the ladder was refused".to_string())), 7);
+        match refused {
+            Err(EngineError::Failed { status, kind, message }) => {
+                assert_eq!(status, None);
+                assert_eq!(kind, "unload");
+                assert_eq!(message, "the ladder was refused");
+            }
+            other => panic!("a refused ladder is Failed, got {other:?}"),
+        }
+        let ended = end_outcome_to_result(
+            Some(Ok(StopOutcome::Killed {
+                status: ExitSummary {
+                    code: None,
+                    signal: Some(9),
+                },
+            })),
+            7,
+        );
+        assert_eq!(ended, Ok(()));
     }
 }
