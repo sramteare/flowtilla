@@ -187,7 +187,17 @@ step_fmt() {
 step_clippy() {
   require cargo "rustup: https://rustup.rs" || return 1
   require clippy-driver "rustup component add clippy" || return 1
-  cargo_run clippy --workspace --all-targets -- -D warnings
+  # Two runs, because the workspace run has no --all-features: `nvml` is off by
+  # default, so `hw/src/nvml.rs` (the first FFI module) is never linted by it.
+  # The second run turns that feature on for the hw crate alone. Both run and
+  # the step fails if either does, so one failing never hides the other.
+  # Neither run needs an NVIDIA driver: nvml-wrapper dlopens libnvidia-ml at
+  # run time, so compiling the feature needs no GPU.
+  local rc=0
+  cargo_run clippy --workspace --all-targets -- -D warnings || rc=$?
+  echo "--- clippy -p flowtilla-hw --features nvml --all-targets"
+  cargo_run clippy -p flowtilla-hw --features nvml --all-targets -- -D warnings || rc=$?
+  return $rc
 }
 
 step_deny() {
@@ -278,7 +288,17 @@ step_dup() {
 # take the box (and the live router) down with the global OOM killer.
 step_test() {
   require cargo-nextest "cargo install cargo-nextest --locked" || return 1
-  cargo_run CAPPED nextest run --workspace
+  # Two runs, because the workspace run has no --all-features: `nvml` is off by
+  # default, so `hw/tests/cuda_map.rs` compiles to nothing in it (the whole file
+  # is `#![cfg(feature = "nvml")]`). The second run turns the feature on for the
+  # hw crate alone. Both run and the step fails if either does. No GPU needed:
+  # the feature's tests cover the pure ordering half, and libnvidia-ml is only
+  # dlopened at run time.
+  local rc=0
+  cargo_run CAPPED nextest run --workspace || rc=$?
+  echo "--- nextest run -p flowtilla-hw --features nvml"
+  cargo_run CAPPED nextest run -p flowtilla-hw --features nvml || rc=$?
+  return $rc
 }
 
 step_doctest() {
