@@ -224,6 +224,11 @@ pub struct TokenLogprob {
 /// `serve/engine/process.py` L959-1045: temperature only > 0, penalties only
 /// with a window, and so on; `docs/design.md` §5.2).
 ///
+/// The numbers are `f64`: the Python sends the sampling keys as JSON doubles,
+/// and an `f32` held here and widened back to `f64` for the wire would put
+/// `temperature=0.10000000149011612` on the engine's `GEN` line (LA1 maps
+/// [`Sampling`] onto the wire; `docs/design.md` §5.2).
+///
 /// Python: the request's sampling keys (`serve/config.py`'s `SAMPLING` and
 /// `flowtilla-config`'s `sampling.rs`: `temperature`, `top_p`, `top_k`,
 /// `min_p`, `repetition_penalty` (the engine's `penalty_repeat`),
@@ -232,23 +237,23 @@ pub struct TokenLogprob {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Sampling {
     /// The temperature; absent = greedy (the engine's own default).
-    pub temperature: Option<f32>,
+    pub temperature: Option<f64>,
     /// The nucleus cut, `0 < top_p <= 1`.
-    pub top_p: Option<f32>,
+    pub top_p: Option<f64>,
     /// The top-k cut; 0 is no cut.
     pub top_k: Option<u32>,
     /// The minimum probability cut, `0 <= min_p <= 1`.
-    pub min_p: Option<f32>,
+    pub min_p: Option<f64>,
     /// The repetition penalty (the engine's `penalty_repeat`).
-    pub repeat_penalty: Option<f32>,
+    pub repeat_penalty: Option<f64>,
     /// The presence penalty (the engine's `penalty_present`).
-    pub presence_penalty: Option<f32>,
+    pub presence_penalty: Option<f64>,
     /// The frequency penalty (the engine's `penalty_freq`).
-    pub frequency_penalty: Option<f32>,
+    pub frequency_penalty: Option<f64>,
     /// The seed, for a repeatable reply.
     pub seed: Option<u64>,
     /// The logit bias, `(token, bias)` pairs (the engine's `logit_bias=id:v`).
-    pub logit_bias: Vec<(u32, f32)>,
+    pub logit_bias: Vec<(u32, f64)>,
 }
 
 /// The reasoning words of one request.

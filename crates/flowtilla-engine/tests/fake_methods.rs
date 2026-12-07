@@ -201,6 +201,45 @@ async fn a_request_carrying_every_field_answers_content_deltas_and_done_usage() 
     assert_eq!(done.timings.generate_ms, 0.0);
 }
 
+/// The number as it reaches the engine's wire: the Python's JSON double. The
+/// bound takes whatever the request's field holds, so an f32 field's widening
+/// to the wire's f64 is the conversion under test - and the f64 field is the
+/// double whole.
+fn on_the_wire(x: impl Into<f64>) -> f64 {
+    x.into()
+}
+
+/// The sampling numbers ride the request as the Python's JSON doubles: a
+/// `temperature` of 0.1 reaches the engine's wire as exactly 0.1. An f32 held
+/// the word and widened back to f64 would put `0.10000000149011612` on the GEN
+/// line (LA1 maps `Sampling` onto the wire), so the request the fake's
+/// `generate` takes carries the double whole.
+#[tokio::test]
+async fn sampling_temperature_round_trips_as_the_json_double() {
+    let be = up(vec!["one".to_string()]).await;
+    let request = GenRequest {
+        sampling: Sampling {
+            temperature: Some(0.1),
+            ..Sampling::default()
+        },
+        ..GenRequest::text("hi".to_string(), 1)
+    };
+    let temperature = request.sampling.temperature;
+    let mut stream = be
+        .generate(
+            flowtilla_engine::generate::Lease {
+                replica: 0,
+                generation: 5,
+            },
+            request,
+        )
+        .await
+        .expect("the engine answers");
+    drain(&mut stream).await;
+    let x = on_the_wire(temperature.expect("the temperature rides the request"));
+    assert_eq!(x.to_string(), "0.1");
+}
+
 /// The cap cuts the reply and the `Done` counts the tokens it sent, not the
 /// tokens the reply held (`serve/engine/process.py` 750: `generated`).
 #[tokio::test]
