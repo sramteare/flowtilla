@@ -126,6 +126,13 @@ pub struct SpawnRequest {
     /// reads commands on it (`docs/design.md` §5.2), the generic HTTP child
     /// has none (plan §6 P1).
     pub stdin: Stdin,
+    /// The working directory the child starts in, `None` = inherit the
+    /// router's (plan §6 P1 spawned without one; Maya runs `python maya.py`
+    /// from its checkout, so its profile names the directory —
+    /// `docs/design.md` §5.6, the config profile's `cwd`). A directory that
+    /// does not exist is refused by [`spawn`] before the fork, as its own
+    /// io error naming the path.
+    pub cwd: Option<PathBuf>,
 }
 
 impl SpawnRequest {
@@ -140,6 +147,7 @@ impl SpawnRequest {
             log_dir,
             log_name: log_name.into(),
             stdin: Stdin::Null,
+            cwd: None,
         }
     }
 }
@@ -272,6 +280,25 @@ pub fn spawn(req: &SpawnRequest) -> io::Result<Supervised> {
             "the argv is empty: nothing to run",
         ));
     }
+    if let Some(cwd) = &req.cwd {
+        // Checked BEFORE the fork: a missing directory is this spawn's own io
+        // error naming the path (a `Command::current_dir` that fails surfaces
+        // as an error from `spawn()` too, but with the failing syscall's
+        // words, not the path the caller should have fixed). A path that IS
+        // there but is no directory (a file passed for Maya's checkout) is
+        // refused as `NotADirectory`, so the two mistakes read differently.
+        if !cwd.is_dir() {
+            let (kind, note) = if cwd.exists() {
+                (io::ErrorKind::NotADirectory, "is not a directory")
+            } else {
+                (io::ErrorKind::NotFound, "does not exist")
+            };
+            return Err(io::Error::new(
+                kind,
+                format!("the child's working directory {} {note}", cwd.display()),
+            ));
+        }
+    }
     // Review B13: one question, one answer. The supervisor sets
     // `CUDA_VISIBLE_DEVICES` from the cards; a request that also carries it
     // in its `env` is refused instead of having one silently win.
@@ -294,6 +321,10 @@ pub fn spawn(req: &SpawnRequest) -> io::Result<Supervised> {
     let (argv, warnings) = start_argv_with(&req.argv, setpriv_path(&req.env).as_deref());
     let mut command = Command::new(&argv[0]);
     command.args(&argv[1..]);
+    if let Some(cwd) = &req.cwd {
+        // Existence was checked above; this is where it reaches the child.
+        command.current_dir(cwd);
+    }
     for (key, value) in &req.env {
         command.env(key, value);
     }

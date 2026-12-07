@@ -58,3 +58,30 @@ pub const PARK_BUSY_WAIT_S: u64 = 3;
 /// `ProcessEngine.sleep` and `ProcessEngine.wake`, `serve/engine/process.py`
 /// L778, L786, L805.
 pub const ENGINE_OP_S: u64 = 120;
+
+/// An engine that was ready and has not answered ready for this long is failed:
+/// `SGLang`'s 503 also means wedged, so a timed-out probe reads as `Loading`.
+///
+/// Generic, not tuned to any machine.
+pub const LOADING_AFTER_READY_S: u64 = 120;
+
+/// The longest gap between two frames of a reply; a reasoning model may think
+/// silently.
+///
+/// Generic, not tuned to any machine.
+pub const STREAM_STALL_S: u64 = 300;
+
+/// Until the response headers: a long prefill; same as `ENGINE_READY_S`.
+///
+/// Generic, not tuned to any machine.
+pub const FIRST_TOKEN_S: u64 = 900;
+
+/// One health/slots/metrics/sleep HTTP call.
+///
+/// Generic, not tuned to any machine.
+pub const PROBE_S: u64 = 5;
+
+/// The readiness poll period.
+///
+/// Generic, not tuned to any machine.
+pub const HEALTH_POLL_MS: u64 = 250;
