@@ -17,3 +17,7 @@ LOW review findings that did not block a commit. Newest first.
   for reviews, not a gate).
 - The conformance harness's own fix round (12 items from the prototype reviews) is still open; it is re-briefed when
   the harness becomes flowtilla-conformance.
+
+## Batch A review (Claude, 2026-12-07 01:40), LOW items not in a fix round
+- engine: dispatch over several backends will be an enum over concrete backends (doc note in backend.rs; enum lands with the second adapter, phase 2).
+- hw: snapshot producer on a blocking task with a deadline belongs to the actor (task 12a).
