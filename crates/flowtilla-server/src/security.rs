@@ -9,6 +9,7 @@
 //! exposure test, is already ported as `flowtilla_config::cli::exposed_without_key`.
 
 use std::collections::BTreeSet;
+use std::io::{BufRead, Read};
 use std::path::Path;
 
 /// The addresses that mean "this PC only".
@@ -34,25 +35,46 @@ pub fn api_key_of(value: &str) -> Result<String, String> {
     Ok(value.trim().to_owned())
 }
 
+/// The most of the key file's first line [`api_key_from_file`] will read.
+///
+/// Python's `f.readline()` (`security.py:41`) is unbounded, so this bound is
+/// ours and not the reference's: it exists so a key *source* that never ends a
+/// line - a FIFO, a pipe, a file of zeroes - cannot make start-up allocate
+/// without limit. An API key is an HTTP header value and nothing legitimate
+/// comes near 1 MiB; past it the first line is not a key and the error says so
+/// rather than handing up a truncated one.
+const KEY_LINE_MAX: usize = 1 << 20;
+
 /// The key in the first line of `path` (`security.py:35-45`), returned raw:
 /// the caller passes it through [`api_key_of`]. A file that cannot be read,
 /// or whose first line holds no key, never means "no key".
 ///
+/// The read stops at the first newline, as `security.py:41`'s `f.readline()`
+/// does, and not at the end of the source: `read_to_string` drained the whole
+/// file, so a FIFO whose writer hands over the line and stays open - the shape
+/// a secret manager gives a server - held start-up until that writer closed.
+///
 /// # Errors
 ///
-/// Names the path when the file cannot be read or its first line is blank.
+/// Names the path when the file cannot be read, its first line is blank, or its
+/// first line runs past [`KEY_LINE_MAX`].
 #[allow(dead_code)] // LC5: called by the start-up wiring (main.rs); drop this when LC5 lands
 pub fn api_key_from_file(path: &Path) -> Result<String, String> {
     let shown = path.display();
-    let text = std::fs::read_to_string(path).map_err(|e| format!("--api-key-file {shown}: {e}"))?;
-    let line = match text.find('\n') {
-        Some(nl) => &text[..=nl],
-        None => text.as_str(),
-    };
+    let named = |error: std::io::Error| format!("--api-key-file {shown}: {error}");
+    let file = std::fs::File::open(path).map_err(named)?;
+    let mut line = String::new();
+    let mut reader = std::io::BufReader::new(file).take(KEY_LINE_MAX as u64);
+    reader.read_line(&mut line).map_err(named)?;
     if line.trim().is_empty() {
         return Err(format!("--api-key-file {shown}: no key in its first line"));
     }
-    Ok(line.to_owned())
+    if !line.ends_with('\n') && line.len() >= KEY_LINE_MAX {
+        return Err(format!(
+            "--api-key-file {shown}: its first line is longer than {KEY_LINE_MAX} bytes"
+        ));
+    }
+    Ok(line)
 }
 
 /// `hmac.compare_digest`'s tool (`security.py:53-57`): equal-length bytes
@@ -677,6 +699,63 @@ mod tests {
         let missing = Path::new(&format!("{}.missing", path.display())).to_path_buf();
         let err = api_key_from_file(&missing).unwrap_err();
         assert!(err.starts_with("--api-key-file"), "{err}");
+    }
+
+    // S1 (the LC3 review round): the key file is read up to its first newline
+    // and not to the end of the source, as `security.py:41`'s `f.readline()`
+    // reads. A FIFO whose writer hands over the line and then stays open is the
+    // shape that proved it - a secret manager's pipe, or any key source with no
+    // EOF - and `read_to_string` drained the whole source, so start-up sat in
+    // the read until that writer closed.
+    //
+    // The bound is the test's own: a read that hangs must fail the test rather
+    // than hang the suite, so the answer is collected over a channel with a
+    // timeout and the writer is released whichever way it goes.
+    #[test]
+    fn a_key_source_that_never_ends_does_not_hold_the_first_line() {
+        use std::io::Write;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{mpsc, Arc};
+
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp");
+        std::fs::create_dir_all(&dir).expect("logs/tmp exists");
+        let path = dir.join("lc3-s1-key-source.fifo");
+        let _ = std::fs::remove_file(&path);
+        let made = std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .expect("mkfifo runs (coreutils); this test needs it to make a FIFO key source");
+        assert!(made.success(), "mkfifo made the FIFO at {}", path.display());
+
+        // The writer opens for writing, which blocks until a reader arrives, and
+        // the reader's open blocks until a writer does: they meet here. It then
+        // writes one line, flushes, and keeps the pipe open - no EOF.
+        let stop = Arc::new(AtomicBool::new(false));
+        let writer_stop = Arc::clone(&stop);
+        let writer_path = path.clone();
+        let writer = std::thread::spawn(move || {
+            let mut source = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&writer_path)
+                .expect("the FIFO opens for writing");
+            source.write_all(b"s3cret\n").expect("the line writes");
+            source.flush().expect("the line reaches the reader");
+            while !writer_stop.load(Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        });
+
+        let (tx, rx) = mpsc::channel();
+        let reader_path = path.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(api_key_from_file(&reader_path));
+        });
+        let read = rx.recv_timeout(std::time::Duration::from_secs(10));
+        stop.store(true, Ordering::SeqCst);
+        let _ = writer.join();
+        let _ = std::fs::remove_file(&path);
+        let key = read.expect("the first line arrives without the source ending");
+        assert_eq!(api_key_of(&key.unwrap()).unwrap(), "s3cret");
     }
 
     // ported from ApiKeyForms.test_a_key_outside_ascii_matches_as_utf8_and_as_latin1
