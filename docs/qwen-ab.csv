@@ -16,3 +16,4 @@ p1-config-fix1,qwen3.8-flash-next,default,fix,648,~18 new,~30,y,0,0,0,1,1,0,y,"r
 p1-11a1,qwen3.8-flash-next,default,port,158,9,~10,y,0,0,0,0,0,0,n,"ModelCache books; both trees compared; waits for M-A to merge"
 p1-10a,qwen3.8-flash-next,default,port,548,~17,~25,y,0,0,1,0,1,0,n,"RAM needs + store; hand-wrote SHA-256 to obey the no-new-dependency rule (brief-caused, replaced by sha2); waits for M-A"
 p1-7a,qwen4-35b-a3b,high,port,602,24,~45 (2 runs),y,0,0,0,0,0,0,y,"first run read for its whole budget and wrote nothing; continued with write-first nudge, then clean"
+p1-7b,qwen3.8-flash-next,default,port,~400,17,~15,y,0,0,0,0,0,0,n,"outside cards + nowhere; 13 plants; base predates hw fix (integration)"
