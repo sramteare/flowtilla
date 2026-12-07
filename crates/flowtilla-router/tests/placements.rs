@@ -16,19 +16,6 @@
 //! - `Placements::test_the_sampler_watches_the_cards_a_plain_model_always_used`:
 //!   the watched-card list is the sampler's and the `/slots` row's (task 13,
 //!   `views` and the actor's reading); no rule of `placements` reads it.
-//! - `Placements::test_a_blocked_wake_leaves_a_parked_placement_alone` and
-//!   `..._without_placements_alone`: the 503 is F1's failed batch (task 5e) and
-//!   the parked copy the model cache's (tasks 11a-11c); the placement half they
-//!   pin - a sleeping engine keeps the placement it wakes on - is rule F7's
-//!   "asleep keeps `active`" step, already pinned by `tests/parking.rs`, and
-//!   `on_load` refuses to touch an asleep engine (ported there as a code path).
-//! - `Placements::test_stop_closes_the_active_placement`: the engine close of a
-//!   stop is F11's (task 5e, `schedule::on_stop` is its stub); the pick half
-//!   (a stop drops every pick) is pinned by `tests/schedule_wiring.rs`.
-//! - `Placements::test_a_placement_that_cannot_be_ended_stays_counted_on_its_cards`:
-//!   an engine that survives QUIT, TERM and KILL is supervision's (task 12b);
-//!   the Core's `Effect::Kill` has no report of a failed kill to act on yet,
-//!   and the placement end that raised is F1's stuck transaction (task 5e).
 //!
 //! ## Adapted where the Core has no counterpart yet
 //!
@@ -1085,6 +1072,281 @@ fn lone() -> (Driver, ModelId, Vec<PlacementId>) {
     driver.core_mut().current = Some(c);
     driver.assert_invariants();
     (driver, c, model_placements)
+}
+
+// ------------------------------------------------- parked wakes and stops ----
+
+/// `Placements.make_router` under `router.set_cache(10_000, 0)`: the same five
+/// models, the model cache open with no RAM floor - the shape both
+/// blocked-wake tests and the stop test run on.
+fn table_cache() -> (Driver, Table) {
+    let mut driver = Driver::new(Config {
+        co_resident: true,
+        cache_mib: 10_000,
+        ram_floor_mib: 0,
+        ..Config::default()
+    });
+    let a = add(&mut driver, "A", Some(0), &[], None).0;
+    let b = add(&mut driver, "B", Some(2), &[], None).0;
+    let (c, c_placements) = add(&mut driver, "C", None, &[&[0, 1], &[1]], None);
+    let (d, d_placements) = add(&mut driver, "D", None, &[&[0], &[1]], None);
+    (
+        driver,
+        Table {
+            a,
+            b,
+            c,
+            d,
+            c_placements,
+            d_placements,
+        },
+    )
+}
+
+/// The one op the core is waiting on, of the kind the step's rule opens.
+fn one_open_op(driver: &Driver, kind: OpKind) -> OpId {
+    let (op, opened) = started_ops(driver).first().copied().expect("an op is open");
+    assert_eq!(opened, kind, "the open op is not a {kind:?}");
+    op
+}
+
+/// A swap that parks the old: the join, the old's park answered asleep holding
+/// the fixture's 16 MiB, the new model's load and the released request - the
+/// Python's `chat` over a `parkable` model.
+fn chat_parking(driver: &mut Driver, old: ModelId, fresh: ModelId) -> TurnId {
+    let turn = driver.join(fresh);
+    let park = one_open_op(driver, OpKind::Park);
+    assert_eq!(
+        driver.core().ops[&park].target,
+        engine(driver, old),
+        "the swap parks the old"
+    );
+    driver.complete_op(park, Ok(OpResult::Parked { held_mib: 16 }));
+    answer_open(driver);
+    request_ended(driver, turn);
+    driver.assert_invariants();
+    turn
+}
+
+/// The refusal of a wake, as the engine that finds its cards held answers: the
+/// Python's `ParkedEngine.wake` raising `WakeBlocked` until `wake_ok` is set.
+fn blocked_wake(message: &str) -> Outcome {
+    Outcome::GpuBusy {
+        message: message.to_string(),
+    }
+}
+
+fn refused_turn(effects: &[Effect], turn: TurnId) -> Outcome {
+    let refused: Vec<Outcome> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Reply(Reply::Failed { turn: t, error }) if *t == turn => Some(error.clone()),
+            Effect::StartOp { .. }
+            | Effect::Reply(_)
+            | Effect::Kill { .. }
+            | Effect::PersistRamNeeds
+            | Effect::ReadRam
+            | Effect::Log { .. } => None,
+        })
+        .collect();
+    assert_eq!(refused.len(), 1, "the turn is answered failed exactly once");
+    refused.into_iter().next().expect("one refusal")
+}
+
+/// Python: tests/test_router.py::Placements::test_a_blocked_wake_leaves_a_parked_placement_alone
+/// adapted: the 503 is the failed turn; the Python's `C` is parkable and `A`'s
+/// plain engine is not, which at Core level is C's park answered asleep and
+/// A's answered refused; the Python's `asleep` and cache keys are the `Parked`
+/// state and the core's books.
+#[test]
+fn a_blocked_wake_leaves_a_parked_placement_alone() {
+    let (mut driver, t) = table_cache();
+    chat(&mut driver, t.c); // placement 0: both cards free
+    assert_eq!(driver.core().models[&t.c].active, Some(t.c_placements[0]));
+
+    // A shares card 0: C is parked for it.
+    chat_parking(&mut driver, t.c, t.a);
+    assert!(
+        driver.core().cache.contains(&engine(&driver, t.c)),
+        "the cache holds C: it is parked, not ended"
+    );
+    assert_eq!(ends(&driver, t.c), 0, "parking is not an ending");
+
+    // C's request wakes it, and the wake is blocked.
+    let c_turn = driver.join(t.c);
+    let refusal = one_open_op(&driver, OpKind::Park); // A cannot sleep...
+    driver.complete_op(refusal, Ok(OpResult::Refused("engine cannot sleep".to_string())));
+    let ending = one_open_op(&driver, OpKind::Unload); // ... so A ends...
+    driver.complete_op(ending, Ok(OpResult::Done));
+    let wake = one_open_op(&driver, OpKind::Load); // ... and C's wake fails.
+    let effects = driver.complete_op(wake, Err(blocked_wake("the cards are held by another program")));
+
+    let error = refused_turn(&effects, c_turn);
+    assert!(
+        matches!(&error, Outcome::GpuBusy { message } if message.contains("the cards are held by another program")),
+        "the wake's reason reaches the request: {error:?}"
+    );
+    // Nothing was touched: the copy is still parked, in the books, with the
+    // placement it wakes in later, and no ending was opened on it.
+    assert!(
+        matches!(
+            driver.core().replicas[&engine(&driver, t.c)].state,
+            ReplicaState::Parked { .. }
+        ),
+        "C is still parked: {:?}",
+        driver.core().replicas[&engine(&driver, t.c)].state
+    );
+    assert!(
+        driver.core().cache.contains(&engine(&driver, t.c)),
+        "still in the cache"
+    );
+    assert_eq!(ends(&driver, t.c), 0, "no ending on C's engine");
+    assert_eq!(
+        driver.core().models[&t.c].active,
+        Some(t.c_placements[0]),
+        "the parked placement is the one it wakes on"
+    );
+    driver.assert_invariants();
+}
+
+/// Python: tests/test_router.py::Placements::test_a_blocked_wake_leaves_a_parked_model_without_placements_alone
+/// adapted: as [`a_blocked_wake_leaves_a_parked_placement_alone`]; B pins to
+/// the card A takes (the Python's `b.gpu_indices = [0]`), and the model with
+/// no placements has no active placement to check.
+#[test]
+fn a_blocked_wake_leaves_a_parked_model_without_placements_alone() {
+    let (mut driver, t) = table_cache();
+    pin(&mut driver, t.b, &[0]); // the card A takes, so A parks it
+    chat(&mut driver, t.b);
+
+    chat_parking(&mut driver, t.b, t.a);
+    assert!(driver.core().cache.contains(&engine(&driver, t.b)), "the cache holds B");
+
+    let b_turn = driver.join(t.b);
+    let refusal = one_open_op(&driver, OpKind::Park);
+    driver.complete_op(refusal, Ok(OpResult::Refused("engine cannot sleep".to_string())));
+    let ending = one_open_op(&driver, OpKind::Unload);
+    driver.complete_op(ending, Ok(OpResult::Done));
+    let wake = one_open_op(&driver, OpKind::Load);
+    let effects = driver.complete_op(wake, Err(blocked_wake("the cards are held by another program")));
+
+    let error = refused_turn(&effects, b_turn);
+    assert!(matches!(&error, Outcome::GpuBusy { .. }), "the wake's 503: {error:?}");
+    assert!(
+        matches!(
+            driver.core().replicas[&engine(&driver, t.b)].state,
+            ReplicaState::Parked { .. }
+        ),
+        "B is still parked: {:?}",
+        driver.core().replicas[&engine(&driver, t.b)].state
+    );
+    assert!(
+        driver.core().cache.contains(&engine(&driver, t.b)),
+        "still in the cache"
+    );
+    assert_eq!(ends(&driver, t.b), 0, "no ending on B's engine");
+    driver.assert_invariants();
+}
+
+/// Python: tests/test_router.py::Placements::test_stop_closes_the_active_placement
+/// adapted: the engine's `close` is the `Effect::Kill` F11 names; the split
+/// placement's second engine is the same replica's other placement, which
+/// never loaded - `loads` counts the starts, as the Python's untouched mock.
+#[test]
+fn stop_closes_the_active_placement() {
+    let (mut driver, t) = table_cache();
+    // The fake engines do not sleep: parking stays out of the stop. At Core
+    // level there is nothing to answer for that - no park is ever opened,
+    // because no swap ends a model here: C loads beside A.
+    chat_spawned(&mut driver, t.a, &[MAIN_PID]);
+    chat_spawned(&mut driver, t.c, &[MAIN_PID + 1]);
+    assert_eq!(
+        driver.core().models[&t.c].active,
+        Some(t.c_placements[1]),
+        "C is on card 1: placement 0 had card 0 taken"
+    );
+    assert_eq!(loads(&driver, t.c), 1, "\"C on 0-1\" never started");
+
+    let effects = driver.step(Event::Stop);
+    let killed = kills(&effects);
+    assert!(
+        killed.contains(&(MAIN_PID + 1)),
+        "the stop closes C's active placement: {killed:?}"
+    );
+    assert!(killed.contains(&MAIN_PID), "and A's engine: {killed:?}");
+    driver.assert_invariants();
+}
+
+/// Python: tests/test_router.py::Placements::test_a_placement_that_cannot_be_ended_stays_counted_on_its_cards
+/// adapted (trees differ): the Python's `StuckEngine` - up, then its start
+/// fails and its `unload` raises - leaves the service `loaded()` by the raise
+/// that stopped the flag, so `_cards` still counts the placement; the Core
+/// hands such a process to supervision instead (task 12b, M-C1): the state is
+/// `ReplicaState::Stuck`, which names the process and ends only by the hard
+/// kill's exit the actor must observe, and the placement books go clear for
+/// the next try (F7). What both trees pin is that the process is not gone:
+/// the `Stuck` state and the pid tree carry it until the exit arrives, and
+/// `Event::ProcessExited` is what frees the card - ported below as the one
+/// step the Core takes on the still-running engine.
+#[test]
+fn a_placement_that_cannot_be_ended_stays_counted_on_its_cards() {
+    let (mut driver, t) = table();
+    // UpThenFail's stuck cousin: the process is running when the start fails,
+    // and it cannot be ended (`serve/tests/test_router.py` `StuckEngine`).
+    let turn = driver.join(t.c);
+    let (op, _) = started_ops(&driver).first().copied().expect("the load is open");
+    let replica = engine(&driver, t.c);
+    let generation = load_generation(&driver, t.c);
+    driver.step(Event::Spawned {
+        replica,
+        generation,
+        pids: vec![MAIN_PID],
+    });
+    let effects = fail_load(
+        &mut driver,
+        op,
+        Outcome::EngineStuck {
+            message: "could not be ended".into(),
+        },
+    );
+
+    assert!(matches!(driver.core().turns[&turn].state, TurnState::Failed), "the 503");
+    assert!(
+        engine_events(&driver).contains(&"start C".to_string()),
+        "(\"start\", \"C on 0-1\"): {:?}",
+        engine_events(&driver)
+    );
+    assert!(
+        matches!(
+            driver.core().replicas[&replica].state,
+            ReplicaState::Stuck { pid: MAIN_PID, .. }
+        ),
+        "ending it raised: the process is still there: {:?}",
+        driver.core().replicas[&replica].state
+    );
+    assert_eq!(
+        kills(&effects),
+        vec![MAIN_PID],
+        "the stop-the-start kill is what the actor has"
+    );
+
+    // The card is not free yet: the books still name the engine's process - the
+    // tree R1.2 keeps - and the exit is what lets the next placement pass.
+    let tree: Vec<u32> = driver.core().pids.get(&replica).cloned().unwrap_or_default();
+    assert!(tree.contains(&MAIN_PID), "the stuck engine is still booked: {tree:?}");
+    driver.step(Event::ProcessExited {
+        pid: MAIN_PID,
+        generation,
+    });
+    assert!(
+        !driver
+            .core()
+            .pids
+            .get(&replica)
+            .is_some_and(|tree| tree.contains(&MAIN_PID)),
+        "the exit takes the card's process off the books"
+    );
+    driver.assert_invariants();
 }
 
 /// Python: tests/test_router.py::LonePlaced::test_the_first_load_of_a_lone_placed_model_picks_its_cards

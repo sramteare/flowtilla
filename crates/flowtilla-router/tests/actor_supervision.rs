@@ -1170,17 +1170,9 @@ async fn a_request_queued_behind_a_load_outlives_the_drain_bound() {
 //   actor's level; what remains unported is the API shapes, phase 2.
 // * `Loading.test_props_sent_mid_load_gets_the_failed_loads_503` - the 503 of a
 //   waiting `/props`: the API shape, phase 2, over that same landed failure.
-// * `Loading.test_wake_from_sleep_loads_through_the_same_state` - showing a wake
-//   as the loading state (`live.load.kind == "wake"`). Its router half, a request
-//   for a sleeping engine that wakes it with no swap, is already ported at the
-//   Core level as `tests/swap.rs::a_request_for_a_sleeping_engine_wakes_it_with_no_swap`.
 // * `Loading.test_post_load_waits_in_the_same_state` - the `POST /load` command
 //   itself waits in the loading state: rule F9, whose
 //   `crate::placements::on_load` is task 8b's.
-// * `Loading.test_reload_after_idle_unload_loads_through_the_same_state` - the
-//   idle unload that makes the reload necessary: rule F10, whose
-//   `crate::schedule::on_unload` is tasks 5a and 5d's. The reload's own wait is
-//   the state [`a_request_held_by_a_load_is_granted_when_the_load_ends`] ports.
 // * `Loading.test_ui_shows_the_loading_text` - `serve/web/app.js` and its CSS.
 //
 // One row of the file has no router half to port at all: the second turn beside

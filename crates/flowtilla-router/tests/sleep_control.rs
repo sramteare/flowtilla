@@ -552,6 +552,58 @@ fn failed_sleep_does_not_report_release() {
     assert_eq!(failed(&e), Vec::new(), "the model is not blocked");
 }
 
+/// The Python's `test_sidecar_is_released_and_failure_stays_latched`: a sleep
+/// whose engine checkpoint landed leaves the engine asleep and the recorded
+/// external sleep latched even when the vision sidecar's release fails after
+/// it - the model stays blocked until an explicit wake.
+///
+/// Python: tests/test_sleep_control.py::SleepControlTests::test_sidecar_is_released_and_failure_stays_latched
+/// adapted: the `Backend` has no sleep op that checkpoints the engine and the
+/// sidecar together (task 6b-3), so the sidecar's failed `unload` is no
+/// completion the core can be handed. What the core owns is the shape the
+/// raise leaves behind, and that is the checkpoint's landing: `Service.sleep`
+/// latches `external_sleep` before the encoder's unload, and the ported
+/// completion is the one that carries the landing - the latch then stays, as
+/// the accept's record says, where [`failed_sleep_does_not_report_release`]
+/// backs it out for the checkpoint's own failure; the next request is refused
+/// as the Python's `/load` answers 503. The 503 `/sleep` is the HTTP shape
+/// (task 6b): the core answers the control at the accept.
+#[test]
+fn sidecar_release_failure_keeps_the_latch() {
+    let mut d = driver();
+    let m = loaded(&mut d, "m");
+    let e = control(&mut d, false);
+    assert_eq!(slept(&e), vec![SleepResult::Asleep]);
+    let sleep_op = ops_of(&e, OpKind::Sleep).pop().expect("the sleep starts");
+    // The checkpoint landed - the state `Service.sleep` is in when the
+    // encoder's `unload` raises, its `external_sleep` set before the raise.
+    d.complete_op(sleep_op, Ok(OpResult::Done));
+
+    assert!(
+        matches!(state_of(&d, m), ReplicaState::Asleep { external: true, .. }),
+        "the engine is asleep: {:?}",
+        state_of(&d, m)
+    );
+    assert!(
+        externally_asleep(&d, m),
+        "svc.external_sleep stays set and the router's recorded sleep is this model's"
+    );
+    // The model stays blocked: the next request is refused as the Python's
+    // `/load` answers 503, and the repeat control answers already-asleep.
+    let (turn, e) = join(&mut d, m);
+    let refusals = failed(&e);
+    assert_eq!(refusals.len(), 1, "the latched sleep blocks the turn (E2)");
+    assert!(
+        matches!(&refusals[0].1, Outcome::GpuBusy { message } if message.contains("GPU control is held")),
+        "{:?}",
+        refusals[0].1
+    );
+    assert_eq!(d.core().turns[&turn].state, TurnState::Failed);
+    let e = control(&mut d, false);
+    assert_eq!(slept(&e), vec![SleepResult::Asleep], "already asleep");
+    d.assert_invariants();
+}
+
 /// The Python's `test_unload_and_shutdown_never_restore_external_gpu_state`:
 /// neither the unload nor the shutdown wakes an externally asleep engine or
 /// clears the recorded sleep.

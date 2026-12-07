@@ -526,6 +526,35 @@ pub fn on_stop(core: &mut Core, now: Instant) -> Vec<Effect> {
     effects
 }
 
+/// The machine's VRAM reserve (`POST /v1/vram`, rule S1's reserve): the reserve
+/// belongs to the machine, so every replica the core carries keeps the figure
+/// from now on - the engines already running apply it and every model loaded
+/// later applies it too. The `vram()` call the active engine gets at once, and
+/// the route's 200 answer, are the adapter's and the server's (task 6b-3);
+/// the core keeps the figure and says the active engine gets it now.
+///
+/// Python: `Router.vram` (`serve/router.py` L754-765): `svc.vram_reserve` for
+/// every service and `active.vram(reserve_mib)` for the shown model's engine.
+pub fn on_vram_reserve(core: &mut Core, reserve_mib: u64) -> Vec<Effect> {
+    for replica in core.replicas.keys().copied() {
+        core.vram_reserve.insert(replica, reserve_mib);
+    }
+    let mut effects = Vec::new();
+    // The shown model's engine is the one the reserve is applied to at once
+    // (`active = self.shown()`); the pool's other replicas get theirs from the
+    // route's answer, which is the server's (task 6b-3).
+    if let Some(current) = core.current {
+        let replicas = core
+            .models
+            .get(&current)
+            .map_or_else(Vec::new, |entry| entry.replicas.clone());
+        for replica in replicas {
+            effects.extend(crate::core::transitions::reserve_note(core, replica, false));
+        }
+    }
+    effects
+}
+
 /// The worker's error guard (rule F5): see [`fail::worker_error`].
 ///
 /// Rule F5, `docs/design-rules-scheduling.md` §4. The Core is total, so no pass of
@@ -625,7 +654,28 @@ pub fn on_op_done(core: &mut Core, op: OpId, result: &Result<OpResult, Outcome>,
                 // and leaving the state carrying it would be the invariant
                 // `OpDeadlineMissing`.
                 core.ops.remove(&op);
-                if let Some(entry) = core.replicas.get_mut(&record.target) {
+                // R3.3, F7: a load that was a wake touches nothing ("nothing was
+                // touched: it stays asleep until the memory is free",
+                // `Service._wake` L798-800): the claimed replica goes back to the
+                // books asleep on the swap's own hand-back, exactly as a swap that
+                // failed before the wake hands it back (`ended_old` and
+                // `refuse_load` call the same [`crate::park::wake::return_claimed`]).
+                // `on_failed_load`'s guard below then leaves the parked copy alone,
+                // which is what rule F7 says of a blocked wake.
+                let waked = core.replicas.get(&record.target).is_some_and(|entry| {
+                    matches!(
+                        entry.state,
+                        ReplicaState::Loading {
+                            kind: crate::core::types::LoadKind::Wake,
+                            ..
+                        }
+                    )
+                });
+                if waked {
+                    if let Some(model) = core.replicas.get(&record.target).map(|entry| entry.model) {
+                        crate::park::wake::return_claimed(core, model, now, &mut effects);
+                    }
+                } else if let Some(entry) = core.replicas.get_mut(&record.target) {
                     // Unless the load's spawn had booked its process: a start the
                     // actor had to stop where it stands (design.md §3.3: "the model
                     // goes to a state whose exit is a hard kill") can leave a
@@ -1032,11 +1082,10 @@ fn schedule(core: &mut Core, now: Instant) -> Vec<Effect> {
 /// is not a resident: `true` is "decide again", because a batch was refused and
 /// the next head decides, and `false` is the wait.
 ///
-/// Rule T13 steps 5-6, `docs/design-rules-scheduling.md` §1. Step 5b - a head
-/// parked on a card the router may not use, whose parked copy ends outside the
-/// core - is task 11a's: `_end_held_parked` takes the park lock and there is no
-/// event or effect for it yet, so a parked head is placed and swapped like any
-/// other until then.
+/// Rule T13 steps 5-6, `docs/design-rules-scheduling.md` §1. Step 5b is the
+/// worker's own [`crate::park::evict::end_held_parked`] below it (11a's rule,
+/// landed with 9d's books): a head parked on a card the router may not use has
+/// that copy ended before its cards are read, and no wake goes onto the card.
 fn co_resident(core: &mut Core, head: ModelId, now: Instant, effects: &mut Vec<Effect>) -> bool {
     // T13 step 6: a resident head's turns were just considered by step 2, so the
     // pass waits for one of them to end.
@@ -1059,6 +1108,14 @@ fn co_resident(core: &mut Core, head: ModelId, now: Instant, effects: &mut Vec<E
     if let Some(id) = crate::holds::drain::hold_of(core, head) {
         return hold_drain(core, id, now, effects);
     }
+    // T13 step 5b (R3.7): a head parked on a card the router may not use has
+    // that copy ended before anything reads its cards - the worker's call site
+    // of `end_held_parked`, which `placements::place` owns for the load
+    // command's path. The ending is an op, so the pass ends it here and the
+    // next event's pass reads the free cards: a parked head on a held card is
+    // never woken onto it (the Python's saved `_place` does the same before
+    // its pick).
+    crate::park::evict::end_held_parked(core, head, now, effects);
     effects.extend(choice::place(core, head, &waiting_before(core, head)));
     let olds = olds(core, head);
     // T13 step 5d: with no old running the swap starts, and the olds may be

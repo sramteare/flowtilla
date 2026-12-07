@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use flowtilla_router::core::state::{Config, Core, Model, Placement, Replica};
 use flowtilla_router::core::types::{
-    Card, CardRow, Cards, Effect, Event, HoldId, ModelId, Need, OpId, OpKind, OpResult, Outcome, PlacementId, Release,
-    ReplicaId, ReplicaState, Reply, Reserve, ReserveAnswer, TurnId, TurnState, Unload, Views,
+    Card, CardRow, Cards, Effect, Event, Generation, HoldId, ModelId, Need, OpId, OpKind, OpResult, Outcome,
+    PlacementId, Release, ReplicaId, ReplicaState, Reply, Reserve, ReserveAnswer, TurnId, TurnState, Unload, Views,
 };
 use flowtilla_router::driver::Driver;
 
@@ -421,6 +421,26 @@ pub fn failed_turns(effects: &[Effect]) -> Vec<(TurnId, Outcome)> {
             | Effect::Log { .. } => None,
         })
         .collect()
+}
+
+/// The generation the resident engine carries (T12): any other state is the
+/// test's mistake, and the name says which state it found.
+#[must_use]
+pub fn resident_generation(core: &Core, replica: ReplicaId) -> Generation {
+    match &core.replicas[&replica].state {
+        ReplicaState::Resident { generation, .. } => *generation,
+        other @ (ReplicaState::Cold
+        | ReplicaState::Loading { .. }
+        | ReplicaState::Parked { .. }
+        | ReplicaState::Asleep { .. }
+        | ReplicaState::Waking { .. }
+        | ReplicaState::Parking { .. }
+        | ReplicaState::Sleeping { .. }
+        | ReplicaState::Unloading { .. }
+        | ReplicaState::Exiting { .. }
+        | ReplicaState::Killing { .. }
+        | ReplicaState::Stuck { .. }) => panic!("the engine is {other:?}, not resident"),
+    }
 }
 
 /// The pids the effects would kill, in order (T12, F11).

@@ -5,7 +5,8 @@
 //! L49-56); the replica table says which states carry a live op and what each
 //! carries, so the invariants and the feature modules read one source.
 
-use crate::core::types::{Generation, HoldState, OpId, OpKind, ReplicaState};
+use crate::core::state::Core;
+use crate::core::types::{Effect, Generation, HoldState, OpId, OpKind, ReplicaId, ReplicaState};
 
 /// True where a hold is in one of the three terminal states (R2.1).
 ///
@@ -131,4 +132,34 @@ pub fn op_matches(state: &ReplicaState, kind: OpKind) -> bool {
         | ReplicaState::Killing { .. }
         | ReplicaState::Stuck { .. } => false,
     }
+}
+
+/// The line saying a replica's VRAM reserve goes with an engine start: the
+/// reserve the replica keeps free is applied with every start
+/// (`serve/service.py` L523-527 and L793-795 re-apply it after a restart and
+/// after a sleep a reserve arrived during); the engine's own `vram()` call is
+/// the actor's (`docs/design.md` §4.1: only the actor touches an engine, and the
+/// `vram` session is the adapter's - task 6b-3), so the core keeps the figure
+/// and says it goes out with the start. `again` words the restart and the wake,
+/// where the engine had the reserve before.
+///
+/// It lives here, beside the other state reads, so every start site - the
+/// swap's `start_load_on`, the load command's `place`, the VRAM gate's release
+/// and `schedule::on_vram_reserve` - says the same line from the one figure in
+/// `Core::vram_reserve` without reaching into a sibling feature module.
+///
+/// Python: `Service.vram_reserve` and the re-apply on restart
+/// (`serve/tests/test_router.py` `Swap::test_a_reserve_applies_to_the_models_loaded_later`).
+#[must_use]
+pub fn reserve_note(core: &Core, replica: ReplicaId, again: bool) -> Option<Effect> {
+    let reserve = *core.vram_reserve.get(&replica)?;
+    let name = core
+        .replicas
+        .get(&replica)
+        .and_then(|entry| core.models.get(&entry.model))
+        .map_or_else(String::new, |model| model.name.clone());
+    let word = if again { "re-applying" } else { "applying" };
+    Some(Effect::Log {
+        line: format!("{word} the {reserve} MiB VRAM reserve of {name}"),
+    })
 }

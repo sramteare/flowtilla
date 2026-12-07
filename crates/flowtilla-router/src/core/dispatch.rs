@@ -22,6 +22,7 @@
 //! | `Reserve` | `holds::on_reserve` | R2.2 |
 //! | `Release` | `holds::on_release` | R2.6 |
 //! | `SleepControl` | `sleep::on_sleep_control` | E1 |
+//! | `VramReserve` | `schedule::on_vram_reserve` (no pass: it keeps a figure, decides nothing) | S1, 15d |
 //! | `Stop` | `schedule::on_stop` (no pass: the queue is cleared) | F11 |
 //! | `Views` | `views::on_views` (no pass: a read changes nothing) | R2.9, R5 |
 //! | `Registered` | `registry::on_registered` | 12c |
@@ -36,8 +37,8 @@
 //! | `Hw` | `choice::on_snapshot`, then `ram::on_snapshot` | R1.2, R1.3, R4.6 |
 //! | `Tick` | `schedule` (the queue deadline), the core's op deadlines, `holds` (reap, pending), `park` (busy retry), `sleep` (idle), `ram` (the floor guard) | R2.3, R2.5, S7, F10, R4.8, design §8 |
 //!
-//! Every event but `Stop`, `Views` and `PersistFailed` ends with
-//! [`crate::schedule::pass`]; those three end with [`crate::schedule::rearm`],
+//! Every event but `Stop`, `Views`, `VramReserve` and `PersistFailed` ends
+//! with [`crate::schedule::pass`]; those four end with [`crate::schedule::rearm`],
 //! which keeps the worker promised a wake-up without deciding anything.
 
 use std::time::Instant;
@@ -65,6 +66,9 @@ impl Core {
     ///
     /// In a debug or test build, when [`crate::core::invariants::check`] finds
     /// a broken state after the event (`docs/design.md` §4.7).
+    // The one match is the file's point (design.md §4.1): an event adds an arm,
+    // and the arms stay one-liners delegating to the owner.
+    #[allow(clippy::too_many_lines)]
     pub fn handle(&mut self, ev: Event, now: Instant) -> Vec<Effect> {
         let mut effects: Vec<Effect> = Vec::new();
         // Whether the event can change a decision, so the pass runs after it.
@@ -82,6 +86,12 @@ impl Core {
             Event::Unload(unload) => effects.extend(crate::schedule::on_unload(self, unload, now)),
             Event::Reserve(reserve) => effects.extend(crate::holds::on_reserve(self, &reserve, now)),
             Event::Release(release) => effects.extend(crate::holds::on_release(self, &release, now)),
+            // The machine-wide reserve is a figure the books keep for the
+            // next start; it decides nothing now.
+            Event::VramReserve { reserve_mib } => {
+                effects.extend(crate::schedule::on_vram_reserve(self, reserve_mib));
+                decides = false;
+            }
             Event::SleepControl(control) => {
                 effects.extend(crate::sleep::on_sleep_control(self, control, now));
             }
