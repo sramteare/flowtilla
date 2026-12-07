@@ -10,27 +10,79 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use flowtilla_config::placements::GpuMode;
-use flowtilla_router::api::{ModelId, ModelStatus, ModelValue, Reply, RequestRecord, Views};
+use flowtilla_router::api::{ModelId, ModelStatus, ModelValue, Reply, RequestRecord, Views, RETRY_AFTER_S};
 use serde_json::{Map, Value};
 
-use super::body::{await_reply, confused_reply, err_body, json_response, q, router_error_response};
+use super::body::{await_reply, confused_reply, err_body, json_response, q, refusal_answer, router_error_response};
 use super::gates::check_auth;
 use super::{alias_of, await_name, query_model, shown_alias, shown_model, shown_or_answer, starting_gate, Shared};
 
 /// GET /health, /api/health. Python: `serve/handler.py` 560-568; the figures
-/// that need a live engine and the start-up registry (`max_context`,
-/// `loading`, `percent`, `swap`, `startup`) arrive with the registry and the
-/// engine session (tasks 12c/12d) - until then the route answers the same
-/// shape without them, and unlike the rest of the surface it needs no key.
-/// The one figure the router already holds is `model`: the shown model's alias
-/// (`shown.model`, L566), in the Python's key order between `status` and
-/// `service`.
+/// that need a live engine (`max_context`, `loading`, `percent`, `swap`)
+/// arrive with the engine session (task 12d) - until then the route answers
+/// the same shape without them, and unlike the rest of the surface it needs no
+/// key. The one figure the router already holds is `model`: the shown model's
+/// alias (`shown.model`, L566), in the Python's key order between `status` and
+/// `service`. While the registration runs and no service is shown the route is
+/// the start-up 503 of 559-562 instead.
 pub(crate) async fn health(State(shared): State<Shared>, _req: Request) -> Response {
+    // Python: `serve/handler.py` 559-562 - while the registration runs and no
+    // service is shown, the health check is the start-up 503: Python's own
+    // body and the `Retry-After` of rule R4.10, not the error-body 503 the
+    // model routes answer with.
+    if let Some(answer) = starting_health(&shared) {
+        return answer;
+    }
     let model = shown_alias(&shared).map_or_else(|| "null".to_string(), |name| q(&name));
     json_response(
         StatusCode::OK,
         &format!("{{\"status\": \"ok\", \"model\": {model}, \"service\": \"flowtilla\"}}"),
     )
+}
+
+/// The start-up 503 of `/health`: Python's
+/// `{"status": "starting", "service": ..., "api_key": ..., "startup": ...}`
+/// body (`serve/handler.py` 561-562), the `startup` figure being the
+/// registration's status (`serve/startup.py` L106-111, the router's
+/// `StartupStatus`), and the `Retry-After` of rule R4.10. `None` where the
+/// server shows a model or has no start-up wiring - the route stands and
+/// answers 200.
+fn starting_health(shared: &Shared) -> Option<Response> {
+    let view = shared.startup.as_ref()?.borrow();
+    if !(view.registering() && view.shown().is_none()) {
+        return None;
+    }
+    let status = view.status();
+    let failed: Vec<String> = status
+        .failed
+        .iter()
+        .map(|model| {
+            format!(
+                "{{\"model\": {}, \"error\": {}}}",
+                q(&model.model),
+                model
+                    .error
+                    .as_ref()
+                    .map_or_else(|| "null".to_string(), |error| q(error))
+            )
+        })
+        .collect();
+    let startup = format!(
+        "{{\"state\": \"{}\", \"total\": {}, \"checked\": {}, \"failed\": [{}]}}",
+        status.state(),
+        status.total,
+        status.checked,
+        failed.join(", ")
+    );
+    Some(refusal_answer(
+        StatusCode::SERVICE_UNAVAILABLE,
+        &format!(
+            "{{\"status\": \"starting\", \"service\": \"flowtilla\", \"api_key\": {}, \"startup\": {}}}",
+            !shared.cfg.api_key.is_empty(),
+            startup
+        ),
+        Some(RETRY_AFTER_S),
+    ))
 }
 
 /// GET /v1/models, /models. Python: `serve/handler.py` 585-589 -

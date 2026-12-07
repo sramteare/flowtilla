@@ -387,3 +387,27 @@ pub(crate) async fn await_name(shared: &Shared, name: &str) -> Result<ModelId, R
 fn name_still_starting() -> Result<ModelId, Response> {
     Err(starting_response("the server is starting"))
 }
+
+/// The name resolution of the generation routes: [`await_name`] plus the
+/// Python's single-model fallback (`serve/handler.py` 806-810, rule
+/// `docs/inventory.md`'s "single-model fallback", conformance golden
+/// `015-chat-unknown-model`): with one model configured and a non-blank name
+/// nothing answers to, the name cannot route anywhere else, so the shown
+/// model serves the request and the reply names the served model, never the
+/// requested one (`serve/handler.py` 815). The fallback is the generation
+/// surface's alone - the control routes and the reads keep the plain 404
+/// (`serve/handler.py` 676-679, 538-540, 896-898) - and a blank name stays
+/// the 404: a conversation must name its model.
+pub(crate) async fn await_generation_name(shared: &Shared, name: &str) -> Result<ModelId, Response> {
+    match await_name(shared, name).await {
+        Ok(model) => Ok(model),
+        Err(answer)
+            if answer.status() == StatusCode::NOT_FOUND && !name.trim().is_empty() && shared.cfg.models.len() <= 1 =>
+        {
+            // The one model serves the unknown name; with nothing shown the
+            // 404 stands as the shared lookup answered it.
+            shown_model(shared).ok_or(answer)
+        }
+        Err(answer) => Err(answer),
+    }
+}

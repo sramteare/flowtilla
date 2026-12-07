@@ -52,7 +52,7 @@ use super::body::{
     await_reply, confused_reply, err_body, json_response, outcome_response, q, refusal_answer, router_error_response,
 };
 use super::gates::api_gates;
-use super::{await_name, Shared};
+use super::{await_generation_name, Shared};
 use crate::security;
 
 /// The default body cap of a chat request and the bound of an answer body
@@ -159,7 +159,10 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool), Response> {
     // non-empty list a request for SSE.
     let streamed = fields.get("stream").is_some_and(truthy);
     let model = match fields.get("model").and_then(Value::as_str) {
-        Some(name) => await_name(shared, name)
+        // The generation routes resolve through the single-model fallback
+        // (`serve/handler.py` 806-810): a one-model server serves an unknown
+        // name with its one model, and the reply names the served model.
+        Some(name) => await_generation_name(shared, name)
             .await
             .map_err(|answer| unknown_model_404(name, answer))?,
         // Python: `_unknown_model` with `name is None` -> "model is required"
@@ -251,9 +254,18 @@ async fn generate(shared: &Shared, ask: Ask) -> Result<(Answer, TurnGuard), Resp
         Ok(waiter) => waiter,
         Err(err) => return Err(router_error_response(err)),
     };
+    // The turn of a request that never reaches its grant is left on every
+    // exit without one - a client that left, a wait that ran out (review C1,
+    // `serve/handler.py` 352-357, 878-884).
+    let mut pending = PreGrantGuard::new(&shared.handle, &waiter);
     let reply = await_reply(shared, waiter).await?;
     let (turn, replica) = match &reply {
-        Reply::Granted { turn, replica } => (*turn, *replica),
+        Reply::Granted { turn, replica } => {
+            // The grant is taken: from here the turn's end is the request's
+            // own ([`TurnGuard`]), and the guard owes it no leave.
+            pending.granted();
+            (*turn, *replica)
+        }
         Reply::Failed { error, .. } | Reply::Error { error } => return Err(outcome_response(error)),
         Reply::Turn { .. }
         | Reply::Preloaded { .. }
@@ -688,6 +700,53 @@ impl Drop for TurnGuard {
                         let _ = handle.request_ended(turn, replica, sub.generation);
                     });
                 }
+            }
+        }
+    }
+}
+
+/// The guard of a turn that has not been granted yet: while a request waits
+/// for its grant, every exit that never reaches one owes the turn its
+/// `leave` - Python's `_take_turn` polls its `cancel` and raises `ClientGone`
+/// (`serve/handler.py` 352-357), and the request `finally` leaves the turn
+/// whatever ended it (878-884). Without it, the queued turn of a client that
+/// left (or of a wait that ran out) stays queued: the router only notices
+/// when it later grants the turn and the reply send fails, and `/v1/unload`
+/// answers 409 `model_busy` until then. The grant taken disarms the guard -
+/// from there the [`TurnGuard`] owes the turn's end, and the turn is never
+/// left twice. The leave rides the unbounded channel, and the tombstone
+/// absorbs a leave that overtakes its join (`handles.rs`).
+struct PreGrantGuard {
+    /// The router the leave travels to.
+    handle: RouterHandle,
+    /// The turn the join command took, where the command took one.
+    turn: Option<TurnId>,
+    /// Whether the `Drop` still owes the turn its leave.
+    armed: bool,
+}
+
+impl PreGrantGuard {
+    /// A guard over the turn a join command took, before its grant.
+    fn new(handle: &RouterHandle, waiter: &ReplyWaiter) -> Self {
+        Self {
+            handle: handle.clone(),
+            turn: waiter.turn(),
+            armed: true,
+        }
+    }
+
+    /// The grant came: the turn is the request's own from here - the
+    /// [`TurnGuard`] owes its end, and this guard owes nothing more.
+    fn granted(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for PreGrantGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            if let Some(turn) = self.turn {
+                let _ = self.handle.leave(turn);
             }
         }
     }
@@ -1134,6 +1193,11 @@ async fn grant_stream(
 /// The grant of a streamed request and the generation under it, in the one
 /// future the beats run beside.
 async fn grant_and_start(shared: &Shared, ask: &Ask, waiter: ReplyWaiter) -> Box<Grant> {
+    // The turn of a streamed request that never reaches its grant is left on
+    // every exit without one: the client leaving mid-beat drops this future
+    // (and the guard with it), and a wait that ran out answers the refusal
+    // below (review C1, `serve/handler.py` 352-357, 878-884).
+    let mut pending = PreGrantGuard::new(&shared.handle, &waiter);
     let grant = match await_reply(shared, waiter).await {
         Err(answer) => {
             // Every answer [`await_reply`] refuses with is a 503; a
@@ -1151,6 +1215,10 @@ async fn grant_and_start(shared: &Shared, ask: &Ask, waiter: ReplyWaiter) -> Box
         }
         Ok(reply) => match &reply {
             Reply::Granted { turn, replica } => {
+                // The grant is taken: from here the turn's end is the
+                // request's own ([`TurnGuard`]), and the guard owes it no
+                // leave.
+                pending.granted();
                 let (turn, replica) = (*turn, *replica);
                 match start_generation(shared, turn, replica, ask.model, ask.gen_request.clone()).await {
                     Ok((answer, guard)) => Grant::Running {
