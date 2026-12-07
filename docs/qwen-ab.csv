@@ -67,3 +67,4 @@ p1-s2824,qwen3.8-flash-next,default,fix,~130,1,~25,y,0,0,0,0,0,0,n,"root cause +
 p1-s8839a,qwen3.8-flash-next,default,diag,~120,2,~20,y,0,0,0,0,0,0,y (by rule),"correct root cause against a wrong hint in my brief; stopped at the file boundary as told; 2 red regression tests; named a sibling gap in sleep/check.rs"
 p1-idle,qwen3.8-flash-next,default,fix,~25,1,~6,y,0,0,0,0,0,0,n,"idle sleep waits for a running preload; respected the layering gate (inline instead of sleep->holds edge)"
 p1-lows2,qwen4-35b-a3b,high,fix,~90,1,~12,y,0,0,0,0,0,0,n,"unstamp record in PendingReply; allow-invalid; flagged its one forced out-of-list edit"
+p1-poolkill,qwen4-35b-a3b,high,fix,~600,8,~45 (2 runs + Claude step-in),y,1,2,2,2,2,0,n,"r1 HIGH orphan via shared helper; r2 2 MED in worker-error path + false comments; Claude stepped in (worker error, then own HIGH wedge caught by review); invariants OrphanResident + FailingSwapIdle"
