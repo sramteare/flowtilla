@@ -129,9 +129,12 @@ fn ops(effects: &[Effect]) -> Vec<(ReplicaId, OpKind)> {
         .iter()
         .filter_map(|effect| match effect {
             Effect::StartOp { replica, kind, .. } => Some((*replica, *kind)),
-            Effect::Reply(_) | Effect::Kill { .. } | Effect::PersistRamNeeds | Effect::ReadRam | Effect::Log { .. } => {
-                None
-            }
+            Effect::Reply(_)
+            | Effect::Kill { .. }
+            | Effect::PersistRamNeeds
+            | Effect::ReadRam
+            | Effect::PidProbe { .. }
+            | Effect::Log { .. } => None,
         })
         .collect()
 }
@@ -160,6 +163,7 @@ fn op_of(effects: &[Effect], kind: OpKind) -> Option<OpId> {
         | Effect::Kill { .. }
         | Effect::PersistRamNeeds
         | Effect::ReadRam
+        | Effect::PidProbe { .. }
         | Effect::Log { .. } => None,
     })
 }
@@ -183,6 +187,7 @@ fn fails(effects: &[Effect]) -> Vec<(TurnId, Outcome)> {
             | Effect::Kill { .. }
             | Effect::PersistRamNeeds
             | Effect::ReadRam
+            | Effect::PidProbe { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -199,6 +204,7 @@ fn grants(effects: &[Effect]) -> Vec<(TurnId, ReplicaId)> {
             | Effect::Kill { .. }
             | Effect::PersistRamNeeds
             | Effect::ReadRam
+            | Effect::PidProbe { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -214,6 +220,7 @@ fn kills(effects: &[Effect]) -> Vec<u32> {
             | Effect::StartOp { .. }
             | Effect::PersistRamNeeds
             | Effect::ReadRam
+            | Effect::PidProbe { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -230,6 +237,7 @@ fn logged(effects: &[Effect], needle: &str) -> Vec<String> {
             | Effect::Kill { .. }
             | Effect::PersistRamNeeds
             | Effect::ReadRam
+            | Effect::PidProbe { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -244,6 +252,7 @@ fn unload_result(effects: &[Effect]) -> Option<OpResult> {
         | Effect::Kill { .. }
         | Effect::PersistRamNeeds
         | Effect::ReadRam
+        | Effect::PidProbe { .. }
         | Effect::Log { .. } => None,
     })
 }
@@ -287,6 +296,7 @@ fn opening_of(effects: &[Effect]) -> Option<(OpId, OpKind)> {
         | Effect::Kill { .. }
         | Effect::PersistRamNeeds
         | Effect::ReadRam
+        | Effect::PidProbe { .. }
         | Effect::Log { .. } => None,
     })
 }

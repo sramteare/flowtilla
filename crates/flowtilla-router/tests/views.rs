@@ -769,9 +769,12 @@ fn open_op(effects: &[Effect]) -> (flowtilla_router::core::types::OpId, OpKind) 
         .iter()
         .find_map(|effect| match effect {
             Effect::StartOp { op, kind, .. } => Some((*op, *kind)),
-            Effect::Reply(_) | Effect::Kill { .. } | Effect::PersistRamNeeds | Effect::ReadRam | Effect::Log { .. } => {
-                None
-            }
+            Effect::Reply(_)
+            | Effect::Kill { .. }
+            | Effect::PersistRamNeeds
+            | Effect::ReadRam
+            | Effect::PidProbe { .. }
+            | Effect::Log { .. } => None,
         })
         .expect("the step opened an op")
 }
@@ -858,9 +861,12 @@ fn reload_after_idle_unload_loads_through_the_same_state() {
         .rev()
         .find_map(|effect| match effect {
             Effect::StartOp { op, kind, .. } => Some((*op, *kind)),
-            Effect::Reply(_) | Effect::Kill { .. } | Effect::PersistRamNeeds | Effect::ReadRam | Effect::Log { .. } => {
-                None
-            }
+            Effect::Reply(_)
+            | Effect::Kill { .. }
+            | Effect::PersistRamNeeds
+            | Effect::ReadRam
+            | Effect::PidProbe { .. }
+            | Effect::Log { .. } => None,
         })
         .expect("the join opened the reload");
     assert_eq!(kind, OpKind::Load, "a cold engine loads");

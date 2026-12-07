@@ -125,9 +125,12 @@ fn started(effects: &[Effect]) -> Vec<(OpId, ReplicaId, OpKind)> {
         .iter()
         .filter_map(|effect| match effect {
             Effect::StartOp { op, replica, kind, .. } => Some((*op, *replica, *kind)),
-            Effect::Reply(_) | Effect::Kill { .. } | Effect::PersistRamNeeds | Effect::ReadRam | Effect::Log { .. } => {
-                None
-            }
+            Effect::Reply(_)
+            | Effect::Kill { .. }
+            | Effect::PersistRamNeeds
+            | Effect::ReadRam
+            | Effect::PidProbe { .. }
+            | Effect::Log { .. } => None,
         })
         .collect()
 }

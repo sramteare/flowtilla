@@ -773,7 +773,8 @@ fn lines(effects: &[Effect]) -> Vec<String> {
             | Effect::StartOp { .. }
             | Effect::Kill { .. }
             | Effect::PersistRamNeeds
-            | Effect::ReadRam => None,
+            | Effect::ReadRam
+            | Effect::PidProbe { .. } => None,
         })
         .collect()
 }

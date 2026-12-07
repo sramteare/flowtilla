@@ -70,6 +70,7 @@ fn reserved(effects: &[Effect]) -> Vec<(HoldId, ReserveAnswer)> {
             | Effect::Kill { .. }
             | Effect::PersistRamNeeds
             | Effect::ReadRam
+            | Effect::PidProbe { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -86,6 +87,7 @@ fn released(effects: &[Effect]) -> Vec<(Vec<Card>, Option<String>)> {
             | Effect::Kill { .. }
             | Effect::PersistRamNeeds
             | Effect::ReadRam
+            | Effect::PidProbe { .. }
             | Effect::Log { .. } => None,
         })
         .collect()

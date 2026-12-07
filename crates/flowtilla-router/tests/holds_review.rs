@@ -108,6 +108,7 @@ fn reserved(effects: &[Effect]) -> Vec<(HoldId, ReserveAnswer)> {
             | Effect::Kill { .. }
             | Effect::PersistRamNeeds
             | Effect::ReadRam
+            | Effect::PidProbe { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -120,9 +121,12 @@ fn started_ops(effects: &[Effect]) -> Vec<(ReplicaId, OpKind)> {
         .iter()
         .filter_map(|effect| match effect {
             Effect::StartOp { replica, kind, .. } => Some((*replica, *kind)),
-            Effect::Reply(_) | Effect::Kill { .. } | Effect::PersistRamNeeds | Effect::ReadRam | Effect::Log { .. } => {
-                None
-            }
+            Effect::Reply(_)
+            | Effect::Kill { .. }
+            | Effect::PersistRamNeeds
+            | Effect::ReadRam
+            | Effect::PidProbe { .. }
+            | Effect::Log { .. } => None,
         })
         .collect()
 }
@@ -142,7 +146,8 @@ fn logs(effects: &[Effect]) -> String {
             | Effect::StartOp { .. }
             | Effect::Kill { .. }
             | Effect::PersistRamNeeds
-            | Effect::ReadRam => None,
+            | Effect::ReadRam
+            | Effect::PidProbe { .. } => None,
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -197,6 +202,7 @@ fn cards_view(driver: &mut Driver) -> Vec<CardRow> {
             | Effect::Kill { .. }
             | Effect::PersistRamNeeds
             | Effect::ReadRam
+            | Effect::PidProbe { .. }
             | Effect::Log { .. } => None,
         })
         .expect("the GET answers its rows")
@@ -842,9 +848,12 @@ fn a_holder_exiting_during_load_beside_leaves_the_worker_alive() {
         .iter()
         .find_map(|effect| match effect {
             Effect::StartOp { op, .. } => Some(*op),
-            Effect::Reply(_) | Effect::Kill { .. } | Effect::PersistRamNeeds | Effect::ReadRam | Effect::Log { .. } => {
-                None
-            }
+            Effect::Reply(_)
+            | Effect::Kill { .. }
+            | Effect::PersistRamNeeds
+            | Effect::ReadRam
+            | Effect::PidProbe { .. }
+            | Effect::Log { .. } => None,
         })
         .expect("the load beside started its op");
     assert!(driver.core().swap.is_some(), "the swap under way stands");
@@ -1049,6 +1058,7 @@ fn a_parked_model_on_a_held_card_is_placed_again_without_a_deadlock() {
                 | Effect::Kill { .. }
                 | Effect::PersistRamNeeds
                 | Effect::ReadRam
+                | Effect::PidProbe { .. }
                 | Effect::Log { .. } => None,
             })
             .find(|(op, _)| driver.core().ops.contains_key(op))

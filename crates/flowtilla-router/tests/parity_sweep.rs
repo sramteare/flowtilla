@@ -195,7 +195,7 @@ fn a_model_pinned_to_a_reserved_card_is_refused_at_once() {
 #[test]
 fn a_plain_model_on_a_reserved_card_is_refused_at_once() {
     let mut driver = driver_co();
-    let (a, a_replica) = resident(&mut driver, "A", cards(&[0]));
+    let (a, a_replica) = resident(driver.core_mut(), "A", cards(&[0]));
     common::reserve(&mut driver, &[0], "seedvr2", None);
     let end = op_on(&driver, a_replica, OpKind::Unload);
     driver.complete_op(end, Ok(OpResult::Done));
@@ -341,7 +341,7 @@ fn a_reserve_during_a_load_is_pending_until_the_model_is_off_the_card() {
 #[test]
 fn a_reserve_during_a_load_is_pending_until_the_holder_takes_the_card() {
     let mut driver = driver_co();
-    let (a, _a_replica) = resident(&mut driver, "A", cards(&[0]));
+    let (a, _a_replica) = resident(driver.core_mut(), "A", cards(&[0]));
     let (c, c_replica, placements) = common::placed(&mut driver, "C", &[&[0], &[1]]);
     driver.join(c);
     assert_eq!(
@@ -383,8 +383,8 @@ fn a_reserve_during_a_load_is_pending_until_the_holder_takes_the_card() {
 #[test]
 fn overlapping_reserves_each_keep_their_cards() {
     let mut driver = driver_co();
-    let (a, a_replica) = resident(&mut driver, "A", cards(&[0]));
-    let (b, b_replica) = resident(&mut driver, "B", cards(&[1]));
+    let (a, a_replica) = resident(driver.core_mut(), "A", cards(&[0]));
+    let (b, b_replica) = resident(driver.core_mut(), "B", cards(&[1]));
     let run = driver.join(a);
     common::reserve(&mut driver, &[0], "x", None);
     let effects = driver.advance(WINDOW);
@@ -423,8 +423,8 @@ fn overlapping_reserves_each_keep_their_cards() {
 #[test]
 fn release_wakes_queued_turns_at_once() {
     let mut driver = driver_co();
-    let (a, _a_replica) = resident(&mut driver, "A", cards(&[0]));
-    let (b, _b_replica) = resident(&mut driver, "B", cards(&[1]));
+    let (a, _a_replica) = resident(driver.core_mut(), "A", cards(&[0]));
+    let (b, _b_replica) = resident(driver.core_mut(), "B", cards(&[1]));
     let b_turn = driver.join(b);
     common::reserve(&mut driver, &[0, 1], "x", None);
     let _ = driver.advance(WINDOW);
@@ -482,7 +482,7 @@ fn release_wakes_queued_turns_at_once() {
 fn a_parked_any_model_wakes_on_the_card_that_is_left() {
     let mut driver = driver_cache();
     let (c, c_replica, [_held, free]) = parked_model(&mut driver, "C", 0, HELD, &[1]);
-    let (a, a_replica) = resident(&mut driver, "A", cards(&[0]));
+    let (a, a_replica) = resident(driver.core_mut(), "A", cards(&[0]));
     let effects = common::reserve(&mut driver, &[0], "seedvr2", None);
     assert!(
         started_ops(&effects).contains(&(c_replica, OpKind::Evict)),
@@ -596,8 +596,8 @@ async fn start_worker_restarts_a_dead_thread() {
 #[test]
 fn sleep_control_is_busy_with_two_residents() {
     let mut driver = driver_co();
-    resident(&mut driver, "A", cards(&[0]));
-    resident(&mut driver, "B", cards(&[1]));
+    resident(driver.core_mut(), "A", cards(&[0]));
+    resident(driver.core_mut(), "B", cards(&[1]));
     let effects = driver.step(Event::SleepControl(SleepControl { wake: false }));
     assert_eq!(
         effects,
@@ -616,8 +616,8 @@ fn sleep_control_is_busy_with_two_residents() {
 #[test]
 fn stop_closes_every_resident() {
     let mut driver = driver_co();
-    let (_a, a_replica) = resident(&mut driver, "A", cards(&[0]));
-    let (_b, b_replica) = resident(&mut driver, "B", cards(&[1]));
+    let (_a, a_replica) = resident(driver.core_mut(), "A", cards(&[0]));
+    let (_b, b_replica) = resident(driver.core_mut(), "B", cards(&[1]));
     let pid_of = |driver: &Driver, replica: ReplicaId| match &driver.core().replicas[&replica].state {
         ReplicaState::Resident { pid, .. } => *pid,
         ReplicaState::Cold
@@ -779,6 +779,7 @@ fn first_op(effects: &[Effect], kind: OpKind) -> OpId {
             | Effect::Kill { .. }
             | Effect::PersistRamNeeds
             | Effect::ReadRam
+            | Effect::PidProbe { .. }
             | Effect::Log { .. } => None,
         })
         .expect("the transition starts")

@@ -1,0 +1,362 @@
+//! The router actor's pid readings (rules R2.2 steps 3 and 6, R2.3, R2.7): a
+//! reserve that named a pid books and parks waiting for a reading, and while
+//! any hold carries a pid somebody must read those pids again. Nothing in
+//! production did either before this: the Core is pure and has no reader of
+//! its own, so the reading is an effect ([`flowtilla_router::core::types::Effect::PidProbe`])
+//! the actor runs through the machine seam and answers as
+//! [`flowtilla_router::core::types::Event::PidLiveness`], and the holder-pid
+//! beat re-reads every pid a hold carries every [`HOLDER_BEAT`] and reports the
+//! process that is gone as
+//! [`flowtilla_router::core::types::Event::HolderExited`].
+//!
+//! The Core-level half - the effect and the identity it carries - is pinned in
+//! `tests/pid_probe.rs`; what is pinned here is the actor's half, end to end
+//! through a [`RouterHandle`] and a [`FakeHardware`] that scripts the machine.
+//!
+//! Python: `serve/router.py` `_holder_alive` (L147-152), which the reserve
+//! calls under its lock at step 6 (L980-981) and `_reap_holds` (L1158-1169)
+//! calls for every hold with a pid; the beat is `HOLD_BEAT_S` (L41), the bound
+//! `_hold_beat` (L1317-1320) puts on the worker's wait while a hold has a pid.
+
+#![allow(
+    clippy::doc_markdown,
+    clippy::expect_used,
+    clippy::too_many_lines,
+    clippy::unwrap_used
+)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use flowtilla_engine::fake::FakeBackend;
+use flowtilla_hw::fake::FakeHardware;
+use flowtilla_router::actor::ReplicaBackend;
+use flowtilla_router::actor::{Hooks, Router, RouterHandle};
+use flowtilla_router::bounds::HOLDER_BEAT;
+use flowtilla_router::core::state::{Config, Core, Placement};
+use flowtilla_router::core::types::{Card, ModelId, ReplicaId, Reply, ReserveAnswer};
+
+mod common;
+
+use common::{cards, cold_replica, drive, registered_model, resident, settle};
+
+/// A co-resident router over a scripted machine (R2.2 step 5 needs it on).
+fn spawn(core: Core, machine: Arc<FakeHardware>) -> RouterHandle {
+    Router::spawn(core, BTreeMap::new(), Some(machine), Hooks::logging())
+}
+
+/// A model whose one placement and one engine stand on `card` (P1, R1.5): the
+/// shape `test_a_dead_holder_lets_its_card_go_before_the_next_request` pins -
+/// the model is servable on that card and nowhere else.
+fn pinned(core: &mut Core, name: &str, card: Card) -> (ModelId, ReplicaId) {
+    let model = core.next_model();
+    let placement = core.next_placement();
+    core.placements.insert(
+        placement,
+        Placement {
+            group: 0,
+            cards: Some(BTreeSet::from([card])),
+            gpu_mode: None,
+        },
+    );
+    let replica = cold_replica(core, model, Some(BTreeSet::from([card])));
+    registered_model(core, name, model, vec![replica], vec![placement]);
+    (model, replica)
+}
+
+/// Let the holder-pid beat read once (rules R2.3, R2.7): the clock runs to the
+/// beat the actor armed, and the runtime gives the actor and the reading task
+/// it spawned their passes. The beat re-arms on every `Tick` while a hold still
+/// carries a pid, so a few rounds are enough for one reading to land.
+async fn beat() {
+    for _ in 0..4 {
+        tokio::time::advance(HOLDER_BEAT + Duration::from_millis(1)).await;
+        drive().await;
+    }
+}
+
+/// The answer of a `Reply::Reserved`, or the panic that names what arrived
+/// instead: a reserve is answered with its booking and nothing else.
+fn reserved_of(reply: Reply) -> ReserveAnswer {
+    let Reply::Reserved { answer, .. } = reply else {
+        panic!("a reserve answers with its booking, not {reply:?}");
+    };
+    answer
+}
+
+/// A reserve for a dead pid is refused end to end (rule R2.2 step 6): the
+/// booking parks waiting for the reading, the actor reads the pid through the
+/// machine seam, and the reading that says the process is gone answers the POST
+/// with the refusal - and leaves nothing booked (all or nothing).
+///
+/// Python: tests/test_router.py::CardReserve::test_a_reserve_with_a_pid_psutil_says_is_not_running_is_400
+/// adapted: the Python patches `psutil.pid_exists` to `False` for the whole
+/// call; the Rust reads the pid through the seam, so the fake scripts no such
+/// process (`FakeHardware::pid_identity` answers `Ok(None)`, a pid the reader
+/// can no longer find) and the refusal arrives on the reply waiter instead of
+/// in the POST's own return.
+#[tokio::test(start_paused = true)]
+async fn a_reserve_for_a_dead_pid_is_refused_end_to_end() {
+    let machine = Arc::new(FakeHardware::new());
+    let handle = spawn(
+        Core::new(Config {
+            co_resident: true,
+            ..Config::default()
+        }),
+        machine.clone(),
+    );
+
+    let turn = handle.ids().next_turn();
+    let waiter = handle
+        .reserve(turn, vec![1], "seedvr2".to_string(), Some(4242))
+        .expect("the bounded channel has room");
+    drive().await;
+
+    let reply = settle(waiter).await.expect("the refused reserve answers");
+    let Reply::Reserved { answer, .. } = reply else {
+        panic!("a reserve answers with its booking, not {reply:?}");
+    };
+    let ReserveAnswer::Invalid { message } = answer else {
+        panic!("a dead pid is refused, not {answer:?}");
+    };
+    assert!(
+        message.contains("pid 4242 is not running"),
+        "the refusal names the pid the way the Python's does: {message}"
+    );
+
+    let stopped = handle.stop().await.expect("the actor stops on request");
+    assert!(stopped.holds.is_empty(), "the refusal books nothing (R2.2)");
+    assert!(
+        machine.counts().pid_identity >= 1,
+        "the actor read the pid it was asked about"
+    );
+}
+
+/// Python: tests/test_router.py::CardReserve::test_a_dead_holder_lets_its_hold_go
+/// adapted: the Python's worker notices the dead holder on its pass and B's
+/// *next* turn is the one that goes; the Rust actor's holder-pid beat reads
+/// every pid a hold carries every `HOLDER_BEAT` and reports the process that is
+/// gone, and the turn that goes is the one queued behind the hold's preload
+/// turn - which the terminal move takes out of the queue with the hold (S4: the
+/// head alone decides, so while the hold stands nothing behind it is served).
+/// What the Python then asserts is ported as it stands: B was never taken for
+/// the dead holder.
+#[tokio::test(start_paused = true)]
+async fn a_holder_that_exits_is_reaped_and_the_waiting_turn_proceeds() {
+    let machine = Arc::new(FakeHardware::new());
+    machine.set_pid_identity(100, 5);
+    let mut core = Core::new(Config {
+        co_resident: true,
+        ..Config::default()
+    });
+    // B stands on card 1 with a turn running, so the hold booked on that card
+    // waits for it (R2.3) instead of draining: the books hold it, and its
+    // preload turn holds the head of the queue.
+    let (b, b_replica) = resident(&mut core, "B", cards(&[1]));
+    // E is servable on card 0, and nothing but the queue's head keeps it.
+    let (e, e_replica) = pinned(&mut core, "E", 0);
+    let engine = Arc::new(FakeBackend::builder("E").build());
+    let mut backends: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>> = BTreeMap::new();
+    backends.insert(e_replica, engine);
+    let handle = Router::spawn(core, backends, Some(machine.clone()), Hooks::logging());
+
+    let running = handle.ids().next_turn();
+    let running_waiter = handle
+        .join(running, b, true, false, None, String::new())
+        .expect("the bounded channel has room");
+    drive().await;
+    assert_eq!(
+        settle(running_waiter).await.expect("B's turn is answered"),
+        Reply::Granted {
+            turn: running,
+            replica: b_replica
+        },
+        "B is running, so the hold behind it waits"
+    );
+
+    // The reserve names the holder's process: it books and parks waiting for the
+    // reading (R2.2 step 6), the reading confirms the identity (M2), and the
+    // drain then waits for B's turn - so the booking stands and no answer is due.
+    let turn = handle.ids().next_turn();
+    let mut booked = handle
+        .reserve(turn, vec![1], "x".to_string(), Some(100))
+        .expect("the bounded channel has room");
+    drive().await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), &mut booked)
+            .await
+            .is_err(),
+        "the hold waits for B's running turn, so the POST has no answer yet"
+    );
+
+    // The turn behind the hold waits with it.
+    let waiting = handle.ids().next_turn();
+    let mut queued = handle
+        .join(waiting, e, true, false, None, String::new())
+        .expect("the bounded channel has room");
+    drive().await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), &mut queued)
+            .await
+            .is_err(),
+        "the head of the queue is the hold's preload turn, so nothing behind it is served"
+    );
+
+    // The holder's process goes, and the beat reads it.
+    machine.remove_pid(100);
+    beat().await;
+
+    // The reap answers the reserve that waited on the hold (R2.5: a `reaped`
+    // hold answers 409 `released` naming the reaping).
+    let answer = reserved_of(settle(booked).await.expect("the reap answers the reserve"));
+    assert!(
+        matches!(&answer, ReserveAnswer::Released(why) if why == "reaped"),
+        "a hold reaped because its holder exited answers the reserve waiting on it: {answer:?}"
+    );
+
+    // ... and the turn behind it proceeds.
+    assert_eq!(
+        settle(queued).await.expect("the waiting turn is answered"),
+        Reply::Granted {
+            turn: waiting,
+            replica: e_replica
+        },
+        "the hold went with its holder, so the turn behind it is served"
+    );
+
+    let stopped = handle.stop().await.expect("the actor stops on request");
+    assert!(
+        stopped.residents.contains(&b) && stopped.residents.contains(&e),
+        "B was never taken for the dead holder, and E loaded: {:?}",
+        stopped.residents
+    );
+    assert!(
+        machine.counts().pid_identity >= 2,
+        "the probe read the pid and the beat read it again: {}",
+        machine.counts().pid_identity
+    );
+}
+
+/// Python: adapted: no `test_router.py` test reaps across a pid reuse (`_reap_holds`
+/// asks `psutil.pid_exists` by pid alone); rule R2.7 and `Hold::pid`'s identity
+/// (M2) do. The actor's beat is where the start time is read, so a hold whose
+/// pid now belongs to another process is reported as an exit and reaped - while
+/// one whose start time did not move is the same process and is left alone.
+#[tokio::test(start_paused = true)]
+async fn a_reused_holder_pid_counts_as_an_exit() {
+    let machine = Arc::new(FakeHardware::new());
+    machine.set_pid_identity(100, 5);
+    let handle = spawn(
+        Core::new(Config {
+            co_resident: true,
+            ..Config::default()
+        }),
+        machine.clone(),
+    );
+
+    // The reserve names the holder's process; the reading confirms it and the
+    // booking lands on the card (R2.2 step 6, R2.4 step 3).
+    let turn = handle.ids().next_turn();
+    let booked = handle
+        .reserve(turn, vec![1], "x".to_string(), Some(100))
+        .expect("the bounded channel has room");
+    drive().await;
+    let answer = reserved_of(settle(booked).await.expect("the reserve answers"));
+    assert!(
+        matches!(answer, ReserveAnswer::Ok),
+        "the reading let the booking stand: {answer:?}"
+    );
+
+    // A beat that reads the same process finds nothing gone: the card is x's.
+    beat().await;
+    let turn = handle.ids().next_turn();
+    let same = handle
+        .reserve(turn, vec![1], "y".to_string(), None)
+        .expect("the bounded channel has room");
+    let answer = reserved_of(settle(same).await.expect("the card is still x's"));
+    assert!(
+        matches!(&answer, ReserveAnswer::Held(holder) if holder == "x"),
+        "a pid whose start time did not move is the same process: {answer:?}"
+    );
+
+    // The same pid, another start time: the process the hold stamped is gone,
+    // and the beat reports it as an exit.
+    machine.set_pid_identity(100, 9);
+    beat().await;
+    let turn = handle.ids().next_turn();
+    let reused = handle
+        .reserve(turn, vec![1], "y".to_string(), None)
+        .expect("the bounded channel has room");
+    let answer = reserved_of(settle(reused).await.expect("the reused pid reaped the holder"));
+    assert!(
+        !matches!(answer, ReserveAnswer::Held(_)),
+        "a reused pid is a different process, so the hold went (R2.7): {answer:?}"
+    );
+}
+
+/// Python: adapted: no `test_router.py` test names this arm - it is the router's
+/// own reply routing (`ReplyRouter::route`, `Reply::Reserved`), and the review's
+/// probe for it is "a release cancelling a waiting reserve". Read at the actor
+/// level: a release is a command with a waiter of its own, and the hold it takes
+/// out of the books answers the reserve waiting on it inside the same event
+/// (`holds::release` -> `hold_to` -> `reply::settle`, R2.5). That answer names
+/// the reserve's hold and goes to the reserve's waiter; the release's own waiter
+/// gets the release's answer, and never the reserve's - a `Reply::Reserved` with
+/// no key is dropped and logged, never handed to `self.current`, which here is
+/// the release's sender.
+#[tokio::test(start_paused = true)]
+async fn a_reserve_answer_never_reaches_another_command_s_waiter() {
+    let mut core = Core::new(Config {
+        co_resident: true,
+        ..Config::default()
+    });
+    // B stands on card 1 with a turn running, so the hold booked on that card
+    // waits for it (R2.3) and the reserve behind it is still waiting when the
+    // release comes: the answer is due inside the release's own event.
+    let (b, _b_replica) = resident(&mut core, "B", cards(&[1]));
+    let handle = spawn(core, Arc::new(FakeHardware::new()));
+
+    let running = handle.ids().next_turn();
+    let running_waiter = handle
+        .join(running, b, true, false, None, String::new())
+        .expect("the bounded channel has room");
+    drive().await;
+    assert!(
+        matches!(
+            settle(running_waiter).await.expect("B's turn is answered"),
+            Reply::Granted { .. }
+        ),
+        "B is running, so the hold behind it waits"
+    );
+
+    let turn = handle.ids().next_turn();
+    let mut booked = handle
+        .reserve(turn, vec![1], "x".to_string(), None)
+        .expect("the bounded channel has room");
+    drive().await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), &mut booked)
+            .await
+            .is_err(),
+        "the hold waits for B's running turn, so the reserve is still waiting"
+    );
+
+    // The release cancels the waiting reserve inside its own event.
+    let released = handle.release(vec![1], None).expect("the bounded channel has room");
+    drive().await;
+
+    assert_eq!(
+        settle(released).await.expect("the release answers"),
+        Reply::Released {
+            cards: vec![1],
+            held_by: None
+        },
+        "the release's own answer, and not the reserve's"
+    );
+    let answer = reserved_of(settle(booked).await.expect("the cancelled reserve answers"));
+    assert!(
+        matches!(&answer, ReserveAnswer::Released(why) if why == "released"),
+        "the reserve waiting on the released hold is answered by its own hold: {answer:?}"
+    );
+}

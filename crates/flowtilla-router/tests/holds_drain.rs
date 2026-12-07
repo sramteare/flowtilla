@@ -173,7 +173,7 @@ fn unendable(driver: &mut Driver, replica: ReplicaId) {
 #[test]
 fn a_running_turn_holds_the_reserve_back() {
     let mut driver = driver_co();
-    let (b, b_replica) = resident(&mut driver, "B", cards(&[1]));
+    let (b, b_replica) = resident(driver.core_mut(), "B", cards(&[1]));
     let run = running(&mut driver, b);
     let effects = common::reserve(&mut driver, &[1], "seedvr2", None);
     let booked = hold_on_card(&driver, 1);
@@ -223,7 +223,7 @@ fn a_running_turn_holds_the_reserve_back() {
 #[test]
 fn a_release_during_the_holds_load_leaves_the_router_serving() {
     let mut driver = driver_co();
-    let (b, b_replica) = resident(&mut driver, "B", cards(&[1]));
+    let (b, b_replica) = resident(driver.core_mut(), "B", cards(&[1]));
     common::reserve(&mut driver, &[1], "x", None);
     let op = ended_with(&driver, b_replica, OpKind::Unload);
     let booked = hold_on_card(&driver, 1);
@@ -260,7 +260,7 @@ fn a_release_during_the_holds_load_leaves_the_router_serving() {
 #[test]
 fn a_release_during_the_holds_drain_leaves_it_released_and_never_resident() {
     let mut driver = driver_co();
-    let (b, b_replica) = resident(&mut driver, "B", cards(&[1]));
+    let (b, b_replica) = resident(driver.core_mut(), "B", cards(&[1]));
     common::reserve(&mut driver, &[1], "x", None);
     let booked = hold_on_card(&driver, 1);
     let stand_in = driver.core().holds.get(&booked).expect("the hold").model;
@@ -300,7 +300,7 @@ fn a_release_during_the_holds_drain_leaves_it_released_and_never_resident() {
 #[test]
 fn a_hold_whose_drain_cannot_end_its_model_is_released_and_shows_why() {
     let mut driver = driver_co();
-    let (b, b_replica) = resident(&mut driver, "B", cards(&[1]));
+    let (b, b_replica) = resident(driver.core_mut(), "B", cards(&[1]));
     common::reserve(&mut driver, &[1], "x", None);
     let booked = hold_on_card(&driver, 1);
     let op = ended_with(&driver, b_replica, OpKind::Unload);
@@ -348,7 +348,7 @@ fn a_hold_whose_drain_cannot_end_its_model_is_released_and_shows_why() {
 #[test]
 fn a_reserve_whose_drain_fails_at_once_answers_409_with_the_reason() {
     let mut driver = driver_co();
-    let (b, b_replica) = resident(&mut driver, "B", cards(&[1]));
+    let (b, b_replica) = resident(driver.core_mut(), "B", cards(&[1]));
     common::reserve(&mut driver, &[1], "x", None);
     let op = ended_with(&driver, b_replica, OpKind::Unload);
     driver.complete_op(
@@ -380,7 +380,7 @@ fn a_reserve_whose_drain_fails_at_once_answers_409_with_the_reason() {
 #[test]
 fn a_hold_is_released_when_an_old_it_should_end_has_no_unload() {
     let mut driver = driver_co();
-    let (b, b_replica) = resident(&mut driver, "B", cards(&[1]));
+    let (b, b_replica) = resident(driver.core_mut(), "B", cards(&[1]));
     let run = running(&mut driver, b);
     common::reserve(&mut driver, &[1], "x", None);
     let booked = hold_on_card(&driver, 1);
@@ -417,7 +417,7 @@ fn a_hold_is_released_when_an_old_it_should_end_has_no_unload() {
 #[test]
 fn a_reserve_whose_swap_meets_a_no_unload_model_answers_409() {
     let mut driver = driver_co();
-    let (b, b_replica) = resident(&mut driver, "B", cards(&[1]));
+    let (b, b_replica) = resident(driver.core_mut(), "B", cards(&[1]));
     let run = running(&mut driver, b);
     common::reserve(&mut driver, &[1], "x", None);
     unendable(&mut driver, b_replica);
@@ -447,7 +447,7 @@ fn a_reserve_whose_swap_meets_a_no_unload_model_answers_409() {
 fn a_failing_hold_ends_no_parked_copy() {
     let mut driver = driver_cache();
     let (_d, d_replica, _placements) = parked_model(&mut driver, "D", 1, HELD, &[0]);
-    let (b, b_replica) = resident(&mut driver, "B", cards(&[1]));
+    let (b, b_replica) = resident(driver.core_mut(), "B", cards(&[1]));
     let run = running(&mut driver, b);
     assert!(driver.core().cache.contains(&d_replica), "D is parked on the card");
     common::reserve(&mut driver, &[1], "x", None);
@@ -523,7 +523,7 @@ fn a_pool_replica_that_cannot_be_ended_after_the_reserve_fails_the_hold() {
 #[test]
 fn a_reserve_behind_a_turn_that_will_not_end_fails_the_hold() {
     let mut driver = driver_co();
-    let (d, d_replica) = resident(&mut driver, "D", cards(&[0]));
+    let (d, d_replica) = resident(driver.core_mut(), "D", cards(&[0]));
     let run = running(&mut driver, d);
     common::reserve(&mut driver, &[0], "x", None);
     let booked = hold_on_card(&driver, 0);
@@ -563,7 +563,7 @@ fn a_reserve_behind_a_turn_that_will_not_end_fails_the_hold() {
     // Another model is still served: the Python's `self.chat("B")[0] == 200`, which
     // at Core level is the grant - B shares no card with D, so its request goes at
     // once (T4).
-    let (b, _b_replica) = resident(&mut driver, "B", cards(&[1]));
+    let (b, _b_replica) = resident(driver.core_mut(), "B", cards(&[1]));
     let turn = driver.join(b);
     assert!(
         matches!(
@@ -640,7 +640,7 @@ fn a_reserve_over_one_card_leaves_the_pools_other_replica_parked() {
 #[test]
 fn a_reserve_whose_card_was_given_back_while_it_waited_answers_released() {
     let mut driver = driver_co();
-    let (b, b_replica) = resident(&mut driver, "B", cards(&[1]));
+    let (b, b_replica) = resident(driver.core_mut(), "B", cards(&[1]));
     let run = running(&mut driver, b);
     common::reserve(&mut driver, &[0, 1], "x", None);
     let booked = hold_on_card(&driver, 1);

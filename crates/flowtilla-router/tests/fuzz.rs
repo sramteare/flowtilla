@@ -872,7 +872,9 @@ impl Run {
                         lines.remove(0);
                     }
                 }
-                Effect::Kill { .. } | Effect::PersistRamNeeds => {}
+                // The probe the core asks for is the harness's own: `book_reserve`
+                // already feeds the `PidLiveness` the watcher reads back (R2.2 step 6).
+                Effect::Kill { .. } | Effect::PersistRamNeeds | Effect::PidProbe { .. } => {}
             }
         }
     }

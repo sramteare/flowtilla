@@ -53,6 +53,27 @@ pub const HOLD_BEAT_S: Duration = Duration::from_millis(50);
 /// Python: `HOLD_ANSWER_S = 1.0`, `serve/router.py` L43 (rule R2.5).
 pub const HOLD_ANSWER_S: Duration = Duration::from_secs(1);
 
+/// How often the actor re-reads the pids the holds carry (rules R2.3, R2.7).
+///
+/// Python: `HOLD_BEAT_S = 0.05`, `serve/router.py` L41 - "the worker's wait is
+/// bounded while a hold has a pid: a holder that exited is noticed" - which is
+/// the beat `_hold_beat` (L1317-1320) bounds the worker's wait at, and the beat
+/// R2.7's `_reap_holds` rides on every worker pass ("The worker notices within
+/// `HOLD_BEAT_S`"). The Rust actor has no worker thread to bound, so the beat is
+/// its own timer, armed at the same value while any hold carries a pid.
+pub const HOLDER_BEAT: Duration = HOLD_BEAT_S;
+
+/// The bound of one holder-pid reading (`Effect::PidProbe` and the holder beat).
+///
+/// Python: adapted: `_holder_alive` (`serve/router.py` L147-152) is a
+/// `psutil.pid_exists` syscall with no bound at all, and its `OSError` arm leaves
+/// the reservation alone; the Rust reading runs on a blocking task, so the actor
+/// arms one (M6: every wait is bounded). 500 ms is half of [`HOLD_ANSWER_S`], the
+/// reserve's own answer window: a reading that arrives after the POST answered
+/// cannot answer it, and the holder beat re-reads every [`HOLDER_BEAT`] anyway,
+/// so waiting longer than the window buys nothing.
+pub const PID_PROBE_WAIT: Duration = Duration::from_millis(500);
+
 /// How often a waiting reserve looks at its holds again.
 ///
 /// Python: the 0.05 s poll of `_await_hold`, `serve/router.py` L1068

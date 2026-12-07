@@ -53,31 +53,12 @@ use flowtilla_router::driver::Driver;
 
 mod common;
 
-use common::{cold_replica, registered_model};
+use common::{cold_replica, drive, registered_model, settle, ANSWER_WAIT};
 
 /// Watchdog of "this waiter is answered": on the paused clock an answer that
 /// comes arrives on the actor's next scheduling pass, so a waiter still waiting
 /// after this one never will.
 const HELD_WAIT: Duration = Duration::from_secs(1);
-
-/// How long [`settle`] waits before calling a routed reply lost (the watchdog
-/// `tests/actor.rs` uses under the same name).
-const ANSWER_WAIT: Duration = Duration::from_secs(60);
-
-/// Drive the runtime a few scheduling passes so everything already in a channel
-/// and every spawned effect task runs to its parked state.
-async fn drive() {
-    for _ in 0..16 {
-        tokio::task::yield_now().await;
-    }
-}
-
-/// Await a reply waiter, failing (not hanging) if the actor never answers it.
-async fn settle(waiter: ReplyWaiter) -> Result<Reply, RouterError> {
-    tokio::time::timeout(ANSWER_WAIT, waiter)
-        .await
-        .unwrap_or_else(|_| panic!("the actor never answered the waiter"))
-}
 
 /// Whether the waiter is still waiting: the Rust shape of the Python's
 /// `self.assertTrue(t.is_alive())` - held, not answered. The waiter is borrowed,
@@ -584,7 +565,8 @@ fn a_stale_opdone_is_ignored_with_a_log_and_moves_no_book() {
             | Effect::StartOp { .. }
             | Effect::Kill { .. }
             | Effect::PersistRamNeeds
-            | Effect::ReadRam) => {
+            | Effect::ReadRam
+            | Effect::PidProbe { .. }) => {
                 panic!("a stale completion answered with {other:?}, not with a log")
             }
         }

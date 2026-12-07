@@ -169,9 +169,12 @@ fn engine_events(driver: &Driver) -> Vec<String> {
                 let name = core.models.get(&model)?.name.as_str();
                 Some(event_line(engine_word(*kind)?, name))
             }
-            Effect::Reply(_) | Effect::Kill { .. } | Effect::PersistRamNeeds | Effect::ReadRam | Effect::Log { .. } => {
-                None
-            }
+            Effect::Reply(_)
+            | Effect::Kill { .. }
+            | Effect::PersistRamNeeds
+            | Effect::ReadRam
+            | Effect::PidProbe { .. }
+            | Effect::Log { .. } => None,
         })
         .collect()
 }
@@ -243,9 +246,12 @@ fn started_op(driver: &Driver) -> Option<(OpId, OpKind)> {
         .iter()
         .filter_map(|effect| match effect {
             Effect::StartOp { op, kind, .. } => Some((*op, *kind)),
-            Effect::Reply(_) | Effect::Kill { .. } | Effect::PersistRamNeeds | Effect::ReadRam | Effect::Log { .. } => {
-                None
-            }
+            Effect::Reply(_)
+            | Effect::Kill { .. }
+            | Effect::PersistRamNeeds
+            | Effect::ReadRam
+            | Effect::PidProbe { .. }
+            | Effect::Log { .. } => None,
         })
         .find(|(op, _)| core.ops.contains_key(op))
 }

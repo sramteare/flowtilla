@@ -119,7 +119,12 @@ fn ops(effects: &[Effect]) -> Vec<(ReplicaId, OpKind)> {
 fn op_of(effect: &Effect) -> Option<(ReplicaId, OpKind)> {
     match effect {
         Effect::StartOp { replica, kind, .. } => Some((*replica, *kind)),
-        Effect::Reply(_) | Effect::Kill { .. } | Effect::PersistRamNeeds | Effect::ReadRam | Effect::Log { .. } => None,
+        Effect::Reply(_)
+        | Effect::Kill { .. }
+        | Effect::PersistRamNeeds
+        | Effect::ReadRam
+        | Effect::PidProbe { .. }
+        | Effect::Log { .. } => None,
     }
 }
 
@@ -137,6 +142,7 @@ fn grant_of(effect: &Effect) -> Option<(TurnId, ReplicaId)> {
         | Effect::Kill { .. }
         | Effect::PersistRamNeeds
         | Effect::ReadRam
+        | Effect::PidProbe { .. }
         | Effect::Log { .. } => None,
     }
 }
@@ -152,6 +158,7 @@ fn fails(effects: &[Effect]) -> Vec<(TurnId, Outcome)> {
             | Effect::Kill { .. }
             | Effect::PersistRamNeeds
             | Effect::ReadRam
+            | Effect::PidProbe { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -166,9 +173,12 @@ fn logs(effects: &[Effect]) -> Vec<String> {
 fn log_of(effect: &Effect) -> Option<String> {
     match effect {
         Effect::Log { line } => Some(line.clone()),
-        Effect::Reply(_) | Effect::StartOp { .. } | Effect::Kill { .. } | Effect::PersistRamNeeds | Effect::ReadRam => {
-            None
-        }
+        Effect::Reply(_)
+        | Effect::StartOp { .. }
+        | Effect::Kill { .. }
+        | Effect::PersistRamNeeds
+        | Effect::ReadRam
+        | Effect::PidProbe { .. } => None,
     }
 }
 
@@ -735,7 +745,12 @@ fn a_swap_opening_on_a_parked_replica_carries_its_wake_credit() {
     );
     let credit = effects.iter().find_map(|effect| match effect {
         Effect::StartOp { credit_mib, .. } => Some(*credit_mib),
-        Effect::Reply(_) | Effect::Kill { .. } | Effect::PersistRamNeeds | Effect::ReadRam | Effect::Log { .. } => None,
+        Effect::Reply(_)
+        | Effect::Kill { .. }
+        | Effect::PersistRamNeeds
+        | Effect::ReadRam
+        | Effect::PidProbe { .. }
+        | Effect::Log { .. } => None,
     });
     assert_eq!(credit, Some(2048), "the load carries the wake credit");
     assert!(

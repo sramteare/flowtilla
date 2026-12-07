@@ -1012,6 +1012,7 @@ fn slot_rows(driver: &mut Driver) -> Vec<flowtilla_router::core::types::SlotTarg
             | Effect::Kill { .. }
             | Effect::PersistRamNeeds
             | Effect::ReadRam
+            | Effect::PidProbe { .. }
             | Effect::Log { .. } => None,
         })
         .unwrap_or_default()

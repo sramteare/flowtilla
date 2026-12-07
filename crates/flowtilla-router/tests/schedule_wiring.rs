@@ -105,7 +105,12 @@ fn sample(driver: &mut Driver, cards: &[Sample]) {
 fn load_op(effects: &[Effect]) -> Option<(OpId, ReplicaId)> {
     effects.iter().find_map(|effect| match effect {
         Effect::StartOp { op, replica, kind, .. } => (*kind == OpKind::Load).then_some((*op, *replica)),
-        Effect::Reply(_) | Effect::Kill { .. } | Effect::PersistRamNeeds | Effect::ReadRam | Effect::Log { .. } => None,
+        Effect::Reply(_)
+        | Effect::Kill { .. }
+        | Effect::PersistRamNeeds
+        | Effect::ReadRam
+        | Effect::PidProbe { .. }
+        | Effect::Log { .. } => None,
     })
 }
 
