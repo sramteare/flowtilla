@@ -16,9 +16,11 @@ use std::time::Instant;
 use crate::core::state::Core;
 use crate::core::transitions::replica_generation;
 use crate::core::types::{
-    Effect, Generation, Join, ModelId, Outcome, ReplicaId, ReplicaState, Reply, Turn, TurnId, TurnKind, TurnState,
+    Effect, Generation, Join, ModelId, Outcome, ReplicaId, ReplicaState, Reply, SessionKey, Turn, TurnId, TurnKind,
+    TurnState,
 };
 use crate::schedule::coresident;
+use crate::schedule::pool;
 
 /// The turn a `Join` takes (T1): its model, what it is for and whether it
 /// counts, in the state the rule puts it.
@@ -64,7 +66,8 @@ pub(crate) fn admit(core: &Core, model: ModelId) -> bool {
 /// holds.
 ///
 /// Rule T7, `docs/design-rules-scheduling.md` §1. Rule P2's pool replica choice
-/// is task 5d's, so a pool turn goes to its primary until then. The grant also
+/// (`crate::schedule::pool`) runs first for a generation turn of a pool, and a
+/// non-generation one keeps the primary (T7). The grant also
 /// stamps the model's `last_request_at` (rule F10 reads it for the idle bound)
 /// and clears a refused idle sleep's `sleep_refused_at` (F10: the next request
 /// re-bases the idle bound, so a refusal stands no further), and counts a
@@ -73,11 +76,17 @@ pub(crate) fn admit(core: &Core, model: ModelId) -> bool {
 /// where the model has no resident engine, which is a model that has not
 /// loaded (T12).
 pub(crate) fn grant(core: &mut Core, turn: TurnId, now: Instant) -> Option<Effect> {
-    let (model, holds, own_generation) = {
+    let (model, holds, own_generation, session, prefix) = {
         let entry = core.turns.get(&turn)?;
-        (entry.model, entry.holds, entry.own_generation)
+        (
+            entry.model,
+            entry.holds,
+            entry.own_generation,
+            entry.session,
+            entry.prefix.clone(),
+        )
     };
-    let (replica, generation) = grantable_replica(core, model)?;
+    let (replica, generation) = grantable_replica(core, model, own_generation, session, &prefix)?;
     if let Some(entry) = core.turns.get_mut(&turn) {
         entry.state = TurnState::Running { replica, generation };
     }
@@ -85,19 +94,48 @@ pub(crate) fn grant(core: &mut Core, turn: TurnId, now: Instant) -> Option<Effec
     core.running += held;
     *core.running_by.entry(model).or_default() += held;
     if own_generation {
+        // P2 step 4: the session's replica, or the prefix, is remembered on the
+        // replica this turn went to - before step 5's counter moves, as the
+        // Python orders them (`serve/router.py` L1256-1267).
+        if pool::is_pool(core, model) {
+            pool::remember(core, model, session, &prefix, replica);
+        }
         *core.in_flight.entry(replica).or_default() += 1;
     }
     if let Some(entry) = core.models.get_mut(&model) {
         entry.last_request_at = Some(now);
         entry.sleep_refused_at = None;
     }
+    // F8: a preload's own answer is the `Reply::Preloaded` its command took, and
+    // this `Reply::Granted` is the second one it gets when the batch serves it -
+    // `grant_batch` and `admit_residents` read a `None` from here as "no resident
+    // engine, stay queued", so a preload turn is answered like any other.
     Some(Effect::Reply(Reply::Granted { turn, replica }))
 }
 
 /// The engine a grant goes to (T7, P1): the model's first one that is resident,
-/// with the generation it is at, so the grant never names a stale one.
-fn grantable_replica(core: &Core, model: ModelId) -> Option<(ReplicaId, Generation)> {
+/// with the generation it is at, so the grant never names a stale one. A
+/// generation turn of a pool goes where P2 says instead (rule P2), and every
+/// other turn - a preload, a hold's drain, a request with no generation of its
+/// own - keeps the primary, as T7 requires.
+fn grantable_replica(
+    core: &Core,
+    model: ModelId,
+    own_generation: bool,
+    session: Option<SessionKey>,
+    prefix: &str,
+) -> Option<(ReplicaId, Generation)> {
     let entry = core.models.get(&model)?;
+    if own_generation && pool::is_pool(core, model) {
+        if let Some(replica) = pool::pick(core, model, session, prefix) {
+            let state = &core.replicas.get(&replica)?.state;
+            if matches!(state, ReplicaState::Resident { .. }) {
+                if let Some(generation) = replica_generation(state) {
+                    return Some((replica, generation));
+                }
+            }
+        }
+    }
     entry.replicas.iter().find_map(|replica| {
         let state = &core.replicas.get(replica)?.state;
         if !matches!(state, ReplicaState::Resident { .. }) {
