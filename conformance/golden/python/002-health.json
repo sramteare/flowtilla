@@ -1,0 +1,22 @@
+{
+  "steps": [
+    {
+      "body": {
+        "api_key": false,
+        "images": false,
+        "loaded": true,
+        "loading": false,
+        "max_context": 32768,
+        "model": "basalt",
+        "percent": "<masked>",
+        "service": "basalt",
+        "status": "ok",
+        "swap": null
+      },
+      "headers": {
+        "content-type": "application/json"
+      },
+      "status": 200
+    }
+  ]
+}

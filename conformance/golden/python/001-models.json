@@ -1,0 +1,59 @@
+{
+  "steps": [
+    {
+      "body": {
+        "data": [
+          {
+            "architecture": {
+              "input_modalities": [
+                "text"
+              ],
+              "output_modalities": [
+                "text"
+              ]
+            },
+            "asleep": false,
+            "created": "<masked>",
+            "id": "basalt",
+            "meta": {
+              "n_ctx": 32768
+            },
+            "object": "model",
+            "owned_by": "basalt",
+            "status": {
+              "value": "loaded"
+            }
+          }
+        ],
+        "models": [
+          {
+            "architecture": {
+              "input_modalities": [
+                "text"
+              ],
+              "output_modalities": [
+                "text"
+              ]
+            },
+            "asleep": false,
+            "created": "<masked>",
+            "id": "basalt",
+            "meta": {
+              "n_ctx": 32768
+            },
+            "object": "model",
+            "owned_by": "basalt",
+            "status": {
+              "value": "loaded"
+            }
+          }
+        ],
+        "object": "list"
+      },
+      "headers": {
+        "content-type": "application/json"
+      },
+      "status": 200
+    }
+  ]
+}

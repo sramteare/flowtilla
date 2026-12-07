@@ -1,0 +1,66 @@
+{
+  "steps": [
+    {
+      "body": {
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "message": {
+              "content": "Second answer.",
+              "reasoning_content": "First answer.\n",
+              "role": "assistant"
+            }
+          }
+        ],
+        "created": "<masked>",
+        "id": "<id:1>",
+        "model": "basalt",
+        "object": "chat.completion",
+        "usage": {
+          "completion_tokens": 39,
+          "prompt_tokens": 249,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "total_tokens": 288
+        }
+      },
+      "headers": {
+        "content-type": "application/json"
+      },
+      "status": 200
+    },
+    {
+      "body": {
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "message": {
+              "content": "Second answer.",
+              "reasoning_content": "Second answer.\n",
+              "role": "assistant"
+            }
+          }
+        ],
+        "created": "<masked>",
+        "id": "<id:2>",
+        "model": "basalt",
+        "object": "chat.completion",
+        "usage": {
+          "completion_tokens": 40,
+          "prompt_tokens": 250,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "total_tokens": 290
+        }
+      },
+      "headers": {
+        "content-type": "application/json"
+      },
+      "status": 200
+    }
+  ]
+}

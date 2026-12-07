@@ -1,0 +1,11 @@
+{
+  "name": "031-completions-stream",
+  "steps": [
+    {
+      "method": "POST",
+      "path": "/v1/completions",
+      "headers": {"content-type": "application/json"},
+      "body": {"model": "basalt", "prompt": "Once", "stream": true}
+    }
+  ]
+}

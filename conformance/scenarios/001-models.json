@@ -1,0 +1,6 @@
+{
+  "name": "001-models",
+  "steps": [
+    {"method": "GET", "path": "/v1/models"}
+  ]
+}

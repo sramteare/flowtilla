@@ -1,0 +1,11 @@
+{
+  "name": "040-tokenize",
+  "steps": [
+    {
+      "method": "POST",
+      "path": "/tokenize",
+      "headers": {"content-type": "application/json"},
+      "body": {"content": "hello"}
+    }
+  ]
+}

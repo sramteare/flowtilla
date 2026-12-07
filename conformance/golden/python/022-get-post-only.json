@@ -1,0 +1,17 @@
+{
+  "steps": [
+    {
+      "body": {
+        "error": {
+          "message": "/v1/chat/completions answers a POST, not a GET",
+          "type": "invalid_request_error"
+        }
+      },
+      "headers": {
+        "allow": "POST",
+        "content-type": "application/json"
+      },
+      "status": 405
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+[package]
+name = "basalt-engine"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+basalt-pyfmt = { path = "../basalt-pyfmt" }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[dev-dependencies]

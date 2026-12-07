@@ -1,0 +1,6 @@
+{
+  "name": "002-health",
+  "steps": [
+    {"method": "GET", "path": "/health"}
+  ]
+}

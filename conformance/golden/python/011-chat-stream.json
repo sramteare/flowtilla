@@ -1,0 +1,871 @@
+{
+  "steps": [
+    {
+      "body": [
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "content": "",
+                  "role": "assistant"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "reasoning_content": "T"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "reasoning_content": "h"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "reasoning_content": "i"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "reasoning_content": "n"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "reasoning_content": "k"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "reasoning_content": "i"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "reasoning_content": "n"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "reasoning_content": "g"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "reasoning_content": " "
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "reasoning_content": "a"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "reasoning_content": "b"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "reasoning_content": "o"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "reasoning_content": "u"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "reasoning_content": "t"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "reasoning_content": " "
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "reasoning_content": "i"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "reasoning_content": "t"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "reasoning_content": "."
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "content": "H"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "content": "e"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "content": "l"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "content": "l"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "content": "o"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "content": " "
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "content": "f"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "content": "r"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "content": "o"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "content": "m"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "content": " "
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "content": "t"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "content": "h"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "content": "e"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "content": " "
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "content": "m"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "content": "o"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "content": "c"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "content": "k"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "content": " "
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "content": "e"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "content": "n"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "content": "g"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "content": "i"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "content": "n"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "content": "e"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "content": "."
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {},
+                "finish_reason": "stop",
+                "index": 0
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "chat.completion.chunk",
+            "usage": {
+              "completion_tokens": 56,
+              "prompt_tokens": 246,
+              "prompt_tokens_details": {
+                "cached_tokens": 0
+              },
+              "total_tokens": 302
+            }
+          },
+          "event": null
+        },
+        {
+          "data": "[DONE]",
+          "event": null
+        }
+      ],
+      "headers": {
+        "cache-control": "no-cache",
+        "content-type": "text/event-stream",
+        "x-accel-buffering": "no"
+      },
+      "status": 200
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+[package]
+name = "basalt-models"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+basalt-pyfmt = { path = "../basalt-pyfmt" }
+minijinja = { version = "2", features = [
+    "adjacent_loop_items",
+    "builtins",
+    "loop_controls",
+    "macros",
+    "multi_template",
+    "preserve_order",
+    "std_collections",
+] }
+minijinja-contrib = { version = "2", features = ["pycompat"] }
+# preserve_order keeps JSON object key order, which Python dicts (and therefore jinja2) keep.
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
+
+[lib]
+name = "basalt_models"
+path = "src/lib.rs"

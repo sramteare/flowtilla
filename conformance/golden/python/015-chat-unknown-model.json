@@ -1,0 +1,35 @@
+{
+  "steps": [
+    {
+      "body": {
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "message": {
+              "content": "Hello from the mock engine.",
+              "reasoning_content": "Thinking about it.",
+              "role": "assistant"
+            }
+          }
+        ],
+        "created": "<masked>",
+        "id": "<id:1>",
+        "model": "basalt",
+        "object": "chat.completion",
+        "usage": {
+          "completion_tokens": 56,
+          "prompt_tokens": 246,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "total_tokens": 302
+        }
+      },
+      "headers": {
+        "content-type": "application/json"
+      },
+      "status": 200
+    }
+  ]
+}

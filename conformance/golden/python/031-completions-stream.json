@@ -1,0 +1,920 @@
+{
+  "steps": [
+    {
+      "body": [
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "T"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "h"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "i"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "n"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "k"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "i"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "n"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "g"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": " "
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "a"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "b"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "o"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "u"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "t"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": " "
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "i"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "t"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "."
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "<"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "/"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "t"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "h"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "i"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "n"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "k"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": ">"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "\n"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "\n"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "H"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "e"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "l"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "l"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "o"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": " "
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "f"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "r"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "o"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "m"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": " "
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "t"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "h"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "e"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": " "
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "m"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "o"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "c"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "k"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": " "
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "e"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "n"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "g"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "i"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "n"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "e"
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": null,
+                "index": 0,
+                "text": "."
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk"
+          },
+          "event": null
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "finish_reason": "stop",
+                "index": 0,
+                "stop_reason": null,
+                "text": ""
+              }
+            ],
+            "created": "<masked>",
+            "id": "<id:1>",
+            "model": "basalt",
+            "object": "text_completion.chunk",
+            "usage": {
+              "completion_tokens": 55,
+              "prompt_tokens": 4,
+              "total_tokens": 59
+            }
+          },
+          "event": null
+        },
+        {
+          "data": "[DONE]",
+          "event": null
+        }
+      ],
+      "headers": {
+        "cache-control": "no-cache",
+        "content-type": "text/event-stream",
+        "x-accel-buffering": "no"
+      },
+      "status": 200
+    }
+  ]
+}

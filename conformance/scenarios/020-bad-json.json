@@ -1,0 +1,11 @@
+{
+  "name": "020-bad-json",
+  "steps": [
+    {
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "headers": {"content-type": "application/json"},
+      "raw_body": "{not json"
+    }
+  ]
+}

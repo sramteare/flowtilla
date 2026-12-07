@@ -1,0 +1,35 @@
+{
+  "steps": [
+    {
+      "body": {
+        "choices": [
+          {
+            "finish_reason": "length",
+            "index": 0,
+            "message": {
+              "content": null,
+              "reasoning_content": "Think",
+              "role": "assistant"
+            }
+          }
+        ],
+        "created": "<masked>",
+        "id": "<id:1>",
+        "model": "basalt",
+        "object": "chat.completion",
+        "usage": {
+          "completion_tokens": 5,
+          "prompt_tokens": 246,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "total_tokens": 251
+        }
+      },
+      "headers": {
+        "content-type": "application/json"
+      },
+      "status": 200
+    }
+  ]
+}

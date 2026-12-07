@@ -1,0 +1,6 @@
+{
+  "name": "022-get-post-only",
+  "steps": [
+    {"method": "GET", "path": "/v1/chat/completions"}
+  ]
+}

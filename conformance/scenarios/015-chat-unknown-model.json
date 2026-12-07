@@ -1,0 +1,11 @@
+{
+  "name": "015-chat-unknown-model",
+  "steps": [
+    {
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "headers": {"content-type": "application/json"},
+      "body": {"model": "no-such-model", "messages": [{"role": "user", "content": "hi"}]}
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "name": "010-chat",
+  "steps": [
+    {
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "headers": {"content-type": "application/json"},
+      "body": {"model": "basalt", "messages": [{"role": "user", "content": "hi"}]}
+    }
+  ]
+}

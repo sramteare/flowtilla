@@ -1,0 +1,18 @@
+{
+  "name": "014-chat-script",
+  "server_args": ["--script", "First answer.", "--script", "Second answer."],
+  "steps": [
+    {
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "headers": {"content-type": "application/json"},
+      "body": {"model": "basalt", "messages": [{"role": "user", "content": "first"}]}
+    },
+    {
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "headers": {"content-type": "application/json"},
+      "body": {"model": "basalt", "messages": [{"role": "user", "content": "second"}]}
+    }
+  ]
+}

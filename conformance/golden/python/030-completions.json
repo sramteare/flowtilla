@@ -1,0 +1,29 @@
+{
+  "steps": [
+    {
+      "body": {
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "stop_reason": null,
+            "text": "Thinking about it.</think>\n\nHello from the mock engine."
+          }
+        ],
+        "created": "<masked>",
+        "id": "<id:1>",
+        "model": "basalt",
+        "object": "text_completion",
+        "usage": {
+          "completion_tokens": 55,
+          "prompt_tokens": 4,
+          "total_tokens": 59
+        }
+      },
+      "headers": {
+        "content-type": "application/json"
+      },
+      "status": 200
+    }
+  ]
+}

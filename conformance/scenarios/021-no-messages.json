@@ -1,0 +1,11 @@
+{
+  "name": "021-no-messages",
+  "steps": [
+    {
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "headers": {"content-type": "application/json"},
+      "body": {"model": "basalt"}
+    }
+  ]
+}

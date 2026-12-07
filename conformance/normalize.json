@@ -1,0 +1,22 @@
+{
+  "id_patterns": [
+    "^chatcmpl-[0-9a-f]+$",
+    "^cmpl-[0-9a-f]+$",
+    "^msg_[0-9A-Za-z]+$",
+    "^resp_[0-9A-Za-z]+$",
+    "^call_[0-9A-Za-z]+$",
+    "^toolu_[0-9A-Za-z]+$",
+    "^req_[0-9A-Za-z]+$"
+  ],
+  "mask_keys": [
+    "created",
+    "created_at",
+    "timings",
+    "started",
+    "uptime_s",
+    "last_request_at",
+    "last_timings",
+    "machine",
+    "percent"
+  ]
+}

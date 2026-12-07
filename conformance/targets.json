@@ -1,0 +1,28 @@
+{
+  "python": {
+    "cmd": [
+      "${BASALT_REF}/.venv/bin/python",
+      "-m",
+      "serve.server",
+      "--mock-engine",
+      "--port",
+      "{port}",
+      "--tokenizer",
+      "/nonexistent-tokenizer",
+      "{args}"
+    ],
+    "cwd": "${BASALT_REF}",
+    "env": {}
+  },
+  "rust": {
+    "cmd": [
+      "target/debug/basalt-serve",
+      "--mock-engine",
+      "--port",
+      "{port}",
+      "{args}"
+    ],
+    "cwd": ".",
+    "env": {}
+  }
+}
