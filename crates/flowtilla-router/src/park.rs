@@ -105,8 +105,11 @@ pub(crate) fn arm(core: &mut Core, at: Instant) {
     core.next_deadline = Some(core.next_deadline.map_or(at, |now_at| now_at.min(at)));
 }
 
-/// A park, an evict or a wake finished (rules S7, R3.2, R3.3, R3.4): the op's
-/// kind picks the answer, as [`crate::core::dispatch`] routes it here.
+/// A park or an evict finished (rules S7, R3.2, R3.4): the op's kind picks the
+/// answer, as [`crate::core::dispatch`] routes it here. `dispatch` also routes
+/// `OpKind::Wake` here, but no `OpKind::Wake` op is ever opened - the swap wakes a
+/// parked replica with a `Load` under `LoadKind::Wake` (S1 step 3, rule R3.3) - so
+/// that arm answers nothing (task A9).
 ///
 /// The cache books take the answer, a busy park is retried until
 /// `PARK_BUSY_WAIT_S` and then the replica is ended instead, and a park that
@@ -122,10 +125,13 @@ pub fn on_op_done(core: &mut Core, op: OpId, result: Result<OpResult, Outcome>, 
     match kind {
         OpKind::Park => old::answered(core, op, result, now, &mut effects),
         OpKind::Evict => evict::answered(core, op, result, now, &mut effects),
-        OpKind::Wake => wake::answered(core, op, &result, now, &mut effects),
-        // The other kinds are the other owners' completions; `dispatch` never
-        // routes them here.
-        OpKind::Load | OpKind::Unload | OpKind::Sleep | OpKind::WakeFromSleep => {}
+        // The other kinds answer nothing here. `Load`/`Unload` belong to
+        // `schedule` and `Sleep`/`WakeFromSleep` to `sleep`, and `dispatch` routes
+        // them there; `OpKind::Wake` is the one kind `dispatch` does route here,
+        // but no `OpKind::Wake` op is ever opened - a parked replica is woken by a
+        // `Load` under `LoadKind::Wake` (S1 step 3) - so it has no answer to fold
+        // either (task A9).
+        OpKind::Load | OpKind::Unload | OpKind::Wake | OpKind::Sleep | OpKind::WakeFromSleep => {}
     }
     effects
 }
