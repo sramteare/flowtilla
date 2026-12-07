@@ -318,9 +318,12 @@ dependencies = [
 name = "flowtilla-engine"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "flowtilla-config",
+ "flowtilla-models",
  "http-body-util",
  "hyper",
+ "hyper-util",
  "rustix",
  "serde_json",
  "tokio",
@@ -349,6 +352,7 @@ dependencies = [
  "flowtilla-config",
  "flowtilla-engine",
  "flowtilla-hw",
+ "flowtilla-router",
  "serde_json",
  "sha2",
  "tokio",

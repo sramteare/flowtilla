@@ -14,6 +14,12 @@ of the Basalt repository at the commit named in each generated file's header.
   `self.last` for each BDONE line, from one fixed `prior_last`.
 - `gen_wire_goldens.py` — the generator.
 
+In `sampling_keys.json`, each case's `typed` is the fed dict (after the `_logit_bias`
+conversion) in key order, each value tagged: `bool`, `int` (decimal text), `float`
+(Python `repr` text), `str`, `null`, `map` (a list of `[key, value]` pairs), `list`;
+`_grammar` is `["json", compact json.dumps text with ensure_ascii=False]`, which is what
+the Rust side receives as `GenRequest.grammar`.
+
 Regenerate (from the repo root):
 
     BASALT/.venv/bin/python -I \

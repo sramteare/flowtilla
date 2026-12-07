@@ -7,7 +7,7 @@
 //! request bytes a socket client sends, less hyper's own framing; the bound
 //! listener still serves real connections for a live client.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -19,14 +19,18 @@ use axum::Router;
 use flowtilla_engine::backend::{Generation as EngineGeneration, LaunchSpec, SpawnReport, Spawned};
 use flowtilla_engine::fake::FakeBackend;
 use flowtilla_hw::hardware::{CardReading, Snapshot};
-use flowtilla_router::actor::{Hooks, RegistryCtl, ReplicaBackend, Router as RouterActor, RouterHandle};
-use flowtilla_router::core::state::{Config, Core, Model, Replica};
-use flowtilla_router::core::types::{Generation, ModelId, Need, ReplicaId, ReplicaState};
-use flowtilla_router::registry::{Registry, SlotEntry};
+use flowtilla_router::api::{
+    Config, Generation, Hooks, ModelId, RegistryCtl, ReplicaBackend, ReplicaId, RouterHandle, Setup, SlotEntry,
+};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
 use crate::routes::{app, ServerConfig};
+
+/// The pid base the test's resident replicas carry: the fake engine's pid,
+/// `TEST_PID_BASE + card`, unique per replica and never a real process (the
+/// state a finished load leaves behind names the process it started).
+const TEST_PID_BASE: u32 = 10_000;
 
 /// A fake engine for [`TestServer`]: the `flowtilla_engine::fake::FakeBackend`
 /// behind the actor's object seam.
@@ -91,18 +95,13 @@ impl TestServer {
         backends: Vec<Arc<dyn ReplicaBackend>>,
         adjust: impl FnOnce(&mut ServerConfig),
     ) -> Result<Self, String> {
-        let (mut cfg, mut core) = configured(adjust);
+        let (mut cfg, mut setup) = configured(adjust);
         let mut entries: Vec<(ModelId, String)> = Vec::new();
         let mut map: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>> = BTreeMap::new();
         let mut raised: Vec<(String, Arc<dyn ReplicaBackend>, Generation)> = Vec::new();
         for (index, name) in models.iter().enumerate() {
-            let model = core.next_model();
-            let generation = core.next_generation();
-            let replica = resident(&mut core, model, index, generation);
-            core.models
-                .insert(model, Model::new((*name).to_string(), vec![replica], Vec::new()));
-            core.residents.push(model);
-            core.current = Some(model);
+            let card = u32::try_from(index).unwrap_or_default();
+            let (model, replica, generation) = setup.resident(name, card, TEST_PID_BASE + card);
             entries.push((model, (*name).to_string()));
             if let Some(backend) = backends.get(index).map(Arc::clone) {
                 raised.push(((*name).to_string(), Arc::clone(&backend), generation));
@@ -110,7 +109,7 @@ impl TestServer {
             }
         }
         cfg.models = entries;
-        let handle = RouterActor::spawn(core, map, None, Hooks::logging());
+        let handle = setup.spawn(map, None, Hooks::logging());
         handle
             .hw(machine_snapshot(cfg.card_count))
             .map_err(|err| err.to_string())?;
@@ -147,31 +146,19 @@ impl TestServer {
         backends: Vec<Arc<dyn ReplicaBackend>>,
         adjust: impl FnOnce(&mut ServerConfig),
     ) -> Result<Self, String> {
-        let (mut cfg, mut core) = configured(adjust);
+        let (mut cfg, mut setup) = configured(adjust);
         let mut entries: Vec<(ModelId, String)> = Vec::new();
         let mut map: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>> = BTreeMap::new();
         for (index, name) in models.iter().enumerate() {
-            let model = core.next_model();
-            let replica = core.next_replica();
-            core.replicas.insert(
-                replica,
-                Replica {
-                    model,
-                    state: ReplicaState::Cold,
-                    ram_need: Need::Unmeasured,
-                    size_bytes: None,
-                    cards: Some(BTreeSet::from([u32::try_from(index).unwrap_or_default()])),
-                },
-            );
-            core.models
-                .insert(model, Model::new((*name).to_string(), vec![replica], Vec::new()));
+            let card = u32::try_from(index).unwrap_or_default();
+            let (model, replica) = setup.model(name, card, Vec::new());
             entries.push((model, (*name).to_string()));
             if let Some(backend) = backends.get(index).map(Arc::clone) {
                 map.insert(replica, backend);
             }
         }
         cfg.models = entries;
-        let handle = RouterActor::spawn(core, map, None, Hooks::logging());
+        let handle = setup.spawn(map, None, Hooks::logging());
         handle
             .hw(machine_snapshot(cfg.card_count))
             .map_err(|err| err.to_string())?;
@@ -206,27 +193,16 @@ impl TestServer {
         backends: Vec<Arc<dyn ReplicaBackend>>,
         adjust: impl FnOnce(&mut ServerConfig),
     ) -> Result<Self, String> {
-        let (mut cfg, mut core) = configured(adjust);
-        let model = core.next_model();
-        let mut replicas = Vec::new();
+        let (mut cfg, mut setup) = configured(adjust);
+        let (model, stands) = setup.pool(name, backends.len(), TEST_PID_BASE);
         let mut map: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>> = BTreeMap::new();
         let mut raised: Vec<(String, Arc<dyn ReplicaBackend>, Generation)> = Vec::new();
-        for (index, backend) in backends.iter().enumerate() {
-            let generation = core.next_generation();
-            let replica = resident(&mut core, model, index, generation);
-            replicas.push(replica);
+        for ((replica, generation), backend) in stands.into_iter().zip(backends.iter()) {
             raised.push((name.to_string(), Arc::clone(backend), generation));
             map.insert(replica, Arc::clone(backend));
         }
-        let mut entry = Model::new(name.to_string(), replicas, Vec::new());
-        // P1: a model with more than one replica is a pool, and `pool::is_pool`
-        // reads this flag - without it the session books are never consulted.
-        entry.pool = true;
-        core.models.insert(model, entry);
-        core.residents.push(model);
-        core.current = Some(model);
         cfg.models = vec![(model, name.to_string())];
-        let handle = RouterActor::spawn(core, map, None, Hooks::logging());
+        let handle = setup.spawn(map, None, Hooks::logging());
         handle
             .hw(machine_snapshot(cfg.card_count))
             .map_err(|err| err.to_string())?;
@@ -298,14 +274,11 @@ impl TestServer {
     pub async fn start_startup(slots: &[(&str, &str)], adjust: impl FnOnce(&mut ServerConfig)) -> Result<Self, String> {
         let mut cfg = Self::base_config();
         adjust(&mut cfg);
-        let core = Core::new(Config {
+        let mut setup = Setup::new(Config {
             co_resident: cfg.co_resident,
             ..Config::default()
         });
-        let registry = Registry::new(
-            core.ids(),
-            slots.iter().map(|(alias, file)| SlotEntry::new(*alias, *file, 4096)),
-        );
+        let registry = setup.startup(slots.iter().map(|(alias, file)| SlotEntry::new(*alias, *file, 4096)));
         // `/v1/models` lists the slots by their configured names while they
         // still start; the id behind each name is the registry's reserved one,
         // which is also the id the model gets in the `Core` when it registers.
@@ -314,7 +287,7 @@ impl TestServer {
             .iter()
             .map(|slot| (slot.model, slot.name.clone()))
             .collect();
-        let handle = RouterActor::spawn_with_registry(core, Some(registry), BTreeMap::new(), None, Hooks::logging());
+        let handle = setup.spawn_with_registry(registry, BTreeMap::new(), None, Hooks::logging());
         handle
             .hw(machine_snapshot(cfg.card_count))
             .map_err(|err| err.to_string())?;
@@ -465,9 +438,10 @@ impl TestServer {
 }
 
 /// The config every test server starts from with `adjust`'s changes, and the
-/// `Core` built from it: the fixed `/slots` row the read routes serve, and the
-/// co-residency the config asks for.
-fn configured(adjust: impl FnOnce(&mut ServerConfig)) -> (ServerConfig, Core) {
+/// router state built from it through the router's public API (closing task
+/// C1): the fixed `/slots` row the read routes serve, and the co-residency
+/// the config asks for.
+fn configured(adjust: impl FnOnce(&mut ServerConfig)) -> (ServerConfig, Setup) {
     let fake_rows: crate::routes::SlotRows = Arc::new(|_replica| {
         vec![json!({
             "id": 0, "n_ctx": 4096, "state": "idle", "model": Value::Null, "is_processing": false,
@@ -478,34 +452,11 @@ fn configured(adjust: impl FnOnce(&mut ServerConfig)) -> (ServerConfig, Core) {
         ..TestServer::base_config()
     };
     adjust(&mut cfg);
-    let core = Core::new(Config {
+    let setup = Setup::new(Config {
         co_resident: cfg.co_resident,
         ..Config::default()
     });
-    (cfg, core)
-}
-
-/// One resident replica of `model`: on card `index`, under `generation`, with a
-/// pid of its own. The state a finished load leaves behind (T13 step 9).
-fn resident(core: &mut Core, model: ModelId, index: usize, generation: Generation) -> ReplicaId {
-    let replica = core.next_replica();
-    core.replicas.insert(
-        replica,
-        Replica {
-            model,
-            state: ReplicaState::Resident {
-                placement: None,
-                generation,
-                pid: Some(10_000 + u32::try_from(index).unwrap_or_default()),
-                draining: None,
-                drain_deadline: None,
-            },
-            ram_need: Need::Unmeasured,
-            size_bytes: None,
-            cards: Some(BTreeSet::from([u32::try_from(index).unwrap_or_default()])),
-        },
-    );
-    replica
+    (cfg, setup)
 }
 
 /// A reading of a `card_count`-card machine: the `/v1/cards` rows and the

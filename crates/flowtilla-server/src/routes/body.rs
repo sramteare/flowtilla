@@ -7,8 +7,7 @@ use axum::extract::Request;
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use flowtilla_api::errors::{retry_after_secs, status_and_body};
-use flowtilla_router::actor::{ReplyWaiter, RouterError};
-use flowtilla_router::core::types::{Card, Reply};
+use flowtilla_router::api::{Card, Reply, ReplyWaiter, RouterError};
 
 use super::Shared;
 
@@ -186,7 +185,7 @@ pub(crate) fn refusal_answer(status: StatusCode, body: &str, retry_after: Option
 /// [`status_and_body`], and the `Retry-After` of [`retry_after_secs`] where a
 /// refusal carries one - the RAM refusal's 503 asks for a retry (rule R4.10),
 /// every other answers bare (`serve/handler.py` 845-853).
-pub(crate) fn outcome_response(outcome: &flowtilla_router::core::types::Outcome) -> Response {
+pub(crate) fn outcome_response(outcome: &flowtilla_router::api::Outcome) -> Response {
     let (code, body) = status_and_body(outcome);
     let status = StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     refusal_answer(status, &body, retry_after_secs(outcome))
