@@ -1,7 +1,8 @@
 # Flowtilla: plan
 
 Status 2026-12-07: the phase-1 code is on the local `phase1` branch. Phase 1 closes when the tasks in §6
-("Phase-1 closing tasks") are done. The plan was checked by four reviewers before any code (§13) and reviewed again
+("Phase-1 closing tasks") are done; phase-2 tasks do not wait for that: one ready queue runs across the phases, and
+each task waits only for its own `depends` (§6 "Ready queue"). The plan was checked by four reviewers before any code (§13) and reviewed again
 after phase 1 (§14).
 
 Flowtilla is an engine-agnostic, multi-GPU inference router and API server. It places models of any engine on GPUs,
@@ -275,8 +276,9 @@ Model per task (§8): batch tasks alternate between the two Qwen models by kind 
 
 ### Phase-1 closing tasks
 
-From the plan review of 2026-12-07 (§14, items A and C). **Phase 1 closes when every task below is done**, not
-before; phase 2 work starts after that. Line numbers are at f16bb81.
+From the plan review of 2026-12-07 (§14, items A and C). **Phase 1 closes when every task below is done.** Phase-2
+work does not wait for that (user, 2026-12-07: "execute in parallel with all the work that are not dependent on
+anything and then down as the dependencies are complete"): see "Ready queue" below. Line numbers are at f16bb81.
 
 | id | task | owner | done when |
 | --- | --- | --- | --- |
@@ -298,6 +300,29 @@ before; phase 2 work starts after that. Line numbers are at f16bb81.
 | C6 | REQUIRED GATE before phase 2 (user, 2026-12-07). The file-ownership gate: a `tools/check.sh` step reads `tools/owners.toml` and fails when a branch's diff against its merge base touches files its task does not own; only the integrator may touch the shared files (`Cargo.lock`, `tools/deps-allowed.toml`, the layer tables). Phase-2 workers depend on it | Qwen3.8 | the step fails on a planted out-of-ownership edit and on a worker edit to `Cargo.lock`; passes on the integrator's branch |
 
 The miri, loom and fuzz wiring of §7.11 (B3) may ride with C4 or come early in phase 2.
+
+### Ready queue (user, 2026-12-07)
+
+One queue across phases 1 and 2. A task starts as soon as every task in its `depends` column (and in the table below)
+is merged into `phase1` and none of its owned files overlaps a running task's (`tools/owners.toml`). The rule "phase 2
+waits for phase 1 to close" is replaced by: each task waits for its own depends, and C1, C5 and C6 block only the lane
+tasks that touch router, api or server internals. Concurrency (§8a): at most 6 opencode runs machine-wide; while the
+two lane workers run, the integrator keeps at most 4 of its own.
+
+Closing tasks that block phase-2 tasks (the closing tasks not listed block nothing in phase 2):
+
+| closing task | blocks | why |
+| --- | --- | --- |
+| A10 | P0a | file overlap: A10 adds `Backend::vram` to `engine/backend.rs`, which P0a freezes; P0a starts when A10 merges |
+| C1 (narrow router API) | LC1, LC2, LC5 | they reach the router from server and api; they build on the public API, not internals |
+| C3 (done) | LC1 | LC1 grows the translation C3 moved into flowtilla-api |
+| C5 (api and server layer tables) | LC1, LC2, LC5 | the routes they add are checked against the server and api layer tables |
+| C6 (ownership gate) | the first merge of any lane branch (not its start) | workers branch freely; a lane branch merges only through the ownership gate |
+
+Not blocked by any closing task, so ready now: P0b; lane-a's test-data prep (wire goldens, DONE/BDONE transcripts,
+the Qwen4-35B-A3B tokenizer and encoding corpora); lane-bc's LC3 and its generic-adapter fixtures (scripted HTTP fake,
+recorded payloads marked "unverified" until a GPU window records real ones). P0a follows A10; P1, LA1, LA5, LA6, LB3
+follow P0a; LA2 and LB1 follow P0b.
 
 ### Phase-2 task table (proposed)
 
