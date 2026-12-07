@@ -4,13 +4,16 @@
 #![allow(clippy::doc_markdown, clippy::expect_used, clippy::unwrap_used)]
 
 use flowtilla_router::core::state::{Config, Core};
-use flowtilla_router::core::types::{Generation, HoldId, HoldState, ModelId, OpId, Outcome, ReplicaId, TurnId};
+use flowtilla_router::core::types::{
+    Generation, HoldId, HoldState, IdSource, Load, ModelId, OpId, OpResult, Outcome, Preload, ReplicaId, Reply,
+    ReserveAnswer, SleepResult, Swap, SwapPhase, TurnId, Unload,
+};
 
 /// Python: adapted: `serve/router.py` L129-136 gives every turn a fresh id and
 /// `Router._next` never repeats one; the port keeps ids never reused.
 #[test]
 fn ids_are_never_reused() {
-    let mut core = Core::new(Config::default());
+    let core = Core::new(Config::default());
     let mut seen: Vec<ModelId> = Vec::new();
     for _ in 0..64 {
         let id = core.next_model();
@@ -25,7 +28,7 @@ fn ids_are_never_reused() {
 /// from their own counter, so one kind running out cannot repeat another's id.
 #[test]
 fn each_id_kind_has_its_own_counter() {
-    let mut core = Core::new(Config::default());
+    let core = Core::new(Config::default());
     let model = core.next_model();
     let replica = core.next_replica();
     let turn = core.next_turn();
@@ -150,8 +153,7 @@ fn the_hold_moves_are_the_ones_the_python_allows() {
 /// never leaves.
 #[test]
 fn the_terminal_hold_states_are_the_three_the_python_names() {
-    use flowtilla_router::core::transitions::{hold_is_terminal, HOLD_TERMINAL};
-    assert_eq!(HOLD_TERMINAL.len(), 3);
+    use flowtilla_router::core::transitions::hold_is_terminal;
     assert!(hold_is_terminal(&HoldState::Released));
     assert!(hold_is_terminal(&HoldState::Reaped));
     assert!(hold_is_terminal(&HoldState::Failed {
@@ -160,4 +162,139 @@ fn the_terminal_hold_states_are_the_three_the_python_names() {
     assert!(!hold_is_terminal(&HoldState::Booked));
     assert!(!hold_is_terminal(&HoldState::Draining));
     assert!(!hold_is_terminal(&HoldState::Resident));
+}
+
+/// Python: adapted: `docs/design.md` §3.2 ("a handler ... allocates a `TurnId`
+/// (a never-reused u64 from an atomic counter)"); the actor and the core must
+/// draw from one counter, or a handler's id can overwrite a core-made turn.
+#[test]
+fn the_actor_and_the_core_draw_ids_from_one_source() {
+    let ids = IdSource::new();
+    let core = Core::with_ids(Config::default(), ids.clone());
+    let from_core = core.next_turn();
+    let from_actor = ids.next_turn();
+    assert_ne!(from_core, from_actor);
+    let mut seen = vec![from_core, from_actor];
+    for _ in 0..64 {
+        let id = ids.next_turn();
+        assert!(!seen.contains(&id), "{id:?} came twice");
+        seen.push(id);
+    }
+    assert_ne!(core.ids().next_op(), core.ids().next_op());
+    assert_ne!(core.ids().next_op(), core.ids().next_op());
+}
+
+/// Python: adapted: a preload and a `/v1/load` take a turn of their own (F8,
+/// F9), so both commands carry the id their reply names.
+#[test]
+fn a_preload_and_a_load_carry_their_turn_id() {
+    let preload = Preload {
+        turn: TurnId(7),
+        model: ModelId(1),
+    };
+    let load = Load {
+        turn: TurnId(8),
+        model: ModelId(1),
+    };
+    assert_eq!(preload.turn, TurnId(7));
+    assert_eq!(load.turn, TurnId(8));
+}
+
+/// Python: adapted: S1's exception path (`serve/router.py` L1497-1523) and F1:
+/// a swap that fails keeps its error while the cleanup runs, and its op goes
+/// stale between the steps.
+#[test]
+fn m7_a_swap_can_fail_and_keep_its_error() {
+    let error = Outcome::EngineStuck {
+        message: "qwen cannot be ended (no unload)".to_string(),
+    };
+    let swap = Swap {
+        op: None,
+        target: ModelId(1),
+        from: None,
+        olds: vec![ModelId(2)],
+        phase: SwapPhase::Failing { error: error.clone() },
+        since: std::time::Instant::now(),
+        waiting: 0,
+    };
+    assert!(matches!(swap.phase, SwapPhase::Failing { .. }));
+    assert_eq!(swap.op, None);
+    assert_eq!(swap.olds, vec![ModelId(2)]);
+    let unloading = SwapPhase::Unloading;
+    let loading = SwapPhase::Loading;
+    assert_ne!(unloading, loading);
+    assert_ne!(loading, SwapPhase::Failing { error });
+}
+
+/// Python: adapted: R3.2's `cache.add(svc, held)` needs the MiB a park held,
+/// and R4.3's `_measure` needs the MiB a weights load measured; `Done` carries
+/// neither, so the ledger could never fill (M3).
+#[test]
+fn m3_an_op_result_carries_the_numbers_the_ledger_needs() {
+    let park = OpResult::Parked { held_mib: 3000 };
+    let load = OpResult::Loaded {
+        measured_mib: Some(9000),
+    };
+    let unmeasured = OpResult::Loaded { measured_mib: None };
+    assert_ne!(park, load);
+    assert_ne!(load, unmeasured);
+    assert_ne!(park, OpResult::Done);
+}
+
+/// Python: adapted: F8's `preload` raises `GpuBusy` and F9's `/v1/load` answers
+/// 409 `ModelBusy`, and neither command has a turn to hang the error on (M4).
+#[test]
+fn m4_a_command_without_a_turn_can_be_refused() {
+    let reply = Reply::Error {
+        error: Outcome::GpuBusy {
+            message: "GPU control is held; POST /wake before loading a model".to_string(),
+        },
+    };
+    assert!(matches!(reply, Reply::Error { .. }));
+    assert_eq!(
+        reply.to_string(),
+        "GPU control is held; POST /wake before loading a model"
+    );
+}
+
+/// Python: adapted: R2.2 steps 5-7 refuse a reserve before anything is booked:
+/// co-resident off and a dead pid are 400s, the sleep gate is a 409
+/// `ModelBusy` (M4).
+#[test]
+fn m4_a_reserve_can_be_refused_before_it_books() {
+    let busy = ReserveAnswer::ModelBusy {
+        message: "GPU control is held; POST /wake before reserving cards".to_string(),
+    };
+    let invalid = ReserveAnswer::Invalid {
+        message: "reserved cards need the co-resident server option".to_string(),
+    };
+    assert!(matches!(busy, ReserveAnswer::ModelBusy { .. }));
+    assert!(matches!(invalid, ReserveAnswer::Invalid { .. }));
+    assert_ne!(busy, invalid);
+}
+
+/// Python: adapted: E1's result is "asleep", "awake", "busy", "not loaded" or
+/// the first failure (M4).
+#[test]
+fn m4_a_sleep_control_can_answer_not_loaded() {
+    let result = SleepResult::NotLoaded;
+    assert_ne!(result, SleepResult::Asleep);
+    assert_ne!(result, SleepResult::Busy);
+}
+
+/// Python: adapted: P3's idle unload of one replica of a pool names that
+/// replica, and F10's idle bound is a duration measured from `started_at`
+/// (M4).
+#[test]
+fn m4_an_unload_names_the_replica_and_its_idle_bound() {
+    let started = std::time::Instant::now();
+    let unload = Unload {
+        model: ModelId(1),
+        replica: Some(ReplicaId(2)),
+        idle_for: Some(std::time::Duration::from_secs(30)),
+        started_at: Some(started),
+    };
+    assert_eq!(unload.replica, Some(ReplicaId(2)));
+    assert_eq!(unload.idle_for, Some(std::time::Duration::from_secs(30)));
+    assert_eq!(unload.started_at, Some(started));
 }

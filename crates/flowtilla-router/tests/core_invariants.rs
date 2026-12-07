@@ -7,19 +7,23 @@
 
 #![allow(
     clippy::doc_markdown,
+    clippy::duration_suboptimal_units,
     clippy::expect_used,
     clippy::too_many_lines,
+    clippy::unchecked_time_subtraction,
     clippy::unwrap_used
 )]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use flowtilla_router::core::invariants::{check, Violation};
-use flowtilla_router::core::state::{Config, Core, Model, Placement, Replica};
+use flowtilla_hw::hardware::PidIdentity;
+use flowtilla_router::bounds::QUEUE_DEADLINE;
+use flowtilla_router::core::invariants::{check, check_at, Violation};
+use flowtilla_router::core::state::{Config, Core, Model, PendingReply, Placement, Replica};
 use flowtilla_router::core::types::{
-    Cards, DrainReason, Generation, HoldId, HoldState, LoadKind, ModelId, Need, OpId, OpKind, PlacementId, ReplicaId,
-    ReplicaState, Turn, TurnId, TurnKind, TurnState,
+    Cards, DrainReason, Effect, Event, Generation, HoldId, HoldState, LoadKind, ModelId, Need, Op, OpId, OpKind,
+    PlacementId, ReplicaId, ReplicaState, Swap, SwapPhase, Turn, TurnId, TurnKind, TurnState,
 };
 
 /// A `Core` with nothing in it: every invariant holds on it.
@@ -52,9 +56,11 @@ fn resident(core: &mut Core, cards: Cards) -> (ModelId, ReplicaId) {
                 generation,
                 pid: Some(4242),
                 draining: None,
+                drain_deadline: None,
             },
             ram_need: Need::Unmeasured,
             size_bytes: None,
+            cards: None,
         },
     );
     core.models.insert(
@@ -87,7 +93,10 @@ fn hold(core: &mut Core, cards: &[u32], holder: &str, state: HoldState) -> HoldI
             kind: TurnKind::HoldTurn,
             holds: false,
             own_generation: false,
-            state: TurnState::Queued { at: Instant::now() },
+            state: TurnState::Queued {
+                at: Instant::now(),
+                deadline: Instant::now() + QUEUE_DEADLINE,
+            },
             error: None,
             session: None,
             prefix: String::new(),
@@ -119,7 +128,10 @@ fn queued(core: &mut Core, model: ModelId, kind: TurnKind) -> TurnId {
             kind,
             holds: true,
             own_generation: false,
-            state: TurnState::Queued { at: Instant::now() },
+            state: TurnState::Queued {
+                at: Instant::now(),
+                deadline: Instant::now() + QUEUE_DEADLINE,
+            },
             error: None,
             session: None,
             prefix: String::new(),
@@ -410,9 +422,11 @@ fn rust_two_replicas_with_one_pid() {
                 generation,
                 pid: Some(4242),
                 draining: Some(DrainReason::Swap),
+                drain_deadline: Some(Instant::now()),
             },
             ram_need: Need::Unmeasured,
             size_bytes: None,
+            cards: None,
         },
     );
     assert_eq!(
@@ -488,4 +502,556 @@ fn a_new_core_starts_empty() {
     assert_eq!(core.worker_error.last, None);
     let _: BTreeMap<ModelId, Model> = BTreeMap::new();
     let _: BTreeMap<PlacementId, Placement> = BTreeMap::new();
+}
+
+/// M6: a replica being drained with no bound on the drain (`DRAIN_FIFO_S`).
+///
+/// Python: adapted: `Service._take_turn` waits `DRAIN_FIFO_S` and then raises
+/// `EngineStuck` (`serve/service.py` L710-716); design.md §4.1 asks that every
+/// non-idle state has a deadline.
+#[test]
+fn m6_a_drain_without_a_deadline_is_a_violation() {
+    let mut core = empty();
+    let (_model, replica) = resident(&mut core, None);
+    let generation = core.next_generation();
+    core.replicas.get_mut(&replica).expect("the replica").state = ReplicaState::Resident {
+        placement: None,
+        generation,
+        pid: Some(4242),
+        draining: Some(DrainReason::Swap),
+        drain_deadline: None,
+    };
+    assert_eq!(check(&core), Err(Violation::DrainWithoutDeadline { replica }));
+}
+
+/// M6: a drain that is not running carries no deadline either.
+///
+/// Python: adapted: `serve/service.py` L710-716.
+#[test]
+fn m6_a_resident_not_draining_carries_no_deadline() {
+    let mut core = empty();
+    let (_model, replica) = resident(&mut core, None);
+    let generation = core.next_generation();
+    core.replicas.get_mut(&replica).expect("the replica").state = ReplicaState::Resident {
+        placement: None,
+        generation,
+        pid: Some(4242),
+        draining: None,
+        drain_deadline: Some(Instant::now()),
+    };
+    assert_eq!(check(&core), Ok(()));
+}
+
+/// M6: an engine on its way out is bounded by QUIT/TERM/KILL, so both states
+/// carry the instant its process must be gone by.
+///
+/// Python: adapted: `QUIT_S`, `TERM_S` and `KILL_S` of
+/// `serve/engine/process.py` (`flowtilla-engine`'s `bounds.rs`).
+#[test]
+fn m6_exiting_and_killing_carry_their_deadline() {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let exiting = ReplicaState::Exiting {
+        pid: 7,
+        generation: Generation(1),
+        deadline,
+    };
+    let killing = ReplicaState::Killing {
+        pid: 7,
+        generation: Generation(1),
+        deadline,
+    };
+    assert!(matches!(exiting, ReplicaState::Exiting { deadline: d, .. } if d == deadline));
+    assert!(matches!(killing, ReplicaState::Killing { deadline: d, .. } if d == deadline));
+}
+
+/// M6: a queued turn is bounded (design.md §8: a 30 min queue deadline), so it
+/// carries the instant it fails by.
+///
+/// Python: adapted: `docs/design.md` §8 ("A queue deadline (30 min default)
+/// where the Python waits until the client leaves").
+#[test]
+fn m6_a_queued_turn_carries_its_deadline() {
+    let deadline = Instant::now() + QUEUE_DEADLINE;
+    let state = TurnState::Queued {
+        at: Instant::now(),
+        deadline,
+    };
+    assert!(matches!(state, TurnState::Queued { deadline: d, .. } if d == deadline));
+}
+
+/// M8: a replica keeps the cards of its own, so a pool replica or an unplaced
+/// one can be judged without a placement (S6, R3.6, R4.4).
+///
+/// Python: `_cards` (`serve/router.py` L388-399): "otherwise the union over
+/// every pool replica of its own + encoder card".
+#[test]
+fn m8_a_replica_carries_its_own_cards() {
+    let mut core = empty();
+    let model = core.next_model();
+    let replica = core.next_replica();
+    let cards = Some(BTreeSet::from([0u32, 2u32]));
+    core.replicas.insert(
+        replica,
+        Replica {
+            model,
+            state: ReplicaState::Cold,
+            ram_need: Need::Unmeasured,
+            size_bytes: None,
+            cards: cards.clone(),
+        },
+    );
+    assert_eq!(core.replicas.get(&replica).expect("the replica").cards, cards);
+}
+
+/// M2: a hold names its holder's process by its identity, so a pid that was
+/// reused is not read as the same holder (R2.2 step 3, R2.7, 9d pid reuse).
+#[test]
+fn m2_a_hold_names_its_holder_by_identity() {
+    let mut core = empty();
+    let id = hold(&mut core, &[0], "alice", HoldState::Booked);
+    let identity = PidIdentity {
+        pid: 4242,
+        start_time_ticks: 99,
+    };
+    core.holds.get_mut(&id).expect("the hold").pid = Some(identity);
+    assert_eq!(
+        core.holds.get(&id).expect("the hold").pid,
+        Some(PidIdentity {
+            pid: 4242,
+            start_time_ticks: 99
+        })
+    );
+}
+
+/// M2: the events and effects the rules name but the interface did not have:
+/// a holder's exit and liveness (R2.7, R2.2 step 6), a failed ledger write
+/// (R4.4), the RAM re-read after an evict (R4.6 step 4) and the wake credit a
+/// weights start carries (`docs/design.md` §4.2 #6).
+#[test]
+fn m2_the_missing_events_and_effects_exist() {
+    let identity = PidIdentity {
+        pid: 1,
+        start_time_ticks: 2,
+    };
+    let exited = Event::HolderExited { identity };
+    let liveness = Event::PidLiveness { identity, alive: true };
+    let persist = Event::PersistFailed {
+        reason: "no space left".to_string(),
+    };
+    let start = Effect::StartOp {
+        op: OpId(1),
+        replica: ReplicaId(1),
+        kind: OpKind::Load,
+        credit_mib: 8192,
+    };
+    let read = Effect::ReadRam;
+    assert!(matches!(exited, Event::HolderExited { .. }));
+    assert!(matches!(liveness, Event::PidLiveness { alive: true, .. }));
+    assert!(matches!(persist, Event::PersistFailed { .. }));
+    assert!(matches!(start, Effect::StartOp { credit_mib: 8192, .. }));
+    assert!(matches!(read, Effect::ReadRam));
+}
+
+/// The generation a replica's state is at.
+fn at(core: &Core, replica: ReplicaId) -> Generation {
+    flowtilla_router::core::transitions::replica_generation(&core.replicas.get(&replica).expect("the replica").state)
+        .expect("the replica is at a generation")
+}
+
+/// A turn granted to `replica` on `generation`, counted or not.
+fn running(core: &mut Core, model: ModelId, replica: ReplicaId, generation: Generation, holds: bool) -> TurnId {
+    let turn = core.next_turn();
+    core.turns.insert(
+        turn,
+        Turn {
+            model,
+            kind: TurnKind::Request,
+            holds,
+            own_generation: holds,
+            state: TurnState::Running { replica, generation },
+            error: None,
+            session: None,
+            prefix: String::new(),
+        },
+    );
+    turn
+}
+
+/// M9: a `queue` entry that is not a live queued turn — dangling, a duplicate,
+/// or a turn that already left.
+///
+/// Python: adapted: `docs/design.md` §4.1 ("a stale completion is logged and
+/// ignored"); the Python's queue holds `Turn` objects, so it cannot dangle.
+#[test]
+fn m9_a_dangling_queue_entry_is_a_violation() {
+    let mut core = empty();
+    core.queue.push_back(TurnId(9));
+    assert_eq!(check(&core), Err(Violation::QueueEntry { turn: TurnId(9) }));
+}
+
+/// M9: the same turn queued twice.
+///
+/// Python: adapted: `docs/design.md` §4.1.
+#[test]
+fn m9_a_duplicate_queue_entry_is_a_violation() {
+    let mut core = empty();
+    let (model, _replica) = resident(&mut core, None);
+    let turn = queued(&mut core, model, TurnKind::Request);
+    core.queue.push_back(turn);
+    assert_eq!(check(&core), Err(Violation::QueueEntry { turn }));
+}
+
+/// M9: a turn that already left is still in the queue.
+///
+/// Python: adapted: `docs/design.md` §4.1.
+#[test]
+fn m9_a_running_turn_in_the_queue_is_a_violation() {
+    let mut core = empty();
+    let (model, replica) = resident(&mut core, None);
+    let generation = core.next_generation();
+    let turn = running(&mut core, model, replica, generation, true);
+    core.queue.push_back(turn);
+    assert_eq!(check(&core), Err(Violation::QueueEntry { turn }));
+}
+
+/// M9: a turn whose state says it is queued but which is not in the queue: it
+/// was never answered (`docs/design.md` §4.1, "every turn answered once").
+#[test]
+fn m9_a_queued_turn_that_is_not_in_the_queue_is_a_violation() {
+    let mut core = empty();
+    let (model, _replica) = resident(&mut core, None);
+    queued(&mut core, model, TurnKind::Request);
+    core.queue.clear();
+    assert_eq!(check(&core), Err(Violation::QueuedTurnNotInQueue { turn: TurnId(1) }));
+}
+
+/// M9: `running` out of step with the turns that are granted and hold (T11).
+#[test]
+fn m9_a_running_count_out_of_step_is_a_violation() {
+    let mut core = empty();
+    let (model, replica) = resident(&mut core, None);
+    let generation = at(&core, replica);
+    running(&mut core, model, replica, generation, true);
+    assert_eq!(
+        check(&core),
+        Err(Violation::RunningTotalMismatch { counted: 0, actual: 1 })
+    );
+}
+
+/// M9: `running_by` out of step with the granted turns of one model (T11).
+#[test]
+fn m9_a_running_by_out_of_step_is_a_violation() {
+    let mut core = empty();
+    let (model, replica) = resident(&mut core, None);
+    let generation = at(&core, replica);
+    running(&mut core, model, replica, generation, true);
+    core.running = 1;
+    core.running_by.insert(model, 0);
+    assert_eq!(
+        check(&core),
+        Err(Violation::RunningByMismatch {
+            model,
+            counted: 0,
+            actual: 1
+        })
+    );
+}
+
+/// M9: `in_flight` out of step with the generation turns granted to one replica
+/// (P2 step 5).
+#[test]
+fn m9_an_in_flight_out_of_step_is_a_violation() {
+    let mut core = empty();
+    let (model, replica) = resident(&mut core, None);
+    let generation = at(&core, replica);
+    running(&mut core, model, replica, generation, true);
+    core.running = 1;
+    core.running_by.insert(model, 1);
+    core.in_flight.insert(replica, 0);
+    assert_eq!(
+        check(&core),
+        Err(Violation::InFlightMismatch {
+            replica,
+            counted: 0,
+            actual: 1
+        })
+    );
+}
+
+/// M9: the same model resident twice (T12).
+#[test]
+fn m9_a_duplicate_resident_is_a_violation() {
+    let mut core = empty();
+    let (model, _replica) = resident(&mut core, None);
+    core.residents.push(model);
+    assert_eq!(check(&core), Err(Violation::DuplicateResident { model }));
+}
+
+/// M9: a running turn on a replica that is not Resident, of any generation.
+#[test]
+fn m9_a_running_turn_on_a_parked_replica_is_a_violation() {
+    let mut core = empty();
+    let (model, replica) = resident(&mut core, None);
+    let generation = core.next_generation();
+    let turn = running(&mut core, model, replica, generation, true);
+    core.replicas.get_mut(&replica).expect("the replica").state = ReplicaState::Parked {
+        placement: None,
+        generation,
+        held_mib: 100,
+    };
+    assert_eq!(check(&core), Err(Violation::RunningTurnNotResident { turn, replica }));
+}
+
+/// M9: a running turn on a replica of another model.
+#[test]
+fn m9_a_running_turn_on_another_models_replica_is_a_violation() {
+    let mut core = empty();
+    let (model, _replica) = resident(&mut core, None);
+    let other = core.next_model();
+    let foreign = core.next_replica();
+    let generation = core.next_generation();
+    core.replicas.insert(
+        foreign,
+        Replica {
+            model: other,
+            state: ReplicaState::Resident {
+                placement: None,
+                generation,
+                pid: Some(7),
+                draining: None,
+                drain_deadline: None,
+            },
+            ram_need: Need::Unmeasured,
+            size_bytes: None,
+            cards: None,
+        },
+    );
+    let turn = running(&mut core, model, foreign, generation, true);
+    assert_eq!(
+        check(&core),
+        Err(Violation::RunningTurnOnAnotherModel {
+            turn,
+            replica: foreign,
+            model
+        })
+    );
+}
+
+/// M9: an op whose kind is not the one its replica's state is for.
+#[test]
+fn m9_an_op_kind_that_does_not_match_its_state_is_a_violation() {
+    let mut core = empty();
+    let (_model, replica) = resident(&mut core, None);
+    let op = core.next_op();
+    let generation = core.next_generation();
+    core.replicas.get_mut(&replica).expect("the replica").state = ReplicaState::Loading {
+        op,
+        placement: None,
+        generation,
+        pid: None,
+        kind: LoadKind::Weights,
+    };
+    core.ops.insert(
+        op,
+        Op {
+            target: replica,
+            kind: OpKind::Park,
+            deadline: Instant::now(),
+        },
+    );
+    assert_eq!(check(&core), Err(Violation::OpStateMismatch { op, replica }));
+}
+
+/// M9: an op that is not the one its replica's state carries.
+#[test]
+fn m9_an_op_that_is_not_the_one_its_state_carries_is_a_violation() {
+    let mut core = empty();
+    let (_model, replica) = resident(&mut core, None);
+    let carried = core.next_op();
+    let other = core.next_op();
+    let generation = core.next_generation();
+    core.replicas.get_mut(&replica).expect("the replica").state = ReplicaState::Loading {
+        op: carried,
+        placement: None,
+        generation,
+        pid: None,
+        kind: LoadKind::Weights,
+    };
+    core.ops.insert(
+        other,
+        Op {
+            target: replica,
+            kind: OpKind::Load,
+            deadline: Instant::now(),
+        },
+    );
+    assert_eq!(check(&core), Err(Violation::OpStateMismatch { op: other, replica }));
+}
+
+/// M9: a model cache book for a replica that is not parked (R3.1, R3.4).
+#[test]
+fn m9_a_cache_entry_for_a_replica_that_is_not_parked_is_a_violation() {
+    let mut core = empty();
+    let (_model, replica) = resident(&mut core, None);
+    core.cache.budget_mib = 1024;
+    core.cache.entries.push((replica, 100));
+    assert_eq!(check(&core), Err(Violation::CacheEntryNotParked { replica }));
+}
+
+/// M9: a parked replica with no book in the cache (R3.1).
+#[test]
+fn m9_a_parked_replica_with_no_cache_entry_is_a_violation() {
+    let mut core = empty();
+    let (_model, replica) = resident(&mut core, None);
+    let generation = core.next_generation();
+    core.cache.budget_mib = 1024;
+    core.replicas.get_mut(&replica).expect("the replica").state = ReplicaState::Parked {
+        placement: None,
+        generation,
+        held_mib: 100,
+    };
+    assert_eq!(check(&core), Err(Violation::ParkedWithoutCacheEntry { replica }));
+}
+
+/// M9: a swap whose target is neither a resident nor loading (S2).
+#[test]
+fn m9_a_swap_with_no_target_is_a_violation() {
+    let mut core = empty();
+    let model = core.next_model();
+    core.swap = Some(Swap {
+        op: None,
+        target: model,
+        from: None,
+        olds: vec![],
+        phase: SwapPhase::Loading,
+        since: Instant::now(),
+        waiting: 0,
+    });
+    assert_eq!(check(&core), Err(Violation::SwapTargetUnknown { target: model }));
+}
+
+/// M9: a pending reserve whose holds are all gone (R2.5).
+#[test]
+fn m9_a_pending_reserve_whose_holds_are_gone_is_a_violation() {
+    let mut core = empty();
+    let id = hold(&mut core, &[0], "alice", HoldState::Booked);
+    let turn = core.holds.get(&id).expect("the hold").turn;
+    core.pending.insert(
+        turn,
+        PendingReply {
+            holds: vec![id],
+            cards: vec![0],
+            holder: "alice".to_string(),
+            deadline: Instant::now(),
+        },
+    );
+    core.holds.remove(&id);
+    core.queue.clear();
+    core.turns.get_mut(&turn).expect("the turn").state = TurnState::Left;
+    assert_eq!(check(&core), Err(Violation::PendingHoldGone { turn }));
+}
+
+/// M9: I7 met by a deadline an hour in the past.
+///
+/// Python: adapted: `docs/design.md` §4.1 ("`Event::Tick` is the core's next
+/// deadline"); a deadline in the past will never come.
+#[test]
+fn m9_a_stale_deadline_does_not_keep_the_queue_alive() {
+    let mut core = empty();
+    let (model, _replica) = resident(&mut core, None);
+    queued(&mut core, model, TurnKind::Request);
+    let stale = Instant::now() - Duration::from_secs(3600);
+    core.next_deadline = Some(stale);
+    assert_eq!(check(&core), Ok(()));
+    assert_eq!(
+        check_at(&core, Instant::now()),
+        Err(Violation::StaleDeadline { deadline: stale })
+    );
+}
+
+/// M10: I2 catches a booked hold that is in `residents`.
+///
+/// Python: `check_invariants` item 2 (`docs/design-rules-cards-ram.md` §6).
+#[test]
+fn m10_a_booked_hold_in_residents_is_a_violation() {
+    let mut core = empty();
+    let id = hold(&mut core, &[0], "alice", HoldState::Booked);
+    let model = core.holds.get(&id).expect("the hold").model;
+    core.residents.push(model);
+    assert_eq!(
+        check(&core),
+        Err(Violation::HoldResidency {
+            hold: id,
+            state: HoldState::Booked,
+            in_residents: true
+        })
+    );
+}
+
+/// M10: I4 is not applied to a booked hold: a pending reserve on a card a
+/// resident stands on is the normal case, and the drain has not run yet.
+///
+/// Python: `check_invariants` item 4 names a RESIDENT hold only
+/// (`docs/design-rules-cards-ram.md` §6).
+#[test]
+fn m10_a_booked_hold_on_a_residents_card_is_not_a_violation() {
+    let mut core = empty();
+    resident(&mut core, Some(BTreeSet::from([0u32])));
+    hold(&mut core, &[0], "alice", HoldState::Booked);
+    core.next_deadline = Some(Instant::now());
+    assert_eq!(check(&core), Ok(()));
+}
+
+/// M10: I7 exempts a stopping server (F11).
+///
+/// Python: `check_invariants` item 7 (`docs/design-rules-cards-ram.md` §6).
+#[test]
+fn m10_a_stopping_server_with_a_queue_is_not_a_violation() {
+    let mut core = empty();
+    let (model, _replica) = resident(&mut core, None);
+    queued(&mut core, model, TurnKind::Request);
+    core.stopping = true;
+    assert_eq!(check(&core), Ok(()));
+}
+
+/// M10: I7 is met by a swap under way, an unload under way or a live op.
+///
+/// Python: `check_invariants` item 7 (`docs/design-rules-cards-ram.md` §6).
+#[test]
+fn m10_a_queue_with_a_decision_under_way_is_not_a_violation() {
+    let mut core = empty();
+    let (model, replica) = resident(&mut core, None);
+    queued(&mut core, model, TurnKind::Request);
+    core.swap = Some(Swap {
+        op: None,
+        target: model,
+        from: None,
+        olds: vec![],
+        phase: SwapPhase::Unloading,
+        since: Instant::now(),
+        waiting: 1,
+    });
+    assert_eq!(check(&core), Ok(()));
+    core.swap = None;
+    core.unloading = Some(model);
+    assert_eq!(check(&core), Ok(()));
+    core.unloading = None;
+    let op = core.next_op();
+    let generation = core.next_generation();
+    core.replicas.get_mut(&replica).expect("the replica").state = ReplicaState::Loading {
+        op,
+        placement: None,
+        generation,
+        pid: None,
+        kind: LoadKind::Weights,
+    };
+    core.ops.insert(
+        op,
+        Op {
+            target: replica,
+            kind: OpKind::Load,
+            deadline: Instant::now(),
+        },
+    );
+    assert_eq!(check(&core), Ok(()));
 }

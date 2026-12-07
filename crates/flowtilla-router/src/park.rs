@@ -16,3 +16,27 @@ pub fn on_process_exited(_core: &mut Core, _pid: u32, _generation: Generation, _
     // owned by task 11a (plan §6)
     Vec::new()
 }
+
+/// A park, evict or wake finished (rules S7, R3.2, R3.4): the cache books take
+/// the answer, a busy park is retried until `PARK_BUSY_WAIT_S` and then the
+/// replica is ended instead.
+///
+/// Owned by task 11a (`docs/plan.md` §6).
+pub fn on_op_done(
+    _core: &mut Core,
+    _op: crate::core::types::OpId,
+    _result: Result<crate::core::types::OpResult, crate::core::types::Outcome>,
+    _now: Instant,
+) -> Vec<Effect> {
+    // owned by task 11a (plan §6)
+    Vec::new()
+}
+
+/// The core's deadline (rules S7, R3.5, R4.8): a busy park retries every
+/// `PARK_BUSY_RETRY_S` until `PARK_BUSY_WAIT_S`.
+///
+/// Owned by task 11a (`docs/plan.md` §6).
+pub fn on_tick(_core: &mut Core, _now: Instant) -> Vec<Effect> {
+    // owned by task 11a (plan §6)
+    Vec::new()
+}

@@ -134,6 +134,36 @@ pub const IDLE_PERIOD_MAX_S: u64 = 30;
 /// (rule F10).
 pub const IDLE_PERIOD_DIVISOR: u64 = 4;
 
+/// How long a turn may wait in the queue before it fails.
+///
+/// Python: adapted: `docs/design.md` §8 ("A queue deadline (30 min default)
+/// where the Python waits until the client leaves"); the Python has no such
+/// bound (`serve/router.py` L732-738 waits until the client leaves).
+#[allow(clippy::duration_suboptimal_units)] // the rule's table says 30 min
+pub const QUEUE_DEADLINE: Duration = Duration::from_secs(30 * 60);
+
+/// How long a registered engine op may run before it is failed and swept.
+///
+/// Python: adapted: the Python bounds no engine op the router starts; the Rust
+/// core gives every registered op a deadline (`docs/design.md` §3.1: the actor
+/// runs each effect "with the op's deadline"; §3.3: an overrun is `OpDone {
+/// Err(TimedOut) }`; M6: every non-idle state has a deadline). 30 min is the
+/// core's wait bound (`QUEUE_DEADLINE`) and covers a swap's claimed load: it
+/// waits for the old's ending (the engine's own shutdown bounds, at most
+/// `QUIT_DISK_S + TERM_S + KILL_S`) and then for the load (the engine's own
+/// readiness bound, `ENGINE_READY_S`).
+#[allow(clippy::duration_suboptimal_units)] // the core's wait bound is 30 min
+pub const OP_DEADLINE: Duration = Duration::from_secs(30 * 60);
+
+/// How long a tombstone stands for a spent turn id.
+///
+/// Python: adapted: `docs/plan.md` §13 ("tombstones expire"); the Python has no
+/// tombstones at all. 60 s covers the longest lag a late report can have: the
+/// client-write deadline (`docs/design.md` §3.2, 60 s without progress) and
+/// the engine's drain (`DRAIN_FIFO_S`, 60 s). After it the id is spent no
+/// more and a report naming it is taken as new.
+pub const TOMBSTONE_TTL: Duration = Duration::from_secs(60);
+
 /// How long a request waits for its model to register, then gets a 503.
 ///
 /// Python: `REGISTER_WAIT_S = 60.0`, `serve/startup.py` L15 (rule 12c).
@@ -184,39 +214,3 @@ pub const CACHE_MIN_MIB: u64 = 1;
 /// Python: `SLEEP_RAM_MARGIN_MIB = 8192`, a `Service` class attribute before
 /// `sleep`, `serve/service.py` L823 (rule R3.2).
 pub const SLEEP_RAM_MARGIN_MIB: u64 = 8192;
-
-/// How many seeds the reference fuzz runs.
-///
-/// Python: `FUZZ_SEEDS = 50`, `serve/tests/test_router_fuzz.py` L196-210
-/// (`docs/design-rules-cards-ram.md` §6).
-pub const FUZZ_SEEDS: u64 = 50;
-
-/// How long a fuzzed chat request may take.
-///
-/// Python: the 10 s chat bound, `serve/tests/test_router_fuzz.py` L196-210.
-pub const FUZZ_CHAT_S: Duration = Duration::from_secs(10);
-
-/// How long a fuzzed cards POST may take.
-///
-/// Python: the 2 s cards bound, `serve/tests/test_router_fuzz.py` L196-210.
-pub const FUZZ_CARDS_POST_S: Duration = Duration::from_secs(2);
-
-/// How long a fuzzed settle may take.
-///
-/// Python: the 4 s settle bound, `serve/tests/test_router_fuzz.py` L196-210.
-pub const FUZZ_SETTLE_S: Duration = Duration::from_secs(4);
-
-/// How long a fuzzed thread may run.
-///
-/// Python: the 15 s thread bound, `serve/tests/test_router_fuzz.py` L196-210.
-pub const FUZZ_THREAD_S: Duration = Duration::from_secs(15);
-
-/// How long the final request of a fuzz run may take.
-///
-/// Python: the 10 s final bound, `serve/tests/test_router_fuzz.py` L196-210.
-pub const FUZZ_FINAL_S: Duration = Duration::from_secs(10);
-
-/// How many cards a fuzz run reserves.
-///
-/// Python: the 2-card bound, `serve/tests/test_router_fuzz.py` L196-210.
-pub const FUZZ_CARDS: u32 = 2;

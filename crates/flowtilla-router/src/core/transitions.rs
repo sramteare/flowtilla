@@ -5,18 +5,9 @@
 //! L49-56); the replica table says which states carry a live op and what each
 //! carries, so the invariants and the feature modules read one source.
 
-use crate::core::types::{Generation, HoldState, OpId, ReplicaState};
+use crate::core::types::{Generation, HoldState, OpId, OpKind, ReplicaState};
 
-/// The states a hold never leaves (R2.1).
-///
-/// Python: `_HOLD_TERMINAL`, `serve/router.py` L51.
-pub const HOLD_TERMINAL: [HoldState; 3] = [
-    HoldState::Released,
-    HoldState::Reaped,
-    HoldState::Failed { reason: String::new() },
-];
-
-/// True where a hold is in one of [`HOLD_TERMINAL`].
+/// True where a hold is in one of the three terminal states (R2.1).
 ///
 /// Python: `_hold_to` (`serve/router.py` L1097-1123): a move out of a terminal
 /// state is a no-op, the first terminal wins.
@@ -115,5 +106,29 @@ pub fn replica_generation(state: &ReplicaState) -> Option<Generation> {
         | ReplicaState::Exiting { generation, .. }
         | ReplicaState::Killing { generation, .. }
         | ReplicaState::Stuck { generation, .. } => Some(*generation),
+    }
+}
+
+/// True where an op's kind is the one its replica's state is for (M9).
+///
+/// Python: adapted: `Service.load_kind` and the engine flags
+/// (`serve/service.py`); design.md §4.1 ("one live op per replica and it
+/// matches the state"). A `Parked` replica may carry an `Evict`: `_evict` books
+/// the cache first and then ends the engine (R3.4).
+#[must_use]
+pub fn op_matches(state: &ReplicaState, kind: OpKind) -> bool {
+    match state {
+        ReplicaState::Loading { .. } => kind == OpKind::Load,
+        ReplicaState::Waking { .. } => matches!(kind, OpKind::Wake | OpKind::WakeFromSleep),
+        ReplicaState::Parking { .. } => kind == OpKind::Park,
+        ReplicaState::Sleeping { .. } => kind == OpKind::Sleep,
+        ReplicaState::Unloading { .. } => matches!(kind, OpKind::Unload | OpKind::Evict),
+        ReplicaState::Parked { .. } => kind == OpKind::Evict,
+        ReplicaState::Cold
+        | ReplicaState::Resident { .. }
+        | ReplicaState::Asleep { .. }
+        | ReplicaState::Exiting { .. }
+        | ReplicaState::Killing { .. }
+        | ReplicaState::Stuck { .. } => false,
     }
 }

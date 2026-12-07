@@ -12,12 +12,12 @@
 
 use std::time::Instant;
 
-use crate::bounds::HOLD_BEAT_S;
+use crate::bounds::{HOLD_BEAT_S, OP_DEADLINE, QUEUE_DEADLINE, TOMBSTONE_TTL};
 use crate::core::state::{Core, Tombstone};
-use crate::core::transitions::replica_generation;
+use crate::core::transitions::{replica_carries_op, replica_generation};
 use crate::core::types::{
-    Effect, Generation, Join, ModelId, OpId, OpKind, OpResult, Outcome, ReplicaId, ReplicaState, Reply, Swap,
-    SwapPhase, Turn, TurnId, TurnKind, TurnState, Unload,
+    Effect, Generation, Join, LoadKind, ModelId, Op, OpId, OpKind, OpResult, Outcome, PlacementId, Preload, ReplicaId,
+    ReplicaState, Reply, Swap, SwapPhase, Turn, TurnId, TurnKind, TurnState, Unload,
 };
 
 /// The message the Python raises for a turn refused during a stop (T2 step 1,
@@ -72,10 +72,21 @@ pub fn on_join(core: &mut Core, join: &Join, now: Instant) -> Vec<Effect> {
             },
         );
     }
-    core.turns
-        .insert(join.turn, turn_of(join, TurnState::Queued { at: now }));
+    core.turns.insert(
+        join.turn,
+        turn_of(
+            join,
+            TurnState::Queued {
+                at: now,
+                // The queue deadline the Python does not have (design.md §8,
+                // M6): the turn gives up `QUEUE_DEADLINE` after it took its
+                // place.
+                deadline: now + QUEUE_DEADLINE,
+            },
+        ),
+    );
     if admit(core, join.model) {
-        if let Some(effect) = grant(core, join.turn) {
+        if let Some(effect) = grant(core, join.turn, now) {
             return vec![effect];
         }
     }
@@ -96,11 +107,17 @@ pub fn on_leave(core: &mut Core, turn: TurnId, now: Instant) -> Vec<Effect> {
     if core.tombstones.contains_key(&turn) {
         return vec![spent(turn, "was reported after it had left")];
     }
-    let Some((model, kind, holds, running, queued)) = core.turns.get(&turn).map(|entry| {
+    let Some((model, kind, holds, own_generation, replica, running, queued)) = core.turns.get(&turn).map(|entry| {
+        let replica = match &entry.state {
+            TurnState::Running { replica, .. } => Some(*replica),
+            TurnState::Queued { .. } | TurnState::Failed | TurnState::Left => None,
+        };
         (
             entry.model,
             entry.kind,
             entry.holds,
+            entry.own_generation,
+            replica,
             matches!(entry.state, TurnState::Running { .. }),
             matches!(entry.state, TurnState::Queued { .. }),
         )
@@ -111,12 +128,23 @@ pub fn on_leave(core: &mut Core, turn: TurnId, now: Instant) -> Vec<Effect> {
         record(core, turn, now, UNKNOWN_MODEL, TurnKind::Request);
         return vec![spent(turn, "was reported before its join arrived")];
     };
-    if running && holds {
-        core.running = core.running.saturating_sub(1);
-        if let Some(count) = core.running_by.get_mut(&model) {
-            *count = count.saturating_sub(1);
+    if running {
+        if holds {
+            core.running = core.running.saturating_sub(1);
+            if let Some(count) = core.running_by.get_mut(&model) {
+                *count = count.saturating_sub(1);
+            }
         }
-        // Rule P2 step 5's `in_flight` goes with the pool's grant, task 5d's.
+        if own_generation {
+            // P2 step 5: the generation request leaves the counter its grant
+            // took it from; the invariant checks the two against the granted
+            // turns (M9), and the grant is the one that raised it.
+            if let Some(replica) = replica {
+                if let Some(count) = core.in_flight.get_mut(&replica) {
+                    *count = count.saturating_sub(1);
+                }
+            }
+        }
     }
     if queued {
         core.queue.retain(|kept| *kept != turn);
@@ -152,8 +180,9 @@ pub fn on_unsubmitted(core: &mut Core, turn: TurnId, now: Instant) -> Vec<Effect
 /// A preload is queued (rule F8): the sleep gate refuses it, otherwise it joins
 /// the queue with `holds = false`.
 ///
-/// Owned by task 5d (`docs/plan.md` §6).
-pub fn on_preload(_core: &mut Core, _model: ModelId, _now: Instant) -> Vec<Effect> {
+/// Owned by task 5d (`docs/plan.md` §6). The whole [`Preload`] comes in: its
+/// turn id is the one the handler's reply will name (`docs/design.md` §3.2).
+pub fn on_preload(_core: &mut Core, _preload: Preload, _now: Instant) -> Vec<Effect> {
     // owned by task 5d (plan §6)
     Vec::new()
 }
@@ -188,23 +217,53 @@ pub fn on_op_done(_core: &mut Core, _op: OpId, _result: Result<OpResult, Outcome
     Vec::new()
 }
 
-/// A request ended and the engine released it (rule T11): the turn leaves.
+/// A request ended and the engine released it (rule T11): the turn leaves, but
+/// only where the event names the replica and the generation the turn is
+/// actually running on. A lease of an older generation is refused: the request
+/// ended on an engine the replica has already left, and the turn is not this
+/// one's to end (`docs/design.md` §3.2, M5).
 ///
-/// Rule T11 through `on_leave`. `Event::RequestEnded` also names the replica
-/// and the generation the request ran on, so a lease of an older generation is
-/// refused (`docs/design.md` §3.2); `crate::core::dispatch` hands this handler
-/// the turn alone, so that check waits on the day it forwards them.
-pub fn on_request_ended(core: &mut Core, turn: TurnId, now: Instant) -> Vec<Effect> {
+/// Rule T11 through [`on_leave`]; the lease check is this handler's own, since
+/// the event carries the replica and the generation (`docs/design.md` §3.2).
+pub fn on_request_ended(
+    core: &mut Core,
+    turn: TurnId,
+    replica: ReplicaId,
+    generation: Generation,
+    now: Instant,
+) -> Vec<Effect> {
+    if !lease_matches(core, turn, replica, generation) {
+        return vec![Effect::Log {
+            line: format!("stale lease on turn {turn:?}: {replica:?} at {generation:?}"),
+        }];
+    }
     on_leave(core, turn, now)
 }
 
-/// The core's next deadline (design.md §4.1): the worker pass of rule T13, the
-/// hold beat of rule R2.3 and the idle checks of rule F10.
-///
-/// Owned by task 5b (`docs/plan.md` §6).
-pub fn on_tick(_core: &mut Core, _now: Instant) -> Vec<Effect> {
-    // owned by task 5b (plan §6)
-    Vec::new()
+/// True where a `RequestEnded` names the replica and generation the turn is
+/// actually running on (`docs/design.md` §3.2, M5).
+fn lease_matches(core: &Core, turn: TurnId, replica: ReplicaId, generation: Generation) -> bool {
+    match core.turns.get(&turn) {
+        None => false,
+        Some(entry) => matches!(
+            &entry.state,
+            TurnState::Running {
+                replica: at,
+                generation: granted,
+            } if *at == replica && *granted == generation
+        ),
+    }
+}
+
+/// The scheduling pass (rule T13): re-run the worker pass against the state
+/// the owners just left, and expire the tombstones whose bound has run out
+/// (`docs/plan.md` §13: "tombstones expire"). Once per event, at the end, and
+/// never from inside an owner: [`crate::core::dispatch`] calls it after every
+/// event that can change a decision.
+pub fn pass(core: &mut Core, now: Instant) -> Vec<Effect> {
+    core.tombstones
+        .retain(|_, tombstone| tombstone.at + TOMBSTONE_TTL > now);
+    schedule(core, now)
 }
 
 /// The turn a `Join` takes (T1): its model, what it is for and whether it
@@ -249,12 +308,17 @@ fn admit(core: &Core, model: ModelId) -> bool {
 /// holds.
 ///
 /// Rule T7, `docs/design-rules-scheduling.md` §1. Rule P2's pool replica choice
-/// is task 5d's, so a pool turn goes to its primary until then and `in_flight`
-/// (P2 step 5) is not kept yet. `None` where the model has no resident engine,
-/// which is a model that has not loaded (T12).
-fn grant(core: &mut Core, turn: TurnId) -> Option<Effect> {
-    let model = core.turns.get(&turn)?.model;
-    let holds = core.turns.get(&turn)?.holds;
+/// is task 5d's, so a pool turn goes to its primary until then. The grant also
+/// stamps the model's `last_request_at` (rule F10 reads it for the idle bound)
+/// and counts a generation request in `in_flight` (P2 step 5; the invariant
+/// checks the counter against the granted turns, M9, and the leave takes it
+/// back). `None` where the model has no resident engine, which is a model that
+/// has not loaded (T12).
+fn grant(core: &mut Core, turn: TurnId, now: Instant) -> Option<Effect> {
+    let (model, holds, own_generation) = {
+        let entry = core.turns.get(&turn)?;
+        (entry.model, entry.holds, entry.own_generation)
+    };
     let (replica, generation) = grantable_replica(core, model)?;
     if let Some(entry) = core.turns.get_mut(&turn) {
         entry.state = TurnState::Running { replica, generation };
@@ -262,6 +326,12 @@ fn grant(core: &mut Core, turn: TurnId) -> Option<Effect> {
     let held = u64::from(holds);
     core.running += held;
     *core.running_by.entry(model).or_default() += held;
+    if own_generation {
+        *core.in_flight.entry(replica).or_default() += 1;
+    }
+    if let Some(entry) = core.models.get_mut(&model) {
+        entry.last_request_at = Some(now);
+    }
     Some(Effect::Reply(Reply::Granted { turn, replica }))
 }
 
@@ -284,7 +354,7 @@ fn grantable_replica(core: &Core, model: ModelId) -> Option<(ReplicaId, Generati
 ///
 /// Returns how many went. A turn whose model has no resident engine stays
 /// queued and stops the batch, so the pass ends in a wait instead of spinning.
-fn grant_batch(core: &mut Core, model: ModelId, effects: &mut Vec<Effect>) -> usize {
+fn grant_batch(core: &mut Core, model: ModelId, now: Instant, effects: &mut Vec<Effect>) -> usize {
     let queued: Vec<TurnId> = core
         .queue
         .iter()
@@ -293,7 +363,7 @@ fn grant_batch(core: &mut Core, model: ModelId, effects: &mut Vec<Effect>) -> us
         .collect();
     let mut granted = 0;
     for turn in queued {
-        let Some(effect) = grant(core, turn) else {
+        let Some(effect) = grant(core, turn, now) else {
             break;
         };
         core.queue.retain(|kept| *kept != turn);
@@ -321,7 +391,7 @@ fn schedule(core: &mut Core, now: Instant) -> Vec<Effect> {
             break;
         };
         if core.current == Some(head) {
-            if grant_batch(core, head, &mut effects) == 0 {
+            if grant_batch(core, head, now, &mut effects) == 0 {
                 break;
             }
             continue;
@@ -347,12 +417,13 @@ fn head_model(core: &Core) -> Option<ModelId> {
 /// effect that opens it - the first old's engine ending, or the target's
 /// loading when there is no old.
 ///
-/// Rule S2, `docs/design-rules-scheduling.md` §2. The phases themselves (rule
-/// S1: the olds ending one at a time, then the load, then `current` and
-/// `residents` moving) are task 5b's, and with them the op's place in
-/// `Core::ops` and the replica's `Unloading`/`Loading` state: both need an op
-/// deadline and `bounds.rs` has none, so the op is named here and registered
-/// where the phases run.
+/// Rule S2, `docs/design-rules-scheduling.md` §2. The opening op joins the
+/// core's op table with its deadline and the replica's state moves to the one
+/// that carries it ([`open_op`]); with olds, the target's first replica is
+/// claimed for the load as well (S1 step 3; [`claim_load`]). The phases
+/// themselves (rule S1: the olds ending one at a time, then the load, then
+/// `current` and `residents` moving) and the per-replica op selection are task
+/// 5b's.
 fn start_swap(core: &mut Core, head: ModelId, now: Instant, effects: &mut Vec<Effect>) {
     let olds: Vec<ModelId> = match core.current {
         Some(current) if current != head => vec![current],
@@ -366,13 +437,14 @@ fn start_swap(core: &mut Core, head: ModelId, now: Instant, effects: &mut Vec<Ef
         return;
     };
     let op = core.next_op();
-    let phase = if olds.is_empty() {
-        SwapPhase::Loading
-    } else {
+    let has_olds = !olds.is_empty();
+    let phase = if has_olds {
         SwapPhase::Unloading
+    } else {
+        SwapPhase::Loading
     };
     core.swap = Some(Swap {
-        op,
+        op: Some(op),
         target: head,
         from: olds.first().copied(),
         olds,
@@ -380,7 +452,184 @@ fn start_swap(core: &mut Core, head: ModelId, now: Instant, effects: &mut Vec<Ef
         since: now,
         waiting: core.queue.len(),
     });
-    effects.push(Effect::StartOp { op, replica, kind });
+    let credit_mib = wake_credit(core, replica, kind);
+    open_op(core, replica, op, kind, now);
+    if has_olds {
+        claim_load(core, head, now);
+    }
+    effects.push(Effect::StartOp {
+        op,
+        replica,
+        kind,
+        credit_mib,
+    });
+}
+
+/// Claim the target's first replica for the swap's load (S1 step 3: the new
+/// model's replicas are marked loading before the olds end; the invariant "a
+/// swap's target is resident or loading" reads the claim off the first
+/// replica). The load's op joins the table with its deadline; its `StartOp`
+/// effect goes with the phase that runs the load (task 5b, S1 step 7), and a
+/// replica that already carries an op needs no claim.
+fn claim_load(core: &mut Core, target: ModelId, now: Instant) {
+    let Some(replica) = first_replica(core, target) else {
+        return;
+    };
+    if core
+        .replicas
+        .get(&replica)
+        .is_some_and(|entry| replica_carries_op(&entry.state))
+    {
+        return;
+    }
+    let op = core.next_op();
+    open_op(core, replica, op, OpKind::Load, now);
+}
+
+/// The wake credit a `Load` carries (`docs/design.md` §4.2 #6, R4.6 step 3):
+/// the RAM the wake of this replica will free - what its parked state holds -
+/// and 0 for every other kind and every state that is not parked.
+fn wake_credit(core: &Core, replica: ReplicaId, kind: OpKind) -> u64 {
+    if kind != OpKind::Load {
+        return 0;
+    }
+    match core.replicas.get(&replica).map(|entry| &entry.state) {
+        Some(ReplicaState::Parked { held_mib, .. }) => *held_mib,
+        Some(
+            ReplicaState::Cold
+            | ReplicaState::Loading { .. }
+            | ReplicaState::Resident { .. }
+            | ReplicaState::Asleep { .. }
+            | ReplicaState::Waking { .. }
+            | ReplicaState::Parking { .. }
+            | ReplicaState::Sleeping { .. }
+            | ReplicaState::Unloading { .. }
+            | ReplicaState::Exiting { .. }
+            | ReplicaState::Killing { .. }
+            | ReplicaState::Stuck { .. },
+        )
+        | None => 0,
+    }
+}
+
+/// The placement a replica's state carries, or `None` where it carries none
+/// (F7: the placement stays with the replica through the engine's states).
+fn carried_placement(state: &ReplicaState) -> Option<PlacementId> {
+    match state {
+        ReplicaState::Loading { placement, .. }
+        | ReplicaState::Resident { placement, .. }
+        | ReplicaState::Parked { placement, .. }
+        | ReplicaState::Asleep { placement, .. }
+        | ReplicaState::Waking { placement, .. }
+        | ReplicaState::Parking { placement, .. }
+        | ReplicaState::Sleeping { placement, .. }
+        | ReplicaState::Unloading { placement, .. } => *placement,
+        ReplicaState::Cold
+        | ReplicaState::Exiting { .. }
+        | ReplicaState::Killing { .. }
+        | ReplicaState::Stuck { .. } => None,
+    }
+}
+
+/// The load kind an opening `Load` starts under (S1 step 3: a parked replica
+/// is woken, every other state loads weights; R4.2: the RAM guard never
+/// refuses a wake).
+fn load_kind_of(state: &ReplicaState) -> LoadKind {
+    match state {
+        ReplicaState::Parked { .. } => LoadKind::Wake,
+        ReplicaState::Cold
+        | ReplicaState::Loading { .. }
+        | ReplicaState::Resident { .. }
+        | ReplicaState::Asleep { .. }
+        | ReplicaState::Waking { .. }
+        | ReplicaState::Parking { .. }
+        | ReplicaState::Sleeping { .. }
+        | ReplicaState::Unloading { .. }
+        | ReplicaState::Exiting { .. }
+        | ReplicaState::Killing { .. }
+        | ReplicaState::Stuck { .. } => LoadKind::Weights,
+    }
+}
+
+/// The state an op leaves a replica in, or `None` where the state cannot carry
+/// the op's kind (design.md §4.1: one live op per replica, and it matches the
+/// state). A state that already carries an op, or one that is not for this
+/// kind, keeps its state: which op each replica of a swap runs (S1 steps 5-7)
+/// is task 5b's.
+fn opening_state(state: &ReplicaState, op: OpId, kind: OpKind, generation: Generation) -> Option<ReplicaState> {
+    match state {
+        ReplicaState::Resident { placement, pid, .. } => match kind {
+            OpKind::Unload => Some(ReplicaState::Unloading {
+                op,
+                placement: *placement,
+                generation,
+                pid: *pid,
+            }),
+            OpKind::Load | OpKind::Park | OpKind::Evict | OpKind::Wake | OpKind::Sleep | OpKind::WakeFromSleep => None,
+        },
+        ReplicaState::Cold | ReplicaState::Parked { .. } | ReplicaState::Asleep { .. } => match kind {
+            OpKind::Load => Some(ReplicaState::Loading {
+                op,
+                placement: carried_placement(state),
+                generation,
+                pid: None,
+                kind: load_kind_of(state),
+            }),
+            OpKind::Unload | OpKind::Park | OpKind::Evict | OpKind::Wake | OpKind::Sleep | OpKind::WakeFromSleep => {
+                None
+            }
+        },
+        ReplicaState::Loading { .. }
+        | ReplicaState::Waking { .. }
+        | ReplicaState::Parking { .. }
+        | ReplicaState::Sleeping { .. }
+        | ReplicaState::Unloading { .. }
+        | ReplicaState::Exiting { .. }
+        | ReplicaState::Killing { .. }
+        | ReplicaState::Stuck { .. } => None,
+    }
+}
+
+/// The op joins the core's table with its deadline (design.md §4.1: ops carry
+/// never-reused ids and deadlines; M6: every non-idle state has a deadline),
+/// the replica's state moves to the one that carries it, and the core's next
+/// deadline arms at the op's, so the actor's timer ticks there and the sweep
+/// fails the op when it runs out.
+///
+/// A replica whose state cannot carry the kind keeps its state and no op is
+/// registered: the opening is then the effect alone, until the swap's phases
+/// (task 5b) run the per-replica op selection (S1 steps 5-7).
+fn open_op(core: &mut Core, replica: ReplicaId, op: OpId, kind: OpKind, now: Instant) {
+    // The generation the op starts under: the replica's own where it has one,
+    // a fresh one where it has none (design.md §4.1: generations are never
+    // reused).
+    let generation = core
+        .replicas
+        .get(&replica)
+        .and_then(|entry| replica_generation(&entry.state))
+        .unwrap_or_else(|| core.next_generation());
+    let Some(entry) = core.replicas.get_mut(&replica) else {
+        return;
+    };
+    let Some(state) = opening_state(&entry.state, op, kind, generation) else {
+        return;
+    };
+    if matches!(entry.state, ReplicaState::Parked { .. }) {
+        // S1 step 2: a swap takes every replica of its target that is parked
+        // out of the cache before it loads it.
+        core.cache.entries.retain(|(booked, _)| booked != &replica);
+    }
+    entry.state = state;
+    let deadline = now + OP_DEADLINE;
+    core.ops.insert(
+        op,
+        Op {
+            target: replica,
+            kind,
+            deadline,
+        },
+    );
+    core.next_deadline = Some(core.next_deadline.map_or(deadline, |at| at.min(deadline)));
 }
 
 /// A model's first engine, the primary (P1), or `None` where it has none.
@@ -402,13 +651,19 @@ fn beat(core: &mut Core, now: Instant) {
         return;
     }
     let soonest = now + HOLD_BEAT_S;
-    core.next_deadline = Some(core.next_deadline.map_or(soonest, |at| at.min(soonest)));
+    core.next_deadline = Some(match core.next_deadline {
+        // A deadline that has already passed will never come (design.md §4.1,
+        // M9): the beat re-arms instead of keeping it.
+        Some(at) if at > now => at.min(soonest),
+        _ => soonest,
+    });
 }
 
 /// A spent turn's id: the tombstone that says so, so a report naming it later
-/// is stale and is logged instead of being a panic (design.md §4.1). Nothing
-/// expires them yet: the rules ask for it (`docs/plan.md` §13) and `bounds.rs`
-/// has no bound to expire by.
+/// is stale and is logged instead of being a panic (design.md §4.1). The
+/// tombstone stands for `TOMBSTONE_TTL` (`docs/plan.md` §13: tombstones
+/// expire); the pass lets it go after that, and a report naming the id then is
+/// taken as new.
 fn record(core: &mut Core, turn: TurnId, now: Instant, model: ModelId, kind: TurnKind) {
     core.tombstones.insert(turn, Tombstone { model, kind, at: now });
 }

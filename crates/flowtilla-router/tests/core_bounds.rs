@@ -1,7 +1,7 @@
 //! Every router-side bound, checked against the constants tables of
 //! `docs/design-rules-scheduling.md` §7 and `docs/design-rules-cards-ram.md` §6.
 
-#![allow(clippy::doc_markdown)]
+#![allow(clippy::doc_markdown, clippy::duration_suboptimal_units)]
 
 use std::time::Duration;
 
@@ -192,14 +192,9 @@ fn a_sleep_leaves_eight_gib_of_ram_free() {
     assert_eq!(bounds::SLEEP_RAM_MARGIN_MIB, 8192);
 }
 
-/// Python: adapted: the fuzz bounds, `serve/tests/test_router_fuzz.py` L196-210.
+/// Python: adapted: `docs/design.md` §8 ("A queue deadline (30 min default)
+/// where the Python waits until the client leaves").
 #[test]
-fn the_fuzz_bounds_are_the_ones_the_python_uses() {
-    assert_eq!(bounds::FUZZ_SEEDS, 50);
-    assert_eq!(bounds::FUZZ_CHAT_S, Duration::from_secs(10));
-    assert_eq!(bounds::FUZZ_CARDS_POST_S, Duration::from_secs(2));
-    assert_eq!(bounds::FUZZ_SETTLE_S, Duration::from_secs(4));
-    assert_eq!(bounds::FUZZ_THREAD_S, Duration::from_secs(15));
-    assert_eq!(bounds::FUZZ_FINAL_S, Duration::from_secs(10));
-    assert_eq!(bounds::FUZZ_CARDS, 2);
+fn a_queued_turn_gives_up_after_thirty_minutes() {
+    assert_eq!(bounds::QUEUE_DEADLINE, Duration::from_secs(1800));
 }
