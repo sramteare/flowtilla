@@ -142,6 +142,7 @@ pub(crate) fn on_tick(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) 
                 .get(&model)
                 .map_or_else(|| model.0.to_string(), |entry| entry.name.clone());
             let error = Outcome::GpuBusy {
+                engine_refused: false,
                 message: format!(
                     "the GPU is in use by another program: {free} MiB of VRAM free, the model needs \
                      {needed} (min_free_vram_mib) - it stays unloaded until that is free"

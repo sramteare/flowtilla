@@ -52,7 +52,8 @@ fn gpu_busy_carries_its_message() {
     let message = "GPU control is held; POST /wake before using the model";
     assert_eq!(
         Outcome::GpuBusy {
-            message: message.to_string()
+            message: message.to_string(),
+            engine_refused: false,
         }
         .to_string(),
         message
@@ -267,6 +268,7 @@ fn m4_a_command_without_a_turn_can_be_refused() {
     let reply = Reply::Error {
         error: Outcome::GpuBusy {
             message: "GPU control is held; POST /wake before loading a model".to_string(),
+            engine_refused: false,
         },
     };
     assert!(matches!(reply, Reply::Error { .. }));

@@ -30,8 +30,8 @@ use std::time::Duration;
 
 use flowtilla_router::core::state::{Config, Model, Replica};
 use flowtilla_router::core::types::{
-    Effect, Event, LoadKind, ModelId, Need, OpId, OpKind, OpResult, Outcome, ReplicaId, ReplicaState, Reply, TurnId,
-    TurnState,
+    Card, Effect, Event, LoadKind, ModelId, Need, OpId, OpKind, OpResult, Outcome, ReplicaId, ReplicaState, Reply,
+    ReserveAnswer, TurnId, TurnState,
 };
 use flowtilla_router::driver::Driver;
 use flowtilla_router::park::evict;
@@ -39,7 +39,7 @@ use flowtilla_router::sleep::{self, IdleBounds};
 
 mod common;
 
-use common::killed;
+use common::{cards, hold_on_card, killed, reserve, reserved, reserved_by, resident};
 
 /// The model cache's budget the parking fixture uses (`tests/parking.rs`'s
 /// `BUDGET`, `serve/tests/test_parking.py` L112-116).
@@ -282,7 +282,86 @@ fn a_park_that_fails_ends_the_swap_instead_of_being_opened_again() {
     d.assert_invariants();
 }
 
+/// A-H3's drain half (`pr-review/a-router.md`): a park that fails inside its bound
+/// on an old a hold's drain is ending fails the **hold** with the Python's
+/// `EngineStuck("{old} could not be ended: {e}")` - which is what the reserve's
+/// POST answers 409 with - and is not opened again on the same engine.
+///
+/// A drain is not a `Core::swap` (`holds::drain`'s own doc, and the invariant
+/// `SwapTargetUnknown` refuses a target that is neither resident nor loading), so
+/// `park::old`'s `swapped_from` answers `None` for its olds and the failure goes
+/// through the other door, `schedule::fail::fail_drain_old`.
+///
+/// Before the fix the old went back to `Resident` with nothing failed, so the pass
+/// that followed found it resident with no op and `holds::drain`'s `next_ending`
+/// opened another park on it - for ever, while the reserve never got its 409.
+///
+/// Python: `serve/router.py` L1473-1484 - the old loop's `except`, which for a
+/// `CardHold` target raises `EngineStuck(f"{old.model} could not be ended: {e}")`
+/// and otherwise re-raises into `_swap`'s handler; rule R2.4 step 2.
+#[test]
+fn a_hold_drain_whose_park_fails_answers_the_reserve_and_opens_no_second_park() {
+    let mut d = common::driver_cache();
+    let (old, replica) = resident(d.core_mut(), "D", cards(&[0]));
+    // A pid-less reserve on card 0 books, and its drain runs in the same event:
+    // with the model cache on the old is parked, not ended (S7 under R2.4 step 2).
+    let effects = reserve(&mut d, &[0], "job", None);
+    let booked = hold_on_card(&d, 0);
+    let park = one_of(&effects, OpKind::Park);
+    assert!(
+        matches!(state_of(&d, replica), ReplicaState::Parking { .. }),
+        "the old is parked, not ended: {:?}",
+        state_of(&d, replica)
+    );
+
+    // The engine raised on the park, inside its bound.
+    let effects = d.complete_op(
+        park,
+        Err(Outcome::EngineStuck {
+            message: "the engine would not sleep".to_string(),
+        }),
+    );
+
+    assert!(
+        started_of(&effects, OpKind::Park).is_empty(),
+        "the failed park is not opened again on the same engine: {:?}",
+        started(&effects)
+    );
+    let answered = reserved(&effects);
+    assert!(
+        answered.iter().any(|(hold, answer)| *hold == booked
+            && matches!(answer, ReserveAnswer::Failed(why)
+                if why.contains("D could not be ended") && why.contains("the engine would not sleep"))),
+        "R2.5: the reserve is answered with the hold's failure: {answered:?}"
+    );
+    assert!(
+        !d.core().holds.contains_key(&booked),
+        "the hold is not waiting any more: {:?}",
+        d.core().holds
+    );
+    let why = card_error(&mut d, 0).expect("the card says why");
+    assert!(why.contains("D could not be ended"), "{why}");
+    assert!(
+        matches!(state_of(&d, replica), ReplicaState::Resident { .. }),
+        "the old stays the resident it is (serve/router.py L1502-1505): {:?}",
+        state_of(&d, replica)
+    );
+    assert!(d.core().residents.contains(&old), "and it is still counted");
+    assert_eq!(reserved_by(&d, 0), None, "card 0 is the router's again");
+    d.assert_invariants();
+}
+
 // ------------------------------------------------- A-M1: the op that overran ----
+
+/// The `last_error` a `GET /v1/cards` row carries for `card` (R2.9, R2.1's
+/// `card_errors`: a failed hold's reason lives there and in no `errors` entry),
+/// as `tests/holds_drain.rs`'s own copy reads it.
+fn card_error(driver: &mut Driver, card: Card) -> Option<String> {
+    common::cards_view(driver)
+        .into_iter()
+        .find(|row| row.card == card)
+        .and_then(|row| row.last_error)
+}
 
 /// A-M1 (`pr-review/a-router.md`), the sleep half: an idle sleep whose engine
 /// never answers is swept - the replica goes to the state that names the process
@@ -487,6 +566,96 @@ fn a_wake_that_found_the_engine_dead_leaves_the_turns_queued_and_loads_from_weig
         "the turn stays queued for the engine that follows: {:?}",
         d.core().turns.get(&turn).map(|entry| &entry.state)
     );
+    let load = one_of(&effects, OpKind::Load);
+    assert!(
+        matches!(
+            state_of(&d, replica),
+            ReplicaState::Loading {
+                op,
+                kind: LoadKind::Weights,
+                ..
+            } if op == load
+        ),
+        "and the model loads from weights through the normal load path: {:?}",
+        state_of(&d, replica)
+    );
+    d.assert_invariants();
+}
+
+/// A wake the **live engine** refused (`EngineError::Failed`, which
+/// `actor::backend::map_engine_error` maps to [`Outcome::GpuBusy`] with
+/// `engine_refused`) is the failed start Python's `_wake` catches, not the
+/// `GpuBusy` the cards' refusal is: it ends the engine through the one door for
+/// an unload and leaves the turns queued, so the pass that follows starts the
+/// model again with weights. Failing them here - what `WakeBlocked` does - answered
+/// every request behind a refused wake 503 where the Python reloads the model and
+/// serves them (the review's A-M3, the refusal half; the dead-engine half is the
+/// test above).
+///
+/// Python: `serve/service.py::_wake` L793-803 catches the failed start, prints
+/// "waking the model failed ({e}); loading it again" and returns, and
+/// `_ensure_loaded` (L462-466) then starts the engine with weights.
+#[test]
+fn a_wake_the_live_engine_refused_ends_it_and_loads_from_weights() {
+    let mut d = driver();
+    let m = loaded_and_used(&mut d, "m");
+    let replica = engine(&d, m);
+
+    let bound = IdleBounds::sleep_after(Duration::from_secs(3600));
+    d.advance(Duration::from_secs(3600));
+    let now = d.now();
+    let effects = sleep::idle_check(d.core_mut(), &bound, now);
+    d.assert_invariants();
+    let sleep_op = one_of(&effects, OpKind::Sleep);
+    d.complete_op(sleep_op, Ok(OpResult::Done));
+    assert!(
+        matches!(state_of(&d, replica), ReplicaState::Asleep { .. }),
+        "the engine slept: {:?}",
+        state_of(&d, replica)
+    );
+
+    let turn = d.join(m);
+    let effects = d.advance_to_next_deadline();
+    let wake_op = one_of(&effects, OpKind::WakeFromSleep);
+    let effects = d.complete_op(
+        wake_op,
+        Err(Outcome::GpuBusy {
+            message: "the engine refused the request: its KV cache is full".to_string(),
+            engine_refused: true,
+        }),
+    );
+
+    assert!(
+        failed(&effects).is_empty(),
+        "the refused wake fails nobody: Python loads it again: {effects:?}"
+    );
+    assert!(
+        matches!(
+            d.core().turns.get(&turn).map(|entry| &entry.state),
+            Some(TurnState::Queued { .. })
+        ),
+        "the turn stays queued for the engine that follows: {:?}",
+        d.core().turns.get(&turn).map(|entry| &entry.state)
+    );
+    let unload = one_of(&effects, OpKind::Unload);
+    assert!(
+        matches!(
+            state_of(&d, replica),
+            ReplicaState::Unloading { op, .. } if op == unload
+        ),
+        "the refusal ends the engine through the one door for an unload: {:?}",
+        state_of(&d, replica)
+    );
+    assert!(
+        killed(&effects).is_empty(),
+        "a refusal is not a death: nothing is killed: {effects:?}"
+    );
+    d.assert_invariants();
+
+    // The ending answers, and the pass that follows starts the engine again with
+    // weights - the same route the dead engine takes (`Driver::step` dispatches
+    // the answer and runs the worker pass, so both happen in this one call).
+    let effects = d.complete_op(unload, Ok(OpResult::Done));
     let load = one_of(&effects, OpKind::Load);
     assert!(
         matches!(

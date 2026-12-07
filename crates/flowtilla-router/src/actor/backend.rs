@@ -314,21 +314,32 @@ pub(crate) fn map_engine_error(error: EngineError) -> Result<OpResult, Outcome> 
             message: EngineError::TimedOut { op, after_s }.to_string(),
         }),
         // A wake the cards refuse keeps the engine parked: that is the GPU
-        // being busy, which is exactly what the message says (R3.3).
+        // being busy, which is exactly what the message says (R3.3). The cards
+        // refused the *wake*, not the engine: `engine_refused` stays false so
+        // the fold leaves the engine asleep and fails the turns.
         EngineError::WakeBlocked { short } => Err(Outcome::GpuBusy {
             message: EngineError::WakeBlocked { short }.to_string(),
+            engine_refused: false,
         }),
         // new (LB3): the live engine refused *this* op with an error, so this is
         // not a death and must not read as one. The `Ok(OpResult::Busy)` and
         // `Ok(OpResult::Unsupported)` arms do not fit: they assert the engine
         // answered "busy"/"unsupported" (which the rules retry or skip) and drop
         // the reason. `Outcome::GpuBusy` is the alive-refusal the `WakeBlocked`
-        // arm already uses - only `EngineDied` ends the replica
-        // (`sleep/fold.rs:193`), a `GpuBusy` leaves it as it is - and the API
-        // maps it to the very 503 `server_error` without the restart hint the
-        // `Failed` variant maps to beside it (`errors.rs`), so the message
-        // survives to the client unchanged.
-        EngineError::Failed { message, .. } => Err(Outcome::GpuBusy { message }),
+        // arm already uses, and the API maps it to the very 503 `server_error`
+        // without the restart hint `EngineDied` maps to beside it (`errors.rs`),
+        // so the message survives to the client unchanged. `engine_refused` is
+        // the one thing this arm sets that `WakeBlocked` does not: the engine was
+        // alive and refused *this* op, which is Python's `_wake` falling through
+        // to "loading it again" rather than re-raising `GpuBusy`
+        // (`serve/service.py` L801-803). `sleep::fold`'s `fold_wake` reads it to
+        // end the engine through `schedule::fail::open_unload` and let the next
+        // pass start it again with weights, where a wake the cards blocked leaves
+        // the engine asleep and fails its turns.
+        EngineError::Failed { message, .. } => Err(Outcome::GpuBusy {
+            message,
+            engine_refused: true,
+        }),
     }
 }
 

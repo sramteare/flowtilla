@@ -227,6 +227,7 @@ fn a_refused_request_starts_no_engine() {
 
     let held = Outcome::GpuBusy {
         message: "GPU control is held; POST /wake before using the model".to_string(),
+        engine_refused: false,
     };
     let mark = driver.mark();
     let first = driver.join(a);

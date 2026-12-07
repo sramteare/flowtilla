@@ -226,7 +226,10 @@ fn fold_wake(
         Ok(OpResult::NotLoaded) => Outcome::EngineDied {
             message: "the engine ended before it woke".to_string(),
         },
-        Ok(OpResult::Refused(reason)) => Outcome::GpuBusy { message: reason },
+        Ok(OpResult::Refused(reason)) => Outcome::GpuBusy {
+            message: reason,
+            engine_refused: false,
+        },
         Ok(
             OpResult::Busy
             | OpResult::Unsupported
@@ -237,12 +240,26 @@ fn fold_wake(
             | OpResult::Already,
         ) => Outcome::GpuBusy {
             message: "the model stays asleep until its VRAM is free".to_string(),
+            engine_refused: false,
         },
     };
     // A wake that found the engine dead ends it: the next start loads it
     // again (Python `Service._wake`); every other refusal leaves the engine
     // asleep and untouched.
     let dead = matches!(error, Outcome::EngineDied { .. });
+    // And a wake a **live engine** refused ends it too, through the one door for
+    // an unload ([`super::check::end_refused_engine`]): `engine_refused` is the
+    // reading `actor::backend`'s `map_engine_error` puts on
+    // `EngineError::Failed`, and Python's `_wake` treats that as the failed
+    // start it does - "loading it again" - rather than as the `GpuBusy` the
+    // cards' refusal is.
+    let refused = matches!(
+        &error,
+        Outcome::GpuBusy {
+            engine_refused: true,
+            ..
+        }
+    );
     if let Some(entry) = core.replicas.get_mut(&replica) {
         entry.state = if dead {
             ReplicaState::Cold
@@ -271,12 +288,25 @@ fn fold_wake(
     // request behind a dead engine's wake 503 `EngineDied` where the Python
     // reloads the model and serves them.
     //
-    // A refusal the cards gave (`WakeBlocked`, which the actor maps to
-    // [`Outcome::GpuBusy`] - `actor::backend`'s `map_engine_error`) is the other
-    // half of Python's `_wake`: it re-raises `GpuBusy`, the engine is untouched
-    // and stays asleep "until the memory is free", and the waiting requests are
-    // answered with who holds the card. Those keep failing their turns.
-    if !dead {
+    // A refusal the **engine** gave (`EngineError::Failed`, which
+    // `actor::backend`'s `map_engine_error` maps to [`Outcome::GpuBusy`] with
+    // `engine_refused`) is the same shape and takes the same route: the ending
+    // opens through the one door above, the replica leaves `Asleep` for the state
+    // that carries it, and the turns stay queued for the pass that reloads it.
+    //
+    // A refusal the **cards** gave (`WakeBlocked`, the other half of Python's
+    // `_wake`) is not: it re-raises `GpuBusy`, the engine is untouched and stays
+    // asleep "until the memory is free", and the waiting requests are answered
+    // with who holds the card. Those keep failing their turns.
+    let ended = refused && super::check::end_refused_engine(core, replica, now, &mut effects);
+    if ended {
+        effects.push(Effect::Log {
+            line: format!(
+                "replica {replica:?} refused the wake while alive: ending it so the next pass loads it again"
+            ),
+        });
+    }
+    if !dead && !ended {
         effects.extend(model.map_or(Vec::new(), |model| fail_model_turns(core, model, &error)));
     }
     if let Some(model) = control_model {

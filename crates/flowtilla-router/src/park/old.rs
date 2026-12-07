@@ -148,16 +148,19 @@ pub(crate) fn answered(
         // `waiting`, `waking`), so the comment this arm used to carry - "the
         // swap's own deadline is the bound on it" - had no bound to point at.
         //
-        // The hold's drain is the one caller this cannot reach: a drain is not a
-        // `Core::swap` (`holds::drain`'s own doc, and the invariant
-        // `SwapTargetUnknown`), so `swapped_from` answers `None` for an old of
-        // one and its park loops as it did. R2.4 step 2's `EngineStuck
-        // "{old} could not be ended: {e}"` needs `holds::drain::fail`, which is
-        // `schedule`'s to call (`schedule::on_op_done`'s drain block does, for an
-        // `Unload`), and `tools/router-layers.toml` gives `park::old` the edges
-        // `core`, `bounds`, `park` and `schedule::fail` and no edge to `holds` -
-        // so the reach is one this patch cannot make without that table's owner.
-        // Reported, not fixed here.
+        // The hold's drain is the other caller, and a drain is not a `Core::swap`
+        // (`holds::drain`'s own doc, and the invariant `SwapTargetUnknown`
+        // refuses a target that is neither resident nor loading), so
+        // `swapped_from` answers `None` for an old of one. That old is failed the
+        // way R2.4 step 2 fails it - `EngineStuck("{old} could not be ended:
+        // {e}")` on the hold, which is what the reserve's POST answers 409 with -
+        // through the failure owner's [`crate::schedule::fail::fail_drain_old`],
+        // the reach this module has to `holds` (`tools/router-layers.toml`:
+        // `park::old` carries `schedule::fail`, and `fail` carries `holds`).
+        // Leaving it with nothing failed is what looped: the pass that follows
+        // this event found the old `Resident` with no op and
+        // `holds::drain`'s `next_ending` opened another park on it, for ever,
+        // while the reserve waited.
         Err(error) => {
             if let Some(entry) = core.replicas.get_mut(&replica) {
                 entry.state = ReplicaState::Resident {
@@ -170,6 +173,8 @@ pub(crate) fn answered(
             }
             if let Some(target) = swapped_from(core, replica) {
                 crate::schedule::fail::fail_end(core, target, &error, now, effects);
+            } else {
+                crate::schedule::fail::fail_drain_old(core, replica, &error, effects);
             }
         }
         // The other answers are the other owners': a `Load` measures RAM and a

@@ -68,6 +68,7 @@ pub fn on_load(core: &mut Core, load: &Load, now: Instant) -> Vec<Effect> {
         return vec![Effect::Reply(Reply::Error {
             error: Outcome::GpuBusy {
                 message: GPU_CONTROL_HELD.to_string(),
+                engine_refused: false,
             },
         })];
     }
@@ -75,7 +76,10 @@ pub fn on_load(core: &mut Core, load: &Load, now: Instant) -> Vec<Effect> {
     // once, before the busy check and before any engine starts.
     if let Some(message) = choice::nowhere(core, load.model) {
         return vec![Effect::Reply(Reply::Error {
-            error: Outcome::GpuBusy { message },
+            error: Outcome::GpuBusy {
+                message,
+                engine_refused: false,
+            },
         })];
     }
     let mut effects = place(core, load.model, now);
@@ -145,7 +149,10 @@ pub fn on_load(core: &mut Core, load: &Load, now: Instant) -> Vec<Effect> {
 pub fn place(core: &mut Core, model: ModelId, now: Instant) -> Vec<Effect> {
     if let Some(message) = choice::nowhere(core, model) {
         return vec![Effect::Reply(Reply::Error {
-            error: Outcome::GpuBusy { message },
+            error: Outcome::GpuBusy {
+                message,
+                engine_refused: false,
+            },
         })];
     }
     let mut effects = Vec::new();
