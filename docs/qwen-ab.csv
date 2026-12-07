@@ -28,3 +28,4 @@ p1-10b,qwen3.8-flash-next,default,port,~750,23,~22,y,0,0,0,0,0,0,n,"room making 
 p1-13,qwen3.8-flash-next,default,port,~650,12,~12,y,0,0,0,0,0,0,n,"views; exact names; clear HTTP contract"
 p1-MB2,qwen4-35b-a3b,high,integration,~900,3 new,~40 (2 runs),y,0,0,0,0,0,0,n,"lost the brief text mid-run and asked instead of guessing; then clean: 5 gaps pinned, schedule split move-only"
 p1-6b1,qwen3.8-flash-next,default,new,~900,9,~45,y,0,0,0,1,0,0,n,"HTTP control routes; one test pins a stub 503 (to flip later)"
+p1-5c,qwen4-35b-a3b,high,port,~600,16,~22,y,0,0,0,0,0,0,n,"co-resident; exact names; reported a missing effect instead of inventing it"
