@@ -68,6 +68,12 @@ pub struct ServerConfig {
     /// op deadlines); a test arms a short one so an unanswered command on a
     /// not-yet-landed core fails fast instead of hanging.
     pub control_wait: Duration,
+    /// How long a route's wait for its model to register stands before it
+    /// answers the start-up 503 with `Retry-After` (rule 12c,
+    /// `Registry.wait`'s bound, turned into the awaited watch in
+    /// [`await_name`]). The default is [`REGISTER_WAIT_S`]; a test arms a short
+    /// one so the bound is proven without standing for the real 60 s.
+    pub register_wait: Duration,
     /// The `/v1/models` row's `created`: the server's start, in unix seconds
     /// (Python `int(svc.started_at)`).
     pub created: u64,
@@ -85,6 +91,7 @@ impl Default for ServerConfig {
             card_count: 1,
             trusted_origins: Vec::new(),
             control_wait: Duration::from_secs(3600),
+            register_wait: REGISTER_WAIT_S,
             created: 0,
             slot_rows: empty_rows,
         }
@@ -247,12 +254,13 @@ pub(crate) fn lookup_name(shared: &Shared, name: &str) -> Lookup {
     }
 }
 
-/// Wait for `name` to resolve, at most `REGISTER_WAIT_S`: the Python's
-/// handler thread blocked in `Registry.wait`'s `cv.wait_for`, turned into an
-/// awaited watch - every start-up change republishes `StartupView` and the
-/// lookup runs again, and the bound answers a still-starting name the 503
-/// with `Retry-After`. Without the registry the lookup is the config's and
-/// instant, exactly as before the wiring.
+/// Wait for `name` to resolve, at most [`ServerConfig::register_wait`] (the
+/// default `REGISTER_WAIT_S`): the Python's handler thread blocked in
+/// `Registry.wait`'s `cv.wait_for`, turned into an awaited watch - every
+/// start-up change republishes `StartupView` and the lookup runs again, and the
+/// bound answers a still-starting name the 503 with `Retry-After`. Without the
+/// registry the lookup is the config's and instant, exactly as before the
+/// wiring.
 pub(crate) async fn await_name(shared: &Shared, name: &str) -> Result<ModelId, Response> {
     let Some(mut startup) = shared.startup.clone() else {
         return match lookup_name(shared, name) {
@@ -262,7 +270,7 @@ pub(crate) async fn await_name(shared: &Shared, name: &str) -> Result<ModelId, R
             Lookup::Answer(answer) => Err(answer),
         };
     };
-    let deadline = tokio::time::Instant::now() + REGISTER_WAIT_S;
+    let deadline = tokio::time::Instant::now() + shared.cfg.register_wait;
     loop {
         match lookup_name(shared, name) {
             Lookup::Model(model) => return Ok(model),
@@ -270,8 +278,8 @@ pub(crate) async fn await_name(shared: &Shared, name: &str) -> Result<ModelId, R
             Lookup::Wait => {}
         }
         // Bounded twice over: the wait is the registry's republish or the one
-        // `REGISTER_WAIT_S` bound, whichever comes first (design.md §3.1:
-        // every await is bounded), and a gone sender is the ended server.
+        // `register_wait` bound, whichever comes first (design.md §3.1: every
+        // await is bounded), and a gone sender is the ended server.
         match tokio::time::timeout_at(deadline, startup.changed()).await {
             Err(_) | Ok(Err(_)) => {
                 return Err(starting_response(&startup.borrow_and_update().starting_text()));

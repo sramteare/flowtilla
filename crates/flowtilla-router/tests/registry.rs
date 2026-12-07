@@ -33,7 +33,7 @@ use std::time::Duration;
 
 use flowtilla_router::bounds;
 use flowtilla_router::core::state::Config;
-use flowtilla_router::core::types::{Effect, ModelId, OpKind, OpResult, Outcome, Reply, TurnId};
+use flowtilla_router::core::types::{Effect, Event, ModelId, OpKind, OpResult, Outcome, Reply, TurnId};
 use flowtilla_router::driver::Driver;
 use flowtilla_router::registry::{start_load_failure, Await, Checked, Registry, SlotState, StartLoad};
 
@@ -991,4 +991,43 @@ fn a_wait_held_by_id_runs_out_at_the_same_bound() {
         "the server is starting: 0 of 2 models checked; try again shortly"
     );
     assert_eq!(up.registry.next_wait_deadline(), None, "nothing stands after its bound");
+}
+
+/// A registration goes through the core's one writer, not past it (rule 12c,
+/// `add_service`): the actor mirrors the registry's `ready` into an
+/// `Event::Registered` that `Core::handle` dispatches to `registry::on_registered`,
+/// so the model joins `Core::models` inside `handle` - and the invariant checker
+/// (`debug_assertions`/test build) runs over the state it just produced. A model
+/// the actor had added straight to `core.models` (the shape M-C4 had, bypassing
+/// the core's one writer) would leave this handler and its checker unrun for the
+/// registration, so a plant that writes the field directly fails here.
+///
+/// Python: adapted from `test_startup.py::Waiting::test_a_request_waits_for_its_model_to_register`
+/// (the `add_service` step, ported to the core's event vocabulary).
+#[test]
+fn a_registration_is_taken_by_the_core_and_checked() {
+    let mut up = up();
+    let alpha = slot_model(&up, 0);
+    assert!(
+        !up.driver.core().models.contains_key(&alpha),
+        "the server listens before any model is on the core's books"
+    );
+    // `Core::handle` runs `on_registered` and, in this build, the invariant
+    // checker over the model it just took: a registration that broke an
+    // invariant would panic right here rather than return.
+    up.driver.step(Event::Registered {
+        model: alpha,
+        name: "Alpha".to_string(),
+    });
+    assert_eq!(up.driver.core().models[&alpha].name, "Alpha");
+    up.driver.assert_invariants();
+    // The Service's own name renames the slot's model in place (`and_modify`),
+    // one entry still, and the checker stands over the renamed row too.
+    up.driver.step(Event::Registered {
+        model: alpha,
+        name: "Alpha-7b".to_string(),
+    });
+    assert_eq!(up.driver.core().models[&alpha].name, "Alpha-7b");
+    assert_eq!(up.driver.core().models.len(), 1, "one model, renamed not duplicated");
+    up.driver.assert_invariants();
 }

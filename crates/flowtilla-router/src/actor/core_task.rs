@@ -35,7 +35,7 @@ use crate::actor::backend::{
 };
 use crate::actor::channel::{Msg, RegCmd, ReplyOwner};
 use crate::bounds::{MACHINE_READ_WAIT, OP_DEADLINE, OP_DRAIN_WAIT, PERSIST_WAIT};
-use crate::core::state::{Core, Model};
+use crate::core::state::Core;
 use crate::core::transitions::replica_generation;
 use crate::core::types::{
     Effect, Event, Generation, HoldId, ModelId, OpId, OpKind, OpResult, Outcome, ReplicaId, ReplicaState, Reply, TurnId,
@@ -137,11 +137,12 @@ pub(crate) struct Actor {
     pub stopped_tx: watch::Sender<Option<Arc<Core>>>,
     /// The start-up registry (rule 12c), owned by this task like every other
     /// router state (`docs/design.md` §3.1) - and deliberately not a `Core`
-    /// field: registration is no `Event` (`core::dispatch` is the only match
-    /// on one, and there is nothing to dispatch here), and a waiter is a reply
-    /// channel, which the pure core never holds. `None` for a router started
-    /// without the start-up registry (`Router::spawn`), which then behaves
-    /// exactly as before the wiring.
+    /// field: the registry's state (slots, waiters) is not core state, and a
+    /// waiter is a reply channel, which the pure core never holds. The one
+    /// thing a registration owes the core - the model joining its books - goes
+    /// through `Core::handle` as an `Event::Registered`, not as a field write.
+    /// `None` for a router started without the start-up registry (`Router::spawn`),
+    /// which then behaves exactly as before the wiring.
     pub registry: Option<Registry>,
     /// The registration pass's reports, unbounded (`docs/design.md` §3.3: a
     /// reporter never blocks).
@@ -374,38 +375,36 @@ impl Actor {
         Some((turn, answer))
     }
 
-    /// One registration report: the registry moves, the first model
-    /// registered also stands in the core's books - the actor-side half of
-    /// `add_service`: `ready` hands over the Service's names, the entry's
-    /// replicas are the start-up wiring's (phase 2) - and the requests parked
-    /// on the slot get their answers (rule 12c). This is the one write to
-    /// `core.models` outside `Core::handle`: registration is no `Event` (the
-    /// core's vocabulary is frozen, and a report is not the worker's command
-    /// the queue is for), and the actor stays the state's only writer
-    /// (`docs/design.md` §3.1).
+    /// One registration report: the registry moves, and the first model
+    /// registered joins the core's books through an `Event::Registered` - the
+    /// actor-side half of `add_service` (`ready` hands over the Service's names,
+    /// the entry's replicas are the start-up wiring's, phase 2). The actor is the
+    /// `Core`'s only writer, never a writer of its fields: the registration goes
+    /// through `Core::handle` (`docs/design.md` §3.1), so the invariant checker
+    /// runs over the model it took. The event is handled before the parked
+    /// requests are woken, so a re-sent `Join` finds its model already in the
+    /// books (rule 12c).
     fn on_reg_cmd(&mut self, cmd: RegCmd) {
         let Some(registry) = &mut self.registry else {
             tracing::error!("a registration report arrived on a router started without the start-up registry");
             return;
         };
-        let answers = match cmd {
+        let (answers, registered) = match cmd {
             RegCmd::Ready { index, checked } => {
                 let name = checked.model.clone();
                 let answers = registry.ready(index, checked);
-                if let Some(slot) = registry.slots().get(index) {
-                    let model = slot.model;
-                    self.core
-                        .models
-                        .entry(model)
-                        .and_modify(|entry| entry.name.clone_from(&name))
-                        .or_insert_with(|| Model::new(name, Vec::new(), Vec::new()));
-                }
-                answers
+                // The slot's reserved id is what the model stands under in the
+                // core; `ready` renamed the slot to the Service's own name.
+                let registered = registry.slots().get(index).map(|slot| (slot.model, name));
+                (answers, registered)
             }
-            RegCmd::Failed { index, why } => registry.failed(index, &why),
-            RegCmd::Finish => registry.finish(),
-            RegCmd::Abort { why } => registry.abort(&why),
+            RegCmd::Failed { index, why } => (registry.failed(index, &why), None),
+            RegCmd::Finish => (registry.finish(), None),
+            RegCmd::Abort { why } => (registry.abort(&why), None),
         };
+        if let Some((model, name)) = registered {
+            self.on_event(Event::Registered { model, name }, None, None);
+        }
         self.publish_startup();
         self.resolve_reg(answers);
     }

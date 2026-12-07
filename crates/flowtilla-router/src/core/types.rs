@@ -1002,6 +1002,16 @@ pub enum Event {
     Stop,
     /// A read-only view (R2.9, R5).
     Views(Views),
+    /// A start-up slot registered its model (rule 12c, `add_service`): the
+    /// registry's `ready` reaches the core as this event through the actor, so
+    /// the model joins `Core::models` through `Core::handle` and the invariant
+    /// checker runs over it - the actor never writes the field itself.
+    Registered {
+        /// The model id the slot reserved at the registry's making.
+        model: ModelId,
+        /// The name the registered Service serves it under (`svc.model`).
+        name: String,
+    },
     /// An engine was spawned (design.md §4.1).
     Spawned {
         /// The replica.

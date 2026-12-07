@@ -11,11 +11,15 @@
 //! starting. Name resolution - the requested name to a `ModelId` - is the
 //! slot's own rule ([`Slot::answers_to`]).
 //!
-//! The registry is pure state the actor owns - not a `Core` field: the core
-//! only ever sees the `Join` of a registered model
-//! (`crate::schedule::on_join` holds the same boundary), the parked requests
-//! are reply channels, which the pure core must never see, and the wait is a
-//! pre-core admission the core has no event for. The actor task is the one
+//! The registry is pure state the actor owns - not a `Core` field: the parked
+//! requests are reply channels, which the pure core must never see, and the wait
+//! is a pre-core admission the core has no event for. The one thing a
+//! registration owes the core - the model joining its books - is an event: the
+//! actor reaches [`Core::handle`] with an `Event::Registered` that
+//! [`crate::core::dispatch`] gives to [`on_registered`] (`crate::schedule::on_join`
+//! holds the same boundary: the core only ever sees the `Join` of a registered
+//! model), so the actor stays the `Core`'s only writer and the invariant checker
+//! runs over the new model. The actor task is the one
 //! owner (`docs/design.md` §3.1): it drives the registration, gates a `Join`
 //! or `Load` for a slot that has not registered through
 //! [`Registry::await_model_id`] - held at most `REGISTER_WAIT_S`, answered by
@@ -36,8 +40,8 @@
 
 use std::time::Instant;
 
-use crate::core::state::Core;
-use crate::core::types::{Effect, Generation, ReplicaId, ReplicaState};
+use crate::core::state::{Core, Model};
+use crate::core::types::{Effect, Generation, ModelId, ReplicaId, ReplicaState};
 
 mod checks;
 mod slots;
@@ -48,6 +52,23 @@ pub use slots::{
     Checked, FailedModel, ModelRow, Registry, Slot, SlotEntry, SlotState, StartupFrame, StartupStatus, StartupView,
 };
 pub use wait::Await;
+
+/// A start-up slot's model joins the core's books (rule 12c, `add_service`): the
+/// registration pass's `Registry.ready` reaches the core as an
+/// [`Event::Registered`](crate::core::types::Event::Registered), dispatched here
+/// through [`crate::core::dispatch`] so the actor stays the `Core`'s only writer
+/// and the invariant checker (`core::invariants`) runs over the model it just
+/// took. The first model registered stands with the Service's own name and no
+/// replicas (the start-up wiring that gives it an engine is phase 2); re-taking a
+/// known id renames it in place - the alias the slot carried until the Service
+/// was read.
+pub fn on_registered(core: &mut Core, model: ModelId, name: String, _now: Instant) -> Vec<Effect> {
+    core.models
+        .entry(model)
+        .and_modify(|entry| entry.name.clone_from(&name))
+        .or_insert_with(|| Model::new(name, Vec::new(), Vec::new()));
+    Vec::new()
+}
 
 /// An engine was spawned: the replica's pid tree joins the books and the model's
 /// start-up registration moves on (rules T13, 12c).

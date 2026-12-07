@@ -24,6 +24,7 @@
 //! | `SleepControl` | `sleep::on_sleep_control` | E1 |
 //! | `Stop` | `schedule::on_stop` (no pass: the queue is cleared) | F11 |
 //! | `Views` | `views::on_views` (no pass: a read changes nothing) | R2.9, R5 |
+//! | `Registered` | `registry::on_registered` | 12c |
 //! | `Spawned` | `registry::on_spawned` | 12c |
 //! | `OpDone` | by the op's kind: `Load`/`Unload` to `schedule`, `Park`/`Evict`/`Wake` to `park`, `Sleep`/`WakeFromSleep` to `sleep`; a stale op is logged and ignored | design §4.1, S1, S7, E1 |
 //! | `RequestEnded` | `schedule::on_request_ended`, which checks the lease itself | T11, design §3.2 |
@@ -91,6 +92,9 @@ impl Core {
             Event::Views(views) => {
                 effects.extend(crate::views::on_views(self, views, now));
                 decides = false;
+            }
+            Event::Registered { model, name } => {
+                effects.extend(crate::registry::on_registered(self, model, name, now));
             }
             Event::Spawned {
                 replica,

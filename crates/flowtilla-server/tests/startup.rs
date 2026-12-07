@@ -1,12 +1,14 @@
 //! The start-up registry on the live HTTP surface (task 12c's wiring, task
 //! 6b's routes): the server listens before any model exists, the routes that
 //! need a model answer the start-up 503 with `Retry-After`, a named request
-//! waits for its slot at most `REGISTER_WAIT_S` and then answers it too, the
-//! names resolve through the registry (alias, pack file, served name), and
-//! `GET /metrics` reads the core's status words.
+//! waits for its slot at most the register wait (injected, default
+//! `REGISTER_WAIT_S`) and then answers it too, the names resolve through the
+//! registry (alias, pack file, served name), and `GET /metrics` reads the
+//! core's status words.
 //!
 //! Requests run in-process through axum's tower `oneshot` (reqwest is banned
-//! here); the mock-clock tests pin the bounds without waiting for them.
+//! here); the register-wait bound is injected short so the bounded wait is
+//! pinned without standing for the production 60 s.
 
 #![allow(
     clippy::doc_markdown,
@@ -114,15 +116,16 @@ async fn a_named_request_waits_for_its_slot_and_the_file_name_routes() {
 }
 
 /// Python: serve/tests/test_startup.py::Waiting::test_the_wait_is_bounded_and_ends_in_503_with_retry_after
-/// (at the HTTP layer: the wait for a name stands at most `REGISTER_WAIT_S`
-/// and then answers the start-up 503 with `Retry-After` and the Python's
-/// text). This runs on the real clock - the bound is the 60 s constant and
-/// this crate's tests have no mock clock - so it is the suite's one slow
-/// test, and nextest's `slow-timeout` is what turns a lost bound into a
-/// failed run rather than a hang.)
+/// (at the HTTP layer: the wait for a name stands at most the register wait and
+/// then answers the start-up 503 with `Retry-After` and the Python's text). The
+/// bound is injected (`ServerConfig::register_wait`, default `REGISTER_WAIT_S`)
+/// and set short here, so the test proves the wait is bounded and answers 503 +
+/// `Retry-After` without standing for the production 60 s.)
 #[tokio::test]
 async fn the_http_wait_is_bounded_and_ends_in_503_with_retry_after() {
-    let server = TestServer::start_startup(&SLOTS, |_| {}).await.expect("server");
+    let server = TestServer::start_startup(&SLOTS, |cfg| cfg.register_wait = Duration::from_millis(200))
+        .await
+        .expect("server");
     server
         .registry()
         .ready(0, Checked::served("Alpha"))
