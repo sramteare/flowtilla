@@ -10,9 +10,7 @@
 
 use std::time::Instant;
 
-use crate::bounds::{
-    GUARD_BEAT_S, OP_DEADLINE, RAM_FLOOR_BEAT_MIB, RAM_RESERVE_DEFAULT_MIB, ROOM_READ_RETRIES, ROOM_READ_WAIT,
-};
+use crate::bounds::{GUARD_BEAT_S, OP_DEADLINE, ROOM_READ_RETRIES, ROOM_READ_WAIT};
 use crate::core::state::Core;
 use crate::core::types::{
     Effect, LoadKind, ModelId, Op, OpId, OpKind, Outcome, RamNeedKey, ReplicaId, ReplicaState, RoomCheck, RoomHold,
@@ -332,18 +330,21 @@ pub fn make_room(
     (Room::Evict { replica: victim, op }, effects)
 }
 
-/// The RAM floor of rule R4.7 (`ram_floor_of`, `basalt-ram-room` `serve/server.py`
-/// L506-511): the highest `--ram-reserve-mib` of the models - the default reserve
-/// where a model names none - and the margin above it, so a load is refused before
-/// the engines' own RAM guard acts. It is computed with the cache off too, and
-/// `Config::ram_floor_mib` is where the start-up puts it (R4.7).
+/// The RAM floor of rule R4.7: the highest `--ram-reserve-mib` of the models -
+/// the default reserve where a model names none - and the margin above it, so a
+/// load is refused before the engines' own RAM guard acts. It is computed with
+/// the cache off too, and `Config::ram_floor_mib` is where the start-up puts it
+/// (R4.7). Task A6: the rule and its constants are defined once, in
+/// `flowtilla_config::cli::ram_floor_of` (the lower crate both may use), and
+/// this is the router's `u64`-keyed view of that one rule; it used to carry its
+/// own copy, which seeded the default and so refused to go under it whenever
+/// every reserve was under the default.
+///
+/// Python: `ram_floor_of` (`basalt-ram-room` `serve/server.py` L506-511)
 #[must_use]
 pub fn floor_of(reserves: &[Option<u64>]) -> u64 {
-    let mut highest = RAM_RESERVE_DEFAULT_MIB;
-    for reserve in reserves.iter().flatten() {
-        highest = highest.max(*reserve);
-    }
-    highest.saturating_add(RAM_FLOOR_BEAT_MIB)
+    let reserves: Vec<Option<i64>> = reserves.iter().map(|reserve| reserve.map(u64::cast_signed)).collect();
+    flowtilla_config::cli::ram_floor_of(&reserves)
 }
 
 /// `guard_once` (rule R4.8, `basalt-ram-room` `serve/router.py` L1137-1144): one
