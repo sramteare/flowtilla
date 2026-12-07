@@ -128,7 +128,7 @@
 //!   `argv[0]` is `python3` because the schema has no cwd and no interpreter
 //!   path: the `python3` found on PATH must be the interpreter sglang is
 //!   installed into — the docs launch exactly `python3 -m sglang.launch_server`
-//!   (SGLang `docs/docs/get-started/install.mdx:239`).
+//!   (`SGLang` `docs/docs/get-started/install.mdx:239`).
 //! - flags come from the `ServerArgs` dataclass through the auto-naming rule
 //!   `--<field-with-dashes>` (`srt/arg_groups/arg_utils.py:293`):
 //!   `--model-path` `srt/arg_groups/fields/model.py:50`, `--host`/`--port`
