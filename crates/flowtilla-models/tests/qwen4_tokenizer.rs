@@ -24,6 +24,10 @@ fn mapped_alphabet() -> Vec<String> {
         .collect()
 }
 
+/// The one pre-tokenizer this port covers (the pack's `tokenizer.json` names
+/// it too), so every synthetic `from_parts` call passes it.
+const PRE: &str = "qwen4";
+
 /// A tiny vocabulary worked out by hand: the 256 byte-alphabet chars at ids
 /// 0..255 (id = byte), then `ab` 256, `bc` 257, `cd` 258, `abcd` 259,
 /// `bab` 260, the type-4 literal `hello` 261 and the type-3 literal
@@ -58,7 +62,7 @@ fn tiny_parts() -> (String, String, String) {
 #[test]
 fn tiny_vocab_matches_hand_worked_ids() {
     let (vocab, merges, types) = tiny_parts();
-    let bpe = Bpe::from_parts(&vocab, &merges, &types).unwrap();
+    let bpe = Bpe::from_parts(&vocab, &merges, &types, PRE).unwrap();
     assert_eq!(bpe.vocab_size(), 263);
 
     // ignore_merges: "abcd" is one vocabulary entry, so it stays one token
@@ -126,17 +130,17 @@ fn from_parts_refusals_match_init() {
 
     // __init__ raises for a merge line that is not a pair.
     assert_eq!(
-        Bpe::from_parts(&ok_vocab, "a b c", &empty_types).unwrap_err(),
+        Bpe::from_parts(&ok_vocab, "a b c", &empty_types, PRE).unwrap_err(),
         BpeError::MergeNotPair(0, "a b c".to_string())
     );
     // __init__ raises for a merge naming a token outside the vocabulary.
     assert_eq!(
-        Bpe::from_parts(&ok_vocab, "a zz", &empty_types).unwrap_err(),
+        Bpe::from_parts(&ok_vocab, "a zz", &empty_types, PRE).unwrap_err(),
         BpeError::MergeUnknownToken(0, "a zz".to_string())
     );
     // vocab.json must be the {token: id} object.
     assert!(matches!(
-        Bpe::from_parts("[1, 2]", "", &empty_types),
+        Bpe::from_parts("[1, 2]", "", &empty_types, PRE),
         Err(BpeError::BadJson(_))
     ));
     // The (unreachable through JSON object keys) duplicate-token refusal of
@@ -157,7 +161,7 @@ fn bpe_is_send_and_sync() {
 #[test]
 fn encode_refuses_bad_offsets() {
     let (vocab, merges, types) = tiny_parts();
-    let bpe = Bpe::from_parts(&vocab, &merges, &types).unwrap();
+    let bpe = Bpe::from_parts(&vocab, &merges, &types, PRE).unwrap();
     // "é" is two bytes (0xC3 0xA9): a cut at byte 1 sits inside the
     // character, where the old floor_boundary silently moved the cut.
     assert_eq!(bpe.encode("é", false, &[], &[1]), Err(BpeError::BadOffset(1)));
@@ -177,7 +181,7 @@ fn encode_reports_token_outside_vocab() {
     map.insert("a".to_string(), Value::from(0));
     map.insert("b".to_string(), Value::from(1));
     let vocab = serde_json::to_string(&map).unwrap();
-    let bpe = Bpe::from_parts(&vocab, "a b", "[]").unwrap();
+    let bpe = Bpe::from_parts(&vocab, "a b", "[]", PRE).unwrap();
     assert_eq!(
         bpe.encode("ab", false, &[], &[]),
         Err(BpeError::TokenOutsideVocab("ab".to_string()))
@@ -194,9 +198,114 @@ fn from_parts_refuses_types_beyond_tokens() {
     map.insert("b".to_string(), Value::from(1));
     let vocab = serde_json::to_string(&map).unwrap();
     assert_eq!(
-        Bpe::from_parts(&vocab, "a b", "[1, 1, 4]").unwrap_err(),
+        Bpe::from_parts(&vocab, "a b", "[1, 1, 4]", PRE).unwrap_err(),
         BpeError::TypesBeyondTokens(2)
     );
+}
+
+/// A `{token: id}` vocab.json over `tokens` in order (id = index).
+fn vocab_json_of(tokens: &[String]) -> String {
+    let mut map = serde_json::Map::new();
+    for (id, token) in tokens.iter().enumerate() {
+        map.insert(token.clone(), Value::from(id));
+    }
+    serde_json::to_string(&map).unwrap()
+}
+
+#[test]
+fn empty_text_with_cuts_at_zero_encodes_to_nothing() {
+    // The reviewed panic: encode("", false, &[], &[0]) reached
+    // encode_run("", 0, 0, [0]), where the bisect bounds cross (1 and 0) and
+    // the old `&cuts[1..0]` panicked; Python's `cuts[1:0]` is empty. No
+    // specials, so both calls take the no-alternation path straight into
+    // encode_run with a == b == 0.
+    let mut map = serde_json::Map::new();
+    map.insert("a".to_string(), Value::from(0));
+    let vocab = serde_json::to_string(&map).unwrap();
+    // An empty merges_txt is not "no merges": `"".split('\n')` is [""], a
+    // line that is not a pair, so __init__ (and this port) refuse it. The
+    // one merge here is never reached by an encode of the empty text.
+    let bpe = Bpe::from_parts(&vocab, "a a", "[]", PRE).unwrap();
+    assert_eq!(bpe.encode("", false, &[], &[0]), Ok(vec![]));
+    assert_eq!(bpe.encode("", true, &[], &[0, 0]), Ok(vec![]));
+}
+
+#[test]
+fn unicode_to_byte_is_the_exact_inverse_of_the_byte_table() {
+    // Fix 2, through the public API: a vocabulary of the 256 single-character
+    // byte-alphabet tokens (id = byte, since mapped_alphabet() enumerates the
+    // table in byte order) must map every token back to exactly its byte, so
+    // unicode_to_byte(bytes_to_unicode()[b]) == Some(b) for all 256 b.
+    // "a b" is a legal merge the byte lookups below never reach.
+    let bpe = Bpe::from_parts(&vocab_json_of(&mapped_alphabet()), "a b", "[]", PRE).unwrap();
+    for b in 0u8..=255 {
+        assert_eq!(bpe.token_bytes(u32::from(b)).unwrap(), vec![b], "byte {b}");
+    }
+    // The 68 non-printable code points below 256 are NOT in UNICODE_TO_BYTE
+    // (U+0000..U+0020, U+007F..U+00A0 and U+00AD): the next test loads a
+    // token spelled U+0020 and one spelled U+00A0, and both refuse.
+}
+
+#[test]
+fn tokens_outside_the_byte_alphabet_load_and_refuse_only_their_own_ids() {
+    // Fix 3: the Python raises only when THAT token's bytes are asked for
+    // (token_bytes, tools/tokenizer.py:343-363), so one token outside the
+    // byte alphabet must not refuse the whole vocabulary. The U+0020 token
+    // refusing is also the proof that unicode_to_byte(' ') is None, and the
+    // U+00A0 token that unicode_to_byte('\u{a0}') is None (the shifted code
+    // points start at 256, and neither is a printable byte).
+    let mut tokens = mapped_alphabet();
+    let space_id = tokens.len();
+    tokens.push(" ".to_string());
+    let nbsp_id = tokens.len();
+    tokens.push("\u{a0}".to_string());
+    // "a b" is a legal merge the encode below never reaches.
+    let bpe = Bpe::from_parts(&vocab_json_of(&tokens), "a b", "[]", PRE).unwrap();
+    // encode works: the piece " " maps to the alphabet character of byte
+    // 0x20, whose token is id 32, not the raw space token.
+    assert_eq!(bpe.encode(" ", false, &[], &[]).unwrap(), vec![32]);
+    let space_id = u32::try_from(space_id).unwrap();
+    let nbsp_id = u32::try_from(nbsp_id).unwrap();
+    assert!(matches!(bpe.token_bytes(space_id), Err(BpeError::BadJson(_))));
+    assert!(matches!(bpe.decode(&[nbsp_id]), Err(BpeError::BadJson(_))));
+    // The neighbouring ordinary ids still answer.
+    assert_eq!(bpe.token_bytes(32).unwrap(), vec![32]);
+    assert_eq!(bpe.decode(&[32, 97]).unwrap(), " a");
+}
+
+#[test]
+fn from_parts_refuses_other_pre_tokenizers() {
+    // Fix 4: only "qwen4" is ported. "qwen35" is the same split with
+    // ignore_merges off, so accepting its name would silently encode the
+    // wrong way.
+    let (vocab, merges, types) = tiny_parts();
+    assert_eq!(
+        Bpe::from_parts(&vocab, &merges, &types, "qwen35").unwrap_err(),
+        BpeError::UnsupportedPre("qwen35".to_string())
+    );
+    assert_eq!(
+        Bpe::from_parts(&vocab, &merges, &types, "").unwrap_err(),
+        BpeError::UnsupportedPre(String::new())
+    );
+}
+
+#[test]
+fn heap_path_breaks_equal_ranks_left_to_right() {
+    // The heap path of a word longer than HEAP_MIN = 64 symbols, worked by
+    // hand: vocab = the 256 alphabet chars (id = byte, so "a" is 97) plus
+    // "aa" (id 256); the only merge is "a a" (rank 0), and no other merge
+    // touches "a" or "aa". A word of 67 "a"s goes to bpe_heap, where every
+    // pair has rank 0, so the (rank, position) order must take pairs
+    // strictly left to right: (0,1), (2,3), ..., (64,65) merge and the LAST
+    // symbol stays a lone "a": 33 times "aa" then "a" = [256 x33, 97]. A
+    // heap that inverts the position tie (plant f) merges (65,66), (63,64),
+    // ... instead and answers with the lone "a" FIRST: [97, 256 x33].
+    let mut tokens = mapped_alphabet();
+    tokens.push("aa".to_string());
+    let bpe = Bpe::from_parts(&vocab_json_of(&tokens), "a a", "[]", PRE).unwrap();
+    let mut want = vec![256u32; 33];
+    want.push(97);
+    assert_eq!(bpe.encode(&"a".repeat(67), false, &[], &[]).unwrap(), want);
 }
 
 // ------------------------------------------------------------- the pack side
@@ -272,8 +381,12 @@ fn pack_bpe_or_skip() -> Result<Option<Bpe>, String> {
     };
     let pack_path = PathBuf::from(&raw);
     let meta = read_meta()?;
-    let mut parts: [Option<String>; 3] = [None, None, None];
-    for (slot, key) in parts.iter_mut().zip(["vocab.json", "merges.txt", "token_type.json"]) {
+    // tokenizer.json is a section too: tokenizer_of reads its `pre` field and
+    // defaults it to "qwen35" (serve/server.py:351-366), and
+    // tokenizer_meta.json names its sha256 like every other section's.
+    let keys = ["vocab.json", "merges.txt", "token_type.json", "tokenizer.json"];
+    let mut parts: [Option<String>; 4] = [None, None, None, None];
+    for (slot, key) in parts.iter_mut().zip(keys) {
         let section = section_of(&pack_path, &format!("tokenizer/{key}"))?;
         let want = meta["tokenizer_sha256"][key]
             .as_str()
@@ -286,10 +399,14 @@ fn pack_bpe_or_skip() -> Result<Option<Bpe>, String> {
         }
         *slot = Some(String::from_utf8(section).map_err(|e| format!("section {key} is not UTF-8: {e}"))?);
     }
-    let (Some(vocab), Some(merges), Some(types)) = (parts[0].clone(), parts[1].clone(), parts[2].clone()) else {
+    let (Some(vocab), Some(merges), Some(types), Some(tokenizer_json)) =
+        (parts[0].clone(), parts[1].clone(), parts[2].clone(), parts[3].clone())
+    else {
         return Err("pack sections missing".to_string());
     };
-    let bpe = Bpe::from_parts(&vocab, &merges, &types).map_err(|e| format!("Bpe::from_parts: {e}"))?;
+    let value: Value = serde_json::from_str(&tokenizer_json).map_err(|e| format!("tokenizer.json: {e}"))?;
+    let pre = value.get("pre").and_then(Value::as_str).unwrap_or("qwen35");
+    let bpe = Bpe::from_parts(&vocab, &merges, &types, pre).map_err(|e| format!("Bpe::from_parts: {e}"))?;
     Ok(Some(bpe))
 }
 

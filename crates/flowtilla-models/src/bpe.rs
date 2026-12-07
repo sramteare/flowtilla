@@ -36,8 +36,8 @@ const HEAP_MIN: usize = 64;
 
 /// Why [`Bpe::from_parts`] or [`Bpe::encode`] refuses its inputs, or why an id
 /// lookup failed. One variant per refusal the Python `Tokenizer` raises
-/// (`__init__` and the encode path), plus the malformed-input, bad-id and
-/// bad-offset cases.
+/// (`__init__` and the encode path), plus the malformed-input, bad-id,
+/// bad-offset and outside-the-port pre-tokenizer cases.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BpeError {
     /// `vocabulary has duplicate tokens`: the same token string twice.
@@ -47,7 +47,10 @@ pub enum BpeError {
     /// `merge %d names a token outside the vocabulary`.
     MergeUnknownToken(usize, String),
     /// `vocab.json`/`token_type.json` is not the JSON the pack's `tokenizer/`
-    /// sections must hold, or a token holds a character outside the byte alphabet.
+    /// sections must hold. It is also the kind of the per-id refusal of
+    /// [`Bpe::token_bytes`]: a token with a character outside the byte
+    /// alphabet fails only when THAT id's bytes are asked for, as the
+    /// Python's lazy `token_bytes` raises only then.
     BadJson(String),
     /// A token id outside the vocabulary, the Python's `IndexError`.
     IdOutOfRange(u32),
@@ -70,6 +73,10 @@ pub enum BpeError {
     /// the text or inside a character; Python's code-point slicing cannot be
     /// misused this way, so the port refuses instead.
     BadOffset(usize),
+    /// The `pre` of [`Bpe::from_parts`] names a pre-tokenizer this port does
+    /// not cover: only `"qwen4"` is ported. `"qwen35"` (the same split with
+    /// `ignore_merges` off) is refused, not encoded as if it were `"qwen4"`.
+    UnsupportedPre(String),
 }
 
 impl std::fmt::Display for BpeError {
@@ -92,6 +99,7 @@ impl std::fmt::Display for BpeError {
             }
             Self::IdOverflow(i) => write!(f, "index {i} does not fit a u32 token id"),
             Self::BadOffset(x) => write!(f, "offset {x} is past the end of the text or not on a char boundary"),
+            Self::UnsupportedPre(pre) => write!(f, "unsupported pre-tokenizer: {pre:?}"),
         }
     }
 }
@@ -123,12 +131,20 @@ fn is_printable_byte(b: u32) -> bool {
     (0x21..=0x7e).contains(&b) || (0xa1..=0xac).contains(&b) || (0xae..=0xff).contains(&b)
 }
 
-/// The Python's `UNICODE_TO_BYTE`: the printable bytes spell themselves, the
-/// 68 others are the code points 256+n in byte order.
+/// The Python's `UNICODE_TO_BYTE` (`tools/tokenizer.py:31`): the exact inverse
+/// of [`bytes_to_unicode`] — only the 188 printable bytes spell themselves,
+/// and the 68 shifted ones are the code points 256+n in byte order. U+0000 to
+/// U+0020, U+007F to U+00A0 and U+00AD have no entry.
 fn unicode_to_byte(c: char) -> Option<u8> {
     let cp = u32::from(c);
     if cp < 256 {
-        u8::try_from(cp).ok()
+        // Only a printable byte spells itself: a non-printable code point
+        // below 256 is NOT in the table.
+        if is_printable_byte(cp) {
+            u8::try_from(cp).ok()
+        } else {
+            None
+        }
     } else if (256..256 + 68).contains(&cp) {
         let mut n = cp - 256;
         for b in 0u32..256 {
@@ -166,10 +182,12 @@ struct SpecialLiteral {
 }
 
 /// `_alt` (`tools/tokenizer.py:154-158`): the literals joined longest first so
-/// a long literal cannot lose to a shorter prefix; None when empty.
-fn alt(literals: &[SpecialLiteral]) -> Option<fancy_regex::Regex> {
+/// a long literal cannot lose to a shorter prefix; `Ok(None)` when empty. A
+/// literal that will not compile is [`BpeError::BadPattern`], never a hidden
+/// None (a None alternation would silently make specials never match).
+fn alt(literals: &[SpecialLiteral]) -> Result<Option<fancy_regex::Regex>, BpeError> {
     if literals.is_empty() {
-        return None;
+        return Ok(None);
     }
     let mut order: Vec<&SpecialLiteral> = literals.iter().collect();
     order.sort_by_key(|s| Reverse(s.text.chars().count()));
@@ -178,7 +196,9 @@ fn alt(literals: &[SpecialLiteral]) -> Option<fancy_regex::Regex> {
         .map(|s| escape_literal(&s.text))
         .collect::<Vec<_>>()
         .join("|");
-    fancy_regex::Regex::new(&joined).ok()
+    fancy_regex::Regex::new(&joined)
+        .map(Some)
+        .map_err(|e| BpeError::BadPattern(e.to_string()))
 }
 
 /// `_bpe`'s `best_rank` local: the rank of the current best pair.
@@ -223,8 +243,11 @@ fn heap_key(rank: u32, pos: usize, left: usize, right: usize) -> Reverse<(u32, u
 pub struct Bpe {
     /// token string -> id, the Python `self.ids`.
     encoder: HashMap<String, u32>,
-    /// id -> raw bytes, the Python `self.decoder` (eager, not the Python's cache).
-    token_bytes_table: Vec<Vec<u8>>,
+    /// id -> its raw bytes, or the reason that id has none: one entry per
+    /// id, with the failure kept per id, as the Python's lazy `token_bytes`
+    /// (`tools/tokenizer.py:343-363`) computes each id's bytes only when they
+    /// are asked for.
+    token_bytes_table: Vec<Result<Vec<u8>, BpeError>>,
     /// pair of token strings -> merge rank, lower merges first (`self.ranks`).
     ranks: HashMap<(String, String), u32>,
     /// `self.ignore_merges`: qwen4 is in the Python's `IGNORE_MERGES`, so
@@ -255,19 +278,29 @@ impl Bpe {
     /// `Tokenizer.__init__` (`tools/tokenizer.py:103-158`): `vocab.json` (a
     /// token -> id object), `merges.txt` (one `left right` merge per line,
     /// split on `'\n'` exactly as Python does) and `token_type.json` (a list
-    /// of ints).
+    /// of ints). `pre` is the `pre` field of the pack's
+    /// `tokenizer/tokenizer.json`; `tokenizer_of` defaults it to `"qwen35"`
+    /// when that file is absent, and this port covers `"qwen4"` only.
     ///
     /// # Errors
     ///
-    /// [`BpeError::BadJson`] when a file is not the JSON shape or the vocab
-    /// ids do not cover `0..len` once each; [`BpeError::DuplicateToken`] for
-    /// a repeated token; [`BpeError::MergeNotPair`] and
-    /// [`BpeError::MergeUnknownToken`] for a bad merge line;
-    /// [`BpeError::TypesBeyondTokens`] when `token_type.json` holds a type
-    /// 3/4 entry past the vocabulary; [`BpeError::IdOverflow`] when a token
-    /// index does not fit a `u32` id; [`BpeError::BadPattern`] when the
-    /// pre-tokenizer does not compile.
-    pub fn from_parts(vocab_json: &str, merges_txt: &str, token_type_json: &str) -> Result<Bpe, BpeError> {
+    /// [`BpeError::UnsupportedPre`] when `pre` names a pre-tokenizer other
+    /// than `"qwen4"`; [`BpeError::BadJson`] when a file is not the JSON
+    /// shape or the vocab ids do not cover `0..len` once each;
+    /// [`BpeError::DuplicateToken`] for a repeated token;
+    /// [`BpeError::MergeNotPair`] and [`BpeError::MergeUnknownToken`] for a
+    /// bad merge line; [`BpeError::TypesBeyondTokens`] when `token_type.json`
+    /// holds a type 3/4 entry past the vocabulary; [`BpeError::IdOverflow`]
+    /// when a token index does not fit a `u32` id; [`BpeError::BadPattern`]
+    /// when the pre-tokenizer or a special alternation does not compile.
+    pub fn from_parts(vocab_json: &str, merges_txt: &str, token_type_json: &str, pre: &str) -> Result<Bpe, BpeError> {
+        // Only the qwen4 pre-tokenizer is ported: the qwen35 split with
+        // ignore_merges on. qwen35 has ignore_merges off and the
+        // SentencePiece and multi-regex paths are out of scope, so any other
+        // pre is refused instead of silently encoding the wrong way.
+        if pre != "qwen4" {
+            return Err(BpeError::UnsupportedPre(pre.to_string()));
+        }
         let pattern = fancy_regex::Regex::new(QWEN35_PATTERN).map_err(|e| BpeError::BadPattern(e.to_string()))?;
 
         let value: serde_json::Value =
@@ -347,12 +380,12 @@ impl Bpe {
 
         let bpe = Bpe {
             encoder,
-            token_bytes_table: build_token_bytes(&tokens, &special_ids)?,
+            token_bytes_table: build_token_bytes(&tokens, &special_ids),
             ranks,
             ignore_merges: true,
             special_ids,
-            always_re: alt(&always_entries),
-            all_re: alt(&all_entries),
+            always_re: alt(&always_entries)?,
+            all_re: alt(&all_entries)?,
             pattern,
         };
         Ok(bpe)
@@ -468,11 +501,15 @@ impl Bpe {
     /// `_encode_run` (`tools/tokenizer.py:294-303`): `text[a:b]` BPE-d,
     /// pre-tokenized afresh at each cut strictly inside it. `a`, `b` and the
     /// cuts in range are `encode`-validated offsets, so the slicing below
-    /// cannot panic.
+    /// cannot panic. With a == b the bisect bounds cross (a cut at a gives
+    /// 1 and 0): Python's `cuts[1:0]` is empty, Rust's `&cuts[1..0]` would
+    /// panic, so crossed bounds mean no cuts.
     fn encode_run(&self, text: &str, a: usize, b: usize, cuts: &[usize]) -> Result<Vec<u32>, BpeError> {
         let mut out: Vec<u32> = Vec::new();
         let mut lo = a;
-        for &c in &cuts[Self::cut_start(cuts, a)..Self::cut_end(cuts, b)] {
+        let end = Self::cut_end(cuts, b);
+        let start = Self::cut_start(cuts, a).min(end);
+        for &c in &cuts[start..end] {
             out.extend(self.encode_plain(&text[lo..c])?);
             lo = c;
         }
@@ -543,11 +580,12 @@ impl Bpe {
     }
 
     /// `_bpe`/`_bpe_heap` (`tools/tokenizer.py:180-242`): merge `word` (already
-    /// byte-mapped) by lowest rank first, leftmost pair on ties. Every mapped
-    /// symbol is one char, so the mapped word's byte length is the Python's
-    /// `len(word)`.
+    /// byte-mapped) by lowest rank first, leftmost pair on ties. The Python's
+    /// `len(word)` counts code points of the mapped word, and a mapped symbol
+    /// at U+0080 or above is 2 bytes in UTF-8, so the heap threshold counts
+    /// characters, not bytes.
     fn bpe(&self, word: &str) -> Vec<String> {
-        if word.len() > HEAP_MIN {
+        if word.chars().count() > HEAP_MIN {
             self.bpe_heap(word)
         } else {
             self.bpe_short(word)
@@ -634,16 +672,20 @@ impl Bpe {
             .collect()
     }
 
-    /// `token_bytes` (`tools/tokenizer.py:351-369`): the raw bytes of one token.
+    /// `token_bytes` (`tools/tokenizer.py:343-363`): the raw bytes of one
+    /// token, or the reason that id has none.
     ///
     /// # Errors
     ///
-    /// [`BpeError::IdOutOfRange`] when `id` is not below the vocabulary size.
+    /// [`BpeError::IdOutOfRange`] when `id` is not below the vocabulary size;
+    /// [`BpeError::BadJson`] when THAT token holds a character outside the
+    /// byte alphabet (the Python's lazy `KeyError` — only this id refuses).
     pub fn token_bytes(&self, id: u32) -> Result<Vec<u8>, BpeError> {
-        self.token_bytes_table
-            .get(usize::try_from(id).unwrap_or(usize::MAX))
-            .cloned()
-            .ok_or(BpeError::IdOutOfRange(id))
+        match self.token_bytes_table.get(usize::try_from(id).unwrap_or(usize::MAX)) {
+            Some(Ok(bytes)) => Ok(bytes.clone()),
+            Some(Err(e)) => Err(e.clone()),
+            None => Err(BpeError::IdOutOfRange(id)),
+        }
     }
 
     /// `decode(ids, errors="replace")` (`tools/tokenizer.py:371-372`):
@@ -651,7 +693,9 @@ impl Bpe {
     ///
     /// # Errors
     ///
-    /// [`BpeError::IdOutOfRange`] when an id is not below the vocabulary size.
+    /// [`BpeError::IdOutOfRange`] when an id is not below the vocabulary
+    /// size; [`BpeError::BadJson`] when an id's token holds a character
+    /// outside the byte alphabet.
     pub fn decode(&self, ids: &[u32]) -> Result<String, BpeError> {
         let mut buf: Vec<u8> = Vec::new();
         for &id in ids {
@@ -661,31 +705,38 @@ impl Bpe {
     }
 }
 
-/// id -> raw bytes, `token_bytes` (`tools/tokenizer.py:351-369`) computed for
-/// every id at load: a token's spelling is the byte alphabet, and a special's
-/// text is the literal itself.
-fn build_token_bytes(tokens: &[Option<String>], special_ids: &HashMap<String, u32>) -> Result<Vec<Vec<u8>>, BpeError> {
-    let mut table: Vec<Vec<u8>> = Vec::with_capacity(tokens.len());
-    for (i, token) in tokens.iter().enumerate() {
-        let id = u32::try_from(i).map_err(|_| BpeError::BadJson("vocabulary too large".to_string()))?;
-        let token = token
-            .as_ref()
-            .ok_or_else(|| BpeError::BadJson(format!("id {i} has no token")))?;
-        let mut raw: Vec<u8> = Vec::with_capacity(token.len());
-        for c in token.chars() {
-            if let Some(b) = unicode_to_byte(c) {
-                raw.push(b);
-            } else if special_ids.get(token.as_str()) == Some(&id) {
-                // a special's text is the literal itself
-                raw = token.as_bytes().to_vec();
-                break;
-            } else {
-                return Err(BpeError::BadJson(format!(
-                    "token {i} contains a character outside the byte alphabet: {c:?}"
-                )));
-            }
+/// id -> raw bytes or the reason that id has none: `token_bytes`
+/// (`tools/tokenizer.py:343-363`) computed per id, with each id's own
+/// failure kept for it. The Python is lazy and raises `KeyError` only when
+/// the bytes of a token outside the byte alphabet are asked for, so
+/// `from_parts` must not refuse the whole vocabulary for one such token.
+fn build_token_bytes(tokens: &[Option<String>], special_ids: &HashMap<String, u32>) -> Vec<Result<Vec<u8>, BpeError>> {
+    tokens
+        .iter()
+        .enumerate()
+        .map(|(i, token)| match token.as_deref() {
+            None => Err(BpeError::BadJson(format!("id {i} has no token"))),
+            Some(token) => token_bytes_of(i, token, special_ids),
+        })
+        .collect()
+}
+
+/// The bytes of one id: every character of its spelling is a byte-alphabet
+/// character, or the whole text is the literal of that very special token
+/// (a special's text is the literal itself).
+fn token_bytes_of(i: usize, token: &str, special_ids: &HashMap<String, u32>) -> Result<Vec<u8>, BpeError> {
+    let id = u32::try_from(i).map_err(|_| BpeError::BadJson("vocabulary too large".to_string()))?;
+    let mut raw: Vec<u8> = Vec::with_capacity(token.len());
+    for c in token.chars() {
+        if let Some(b) = unicode_to_byte(c) {
+            raw.push(b);
+        } else if special_ids.get(token) == Some(&id) {
+            return Ok(token.as_bytes().to_vec());
+        } else {
+            return Err(BpeError::BadJson(format!(
+                "token {i} contains a character outside the byte alphabet: {c:?}"
+            )));
         }
-        table.push(raw);
     }
-    Ok(table)
+    Ok(raw)
 }

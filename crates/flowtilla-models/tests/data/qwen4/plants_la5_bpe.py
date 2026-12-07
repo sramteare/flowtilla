@@ -47,8 +47,8 @@ PLANTS = [
     # (d) cuts are ignored: _encode_run encodes the whole run at once.
     (
         "cuts_ignored",
-        b"Self::cut_start(cuts, a)..Self::cut_end(cuts, b)",
-        b"0..0",
+        b"cuts[start..end]",
+        b"cuts[0..0]",
     ),
     # (e) type-3 literals match without parse_special.
     (
