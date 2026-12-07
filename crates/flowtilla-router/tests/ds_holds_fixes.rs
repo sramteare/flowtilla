@@ -16,7 +16,6 @@
 mod common;
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use flowtilla_hw::hardware::PidIdentity;
 use flowtilla_router::actor::{Hooks, Router};
@@ -24,6 +23,7 @@ use flowtilla_router::core::state::{Config, Core};
 use flowtilla_router::core::types::{Card, Effect, Event, HoldId, HoldState, Reply, Reserve, ReserveAnswer, TurnId};
 use flowtilla_router::driver::Driver;
 
+use common::readings::{settle_reading, ScriptedMachine};
 use common::{cards, drive, driver_co, end_turn, reserve, reserved, reserved_by, resident, settle};
 
 /// A pid liveness reading (R2.2 step 6): the actor's `PidProbe` answer.
@@ -235,10 +235,14 @@ async fn an_unreadable_pid_still_drains_its_hold() {
     drive().await;
     // The probe's reading (alive, unreadable) lands and verifies the stamp
     // enough for the drain to run; if the drain gate stayed shut on an
-    // unverified `start_time_ticks` 0, the answer window runs out (the paused
-    // clock jumps to it inside `settle`) and the reserve answers a wedged
-    // `pending` instead of `ok`.
-    let answer = reserved_of(settle(waiter).await.expect("the reserve answers"));
+    // unverified `start_time_ticks` 0 the reserve would never earn its `ok`
+    // (the wedged `pending` this probe was written against). `settle_reading`:
+    // the answer arrives behind the probe's `spawn_blocking` round trip - the
+    // read runs on the pool even with no seam, whose "no reading" is the
+    // unreadable - and a parked `settle` lets the paused clock jump the
+    // probe's bound while it waits (the guards in `common/readings.rs`);
+    // spinning keeps the clock frozen and the answer lands on real time.
+    let answer = reserved_of(settle_reading(waiter).await.expect("the reserve answers"));
     assert!(
         matches!(answer, ReserveAnswer::Ok),
         "an unreadable pid is alive and its hold drains (not a wedged pending): {answer:?}"
@@ -327,7 +331,12 @@ fn a_repeat_with_a_dead_pid_is_refused_and_the_hold_remains() {
 /// the wrong status for the client that asked.
 #[tokio::test(start_paused = true)]
 async fn a_parked_repeat_with_a_dead_pid_is_refused_at_its_own_waiter() {
-    let machine = Arc::new(flowtilla_hw::fake::FakeHardware::new());
+    // `ScriptedMachine` (no delay here): the refusal IS the reading, so the
+    // repeat's wait must not park over the probe's bound - a probe the paused
+    // clock timed out is the unreadable pid, taken as alive, and the answer
+    // would come back `ok` instead of the 400. The slow-read variant below
+    // runs the same shape on 150 ms reads.
+    let machine = ScriptedMachine::with_read_delay(std::time::Duration::ZERO);
     let core = Core::new(Config {
         co_resident: true,
         ..Config::default()
@@ -346,12 +355,15 @@ async fn a_parked_repeat_with_a_dead_pid_is_refused_at_its_own_waiter() {
 
     // The same holder repeats naming a process the reader cannot find: the
     // repeat parks on the reading, and the 400 comes back on ITS turn.
+    // `settle_reading`: the wait rides the reading (the guards in
+    // `common/readings.rs`) - a parked wait lets the paused clock jump the
+    // probe's bound and answer the alive-unreadable pid instead of refusing.
     let turn = handle.ids().next_turn();
     let repeat = handle
         .reserve(turn, vec![1], "job".to_string(), Some(99999))
         .expect("the bounded channel has room");
     drive().await;
-    let reply = reserved_of(settle(repeat).await.expect("the refused repeat answers"));
+    let reply = reserved_of(settle_reading(repeat).await.expect("the refused repeat answers"));
     let _ = handle.stop().await.expect("the actor stops");
     assert!(
         matches!(
@@ -368,7 +380,7 @@ async fn a_parked_repeat_with_a_dead_pid_is_refused_at_its_own_waiter() {
 /// waiter hung. Routing by turn answers each repeat its own `ok`.
 #[tokio::test(start_paused = true)]
 async fn two_parked_repeats_on_one_hold_answer_their_own_waiters() {
-    let machine = Arc::new(flowtilla_hw::fake::FakeHardware::new());
+    let machine = ScriptedMachine::with_read_delay(std::time::Duration::ZERO);
     machine.set_pid_identity(100, 5);
     let core = Core::new(Config {
         co_resident: true,
@@ -386,31 +398,27 @@ async fn two_parked_repeats_on_one_hold_answer_their_own_waiters() {
     assert!(matches!(answer, ReserveAnswer::Ok), "job holds card 1: {answer:?}");
 
     // Two repeats naming the living pid: both park on the reading of the same
-    // covering hold, and `drive` runs their probes' reads at once - the clock
-    // never nears the answer window, so both answers come from the reading.
+    // covering hold, so both answers ride the probes' readings. The answer
+    // waits (the old parked `timeout`) let the paused clock jump the probes'
+    // bound while it waited; `settle_reading` (the guards in
+    // `common/readings.rs`) spins until the reads land on real time.
     let turn = handle.ids().next_turn();
-    let mut one = handle
+    let one = handle
         .reserve(turn, vec![1], "job".to_string(), Some(100))
         .expect("the bounded channel has room");
     let turn = handle.ids().next_turn();
-    let mut two = handle
+    let two = handle
         .reserve(turn, vec![1], "job".to_string(), Some(100))
         .expect("the bounded channel has room");
     drive().await;
 
-    let first_answer = tokio::time::timeout(std::time::Duration::from_millis(200), &mut one).await;
-    let second_answer = tokio::time::timeout(std::time::Duration::from_millis(200), &mut two).await;
-    let _ = handle.stop().await.expect("the actor stops");
-    let one = reserved_of(
-        first_answer
-            .expect("the repeat that parked first answers")
-            .expect("the actor answers it"),
-    );
+    let one = reserved_of(settle_reading(one).await.expect("the repeat that parked first answers"));
     let two = reserved_of(
-        second_answer
-            .expect("the second repeat parked on the same hold gets its answer too")
-            .expect("the actor answers it"),
+        settle_reading(two)
+            .await
+            .expect("the second repeat parked on the same hold gets its answer too"),
     );
+    let _ = handle.stop().await.expect("the actor stops");
     assert!(
         matches!(one, ReserveAnswer::Ok),
         "the first repeat gets its own ok: {one:?}"
@@ -429,7 +437,7 @@ async fn two_parked_repeats_on_one_hold_answer_their_own_waiters() {
 /// repeat gets its own answer.
 #[tokio::test(start_paused = true)]
 async fn a_parked_repeat_answers_its_own_waiter_not_another_waiting_reserve() {
-    let machine = Arc::new(flowtilla_hw::fake::FakeHardware::new());
+    let machine = ScriptedMachine::with_read_delay(std::time::Duration::ZERO);
     machine.set_pid_identity(100, 5);
     let mut core = Core::new(Config {
         co_resident: true,
@@ -449,10 +457,11 @@ async fn a_parked_repeat_answers_its_own_waiter_not_another_waiting_reserve() {
 
     // The first reserve books card 1 for job with a live pid: the reading lets
     // the booking stand, but the hold waits behind the running turn, so the
-    // POST keeps waiting. The probes' reads run inside `drive` (no clock jump
-    // is needed), so the whole scene stays well inside the first reserve's
-    // answer window: an answer arriving for it before the window can only come
-    // from a routed reply.
+    // POST keeps waiting. The negative check below parks (the shape the
+    // negative checks in `actor_pid.rs` keep): a probe whose bound the paused
+    // clock jumped over reads alive exactly as the scripted live pid does, and
+    // a booking behind the running turn is answered by neither - so there is
+    // no reading's answer for the check to mistake, parked or not.
     let turn = handle.ids().next_turn();
     let mut first = handle
         .reserve(turn, vec![1], "job".to_string(), Some(100))
@@ -468,24 +477,84 @@ async fn a_parked_repeat_answers_its_own_waiter_not_another_waiting_reserve() {
     // The same holder repeats on the card with the same live pid: it parks, and
     // its reading answers pending (the hold is booked) on ITS turn.
     let turn = handle.ids().next_turn();
-    let mut repeat = handle
+    let repeat = handle
         .reserve(turn, vec![1], "job".to_string(), Some(100))
         .expect("the bounded channel has room");
     drive().await;
 
     let early = tokio::time::timeout(std::time::Duration::from_millis(200), &mut first).await;
-    let late = tokio::time::timeout(std::time::Duration::from_millis(200), &mut repeat).await;
+    // `settle_reading`: the repeat's answer IS its reading (the pending the
+    // booked hold earns), and the wait must not park over the probe's bound
+    // (the guards in `common/readings.rs`): the answer must reach the repeat's
+    // waiter from the machine's read on real time, before the stop - and a
+    // stop answers every waiter left, which is not this answer.
+    let answer = reserved_of(settle_reading(repeat).await.expect("the repeat gets its own answer"));
     let _ = handle.stop().await.expect("the actor stops");
     assert!(
         early.is_err(),
         "the first reserve's waiter is not answered by the repeat's reading"
     );
-    let answer = reserved_of(
-        late.expect("the repeat gets its own answer")
-            .expect("the actor answers it"),
-    );
     assert!(
         matches!(answer, ReserveAnswer::Pending),
         "the repeat's own answer is the pending the booked hold earns: {answer:?}"
+    );
+}
+
+/// The flake pinned: [`a_parked_repeat_with_a_dead_pid_is_refused_at_its_own_waiter`]
+/// run on a machine whose pid reads take 150 ms of REAL time on the
+/// blocking-pool thread - what a loaded box does to every read (the same
+/// shape `actor_pid.rs` pins for the pid-reuse beat). The refusal IS the
+/// reading, so with the test's OLD waits (a parked `settle` on the repeat)
+/// the wait parked while the read was still on the pool thread: whenever the
+/// paused clock moves over the parked wait - the auto-advance the guard
+/// comment in `common/readings.rs` describes, or any clock advance racing a
+/// late-starting read under machine load - the probe dies at its
+/// `PID_PROBE_WAIT` bound as the unreadable pid, which is ALIVE, and the
+/// repeat is accepted where the machine says the pid is gone (the merged
+/// actor_pid fix saw exactly this flip, deterministically, at 0.30 s of wall
+/// time on the pre-guard shape). With the reading guards (spins, never
+/// parks) the clock stays frozen while the wait spins, the 150 ms read
+/// lands on real time however late the pool thread starts it, and the 400
+/// arrives - the final assert proves the refusal came through a real read.
+#[tokio::test(start_paused = true)]
+async fn a_parked_dead_pid_repeat_with_slow_pid_reads_is_refused() {
+    let machine = ScriptedMachine::with_read_delay(std::time::Duration::from_millis(150));
+    let core = Core::new(Config {
+        co_resident: true,
+        ..Config::default()
+    });
+    let handle = Router::spawn(core, BTreeMap::new(), Some(machine.clone()), Hooks::logging());
+
+    // Card 1 is reserved for job with no pid: no reading stands between the
+    // drain and the `ok`, so the plain `settle` is the right wait here.
+    let turn = handle.ids().next_turn();
+    let first = handle
+        .reserve(turn, vec![1], "job".to_string(), None)
+        .expect("the bounded channel has room");
+    drive().await;
+    let answer = reserved_of(settle(first).await.expect("the pid-less reserve answers"));
+    assert!(matches!(answer, ReserveAnswer::Ok), "job holds card 1: {answer:?}");
+
+    // The dead-pid repeat: the refusal IS the (slow) reading, so the wait
+    // spins until the actor routes it instead of parking over the probe's
+    // bound (the guards in `common/readings.rs`).
+    let turn = handle.ids().next_turn();
+    let repeat = handle
+        .reserve(turn, vec![1], "job".to_string(), Some(99999))
+        .expect("the bounded channel has room");
+    drive().await;
+    let reply = reserved_of(settle_reading(repeat).await.expect("the refused repeat answers"));
+    let _ = handle.stop().await.expect("the actor stops");
+    assert!(
+        matches!(
+            &reply,
+            ReserveAnswer::Invalid { message } if message == "pid 99999 is not running"
+        ),
+        "the dead-pid repeat is refused with the Python's 400 through the slow read: {reply:?}"
+    );
+    assert!(
+        machine.pid_reads() >= 1,
+        "the refusal came through a real read, not a clock jump: {} reads",
+        machine.pid_reads()
     );
 }
