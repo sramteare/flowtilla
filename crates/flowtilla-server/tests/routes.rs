@@ -20,12 +20,8 @@ use serde_json::{json, Value};
 /// (`basalt-slots-live`). Every check of that test, in its order: a foreign
 /// Origin is the own-page 403, a non-JSON body the 415, `[]`/`{bad`/a
 /// non-empty object the 400s, 65537 bytes the 413; with a key set, the missing
-/// key is the 401 before anything else.
-///
-/// The test's last two asserts (`Bearer test-key` answers 200) run the core's
-/// sleep control, which task 11c owns and which has not landed on this
-/// branch: what reaches the client there is our bounded wait's 503, asserted
-/// as such - when 11c lands, this leg becomes the 200 `{"status": "asleep"}`.
+/// key is the 401 before anything else and the last two asserts - `Bearer
+/// test-key` - are the 200 `{"status": "asleep"}` / `{"status": "awake"}`.
 #[tokio::test]
 async fn controls_require_auth_and_safe_json_origin() {
     let server = TestServer::start(&["A"], vec![fake_backend("A")])
@@ -79,8 +75,12 @@ async fn controls_require_auth_and_safe_json_origin() {
         let (status, body) = keyed
             .post_json(path, b"{}".to_vec(), &[("authorization", "Bearer test-key")])
             .await;
-        assert_eq!(status, 503, "{path}: {body}");
-        assert_eq!(body["error"]["type"], "server_error");
+        assert_eq!(status, 200, "{path}: {body}");
+        assert_eq!(
+            body["status"],
+            if path == "/sleep" { "asleep" } else { "awake" },
+            "{path}: {body}"
+        );
     }
 }
 

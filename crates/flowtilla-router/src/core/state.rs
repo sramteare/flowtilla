@@ -96,6 +96,28 @@ pub struct Model {
     pub sleep_refused_at: Option<Instant>,
 }
 
+impl Model {
+    /// What the start-up registry leaves a model that has not loaded (T12,
+    /// P1): `name` over `replicas` and `placements`, not a pool, nothing
+    /// loaded, no pick of its own, never requested, never refused. These
+    /// three are the fields a caller must choose; every other field is at its
+    /// empty default, and a caller that needs one names it over this with
+    /// functional update syntax.
+    #[must_use]
+    pub fn new(name: String, replicas: Vec<ReplicaId>, placements: Vec<PlacementId>) -> Self {
+        Self {
+            name,
+            replicas,
+            pool: false,
+            placements,
+            active: None,
+            external_sleep: false,
+            last_request_at: None,
+            sleep_refused_at: None,
+        }
+    }
+}
+
 /// One engine of a model (P1).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Replica {

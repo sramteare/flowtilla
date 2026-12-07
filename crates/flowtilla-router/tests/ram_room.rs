@@ -101,19 +101,10 @@ impl Rig {
     fn add_model(&mut self, name: &'static str) -> (ModelId, ReplicaId) {
         let model = self.driver.core_mut().next_model();
         let replica = self.cold(model, name);
-        self.driver.core_mut().models.insert(
-            model,
-            Model {
-                name: name.to_string(),
-                pool: false,
-                replicas: vec![replica],
-                placements: Vec::new(),
-                active: None,
-                external_sleep: false,
-                last_request_at: None,
-                sleep_refused_at: None,
-            },
-        );
+        self.driver
+            .core_mut()
+            .models
+            .insert(model, Model::new(name.to_string(), vec![replica], Vec::new()));
         self.by_name.insert(name, (model, replica));
         (model, replica)
     }

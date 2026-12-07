@@ -138,19 +138,8 @@ fn add(
         );
         placements.push(placement);
     }
-    core.models.insert(
-        model,
-        Model {
-            name: name.to_string(),
-            replicas: vec![replica],
-            placements: placements.clone(),
-            pool: false,
-            active: None,
-            external_sleep: false,
-            last_request_at: None,
-            sleep_refused_at: None,
-        },
-    );
+    core.models
+        .insert(model, Model::new(name.to_string(), vec![replica], placements.clone()));
     (model, placements)
 }
 
@@ -168,19 +157,8 @@ fn add_unknown(driver: &mut Driver, name: &str) -> ModelId {
             group: 0,
         },
     );
-    core.models.insert(
-        model,
-        Model {
-            name: name.to_string(),
-            replicas: Vec::new(),
-            placements: vec![placement],
-            pool: false,
-            active: None,
-            external_sleep: false,
-            last_request_at: None,
-            sleep_refused_at: None,
-        },
-    );
+    core.models
+        .insert(model, Model::new(name.to_string(), Vec::new(), vec![placement]));
     model
 }
 

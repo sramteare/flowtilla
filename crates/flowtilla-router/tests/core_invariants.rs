@@ -66,14 +66,8 @@ fn resident(core: &mut Core, cards: Cards) -> (ModelId, ReplicaId) {
     core.models.insert(
         model,
         Model {
-            name: "m".to_string(),
-            pool: false,
-            replicas: vec![replica],
-            placements: vec![placement],
             active: Some(placement),
-            external_sleep: false,
-            last_request_at: None,
-            sleep_refused_at: None,
+            ..Model::new("m".to_string(), vec![replica], vec![placement])
         },
     );
     core.residents.push(model);
