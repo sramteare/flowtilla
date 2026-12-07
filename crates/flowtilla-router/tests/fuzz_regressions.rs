@@ -6,7 +6,7 @@ use flowtilla_hw::hardware::PidIdentity;
 use flowtilla_router::core::state::Config;
 use flowtilla_router::core::types::{
     Effect, Event, Generation, Join, ModelId, OpKind, OpResult, Preload, ReplicaId, ReplicaState, ReserveAnswer,
-    TurnState,
+    TurnId, TurnState,
 };
 use flowtilla_router::driver::Driver;
 
@@ -372,17 +372,10 @@ fn a_co_resident_swap_waits_for_a_running_preload_on_the_old() {
     swap_waits_for_a_running_preload(&mut driver, old, head, replica, OpKind::Unload);
 }
 
-/// The body both swap-waiting tests run: a preload of the resident is granted on
-/// its engine (F8, T8) - it runs on it and holds nothing, so no running total
-/// counts it (T1) - the head conflicting with the old waits with that turn, and
-/// the turn's end runs the pass that opens the owed ending (`ending`).
-fn swap_waits_for_a_running_preload(
-    driver: &mut Driver,
-    old: ModelId,
-    head: ModelId,
-    replica: ReplicaId,
-    ending: OpKind,
-) {
+/// A preload of `old` granted on its engine (F8, T8), and the two readings the
+/// swap-waiting tests share: the turn runs on the resident's engine, and no
+/// running total counts it (T1: a preload holds nothing once granted).
+fn preload_granted_on_the_old(driver: &mut Driver, old: ModelId) -> TurnId {
     let turn = driver.core().next_turn();
     driver.step(Event::Preload(Preload { turn, model: old }));
     assert!(
@@ -397,6 +390,21 @@ fn swap_waits_for_a_running_preload(
         0,
         "a preload turn holds nothing, so no running total counts it"
     );
+    turn
+}
+
+/// The body both swap-waiting tests run: a preload of the resident is granted on
+/// its engine (F8, T8) - it runs on it and holds nothing, so no running total
+/// counts it (T1) - the head conflicting with the old waits with that turn, and
+/// the turn's end runs the pass that opens the owed ending (`ending`).
+fn swap_waits_for_a_running_preload(
+    driver: &mut Driver,
+    old: ModelId,
+    head: ModelId,
+    replica: ReplicaId,
+    ending: OpKind,
+) {
+    let turn = preload_granted_on_the_old(driver, old);
     // The head that conflicts with the old must not swap it out from under the
     // turn running on its engine.
     let effects = driver.step(Event::Join(Join {
@@ -430,5 +438,82 @@ fn swap_waits_for_a_running_preload(
         started_ops(started),
         vec![(replica, ending)],
         "with the turn gone the swap opens the ending it owes"
+    );
+}
+
+/// The same rule with the model cache off, where the swap the co-resident-OFF
+/// path opens ends its old with an `Unload` and not a park
+/// ([`swap::open_parking`]'s `cache_mib == 0` arm, `schedule/swap.rs` L351-356):
+/// the wait is S5's and not the cache's, so both arms of `open_ending` wait the
+/// same. T13 step 7's `core.running == 0` is the counter; the old's running turn
+/// is the rule.
+#[test]
+fn a_swap_waits_for_a_running_preload_with_the_cache_off() {
+    let mut driver = Driver::new(Config::default());
+    let (old, replica) = resident(driver.core_mut(), "m0", cards(&[0]));
+    let head = cold_model(&mut driver, "m1");
+    swap_waits_for_a_running_preload(&mut driver, old, head, replica, OpKind::Unload);
+}
+
+/// T13 step 5e's other face: the old has a turn running on it that holds
+/// nothing, so the swap does not open over it - and the pass does the
+/// constructive thing instead. A model that can stand beside the residents loads
+/// while the head keeps its place in the queue, and the old's engine is ended
+/// only once the preload has left it.
+///
+/// Python: `Router._run` L1351-1362 - `not any(self.running_by[r] for r in olds)`
+/// fails, so the worker takes `beside = self._load_beside()` and swaps to that
+/// instead; with none it waits (`self.cv.wait`).
+#[test]
+fn a_model_loads_beside_while_a_preload_runs_on_the_old() {
+    let mut driver = driver_co();
+    let (old, replica) = resident(driver.core_mut(), "m0", cards(&[0]));
+    let (head, _, _) = placed(&mut driver, "m1", &[&[0]]);
+    let (beside, beside_replica, _) = placed(&mut driver, "m2", &[&[1]]);
+    let turn = preload_granted_on_the_old(&mut driver, old);
+    // The head that conflicts with the old, and a model behind it that does not.
+    driver.step(Event::Join(Join {
+        turn: driver.core().next_turn(),
+        model: head,
+        holds: true,
+        own_generation: false,
+        session: None,
+        prefix: String::new(),
+    }));
+    let effects = driver.step(Event::Join(Join {
+        turn: driver.core().next_turn(),
+        model: beside,
+        holds: true,
+        own_generation: false,
+        session: None,
+        prefix: String::new(),
+    }));
+    assert!(
+        !started_ops(&effects).contains(&(replica, OpKind::Unload)),
+        "the pass ended the old's engine under the turn still running on it"
+    );
+    assert!(
+        started_ops(&effects).contains(&(beside_replica, OpKind::Load)),
+        "the model that can load beside does, while the head waits"
+    );
+    assert!(
+        matches!(
+            driver.core().replicas.get(&replica).map(|entry| &entry.state),
+            Some(ReplicaState::Resident { .. })
+        ),
+        "the old's engine stays resident under its running turn"
+    );
+    // The preload leaves, the beside's load answers, and the swap the head was
+    // owed opens on the old then: the wait is no wedge.
+    let load = started_op_of(&effects, OpKind::Load).expect("the beside's load");
+    driver.complete_op(load, Ok(OpResult::Loaded { measured_mib: None }));
+    let mark = driver.mark();
+    end_turn(&mut driver, turn);
+    assert!(
+        driver.effects_since(mark).iter().any(|effect| matches!(
+            effect,
+            Effect::StartOp { replica: at, kind: OpKind::Unload, .. } if *at == replica
+        )),
+        "with the turn gone and the beside settled the swap ends the old"
     );
 }

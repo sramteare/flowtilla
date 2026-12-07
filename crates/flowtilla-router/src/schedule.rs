@@ -1177,7 +1177,7 @@ fn schedule(core: &mut Core, now: Instant) -> Vec<Effect> {
             restart_dead_engine(core, head, now, &mut effects);
             break;
         }
-        if core.running == 0 {
+        if core.running == 0 && core.current.is_none_or(|old| !runs_a_turn(core, old)) {
             // R1.10 / F6 / T13 step 7: every card the head could use is one the
             // router may not use, so its batch is refused at once with GpuBusy
             // instead of starting a swap that cannot load. The refusal is F4's
@@ -1192,6 +1192,33 @@ fn schedule(core: &mut Core, now: Instant) -> Vec<Effect> {
     }
     beat(core, now);
     effects
+}
+
+/// Whether a turn still runs on one of `model`'s engines (S5's wait, read by
+/// T13 steps 5d and 7): the swap starts only when none of its olds has a running
+/// turn, and the running turn is the wait - not the running total.
+///
+/// The total is not the whole of it: a preload or a `/v1/load` turn holds
+/// nothing (T1, F8/F9) so `running` and `running_by` count it nowhere, yet it
+/// runs on its engine, and the Python's ending of an old never touches an engine
+/// a turn still holds: `swap_out` and `evict` take the model's fifo and wait on
+/// it (`Service._take_turn`, `serve/service.py` L710-716, taken at L738 and
+/// L784) and `park` answers busy while the fifo is held (`Service.sleep`
+/// L846-847). At Core level the running turn is the fifo, so the swap waits
+/// here, and the turn's own end (`RequestEnded` or `Leave`) runs the pass that
+/// opens the ending it owes. Ending the engine under it instead takes the
+/// replica out of `Resident` and leaves the turn unresident - the invariant
+/// `RunningTurnNotResident`. The same wait is `holds::drain::ending`'s on the
+/// drain path (seed 2824) and `sleep::check::idle_blocked` on the idle sleep's;
+/// the drain's reader is private to `holds`, so it is read here as it is in
+/// `sleep`.
+///
+/// Tests: `FuzzRegressions::a_swap_waits_for_a_running_preload_on_the_old`,
+/// `FuzzRegressions::a_co_resident_swap_waits_for_a_running_preload_on_the_old`.
+fn runs_a_turn(core: &Core, model: ModelId) -> bool {
+    core.turns
+        .values()
+        .any(|entry| entry.model == model && matches!(entry.state, TurnState::Running { .. }))
 }
 
 /// The co-resident half of the worker pass (T13 steps 5 and 6) for a head that
@@ -1241,7 +1268,7 @@ fn co_resident(core: &mut Core, head: ModelId, now: Instant, effects: &mut Vec<E
     // empty, which is a load beside the residents (T14).
     if !olds
         .iter()
-        .any(|old| core.running_by.get(old).copied().unwrap_or(0) > 0)
+        .any(|old| core.running_by.get(old).copied().unwrap_or(0) > 0 || runs_a_turn(core, *old))
     {
         start_swap(core, head, now, effects);
         return false;
