@@ -251,15 +251,13 @@ fn test_every_model_option_by_both_paths() {
             "engine: {name} {want:?} in {:?}",
             by_engine.argv
         );
-        // a model entry: its own (`gpu` stays the raw value until the
-        // placements parser lands, as in tests/config_file.rs)
+        // a model entry: its own (`gpu` is an ordinary model option: the
+        // placements parser landed with the fix round)
         let by_entry = from_file(
             &format!("{name}_entry"),
             &json!({"models": [{"model": "m.basalt", name: value.clone()}]}),
         );
-        if name == "gpu" {
-            assert_eq!(by_entry.gpu_raw, Some(value.clone()), "entry: {name}");
-        } else {
+        {
             assert!(
                 contains_group(&by_entry.argv, &want),
                 "entry: {name} {want:?} in {:?}",

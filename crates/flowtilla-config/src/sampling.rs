@@ -5,6 +5,7 @@
 
 use serde_json::{Map, Value};
 
+use crate::placements::py_repr;
 use crate::schema;
 use crate::schema::ConfigError;
 
@@ -380,25 +381,6 @@ fn is_zero(value: &Value) -> bool {
         Value::Number(n) => n.as_i128().is_some_and(|v| v == 0) || n.as_f64().is_some_and(|v| v == 0.0),
         Value::Bool(false) => true,
         Value::Null | Value::Bool(true) | Value::String(_) | Value::Array(_) | Value::Object(_) => false,
-    }
-}
-
-/// Python `repr` of a JSON value (the refusal names it as the Python does).
-fn py_repr(value: &Value) -> String {
-    match value {
-        Value::Null => "None".to_string(),
-        Value::Bool(true) => "True".to_string(),
-        Value::Bool(false) => "False".to_string(),
-        Value::Number(n) => n.to_string(),
-        Value::String(s) => format!("'{s}'"),
-        Value::Array(items) => format!("[{}]", items.iter().map(py_repr).collect::<Vec<_>>().join(", ")),
-        Value::Object(map) => format!(
-            "{{{}}}",
-            map.iter()
-                .map(|(k, v)| format!("'{k}': {}", py_repr(v)))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
     }
 }
 

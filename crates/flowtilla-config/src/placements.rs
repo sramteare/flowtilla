@@ -12,7 +12,8 @@ const PLACEMENT_OPTIONS: [&str; 4] = ["gpu", "gpu-mode", "gpu-share", "vision"];
 const SHAPES: [&str; 2] = ["any", "all"];
 
 /// What the engine's `--vision` says about a value that is neither a mode nor a GPU number.
-const VISION_USAGE: &str = "vision: use one of off, dynamic, cpu or a GPU number, as nvidia-smi numbers them";
+pub(crate) const VISION_USAGE: &str =
+    "vision: use one of off, dynamic, cpu or a GPU number, as nvidia-smi numbers them";
 
 /// What the GPUs of one placement do together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +48,9 @@ pub struct Placement {
     /// True where a shape ("any" or "all") stood for this placement rather than the config naming it, so a start
     /// that has to drop a refused placement knows it was not a card the config named.
     pub from_shape: bool,
+    /// The placement's settings as option words (`serve.config.placement_words`): what the engine is started with,
+    /// the entry's own words with these appended.
+    pub words: Vec<String>,
 }
 
 /// A refusal of a model entry's "placements", carrying the message the Python reference raises.
@@ -62,6 +66,17 @@ impl fmt::Display for PlacementError {
 }
 
 impl std::error::Error for PlacementError {}
+
+impl fmt::Display for Vision {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Off => f.write_str("off"),
+            Self::Dynamic => f.write_str("dynamic"),
+            Self::Cpu => f.write_str("cpu"),
+            Self::Card(card) => write!(f, "{card}"),
+        }
+    }
+}
 
 /// A refusal carrying the Python reference's message.
 fn placement_error(message: String) -> PlacementError {
@@ -104,6 +119,18 @@ pub fn parse_placements(at: &str, value: &Value, card_count: u32) -> Result<Vec<
             let options = placement_options(&here, &given, is_shape, stand.mode.is_none())?;
             let checked = check_gpu(&stand.gpu, stand.mode.as_deref(), given_value(&given, "gpu-share"))
                 .map_err(|e| placement_error(format!("{here}: {}", e.message)))?;
+            let mut words: Vec<String> = Vec::new();
+            for entry in &given.entries {
+                match entry.name.as_str() {
+                    "gpu" if is_shape => {
+                        words.extend(["--gpu".to_string(), stand.gpu.clone()]);
+                    }
+                    "gpu-mode" if is_shape && stand.mode.is_none() => {}
+                    _ => {
+                        words.extend([format!("--{}", entry.name), gpu_text(Some(entry.value))]);
+                    }
+                }
+            }
             out.push(Placement {
                 group: index,
                 cards: checked.cards,
@@ -111,6 +138,7 @@ pub fn parse_placements(at: &str, value: &Value, card_count: u32) -> Result<Vec<
                 gpu_share: options.gpu_share,
                 vision: options.vision,
                 from_shape: is_shape,
+                words,
             });
         }
     }
@@ -194,7 +222,7 @@ fn item_shape(item: &Value) -> String {
 }
 
 /// A config key as the command line spells it: trimmed, lower case, underscores as dashes, no leading dashes.
-fn config_name(key: &str) -> String {
+pub(crate) fn config_name(key: &str) -> String {
     let name = key.trim().to_lowercase().replace('_', "-");
     match name.strip_prefix("--") {
         Some(rest) => rest.to_string(),
@@ -473,7 +501,7 @@ fn vision_value(here: &str, key: &str, value: &Value) -> Result<Vision, Placemen
 
 /// The `--vision` setting: one of off, dynamic and cpu, or a GPU number as nvidia-smi numbers them. None for a value
 /// that is neither.
-fn vision_mode(value: &Value) -> Option<Vision> {
+pub(crate) fn vision_mode(value: &Value) -> Option<Vision> {
     if value.is_null() {
         return Some(Vision::Off);
     }
@@ -507,7 +535,7 @@ fn py_str(value: &Value) -> String {
 }
 
 /// A JSON value as Python's `repr()` writes it, which is what a refusal of a value names.
-fn py_repr(value: &Value) -> String {
+pub(crate) fn py_repr(value: &Value) -> String {
     match value {
         Value::Null => "None".to_string(),
         Value::Bool(true) => "True".to_string(),

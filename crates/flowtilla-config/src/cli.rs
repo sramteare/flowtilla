@@ -6,8 +6,8 @@
 //! `parse_known_args` + `split_engine_extras`.
 
 use clap::{CommandFactory, Parser};
-use serde_json::Value;
 
+use crate::placements;
 use crate::sampling::{self, SamplingValue};
 use crate::schema::{self, error, ConfigError, ConfigFile};
 
@@ -16,28 +16,28 @@ use crate::schema::{self, error, ConfigError, ConfigFile};
 #[derive(Debug, Clone, Parser, Default)]
 pub struct ServerArgs {
     /// the TCP port to listen on
-    #[arg(long, default_value_t = 8080)]
+    #[arg(long, default_value_t = 8080, allow_hyphen_values = true)]
     pub port: u16,
     /// the address to listen on: 127.0.0.1 = this PC only
-    #[arg(long, default_value = "127.0.0.1")]
+    #[arg(long, default_value = "127.0.0.1", allow_hyphen_values = true)]
     pub host: String,
     /// the JSON file of server, engine and model settings
-    #[arg(long)]
+    #[arg(long, allow_hyphen_values = true)]
     pub config: Option<String>,
     /// let a model whose cards are all free load beside the loaded ones
     #[arg(long)]
     pub co_resident: bool,
     /// a process the router did not start holding more of this on a card takes it; 0 = off
-    #[arg(long, default_value_t = 4096)]
+    #[arg(long, default_value_t = 4096, allow_hyphen_values = true)]
     pub outside_mib: i64,
     /// MiB across which a switched-away model may park in RAM; 0 = off
-    #[arg(long, default_value_t = 0)]
+    #[arg(long, default_value_t = 0, allow_hyphen_values = true)]
     pub model_cache_mib: i64,
     /// MiB the router keeps free outside the models; 0 = off
-    #[arg(long, default_value_t = 0)]
+    #[arg(long, default_value_t = 0, allow_hyphen_values = true)]
     pub ram_reserve_mib: i64,
     /// the most requests that run at once
-    #[arg(long)]
+    #[arg(long, allow_hyphen_values = true)]
     pub max_running: Option<u32>,
     /// run a scripted engine instead of the model
     #[arg(long)]
@@ -58,6 +58,9 @@ pub struct ServerArgs {
 pub struct Cli {
     pub args: ServerArgs,
     pub words: Vec<String>,
+    /// the server's own options among the words, `--flag value` form: what
+    /// `model_settings` parses behind the config file's words
+    pub server_words: Vec<String>,
     pub engine_words: Vec<String>,
 }
 
@@ -106,54 +109,206 @@ fn long_options() -> Vec<(String, bool)> {
         .collect()
 }
 
+/// The words in `--flag value` form: every `--flag=VALUE` word becomes two.
+/// `argparse` reads the two forms the same, and one lookup (`flag_value`,
+/// `last_switch`, a sampling key) then finds every value the command line gave.
+fn normalise(words: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(words.len());
+    for word in words {
+        match word.split_once('=') {
+            Some((flag, value)) if word.starts_with("--") && flag.len() > 2 => {
+                out.push(flag.to_string());
+                out.push(value.to_string());
+            }
+            Some(_) | None => out.push(word.clone()),
+        }
+    }
+    out
+}
+
+/// `argparse`'s refusal of a value given to a switch it does not take.
+fn ignored_explicit(options: &str, value: &str) -> ConfigError {
+    error(format!("argument {options}: ignored explicit argument '{value}'"))
+}
+
+/// True when the word is a value the option takes: not another option.
+fn is_value(word: &str) -> bool {
+    !looks_like_option(word)
+}
+
 /// Parse the server's command line (`cli` without the program name). Words a
 /// server option does not consume pass through as engine words.
 ///
 /// # Errors
-/// A bad server option, or a first engine word that is not a flag.
+/// A bad server option, a value given to a switch, or a first engine word
+/// that is not a flag.
 pub fn parse_server_cli(cli: &[String]) -> Result<Parsed, ConfigError> {
     let known = long_options();
     let mut words: Vec<String> = Vec::new();
+    let mut all: Vec<String> = Vec::new();
     let mut extras: Vec<String> = Vec::new();
     let mut i = 0;
     while i < cli.len() {
         let word = &cli[i];
-        let Some(name) = word
-            .strip_prefix("--")
-            .map(|body| body.split('=').next().unwrap_or(body))
-        else {
+        let Some(name) = flag_name(word) else {
+            all.push(word.clone());
             extras.push(word.clone());
             i += 1;
             continue;
         };
-        if let Some(takes) = known.iter().find(|(opt, _)| opt == name).map(|(_, takes)| *takes) {
-            words.push(word.clone());
-            if takes && !word.contains('=') && cli.get(i + 1).is_some_and(|next| !looks_like_option(next)) {
-                i += 1;
-                words.push(cli[i].clone());
+        let explicit = word.split_once('=').map(|(_, value)| value);
+        let takes = if let Some(takes) = known.iter().find(|(opt, _)| opt == name).map(|(_, takes)| *takes) {
+            if !takes {
+                if let Some(value) = explicit {
+                    return Err(ignored_explicit(&format!("--{name}"), value));
+                }
             }
+            words.push(format!("--{name}"));
+            if let Some(value) = explicit {
+                words.push(value.to_string());
+            }
+            takes
         } else if schema::is_server_option(name) {
-            // a server option `clap` does not carry: consumed here, its words
-            // join the file's in `model_settings`
-            if schema::server_option_takes_value(name)
-                && !word.contains('=')
-                && cli.get(i + 1).is_some_and(|next| !looks_like_option(next))
-            {
-                i += 1;
+            if !schema::server_option_takes_value(name) {
+                if let Some(value) = explicit {
+                    return Err(ignored_explicit(&schema::server_option_forms(name), value));
+                }
             }
+            schema::server_option_takes_value(name)
         } else {
             extras.push(word.clone());
+            all.push(word.clone());
+            i += 1;
+            continue;
+        };
+        all.push(word.clone());
+        if takes && explicit.is_none() && cli.get(i + 1).is_some_and(|next| is_value(next)) {
+            i += 1;
+            all.push(cli[i].clone());
+            if known.iter().any(|(opt, _)| opt == name) {
+                words.push(cli[i].clone());
+            }
         }
         i += 1;
     }
-    let mut full = vec!["basalt-serve".to_string()];
-    full.extend(words);
-    let args = ServerArgs::try_parse_from(full).map_err(|e| error(format!("arguments: {e}")))?;
+    let all = normalise(&all);
+    let server_words = keep_known(&all, &known);
+    let args = parse_server_args(&server_words)?;
     Ok(Parsed {
         args,
-        words: cli.to_vec(),
+        words: all,
+        server_words,
         engine_words: split_engine_extras(&extras)?,
     })
+}
+
+/// The `--flag value` words of the options `clap` carries, with their values;
+/// every other word, and the value of every other option, is dropped.
+fn keep_known(words: &[String], known: &[(String, bool)]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let Some(name) = flag_name(&words[i]) else {
+            i += 1;
+            continue;
+        };
+        match known.iter().find(|(opt, _)| opt == name) {
+            Some((_, takes)) => {
+                out.push(format!("--{name}"));
+                if *takes {
+                    if let Some(value) = words.get(i + 1).filter(|v| is_value(v)) {
+                        out.push(value.clone());
+                        i += 1;
+                    }
+                }
+            }
+            None => {
+                if schema::is_server_option(name)
+                    && schema::server_option_takes_value(name)
+                    && words.get(i + 1).is_some_and(|v| is_value(v))
+                {
+                    i += 1;
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// `argparse` lets an option stand more than once and keeps the last value;
+/// `clap` refuses a repeated `Set`, so the words are reduced to the last
+/// occurrence of each option before the parse (the file's words are behind
+/// the command line's, which is the order they are given in).
+fn last_wins(words: &[String], known: &[(String, bool)]) -> Vec<String> {
+    let mut order: Vec<String> = Vec::new();
+    let mut values: Vec<(String, Option<String>)> = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let Some(name) = flag_name(&words[i]) else {
+            i += 1;
+            continue;
+        };
+        let Some((_, takes)) = known
+            .iter()
+            .find(|(opt, _)| opt == name)
+            .map(|(opt, takes)| (opt.clone(), *takes))
+        else {
+            i += 1;
+            continue;
+        };
+        let value = if takes {
+            words.get(i + 1).filter(|v| is_value(v)).cloned()
+        } else {
+            None
+        };
+        if takes && value.is_some() {
+            i += 1;
+        }
+        if let Some(slot) = values.iter_mut().find(|(seen, _)| seen.as_str() == name) {
+            slot.1.clone_from(&value);
+            order.retain(|seen| seen.as_str() != name);
+        } else {
+            values.push((name.to_string(), value.clone()));
+        }
+        order.push(name.to_string());
+        i += 1;
+    }
+    let mut out: Vec<String> = Vec::new();
+    for name in order {
+        out.push(format!("--{name}"));
+        if let Some((_, Some(value))) = values.iter().find(|(seen, _)| seen == &name) {
+            out.push(value.clone());
+        }
+    }
+    out
+}
+
+/// `parse_server_words`, with the program name `argparse` would have used.
+fn parse_server_args(server_words: &[String]) -> Result<ServerArgs, ConfigError> {
+    let mut full = vec!["basalt-serve".to_string()];
+    full.extend(last_wins(server_words, &long_options()));
+    ServerArgs::try_parse_from(full).map_err(|e| argparse_refusal(&e))
+}
+
+/// A parse refusal in the words `argparse` gives: a value it cannot read as
+/// the option's type is `argument --port: invalid int value: 'abc'`.
+fn argparse_refusal(e: &clap::error::Error) -> ConfigError {
+    if e.kind() == clap::error::ErrorKind::ValueValidation {
+        let flag = context_text(e, clap::error::ContextKind::InvalidArg);
+        let flag = flag.split(' ').next().unwrap_or_default();
+        let value = context_text(e, clap::error::ContextKind::InvalidValue);
+        return error(format!("argument {flag}: invalid int value: '{value}'"));
+    }
+    error(format!("arguments: {e}"))
+}
+
+/// One piece of `clap`'s error context, as text where it carries one.
+fn context_text(e: &clap::error::Error, kind: clap::error::ContextKind) -> String {
+    match e.get(kind) {
+        Some(clap::error::ContextValue::String(text)) => text.clone(),
+        Some(_) | None => String::new(),
+    }
 }
 
 /// The unknown command-line words, which go to the engine as typed: it parses
@@ -232,7 +387,7 @@ fn cli_flag(words: &[String], name: &str) -> Option<String> {
         if let Some(rest) = w.strip_prefix(&eq) {
             Some(rest.to_string())
         } else if w == &flag {
-            words.get(i + 1).filter(|v| !v.starts_with('-')).map(|v| (*v).clone())
+            words.get(i + 1).filter(|v| is_value(v)).map(|v| (*v).clone())
         } else {
             None
         }
@@ -263,7 +418,8 @@ fn last_switch(words: &[String], name: &str) -> Option<bool> {
 /// replaces the file's instead of joining them.
 #[derive(Debug, Clone)]
 pub struct ModelSettings {
-    /// the server's own options the command line typed
+    /// the server's own options: the file's words parsed with the command
+    /// line's behind them (Python `parse_known_args(file_argv + cli)[0]`)
     pub args: ServerArgs,
     /// the model file (the entry's, resolved, or the `--model` given)
     pub path: Option<String>,
@@ -279,10 +435,17 @@ pub struct ModelSettings {
     /// the shared engine flags the model's engine refused (the probe filter
     /// lands with the engine probes)
     pub skipped: Vec<String>,
-    /// the entry's `gpu` as written (the placements parser lands next)
-    pub gpu_raw: Option<Value>,
-    /// the entry's `placements` as written (the placements parser lands next)
-    pub placements_raw: Option<Value>,
+    /// the entry's parsed placements, one per card a shape stands for
+    /// (Python `a.placements`); empty for an entry without "placements"
+    pub placements: Vec<placements::Placement>,
+    /// one argument set per placement: the entry's options with that
+    /// placement's words, the command line over all of them (Python
+    /// `a.variants`); empty without placements
+    pub variants: Vec<ModelSettings>,
+    /// the written placement this set came from, `None` for the entry itself
+    pub placement_group: Option<usize>,
+    /// true when a shape ("any"/"all") stood for this placement
+    pub from_shape: bool,
 }
 
 impl ModelSettings {
@@ -319,18 +482,17 @@ impl ModelSettings {
         out
     }
 
-    /// The TCP port to listen on.
+    /// The TCP port to listen on (Python `a.port`: one parse of the file's
+    /// server words with the command line's behind them).
     #[must_use]
     pub fn port(&self) -> u16 {
-        self.get("--port")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(self.args.port)
+        self.args.port
     }
 
-    /// The address to listen on.
+    /// The address to listen on (Python `a.host`).
     #[must_use]
     pub fn host(&self) -> &str {
-        self.get("--host").map_or(self.args.host.as_str(), |h| h)
+        self.args.host.as_str()
     }
 
     /// The model name the API reports.
@@ -437,23 +599,29 @@ pub enum AnswerRoom {
 /// option or with the command line's own cards, and for a sampling value, a
 /// slot count, a budget or an answer room the merged words give badly.
 pub fn model_settings(file: &ConfigFile, cli: &Cli) -> Result<Vec<ModelSettings>, ConfigError> {
-    if cli.args.config.is_none() && file.models.is_empty() {
+    // `serve.config.parse_settings` parses `cfg.server_argv + cli` with one
+    // parser: the file's server options are typed just like the command
+    // line's, the command line's words over them winning.
+    let known = long_options();
+    let mut server_words = keep_known(&normalise(&file.server_argv), &known);
+    server_words.extend(cli.server_words.iter().cloned());
+    let args = parse_server_args(&server_words)?;
+    if args.config.is_none() && file.models.is_empty() {
         return Ok(vec![merged_settings(
-            &cli.args,
-            cli_flag(&cli.words, "--model"),
-            None,
-            None,
+            &args,
+            cli_flag(&cli.words, "model").as_deref(),
+            &[],
             &[],
             &[],
             cli,
         )?]);
     }
     reject_model_cli_with_config(
-        cli_flag(&cli.words, "--model").as_deref(),
-        cli_flag(&cli.words, "--alias").as_deref(),
+        cli_flag(&cli.words, "model").as_deref(),
+        cli_flag(&cli.words, "alias").as_deref(),
     )?;
-    if let Some(i) = file.models.iter().position(|entry| entry.placements_raw.is_some()) {
-        if !(cli.args.co_resident || file.server_argv.iter().any(|w| w == "--co-resident")) {
+    if let Some(i) = file.models.iter().position(|entry| !entry.placements.is_empty()) {
+        if !args.co_resident {
             return Err(error(format!(
                 "models[{i}]: \"placements\" needs the server option \"co-resident\" \
                  (\"server\": {{\"co-resident\": true}}, or --co-resident on the command line)"
@@ -486,10 +654,9 @@ pub fn model_settings(file: &ConfigFile, cli: &Cli) -> Result<Vec<ModelSettings>
             engine_words.extend(entry.shared_words.iter().cloned());
             engine_words.extend(entry.own_words.iter().cloned());
             merged_settings(
-                &cli.args,
-                Some(entry.path.clone()),
-                entry.gpu_raw.clone(),
-                entry.placements_raw.clone(),
+                &args,
+                Some(entry.path.as_str()),
+                &entry.placements,
                 &model_words,
                 &engine_words,
                 cli,
@@ -510,12 +677,54 @@ pub fn model_settings(file: &ConfigFile, cli: &Cli) -> Result<Vec<ModelSettings>
 #[allow(clippy::too_many_arguments)] // the merge's own parts, read once each
 fn merged_settings(
     args: &ServerArgs,
-    path: Option<String>,
-    gpu_raw: Option<Value>,
-    placements_raw: Option<Value>,
+    path: Option<&str>,
+    entry_placements: &[placements::Placement],
     model_words: &[String],
     engine_words: &[String],
     cli: &Cli,
+) -> Result<ModelSettings, ConfigError> {
+    let mut settings = merge_once(
+        args,
+        path.map(str::to_string),
+        model_words,
+        engine_words,
+        cli,
+        None,
+        false,
+    )?;
+    settings.placements = entry_placements.to_vec();
+    // `serve.config.model_settings`: one argument set per placement, the
+    // entry's options with that placement's cards, the command line over
+    // every set
+    for placement in entry_placements {
+        let mut words = model_words.to_vec();
+        words.extend(placement.words.iter().cloned());
+        let mut variant = merge_once(
+            args,
+            path.map(str::to_string),
+            &words,
+            engine_words,
+            cli,
+            Some(placement.group),
+            placement.from_shape,
+        )?;
+        variant.placements.clone_from(&settings.placements);
+        settings.variants.push(variant);
+    }
+    Ok(settings)
+}
+
+/// The merge of one argument set (Python `parse_settings`): the words, the
+/// engine words each side adds and the launch values checked.
+#[allow(clippy::too_many_arguments)] // the merge's own parts, read once each
+fn merge_once(
+    args: &ServerArgs,
+    path: Option<String>,
+    model_words: &[String],
+    engine_words: &[String],
+    cli: &Cli,
+    placement_group: Option<usize>,
+    from_shape: bool,
 ) -> Result<ModelSettings, ConfigError> {
     let mut merged: Vec<String> = Vec::new();
     let mut i = 0;
@@ -563,7 +772,9 @@ fn merged_settings(
         cli_words,
         cli_source: cli.words.clone(),
         skipped: Vec::new(),
-        gpu_raw,
-        placements_raw,
+        placements: Vec::new(),
+        variants: Vec::new(),
+        placement_group,
+        from_shape,
     })
 }

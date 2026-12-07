@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
+use crate::placements;
+
 /// The config file's "version"; a file without one is this format's first.
 pub const CONFIG_VERSION: i64 = 2;
 
@@ -53,7 +55,6 @@ const MIGRATION_TOOL: &str = "tools/migrations/config_v1_to_v2.py";
 
 const ENTRY_OPTIONS: &[&str] = &["model", "alias"];
 const CONFIG_PATHS: &[&str] = &["model", "tokenizer", "image-dir"];
-const VISION_MODES: &[&str] = &["off", "dynamic", "cpu"];
 
 /// A refused config: the Python `ValueError` text, carried verbatim.
 ///
@@ -155,6 +156,15 @@ pub fn is_server_option(name: &str) -> bool {
     server_option(name).is_some()
 }
 
+/// The option strings `argparse` names a switch by in a refusal: a
+/// `BooleanOptionalAction` is named with both its forms.
+pub(crate) fn server_option_forms(name: &str) -> String {
+    match server_option(name) {
+        Some(OptKind::BoolOpt) => format!("--{name}/--no-{name}"),
+        Some(OptKind::Switch | OptKind::Value | OptKind::Append) | None => format!("--{name}"),
+    }
+}
+
 /// True when `--name` on the command line carries its value with it.
 pub(crate) fn server_option_takes_value(name: &str) -> bool {
     matches!(server_option(name), Some(OptKind::Value | OptKind::Append))
@@ -174,16 +184,17 @@ fn is_entry_option(name: &str) -> bool {
     ENTRY_OPTIONS.contains(&name)
 }
 
-/// One entry of "models" (Python `ModelEntry`). `gpu_raw` and `placements_raw`
-/// stay raw until the placements parser is wired in.
+/// One entry of "models" (Python `ModelEntry`). `placements` is the entry's
+/// "placements" parsed (`serve.config.placement_words`): one placement per
+/// card a shape stands for, each with its option words; empty when the entry
+/// gives none (its `gpu` is then an ordinary model option in `argv`).
 #[derive(Debug, Clone, Default)]
 pub struct ModelEntry {
     pub path: String,
     pub argv: Vec<String>,
     pub shared_words: Vec<String>,
     pub own_words: Vec<String>,
-    pub gpu_raw: Option<Value>,
-    pub placements_raw: Option<Value>,
+    pub placements: Vec<placements::Placement>,
 }
 
 /// A loaded `--config` file (Python `ConfigFile`).
@@ -191,12 +202,6 @@ pub struct ModelEntry {
 pub struct ConfigFile {
     pub server_argv: Vec<String>,
     pub models: Vec<ModelEntry>,
-}
-
-/// A config-file key as an option name: without the dashes, lowered, `_` as `-`.
-fn config_name(key: &str) -> String {
-    let name = key.trim().to_lowercase().replace('_', "-");
-    name.strip_prefix("--").unwrap_or(&name).to_string()
 }
 
 /// `os.path.expanduser`: a leading `~` as the home directory.
@@ -243,36 +248,20 @@ fn json_text(value: &Value) -> String {
     }
 }
 
-/// `serve.engine.vision.vision_mode`: one of `VISION_MODES` or a GPU number.
+/// `serve.engine.vision.vision_mode`: one of `VISION_MODES` or a GPU number,
+/// the placements parser's typed one; a refusal names the value as Python's
+/// `repr` writes it.
 fn vision_mode(value: &Value) -> Result<String, String> {
-    let bad = || {
-        format!(
-            "vision: use one of {} or a GPU number, as nvidia-smi numbers them (got {value:?})",
-            VISION_MODES.join(", ")
-        )
-    };
-    match value {
-        Value::Null => Ok("off".to_string()),
-        Value::String(text) => {
-            let text = text.trim().to_lowercase();
-            if VISION_MODES.contains(&text.as_str()) {
-                return Ok(text);
-            }
-            if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) {
-                return Ok(text.parse::<u64>().map_or_else(|_| text, |n| n.to_string()));
-            }
-            Err(bad())
-        }
-        Value::Number(n) => {
-            let text = n.to_string();
-            if text.bytes().all(|b| b.is_ascii_digit()) {
-                Ok(text)
-            } else {
-                Err(bad())
-            }
-        }
-        Value::Bool(_) | Value::Array(_) | Value::Object(_) => Err(bad()),
-    }
+    placements::vision_mode(value).map_or_else(
+        || {
+            Err(format!(
+                "{} (got {})",
+                placements::VISION_USAGE,
+                placements::py_repr(value)
+            ))
+        },
+        |mode| Ok(mode.to_string()),
+    )
 }
 
 /// The `answer_room` argparse type: `auto`, or a whole number of tokens >= 0.
@@ -295,7 +284,7 @@ fn option_words(
     kind: OptKind,
     here: &Path,
 ) -> Result<Vec<String>, ConfigError> {
-    let name = config_name(key);
+    let name = placements::config_name(key);
     let flag = format!("--{name}");
     if name == "vision" {
         return vision_mode(value)
@@ -305,7 +294,8 @@ fn option_words(
     if name == "answer-room" {
         if value.is_boolean() || !(value.is_string() || value.is_i64() || value.is_u64()) {
             return Err(error(format!(
-                "{where_}.{key}: \"auto\" or a whole number of tokens (0 = none), not {value:?}"
+                "{where_}.{key}: \"auto\" or a whole number of tokens (0 = none), not {}",
+                placements::py_repr(value)
             )));
         }
         let text = scalar(value);
@@ -356,7 +346,8 @@ fn option_words(
     for item in items {
         if !is_scalar(item) {
             return Err(error(format!(
-                "{where_}.{key}: expected a string or number, not {item:?}"
+                "{where_}.{key}: expected a string or number, not {}",
+                placements::py_repr(item)
             )));
         }
         let mut text = scalar(item);
@@ -373,7 +364,7 @@ fn option_words(
 /// false (nothing), a string or number is one value, and a flag that takes
 /// several values is a list of exactly that many.
 fn engine_words(key: &str, value: &Value) -> Result<Vec<String>, ConfigError> {
-    let name = config_name(key);
+    let name = placements::config_name(key);
     let flag = format!("--{name}");
     if let Value::Bool(on) = value {
         return Ok(if *on { vec![flag] } else { Vec::new() });
@@ -396,7 +387,8 @@ fn engine_words(key: &str, value: &Value) -> Result<Vec<String>, ConfigError> {
     }
     for item in &items {
         let bad = error(format!(
-            "engine.{key}: expected a string or number, or true/false for a switch, not {value:?}"
+            "engine.{key}: expected a string or number, or true/false for a switch, not {}",
+            placements::py_repr(value)
         ));
         if !is_scalar(item) || scalar(item).trim().is_empty() {
             return Err(bad);
@@ -486,6 +478,16 @@ fn read_config(path: &Path) -> Result<Map<String, Value>, ConfigError> {
 /// # Errors
 /// The Python `ValueError` text for anything the file gets wrong.
 pub fn load_config_file(path: &Path) -> Result<ConfigFile, ConfigError> {
+    load_config_file_with_cards(path, 0)
+}
+
+/// `load_config_file` with the server's card count, which a placement's shape
+/// ("any", "all") expands over. `0`: no card to place on, what a server
+/// without GPUs (or without NVML) reads.
+///
+/// # Errors
+/// As `load_config_file`, plus the placements refusal of a shape's cards.
+pub fn load_config_file_with_cards(path: &Path, card_count: u32) -> Result<ConfigFile, ConfigError> {
     let raw = read_config(path)?;
     let server = object_section(raw.get("server"), "server")?;
     let shared = object_section(raw.get("engine"), "engine")?;
@@ -516,7 +518,7 @@ pub fn load_config_file(path: &Path) -> Result<ConfigFile, ConfigError> {
 
     let mut server_argv: Vec<String> = Vec::new();
     for (key, value) in &server {
-        let name = config_name(key);
+        let name = placements::config_name(key);
         if name == "engine-bin" {
             return Err(error(
                 "server.engine-bin: engine-bin is set by basalt serve".to_string(),
@@ -538,7 +540,7 @@ pub fn load_config_file(path: &Path) -> Result<ConfigFile, ConfigError> {
     let mut shared_model: Vec<(String, Vec<String>)> = Vec::new();
     let mut shared_engine: Vec<(String, Vec<String>)> = Vec::new();
     for (key, value) in &shared {
-        let name = config_name(key);
+        let name = placements::config_name(key);
         if is_entry_option(&name) {
             return Err(error(format!("engine.{key}: set it in a model entry")));
         }
@@ -560,19 +562,28 @@ pub fn load_config_file(path: &Path) -> Result<ConfigFile, ConfigError> {
                 "\"models\" must be a list of at least one {\"model\": FILE, ...}".to_string(),
             ));
         };
-        models.push(load_model_entry(&where_, entry, &shared_model, &shared_engine, &here)?);
+        models.push(load_model_entry(
+            &where_,
+            entry,
+            &shared_model,
+            &shared_engine,
+            &here,
+            card_count,
+        )?);
     }
     Ok(ConfigFile { server_argv, models })
 }
 
 /// One entry of "models": the shared settings it does not override, its own,
-/// and the raw `gpu` and `placements` values the integration step will parse.
+/// and its `placements` parsed.
+#[allow(clippy::too_many_arguments)] // the two shared sections, the file's dir and the card count
 fn load_model_entry(
     where_: &str,
     entry: &Map<String, Value>,
     shared_model: &[(String, Vec<String>)],
     shared_engine: &[(String, Vec<String>)],
     here: &Path,
+    card_count: u32,
 ) -> Result<ModelEntry, ConfigError> {
     let model = match entry.get("model") {
         Some(Value::String(s)) if !s.trim().is_empty() => s.clone(),
@@ -585,15 +596,11 @@ fn load_model_entry(
     };
     let mut entry_model: Vec<(String, Vec<String>)> = Vec::new();
     let mut entry_engine: Vec<(String, Vec<String>)> = Vec::new();
-    let mut gpu_raw: Option<Value> = None;
-    let mut placements_raw: Option<Value> = None;
+    let mut placements: Vec<placements::Placement> = Vec::new();
     for (key, value) in entry {
-        let name = config_name(key);
+        let name = placements::config_name(key);
         if name == "placements" {
-            placements_raw = Some(value.clone());
-        } else if name == "gpu" {
-            gpu_raw = Some(value.clone());
-            entry_model.push((name, Vec::new()));
+            placements = placements::parse_placements(where_, value, card_count).map_err(|e| error(e.message))?;
         } else if is_entry_option(&name) || is_model_option(&name) {
             let kind = server_option(&name).unwrap_or(OptKind::Value);
             entry_model.push((name, option_words(where_, key, value, kind, here)?));
@@ -605,7 +612,7 @@ fn load_model_entry(
             entry_engine.push((name, engine_words(key, value)?));
         }
     }
-    if placements_raw.is_some() {
+    if !placements.is_empty() {
         let given =
             |name: &str| entry_model.iter().any(|(k, _)| k == name) || shared_model.iter().any(|(k, _)| k == name);
         let clash: Vec<&str> = ["gpu", "gpu-mode", "gpu-share"]
@@ -639,8 +646,7 @@ fn load_model_entry(
         argv,
         shared_words,
         own_words,
-        gpu_raw,
-        placements_raw,
+        placements,
     })
 }
 
