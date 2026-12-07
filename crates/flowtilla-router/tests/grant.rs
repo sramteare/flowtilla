@@ -22,9 +22,11 @@
 
 use std::time::Duration;
 
+use flowtilla_router::bounds;
 use flowtilla_router::core::state::{Config, Model, Replica};
 use flowtilla_router::core::types::{
-    Effect, Event, Join, ModelId, Need, OpKind, Outcome, ReplicaId, ReplicaState, Reply, SwapPhase, TurnId, TurnState,
+    Effect, Event, Join, LoadKind, ModelId, Need, OpKind, Outcome, ReplicaId, ReplicaState, Reply, SwapPhase, TurnId,
+    TurnState,
 };
 use flowtilla_router::driver::Driver;
 
@@ -45,6 +47,7 @@ fn cold(driver: &mut Driver, name: &str) -> ModelId {
             state: ReplicaState::Cold,
             ram_need: Need::Unmeasured,
             size_bytes: None,
+            cards: None,
         },
     );
     driver.core_mut().models.insert(
@@ -74,6 +77,7 @@ fn loaded(driver: &mut Driver, name: &str) -> ModelId {
         generation,
         pid: Some(4242),
         draining: None,
+        drain_deadline: None,
     };
     driver.core_mut().residents.push(model);
     driver.core_mut().current = Some(model);
@@ -132,7 +136,7 @@ fn ops(effects: &[Effect]) -> Vec<(ReplicaId, OpKind)> {
 fn op_of(effect: &Effect) -> Option<(ReplicaId, OpKind)> {
     match effect {
         Effect::StartOp { replica, kind, .. } => Some((*replica, *kind)),
-        Effect::Reply(_) | Effect::Kill { .. } | Effect::PersistRamNeeds | Effect::Log { .. } => None,
+        Effect::Reply(_) | Effect::Kill { .. } | Effect::PersistRamNeeds | Effect::ReadRam | Effect::Log { .. } => None,
     }
 }
 
@@ -149,6 +153,7 @@ fn grant_of(effect: &Effect) -> Option<(TurnId, ReplicaId)> {
         | Effect::StartOp { .. }
         | Effect::Kill { .. }
         | Effect::PersistRamNeeds
+        | Effect::ReadRam
         | Effect::Log { .. } => None,
     }
 }
@@ -163,6 +168,7 @@ fn fails(effects: &[Effect]) -> Vec<(TurnId, Outcome)> {
             | Effect::StartOp { .. }
             | Effect::Kill { .. }
             | Effect::PersistRamNeeds
+            | Effect::ReadRam
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -177,7 +183,9 @@ fn logs(effects: &[Effect]) -> Vec<String> {
 fn log_of(effect: &Effect) -> Option<String> {
     match effect {
         Effect::Log { line } => Some(line.clone()),
-        Effect::Reply(_) | Effect::StartOp { .. } | Effect::Kill { .. } | Effect::PersistRamNeeds => None,
+        Effect::Reply(_) | Effect::StartOp { .. } | Effect::Kill { .. } | Effect::PersistRamNeeds | Effect::ReadRam => {
+            None
+        }
     }
 }
 
@@ -553,6 +561,7 @@ fn running_by_follows_the_turns() {
         generation,
         pid: Some(4343),
         draining: None,
+        drain_deadline: None,
     };
 
     let held = driver.join(b);
@@ -667,8 +676,9 @@ fn an_unsubmitted_granted_turn_acts_as_a_leave() {
 }
 
 /// Python: adapted: `now` is the core's only time (`docs/design.md` §4.1), so a
-/// queued turn's `at` is the `now` its `Join` was handled at and the queue's
-/// order is arrival order, never a clock reading of its own.
+/// queued turn's `at` is the `now` its `Join` was handled at, its deadline is
+/// that `now` plus the queue bound (`QUEUE_DEADLINE`, design.md §8), and the
+/// queue's order is arrival order, never a clock reading of its own.
 #[test]
 fn a_queued_turn_is_stamped_with_the_now_it_took_its_place_at() {
     let mut driver = driver();
@@ -681,7 +691,10 @@ fn a_queued_turn_is_stamped_with_the_now_it_took_its_place_at() {
     let turn = driver.join(b);
     assert_eq!(
         driver.core().turns.get(&turn).map(|t| t.state.clone()),
-        Some(TurnState::Queued { at: before })
+        Some(TurnState::Queued {
+            at: before,
+            deadline: before + bounds::QUEUE_DEADLINE,
+        })
     );
     driver.assert_invariants();
 }
@@ -706,5 +719,216 @@ fn a_grant_and_its_leave_are_exact_inverses() {
     assert_eq!(driver.core().running, 0);
     assert_eq!(driver.core().running_by.get(&a), Some(&0));
     assert!(driver.core().queue.is_empty());
+    driver.assert_invariants();
+}
+
+/// Python: adapted: `docs/design.md` §4.2 #6 and R4.6 step 3 - the wake credit
+/// is per replica and rides with the weights-start event. A swap that opens on
+/// a parked replica (nothing current, so there is no old to end) carries the
+/// RAM its wake will free, and the replica is claimed for the load as a wake,
+/// not a weights load (S1 step 3).
+#[test]
+fn a_swap_opening_on_a_parked_replica_carries_its_wake_credit() {
+    let mut driver = driver();
+    let b = cold(&mut driver, "B");
+    let replica = engine(&driver, b);
+    let generation = driver.core_mut().next_generation();
+    driver.core_mut().replicas.get_mut(&replica).expect("the engine").state = ReplicaState::Parked {
+        placement: None,
+        generation,
+        held_mib: 2048,
+    };
+    // Nothing is current, so the join queues and the swap to B opens with the
+    // load (S2: no old to end).
+
+    let mark = driver.mark();
+    driver.join(b);
+    let effects = driver.effects_since(mark);
+
+    assert_eq!(
+        ops(effects),
+        vec![(replica, OpKind::Load)],
+        "the swap opens with a load on B"
+    );
+    let credit = effects.iter().find_map(|effect| match effect {
+        Effect::StartOp { credit_mib, .. } => Some(*credit_mib),
+        Effect::Reply(_) | Effect::Kill { .. } | Effect::PersistRamNeeds | Effect::ReadRam | Effect::Log { .. } => None,
+    });
+    assert_eq!(credit, Some(2048), "the load carries the wake credit");
+    assert!(
+        matches!(
+            driver.core().replicas.get(&replica).expect("the engine").state,
+            ReplicaState::Loading {
+                kind: LoadKind::Wake,
+                ..
+            }
+        ),
+        "a parked replica is woken, not weights-loaded"
+    );
+    driver.assert_invariants();
+}
+
+/// Python: adapted: `docs/design.md` §4.1 - ops carry never-reused ids and
+/// deadlines. The swap's opening op joins the core's op table with its deadline
+/// (`OP_DEADLINE`), and the old's engine moves to the state that carries it.
+#[test]
+fn the_swaps_opening_op_is_registered_with_its_deadline() {
+    let mut driver = driver();
+    let a = loaded(&mut driver, "A");
+    let b = cold(&mut driver, "B");
+
+    let first = driver.join(a);
+    let _waiting = driver.join(b);
+    let at = driver.now();
+    ended(&mut driver, first);
+
+    let swap = driver.core().swap.as_ref().expect("the swap");
+    let op = swap.op.expect("the swap's opening op");
+    let record = driver.core().ops.get(&op).expect("the op is registered");
+    assert_eq!(record.target, engine(&driver, a));
+    assert_eq!(record.kind, OpKind::Unload);
+    assert_eq!(record.deadline, at + bounds::OP_DEADLINE);
+    assert!(
+        matches!(
+            driver.core().replicas.get(&engine(&driver, a)).expect("the engine").state,
+            ReplicaState::Unloading { op: carried, .. } if carried == op
+        ),
+        "the old's engine carries the opening op"
+    );
+    driver.assert_invariants();
+}
+
+/// Python: adapted: `docs/plan.md` §13 - tombstones expire. A spent id is
+/// spent only while its tombstone stands; the pass lets it go after
+/// `TOMBSTONE_TTL`, and within the bound it still answers a late report.
+#[test]
+fn a_tombstone_expires_after_its_bound() {
+    let mut driver = driver();
+    let _a = loaded(&mut driver, "A");
+    let turn = driver.core_mut().next_turn();
+
+    // A leave for an unknown turn leaves a tombstone (design.md §3.2).
+    driver.step(Event::Leave(turn));
+    assert!(driver.core().tombstones.contains_key(&turn));
+
+    // Within the bound the tombstone stands.
+    driver.advance(bounds::TOMBSTONE_TTL / 2);
+    assert!(
+        driver.core().tombstones.contains_key(&turn),
+        "the tombstone expired too early"
+    );
+
+    // Past the bound the pass lets it go.
+    driver.advance(bounds::TOMBSTONE_TTL);
+    assert!(
+        !driver.core().tombstones.contains_key(&turn),
+        "the tombstone outlived its bound"
+    );
+    driver.assert_invariants();
+}
+
+/// Python: adapted: rule F10 reads `Model.last_request_at` for the idle bound
+/// (`last_request_at or started_at`); the grant stamps it - the request came
+/// when it was granted.
+#[test]
+fn a_grant_stamps_the_models_last_request() {
+    let mut driver = driver();
+    let a = loaded(&mut driver, "A");
+    assert!(driver
+        .core()
+        .models
+        .get(&a)
+        .expect("the model")
+        .last_request_at
+        .is_none());
+
+    let at = driver.now();
+    driver.join(a);
+    assert_eq!(
+        driver.core().models.get(&a).expect("the model").last_request_at,
+        Some(at),
+        "the grant did not stamp the model"
+    );
+    driver.assert_invariants();
+}
+
+/// Python: adapted: `docs/design.md` §3.2 - `Event::RequestEnded` names the
+/// replica and the generation the request ran on. A lease of an older
+/// generation is refused (logged, the turn keeps running); the one of its own
+/// generation ends it (rule T11). The lease check is the handler's own now.
+#[test]
+fn a_request_ended_on_an_older_generation_is_refused() {
+    let mut driver = driver();
+    let a = loaded(&mut driver, "A");
+    let turn = driver.join(a);
+    let (replica, generation) = match &driver.core().turns.get(&turn).expect("the turn").state {
+        TurnState::Running { replica, generation } => (*replica, *generation),
+        TurnState::Queued { .. } | TurnState::Failed | TurnState::Left => {
+            panic!("the turn is not running")
+        }
+    };
+    let stale = driver.core_mut().next_generation();
+
+    let mark = driver.mark();
+    driver.step(Event::RequestEnded {
+        turn,
+        replica,
+        generation: stale,
+    });
+    assert_eq!(logs(driver.effects_since(mark)).len(), 1, "the stale lease is logged");
+    assert!(
+        matches!(
+            driver.core().turns.get(&turn).map(|t| &t.state),
+            Some(TurnState::Running { .. })
+        ),
+        "the stale lease ended the turn"
+    );
+
+    let mark = driver.mark();
+    driver.step(Event::RequestEnded {
+        turn,
+        replica,
+        generation,
+    });
+    assert!(logs(driver.effects_since(mark)).is_empty(), "{:?}", driver.effects());
+    assert_eq!(driver.core().turns.get(&turn).map(|t| &t.state), Some(&TurnState::Left));
+    assert_eq!(driver.core().running, 0);
+    driver.assert_invariants();
+}
+
+/// Python: adapted: P2 step 5 - a generation request is counted in `in_flight`
+/// while it runs (the invariant checks the counter against the granted turns,
+/// M9), and the leave takes it back (T11).
+#[test]
+fn a_generation_request_counts_in_flight_while_it_runs() {
+    let mut driver = driver();
+    let a = loaded(&mut driver, "A");
+    let replica = engine(&driver, a);
+    let turn = driver.core_mut().next_turn();
+
+    driver.step(Event::Join(Join {
+        turn,
+        model: a,
+        holds: true,
+        own_generation: true,
+        session: None,
+        prefix: String::new(),
+    }));
+    assert!(matches!(
+        driver.core().turns.get(&turn).map(|t| &t.state),
+        Some(TurnState::Running { .. })
+    ));
+    assert_eq!(
+        driver.core().in_flight.get(&replica),
+        Some(&1),
+        "the grant did not count the generation request"
+    );
+
+    ended(&mut driver, turn);
+    assert_eq!(
+        driver.core().in_flight.get(&replica),
+        Some(&0),
+        "the leave did not take the count back"
+    );
     driver.assert_invariants();
 }

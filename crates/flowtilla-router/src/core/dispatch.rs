@@ -5,7 +5,7 @@
 //! them in a fixed order and concatenates their effects. Every owner's
 //! `on_<event>` writes only its own fields and is idempotent, so a task adds
 //! its own file and never edits this one. The scheduling pass
-//! ([`schedule_pass_hook`]) runs once at the end of an event that can change a
+//! ([`crate::schedule::pass`]) runs once at the end of an event that can change a
 //! decision, and never from inside an owner. After the match the invariants run
 //! in a debug or test build, so a broken state is caught where it happened.
 //!
@@ -26,7 +26,7 @@
 //! | `Views` | `views::on_views` (no pass: a read changes nothing) | R2.9, R5 |
 //! | `Spawned` | `registry::on_spawned` | 12c |
 //! | `OpDone` | by the op's kind: `Load`/`Unload` to `schedule`, `Park`/`Evict`/`Wake` to `park`, `Sleep`/`WakeFromSleep` to `sleep`; a stale op is logged and ignored | design §4.1, S1, S7, E1 |
-//! | `RequestEnded` | the lease check, then `schedule::on_request_ended` | T11, design §3.2 |
+//! | `RequestEnded` | `schedule::on_request_ended`, which checks the lease itself | T11, design §3.2 |
 //! | `ProcessExited` | `registry` (the replica goes Cold and its op fails), `park` (the cache books), `placements` (a dead non-resident is re-picked), `holds` | R3.4, F7, R2.7 |
 //! | `HolderExited` | `holds::on_holder_exited` | R2.7 |
 //! | `PidLiveness` | `holds::on_pid_liveness` | R2.2 step 6 |
@@ -36,13 +36,13 @@
 //! | `Tick` | the core's op deadlines, `holds` (reap, pending), `park` (busy retry), `sleep` (idle), `ram` (the floor guard) | R2.3, R2.5, S7, F10, R4.8 |
 //!
 //! Every event but `Stop`, `Views` and `PersistFailed` ends with
-//! [`schedule_pass_hook`].
+//! [`crate::schedule::pass`].
 
 use std::time::Instant;
 
 use crate::core::state::Core;
 use crate::core::transitions::{replica_generation, replica_pid};
-use crate::core::types::{Effect, Event, Generation, OpId, OpKind, ReplicaId, ReplicaState, TurnId, TurnState};
+use crate::core::types::{Effect, Event, Generation, OpId, OpKind, ReplicaState};
 
 impl Core {
     /// One event in, the effects it needs out (`docs/design.md` §4.1).
@@ -64,11 +64,8 @@ impl Core {
             Event::Unsubmitted(turn) => {
                 effects.extend(crate::schedule::on_unsubmitted(self, turn, now));
             }
-            // 5a: `schedule::on_preload`'s signature is frozen this round, so
-            // the preload's turn id is not yet consumed; it moves with the
-            // signature when 5a grows it.
             Event::Preload(preload) => {
-                effects.extend(crate::schedule::on_preload(self, preload.model, now));
+                effects.extend(crate::schedule::on_preload(self, preload, now));
             }
             Event::Load(load) => effects.extend(crate::placements::on_load(self, &load, now)),
             Event::Unload(unload) => effects.extend(crate::schedule::on_unload(self, unload, now)),
@@ -114,18 +111,7 @@ impl Core {
                 replica,
                 generation,
             } => {
-                // 5a: `schedule::on_request_ended`'s signature is frozen this
-                // round, so the lease is checked here against the turn's own
-                // `Running` state and a stale one is logged and ignored
-                // (`docs/design.md` §3.2, M5). It moves into 5a when the
-                // signature grows.
-                if lease_matches(self, turn, replica, generation) {
-                    effects.extend(crate::schedule::on_request_ended(self, turn, now));
-                } else {
-                    effects.push(Effect::Log {
-                        line: format!("stale lease on turn {turn:?}: {replica:?} at {generation:?}"),
-                    });
-                }
+                effects.extend(crate::schedule::on_request_ended(self, turn, replica, generation, now));
             }
             Event::ProcessExited { pid, generation } => {
                 effects.extend(crate::registry::on_process_exited(self, pid, generation, now));
@@ -159,28 +145,13 @@ impl Core {
             }
         }
         if decides {
-            effects.extend(schedule_pass_hook(self, now));
+            effects.extend(crate::schedule::pass(self, now));
         }
         #[cfg(any(debug_assertions, test))]
         if let Err(violation) = crate::core::invariants::check_at(self, now) {
             panic!("the router's state broke an invariant after the event: {violation:?}");
         }
         effects
-    }
-}
-
-/// True where a `RequestEnded` names the replica and generation the turn is
-/// actually running on (`docs/design.md` §3.2, M5).
-fn lease_matches(core: &Core, turn: TurnId, replica: ReplicaId, generation: Generation) -> bool {
-    match core.turns.get(&turn) {
-        None => false,
-        Some(entry) => matches!(
-            &entry.state,
-            TurnState::Running {
-                replica: at,
-                generation: granted,
-            } if *at == replica && *granted == generation
-        ),
     }
 }
 
@@ -226,15 +197,4 @@ fn sweep_op_deadlines(core: &mut Core, now: Instant) -> Vec<Effect> {
         });
     }
     effects
-}
-
-/// The scheduling pass (rule T13): re-run the worker pass against the state the
-/// owners just left. Once per event, at the end, and never from inside an
-/// owner.
-///
-/// moves to `schedule::pass` at integration (5a)
-pub fn schedule_pass_hook(core: &mut Core, now: Instant) -> Vec<Effect> {
-    // moves to schedule::pass at integration (5a)
-    let _ = (core, now);
-    Vec::new()
 }
