@@ -1,5 +1,6 @@
 {
   "python": {
+    "_comment": "BASALT_REF names the Python reference tree (the Basalt checkout with its .venv); the harness expands ${NAME} from the environment, and a leading ~/, in every cmd word and in cwd. An unset variable is an error. This key is ignored by the loader; it sits inside a target because the top level maps target names to targets.",
     "cmd": [
       "${BASALT_REF}/.venv/bin/python",
       "-m",

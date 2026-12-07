@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Golden fixtures for the engine wire codec: the exact string `ProcessEngine.sampling_keys` sends.
 
+The Python reference tree is taken from the environment: `$BASALT_REF`, defaulting to
+`~/dev/basalt-builds/basalt-slots-live`.
+
 Usage:
-    ~/dev/basalt-builds/basalt-slots-live/.venv/bin/python -I tools/wire_fixtures.py
+    $BASALT_REF/.venv/bin/python -I tools/wire_fixtures.py
 
 Writes crates/basalt-engine/tests/fixtures/sampling.json:
 
@@ -17,12 +20,13 @@ so a JSON object's string keys are converted here exactly as the server converts
 """
 
 import json
+import os
 import random
 import sys
 from pathlib import Path
 
-ROOT = "${BASALT_REF}"
-sys.path.insert(0, ROOT)
+ROOT = Path(os.environ.get("BASALT_REF", str(Path.home() / "dev/basalt-builds/basalt-slots-live")))
+sys.path.insert(0, str(ROOT))
 
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY

@@ -1,7 +1,7 @@
 # Plan check (a): completeness
 
 Checked: docs/plan.md (216 lines), docs/design.md (624 lines) against serve/ of basalt-slots-live (live, ccf8e80fb),
-basalt-card-choice (9cf54085b), basalt-ram-room (612bd0dd3), and ~/dev/engines/bin/{llm-serve,llm-stats}.
+basalt-card-choice (9cf54085b), basalt-ram-room (612bd0dd3), and the local llm-serve/llm-stats tools.
 Paths below: CC = basalt-card-choice/serve, RR = basalt-ram-room/serve, LIVE = basalt-slots-live/serve.
 Read only; inventory.md not used.
 

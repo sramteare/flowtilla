@@ -47,7 +47,9 @@ No single Python tree has the whole router. Flowtilla ports the union, and resol
 | `basalt-slots-live` (live on :8000) | ccf8e80fb | the trial card choice as live, plus live-only tests: multi-resident `/slots` (tags, `?model=`, 404), CoResidentPoolSlots, overlapping reserves, a resident hold left out of rows, `/slots` 503 at start-up | test_router.py 184 (13 not in the others) |
 
 All three branch from 51d68801f; the ported test set is the union, de-duplicated by behaviour, each row of the parity
-table naming its tree. Where two trees disagree, the newest commit wins and the row says so.
+table naming its tree. Where two trees disagree, the newest commit wins and the row says so. There will be no merged
+Python reference (the user, 2026-12-07): the Rust port is the first place the live tree, the final card choice and
+the RAM guard meet, and the union of the three trees' tests is the oracle.
 
 ## 2. Abstractions
 
@@ -89,7 +91,7 @@ One concern per crate. Dependencies only point down this list; anything else is 
 | --- | --- | --- |
 | flowtilla-config | CLI and config file parsing, validation, the one config schema | (none of ours) |
 | flowtilla-hw | reading the machine: cards, NVML-to-CUDA index map, free VRAM, GPU processes, available RAM, per-pid memory, pid liveness (with start time, against pid reuse); trait + NVML/procfs impl + fake | (none of ours) |
-| flowtilla-engine | the `Backend` trait, process launch/health/readiness, one module per adapter (`basalt`, `llama_server`, later `vllm`, `sglang`, `maya`); model-family encodings live in the adapter that needs them, or in flowtilla-models if several share them | config |
+| flowtilla-engine | the `Backend` trait, process launch/health/readiness, two adapters (`basalt`, and the config-driven `openai_child` for every OpenAI-compatible engine); model-family encodings live in the adapter that needs them, or in flowtilla-models if several share them | config |
 | flowtilla-models (only if shared) | chat templates, tokenizers, dialect output parsers shared by several adapters | (none of ours) |
 | flowtilla-router | the single-owner state: placements, card choice, holds, RAM guard, scheduling, parking, start-up registry; no HTTP, no engine specifics; talks to engines only through the `Backend` trait | config, hw (trait), engine (trait) |
 | flowtilla-api | API types and translation, outcome -> HTTP status/body; no router state | engine (request/response types), router (outcome types) |
@@ -117,16 +119,19 @@ Port behaviour, not structure.
 
 ## 4. Backends
 
-| Backend | How Flowtilla drives it | Notes |
-| --- | --- | --- |
-| Basalt | launches `bin/basalt --serve` and speaks its stdin/stdout protocol (design.md §5); engine flag probes (`--list-flags`, per-placement `--gpu-plan`, pool plans, `check_placements` dropping refused cards) | not a proxy to `basalt serve`: that would put the Python front end back in the path, and the router needs per-slot control, CUDA-checkpoint sleep/park with a wake check, VRAM resize, death notes and exact per-process RAM |
-| llama.cpp `llama-server` | child process on a private port, `CUDA_VISIBLE_DEVICES`, `--alias` set to the Flowtilla model name, `--metrics` on; ready when `/health` stops answering 503; OpenAI HTTP forwarded (SSE re-framed so usage, timings and finish reasons match Flowtilla's); cancel = close the upstream connection; slots from `/slots` (`total_slots`); death note from its log tail | no sleep/park; launch arguments may depend on free VRAM at launch (llm-serve's `-fitt`, MoE cache sizing): computed by the adapter from the snapshot it is given |
-| vLLM, SGLang | same shape as llama-server | later; they do have sleep/offload modes; slot count `max_num_seqs` |
-| Maya | child process (`maya.py`) with an OpenAI HTTP API, as `~/dev/engines/bin/llm-serve` launches it | metrics as `bin/llm-stats` reads them |
+Few adapters, no bloat (the user: "reduce bloat as much as possible"). Inference engines share one pattern: spawn on
+given cards, wait for a health endpoint, serve OpenAI HTTP, expose slots and metrics, stop to unload. So there are two
+adapters, and a new engine plugs in by configuration:
 
-The API layer translates each request to what the backend can do; a request needing a capability the backend lacks
-gets a clear 400, never a silent drop. Each backend maps its own errors to Flowtilla's outcome types, and its
-gpu-mode words (split, peer, tensor, pool) to its own multi-card options or a refusal.
+| Adapter | Engines | How Flowtilla drives it |
+| --- | --- | --- |
+| Basalt (code) | Basalt | launches `bin/basalt --serve` and speaks its stdin/stdout protocol (design.md §5); engine flag probes (`--list-flags`, per-placement `--gpu-plan`, pool plans, refused placements). Not a proxy to `basalt serve`: that would put the Python front end back in the path and hide per-slot control, checkpoint sleep/park with a wake check, VRAM resize, death notes and per-process RAM |
+| Generic OpenAI-HTTP child (config-driven) | llama.cpp `llama-server`, vLLM, SGLang, Maya, any OpenAI-compatible server | an engine profile in config: the launch command template (cards, port, model name/alias, extra flags, launch values computed from the snapshot such as free VRAM), the health URL and the status it answers while loading, the slots and metrics URLs and their formats, the stop method, and capability flags (sleep/offload, logprobs, grammar, vision, multi-card modes). Requests are forwarded over its OpenAI HTTP API, SSE re-framed so usage, timings and finish reasons match Flowtilla's; cancel closes the upstream connection; the death note is its log tail |
+
+A code adapter is written only when an engine needs behaviour a profile cannot describe (as Basalt's slots, holds and
+checkpoint sleep do). The API layer translates each request to what the backend can do; a request needing a
+capability the backend lacks gets a clear 400. Each adapter maps its errors to Flowtilla's outcome types and its
+multi-card words (split, peer, tensor, pool) to its own options or a refusal.
 
 ## 5. Phases
 
@@ -134,14 +139,16 @@ gpu-mode words (split, peer, tensor, pool) to its own multi-card options or a re
 | --- | --- | --- |
 | 0. Plan | this plan, design.md, inventory.md, the plan check | the user has seen the checked plan |
 | 1. Router port | config (whole file format), hw (trait + fake), engine (`Backend` trait, capabilities, `FakeBackend` with every fake-engine behaviour the Python tests use), router (core, choice, holds, RAM guard, scheduling, parking, sleep, start-up registry, load path, actor), and the HTTP surface the router tests drive: outcome -> status mapping, router routes (`/v1/chat/completions` on the fake, `/v1/models`, `/health`, `/v1/cards`, `/slots`, `/v1/load`, `/v1/unload`, `/load`, `/unload`, `/models/load|unload`, `/sleep`, `/wake`), the session-key/prefix extraction, shutdown | every Python router test (§1a union) is ported, adapted or replaced with a passing Rust twin in `docs/parity/router.csv` (dropped only with a reviewed reason), one planted bug per behaviour shown to fail them; fuzz clean over 10k seeds and failing on planted bugs; clippy pedantic + rustfmt clean |
-| 2. Two real backends + OpenAI | llama-server adapter and Basalt adapter (wire codec and session core; Qwen4-35B-A3B text: its tokenizer, template with jinja2 parity corpus, and dialect; engine flag probes), OpenAI chat/completions full, `/props`, `/v1/status`, `/tokenize`, `/detokenize`, `/apply-template`, the 501 family list, security (keys, key file, Host check, Origin/CORS, payload cap, chunked bodies) | conformance scenarios match the Python goldens (mock mode); Basalt adapter passes against `fake_batch.py`; llama-server adapter against a scripted HTTP fake; one real-GPU smoke run per adapter via GPU-QUEUE |
+| 2. Basalt + the generic adapter + OpenAI | the Basalt adapter (wire codec and session core; Qwen4-35B-A3B text: its tokenizer, template with jinja2 parity corpus, and dialect; engine flag probes), then the generic OpenAI-HTTP-child adapter with profiles for the engines the router serves, OpenAI chat/completions full, `/props`, `/v1/status`, `/tokenize`, `/detokenize`, `/apply-template`, the 501 family list, security (keys, key file, Host check, Origin/CORS, payload cap, chunked bodies) | conformance scenarios match the Python goldens (mock mode); Basalt adapter passes against `fake_batch.py`; the generic adapter against a scripted HTTP fake; one real-GPU smoke run per adapter via GPU-QUEUE |
 | 3. APIs | Anthropic messages and count_tokens, Responses (and `POST /v1/responses/{id}` 404), tool calls, structured output and grammar, logprobs, logit_bias, documents, KoboldCpp and llama.cpp-compatible routes, per-backend translation | scenarios match; a capability-matrix test per backend |
-| 4. The rest | vision, the other model families (Basalt adapter), conversation cache and disk parking, telemetry, Prometheus, monitor, totals/pricing, logs, web UI; `/v1/vram`, `/v1/trace`, `/v1/answer_now`; vLLM, SGLang and Maya adapters | scenarios match; real-model dialect checks via the queue |
+| 4. The rest | vision, the other model families (Basalt adapter), conversation cache and disk parking, telemetry, Prometheus, monitor, totals/pricing, logs, web UI; `/v1/vram`, `/v1/trace`, `/v1/answer_now`; more engine profiles for the generic adapter | scenarios match; real-model dialect checks via the queue |
 | 5. Shadow and cutover | §10 | the user decides the switch |
 
 Feature inventory with each item's scope (core / basalt / ui-ops): [inventory.md](inventory.md). Mapping: core router
 items -> 1; core OpenAI chat, health, models, cards, slots, load -> 1-2 as above; other APIs and request features -> 3;
-basalt vision, caches and encodings beyond Qwen4 text, and ui/ops -> 4.
+basalt vision, caches and encodings beyond Qwen4 text, and ui/ops -> 4. Logging is `tracing` with OpenTelemetry (OTLP
+export) from phase 1; Basalt's `[server]` console lines are not copied (a thin compatibility layer only if `llm-stats`
+still needs them, or `llm-stats` changes).
 
 What of the prototype (commit f19690b) is kept:
 - the conformance harness -> flowtilla-conformance, after its open fix round (12 items from two reviews);
@@ -244,16 +251,46 @@ Model per task (§8): batch tasks alternate between the two Qwen models by kind 
 6. clippy (pedantic for flowtilla-router) and rustfmt clean; `cargo test` green before any review.
 7. Reviews before every commit: an independent Claude agent and a DeepSeek review split by area; only HIGH/MEDIUM
    block; one joint review, one fix round, a short check.
-8. Reference trees under `~/dev/basalt-builds/` are read only. The live router on :8000 is never restarted or
+8. The reference Basalt trees are read only. The live router on :8000 is never restarted or
    stopped; test servers use other ports (never 8000/8013); one DeepSeek at a time.
 9. Local models only (`llamacpp/*`), launched via `ocrun`; briefs carry the mistake-log guards (the prompt's first
    line names the first tool call; one concern per run; no /tmp, no /dev/null; read-only git).
 10. No push and no GitHub repository until the user says so.
-11. Brief guards from the observed failure profile: pinned dependency versions and "if an API is not in the crate
+11. Static checks in CI from the first code commit (`tools/check.sh`, the same locally):
+    - dependency direction: `tests/deps.rs` asserts only the allowed crate edges from `cargo metadata` (the router
+      never depends on the API; the API never reaches router internals); `cargo deny` bans for the same edges and for
+      licenses/advisories; `cargo modules` for module cycles inside a crate; `cargo machete` (and `cargo udeps` on
+      nightly) for unused dependencies; items `pub(crate)` by default;
+    - duplication: `jscpd` over `crates/` failing on new duplicated blocks above a threshold;
+    - lints: clippy pedantic (and selected nursery lints) with `-D warnings`, the deny list of item 12; rustfmt check;
+    - concurrency and states: `loom` tests for the router actor's channel code and any lock or atomic, `shuttle` for
+      randomized interleavings (the Rust twin of test_router_fuzz.py), `proptest` properties for the invariants (no
+      card held twice, every state has an exit), exhaustive enums (and typestate where it fits) so illegal hold moves
+      do not compile;
+    - parsers: `cargo fuzz` and `miri` for the config and engine-protocol parsers;
+    - mutation: `cargo mutants`, time-boxed, on changed functions.
+    Installed now: clippy, rustfmt. To install (user-level `cargo install`, a nightly toolchain, and `npx jscpd`;
+    asked before installing): cargo-deny, cargo-modules, cargo-machete, cargo-udeps, cargo-mutants, cargo-fuzz, miri
+    (nightly component), jscpd. loom, shuttle and proptest are dev-dependencies, nothing to install.
+12. Brief guards from the observed failure profile: pinned dependency versions and "if an API is not in the crate
     source in `~/.cargo/registry`, stop and report"; no new dependencies without the brief naming them;
     `#![forbid(unsafe_code)]` and no tokio or locks in the router core; transition matches with no `_` arm; tests
     written directly in Rust (no generated heredocs); expected and golden values never edited to make a test pass;
     stop after each part and report rather than run on.
+
+Low-level code is a normal tool (the user: "you should be able to freely write bare metal when needed"). Components
+low-level by nature may be written at that level from the start: GPU and RAM telemetry (NVML/libnvidia-ml and the
+CUDA driver API through FFI, /proc, cgroups and mmap read directly instead of shelling out to nvidia-smi or ps), pinned
+or DMA buffers, the engine IPC path (shared-memory rings if pipes are slow), timing-critical scheduling ticks; by FFI,
+`unsafe`, `std::arch` SIMD, C, CUDA or `asm!`. Guardrails for such a module: isolated in one small crate or module
+behind a safe interface (no unsafe, FFI or asm spreading into router or API code); a portable fallback chosen at run
+time (generic, never tuned to this machine); unit tests, fuzzing and miri where it applies, with the safety
+assumptions written down; its own review for memory safety and timing; a benchmark records the gain (not a gate).
+
+Who writes code: opencode on the local models by default. When the same item fails twice (two fix rounds that do not
+converge, or the model keeps misreading the brief), Claude may write that item itself, low-level modules included,
+scoped to the failing item; tests first and proven to fail, the same reviews and the diff read before commit still
+apply. Each such step-in is recorded in the model's ledger and in `docs/qwen-ab.csv`, and counts against that model.
 
 ## 8. Qwen A/B (the user's ask)
 
@@ -272,7 +309,7 @@ Both local Qwen models write tasks: `llamacpp/qwen4-35b-a3b` and `llamacpp/qwen3
 - The :8000 router runs one model per card: both Qwen models at once need two free cards (not while DeepSeek is
   resident), so "parallel" means queued runs on the shared server, paced so no run waits behind a model swap.
 - After about 20 runs per model, an assessment of which model for which kind of task, re-checked as the project goes
-  on. Mistakes go to the ledgers (Qwen4-35B-A3B: (ledger); Qwen3.8-Flash-Next: (ledger)).
+  on. Mistakes go to the per-model mistake ledgers (kept outside the repo).
 
 ## 9. Conformance and testing
 
@@ -283,7 +320,7 @@ Both local Qwen models write tasks: `llamacpp/qwen4-35b-a3b` and `llamacpp/qwen3
   commands and events with clock jumps (a paused clock alone does not fix arrival order); only status, body and
   stream assertions go through the `TestServer`. White-box tests become tests of the pure functions they probe. The
   invariant checker runs after every event; the fuzz property test is proven on planted bugs.
-- Engines: each adapter against a fake (Basalt: `fake_batch.py`; llama-server: a scripted HTTP fake), plus one
+- Engines: each adapter against a fake (Basalt: `fake_batch.py`; the generic adapter: a scripted HTTP fake), plus one
   real-GPU smoke run each via GPU-QUEUE.md.
 - HTTP: the conformance harness compares Flowtilla and the Python server (mock mode) response for response
   (design.md §6), then engine-wire parity with `fake_batch.py`, then router parity with fake hardware.
@@ -292,11 +329,9 @@ Both local Qwen models write tasks: `llamacpp/qwen4-35b-a3b` and `llamacpp/qwen3
 ## 10. Cutover and rollback
 
 1. Decision shadow: recorded live traffic and engine transcripts replayed into both servers with fake engines;
-   router decisions, engine command streams and answers compared. No second router on real cards. It needs a Python
-   reference with card choice, holds and the RAM guard together, plus fake hardware and a mock with unload/sleep
-   (`conformance-ref`); that branch belongs to the Python owner session and is requested from it. Without it the
-   shadow covers HTTP and choice-independent paths, and holds, parking and the RAM guard are checked only in the
-   real-GPU window, by a written checklist.
+   router decisions, engine command streams and answers compared. No second router on real cards. There is no
+   merged Python reference, so the shadow covers HTTP and choice-independent paths; holds, parking and the RAM guard
+   are checked in the real-GPU window by a written checklist, on top of the ported tests.
 2. Tool compatibility gate (its tests from phase 2 on, comparing the parsed fields): `bin/llm-stats` and `bin/llm-serve` work unchanged against Flowtilla (`/health`,
    `/v1/status` with its `service` field, JSON `/metrics`, `/slots`, `/props`, the console lines they parse).
 3. A real-GPU window booked in GPU-QUEUE.md: the Python router is stopped by its owner session, Flowtilla takes :8000
@@ -322,15 +357,14 @@ Both local Qwen models write tasks: `llamacpp/qwen4-35b-a3b` and `llamacpp/qwen3
 | Backends without memory reporting, mmap'd weights | per-pid anonymous memory from hw; memory model in capabilities |
 | Shared :8000 capacity (A/B runs, DeepSeek reviews, other sessions) | pace runs, check `/v1/cards` and `free -g` before DeepSeek |
 
-## 12. Open questions
+## 12. Decisions (the user, 2026-12-07)
 
-1. Will there be a merged Python reference (live + card choice final + RAM guard), or is the Rust port the first
-   place they meet?
-2. Phase 2 backends: llama-server + Basalt as proposed, or another pair?
-3. Carry Basalt's `[server]` console line formats exactly (llm-stats parses some), or structured logs plus a
-   compatibility printer?
-4. Maya: drive it as an OpenAI HTTP child (as llm-serve does) - confirm.
-5. Private or public GitHub repository, when the user wants one.
+1. No merged Python reference: the Rust port is where the three trees meet; their tests' union is the oracle.
+2. Phase 2 backends: Basalt first, then one generic OpenAI-HTTP-child adapter; no dedicated llama-server adapter.
+3. Logging: `tracing` with OpenTelemetry (OTLP); no copy of Basalt's `[server]` lines.
+4. Engines: generic wrappers driven by engine profiles; Maya through the generic adapter.
+5. GitHub: public repository `sramteare/flowtilla`, after an author/email check, a secrets scan and a private-path
+   check.
 
 ## 13. Plan check (2026-12-06): what changed
 

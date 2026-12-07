@@ -2,7 +2,7 @@
 
 The reference for Flowtilla, an engine-agnostic Rust router and API server. Read-only survey, taken 2026-12-06.
 
-Trees surveyed (all under `~/dev/basalt-builds/`):
+Trees surveyed (local Basalt checkouts):
 
 - **slots-live**: `basalt-slots-live/serve/` at `ccf8e80fb`, the live router tree. It is the baseline: every `file:line` below is in this tree unless a row says otherwise.
 - **card-choice**: `basalt-card-choice/serve/` at `9cf54085b` (router plan step 5). It has a newer card-hold state machine and drops refused shape placements. It has no `--outside-mib` flag.

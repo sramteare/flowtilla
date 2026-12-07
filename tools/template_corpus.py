@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Generate the chat-template parity corpus for crates/basalt-models.
 
+The reference tree is taken from the environment: `$BASALT_REF`, defaulting to
+`~/dev/basalt-builds/basalt-slots-live`.
+
 Run with the reference's own venv so that jinja2 and the reference package are the ones the
 Rust port has to match:
 
-    ~/dev/basalt-builds/basalt-slots-live/.venv/bin/python -I tools/template_corpus.py
+    $BASALT_REF/.venv/bin/python -I tools/template_corpus.py
 
 It imports the Python reference's ChatTemplate (serve/frontend.py) and writes
 crates/basalt-models/tests/fixtures/template_corpus.json: one entry per (template, case) with
@@ -13,10 +16,11 @@ the rendered string, or {"error": <message>} when the template refuses the messa
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
-REPO = Path("${BASALT_REF}")
+REPO = Path(os.environ.get("BASALT_REF", str(Path.home() / "dev/basalt-builds/basalt-slots-live")))
 sys.path.insert(0, str(REPO))
 
 from serve.frontend import ChatTemplate  # noqa: E402

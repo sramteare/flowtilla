@@ -1,5 +1,5 @@
 //! Expected values below were produced by running the Python reference:
-//! `python3 -I -c '... sys.path.insert(0, "${BASALT_REF}"); from serve.util.text import ByteTokenizer ...'`
+//! `python3 -I -c '... sys.path.insert(0, "$BASALT_REF"); from serve.util.text import ByteTokenizer ...'`
 
 use basalt_models::byte_tokenizer::{ByteTokenizer, SPECIALS};
 
