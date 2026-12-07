@@ -16,8 +16,9 @@ TARGET="$ROOT/crates/flowtilla-engine/src/process/tree.rs"
 TEST=the_forked_grandchild_is_in_the_tree_and_dies_with_the_group
 TMP="$ROOT/logs/tmp/p1"
 BAK="$TMP/plant_tree.rs.bak"
-PIDFILE="$ROOT/logs/tmp/process_p1/tree_fork/grandchild.pid"
 mkdir -p "$TMP"
+MARK="$TMP/plant_tree.mark"
+: >"$MARK"
 
 if [ ! -f "$TARGET" ]; then
   echo "PLANT FAILED: $TARGET is missing"
@@ -57,21 +58,11 @@ else
   tail -n 5 "$TMP/plant_tree.log"
 fi
 
-# End the orphans the plant leaves: the fork child (sh) and its grandchild.
-pkill -f "tests/process_p1/fork_sleep.sh" 2>/dev/null
-if [ -f "$PIDFILE" ]; then
-  gc="$(cat "$PIDFILE" 2>/dev/null || true)"
-  case "$gc" in
-    '' | *[!0-9]*) ;;
-    *) kill -9 "$gc" 2>/dev/null || true ;;
-  esac
-fi
-sleep 1
-leftover="$(pgrep -f "tests/process_p1/fork_sleep.sh" 2>/dev/null || true)"
-if [ -n "$leftover" ]; then
-  echo "WARNING: fork_sleep.sh processes remain: $leftover"
-  plant_ok=0
-fi
+# End the children the cancelled run orphaned, by recorded pid: a
+# failing test cancels the rest of the run, and a worker the script
+# `exec`'d into leaves no command line to recognise. The sweeper kills
+# by pid and answers 1 when something is left.
+bash "$HERE/sweep_children.sh" "$MARK" || plant_ok=0
 
 # Restore, byte for byte.
 cp "$BAK" "$TARGET" || exit 2
