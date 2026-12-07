@@ -1,0 +1,17 @@
+{
+  "name": "maya",
+  "argv": [
+    "python",
+    "maya.py",
+    "--config", "{model_path}",
+    "--host", "127.0.0.1",
+    "--port", "{port}"
+  ],
+  "env": [],
+  "health": {"path": "/health", "loading_status": [], "ready_status": 200},
+  "slots": {"path": "/slots", "format": "llama_server_json"},
+  "metrics": {"path": "/metrics/prometheus", "format": "prometheus_text"},
+  "stop": "signals",
+  "caps": {"tools": true, "grammar": false, "logprobs": true, "vision": true, "prompt_cache": false, "multi_card": "pipeline_parallel"},
+  "card_index": "nvml"
+}
