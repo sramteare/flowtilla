@@ -474,3 +474,13 @@ why = "the check harness and gate tools (check.sh, the fixtures, the version pin
 glob = "tools/*-layers.toml"
 owner = "integrator"
 why = "the layer tables, including the api/server tables C5 adds: only the integrator edits them (plan §8a G5); more specific than tools/*.toml"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/shaping.rs"
+owner = "LA7"
+why = "the home of Service.py's generation logic (stop strings, answer room, thinking budget and wrap-up, thinking-loop guard), named by P0a"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/shaping/**"
+owner = "LA7"
+why = "LA7's submodules if shaping grows into a directory"
