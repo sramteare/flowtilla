@@ -324,6 +324,10 @@ the Qwen4-35B-A3B tokenizer and encoding corpora); lane-bc's LC3 and its generic
 recorded payloads marked "unverified" until a GPU window records real ones). P0a follows A10; P1, LA1, LA5, LA6, LB3
 follow P0a; LA2 and LB1 follow P0b.
 
+Prep task ids for `tools/owners.toml`: LA0 = lane-a's test-data prep (`engine/tests/data/basalt/**`,
+`models/tests/data/**`); LB0 = lane-bc's generic-adapter fixtures (`engine/tests/fake_openai/**`,
+`engine/tests/data/openai_child/**`). The integrator hands `tests/fake_openai/**` to LB4 when LB4 starts.
+
 ### Phase-2 task table (proposed)
 
 Proposed by the plan review (§14 E, from review 2). Each line of work owns its files; the interface freeze comes

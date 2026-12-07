@@ -262,8 +262,8 @@ why = "the generic backend"
 
 [[own]]
 glob = "crates/flowtilla-engine/tests/fake_openai/**"
-owner = "LB4"
-why = "scripted HTTP fake"
+owner = "LB0"
+why = "scripted HTTP fake, built early by worker lane-bc (LB0); the integrator hands this entry to LB4 when LB4 starts"
 
 # --- Phase 2 lane C: API and HTTP (proposed) ---------------------------------
 
@@ -311,3 +311,20 @@ why = "wiring"
 glob = "crates/flowtilla-server/src/lib.rs"
 owner = "LC5"
 why = "wiring"
+
+# --- Phase-2 prep (ready queue, user 2026-12-07): test data the lane workers build before P0a/P0b ---
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/basalt/**"
+owner = "LA0"
+why = "worker lane-a prep: wire goldens and DONE/BDONE transcripts from prototype/ and fake_batch.py"
+
+[[own]]
+glob = "crates/flowtilla-models/tests/data/**"
+owner = "LA0"
+why = "worker lane-a prep: Qwen4-35B-A3B tokenizer and encoding corpora from tools/tokenizer.py and qwen4_encoding.py"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/openai_child/**"
+owner = "LB0"
+why = "worker lane-bc prep: recorded-payload fixtures for the generic adapter, marked unverified until a GPU window records real ones"
