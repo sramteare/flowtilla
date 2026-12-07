@@ -14,10 +14,15 @@
 //! keeps N = 3 old copies (`name.log.1..3`) instead of one, and the log is
 //! capped while running - the Python rotates at start only.
 //!
-//! The rotation is a rename chain, so a child that is already writing keeps
-//! writing to the renamed file (the rename moves the directory entry, not
-//! the inode) until it exits: the same limitation logrotate has without
-//! `copytruncate`. The Python has no running rotation to compare with.
+//! The two rotations are not the same operation, and the difference is the
+//! child's open descriptor. [`rotate`] is a rename chain: it moves the
+//! directory entry, not the inode, so it is right for the start rotation -
+//! no child holds the log yet - and wrong for the running cap, where the
+//! child holds the file opened append (`process.py` L338, L352-354) and
+//! would go on writing to the renamed copy forever while `name.log` went
+//! missing under the death note (review B3). [`rotate_running`] is the
+//! copy-then-truncate rotation for that case, the trade `logrotate`'s
+//! `copytruncate` makes.
 
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -85,9 +90,17 @@ pub fn passes_cap(size: u64, max_bytes: u64) -> bool {
     size >= max_bytes
 }
 
-/// The running cap (plan §6 P1: "capped while running"): rotates `path`
-/// when it passes `max_bytes`, answering whether it did. A missing file is
-/// size 0 and never rotates.
+/// The running cap's rename half, for a log no running child holds: rotates
+/// `path` when it passes `max_bytes`, answering whether it did. A missing
+/// file is size 0 and never rotates.
+///
+/// A child that is already writing must not have its log renamed under it:
+/// the rename moves the directory entry and not the inode, so the child goes
+/// on writing to `path.1` without bound, `path` no longer exists, every later
+/// cap check reads size 0 and never rotates again, and the death note reads
+/// the missing `name.log` and answers "nothing in its log" (review B3). Use
+/// [`rotate_running`] for that; this is the start rotation's shape, kept for
+/// a log the supervisor itself owns.
 ///
 /// # Errors
 /// The log's size cannot be read, or the rotation is refused.
@@ -98,6 +111,54 @@ pub fn rotate_if_over(path: &Path, max_bytes: u64) -> io::Result<bool> {
     } else {
         Ok(false)
     }
+}
+
+/// The running cap of a log a running child holds (plan §6 P1: "capped while
+/// running"): shifts the old copies, copies `path` to `path.1` and truncates
+/// `path`, answering whether it rotated. A missing file is size 0 and never
+/// rotates.
+///
+/// The spawn hands the child the log's descriptor opened append
+/// (`process.py` L338, L352-354), so this is copy-then-truncate rather than
+/// the rename of [`rotate`]: the descriptor keeps pointing at a file that
+/// still exists, and because it is opened append the child's next write
+/// lands at the end of whatever is left (review B3). The cap therefore caps:
+/// the copy is bounded by `max_bytes` plus whatever the child wrote while the
+/// copy ran, and `name.log` is there for the death note.
+///
+/// The trade is the one `logrotate`'s `copytruncate` makes: bytes the child
+/// writes between the copy and the truncate are lost. The truncate is to the
+/// length that was copied and not to zero, so anything appended while the
+/// copy was running is kept.
+///
+/// # Errors
+/// The log's size cannot be read, a copy is refused, or the log cannot be
+/// truncated.
+pub fn rotate_running(path: &Path, max_bytes: u64) -> io::Result<bool> {
+    if !passes_cap(file_len(path)?, max_bytes) {
+        return Ok(false);
+    }
+    // Oldest copy first, so `.2 -> .3` runs before `.1 -> .2`.
+    for n in (1..KEEP_COPIES).rev() {
+        let from = copy_path(path, n);
+        let to = copy_path(path, n + 1);
+        match fs::rename(&from, &to) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let copied = copy_file(path, &copy_path(path, 1))?;
+    // Truncate to what was copied: a byte appended while the copy ran stays.
+    fs::OpenOptions::new().write(true).open(path)?.set_len(copied)?;
+    Ok(true)
+}
+
+/// `from` copied to `to`, `to` created or truncated: the bytes copied.
+fn copy_file(from: &Path, to: &Path) -> io::Result<u64> {
+    let mut reader = fs::File::open(from)?;
+    let mut writer = fs::File::create(to)?;
+    io::copy(&mut reader, &mut writer)
 }
 
 /// The status line of a death note: Python `_format_exit_status`

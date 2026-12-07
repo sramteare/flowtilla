@@ -15,14 +15,15 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use flowtilla_engine::process::exit::ExitSummary;
 use flowtilla_engine::process::logs::{
-    death_note, death_note_of, passes_cap, read_tail, rotate_at_start, rotate_if_over, status_line, DEATH_NOTE_LINES,
-    KEEP_COPIES, ROTATE_MAX_BYTES, TAIL_READ_BYTES,
+    death_note, death_note_of, passes_cap, read_tail, rotate_at_start, rotate_if_over, rotate_running, status_line,
+    DEATH_NOTE_LINES, KEEP_COPIES, ROTATE_MAX_BYTES, TAIL_READ_BYTES,
 };
 use flowtilla_engine::process::spawn::{spawn, SpawnRequest};
+use flowtilla_engine::process::stop::{stop, StopBounds, StopOutcome};
 use flowtilla_engine::process::tree::read_tree;
 
 /// The scratch root: `logs/tmp/process_p1` (the task rule: no /tmp, no
@@ -271,6 +272,100 @@ fn an_early_exit_death_note_is_its_last_lines() {
         "the note ends with the log's last line: {note}"
     );
 
+    let tree = read_tree(pid).expect("the tree reads");
+    assert_eq!(tree, vec![pid], "the child left no descendants: {tree:?}");
+}
+
+/// True when the process `pid` is gone: /proc has no entry for it.
+fn gone(pid: u32) -> bool {
+    !Path::new(&format!("/proc/{pid}")).exists()
+}
+
+/// Polls `cond` every 20 ms up to `bound`: every wait has a bound (plan
+/// §7.5), and a test's waits are no exception.
+fn wait_until(cond: impl Fn() -> bool, bound: Duration) -> bool {
+    let deadline = Instant::now() + bound;
+    loop {
+        if cond() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The running cap of a log a running child holds (review B3): the spawn
+/// hands the child the log's descriptor opened append (`process.py` L338,
+/// L352-354), so a *rename* moves the directory entry and not the inode. The
+/// child then goes on writing to `name.log.1` without bound - the cap caps
+/// nothing - `name.log` no longer exists, so every later cap check reads
+/// size 0 and never rotates again, and the death note reads the missing
+/// `name.log` and answers "nothing in its log", losing the crash reason the
+/// router reports.
+///
+/// The child here writes blocks of lines with a pause between them and holds
+/// the descriptor the whole time; the cap is checked inside a pause.
+#[test]
+fn the_running_cap_caps_a_log_the_child_holds_open() {
+    let dir = scratch_dir("logs_running_cap");
+    let req = SpawnRequest::new(
+        vec![script("chatty.sh").to_string_lossy().into_owned(), "400".to_string()],
+        dir.join("logs"),
+        "replica-0",
+    );
+    let mut child = spawn(&req).expect("the chatty child spawns");
+    let pid = child.pid();
+    let log = child.log_path().to_path_buf();
+    let copy = dir.join("logs").join("replica-0.log.1");
+    let cap = 4096u64;
+
+    assert!(
+        wait_until(
+            || fs::metadata(&log).is_ok_and(|meta| meta.len() >= cap),
+            Duration::from_secs(30)
+        ),
+        "the child writes past the cap while it holds the descriptor"
+    );
+    assert!(
+        rotate_running(&log, cap).expect("the running cap runs"),
+        "a log over the cap rotates"
+    );
+
+    let rotated = fs::metadata(&copy).expect("the rotated copy exists").len();
+    assert!(rotated > 0, "the rotated copy holds the log's bytes");
+    assert!(
+        log.exists(),
+        "name.log is still there under the child's descriptor: a rename left it \
+         missing and the death note would read nothing (review B3)"
+    );
+
+    assert!(
+        wait_until(
+            || fs::read_to_string(&log).is_ok_and(|text| text.contains("marker")),
+            Duration::from_secs(30)
+        ),
+        "the child writes on to name.log after the rotation, not on to the copy"
+    );
+    assert_eq!(
+        fs::metadata(&copy).expect("the copy still exists").len(),
+        rotated,
+        "the copy stopped growing: the cap caps"
+    );
+
+    // Every child a test starts is ended by the test.
+    let bounds = StopBounds {
+        quit: None,
+        term: Duration::from_secs(5),
+        kill: Duration::from_secs(5),
+    };
+    let outcome = stop(&mut child, &bounds).expect("the stop ladder runs");
+    assert!(
+        matches!(outcome, StopOutcome::Exited { .. }),
+        "TERM ends the child: {outcome:?}"
+    );
+    assert!(wait_until(|| gone(pid), Duration::from_secs(10)), "the child is gone");
     let tree = read_tree(pid).expect("the tree reads");
     assert_eq!(tree, vec![pid], "the child left no descendants: {tree:?}");
 }
