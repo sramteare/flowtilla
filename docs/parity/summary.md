@@ -16,17 +16,10 @@ identical:
 
 | status | tests |
 | --- | --- |
-<<<<<<< HEAD
-| ported | 209 |
-| adapted | 165 |
-| deferred | 19 |
-| missing | 79 |
-=======
-| ported | 210 |
-| adapted | 187 |
+| ported | 214 |
+| adapted | 183 |
 | deferred | 30 |
 | missing | 45 |
->>>>>>> p1/15b
 | **total** | **472** |
 
 ## Per file
@@ -37,13 +30,9 @@ identical:
 | test_fatal_recovery.py | 0 | 3 | 0 | 5 | 8 |
 | test_loading.py | 3 | 2 | 9 | 0 | 14 |
 | test_parallel.py | 1 | 2 | 0 | 5 | 8 |
-| test_parking.py | 21 | 23 | 2 | 0 | 46 |
+| test_parking.py | 25 | 19 | 2 | 0 | 46 |
 | test_restart_waiters.py | 1 | 2 | 0 | 8 | 11 |
-<<<<<<< HEAD
-| test_router.py | 104 | 93 | 10 | 23 | 230 |
-=======
 | test_router.py | 105 | 109 | 16 | 0 | 230 |
->>>>>>> p1/15b
 | test_router_fuzz.py | 0 | 0 | 0 | 2 | 2 |
 | test_server.py | 3 | 1 | 0 | 10 | 14 |
 | test_shape_drop.py | 0 | 4 | 0 | 0 | 4 |
