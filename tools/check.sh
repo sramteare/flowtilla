@@ -61,6 +61,54 @@ cargo_run() {
   fi
 }
 
+# advisory_db_root -- echoes where cargo-deny keeps the advisory databases it
+# fetches: the [advisories] db-path of deny.toml when that key is set, else
+# $CARGO_HOME/advisory-dbs (CARGO_HOME defaults to ~/.cargo). A relative
+# db-path is taken against the current directory, which is $ROOT here. Each
+# fetched database is one advisory-db-<hash> subdirectory of this root.
+advisory_db_root() {
+  local line section="" value
+  if [ -f "$ROOT/deny.toml" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      line="${line%%#*}"
+      line="${line#"${line%%[![:space:]]*}"}"
+      line="${line%"${line##*[![:space:]]}"}"
+      case "$line" in
+        \[*\])
+          section="$line"
+          continue
+          ;;
+      esac
+      [ "$section" = "[advisories]" ] || continue
+      case "$line" in
+        db-path*)
+          value="${line#*=}"
+          value="${value#"${value%%[![:space:]]*}"}"
+          value="${value%"${value##*[![:space:]]}"}"
+          value="${value#\"}"
+          value="${value%\"}"
+          value="${value#\'}"
+          value="${value%\'}"
+          printf '%s\n' "$value"
+          return 0
+          ;;
+      esac
+    done <"$ROOT/deny.toml"
+  fi
+  printf '%s\n' "${CARGO_HOME:-$HOME/.cargo}/advisory-dbs"
+}
+
+# advisory_db_present -- 0 when at least one advisory database has been fetched
+# into the cache (the deny-fetch step is what populates it).
+advisory_db_present() {
+  local root dir
+  root="$(advisory_db_root)"
+  for dir in "$root"/advisory-db-*; do
+    [ -d "$dir/crates" ] && return 0
+  done
+  return 1
+}
+
 # read_crates FILE -- fills the CRATES array with non-comment, non-empty lines.
 # Returns 0 whenever the file was scanned (an `if`, not a trailing `&&`, so a
 # final blank or comment line cannot make the function return non-zero).
@@ -94,7 +142,39 @@ step_clippy() {
 
 step_deny() {
   require cargo-deny "cargo install cargo-deny" || return 1
-  cargo_run deny check
+  # The fast tier never touches the network, so cargo-deny must not fetch the
+  # advisory database here: this version has no --disable-fetch (see
+  # `cargo deny check --help`), its global --offline (which has to come before
+  # the `check` subcommand) is the flag that disables fetching crates, advisory
+  # databases and replacement data.
+  local -a deny_cmd=(deny --offline check)
+  # Offline mode cannot fetch, so with no local database it dies on a raw git
+  # error (failed to get 'FETCH_HEAD' metadata) instead of checking
+  # advisories. Say what is missing and which step creates it.
+  if ! advisory_db_present; then
+    echo "no fetched advisory database under $(advisory_db_root) (a database is one advisory-db-<hash>/ dir)"
+    echo "the offline advisories check needs a local database: fetch one with the slow deny-fetch step"
+    echo "  tools/check.sh --only deny-fetch"
+    return 1
+  fi
+  echo "running: cargo ${deny_cmd[*]}"
+  cargo_run "${deny_cmd[@]}"
+}
+
+# deny-fetch -- the only deny step that uses the network: it fetches the
+# advisory database (`db`, not `index`) that the offline deny step reads, and
+# is bounded by a 300s timeout.
+step_deny-fetch() {
+  require cargo-deny "cargo install cargo-deny" || return 1
+  local -a fetch_cmd=(deny fetch db)
+  echo "running: cargo ${fetch_cmd[*]} (network, 300s budget)"
+  local rc=0
+  cargo_run TIMEOUT 300 -- "${fetch_cmd[@]}" || rc=$?
+  if is_timeout_rc "$rc"; then
+    echo "cargo deny fetch db exceeded the 300s budget"
+    return 1
+  fi
+  return $rc
 }
 
 step_deps() {
@@ -409,7 +489,7 @@ self_test_runner() {
 # ----------------------------------------------------------------- main ----
 
 FAST_STEPS=(fmt clippy deny deps cycles machete typos taplo dup test doctest)
-SLOW_STEPS=(miri mutants fuzz loom coverage)
+SLOW_STEPS=(deny-fetch miri mutants fuzz loom coverage)
 ALL_STEPS=("${FAST_STEPS[@]}" "${SLOW_STEPS[@]}" versions)
 
 usage() {
@@ -417,7 +497,7 @@ usage() {
 usage: tools/check.sh [fast|slow|all|versions] [--only STEP]...
 
   fast      fmt clippy deny deps cycles machete typos taplo dup test doctest   (default)
-  slow      miri mutants fuzz loom coverage
+  slow      deny-fetch miri mutants fuzz loom coverage
   all       fast + slow
   versions  write tools/versions.txt with one version line per tool
 
