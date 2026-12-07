@@ -37,8 +37,9 @@ fn retry_after(headers: &axum::http::HeaderMap) -> Option<&str> {
 /// Python: serve/tests/test_startup.py::Loading::test_a_route_that_needs_a_model_answers_503_with_retry_after
 /// (rule R5.1: `shown()` runs first - `/slots` and `/metrics` answer the
 /// start-up 503 with the Python's text and `Retry-After` while nothing is
-/// registered) - and `Loading::test_health_and_the_page_state_before_any_model_exists`:
-/// the reads that need no model answer while every check still runs.
+/// registered) - and `Loading::test_health_and_the_page_state_before_a_model_is_registered`:
+/// `/health` is the start-up 503 with Python's own body while every check
+/// still runs.
 #[tokio::test]
 async fn a_route_that_needs_a_model_answers_503_with_retry_after() {
     let server = TestServer::start_startup(&SLOTS, |_| {})
@@ -61,10 +62,25 @@ async fn a_route_that_needs_a_model_answers_503_with_retry_after() {
     let (status, body) = server.post_json("/load", b"{}".to_vec(), &[]).await;
     assert_eq!(status, 503, "{body}");
     assert_eq!(body["error"]["message"], STARTING_0);
-    // The reads that need no model answer with the server starting (the
-    // Python's "the server listens first").
-    let (status, _) = server.get_json("/health").await;
-    assert_eq!(status, 200);
+    // Python: serve/tests/test_startup.py::Loading::test_health_and_the_page_state_before_a_model_is_registered
+    // - while the registration runs and no service is shown, `/health` is the
+    // start-up 503: Python's own body (`serve/handler.py` 559-562) and the
+    // `Retry-After` of rule R4.10.
+    let (status, body, headers) = server.get_headers("/health").await;
+    assert_eq!(status, 503, "{body}");
+    assert_eq!(body["status"], "starting", "{body}");
+    assert_eq!(body["service"], "flowtilla", "{body}");
+    assert_eq!(body["api_key"], json!(false), "{body}");
+    assert_eq!(
+        body["startup"],
+        json!({"state": "starting", "total": 2, "checked": 0, "failed": []}),
+        "{body}"
+    );
+    assert_eq!(
+        retry_after(&headers),
+        Some("5"),
+        "the start-up health 503 carries the `Retry-After` (rule R4.10)"
+    );
     let (status, body) = server.get_json("/v1/models").await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["data"].as_array().expect("a list").len(), 2);

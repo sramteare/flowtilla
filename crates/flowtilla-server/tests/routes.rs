@@ -11,8 +11,14 @@
     clippy::unwrap_used
 )]
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use axum::body::Body;
 use axum::extract::Request;
+use flowtilla_engine::fake::FakeBackend;
+use flowtilla_engine::fake_api::Gate;
+use flowtilla_router::api::ReplicaBackend;
 use flowtilla_server::testing::{fake_backend, TestServer};
 use serde_json::{json, Value};
 
@@ -398,4 +404,73 @@ fn two_aliases_may_share_one_model_file() {
     let twice =
         flowtilla_config::schema::check_duplicate_aliases(&config_of(vec![entry("same", one), entry("same", one)]));
     assert!(twice.is_err());
+}
+
+/// The busy rig for the two unload-body tests below: A's engine is up and one
+/// turn of it runs - the request's generation is held on the gate, so the
+/// request is inside the engine (`generating() == 1`, counted before the gate
+/// wait, `flowtilla-engine`'s `fake.rs`) and the router holds its turn, which
+/// makes `router.unload` of A `busy` (`serve/router.py` L849-855) for as long
+/// as the gate holds. Returns the server, the gate (to release) and the held
+/// request's task (to let it finish).
+async fn busy_a() -> (TestServer, Arc<Gate>, tokio::task::JoinHandle<(u16, Value)>) {
+    let gate = Gate::new();
+    let backend = Arc::new(FakeBackend::builder("A").gate_generate(Arc::clone(&gate)).build());
+    let server = TestServer::start(&["A"], vec![Arc::clone(&backend) as Arc<dyn ReplicaBackend>])
+        .await
+        .expect("server");
+    server.raise().await.expect("the engines start");
+    let driver = server.driver();
+    let held = tokio::spawn(async move {
+        driver
+            .post(
+                "/v1/chat/completions",
+                json!({"model": "A", "messages": [{"role": "user", "content": "hi"}]}),
+            )
+            .await
+    });
+    let mut reached = false;
+    for _ in 0..300 {
+        if backend.generating() == 1 {
+            reached = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(reached, "the request never reached the engine");
+    (server, gate, held)
+}
+
+/// Python: `serve/handler.py` 635-641 - the bare `/unload` of a busy model is
+/// the bare status body at 409: `self._json(409 if r == "busy" else 200,
+/// {"status": r})` (641). It is not the `model_busy` error object the `/v1/`
+/// routes answer; the two routes split the busy answer (review item a).
+#[tokio::test]
+async fn the_bare_unload_of_a_busy_model_is_the_bare_status_body() {
+    let (server, gate, held) = busy_a().await;
+    let (status, body) = server.post_json("/unload", b"{}".to_vec(), &[]).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body, json!({"status": "busy"}), "{body}");
+    gate.release();
+    let _ = tokio::time::timeout(Duration::from_secs(10), held).await;
+}
+
+/// Python: `serve/handler.py` 673-684, 868-869 - `/v1/unload` of a busy model
+/// raises `ModelBusy("a request is running or queued")` (684) and the
+/// `except ModelBusy` arm answers the 409 error object (868-869):
+/// `{"error": {"type": "model_busy", "message": str(e)}}`. It is not the bare
+/// status body the bare `/unload` answers; the two routes split the busy
+/// answer (review item a).
+#[tokio::test]
+async fn the_v1_unload_of_a_busy_model_is_the_model_busy_error() {
+    let (server, gate, held) = busy_a().await;
+    let (status, body) = server.post("/v1/unload", json!({"model": "A"})).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(
+        body,
+        json!({"error": {"type": "model_busy", "message": "a request is running or queued"}}),
+        "{body}"
+    );
+    gate.release();
+    let _ = tokio::time::timeout(Duration::from_secs(10), held).await;
 }

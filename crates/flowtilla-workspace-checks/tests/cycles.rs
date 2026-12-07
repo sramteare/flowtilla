@@ -78,6 +78,9 @@ fn crate_dot(target: &Target) -> String {
     let mut args = vec!["modules", "dependencies"];
     args.extend(target.selector.iter().map(String::as_str));
     args.push("--lib");
+    // Every feature on: a feature-gated module (flowtilla-hw's `nvml`) is in
+    // the graph only then (gate review D-M11 / R2).
+    args.push("--all-features");
     args.extend(MODULE_FILTERS);
     let out = Command::new("cargo")
         .args(&args)

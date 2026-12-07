@@ -1,0 +1,25 @@
+# Registry of crate-level `clippy.toml` overrides (fast tier: the `allows`
+# step, `clippy_overrides_check` in tools/check.sh). A crate-level
+# clippy.toml REPLACES the workspace-root one for that crate (clippy reads a
+# single config file per crate), so it can drop the root's plan §7 lock ban or
+# add allow-unwrap/expect-in-tests with no attribute for the `allows` gate to
+# see. Every crates/*/clippy.toml must be listed here as an [[override]] with
+# a reason, and every entry here must still have its crates/<crate>/clippy.toml
+# (remove both together). Crates with no entry here must have no
+# crates/<crate>/clippy.toml and inherit the root config.
+
+[[override]]
+crate = "flowtilla-api"
+reason = "repeats the root lock ban and adds its own: the API translates types and maps outcomes to HTTP and never spawns a process, so it also bans std/tokio process::Command"
+
+[[override]]
+crate = "flowtilla-config"
+reason = "repeats the root lock ban and adds its own: config parses and validates settings and never spawns a process, so it also bans std/tokio process::Command"
+
+[[override]]
+crate = "flowtilla-hw"
+reason = "sets disallowed-types = []: the crate's only lock is FakeHardware's script Mutex (src/fake.rs), so a test can re-script a fake while a reader such as CachedReader holds it (fix round 1, item 5); the NVML reader owns its libnvidia-ml handle and needs no lock. hw holds no router state - the plan §7 lock ban guards router state owned by one task - and its clippy.toml says so"
+
+[[override]]
+crate = "flowtilla-router"
+reason = "repeats the root lock ban (the router owns its state in one task, plan §7.1 and §7.4) and bans process spawning: low-level reads go through flowtilla-hw and process control through flowtilla-engine, so the router never shells out"

@@ -139,7 +139,7 @@ pub(crate) async fn unload_route(State(shared): State<Shared>, req: Request) -> 
         Ok(model) => model,
         Err(answer) => return answer,
     };
-    unload_command(&shared, model, false).await
+    unload_command(&shared, model, true).await
 }
 
 /// POST /v1/load, /models/load: a named model, loaded ahead of a request.
@@ -172,7 +172,7 @@ pub(crate) async fn v1_unload(State(shared): State<Shared>, req: Request) -> Res
         Target::Model(model) => model,
         Target::Missing(answer) => return answer,
     };
-    unload_command(&shared, model, true).await
+    unload_command(&shared, model, false).await
 }
 
 /// The gates and body of the four `/v1/`+`/models/` load paths (they share

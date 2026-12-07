@@ -53,13 +53,46 @@ mem_cap_gib() {
   if [ "$MEM_CAP_GIB" -gt 64 ]; then MEM_CAP_GIB=64; fi
 }
 
+# cap_probe -- one-time proof that the cap the capped steps rely on is
+# actually enforced. systemd-run --user --scope ACCEPTS MemoryMax but SILENTLY
+# IGNORES it when the user manager has no delegated memory controller (its
+# cgroup.controllers lacks `memory`: containers, some distros and WSL setups);
+# systemd-run still exits 0, so a "never run uncapped" step would run uncapped
+# while the script prints a cap. The probe starts a 64 MiB scope and has it
+# read back its own cgroup's memory.max through /proc/self/cgroup; it must
+# read 67108864 (= 64 MiB). Runs once per check.sh run (the result is
+# cached); --self-test-runner runs it too.
+CAP_PROBE_STATE=""
+CAP_PROBE_DETAIL=""
+cap_probe() {
+  if [ -z "$CAP_PROBE_STATE" ]; then
+    local out rc=0
+    out="$(systemd-run --user --scope --quiet -p "MemoryMax=64M" -p MemorySwapMax=0 -p OOMPolicy=continue -- \
+      sh -c 'cg="$(cut -d: -f3 /proc/self/cgroup 2>/dev/null)"; printf "%s\n" "$(cat "/sys/fs/cgroup$cg/memory.max" 2>&1)"' 2>&1)" || rc=$?
+    CAP_PROBE_DETAIL="probe scope MemoryMax=64M -> memory.max '$out' (rc $rc, expected 67108864)"
+    if [ "$rc" -eq 0 ] && [ "$out" = "67108864" ]; then
+      CAP_PROBE_STATE="ok"
+    else
+      CAP_PROBE_STATE="fail"
+    fi
+  fi
+  echo "memory cap probe: $CAP_PROBE_DETAIL"
+  if [ "$CAP_PROBE_STATE" = "ok" ]; then
+    return 0
+  fi
+  echo "the MemoryMax cap is NOT enforced: the user manager likely has no delegated memory controller (check /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers for 'memory')"
+  echo "capped steps are never run uncapped: refusing to run"
+  return 1
+}
+
 # cap_prefix -- sets CAP_PREFIX to the systemd-run guard shared by every capped
 # step, so a runaway dies inside its own cgroup (CONSTRAINT_MEMCG) instead of
 # being picked by the kernel's global OOM killer: choom only ever selects the
 # victim, the cap contains the runaway (a runaway test binary reached 221 GB
 # and the global OOM killed the live LLM router; under a 4 GB cap it was killed
-# in its cgroup with the router untouched). Prints the cap it chose. Fails when
-# the guard is unavailable: capped steps are NEVER run uncapped.
+# in its cgroup with the router untouched). Prints the cap it chose and the
+# cap_probe result. Fails when the guard is unavailable or the probe shows the
+# cap is ignored: capped steps are NEVER run uncapped.
 CAP_PREFIX=()
 cap_prefix() {
   require systemd-run "systemd provides systemd-run (a running user manager is needed for --user)" || {
@@ -70,9 +103,37 @@ cap_prefix() {
     echo "cannot read MemAvailable from /proc/meminfo; capped steps are never run uncapped: refusing to run"
     return 1
   fi
+  cap_probe || return 1
   echo "memory cap: ${MEM_CAP_GIB}G (MemAvailable ${MEM_AVAILABLE_GIB} GiB / 4, clamped to 4..64)"
-  CAP_PREFIX=(systemd-run --user --scope --quiet -p "MemoryMax=${MEM_CAP_GIB}G" -p MemorySwapMax=0 --)
+  # OOMPolicy=continue: the default (stop) makes systemd SIGTERM the whole
+  # scope the moment the cgroup OOM-kill fires, racing the CAP_SCOPE_WRAP
+  # guard before it can record the oom_kill counter (observed: exit 143, empty
+  # marker). With continue the cap still kills the runaway in its cgroup, but
+  # the timeout and the guard survive to report WHAT killed it (D-L7).
+  CAP_PREFIX=(systemd-run --user --scope --quiet -p "MemoryMax=${MEM_CAP_GIB}G" -p MemorySwapMax=0 -p OOMPolicy=continue --)
 }
+
+# OOM kill vs timeout (D-L7): a cgroup OOM kill inside the scope SIGKILLs the
+# run, so the step exits 137 - the same code uutils timeout exits with when
+# its --kill-after escalation fires. Both FAIL the step; only the message must
+# tell them apart. The scope is gone by the time the shell gets the exit code
+# back, so CAP_SCOPE_WRAP records the scope's memory.events oom_kill counter
+# from INSIDE the scope before it dies. cargo_run stores it in LAST_OOM_KILL
+# (0 = no OOM kill seen) and says so in the log; budget_hit_note prints the
+# right cause for steps that name a budget.
+LAST_OOM_KILL=0
+OOM_MARKER_N=0
+CAP_SCOPE_WRAP='marker="$1"; shift
+rc=0
+"$@" || rc=$?
+oom=0
+cg="$(cut -d: -f3 /proc/self/cgroup 2>/dev/null)"
+ev="/sys/fs/cgroup$cg/memory.events"
+if [ -r "$ev" ]; then
+  oom="$(sed -n "s/^oom_kill //p" "$ev" | head -n1)"
+fi
+printf "%s\n" "${oom:-0}" >"$marker" 2>/dev/null
+exit "$rc"'
 
 # cargo_run ARGS -- the single entry point for every cargo invocation in this
 # script. choom (util-linux) runs the child with oom_score_adj=1000, the score
@@ -86,17 +147,24 @@ cap_prefix() {
 # front: timeout ... choom -n 1000 -- cargo ...
 #
 # cargo_run CAPPED ... -- same, but the whole timeout/choom/cargo tree runs
-# inside the cgroup memory cap built by cap_prefix (MemoryMax, MemorySwapMax=0):
-# this is how test, doctest and fuzz run. Never uncapped: a missing
-# systemd-run or unreadable MemAvailable fails the step without executing
-# anything. Combinable, CAPPED first: cargo_run CAPPED TIMEOUT 600 -- ...
+# inside the cgroup memory cap built by cap_prefix (MemoryMax, MemorySwapMax=0)
+# and inside the CAP_SCOPE_WRAP guard that records the scope's oom_kill
+# counter: this is how every step that runs a test binary runs (deps, cycles,
+# test, doctest, miri, loom, fuzz, mutants, coverage). Never uncapped: a
+# missing systemd-run, unreadable MemAvailable or a cap_probe failure fails the
+# step without executing anything. Combinable, CAPPED first:
+# cargo_run CAPPED TIMEOUT 600 -- ...
 cargo_run() {
   require choom "util-linux: https://github.com/util-linux/util-linux (apt/dnf install util-linux)" || return 1
   CAP_PREFIX=()
+  LAST_OOM_KILL=0
+  local capped=0
   if [ "${1:-}" = "CAPPED" ]; then
+    capped=1
     shift
     cap_prefix || return 1
   fi
+  local -a inner=()
   if [ "${1:-}" = "TIMEOUT" ]; then
     shift
     local -a tmo=()
@@ -105,9 +173,43 @@ cargo_run() {
       shift
     done
     [ $# -gt 0 ] && shift
-    "${CAP_PREFIX[@]}" timeout "${tmo[@]}" choom -n 1000 -- cargo "$@"
+    inner=(timeout "${tmo[@]}" choom -n 1000 -- cargo "$@")
   else
-    "${CAP_PREFIX[@]}" choom -n 1000 -- cargo "$@"
+    inner=(choom -n 1000 -- cargo "$@")
+  fi
+  if [ "$capped" -eq 0 ]; then
+    "${inner[@]}"
+    return $?
+  fi
+  OOM_MARKER_N=$((OOM_MARKER_N + 1))
+  local marker="$TMP_DIR/oom-marker.$$.${OOM_MARKER_N}"
+  echo "capped run: ${CAP_PREFIX[*]} sh <oom_kill recorder writing $marker> ${inner[*]}"
+  rm -f "$marker"
+  "${CAP_PREFIX[@]}" sh -c "$CAP_SCOPE_WRAP" sh "$marker" "${inner[@]}"
+  local rc=$?
+  if [ -r "$marker" ]; then
+    LAST_OOM_KILL="$(head -n1 "$marker")"
+    rm -f "$marker"
+  fi
+  case "${LAST_OOM_KILL:-0}" in
+    '' | *[!0-9]*) LAST_OOM_KILL=0 ;;
+  esac
+  if [ "$LAST_OOM_KILL" -gt 0 ]; then
+    echo "OOM kill inside the cap: the scope's memory.events oom_kill counter reached ${LAST_OOM_KILL} (MemoryMax ${MEM_CAP_GIB}G) - the cgroup killed the run, not a timeout"
+  fi
+  return $rc
+}
+
+# budget_hit_note DESC WHAT -- the failure line for a step that died with a
+# timeout exit code (is_timeout_rc): say OOM kill when the capped run's scope
+# recorded an oom_kill, say the budget only when it did not. The step FAILs
+# either way; WHAT names the budget (e.g. "600s timeout").
+budget_hit_note() {
+  local desc="$1" what="$2"
+  if [ "${LAST_OOM_KILL:-0}" -gt 0 ]; then
+    echo "$desc was OOM-killed by the cgroup memory cap (MemoryMax ${MEM_CAP_GIB}G): memory.events oom_kill reached ${LAST_OOM_KILL}; not the $what"
+  else
+    echo "$desc exceeded the $what"
   fi
 }
 
@@ -176,6 +278,57 @@ read_crates() {
   done <"$file"
 }
 
+# clippy_overrides_check -- every crates/*/clippy.toml must be registered in
+# tools/clippy-overrides.toml as an [[override]] entry with a non-empty
+# reason, and every entry must still have its clippy.toml (plan review D-M8).
+# A crate-level clippy.toml REPLACES the workspace-root one for that crate
+# (clippy reads a single config file per crate), so it can empty the root's
+# plan §7 lock ban or add allow-unwrap/expect-in-tests, and no attribute gate
+# sees it: lint_allows.py only reads attributes. Parsed with python3 tomllib
+# (the `allows` step already requires python3 >= 3.11).
+clippy_overrides_check() {
+  python3 - "$ROOT/tools/clippy-overrides.toml" "$ROOT/crates" <<'PY' || return 1
+import pathlib
+import sys
+import tomllib
+
+table_path, crates_dir = sys.argv[1], pathlib.Path(sys.argv[2])
+try:
+    with open(table_path, "rb") as fh:
+        entries = tomllib.load(fh).get("override", [])
+except FileNotFoundError:
+    print(f"required input file is missing: {table_path}")
+    print("it registers every crates/*/clippy.toml override with a reason; create it")
+    sys.exit(1)
+
+registered = set()
+for i, entry in enumerate(entries, 1):
+    crate = entry.get("crate")
+    if not crate:
+        print(f"{table_path}: [[override]] entry #{i} names no crate")
+        sys.exit(1)
+    if not str(entry.get("reason", "")).strip():
+        print(f"{table_path}: [[override]] entry for '{crate}' has no non-empty reason")
+        sys.exit(1)
+    if not (crates_dir / crate / "clippy.toml").is_file():
+        print(f"{table_path}: stale entry '{crate}': crates/{crate}/clippy.toml does not exist")
+        print("remove the entry, or keep the crate-level clippy.toml it registers")
+        sys.exit(1)
+    registered.add(crate)
+
+for cfg in sorted(crates_dir.glob("*/clippy.toml")):
+    crate = cfg.parent.name
+    if crate not in registered:
+        print(f"unregistered crate-level clippy.toml: crates/{crate}/clippy.toml")
+        print("a crate-level clippy.toml REPLACES the workspace-root one for that crate, so it can")
+        print("drop the root's plan §7 lock ban (or add allow-*-in-tests) with no attribute to gate")
+        print(f"register it: add an [[override]] with crate = \"{crate}\" and a reason to {table_path}")
+        sys.exit(1)
+
+print(f"crate-level clippy.toml overrides registered: {', '.join(sorted(registered)) if registered else '(none: no crate has one)'}")
+PY
+}
+
 # ---------------------------------------------------------------- steps ----
 
 step_fmt() {
@@ -242,7 +395,9 @@ step_deps() {
   require cargo-nextest "cargo install cargo-nextest --locked" || return 1
   # Never let a fixture env var bypass the real workspace check.
   unset FLOWTILLA_DEPS_METADATA
-  cargo_run nextest run -p flowtilla-workspace-checks
+  # Capped: these tests spawn cargo-modules/cargo metadata over every crate and
+  # can grow multi-GB, so they run under the same cgroup cap as `test`.
+  cargo_run CAPPED nextest run -p flowtilla-workspace-checks
 }
 
 step_cycles() {
@@ -254,8 +409,9 @@ step_cycles() {
   # 2+ modules fails, naming them). It does NOT use `cargo modules --acyclic`
   # (that checks the item graph and ignores the --no-* filters, giving both false
   # cycles like S <-> S::new and missed real module cycles). See docs/checks.md.
+  # Capped like `test`: this run spawns cargo-modules over every crate.
   unset FLOWTILLA_DEPS_METADATA FLOWTILLA_CYCLE_MANIFEST FLOWTILLA_CYCLE_NAME
-  cargo_run TIMEOUT 300 -- nextest run -p flowtilla-workspace-checks --test cycles
+  cargo_run CAPPED TIMEOUT 300 -- nextest run -p flowtilla-workspace-checks --test cycles
 }
 
 step_machete() {
@@ -273,15 +429,22 @@ step_taplo() {
   taplo fmt --check
 }
 
-# allows -- lint-suppression and unsafe gate (plan §6 closing task C2, §7
-# item 14): every allow/expect attribute in crates/ must be permitted by an
-# entry of tools/lint-allows.toml (no stale entry either), and no `unsafe`
-# may exist outside the [[unsafe]] paths. The extractor is a python3 script
-# (stdlib only, like the other tools/*.py in this repo); --self-test runs its
-# lexer fixtures.
+# allows -- lint-suppression, unsafe and crate-clippy-config gate (plan §6
+# closing task C2, §7 item 14, plan review D-M8): every allow/expect attribute
+# in crates/ must be permitted by an entry of tools/lint-allows.toml (no stale
+# entry either), no `unsafe` may exist outside the [[unsafe]] paths, and every
+# crates/*/clippy.toml must be registered with a reason in
+# tools/clippy-overrides.toml (clippy_overrides_check). The extractor is a
+# python3 script (stdlib only, like the other tools/*.py in this repo);
+# --self-test runs its lexer fixtures. All three checks run even after one
+# fails.
 step_allows() {
   require python3 "install python3 >= 3.11 (https://www.python.org; tomllib)" || return 1
-  python3 "$ROOT/tools/lint_allows.py" --self-test && python3 "$ROOT/tools/lint_allows.py"
+  local rc=0
+  python3 "$ROOT/tools/lint_allows.py" --self-test || rc=1
+  python3 "$ROOT/tools/lint_allows.py" || rc=1
+  clippy_overrides_check || rc=1
+  return $rc
 }
 
 # owners -- file-ownership gate (plan §6 closing task C6, §8a G5): the table
@@ -342,8 +505,9 @@ step_dup() {
   return $rc
 }
 
-# test/doctest run capped: a runaway test binary must die in its cgroup, not
-# take the box (and the live router) down with the global OOM killer.
+# Every step that runs a test binary is capped (deps, cycles, test, doctest,
+# miri, loom, fuzz, mutants, coverage): a runaway test must die in its cgroup,
+# not take the box (and the live router) down with the global OOM killer.
 step_test() {
   require cargo-nextest "cargo install cargo-nextest --locked" || return 1
   # Two runs, because the workspace run has no --all-features: `nvml` is off by
@@ -364,7 +528,7 @@ step_doctest() {
   local rc=0
   cargo_run CAPPED TIMEOUT 600 -- test --doc --workspace || rc=$?
   if is_timeout_rc "$rc"; then
-    echo "cargo test --doc --workspace exceeded the 600s timeout"
+    budget_hit_note "cargo test --doc --workspace" "600s timeout"
     return 1
   fi
   return $rc
@@ -396,9 +560,11 @@ step_miri() {
   for c in "${CRATES[@]}"; do
     echo "--- miri test -p $c (budget ${budget}s)"
     rc=0
-    cargo_run TIMEOUT -s INT --kill-after=30 "$budget" -- +nightly miri test -p "$c" || rc=$?
+    # Capped: miri interpreter memory blow-ups are common, and this is a test
+    # run - capped steps are never run uncapped.
+    cargo_run CAPPED TIMEOUT -s INT --kill-after=30 "$budget" -- +nightly miri test -p "$c" || rc=$?
     if is_timeout_rc "$rc"; then
-      echo "miri test -p $c timed out: exceeded the MIRI_BUDGET_S budget (${budget}s)"
+      budget_hit_note "miri test -p $c" "MIRI_BUDGET_S budget (${budget}s)"
       return 1
     fi
     if [ "$rc" -ne 0 ]; then
@@ -421,11 +587,10 @@ step_mutants() {
   esac
   require cargo-mutants "cargo install cargo-mutants" || return 1
   require git "install git (https://git-scm.com)" || return 1
-  require choom "util-linux: https://github.com/util-linux/util-linux (apt/dnf install util-linux)" || return 1
-  # Mutants must NEVER run uncapped: the runaway-mutant bound is the cgroup
-  # cap built by cap_prefix (which prints the cap it chose), so a missing
-  # systemd-run or unreadable MemAvailable fails the step before anything runs.
-  cap_prefix || return 1
+  # Mutants must NEVER run uncapped: cargo_run CAPPED below builds the cgroup
+  # cap (cap_prefix prints the cap it chose and probes that it is enforced),
+  # so a missing systemd-run, unreadable MemAvailable or an unenforced cap
+  # fails the step before anything runs.
   local base
   if ! base="$(git merge-base main HEAD 2>&1)"; then
     echo "git merge-base main HEAD failed (is the branch 'main' present?):"
@@ -450,10 +615,10 @@ step_mutants() {
   echo "total budget: ${budget}s (override with MUTANTS_BUDGET_S)"
   # A runaway mutant dies in its capped cgroup instead of eating the box.
   local rc=0
-  "${CAP_PREFIX[@]}" timeout -s INT --kill-after=30 "$budget" \
-    choom -n 1000 -- cargo mutants --in-diff "$diff_file" --timeout 120 -o "$TMP_DIR/mutants" -j 2 || rc=$?
+  cargo_run CAPPED TIMEOUT -s INT --kill-after=30 "$budget" -- \
+    mutants --in-diff "$diff_file" --timeout 120 -o "$TMP_DIR/mutants" -j 2 || rc=$?
   if is_timeout_rc "$rc"; then
-    echo "cargo mutants exceeded the total budget of ${budget}s (MUTANTS_BUDGET_S)"
+    budget_hit_note "cargo mutants" "MUTANTS_BUDGET_S total budget (${budget}s)"
     return 1
   fi
   return $rc
@@ -522,9 +687,10 @@ step_loom() {
   for c in "${CRATES[@]}"; do
     echo "--- loom test -p $c (budget ${budget}s)"
     rc=0
-    RUSTFLAGS="--cfg loom" cargo_run TIMEOUT -s INT --kill-after=30 "$budget" -- test -p "$c" || rc=$?
+    # Capped: loom's model exploration can grow; a test run is never uncapped.
+    RUSTFLAGS="--cfg loom" cargo_run CAPPED TIMEOUT -s INT --kill-after=30 "$budget" -- test -p "$c" || rc=$?
     if is_timeout_rc "$rc"; then
-      echo "loom test -p $c timed out: exceeded the LOOM_BUDGET_S budget (${budget}s)"
+      budget_hit_note "loom test -p $c" "LOOM_BUDGET_S budget (${budget}s)"
       return 1
     fi
     if [ "$rc" -ne 0 ]; then
@@ -536,7 +702,9 @@ step_loom() {
 
 step_coverage() {
   require cargo-llvm-cov "cargo install cargo-llvm-cov --locked" || return 1
-  cargo_run llvm-cov nextest --workspace --summary-only
+  # Capped (D-H6): llvm-cov runs the WHOLE workspace test suite, including the
+  # config_file test binary that once reached 221 GB.
+  cargo_run CAPPED llvm-cov nextest --workspace --summary-only
 }
 
 step_versions() {
@@ -589,17 +757,22 @@ step_versions() {
   fi
 }
 
-# self_test_runner -- proves the OOM-score plumbing: reads /proc/self/oom_score_adj
-# through the exact choom invocation cargo_run wraps every cargo call in. Must
-# print 1000; anything else means a runaway build would outrank the live LLM
-# router at OOM-kill time.
+# self_test_runner -- proves the OOM plumbing: cap_probe shows the cgroup
+# memory cap is actually enforced (a systemd-run scope must read its own
+# memory.max back as 64 MiB; MemoryMax is silently ignored without a delegated
+# memory controller), and the OOM-score plumbing is read from
+# /proc/self/oom_score_adj through the exact choom invocation cargo_run wraps
+# every cargo call in. The score must print 1000; anything else means a
+# runaway build would outrank the live LLM router at OOM-kill time.
 self_test_runner() {
   require choom "util-linux: https://github.com/util-linux/util-linux (apt/dnf install util-linux)" || return 1
+  require systemd-run "systemd provides systemd-run (a running user manager is needed for --user)" || return 1
   local score rc=0
+  cap_probe || rc=$?
   score="$(choom -n 1000 -- sh -c 'cat /proc/self/oom_score_adj')" || rc=$?
   echo "oom_score_adj via runner: $score"
   if [ "$rc" -ne 0 ]; then
-    echo "FAIL self-test-runner: choom exited $rc"
+    echo "FAIL self-test-runner: the cap probe or choom exited $rc"
     return 1
   fi
   if [ "$score" != "1000" ]; then
@@ -705,9 +878,11 @@ SKIP_REASON=""
 # codes can collide with any number we might pick).
 STEP_SKIPPED=0
 
-# Exit codes that mean "timeout killed the command": GNU coreutils exits 124;
+# Exit codes that mean "the run had to be killed": GNU coreutils exits 124;
 # uutils coreutils (what is installed here) exits 137 (128+SIGKILL) when
-# --kill-after is in play. Treat both as a budget timeout.
+# --kill-after is in play - and a cgroup OOM kill inside a capped step exits
+# 137 too. Both FAIL the step; budget_hit_note picks the message from the
+# scope's recorded memory.events oom_kill counter (LAST_OOM_KILL).
 is_timeout_rc() {
   [ "$1" -eq 124 ] || [ "$1" -eq 137 ]
 }

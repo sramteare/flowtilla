@@ -38,6 +38,13 @@ use crate::outcome::EngineError;
 /// so the module's own name.
 const KIND_STREAM: &str = "stream";
 
+/// The kind [`EngineError::Failed`] carries for a transport failure that ended
+/// before the engine answered anything: the connection could not be opened, or
+/// it broke while the request was going out. Not a malformed stream
+/// ([`KIND_STREAM`]) and not a non-200 answer (`"http_error"`), and not a
+/// death - the supervisor reports a death, with the exit that caused it.
+const KIND_TRANSPORT: &str = "transport";
+
 // ---------------------------------------------------------------- decoding
 
 /// An event produced by [`SseDecoder::push`].
@@ -50,9 +57,26 @@ pub enum SseEvent {
     Done,
 }
 
-/// Bound on one incomplete (not yet newline-terminated) line in the decoder
-/// buffer: 16 MiB. A stream that never terminates a line is an error.
-const MAX_INCOMPLETE_LINE: usize = 16 * 1024 * 1024;
+/// What the decoder may hold without the stream having dispatched anything:
+/// 16 MiB. It bounds two buffers and past either the stream is an error - a
+/// stream that never terminates a line, and a stream of `data:` lines that
+/// never dispatches one (no blank line between them), are both broken streams
+/// and not very long ones.
+const MAX_SSE_BUFFER: usize = 16 * 1024 * 1024;
+
+/// The error the decoder gives when it holds more than [`MAX_SSE_BUFFER`] bytes
+/// without the stream having dispatched anything: `what` names the buffer that
+/// passed the bound, `tail` says what the stream never did.
+fn bound_error(what: &str, tail: &str) -> EngineError {
+    EngineError::Failed {
+        status: None,
+        kind: KIND_STREAM.to_string(),
+        message: format!(
+            "SSE {what} exceeds the {} MiB bound {tail}",
+            MAX_SSE_BUFFER / (1024 * 1024)
+        ),
+    }
+}
 
 /// Incremental Server-Sent-Events decoder for `OpenAI`-compatible streams.
 ///
@@ -101,24 +125,19 @@ impl SseDecoder {
     ///
     /// # Errors
     ///
-    /// [`EngineError::Failed`] when the unterminated tail exceeds
-    /// [`MAX_INCOMPLETE_LINE`] bytes: a stream that never ends a line is a
-    /// broken stream, not a very long event.
+    /// [`EngineError::Failed`] when the decoder holds more than
+    /// [`MAX_SSE_BUFFER`] bytes without the stream having dispatched anything:
+    /// an unterminated tail (a stream that never ends a line), or an event
+    /// accumulated across `data:` lines with no blank line to dispatch it. Both
+    /// are broken streams, not very long events.
     pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<SseEvent>, EngineError> {
         self.buf.extend_from_slice(bytes);
         let mut events = Vec::new();
         loop {
             let Some(nl) = self.buf.iter().position(|&b| b == b'\n') else {
-                if self.buf.len() > MAX_INCOMPLETE_LINE {
+                if self.buf.len() > MAX_SSE_BUFFER {
                     self.buf.clear();
-                    return Err(EngineError::Failed {
-                        status: None,
-                        kind: KIND_STREAM.to_string(),
-                        message: format!(
-                            "SSE line exceeds the {} MiB bound without a line ending",
-                            MAX_INCOMPLETE_LINE / (1024 * 1024)
-                        ),
-                    });
+                    return Err(bound_error("line", "without a line ending"));
                 }
                 break;
             };
@@ -152,6 +171,19 @@ impl SseDecoder {
                     None => (line, ""),
                 };
                 if field == "data" {
+                    // The accumulated event is bounded like the line is. Every
+                    // one of these lines ends, so the line bound above never
+                    // sees a stream of them: without this check, `data:` lines
+                    // that never dispatch (no blank line between them) grow
+                    // `data` for as long as the engine keeps talking. The
+                    // `has_data` term is the `'\n'` the join below adds.
+                    let joined = self.data.len() + value.len() + usize::from(self.has_data);
+                    if joined > MAX_SSE_BUFFER {
+                        self.buf.clear();
+                        self.data.clear();
+                        self.has_data = false;
+                        return Err(bound_error("event", "without a blank line"));
+                    }
                     // A `data` line with no colon is a field with an empty
                     // value, so it counts as a data field all the same.
                     if self.has_data {
@@ -691,8 +723,23 @@ impl Drop for AbortOnDrop {
     }
 }
 
-fn died(note: String) -> EngineError {
-    EngineError::Died { note }
+/// The error a transport failure that ended before the engine answered anything
+/// becomes: [`EngineError::Failed`], never [`EngineError::Died`].
+///
+/// The HTTP layer alone cannot tell a dead process from a broken connection,
+/// and the process supervisor - which reaps the child on its own tick and
+/// publishes its exit - is what reports a death, with the exit that caused it.
+/// An engine may also be alive and simply not answering yet: `probe.rs` maps
+/// these very refusals and breaks to a `Failed` for that reason, `vLLM` and
+/// `SGLang` binding their port only once the model is loaded among them. A
+/// `Died` here would read to the router as an engine to restart
+/// (`router/actor/backend.rs` `map_engine_error`) when the engine may be fine.
+fn transport(note: String) -> EngineError {
+    EngineError::Failed {
+        status: None,
+        kind: KIND_TRANSPORT.to_string(),
+        message: note,
+    }
 }
 
 /// How the wait for the engine's answer head stopped before the head arrived.
@@ -758,28 +805,38 @@ fn head_stopped(producer: &Producer, stop: HeadStop, head: Duration) {
 /// path reports its end with exactly one [`Producer::end`] (a guard) and
 /// calls [`Producer::done`] or [`Producer::error`] at most once before it.
 ///
-/// `stall` bounds one frame: a frame read that makes no progress for `stall`
-/// gives [`EngineError::TimedOut`] with `op: "stream"`, and the non-200
-/// error body read is bounded the same way. The bound is per frame: a reply
-/// that keeps producing frames is never timed out however long it takes.
-/// Between frames the consumer's cancel is checked every [`CANCEL_POLL`] and
-/// returns at once.
+/// `stall` bounds one **event**: once the stream has dispatched a `data:`
+/// event, a read that dispatches none for `stall` gives
+/// [`EngineError::TimedOut`] with `op: "stream"`. The non-200 error body read
+/// stays a per-frame bound of `stall`, as it was. A comment - llama.cpp's
+/// keep-alive ping is `":\n\n"` - and bytes that complete no event are not
+/// progress and restart neither bound, so an engine that pings forever and never
+/// dispatches is ended rather than held. A reply that keeps dispatching events
+/// is never timed out however long it takes. Between frames the consumer's
+/// cancel is checked every [`CANCEL_POLL`] and returns at once.
 ///
 /// `head` bounds the whole wait until the response headers arrive - connect,
 /// handshake and the request send together - because that is where a long
 /// prefill or an engine that stopped answering is spent ([`under_head`]); a
 /// long prefill legitimately takes minutes, so the caller passes the bound.
 /// Running out gives [`EngineError::TimedOut`] with `op: "first_token"`, and a
-/// cancel during the wait returns at once.
+/// cancel during the wait returns at once. Its deadline is also the bound of the
+/// stream's **first** dispatched event: the two are one `FIRST_TOKEN_S` budget
+/// for "the engine's first word", so a prefill that ate most of it leaves the
+/// body little of it and an engine that never dispatches anything is ended by
+/// this bound too.
 ///
-/// Error choice: a connection that cannot be opened or that breaks before
-/// the stream is understood is [`EngineError::Died`] - for a child engine a
-/// dead or unreachable HTTP port means the engine process is gone or broken.
-/// Once a 200 stream is open, a body that ends or breaks before
-/// `data: [DONE]` is [`EngineError::Failed`] ("the stream ended before it
-/// finished"): the HTTP layer alone cannot tell a dead process from a broken
-/// connection, and the process supervisor, not this client, decides whether
-/// the engine died. The fixtures' ok streams all end with `[DONE]`; only a
+/// Error choice: nothing before the engine answers is a death. A connection
+/// that cannot be opened, or that breaks before a response head arrives, is
+/// [`EngineError::Failed`] with [`KIND_TRANSPORT`], because the HTTP layer
+/// alone cannot tell a dead process from a broken connection and the process
+/// supervisor, not this client, decides whether the engine died - it reaps the
+/// child on its own tick and publishes the exit. An engine may also be alive
+/// and not answering yet (`probe.rs`: `vLLM` and `SGLang` bind their port only
+/// once the model is loaded), so a `Died` here would have the router restart an
+/// engine that is fine. The same reason makes a 200 stream that ends or breaks
+/// before `data: [DONE]` an [`EngineError::Failed`] ("the stream ended before it
+/// finished"). The fixtures' ok streams all end with `[DONE]`; only a
 /// llama.cpp mid-stream error ends without it, and that path already errored,
 /// so a stream that carried a `finish_reason` and then hit EOF or a broken
 /// connection is ended as done anyway.
@@ -801,13 +858,13 @@ pub async fn forward(
         Err(stop) => return head_stopped(&producer, stop, head),
         Ok(Ok(s)) => s,
         Ok(Err(e)) => {
-            return producer.error(died(format!("could not reach the engine at {addr}: {e}")));
+            return producer.error(transport(format!("could not reach the engine at {addr}: {e}")));
         }
     };
     let (mut sender, conn) = match under_head(handshake(TokioIo::new(stream)), &producer, head_deadline).await {
         Err(stop) => return head_stopped(&producer, stop, head),
         Ok(Ok(v)) => v,
-        Ok(Err(e)) => return producer.error(died(format!("the engine broke the HTTP handshake: {e}"))),
+        Ok(Err(e)) => return producer.error(transport(format!("the engine broke the HTTP handshake: {e}"))),
     };
     let _driver = AbortOnDrop(tokio::spawn(async move {
         let _ = conn.await;
@@ -826,59 +883,116 @@ pub async fn forward(
     let resp = match under_head(sender.send_request(request), &producer, head_deadline).await {
         Err(stop) => return head_stopped(&producer, stop, head),
         Ok(Ok(r)) => r,
-        Ok(Err(e)) => return producer.error(died(format!("the engine broke the connection: {e}"))),
+        Ok(Err(e)) => return producer.error(transport(format!("the engine broke the connection: {e}"))),
     };
     let status = resp.status().as_u16();
     let resp_body = resp.into_body();
     if status != 200 {
-        let bytes = match tokio::time::timeout(stall, Limited::new(resp_body, MAX_ERROR_BODY).collect()).await {
-            Ok(Ok(collected)) => collected.to_bytes(),
-            Ok(Err(_)) | Err(_) => Bytes::new(),
+        // The error body is drained under the consumer's cancel exactly as a
+        // 200 stream is: without the check a cancel waits out the whole stall
+        // bound on a body that may never come, and holds the turn.
+        let drain = tokio::time::timeout(stall, Limited::new(resp_body, MAX_ERROR_BODY).collect());
+        tokio::pin!(drain);
+        let mut cancel_tick = tokio::time::interval(CANCEL_POLL);
+        let bytes = loop {
+            tokio::select! {
+                done = &mut drain => {
+                    break match done {
+                        Ok(Ok(collected)) => collected.to_bytes(),
+                        Ok(Err(_)) | Err(_) => Bytes::new(),
+                    };
+                }
+                _ = cancel_tick.tick() => {
+                    if producer.cancelled() {
+                        // The consumer asked for the end: report it, then drop
+                        // the connection, which is the engine's cancel.
+                        producer.done_simple(FinishReason::Cancel);
+                        return;
+                    }
+                }
+            }
         };
         return producer.error(http_error(status, &bytes));
     }
-    stream_body(resp_body, &producer, stall).await;
+    stream_body(
+        resp_body,
+        &producer,
+        StreamBound {
+            until_first: head_deadline,
+            first: head,
+            between: stall,
+        },
+    )
+    .await;
+}
+
+/// The bounds a stream body is read under: when the engine's first dispatched
+/// event is owed, and how long it may go quiet between two of them.
+///
+/// Both are [`crate::bounds`] figures the caller passes - `FIRST_TOKEN_S` as
+/// `head` and `STREAM_STALL_S` as `stall` - and a test shortens them through
+/// [`forward`]'s own parameters or [`crate::openai_child::backend::LifeBounds`].
+#[derive(Clone, Copy)]
+struct StreamBound {
+    /// The deadline of the stream's first dispatched event: the request's head
+    /// deadline, so the connect, the handshake, the send and the prefill spend
+    /// one `FIRST_TOKEN_S` budget between them instead of each having its own.
+    until_first: tokio::time::Instant,
+    /// `FIRST_TOKEN_S`: the whole seconds the first bound reports when it runs
+    /// out before any event was dispatched.
+    first: Duration,
+    /// `STREAM_STALL_S`: the bound between two dispatched events.
+    between: Duration,
 }
 
 /// Decode one 200 `text/event-stream` body into `producer`: the deltas in
 /// order, then `Done` on `data: [DONE]` (or at a clean EOF after a
-/// `finish_reason`), then the error that ended it. The stall is a per-frame
-/// bound: the deadline restarts when a frame arrives, so a reply that keeps
-/// producing frames is never timed out however long it runs - only a frame
-/// that takes more than `stall` to arrive is. The deadline is not restarted by
-/// a cancel tick (that would make the bound unbounded on a busy poll); between
-/// frames the consumer's cancel is still checked on every [`CANCEL_POLL`] tick
-/// of one [`tokio::time::interval`] (a sleep restarted per frame would never
-/// elapse on a stream that answers faster than the poll period), and a cancel -
-/// like a delta the consumer's full channel refused - ends the request with
-/// [`FinishReason::Cancel`].
-async fn stream_body(mut resp_body: hyper::body::Incoming, producer: &Producer, stall: Duration) {
+/// `finish_reason`), then the error that ended it.
+///
+/// The stall is a bound on **dispatched events**, not on frames: the deadline
+/// restarts when the decoder hands back a `data:` event, so a reply that keeps
+/// dispatching is never timed out however long it runs, and a body frame that
+/// completes no event - llama.cpp's `":\n\n"` keep-alive ping, or the bytes of
+/// a line still arriving - restarts nothing. Until the first event the wait runs
+/// under [`StreamBound::until_first`], the request's own head deadline, so an
+/// engine that only ever pings is ended by the first-token bound rather than
+/// holding the turn for as long as it keeps the connection warm. The deadline is
+/// not restarted by a cancel tick (that would make the bound unbounded on a busy
+/// poll); between frames the consumer's cancel is still checked on every
+/// [`CANCEL_POLL`] tick of one [`tokio::time::interval`] (a sleep restarted per
+/// frame would never elapse on a stream that answers faster than the poll
+/// period), and a cancel - like a delta the consumer's full channel refused -
+/// ends the request with [`FinishReason::Cancel`].
+async fn stream_body(mut resp_body: hyper::body::Incoming, producer: &Producer, bound: StreamBound) {
     let mut decoder = SseDecoder::new();
     let mut finish: Option<FinishReason> = None;
     let mut usage: Option<Usage> = None;
     let mut timings: Option<Timings> = None;
-    let mut stall_deadline = tokio::time::Instant::now() + stall;
+    // The wait this body is under: the first dispatched event's deadline until
+    // the engine dispatches one, the gap between two events after it.
+    let mut deadline = bound.until_first;
+    let mut dispatched = false;
     let mut cancel_tick = tokio::time::interval(CANCEL_POLL);
     loop {
         let frame = tokio::select! {
-            r = tokio::time::timeout_at(stall_deadline, BodyExt::frame(&mut resp_body)) => {
+            r = tokio::time::timeout_at(deadline, BodyExt::frame(&mut resp_body)) => {
                 match r {
                     Err(_) => {
-                        return producer.error(EngineError::TimedOut {
-                            op: "stream",
-                            after_s: stall.as_secs(),
-                        });
+                        // Which bound ran out says what the engine did: nothing
+                        // at all, or nothing since its last event.
+                        let (op, after_s) = if dispatched {
+                            ("stream", bound.between.as_secs())
+                        } else {
+                            ("first_token", bound.first.as_secs())
+                        };
+                        return producer.error(EngineError::TimedOut { op, after_s });
                     }
                     Ok(None) => break,
                     Ok(Some(Err(_))) => {
                         // The 200 stream broke: end it like an early EOF.
                         break;
                     }
-                    Ok(Some(Ok(f))) => {
-                        // Progress: the bound is one frame's, so it starts over.
-                        stall_deadline = tokio::time::Instant::now() + stall;
-                        f
-                    }
+                    Ok(Some(Ok(f))) => f,
                 }
             }
             _ = cancel_tick.tick() => {
@@ -899,33 +1013,43 @@ async fn stream_body(mut resp_body: hyper::body::Incoming, producer: &Producer, 
             Ok(e) => e,
             Err(e) => return producer.error(e),
         };
+        // A frame that dispatched nothing is not progress and leaves the
+        // deadline where it was: a comment - llama.cpp's `":\n\n"` keep-alive -
+        // and the bytes of a line still arriving both land here, and that is
+        // what ends an engine that only ever keeps the connection warm.
         for event in events {
             match event {
-                SseEvent::Data(data) => match parse_chunk(&data) {
-                    Err(e) => return producer.error(e),
-                    Ok(chunk) => {
-                        let empty = chunk.delta.content.is_empty()
-                            && chunk.delta.reasoning.is_empty()
-                            && chunk.delta.tool_calls.is_empty()
-                            && chunk.delta.logprobs.is_empty();
-                        if !empty && producer.delta(&chunk.delta).is_err() {
-                            // The consumer went away, or the channel filled and
-                            // was cancelled as too slow: the request is over,
-                            // and `Cancel` is how the engine side ends it.
-                            producer.done_simple(FinishReason::Cancel);
-                            return;
-                        }
-                        if let Some(f) = chunk.finish {
-                            finish = Some(f);
-                        }
-                        if let Some(u) = chunk.usage {
-                            usage = Some(u);
-                        }
-                        if let Some(t) = chunk.timings {
-                            timings = Some(t);
+                SseEvent::Data(data) => {
+                    // The engine dispatched an event: from here the bound is the
+                    // gap between two of them, and the first one has come.
+                    deadline = tokio::time::Instant::now() + bound.between;
+                    dispatched = true;
+                    match parse_chunk(&data) {
+                        Err(e) => return producer.error(e),
+                        Ok(chunk) => {
+                            let empty = chunk.delta.content.is_empty()
+                                && chunk.delta.reasoning.is_empty()
+                                && chunk.delta.tool_calls.is_empty()
+                                && chunk.delta.logprobs.is_empty();
+                            if !empty && producer.delta(&chunk.delta).is_err() {
+                                // The consumer went away, or the channel filled and
+                                // was cancelled as too slow: the request is over,
+                                // and `Cancel` is how the engine side ends it.
+                                producer.done_simple(FinishReason::Cancel);
+                                return;
+                            }
+                            if let Some(f) = chunk.finish {
+                                finish = Some(f);
+                            }
+                            if let Some(u) = chunk.usage {
+                                usage = Some(u);
+                            }
+                            if let Some(t) = chunk.timings {
+                                timings = Some(t);
+                            }
                         }
                     }
-                },
+                }
                 SseEvent::Done => {
                     return producer.done(
                         finish.unwrap_or(FinishReason::Stop),

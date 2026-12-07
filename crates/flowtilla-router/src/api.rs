@@ -46,7 +46,7 @@ pub use crate::core::types::{
     Card, Cards, Generation, ModelId, ModelStatus, ModelValue, OpResult, Outcome, PlacementId, ReplicaId, Reply,
     RequestRecord, ReserveAnswer, SleepResult, TurnId, Views,
 };
-pub use crate::registry::{Await, Checked, Registry, SlotEntry, StartupView};
+pub use crate::registry::{Await, Checked, FailedModel, Registry, SlotEntry, StartupStatus, StartupView};
 
 /// Assemble a router's state from outside (closing task C1, item 2): the
 /// builder the server's `TestServer` and its tests go through instead of
