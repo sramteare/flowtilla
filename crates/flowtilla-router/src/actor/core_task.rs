@@ -176,6 +176,16 @@ pub(crate) struct Actor {
     /// the machine and the core is pure: it arms no deadline for a process it
     /// cannot read.
     pub holder_beat_at: Option<Instant>,
+    /// The VRAM reserves (`Effect::ApplyVramReserve`, task A10) whose engine
+    /// was not up yet when the effect ran: Python applies the reserve once the
+    /// engine is up (`serve/service.py` L523-527 after a restart, L806-810
+    /// after a wake) and keeps the figure while it is not (L581-586: "applied
+    /// when the model loads"), so a reserve that rode a start or a wake waits
+    /// here until the event that brings the engine up, then goes to the
+    /// backend. Actor-local like `published` and `holder_beat_at`: the core
+    /// keeps the figure of record in `Core::vram_reserve`; this is only the
+    /// wait for an engine.
+    pub pending_reserve: BTreeMap<ReplicaId, u64>,
 }
 
 impl Actor {
@@ -369,6 +379,9 @@ impl Actor {
         for effect in effects {
             self.run_effect(effect, now);
         }
+        // A reserve that waited for its engine (task A10) goes with the event
+        // that brought the engine up: this one, if it did.
+        self.flush_pending_reserve();
         self.router.end_event(&self.core, owner);
         // A hold that carries a pid is watched from now on (rules R2.3, R2.7),
         // and one that lost its pid or was released stops the watch.
@@ -544,7 +557,115 @@ impl Actor {
             Effect::PersistRamNeeds => self.spawn_persist(),
             Effect::ReadRam => self.spawn_machine_read(now),
             Effect::PidProbe { identity, deadline } => self.spawn_pid_probe(identity, deadline, now),
+            Effect::ApplyVramReserve { replica, reserve_mib } => self.apply_vram_reserve(replica, reserve_mib),
             Effect::Log { line } => tracing::warn!("router: {line}"),
+        }
+    }
+
+    /// `Effect::ApplyVramReserve` (task A10): the machine's VRAM reserve onto
+    /// the replica's engine. Python applies the reserve once the engine is up -
+    /// after `engine.restart` returned (`serve/service.py` L523-527) and after
+    /// `engine.wake` succeeded (L806-810) - and keeps the figure while the
+    /// engine is not up, applying it when the model loads (L581-586). So an
+    /// engine that is up takes it now, and one that is coming up waits in
+    /// [`Actor::pending_reserve`] until the event that brings it up flushes it.
+    fn apply_vram_reserve(&mut self, replica: ReplicaId, reserve_mib: u64) {
+        let up = matches!(
+            self.core.replicas.get(&replica).map(|entry| &entry.state),
+            Some(ReplicaState::Resident { .. })
+        );
+        if up {
+            self.push_vram_reserve(replica, reserve_mib);
+        } else {
+            self.pending_reserve.insert(replica, reserve_mib);
+        }
+    }
+
+    /// The reserve onto the replica's engine, on a bounded side task: the
+    /// engine's own VRAM command may take its time (`ProcessEngine.vram`'s
+    /// `timeout = 120.0`, `serve/engine/process.py` L778, the bound of
+    /// [`ENGINE_OP_S`](flowtilla_engine::bounds::ENGINE_OP_S)), so the loop is
+    /// not held for it. Every answer is logged and gone over - an
+    /// `Unsupported` engine is the Python's engine without the `vram` method,
+    /// which `serve/service.py` skips (L523, L534, L806), and a failed apply is
+    /// Python's warning line (L526-527, L809-810); neither is fatal and neither
+    /// is a core event.
+    fn push_vram_reserve(&mut self, replica: ReplicaId, reserve_mib: u64) {
+        let Some(backend) = self.backends.get(&replica).cloned() else {
+            tracing::warn!("replica {replica:?} has no backend; the VRAM reserve of {reserve_mib} MiB was not applied");
+            return;
+        };
+        let bound = Duration::from_secs(flowtilla_engine::bounds::ENGINE_OP_S);
+        self.side_tasks.spawn(async move {
+            match timeout(bound, backend.vram_op(reserve_mib)).await {
+                Ok(Ok(())) => {
+                    tracing::info!("the engine of replica {replica:?} keeps {reserve_mib} MiB of VRAM free");
+                }
+                Ok(Err(flowtilla_engine::outcome::EngineError::Unsupported(_))) => {
+                    tracing::debug!(
+                        "the engine of replica {replica:?} cannot resize its VRAM; the reserve of {reserve_mib} MiB is not applied"
+                    );
+                }
+                Ok(Err(error)) => {
+                    tracing::warn!(
+                        "the VRAM reserve of {reserve_mib} MiB of replica {replica:?} was not applied ({error})"
+                    );
+                }
+                Err(_overrun) => {
+                    tracing::warn!(
+                        "the VRAM reserve of replica {replica:?} overran its bound; the router carries on"
+                    );
+                }
+            }
+        });
+    }
+
+    /// The pending reserves (task A10) whose engine came up: called after every
+    /// event, so the reserve rides the event that made the replica `Resident`
+    /// (a load's `OpDone`, a wake's answer) and goes to the backend at once. An
+    /// entry whose replica left for a state a load cannot open on - a failed
+    /// load's `Cold`, or the dying `Exiting`, `Killing` or `Stuck` - is dropped
+    /// here instead: the figure waits for an engine that start never brings up,
+    /// and a stale one must never ride a later, unrelated event - the later
+    /// start that does bring an engine up emits its own `ApplyVramReserve` with
+    /// its `StartOp`.
+    fn flush_pending_reserve(&mut self) {
+        if self.pending_reserve.is_empty() {
+            return;
+        }
+        let gone: Vec<ReplicaId> = self
+            .pending_reserve
+            .iter()
+            .filter(|(replica, _)| {
+                matches!(
+                    self.core.replicas.get(replica).map(|entry| &entry.state),
+                    Some(
+                        ReplicaState::Cold
+                            | ReplicaState::Exiting { .. }
+                            | ReplicaState::Killing { .. }
+                            | ReplicaState::Stuck { .. }
+                    )
+                )
+            })
+            .map(|(replica, _)| *replica)
+            .collect();
+        for replica in gone {
+            self.pending_reserve.remove(&replica);
+        }
+        let ready: Vec<(ReplicaId, u64)> = self
+            .pending_reserve
+            .iter()
+            .filter(|(replica, _)| {
+                matches!(
+                    self.core.replicas.get(replica).map(|entry| &entry.state),
+                    Some(ReplicaState::Resident { .. })
+                )
+            })
+            .map(|(replica, reserve_mib)| (*replica, *reserve_mib))
+            .collect();
+        for (replica, reserve_mib) in ready {
+            self.pending_reserve.remove(&replica);
+            self.push_vram_reserve(replica, reserve_mib);
         }
     }
 

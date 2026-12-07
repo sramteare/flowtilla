@@ -1019,6 +1019,22 @@ pub enum Effect {
         /// probe is over (`PID_PROBE_WAIT`, M6).
         deadline: Instant,
     },
+    /// Put the machine's VRAM reserve on a replica's engine (task A10): the
+    /// actor calls `Backend::vram` (`flowtilla-engine`'s `backend.rs`) on that
+    /// replica's backend once the engine is up - Python applies the reserve
+    /// once the engine is up (`serve/service.py` L523-527 after a restart,
+    /// L806-810 after a wake) and keeps the figure while the engine is not up
+    /// (L581-586: "applied when the model loads"), so the effect rides the
+    /// start, restart or wake it goes with and the actor holds it until the
+    /// engine answers ready. An `Unsupported` or failed answer is logged and
+    /// gone over, never an event (Python logs the failed re-apply and carries
+    /// on, L526-527, L809-810).
+    ApplyVramReserve {
+        /// The replica whose engine takes the reserve.
+        replica: ReplicaId,
+        /// The MiB of VRAM the engine keeps free.
+        reserve_mib: u64,
+    },
     /// A line for the server log (F2, F5, R2.4, R3.2).
     Log {
         /// The line.
@@ -1142,11 +1158,12 @@ pub enum Event {
     /// reserve belongs to the machine, so the engines already running apply
     /// it and every model loaded later applies it too. The core keeps the
     /// figure on every replica it carries and says it goes with each later
-    /// engine start; the `vram()` call the active engine gets at once, and
-    /// the route's 200 answer, are the adapter's and the server's (task
-    /// 6b-3).
+    /// engine start as [`Effect::ApplyVramReserve`], which the actor runs by
+    /// calling `Backend::vram` on that replica's backend once the engine is
+    /// up (task A10); the route's 200 answer is the server's (task 6b-3).
     ///
-    /// Python: `Router.vram` (`serve/router.py` L754-763),
+    /// Python: `Router.vram` (`serve/router.py` L916-927: `active.vram(reserve_mib)`
+    /// for the shown model, the figure kept for every other service),
     /// `serve/tests/test_router.py` `Swap::test_a_reserve_applies_to_the_models_loaded_later`
     VramReserve {
         /// The MiB of VRAM every engine keeps free.

@@ -52,8 +52,9 @@ pub const WAKE_VRAM_WAIT_S: u64 = 15;
 /// (`docs/design-rules-scheduling.md` constants table).
 pub const PARK_BUSY_WAIT_S: u64 = 3;
 
-/// One engine VRAM command (`SLEEP`, `WAKE`) may take this long.
+/// One engine VRAM command (`VRAM`, `SLEEP`, `WAKE`) may take this long.
 ///
-/// Python: the `timeout: float = 120.0` default of `ProcessEngine.sleep` and
-/// `ProcessEngine.wake`, `serve/engine/process.py`.
+/// Python: the `timeout: float = 120.0` default of `ProcessEngine.vram`,
+/// `ProcessEngine.sleep` and `ProcessEngine.wake`, `serve/engine/process.py`
+/// L778, L786, L805.
 pub const ENGINE_OP_S: u64 = 120;

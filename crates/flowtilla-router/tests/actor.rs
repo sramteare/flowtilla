@@ -167,6 +167,7 @@ impl Backend for HangingBackend {
             can_unload: true,
             can_park: false,
             can_sleep: false,
+            can_vram: false,
             vision: false,
             memory_model: MemoryModel::Anonymous,
             multi_card: Vec::new(),

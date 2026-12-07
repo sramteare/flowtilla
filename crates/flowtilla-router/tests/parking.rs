@@ -152,6 +152,7 @@ impl Rig {
                 | Effect::PersistRamNeeds
                 | Effect::ReadRam
                 | Effect::PidProbe { .. }
+                | Effect::ApplyVramReserve { .. }
                 | Effect::Log { .. } => None,
             })
             .collect()
@@ -755,6 +756,7 @@ fn op_kind(effect: &Effect) -> Option<OpKind> {
         | Effect::PersistRamNeeds
         | Effect::ReadRam
         | Effect::PidProbe { .. }
+        | Effect::ApplyVramReserve { .. }
         | Effect::Log { .. } => None,
     }
 }
@@ -770,7 +772,8 @@ fn log_of(effects: &[Effect]) -> String {
             | Effect::Kill { .. }
             | Effect::PersistRamNeeds
             | Effect::ReadRam
-            | Effect::PidProbe { .. } => None,
+            | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. } => None,
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -790,6 +793,7 @@ fn op_id(effect: &Effect) -> Option<OpId> {
         | Effect::PersistRamNeeds
         | Effect::ReadRam
         | Effect::PidProbe { .. }
+        | Effect::ApplyVramReserve { .. }
         | Effect::Log { .. } => None,
     }
 }
@@ -804,6 +808,7 @@ fn op_of(effects: &[Effect], kind: OpKind) -> Option<OpId> {
         | Effect::PersistRamNeeds
         | Effect::ReadRam
         | Effect::PidProbe { .. }
+        | Effect::ApplyVramReserve { .. }
         | Effect::Log { .. } => None,
     })
 }

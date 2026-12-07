@@ -1325,6 +1325,7 @@ fn unload_ops(effects: &[Effect]) -> Vec<OpId> {
             | Effect::PersistRamNeeds
             | Effect::ReadRam
             | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. }
             | Effect::Log { .. } => None,
         })
         .collect()

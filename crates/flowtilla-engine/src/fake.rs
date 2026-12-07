@@ -77,6 +77,9 @@ struct State {
     pid: Option<u32>,
     generation: Generation,
     load_status: BTreeMap<String, String>,
+    /// The last VRAM reserve the engine was asked to keep free (task A10: the
+    /// figure a router test reads back, in the place of the Python's mock call).
+    vram_reserve: Option<u64>,
 }
 
 /// The operation counters and live-request count, visible to tests.
@@ -88,6 +91,7 @@ struct Counters {
     wakes: usize,
     evicts: usize,
     sleeps: usize,
+    vrams: usize,
 }
 
 /// The gates of one [`FakeBackend`], one per held operation.
@@ -146,6 +150,7 @@ impl FakeBackend {
                     can_unload: true,
                     can_park: false,
                     can_sleep: false,
+                    can_vram: false,
                     vision: false,
                     memory_model: crate::capabilities::MemoryModel::Anonymous,
                     multi_card: Vec::new(),
@@ -244,6 +249,20 @@ impl FakeBackend {
     #[must_use]
     pub fn sleeps(&self) -> usize {
         self.lock_counters().sleeps
+    }
+
+    /// The last VRAM reserve the engine was asked to keep free, MiB (task A10:
+    /// what `Backend::vram` applied, in the place of the Python's
+    /// `engine.vram` mock call). `None` where none was applied.
+    #[must_use]
+    pub fn vram_reserve_applied(&self) -> Option<u64> {
+        self.lock_state().vram_reserve
+    }
+
+    /// How many `vram` calls the engine took (`Backend::vram`).
+    #[must_use]
+    pub fn vram_calls(&self) -> usize {
+        self.lock_counters().vrams
     }
 
     /// The requests inside the engine (`SwapEngine.generating`).
@@ -664,6 +683,32 @@ impl Backend for FakeBackend {
         }
     }
 
+    /// Python: `ProcessEngine.vram` (`serve/engine/process.py` L778-781) - the
+    /// `VRAM [mib]` command resizes the expert cache; the fake records the
+    /// figure so a router test can read it back (task A10, in the place of the
+    /// Python's `engine.vram` mock call). The `_vram_command` `alive()` check
+    /// (L831-833) is the `up` gate below, and an engine without the capability
+    /// is the Python's engine without the method, which `serve/service.py`
+    /// skips (L523, L534, L806).
+    fn vram(&self, reserve_mib: u64) -> impl Future<Output = EngineResult<()>> + Send {
+        let cfg = Arc::clone(&self.cfg);
+        let shared = Arc::clone(&self.shared);
+        async move {
+            if !cfg.capabilities.can_vram {
+                return Err(EngineError::Unsupported("vram"));
+            }
+            {
+                let state = lock(&shared.state);
+                if !state.up {
+                    return Err(EngineError::Died { note: exit_note(&cfg) });
+                }
+            }
+            lock(&shared.state).vram_reserve = Some(reserve_mib);
+            lock(&shared.counters).vrams += 1;
+            Ok(())
+        }
+    }
+
     /// Python: the worker's wait for its child: the fake's `exited` resolves
     /// as soon as the process is gone (died by itself, killed, or ended),
     /// once per process; a new start makes the next call wait again.
@@ -1010,6 +1055,16 @@ impl FakeBackendBuilder {
     #[must_use]
     pub fn can_sleep(mut self, yes: bool) -> Self {
         self.cfg.capabilities.can_sleep = yes;
+        self
+    }
+
+    /// The engine takes the machine's VRAM reserve live (`Backend::vram`,
+    /// task A10): the Python's engines with a `vram` method
+    /// (`hasattr(engine, "vram")`, `serve/service.py` L523, L534, L806); the
+    /// default is off, as `SwapEngine` has no such method.
+    #[must_use]
+    pub fn can_vram(mut self, yes: bool) -> Self {
+        self.cfg.capabilities.can_vram = yes;
         self
     }
 

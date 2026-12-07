@@ -134,6 +134,7 @@ fn ops(effects: &[Effect]) -> Vec<(ReplicaId, OpKind)> {
             | Effect::PersistRamNeeds
             | Effect::ReadRam
             | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -164,6 +165,7 @@ fn op_of(effects: &[Effect], kind: OpKind) -> Option<OpId> {
         | Effect::PersistRamNeeds
         | Effect::ReadRam
         | Effect::PidProbe { .. }
+        | Effect::ApplyVramReserve { .. }
         | Effect::Log { .. } => None,
     })
 }
@@ -188,6 +190,7 @@ fn fails(effects: &[Effect]) -> Vec<(TurnId, Outcome)> {
             | Effect::PersistRamNeeds
             | Effect::ReadRam
             | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -205,6 +208,7 @@ fn grants(effects: &[Effect]) -> Vec<(TurnId, ReplicaId)> {
             | Effect::PersistRamNeeds
             | Effect::ReadRam
             | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -221,6 +225,7 @@ fn kills(effects: &[Effect]) -> Vec<u32> {
             | Effect::PersistRamNeeds
             | Effect::ReadRam
             | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -238,6 +243,7 @@ fn logged(effects: &[Effect], needle: &str) -> Vec<String> {
             | Effect::PersistRamNeeds
             | Effect::ReadRam
             | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -253,6 +259,7 @@ fn unload_result(effects: &[Effect]) -> Option<OpResult> {
         | Effect::PersistRamNeeds
         | Effect::ReadRam
         | Effect::PidProbe { .. }
+        | Effect::ApplyVramReserve { .. }
         | Effect::Log { .. } => None,
     })
 }
@@ -297,6 +304,7 @@ fn opening_of(effects: &[Effect]) -> Option<(OpId, OpKind)> {
         | Effect::PersistRamNeeds
         | Effect::ReadRam
         | Effect::PidProbe { .. }
+        | Effect::ApplyVramReserve { .. }
         | Effect::Log { .. } => None,
     })
 }

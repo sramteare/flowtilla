@@ -231,6 +231,7 @@ pub fn cards_view(driver: &mut Driver) -> Vec<CardRow> {
             | Effect::PersistRamNeeds
             | Effect::ReadRam
             | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. }
             | Effect::Log { .. } => None,
         })
         .expect("the GET answers its rows")
@@ -248,6 +249,7 @@ pub fn reserved(effects: &[Effect]) -> Vec<(HoldId, ReserveAnswer)> {
             | Effect::PersistRamNeeds
             | Effect::ReadRam
             | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -282,6 +284,7 @@ fn started_op(effect: &Effect) -> Option<(ReplicaId, OpKind)> {
         | Effect::PersistRamNeeds
         | Effect::ReadRam
         | Effect::PidProbe { .. }
+        | Effect::ApplyVramReserve { .. }
         | Effect::Log { .. } => None,
     }
 }
@@ -305,7 +308,8 @@ fn log_line(effect: &Effect) -> Option<&str> {
         | Effect::Kill { .. }
         | Effect::PersistRamNeeds
         | Effect::ReadRam
-        | Effect::PidProbe { .. } => None,
+        | Effect::PidProbe { .. }
+        | Effect::ApplyVramReserve { .. } => None,
     }
 }
 
@@ -385,6 +389,7 @@ pub fn started_op_of(effects: &[Effect], kind: OpKind) -> Option<OpId> {
         | Effect::PersistRamNeeds
         | Effect::ReadRam
         | Effect::PidProbe { .. }
+        | Effect::ApplyVramReserve { .. }
         | Effect::Log { .. } => None,
     })
 }
@@ -399,6 +404,7 @@ pub fn unload_result(effects: &[Effect]) -> Option<OpResult> {
         | Effect::PersistRamNeeds
         | Effect::ReadRam
         | Effect::PidProbe { .. }
+        | Effect::ApplyVramReserve { .. }
         | Effect::Log { .. } => None,
     })
 }
@@ -417,6 +423,7 @@ fn turns(effects: &[Effect]) -> Vec<(TurnId, Option<Outcome>)> {
             | Effect::PersistRamNeeds
             | Effect::ReadRam
             | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. }
             | Effect::Log { .. } => {}
         }
     }
@@ -467,6 +474,7 @@ pub fn killed(effects: &[Effect]) -> Vec<u32> {
             | Effect::PersistRamNeeds
             | Effect::ReadRam
             | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. }
             | Effect::Log { .. } => None,
         })
         .collect()

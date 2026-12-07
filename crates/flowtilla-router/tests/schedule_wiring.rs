@@ -110,6 +110,7 @@ fn load_op(effects: &[Effect]) -> Option<(OpId, ReplicaId)> {
         | Effect::PersistRamNeeds
         | Effect::ReadRam
         | Effect::PidProbe { .. }
+        | Effect::ApplyVramReserve { .. }
         | Effect::Log { .. } => None,
     })
 }

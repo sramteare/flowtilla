@@ -561,18 +561,21 @@ pub fn on_stop(core: &mut Core, now: Instant) -> Vec<Effect> {
 /// The machine's VRAM reserve (`POST /v1/vram`, rule S1's reserve): the reserve
 /// belongs to the machine, so every replica the core carries keeps the figure
 /// from now on - the engines already running apply it and every model loaded
-/// later applies it too. The `vram()` call the active engine gets at once, and
-/// the route's 200 answer, are the adapter's and the server's (task 6b-3);
-/// the core keeps the figure and says the active engine gets it now.
+/// later applies it too. The shown model's engines get it at once, as
+/// [`Effect::ApplyVramReserve`] beside the log line (Python: `Router.vram`,
+/// `serve/router.py` L916-927: `active.vram(reserve_mib)` for the shown
+/// model, the figure kept for every other service; a pool's replicas each get
+/// it, L924-926); the actor runs the effect once each engine is up, and the
+/// route's 200 answer is the server's (task 6b-3).
 ///
-/// Python: `Router.vram` (`serve/router.py` L754-765): `svc.vram_reserve` for
+/// Python: `Router.vram` (`serve/router.py` L916-927): `svc.vram_reserve` for
 /// every service and `active.vram(reserve_mib)` for the shown model's engine.
 pub fn on_vram_reserve(core: &mut Core, reserve_mib: u64) -> Vec<Effect> {
     for replica in core.replicas.keys().copied() {
         core.vram_reserve.insert(replica, reserve_mib);
     }
     let mut effects = Vec::new();
-    // The shown model's engine is the one the reserve is applied to at once
+    // The shown model's engines are the ones the reserve is applied to at once
     // (`active = self.shown()`); the pool's other replicas get theirs from the
     // route's answer, which is the server's (task 6b-3).
     if let Some(current) = core.current {
@@ -581,7 +584,7 @@ pub fn on_vram_reserve(core: &mut Core, reserve_mib: u64) -> Vec<Effect> {
             .get(&current)
             .map_or_else(Vec::new, |entry| entry.replicas.clone());
         for replica in replicas {
-            effects.extend(crate::core::transitions::reserve_note(core, replica, false));
+            effects.extend(crate::core::transitions::reserve_effects(core, replica, false));
         }
     }
     effects
@@ -1207,8 +1210,9 @@ fn schedule(core: &mut Core, now: Instant) -> Vec<Effect> {
                         credit_mib: 0,
                     });
                     // The engine start carries the machine's VRAM reserve like
-                    // every other start (S1 step 7's figure, task 15d).
-                    made.extend(crate::core::transitions::reserve_note(core, replica, false));
+                    // every other start (S1 step 7's figure, task 15d): the
+                    // line and the `ApplyVramReserve` effect with it.
+                    made.extend(crate::core::transitions::reserve_effects(core, replica, false));
                 }
             }
             effects.extend(made);

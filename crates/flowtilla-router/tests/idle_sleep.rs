@@ -130,6 +130,7 @@ fn started(effects: &[Effect]) -> Vec<(OpId, ReplicaId, OpKind)> {
             | Effect::PersistRamNeeds
             | Effect::ReadRam
             | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. }
             | Effect::Log { .. } => None,
         })
         .collect()

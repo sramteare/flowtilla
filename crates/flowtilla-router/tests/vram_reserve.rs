@@ -1,0 +1,695 @@
+//! Task A10 (phase-1 closing): the per-model VRAM reserve from `POST /v1/vram`
+//! reaches an engine. The core keeps the figure in `Core::vram_reserve` (the
+//! `Event::VramReserve` of `schedule::on_vram_reserve`), and every start,
+//! restart and wake that says the reserve line now carries
+//! `Effect::ApplyVramReserve` with it too, which the actor runs by calling
+//! `Backend::vram` on that replica's backend once the engine is up.
+//!
+//! Python: `Router.vram` (`serve/router.py` L916-927: `active.vram(reserve_mib)`
+//! for the shown model's engine at once, the figure kept for every other
+//! service), `Service._apply_vram` (`serve/service.py` L557-615: applied at
+//! once when the engine is loaded, kept when it is not loaded or asleep,
+//! L581-586), the re-apply after a restart (L523-527) and after a wake
+//! (L806-810) - both of which log a failure and go on. The row that pins the
+//! later-start half is `Swap::test_a_reserve_applies_to_the_models_loaded_later`
+//! (`serve/tests/test_router.py`).
+//!
+//! The tests: (a) the reserve event gives every replica of the shown model the
+//! effect; (b) a later start, restart and wake of a replica carries it; (c) at
+//! actor level the fake backend records the figure; (d) a wake from sleep -
+//! the control's or the queue head's - carries it too (`serve/service.py`
+//! L806-810 re-applies it after every successful wake); (e) a failed load
+//! leaves the reserve off the engine: the actor's pending figure is dropped
+//! where the replica left for a state a load cannot open on.
+
+#![allow(
+    clippy::doc_markdown,
+    clippy::expect_used,
+    clippy::too_many_lines,
+    clippy::unwrap_used
+)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use flowtilla_engine::fake::FakeBackend;
+use flowtilla_engine::fake_api::{FaultInjector, FaultOp};
+use flowtilla_engine::outcome::EngineError;
+
+use flowtilla_router::actor::{Hooks, ReplicaBackend, Router};
+use flowtilla_router::core::state::{Config, Core, Model};
+use flowtilla_router::core::types::{
+    Card, Effect, Event, ModelId, OpId, OpKind, OpResult, ReplicaId, ReplicaState, Reply, SleepControl,
+};
+use flowtilla_router::driver::Driver;
+use flowtilla_router::sleep::{idle_check, IdleBounds};
+
+mod common;
+
+use common::{cards, cold_replica, drive, driver_co, engine_state, registered_model, resident, settle, started_op_of};
+
+/// The reserve the tests post (`--vram-reserve-mib`-sized figures).
+const RESERVE: u64 = 2048;
+
+/// The RAM a parked fixture copy claims (`Parking`'s figure).
+const HELD: u64 = 3000;
+
+// ------------------------------------------------------------ the fixtures ----
+
+/// A driver with the model cache on and co-resident off (the `Parking`
+/// fixture's router): a swapped-away model parks instead of ending, and its
+/// wake is the load of a parked replica.
+fn driver_cache() -> Driver {
+    Driver::new(Config {
+        cache_mib: 10_000,
+        ..Config::default()
+    })
+}
+
+/// A registered model with one cold engine alone on `card`.
+fn cold(driver: &mut Driver, name: &str, card: Card) -> ModelId {
+    let model = driver.core().next_model();
+    let replica = cold_replica(driver.core_mut(), model, cards(&[card]));
+    registered_model(driver.core_mut(), name, model, vec![replica], Vec::new());
+    model
+}
+
+/// The model's first engine.
+fn engine(driver: &Driver, model: ModelId) -> ReplicaId {
+    driver.core().models[&model].replicas[0]
+}
+
+/// A chat request end to end over a swap with no old: the join, the load it
+/// opens, and the load's answer.
+fn chat(driver: &mut Driver, model: ModelId) {
+    driver.join(model);
+    let load = pending_op(driver, OpKind::Load).expect("the join opened a load");
+    driver.complete_op(load, Ok(OpResult::Loaded { measured_mib: None }));
+}
+
+/// A chat request that settles every op the swap opened, in order: a swap with
+/// an old runs the old's ending first and the target's load on its answer (S1
+/// steps 5-7), so the wake's effects only come out once the old has settled.
+/// The granted turn is released at the end, so the next chat finds no running
+/// turn standing on the old (the `Rig`'s `release`). Returns every effect the
+/// settles produced.
+fn chat_settled(driver: &mut Driver, model: ModelId) -> Vec<Effect> {
+    let turn = driver.join(model);
+    let mut effects = Vec::new();
+    for _ in 0..12 {
+        let Some(op) = pending_op(driver, OpKind::Park).or_else(|| pending_op(driver, OpKind::Load)) else {
+            break;
+        };
+        let result = if driver
+            .core()
+            .ops
+            .get(&op)
+            .is_some_and(|record| record.kind == OpKind::Park)
+        {
+            Ok(OpResult::Parked { held_mib: HELD })
+        } else {
+            Ok(OpResult::Loaded { measured_mib: None })
+        };
+        effects.extend(driver.complete_op(op, result));
+    }
+    common::end_turn(driver, turn);
+    effects
+}
+
+/// The first op of `kind` the core is still waiting on: the op table's own
+/// read, oldest first (ops carry never-reused ids).
+fn pending_op(driver: &Driver, kind: OpKind) -> Option<OpId> {
+    driver
+        .core()
+        .ops
+        .iter()
+        .find(|(_, record)| record.kind == kind)
+        .map(|(op, _)| *op)
+}
+
+/// The log lines among `effects` that mention the VRAM reserve.
+fn reserve_lines(effects: &[Effect]) -> Vec<String> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Log { line } if line.contains("VRAM reserve") => Some(line.clone()),
+            Effect::Reply(_)
+            | Effect::StartOp { .. }
+            | Effect::Kill { .. }
+            | Effect::PersistRamNeeds
+            | Effect::ReadRam
+            | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. }
+            | Effect::Log { .. } => None,
+        })
+        .collect()
+}
+
+/// The index of the first effect equal to `want`.
+fn position_of(effects: &[Effect], want: &Effect) -> Option<usize> {
+    effects.iter().position(|effect| effect == want)
+}
+
+/// The index of the first `StartOp { kind: Load, .. }` on `replica`.
+fn position_of_load(effects: &[Effect], replica: ReplicaId) -> Option<usize> {
+    effects.iter().position(|effect| {
+        matches!(
+            effect,
+            Effect::StartOp {
+                replica: at,
+                kind: OpKind::Load,
+                ..
+            } if *at == replica
+        )
+    })
+}
+
+/// The index of the first `StartOp { kind: WakeFromSleep, .. }` on `replica`.
+fn position_of_wake(effects: &[Effect], replica: ReplicaId) -> Option<usize> {
+    effects.iter().position(|effect| {
+        matches!(
+            effect,
+            Effect::StartOp {
+                replica: at,
+                kind: OpKind::WakeFromSleep,
+                ..
+            } if *at == replica
+        )
+    })
+}
+
+// ------------------------------------------------------------------- (a) ----
+
+/// Python: tests/test_router.py::Swap::test_a_reserve_applies_to_the_models_loaded_later
+/// (the `active.vram(reserve_mib)` half): `POST /v1/vram` gives the shown
+/// model's engine the figure at once - here, every replica of the shown model,
+/// a pool's replicas included (`serve/router.py` L924-926 applies it to each
+/// replica of a pool) - as `Effect::ApplyVramReserve`, with the log line the
+/// engine start says beside it.
+#[test]
+fn the_reserve_event_reaches_every_replica_of_the_shown_model() {
+    let mut driver = driver_co();
+    // A pool of two engines, both resident: the shown model (`current`).
+    let model = driver.core().next_model();
+    let first = cold_replica(driver.core_mut(), model, cards(&[0]));
+    let second = cold_replica(driver.core_mut(), model, cards(&[1]));
+    for (replica, pid) in [(first, 101), (second, 102)] {
+        let generation = driver.core().next_generation();
+        engine_state(
+            &mut driver,
+            replica,
+            ReplicaState::Resident {
+                placement: None,
+                generation,
+                pid: Some(pid),
+                draining: None,
+                drain_deadline: None,
+            },
+        );
+    }
+    let mut entry = Model::new("A".to_string(), vec![first, second], Vec::new());
+    entry.pool = true;
+    driver.core_mut().models.insert(model, entry);
+    driver.core_mut().residents.push(model);
+    driver.core_mut().current = Some(model);
+
+    let effects = driver.step(Event::VramReserve { reserve_mib: RESERVE });
+
+    for replica in [first, second] {
+        let want = Effect::ApplyVramReserve {
+            replica,
+            reserve_mib: RESERVE,
+        };
+        assert!(
+            effects.contains(&want),
+            "the shown model's replica {replica:?} gets the reserve as an effect: {effects:?}"
+        );
+    }
+    assert_eq!(
+        reserve_lines(&effects).len(),
+        2,
+        "the log line goes with each replica's effect: {effects:?}"
+    );
+    assert_eq!(
+        driver.core().vram_reserve.get(&first),
+        Some(&RESERVE),
+        "the figure is kept on every replica"
+    );
+    driver.assert_invariants();
+}
+
+// ------------------------------------------------------------------- (b) ----
+
+/// Python: tests/test_router.py::Swap::test_a_reserve_applies_to_the_models_loaded_later
+/// (the later-start half): the reserve belongs to the machine, so a model
+/// loaded after the `POST` carries it on its start - `Effect::ApplyVramReserve`
+/// after the `StartOp` it goes with (`serve/service.py` L523-527 re-applies it
+/// with every start).
+#[test]
+fn a_later_start_of_a_replica_carries_the_reserve() {
+    let mut driver = driver_co();
+    let a = cold(&mut driver, "A", 0);
+    let b = cold(&mut driver, "B", 1);
+    chat(&mut driver, a);
+    driver.step(Event::VramReserve { reserve_mib: RESERVE });
+
+    let mark = driver.mark();
+    chat(&mut driver, b);
+    let started = driver.effects_since(mark);
+    let replica = engine(&driver, b);
+    let want = Effect::ApplyVramReserve {
+        replica,
+        reserve_mib: RESERVE,
+    };
+    let at = position_of(started, &want).unwrap_or_else(|| panic!("B's start carries the reserve: {started:?}"));
+    let op = position_of_load(started, replica).expect("B's engine started");
+    assert!(
+        op < at,
+        "the reserve effect comes after the start it goes with: {started:?}"
+    );
+    assert!(
+        reserve_lines(started)
+            .iter()
+            .any(|line| line == &format!("applying the {RESERVE} MiB VRAM reserve of B")),
+        "the line every start says: {started:?}"
+    );
+    driver.assert_invariants();
+}
+
+/// Python: `serve/service.py` L523-527's re-apply on a restart, reached from
+/// `Service._ensure_loaded` after `engine.restart` returned: a start that exited
+/// before its READY line is retried, and the retry carries the reserve again
+/// (`RESTART_TRIES`, task 12d's restart path).
+#[test]
+fn a_restart_carries_the_reserve_again() {
+    let mut driver = driver_co();
+    let a = cold(&mut driver, "A", 0);
+    let replica = engine(&driver, a);
+    // The machine's figure, kept before the first start (the `POST /v1/vram`
+    // route is the server's; the figure in the books is what a start reads).
+    driver.step(Event::VramReserve { reserve_mib: RESERVE });
+
+    driver.join(a);
+    let op = pending_op(&driver, OpKind::Load).expect("the join opened a load");
+    let generation = driver.core_mut().next_generation();
+    driver.step(Event::Spawned {
+        replica,
+        generation,
+        pids: vec![77],
+    });
+
+    // A start that exited before READY is retried; the retry is a start, and a
+    // start carries the reserve the replica keeps.
+    let retry = driver.complete_op(op, Err(common::exited_before_ready()));
+    let want = Effect::ApplyVramReserve {
+        replica,
+        reserve_mib: RESERVE,
+    };
+    let at = position_of(&retry, &want).unwrap_or_else(|| panic!("the restart carries the reserve: {retry:?}"));
+    assert!(
+        reserve_lines(&retry)
+            .iter()
+            .any(|line| line == &format!("re-applying the {RESERVE} MiB VRAM reserve of A")),
+        "the restart says it re-applies: {retry:?}"
+    );
+    assert!(
+        position_of_load(&retry, replica).is_some_and(|start| start < at),
+        "the reserve effect comes after the restart's start: {retry:?}"
+    );
+    driver.assert_invariants();
+}
+
+/// Python: `serve/service.py` L806-810's re-apply after a wake ("a POST
+/// /v1/vram that came while it slept"): the wake of a parked replica - the load
+/// the swap opens on it, S1 step 3's `load_kind = "wake"` - carries the reserve
+/// too, after the start it goes with.
+#[test]
+fn a_wake_of_a_parked_replica_carries_the_reserve() {
+    let mut driver = driver_cache();
+    let a = cold(&mut driver, "A", 0);
+    let b = cold(&mut driver, "B", 1);
+    chat_settled(&mut driver, a);
+    chat_settled(&mut driver, b);
+    let replica = engine(&driver, a);
+    assert!(
+        matches!(
+            driver.core().replicas.get(&replica).map(|entry| &entry.state),
+            Some(ReplicaState::Parked { .. })
+        ),
+        "A is parked while B is the resident"
+    );
+    driver.step(Event::VramReserve { reserve_mib: RESERVE });
+
+    // A's next request wakes it: the old (B) parks, and A's wake is a load.
+    let effects = chat_settled(&mut driver, a);
+    let want = Effect::ApplyVramReserve {
+        replica,
+        reserve_mib: RESERVE,
+    };
+    let at = position_of(&effects, &want).unwrap_or_else(|| panic!("the wake carries the reserve: {effects:?}"));
+    let wake = position_of_load(&effects, replica).expect("the wake is a load on A");
+    assert!(
+        wake < at,
+        "the reserve effect comes after the wake's start: {effects:?}"
+    );
+    driver.assert_invariants();
+}
+
+/// Python: `serve/service.py` L806-810's re-apply after a wake - `Service._wake`
+/// re-applies the reserve once the engine answered the wake (`if self.vram_reserve
+/// and hasattr(engine, "vram"): engine.vram(self.vram_reserve)`, a failure logged
+/// and gone over) - reached from the external sleep control: a model the control
+/// slept and the control wakes again carries the reserve on its `WakeFromSleep`
+/// start, after the start it goes with. The wake is not a load (the process was
+/// only suspended), so this is the start the swap's parked wake does not cover.
+#[test]
+fn the_control_wake_of_a_sleeping_replica_carries_the_reserve() {
+    let mut driver = Driver::new(Config::default());
+    let (_model, replica) = resident(driver.core_mut(), "A", None);
+    driver.step(Event::VramReserve { reserve_mib: RESERVE });
+
+    // The control sleeps the model's engine, and the engine answers.
+    let effects = driver.step(Event::SleepControl(SleepControl { wake: false }));
+    let sleep_op = started_op_of(&effects, OpKind::Sleep).expect("the control sleeps it");
+    driver.complete_op(sleep_op, Ok(OpResult::Done));
+    assert!(
+        matches!(
+            driver.core().replicas.get(&replica).map(|entry| &entry.state),
+            Some(ReplicaState::Asleep { external: true, .. })
+        ),
+        "the engine is asleep under the control"
+    );
+
+    // The control's wake: the transition starts, and the wake carries the
+    // reserve the replica keeps - after the start it goes with, and the line
+    // the wake says is the re-apply's (the engine had the reserve before).
+    let effects = driver.step(Event::SleepControl(SleepControl { wake: true }));
+    let want = Effect::ApplyVramReserve {
+        replica,
+        reserve_mib: RESERVE,
+    };
+    let at = position_of(&effects, &want).unwrap_or_else(|| panic!("the wake carries the reserve: {effects:?}"));
+    let wake = position_of_wake(&effects, replica).expect("the wake starts");
+    assert!(
+        wake < at,
+        "the reserve effect comes after the wake's start: {effects:?}"
+    );
+    assert!(
+        reserve_lines(&effects)
+            .iter()
+            .any(|line| line == &format!("re-applying the {RESERVE} MiB VRAM reserve of A")),
+        "the wake says it re-applies: {effects:?}"
+    );
+    driver.assert_invariants();
+}
+
+/// The same re-apply on the other wake start: the idle-slept model the queue's
+/// head waits for is woken on the worker's beat (`sleep.rs`
+/// `wake_for_the_queue_head`), and that `WakeFromSleep` start carries the
+/// reserve too - Python re-applies it after every successful wake, whichever
+/// start the wake was (`serve/service.py` L806-810).
+#[test]
+fn the_queue_heads_wake_of_an_idle_slept_replica_carries_the_reserve() {
+    let mut driver = Driver::new(Config::default());
+    let model = driver.core().next_model();
+    let replica = cold_replica(driver.core_mut(), model, cards(&[0]));
+    registered_model(driver.core_mut(), "A", model, vec![replica], Vec::new());
+    driver.step(Event::VramReserve { reserve_mib: RESERVE });
+
+    // A chat request end to end: the load, the grant, the turn's end - the
+    // model is resident, and the grant stamped the idle measurement on.
+    let turn = driver.join(model);
+    let load = pending_op(&driver, OpKind::Load).expect("the join opened a load");
+    driver.complete_op(load, Ok(OpResult::Loaded { measured_mib: None }));
+    common::end_turn(&mut driver, turn);
+
+    // Idle past the bound: the idle check sleeps it, and the engine answers.
+    driver.advance(Duration::from_secs(3600));
+    let now = driver.now();
+    let effects = idle_check(
+        driver.core_mut(),
+        &IdleBounds::sleep_after(Duration::from_secs(3600)),
+        now,
+    );
+    let sleep_op = started_op_of(&effects, OpKind::Sleep).expect("the idle check sleeps it");
+    driver.complete_op(sleep_op, Ok(OpResult::Done));
+    assert!(
+        matches!(
+            driver.core().replicas.get(&replica).map(|entry| &entry.state),
+            Some(ReplicaState::Asleep { external: false, .. })
+        ),
+        "the engine idle-slept"
+    );
+
+    // The next request wakes it on the worker's beat, and the wake carries the
+    // reserve - after the start it goes with.
+    let _turn = driver.join(model);
+    let effects = driver.advance_to_next_deadline();
+    let want = Effect::ApplyVramReserve {
+        replica,
+        reserve_mib: RESERVE,
+    };
+    let at = position_of(&effects, &want).unwrap_or_else(|| panic!("the wake carries the reserve: {effects:?}"));
+    let wake = position_of_wake(&effects, replica).expect("the wake starts");
+    assert!(
+        wake < at,
+        "the reserve effect comes after the wake's start: {effects:?}"
+    );
+    assert!(
+        reserve_lines(&effects)
+            .iter()
+            .any(|line| line == &format!("re-applying the {RESERVE} MiB VRAM reserve of A")),
+        "the wake says it re-applies: {effects:?}"
+    );
+    driver.assert_invariants();
+}
+
+// ------------------------------------------------------------------- (c) ----
+
+/// Python: the mock call the row counts
+/// (`Swap::test_a_reserve_applies_to_the_models_loaded_later`'s
+/// `engine.vram.assert_called_once_with(reserve)`), at actor level: the reserve
+/// the core keeps goes with the load's start to the actor, and the actor puts it
+/// on the engine once the engine is up - `Backend::vram` on the replica's
+/// backend, the fake recording the figure (task A10). The engine is up before
+/// the call because Python applies the reserve once the engine is up
+/// (`serve/service.py` L523-527 after `engine.restart` returned, L806-810 after
+/// `engine.wake` succeeded); a reserve that arrived while the engine was not up
+/// waits for the load that brings it up (L581-586: "applied when the model
+/// loads").
+#[tokio::test(start_paused = true)]
+async fn the_actor_puts_the_reserve_on_the_engine_when_it_is_up() {
+    let mut core = Core::new(Config::default());
+    let model = core.next_model();
+    let replica = cold_replica(&mut core, model, None);
+    registered_model(&mut core, "A", model, vec![replica], Vec::new());
+    // The machine's figure, as `POST /v1/vram` keeps it (`Event::VramReserve`'s
+    // effects are pinned at Core level above; the route itself is the server's,
+    // task 6b-3).
+    core.vram_reserve.insert(replica, RESERVE);
+    let engine = Arc::new(FakeBackend::builder("A").can_vram(true).build());
+    let mut backends = BTreeMap::new();
+    backends.insert(replica, Arc::clone(&engine) as Arc<dyn ReplicaBackend>);
+    let handle = Router::spawn(core, backends, None, Hooks::logging());
+
+    let turn = handle.ids().next_turn();
+    let waiter = handle
+        .join(turn, model, true, false, None, String::new())
+        .expect("the swap's load goes on the bounded channel");
+    drive().await;
+    let reply = settle(waiter).await.expect("the load is answered");
+    assert!(
+        matches!(reply, Reply::Granted { .. }),
+        "the request the load serves is granted: {reply:?}"
+    );
+    drive().await;
+
+    assert_eq!(
+        engine.vram_reserve_applied(),
+        Some(RESERVE),
+        "the engine the load brought up carries the machine's reserve"
+    );
+    assert_eq!(engine.vram_calls(), 1, "and it was asked once");
+
+    let stopped = handle.stop().await.expect("the actor stops on request");
+    assert!(
+        matches!(
+            stopped.replicas.get(&replica).map(|entry| &entry.state),
+            Some(ReplicaState::Resident { .. })
+        ),
+        "the engine stays resident"
+    );
+}
+
+/// The same run for an engine that cannot resize: the actor logs and goes on -
+/// an `Unsupported` answer is never fatal and never a core event (Python logs
+/// the failed re-apply and carries on, `serve/service.py` L526-527, L809-810).
+#[tokio::test(start_paused = true)]
+async fn an_engine_without_the_capability_is_logged_and_gone_over() {
+    let mut core = Core::new(Config::default());
+    let model = core.next_model();
+    let replica = cold_replica(&mut core, model, None);
+    registered_model(&mut core, "A", model, vec![replica], Vec::new());
+    core.vram_reserve.insert(replica, RESERVE);
+    // No `can_vram`: the fake's `vram` answers `Unsupported`, as a backend
+    // without the capability does.
+    let engine = Arc::new(FakeBackend::builder("A").build());
+    let mut backends = BTreeMap::new();
+    backends.insert(replica, Arc::clone(&engine) as Arc<dyn ReplicaBackend>);
+    let handle = Router::spawn(core, backends, None, Hooks::logging());
+
+    let turn = handle.ids().next_turn();
+    let waiter = handle
+        .join(turn, model, true, false, None, String::new())
+        .expect("the swap's load goes on the bounded channel");
+    drive().await;
+    let _reply = settle(waiter).await.expect("the load is answered");
+    drive().await;
+
+    assert_eq!(
+        engine.vram_reserve_applied(),
+        None,
+        "an unsupported reserve is not applied"
+    );
+    // The router goes on: the engine is resident and the request is served.
+    let stopped = handle.stop().await.expect("the actor stops on request");
+    assert!(
+        matches!(
+            stopped.replicas.get(&replica).map(|entry| &entry.state),
+            Some(ReplicaState::Resident { .. })
+        ),
+        "the engine stays resident: the reserve's failure was no one's business"
+    );
+}
+
+/// Python: `serve/service.py` L806-810's re-apply after a wake, end to end
+/// through the actor: the engine sleeps under the external control and the
+/// control wakes it, and the wake's `ApplyVramReserve` - which the core puts on
+/// the `WakeFromSleep` start - reaches the engine once the wake folded the
+/// replica `Resident` (the actor holds the figure while the replica is `Waking`,
+/// Python applies it after `engine.wake` succeeded). The fake counts the call:
+/// one for the load that brought the engine up, one for the wake.
+#[tokio::test(start_paused = true)]
+async fn the_wake_re_applies_the_reserve_on_the_engine() {
+    let mut core = Core::new(Config::default());
+    let model = core.next_model();
+    let replica = cold_replica(&mut core, model, None);
+    registered_model(&mut core, "A", model, vec![replica], Vec::new());
+    core.vram_reserve.insert(replica, RESERVE);
+    let engine = Arc::new(FakeBackend::builder("A").can_vram(true).can_sleep(true).build());
+    let mut backends = BTreeMap::new();
+    backends.insert(replica, Arc::clone(&engine) as Arc<dyn ReplicaBackend>);
+    let handle = Router::spawn(core, backends, None, Hooks::logging());
+
+    // The load brings the engine up, and the engine carries the reserve.
+    let turn = handle.ids().next_turn();
+    let waiter = handle
+        .join(turn, model, true, false, None, String::new())
+        .expect("the swap's load goes on the bounded channel");
+    drive().await;
+    let reply = settle(waiter).await.expect("the load is answered");
+    assert!(
+        matches!(reply, Reply::Granted { .. }),
+        "the request the load serves is granted: {reply:?}"
+    );
+    drive().await;
+    assert_eq!(
+        engine.vram_calls(),
+        1,
+        "the load's engine carries the machine's reserve"
+    );
+
+    // The turn ends, so the sleep control is not busy with a running one.
+    let generation = handle.engine(replica).expect("the engine").generation;
+    handle
+        .request_ended(turn, replica, generation)
+        .expect("an ending report always has room");
+    drive().await;
+
+    // The control sleeps the model's engine.
+    let slept = handle.sleep_control(false).expect("the control goes on the channel");
+    drive().await;
+    let reply = settle(slept).await.expect("the control answers");
+    assert!(matches!(reply, Reply::Slept { .. }), "the sleep is accepted: {reply:?}");
+    drive().await;
+
+    // The control wakes it: the wake carries the reserve, and the engine takes
+    // it again once the wake folded the replica `Resident`.
+    let woke = handle.sleep_control(true).expect("the control goes on the channel");
+    drive().await;
+    let reply = settle(woke).await.expect("the control answers");
+    assert!(matches!(reply, Reply::Slept { .. }), "the wake is accepted: {reply:?}");
+    drive().await;
+
+    assert_eq!(engine.vram_calls(), 2, "the wake re-applies the reserve on the engine");
+    assert_eq!(
+        engine.vram_reserve_applied(),
+        Some(RESERVE),
+        "and the figure the engine keeps is the machine's"
+    );
+
+    let stopped = handle.stop().await.expect("the actor stops on request");
+    assert!(
+        matches!(
+            stopped.replicas.get(&replica).map(|entry| &entry.state),
+            Some(ReplicaState::Resident { .. })
+        ),
+        "the engine is resident again"
+    );
+}
+
+/// The other half of the actor's pending figure (task A10): a reserve that rode
+/// a start whose engine never came up must not ride a later event - the replica
+/// left for a state a load cannot open on (a failed load's `Cold`, or the dying
+/// `Exiting`/`Killing`/`Stuck`), so `flush_pending_reserve` drops the entry
+/// instead of waiting for a `Resident` that a failed load never brings, and the
+/// later start that does bring an engine up emits its own `ApplyVramReserve`.
+/// A failed load therefore leaves the engine with no reserve call at all.
+///
+/// Python: the re-apply rides a start that succeeded (`serve/service.py`
+/// L523-527 runs after `engine.restart` returned); a start that failed has no
+/// engine to apply to, and no figure is kept for a load that never happened.
+#[tokio::test(start_paused = true)]
+async fn a_failed_load_leaves_the_reserve_off_the_engine() {
+    let mut core = Core::new(Config::default());
+    let model = core.next_model();
+    let replica = cold_replica(&mut core, model, None);
+    registered_model(&mut core, "A", model, vec![replica], Vec::new());
+    core.vram_reserve.insert(replica, RESERVE);
+    // The start fails in a way the restart does not retry (an `EngineStuck`,
+    // not an `EngineDied`): the load fails once, and the replica leaves for the
+    // state a failed start leaves it in.
+    let faults = Arc::new(FaultInjector::new());
+    faults.fail_next(FaultOp::Start, EngineError::Stuck { pid: 4242 });
+    let engine = Arc::new(FakeBackend::builder("A").can_vram(true).faults(faults).build());
+    let mut backends = BTreeMap::new();
+    backends.insert(replica, Arc::clone(&engine) as Arc<dyn ReplicaBackend>);
+    let handle = Router::spawn(core, backends, None, Hooks::logging());
+
+    let turn = handle.ids().next_turn();
+    let waiter = handle
+        .join(turn, model, true, false, None, String::new())
+        .expect("the swap's load goes on the bounded channel");
+    drive().await;
+    let reply = settle(waiter).await.expect("the load is answered");
+    drive().await;
+    assert!(
+        matches!(reply, Reply::Failed { .. }),
+        "the failed load's turn fails: {reply:?}"
+    );
+    assert_eq!(
+        engine.vram_calls(),
+        0,
+        "the failed load's reserve never reaches an engine"
+    );
+
+    let stopped = handle.stop().await.expect("the actor stops on request");
+    assert!(
+        !matches!(
+            stopped.replicas.get(&replica).map(|entry| &entry.state),
+            Some(ReplicaState::Resident { .. })
+        ),
+        "no engine came up on the failed load"
+    );
+}

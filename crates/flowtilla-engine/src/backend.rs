@@ -219,6 +219,26 @@ pub trait Backend: Send + Sync + 'static {
     /// Python: `Service.wake` -> `ProcessEngine.wake`.
     fn wake_from_sleep(&self) -> impl Future<Output = EngineResult<()>> + Send;
 
+    /// Apply the machine's VRAM reserve: the engine keeps `reserve_mib` of
+    /// VRAM free (its expert cache resizes to it). Only when
+    /// [`Capabilities::can_vram`]; a backend without the capability answers
+    /// [`EngineError::Unsupported`] (the default below), which the actor logs
+    /// and goes over.
+    ///
+    /// Python: `ProcessEngine.vram` (`serve/engine/process.py` L778-781: the
+    /// `VRAM [mib]` command, `timeout = 120.0`), called by `Service.vram` /
+    /// `Service._apply_vram` (`serve/service.py` L529-615: applied at once
+    /// when the engine is loaded, L587-594; kept when it is not loaded or
+    /// asleep, L581-586 - "applied when the model loads/wakes"), reached from
+    /// `Router.vram` (`serve/router.py` L916-927: `active.vram(reserve_mib)`
+    /// for the shown model's engine, the figure kept for every other service)
+    /// and re-applied after a restart (`serve/service.py` L523-527) and after
+    /// a wake (L806-810), both logging a failure and going on.
+    fn vram(&self, reserve_mib: u64) -> impl Future<Output = EngineResult<()>> + Send {
+        let _ = reserve_mib;
+        std::future::ready(Err(EngineError::Unsupported("vram")))
+    }
+
     /// Resolves once, when the engine's process is gone: the pid, the
     /// generation it was started under, and the death note. A restart makes a
     /// later call wait for the next process.

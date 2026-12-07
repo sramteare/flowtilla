@@ -899,6 +899,7 @@ fn pending_op(driver: &Driver, mark: usize) -> Option<(OpId, OpKind, ReplicaId)>
         | Effect::PersistRamNeeds
         | Effect::ReadRam
         | Effect::PidProbe { .. }
+        | Effect::ApplyVramReserve { .. }
         | Effect::Log { .. } => None,
     })
 }
@@ -1174,6 +1175,7 @@ fn a_cleanup_answering_busy_kills_nothing() {
             | Effect::PersistRamNeeds
             | Effect::ReadRam
             | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. }
             | Effect::Log { .. } => None,
         })
         .collect();
@@ -1248,6 +1250,7 @@ fn slot_rows(driver: &mut Driver) -> Vec<flowtilla_router::core::types::SlotTarg
             | Effect::PersistRamNeeds
             | Effect::ReadRam
             | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. }
             | Effect::Log { .. } => None,
         })
         .unwrap_or_default()

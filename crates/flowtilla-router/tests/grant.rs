@@ -124,6 +124,7 @@ fn op_of(effect: &Effect) -> Option<(ReplicaId, OpKind)> {
         | Effect::PersistRamNeeds
         | Effect::ReadRam
         | Effect::PidProbe { .. }
+        | Effect::ApplyVramReserve { .. }
         | Effect::Log { .. } => None,
     }
 }
@@ -143,6 +144,7 @@ fn grant_of(effect: &Effect) -> Option<(TurnId, ReplicaId)> {
         | Effect::PersistRamNeeds
         | Effect::ReadRam
         | Effect::PidProbe { .. }
+        | Effect::ApplyVramReserve { .. }
         | Effect::Log { .. } => None,
     }
 }
@@ -159,6 +161,7 @@ fn fails(effects: &[Effect]) -> Vec<(TurnId, Outcome)> {
             | Effect::PersistRamNeeds
             | Effect::ReadRam
             | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -178,7 +181,8 @@ fn log_of(effect: &Effect) -> Option<String> {
         | Effect::Kill { .. }
         | Effect::PersistRamNeeds
         | Effect::ReadRam
-        | Effect::PidProbe { .. } => None,
+        | Effect::PidProbe { .. }
+        | Effect::ApplyVramReserve { .. } => None,
     }
 }
 
@@ -754,6 +758,7 @@ fn a_swap_opening_on_a_parked_replica_carries_its_wake_credit() {
         | Effect::PersistRamNeeds
         | Effect::ReadRam
         | Effect::PidProbe { .. }
+        | Effect::ApplyVramReserve { .. }
         | Effect::Log { .. } => None,
     });
     assert_eq!(credit, Some(2048), "the load carries the wake credit");
