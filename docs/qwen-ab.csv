@@ -43,3 +43,4 @@ p1-F9,qwen4-35b-a3b,high,fix,366,3,~16,y,0,0,0,0,0,0,n,"F9 load turn; reused ent
 p1-MC4,qwen3.8-flash-next,default,integration,1703,~12,~30,y,0,0,1,0,0,0,n,"registry wiring + metrics; one write outside Core::handle (MEDIUM)"
 p1-MC4b,qwen3.8-flash-next,default,fix,140,1,~8,y,0,0,0,0,0,0,n,"one-writer fix + injectable wait; clean"
 p1-9b,qwen4-35b-a3b,high,port,732,14+18,~18,y,0,0,0,0,0,0,n,"drain + R3.7 seam; strengthened a 9a test; design departures documented"
+p1-MC3,qwen4-35b-a3b,high,integration,1087,4 new,~25,y,0,0,0,0,0,0,n,"RAM wiring; reported 3 follow-ups (RamShort type lost at F2, pack/flags unfilled, pool claim not returned on refuse)"
