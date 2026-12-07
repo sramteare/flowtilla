@@ -142,19 +142,9 @@ fn resident(driver: &mut Driver, name: &str, cards: Cards) -> (ModelId, ReplicaI
             cards,
         },
     );
-    driver.core_mut().models.insert(
-        model,
-        Model {
-            name: name.to_string(),
-            replicas: vec![replica],
-            pool: false,
-            placements: Vec::new(),
-            active: None,
-            external_sleep: false,
-            last_request_at: None,
-            sleep_refused_at: None,
-        },
-    );
+    let core = driver.core_mut();
+    core.models
+        .insert(model, Model::new(name.to_string(), vec![replica], Vec::new()));
     driver.core_mut().residents.push(model);
     driver.core_mut().current = Some(model);
     (model, replica)
@@ -196,22 +186,18 @@ fn hand_hold(driver: &mut Driver, cards: &[Card], holder: &str, state: HoldState
     let model = driver.core().next_model();
     let turn = driver.core().next_turn();
     let now = driver.now();
-    driver.core_mut().turns.insert(
-        turn,
-        Turn {
-            model,
-            kind: TurnKind::HoldTurn,
-            holds: false,
-            own_generation: false,
-            state: TurnState::Queued {
-                at: now,
-                deadline: now + QUEUE_DEADLINE,
-            },
-            error: None,
-            session: None,
-            prefix: String::new(),
-        },
-    );
+    let deadline = now + QUEUE_DEADLINE;
+    let held = Turn {
+        model,
+        kind: TurnKind::HoldTurn,
+        holds: false,
+        own_generation: false,
+        state: TurnState::Queued { at: now, deadline },
+        error: None,
+        session: None,
+        prefix: String::new(),
+    };
+    driver.core_mut().turns.insert(turn, held);
     driver.core_mut().queue.push_back(turn);
     driver.core_mut().holds.insert(
         id,
@@ -897,19 +883,9 @@ fn a_reserve_ends_the_picks_touching_its_cards() {
             cards: None,
         },
     );
-    driver.core_mut().models.insert(
-        c,
-        Model {
-            name: "C".to_string(),
-            replicas: vec![c_replica],
-            pool: false,
-            placements: vec![placement],
-            active: None,
-            external_sleep: false,
-            last_request_at: None,
-            sleep_refused_at: None,
-        },
-    );
+    let core = driver.core_mut();
+    core.models
+        .insert(c, Model::new("C".to_string(), vec![c_replica], vec![placement]));
     driver.core_mut().choice.insert(c, placement);
     let now = driver.now();
     let c_turn = driver.core().next_turn();

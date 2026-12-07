@@ -70,14 +70,9 @@ fn register_model(
     driver.core_mut().models.insert(
         model,
         Model {
-            name: name.to_string(),
-            replicas,
             pool,
-            placements,
             active,
-            external_sleep: false,
-            last_request_at: None,
-            sleep_refused_at: None,
+            ..Model::new(name.to_string(), replicas, placements)
         },
     );
 }

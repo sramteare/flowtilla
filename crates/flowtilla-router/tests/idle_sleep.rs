@@ -58,19 +58,10 @@ fn register(driver: &mut Driver, name: &str, pid: Option<u32>) -> ModelId {
         },
         None => ReplicaState::Cold,
     };
-    driver.core_mut().models.insert(
-        model,
-        Model {
-            last_request_at: None,
-            sleep_refused_at: None,
-            external_sleep: false,
-            active: None,
-            placements: Vec::new(),
-            pool: false,
-            replicas: vec![replica],
-            name: name.to_string(),
-        },
-    );
+    driver
+        .core_mut()
+        .models
+        .insert(model, Model::new(name.to_string(), vec![replica], Vec::new()));
     driver.core_mut().replicas.insert(
         replica,
         Replica {

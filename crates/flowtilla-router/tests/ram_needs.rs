@@ -84,14 +84,8 @@ fn model_with_placements(
     core.models.insert(
         model,
         Model {
-            name: name.to_string(),
-            pool: false,
-            replicas: vec![replica],
-            placements: ids.clone(),
             active: ids.first().copied(),
-            external_sleep: false,
-            last_request_at: None,
-            sleep_refused_at: None,
+            ..Model::new(name.to_string(), vec![replica], ids.clone())
         },
     );
     (model, replica, ids)

@@ -112,18 +112,8 @@ impl TestServer {
                     cards: Some(BTreeSet::from([u32::try_from(index).unwrap_or_default()])),
                 },
             );
-            core.models.insert(
-                model,
-                Model {
-                    name: (*name).to_string(),
-                    replicas: vec![replica],
-                    pool: false,
-                    placements: Vec::new(),
-                    active: None,
-                    external_sleep: false,
-                    last_request_at: None,
-                },
-            );
+            core.models
+                .insert(model, Model::new((*name).to_string(), vec![replica], Vec::new()));
             core.residents.push(model);
             core.current = Some(model);
             entries.push((model, (*name).to_string()));

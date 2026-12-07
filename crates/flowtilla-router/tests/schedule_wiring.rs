@@ -69,19 +69,8 @@ fn placed(driver: &mut Driver, name: &str, cards: &[&[u32]]) -> (ModelId, Replic
             placement
         })
         .collect();
-    core.models.insert(
-        model,
-        Model {
-            name: name.to_string(),
-            replicas: vec![replica],
-            pool: false,
-            placements: placements.clone(),
-            active: None,
-            external_sleep: false,
-            last_request_at: None,
-            sleep_refused_at: None,
-        },
-    );
+    core.models
+        .insert(model, Model::new(name.to_string(), vec![replica], placements.clone()));
     (model, replica, placements)
 }
 

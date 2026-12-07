@@ -34,18 +34,7 @@ pub fn registered_model(
     replicas: Vec<ReplicaId>,
     placements: Vec<PlacementId>,
 ) -> ModelId {
-    core.models.insert(
-        model,
-        Model {
-            name: name.to_string(),
-            replicas,
-            pool: false,
-            placements,
-            active: None,
-            external_sleep: false,
-            last_request_at: None,
-            sleep_refused_at: None,
-        },
-    );
+    core.models
+        .insert(model, Model::new(name.to_string(), replicas, placements));
     model
 }

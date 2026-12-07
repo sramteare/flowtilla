@@ -41,19 +41,10 @@ fn driver() -> Driver {
 fn register(driver: &mut Driver, name: &str) -> (ModelId, ReplicaId) {
     let model = driver.core_mut().next_model();
     let replica = driver.core_mut().next_replica();
-    driver.core_mut().models.insert(
-        model,
-        Model {
-            active: None,
-            external_sleep: false,
-            last_request_at: None,
-            sleep_refused_at: None,
-            name: name.to_string(),
-            placements: Vec::new(),
-            pool: false,
-            replicas: vec![replica],
-        },
-    );
+    driver
+        .core_mut()
+        .models
+        .insert(model, Model::new(name.to_string(), vec![replica], Vec::new()));
     driver.core_mut().replicas.insert(
         replica,
         Replica {
