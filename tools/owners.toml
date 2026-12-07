@@ -474,3 +474,62 @@ why = "the check harness and gate tools (check.sh, the fixtures, the version pin
 glob = "tools/*-layers.toml"
 owner = "integrator"
 why = "the layer tables, including the api/server tables C5 adds: only the integrator edits them (plan §8a G5); more specific than tools/*.toml"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/shaping.rs"
+owner = "LA7"
+why = "the home of Service.py's generation logic (stop strings, answer room, thinking budget and wrap-up, thinking-loop guard), named by P0a"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/shaping/**"
+owner = "LA7"
+why = "LA7's submodules if shaping grows into a directory"
+
+# --- Lane task tests and module roots (2026-12-07, ready queue) ---
+# Module roots (`mod` lines) are shared by several lane tasks: integrator-owned;
+# a worker lists its one-line `mod x;` additions in its hand-over as approved hooks.
+
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt.rs"
+owner = "integrator"
+why = "module root shared by LA1-LA4 (mod lines only)"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/mod.rs"
+owner = "integrator"
+why = "module root shared by LA1-LA4 (mod lines only)"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/openai_child.rs"
+owner = "integrator"
+why = "module root shared by LB1-LB4 (mod lines only)"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/openai_child/mod.rs"
+owner = "integrator"
+why = "module root shared by LB1-LB4 (mod lines only)"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_la1*.rs"
+owner = "LA1"
+why = "LA1's tests: pyfmt, wire codec, sampling keys against tests/data/basalt"
+
+[[own]]
+glob = "crates/flowtilla-models/tests/qwen4_la5*.rs"
+owner = "LA5"
+why = "LA5's tests: BPE tokenizer, encoding, dialect, parser against tests/data/qwen4"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/mock_la6*.rs"
+owner = "LA6"
+why = "LA6's tests: the Rust mock engine against the Python MockEngine streams"
+
+[[own]]
+glob = "crates/flowtilla-models/tests/byte_tok_la6*.rs"
+owner = "LA6"
+why = "LA6's tests: the Jinja subset and the byte tokenizer"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/openai_child_lb3*.rs"
+owner = "LB3"
+why = "LB3's tests: forwarding and SSE to Delta, cancel, error map against tests/fake_openai"

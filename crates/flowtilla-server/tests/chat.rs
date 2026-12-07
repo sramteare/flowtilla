@@ -25,7 +25,7 @@ use flowtilla_engine::backend::{
 use flowtilla_engine::capabilities::Capabilities;
 use flowtilla_engine::fake::FakeBackend;
 use flowtilla_engine::fake_api::Gate;
-use flowtilla_engine::generate::{GenRequest, GenStream, Lease as EngineLease};
+use flowtilla_engine::generate::{GenRequest, GenStream, Lease as EngineLease, Prompt};
 use flowtilla_engine::outcome::EngineResult;
 use flowtilla_router::actor::ReplicaBackend;
 use flowtilla_server::testing::{fake_backend, TestServer};
@@ -1108,7 +1108,9 @@ impl Backend for PromptSpy {
         request: GenRequest,
     ) -> impl Future<Output = EngineResult<GenStream>> + Send {
         if let Ok(mut got) = self.prompts.lock() {
-            got.push(request.prompt.clone());
+            if let Prompt::Text(text) = &request.input {
+                got.push(text.clone());
+            }
         }
         self.inner.generate(lease, request)
     }

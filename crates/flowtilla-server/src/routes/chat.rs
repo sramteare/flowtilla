@@ -53,13 +53,14 @@ use super::body::{
 };
 use super::gates::api_gates;
 use super::{await_name, Shared};
+use crate::security;
 
-/// The body cap of a chat request: the Python's `shared.max_payload`
-/// (`serve/server.py` 620-622, `--max-payload-mib`, whose default is 256). Not
-/// the control cap - a chat body carries the whole conversation.
+/// The default body cap of a chat request and the bound of an answer body
+/// read: the Python's `shared.max_payload` (`serve/server.py` 620-622,
+/// `--max-payload-mib`, whose default is 256). The request's own cap is
+/// `ServerConfig::max_payload`, which starts at this figure; not the control
+/// cap - a chat body carries the whole conversation.
 const CHAT_BODY_MAX: usize = 256 << 20;
-/// The cap as the 413 names it (`serve/handler.py` 116-117 `_size_text`).
-const CHAT_SIZE_TEXT: &str = "256 MiB";
 /// How long a stream may go without progress before the request is taken as
 /// gone: the Python's 60 s socket timeout (`serve/server.py`), which cuts a
 /// client whose connection died without a close.
@@ -144,7 +145,7 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool), Response> {
     api_gates(shared, &path, &parts.headers)?;
     let headers = header_pairs(&parts.headers);
     let req = Request::from_parts(parts, body);
-    let fields = json_chat_body(req).await?;
+    let fields = json_chat_body(req, shared.cfg.max_payload).await?;
     // Python reads `stream` as truthiness, not as a strict bool:
     // `serve/handler.py` 1053 `bool(req.get("stream"))` and 1061
     // `if not req.get("stream")` make `1`, `"true"`, even `"false"` and a
@@ -314,10 +315,7 @@ async fn start_generation_inner(
         replica: replica.0,
         generation: generation.0,
     };
-    let request = GenRequest {
-        prompt: prompt_of(messages),
-        max_new,
-    };
+    let request = GenRequest::text(prompt_of(messages), max_new);
     let stream = match tokio::time::timeout(shared.cfg.control_wait, engine.backend.generate_op(lease, request)).await {
         Ok(Ok(stream)) => stream,
         // The engine refused the lease or is not up: `flowtilla-api`'s one
@@ -365,8 +363,12 @@ fn status_of(code: u16) -> StatusCode {
 /// the same three answers (`serve/handler.py` 279-296, 963-991) - and under
 /// the Python's socket deadline too ([`HTTP_BODY_S`]), the bound this route's
 /// last unbounded await was missing (design §3.1: "every await is bounded").
-async fn json_chat_body(req: Request) -> Result<serde_json::Map<String, Value>, Response> {
-    let body = chat_body_bytes(req, CHAT_BODY_MAX, HTTP_BODY_S).await?;
+///
+/// The cap is the configured one (`ServerConfig::max_payload`, the Python's
+/// `shared.max_payload`, `serve/server.py` 643-645), so the 413 names the
+/// cap the server actually runs under.
+async fn json_chat_body(req: Request, cap: usize) -> Result<serde_json::Map<String, Value>, Response> {
+    let body = chat_body_bytes(req, cap, HTTP_BODY_S).await?;
     if body.is_empty() {
         return Ok(serde_json::Map::new());
     }
@@ -390,11 +392,51 @@ async fn json_chat_body(req: Request) -> Result<serde_json::Map<String, Value>, 
 /// 413, and a body that stops arriving answers the `BadBody` 408 with its own
 /// words and closes the connection as `close_connection = True` does.
 ///
+/// Before a byte is read the Python's length rules run (`serve/handler.py`
+/// 279-296 `_body`): a chunked request is decoded as its bytes arrive (the
+/// cap counts them as they come, 269-271), and a plain request whose
+/// announced `Content-Length` is above the cap is the 413 at once (289-292),
+/// so a huge one is never read. A body hyper itself could not read is the 400
+/// of 244-296, in the Python's own sentence.
+///
 /// `pub` for the in-crate tests: `mod chat` is crate-private, so the
 /// integration tests cannot reach this seam, and the everyday run cannot
 /// stand for the real 60 s - the ignored
 /// `a_stalled_chat_body_answers_408` runs that full-clock scenario.
 pub async fn chat_body_bytes(req: Request, cap: usize, idle: Duration) -> Result<Bytes, Response> {
+    // `serve/handler.py` 215-218 `_chunked`: the last token of
+    // `Transfer-Encoding` decides, and chunked wins over a `Content-Length`
+    // (RFC 9112).
+    let chunked = req
+        .headers()
+        .get(header::TRANSFER_ENCODING)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|te| {
+            te.split(',')
+                .next_back()
+                .is_some_and(|last| last.trim().eq_ignore_ascii_case("chunked"))
+        });
+    if !chunked {
+        // `serve/handler.py` 283-292: the announced length is checked before
+        // a byte is read. A length hyper itself cannot parse never reaches
+        // here - hyper refuses the request with its own 400 first.
+        if let Some(announced) = req
+            .headers()
+            .get(header::CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|text| text.trim().parse::<usize>().ok())
+        {
+            if announced > cap {
+                return Err(json_response(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    &err_body(
+                        "invalid_request_error",
+                        &format!("the request body is larger than {}", security::size_text(cap)),
+                    ),
+                ));
+            }
+        }
+    }
     let mut stream = req.into_body().into_data_stream();
     let mut parts: Vec<Bytes> = Vec::new();
     let mut total = 0_usize;
@@ -409,27 +451,41 @@ pub async fn chat_body_bytes(req: Request, cap: usize, idle: Duration) -> Result
                 return Ok(Bytes::from(whole));
             }
             Ok(Ok(Some(chunk))) => chunk,
-            // A body hyper itself could not read (a chunked body cut short):
-            // the answer this route's `to_bytes` error arm gave it before.
-            Ok(Err(_)) => return Err(body_too_large()),
+            // A body hyper itself could not read (`serve/handler.py`
+            // 244-296): a malformed chunked body, or a `Content-Length` body
+            // that ended before its bytes arrived - the 400 with the Python's
+            // own sentence, not the cap's 413.
+            Ok(Err(_)) => {
+                return Err(json_response(
+                    StatusCode::BAD_REQUEST,
+                    &err_body(
+                        "invalid_request_error",
+                        if chunked {
+                            "malformed chunked request body"
+                        } else {
+                            "the request body ended before Content-Length bytes arrived"
+                        },
+                    ),
+                ))
+            }
         };
         total += chunk.len();
         if total > cap {
-            return Err(body_too_large());
+            return Err(body_too_large(cap));
         }
         parts.push(chunk);
     }
 }
 
 /// The body cap's 413 with the cap as the Python names it (`serve/handler.py`
-/// 116-117 `_size_text`): the sentence always names the chat cap, because this
-/// reader exists for the chat route alone.
-fn body_too_large() -> Response {
+/// 116-117 `_size_text`): the sentence names the cap the server actually runs
+/// under, as the `Content-Length` pre-check above does.
+fn body_too_large(cap: usize) -> Response {
     json_response(
         StatusCode::PAYLOAD_TOO_LARGE,
         &err_body(
             "invalid_request_error",
-            &format!("the request body is larger than {CHAT_SIZE_TEXT}"),
+            &format!("the request body is larger than {}", security::size_text(cap)),
         ),
     )
 }
@@ -653,11 +709,11 @@ async fn collect_response(answer: Answer, mut guard: TurnGuard) -> Response {
                 lost = true;
                 break;
             }
-            Ok(Some(GenEvent::Token(text))) => {
-                content.push_str(&text);
+            Ok(Some(GenEvent::Delta(delta))) => {
+                content.push_str(&delta.content);
                 tokens += 1;
             }
-            Ok(Some(GenEvent::Done { finish_reason })) => {
+            Ok(Some(GenEvent::Done { finish_reason, .. })) => {
                 finish = finish_reason;
                 break;
             }
@@ -844,11 +900,17 @@ async fn stream_driver(
                     let _ = send_frame(&tx, DONE_FRAME).await;
                     false
                 }
-                Ok(Some(GenEvent::Token(text))) => {
-                    let frame = chunk(&id, &model, created, &format!("{{\"content\": {}}}", q(&text)), "null");
+                Ok(Some(GenEvent::Delta(delta))) => {
+                    let frame = chunk(
+                        &id,
+                        &model,
+                        created,
+                        &format!("{{\"content\": {}}}", q(&delta.content)),
+                        "null",
+                    );
                     send_frame(&tx, &frame).await
                 }
-                Ok(Some(GenEvent::Done { finish_reason })) => {
+                Ok(Some(GenEvent::Done { finish_reason, .. })) => {
                     let last = chunk(&id, &model, created, "{}", &q(openai_finish(finish_reason)));
                     let _ = send_frame(&tx, &last).await;
                     let _ = send_frame(&tx, DONE_FRAME).await;
@@ -1129,10 +1191,10 @@ mod tests {
     #[tokio::test]
     async fn a_body_over_the_cap_keeps_the_413() {
         let req = Request::new(Body::from_stream(stream::iter(vec![
-            Ok::<_, std::io::Error>(Bytes::from(vec![b'x'; 64])),
+            Ok::<_, std::io::Error>(Bytes::from(vec![b'x'; 1 << 20])),
             Ok(Bytes::from(vec![b'x'; 8])),
         ])));
-        let Err(answer) = chat_body_bytes(req, 64, Duration::from_secs(5)).await else {
+        let Err(answer) = chat_body_bytes(req, 1 << 20, Duration::from_secs(5)).await else {
             panic!("the cap must refuse");
         };
         assert_eq!(answer.status(), StatusCode::PAYLOAD_TOO_LARGE);
@@ -1141,7 +1203,7 @@ mod tests {
             .expect("the body reads");
         assert_eq!(
             String::from_utf8_lossy(&bytes),
-            "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"the request body is larger than 256 MiB\"}}"
+            "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"the request body is larger than 1 MiB\"}}"
         );
     }
 

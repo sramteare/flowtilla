@@ -1,0 +1,38 @@
+//! The home of `Service.py`'s generation logic (P0a names it; task LA7 ports
+//! it, `docs/plan.md` §6 rows P0a and LA7).
+//!
+//! What lives here is the shaping of a reply between the engine's raw token
+//! stream and the API layer's translation: the stop strings that cut the
+//! answer, the answer room a thinking reply keeps, the thinking budget and
+//! its wrap-up, and the thinking-loop guard. It is engine-neutral on purpose:
+//! every one of these rules acts on the reply's text and the request's
+//! [`GenRequest`](crate::generate::GenRequest), never on how the tokens
+//! arrived - Basalt's wire session, the generic OpenAI-HTTP child and the mock
+//! all feed the same shaping, and the Python's own `Service.run` loop
+//! (`serve/service.py`) is one loop over every engine kind for the same
+//! reason. The dialect's output parser (which splits a reply into thinking,
+//! answer and tool-call spans) is `flowtilla-models`' and lands with LA5;
+//! this module drives it, it does not own it.
+//!
+//! The Python lines LA7 ports (`serve/service.py`, the live tree
+//! `basalt-live-main` 0db0a4faa):
+//!
+//! - **stop strings**: the answer cut at the first one and the held tail
+//!   released only when it is not a stop (`Service.run`'s `stops` handling,
+//!   L1709-1721 and L2328-2337; a stop string does not span a tool call or
+//!   thinking, L1721);
+//! - **answer room**: `answer_reserve` (L355-364) - a thinking reply's cap
+//!   keeps `max(512, cap // 4)` tokens for the answer, at most half the cap,
+//!   and a cap below `ANSWER_ROOM_MIN_CAP` (32, L65) is left as it is;
+//! - **thinking budget and wrap-up**: `reasoning_budget` (L321-341),
+//!   `wrap_up_cost`/`wrap_up_fits`/`answer_budget` (L367-397), the wrap-up
+//!   text `REASONING_WRAP_UP` (L61) and the wrap the run loop writes when the
+//!   budget is reached (L2010-2032: the engine stops soon, the overshoot is
+//!   not re-read through the prompt path);
+//! - **thinking-loop guard**: `thinking_loop_tokens` (L253, default 256) -
+//!   one token repeated that often in the thinking ends it with the repeated-
+//!   token wrap (`run_id`/`run_n`, L1860, L1999-2155).
+//!
+//! No code yet: P0a freezes the interface and names the home; LA7 lands the
+//! logic with the Python behaviours as Rust tests, each citing its Python
+//! lines.

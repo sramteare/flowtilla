@@ -10,3 +10,4 @@ pub mod fake;
 pub mod fake_api;
 pub mod generate;
 pub mod outcome;
+pub mod shaping;
