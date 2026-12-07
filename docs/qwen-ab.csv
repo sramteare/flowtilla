@@ -97,3 +97,4 @@ p1-flaky2,qwen3.8-flash-next,high,flaky,~260,4,~12,y,0,0,0,0,0,0,n,"helpers to t
 p1-a10,qwen4-35b-a3b,high,feature,~360,40,~45+25,y,0,1,0,0,0,0,n,"Backend::vram + ApplyVramReserve held until Resident; round 2 added the sleep-wake re-apply (reported gap) and dropped stale pending reserves"
 p1-lintreason,qwen3.8-flash-next,high,gate,~90,1,~5,y,0,0,0,0,0,0,n,"key=value skip, reason used; 3 fixtures crash before; plant caught"
 p2-p0a,qwen4-35b-a3b,high,interface,~780,15,~70,y,0,0,0,0,0,0,n,"round 1 as designed; no KillRequested (argued from Python); openai_finish arm deviation required; 13 fake tests, plant 3 fail"
+p2-p0b,qwen4-35b-a3b,high,interface,~330,5,~40+10,y,0,0,0,0,0,0,n,"schema as designed + 8th refusal (unknown backend); vision is a mode (Python checked); round 2 profiles as a list"
