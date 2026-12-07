@@ -51,7 +51,13 @@ schedule = ["core", "bounds", "choice", "ram"]
 # (R1.6/R1.9/R4.3). Those are the only feature-module edges the scheduler needs.
 choice = ["core", "bounds"]
 placements = ["core", "bounds"]
-holds = ["core", "bounds"]
+holds = ["core", "bounds", "holds"]
+# `holds` split into submodules (task 9a, the file grew past 400 lines); a
+# submodule reaches the core, the bounds and its siblings, and nothing else.
+"holds::booking" = ["core", "bounds", "holds"]
+"holds::release" = ["core", "holds"]
+"holds::reply" = ["core", "bounds", "holds"]
+"holds::state" = ["core", "holds"]
 # Task 10a (plan §6): `ram` is the core half of the RAM guard and `ram_store`
 # its pure text/table half; the guard merges into and warns about the ledger
 # through it, which is the whole reason the pair exists.
