@@ -326,6 +326,17 @@ pub struct Core {
     /// not an outside job's. Kept while the replica's process is alive - a Parked
     /// or Asleep engine included - and cleared when it exits, so the card choice
     /// reads a sidecar and a sleeping engine as the router's own.
+    ///
+    /// One meaning is carried by an EMPTY tree rather than by a missing entry: a
+    /// replica that is `Resident` with a turn still running on it, whose process
+    /// has been observed gone, is "exited, not yet ended" - `RunningTurnNotResident`
+    /// keeps it `Resident` until its last turn leaves, so the registry cannot drop
+    /// the entry and leave the books saying the engine is up. An empty tree says
+    /// "this replica has no process"; a missing one says nothing at all, which is
+    /// also what a replica this core never started looks like.
+    /// `schedule::grant::engine_lives` is the one reading of it, and
+    /// `schedule::fail::end_corpse` takes the entry back out when it ends the
+    /// replica.
     pub pids: BTreeMap<ReplicaId, Vec<u32>>,
     /// Every placement, keyed by its id (R1.7, S6).
     pub placements: BTreeMap<PlacementId, Placement>,

@@ -168,11 +168,39 @@ fn load_running(core: &Core, model: ModelId) -> bool {
     })
 }
 
+/// Whether `replica`'s engine has a process (rule R1.2): the tree the registry
+/// keeps in `Core::pids` while the process is alive - parked and asleep engines
+/// included - and the empty mark `crate::placements::on_process_exited` puts back
+/// when the `Event::ProcessExited` that names it retires the tree. An empty tree
+/// is an engine with nothing running under it, whatever state the books call it;
+/// a replica with no tree at all was never started by this core, and there is
+/// nothing there to read. The Python asks the engine on every request
+/// (`serve/service.py` L266-267, L446: `engine.alive()` before it serves and
+/// restarts when it is not); this is the Core's answer to the same question, read
+/// off the one book that says what is alive rather than off a state a death
+/// report could not move.
+///
+/// It lives here and not in the `schedule` root because the root already reaches
+/// this module (`admit`, `grant_batch`) and the layer table gives
+/// `schedule::grant` no edge back to it - a cycle the module-cycle check refuses.
+/// `schedule`'s own readers of it are `restartable_head` and the leave path's
+/// corpse test, and they reach it through this import.
+pub(crate) fn engine_lives(core: &Core, replica: ReplicaId) -> bool {
+    core.pids.get(&replica).is_none_or(|tree| !tree.is_empty())
+}
+
 /// The engine a grant goes to (T7, P1): the model's first one that is resident,
 /// with the generation it is at, so the grant never names a stale one. A
 /// generation turn of a pool goes where P2 says instead (rule P2), and every
 /// other turn - a preload, a hold's drain, a request with no generation of its
 /// own - keeps the primary, as T7 requires.
+///
+/// "Resident" means an engine with a process: a replica whose tree has left
+/// `Core::pids` is a corpse the books still call `Resident` because a turn was
+/// running when it died (the review's A-H2), and granting to it answers every
+/// later request `EngineDied` for ever instead of letting the pass restart the
+/// model (`serve/service.py` L266-267, L446). `engine_lives` is the reading; the
+/// corpse itself is moved by `super::fail::end_corpse` when its last turn leaves.
 fn grantable_replica(
     core: &Core,
     model: ModelId,
@@ -184,7 +212,7 @@ fn grantable_replica(
     if own_generation && pool::is_pool(core, model) {
         if let Some(replica) = pool::pick(core, model, session, prefix) {
             let state = &core.replicas.get(&replica)?.state;
-            if matches!(state, ReplicaState::Resident { .. }) {
+            if matches!(state, ReplicaState::Resident { .. }) && engine_lives(core, replica) {
                 if let Some(generation) = replica_generation(state) {
                     return Some((replica, generation));
                 }
@@ -193,7 +221,7 @@ fn grantable_replica(
     }
     entry.replicas.iter().find_map(|replica| {
         let state = &core.replicas.get(replica)?.state;
-        if !matches!(state, ReplicaState::Resident { .. }) {
+        if !matches!(state, ReplicaState::Resident { .. }) || !engine_lives(core, *replica) {
             return None;
         }
         Some((*replica, replica_generation(state)?))

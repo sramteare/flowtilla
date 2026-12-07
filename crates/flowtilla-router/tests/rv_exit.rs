@@ -40,7 +40,9 @@ use flowtilla_engine::fake_api::Gate;
 use flowtilla_router::actor::{Hooks, KillHook, ReplicaBackend, Router};
 use flowtilla_router::bounds::OP_DEADLINE;
 use flowtilla_router::core::state::{Config, Core};
-use flowtilla_router::core::types::{Event, ModelId, OpKind, OpResult, ReplicaId, ReplicaState, TurnState};
+use flowtilla_router::core::types::{
+    Event, Join, ModelId, OpKind, OpResult, ReplicaId, ReplicaState, TurnId, TurnState,
+};
 use flowtilla_router::driver::Driver;
 
 mod common;
@@ -110,27 +112,18 @@ fn a_stuck_replica_whose_process_exited_goes_cold_and_the_next_request_restarts_
 }
 
 /// A-H2: a resident whose engine dies while a request runs keeps the state a
-/// running turn needs (`RunningTurnNotResident`) - and once that turn is over it
-/// leaves `Resident`, so the next request restarts the engine instead of being
-/// granted to the corpse and answered `EngineDied` forever.
-///
-/// Confirmed by this test and left ignored, not fixed: the move it asks for has
-/// no hook inside the files this review may edit. `RunningTurnNotResident`
-/// (`core/invariants.rs`) keeps the replica `Resident` while the turn runs, and
-/// the only place that sees the last running turn leave is `schedule`'s leave
-/// (`on_leave` / `on_request_ended`, `schedule.rs`), which is where the move to
-/// `Cold` would have to be made; the two readers that would then have to stop
-/// granting to a corpse are `grantable_replica` (`schedule/grant.rs`) and
-/// `restartable_head` (`schedule.rs`), and both match any `Resident { .. }`. A
-/// death marker on the replica - `Resident { pid: None, .. }`, which
-/// `placements::load_engine` already reads as open - moves none of the three, so
-/// it is no fix. Run with `--run-ignored ignored-only` once the hook lands.
-#[ignore = "A-H2 owes its move to schedule.rs's turn-end and schedule/grant.rs's grant, outside the editable files"]
+/// running turn needs (`RunningTurnNotResident`) - and once that turn is over the
+/// corpse is ended through the one owner of ends, so the next request restarts
+/// the engine instead of being granted to it and answered `EngineDied` forever.
 #[test]
 fn an_engine_that_dies_under_a_running_turn_is_cold_once_the_turn_ends() {
     let mut d = Driver::new(Config::default());
     let (a, ra) = resident_with_pid(&mut d, "a", 4243);
     let generation = resident_generation(d.core(), ra);
+    // The registry's book says the engine is up (rule R1.2: `Event::Spawned` is
+    // what puts a tree in `Core::pids`), so the death report has an entry to mark
+    // "exited, not yet ended" on.
+    d.core_mut().pids.insert(ra, vec![4243]);
 
     // The request is granted and running on the engine that is about to die.
     let running = d.join(a);
@@ -175,6 +168,176 @@ fn an_engine_that_dies_under_a_running_turn_is_cold_once_the_turn_ends() {
         matches!(d.core().replicas[&ra].state, ReplicaState::Resident { .. }),
         "the engine is up again"
     );
+    d.assert_invariants();
+}
+
+/// A replica that is up on `pid` (T12): resident, and the registry's book says
+/// so. Rule R1.2 is what puts a tree in `Core::pids` - `Event::Spawned` - and a
+/// fixture that leaves it out is a replica this core never started, which
+/// `schedule::engine_lives` has nothing to read.
+fn up(driver: &mut Driver, replica: ReplicaId, pid: u32) {
+    let generation = driver.core_mut().next_generation();
+    driver.core_mut().replicas.get_mut(&replica).expect("the engine").state = ReplicaState::Resident {
+        placement: None,
+        generation,
+        pid: Some(pid),
+        draining: None,
+        drain_deadline: None,
+    };
+    driver.core_mut().pids.insert(replica, vec![pid]);
+}
+
+/// A pool of `count` engines, each on its own card, all up (P1): the fixture
+/// `PoolRouting.make_router` builds, resident and current so a request is granted
+/// at once.
+fn pool_of(driver: &mut Driver, name: &str, count: usize) -> (ModelId, Vec<ReplicaId>) {
+    let model = driver.core().next_model();
+    let replicas: Vec<ReplicaId> = (0..count)
+        .map(|index| {
+            let card = u32::try_from(index).expect("a small card");
+            cold_replica(driver.core_mut(), model, cards(&[card]))
+        })
+        .collect();
+    registered_model(driver.core_mut(), name, model, replicas.clone(), Vec::new());
+    driver.core_mut().models.get_mut(&model).expect("the model").pool = true;
+    driver.core_mut().residents.push(model);
+    driver.core_mut().current = Some(model);
+    (model, replicas)
+}
+
+/// The replica a granted turn runs on.
+fn running_on_of(d: &Driver, turn: TurnId) -> ReplicaId {
+    let TurnState::Running { replica, .. } = d.core().turns[&turn].state else {
+        panic!("turn {turn:?} is not running: {:?}", d.core().turns[&turn].state);
+    };
+    replica
+}
+
+/// A-H2 in a pool: R1 dies while R2 serves. The dead engine is not granted to -
+/// the sibling takes the request - and once R1's own turn is off it, R1 is ended
+/// rather than left `Resident` for every later request to be granted to and
+/// answered `EngineDied` (`serve/service.py` L266-267, L446: the Python asks
+/// `engine.alive()` on every request and restarts when it is not).
+#[test]
+fn a_pool_engine_that_dies_while_its_sibling_serves_is_not_granted_and_goes_cold() {
+    let mut d = Driver::new(Config::default());
+    let (a, engines) = pool_of(&mut d, "A", 2);
+    let (r1, r2) = (engines[0], engines[1]);
+    up(&mut d, r1, 4242);
+    up(&mut d, r2, 4343);
+    let generation = resident_generation(d.core(), r1);
+
+    let first = d.join(a);
+    assert_eq!(running_on_of(&d, first), r1, "the pool's first engine serves it");
+
+    // The engine the request runs on dies under it: the mark goes on the book and
+    // the state the invariant needs stays.
+    d.step(Event::ProcessExited { pid: 4242, generation });
+    d.assert_invariants();
+    assert!(
+        matches!(d.core().replicas[&r1].state, ReplicaState::Resident { .. }),
+        "the running turn keeps it Resident: {:?}",
+        d.core().replicas[&r1].state
+    );
+
+    // So the next request goes to the sibling that is up, not to the corpse.
+    let second = d.join(a);
+    assert_eq!(running_on_of(&d, second), r2, "the sibling serves it, not the corpse");
+    d.assert_invariants();
+
+    // And once the dead engine's own turn is off it, it is ended - while the
+    // sibling that is up goes on serving.
+    d.step(Event::RequestEnded {
+        turn: first,
+        replica: r1,
+        generation,
+    });
+    d.assert_invariants();
+    assert_eq!(
+        d.core().replicas[&r1].state,
+        ReplicaState::Cold,
+        "the corpse is ended once its own last turn is off it"
+    );
+    assert!(
+        matches!(d.core().replicas[&r2].state, ReplicaState::Resident { .. }),
+        "the sibling that is up goes on serving: {:?}",
+        d.core().replicas[&r2].state
+    );
+}
+
+/// A request that asks for a generation of its own (T7, P2), which is what makes a
+/// pool's grant go through `pool::pick` - the least in-flight engine - instead of
+/// the model's primary, so a test can put a turn on either engine of a pool.
+fn join_generation(d: &mut Driver, model: ModelId) -> TurnId {
+    let turn = d.core_mut().next_turn();
+    d.step(Event::Join(Join {
+        turn,
+        model,
+        holds: true,
+        own_generation: true,
+        session: None,
+        prefix: String::new(),
+    }));
+    turn
+}
+
+/// A-H2 at its root, in a pool: R1 has no turn of its own and dies while R2
+/// serves. The death report decides per REPLICA and not per model, so R1 is ended
+/// on the report itself - not on some later leave of a turn it never had, which is
+/// what a model's running count would have it wait for - and R2 goes on serving.
+#[test]
+fn a_pool_engine_that_dies_with_no_turn_of_its_own_is_cold_at_once() {
+    let mut d = Driver::new(Config::default());
+    let (a, engines) = pool_of(&mut d, "A", 2);
+    let (r1, r2) = (engines[0], engines[1]);
+    up(&mut d, r1, 4242);
+    up(&mut d, r2, 4343);
+    let generation = resident_generation(d.core(), r1);
+
+    // One request on each engine: P2's least-in-flight pick puts the first on the
+    // primary and the second on the sibling.
+    let first = join_generation(&mut d, a);
+    assert_eq!(running_on_of(&d, first), r1, "P2's first goes to the primary");
+    let second = join_generation(&mut d, a);
+    assert_eq!(running_on_of(&d, second), r2, "P2's second goes to the sibling");
+
+    // R1's own turn is off it, so R1 is idle while R2 serves.
+    d.step(Event::RequestEnded {
+        turn: first,
+        replica: r1,
+        generation,
+    });
+    d.assert_invariants();
+
+    // R1 dies with nothing of its own running: the report ends it at once.
+    d.step(Event::ProcessExited { pid: 4242, generation });
+    d.assert_invariants();
+    assert_eq!(
+        d.core().replicas[&r1].state,
+        ReplicaState::Cold,
+        "R1 has no turn of its own, so its own death report ends it"
+    );
+    assert!(
+        !d.core().pids.contains_key(&r1),
+        "and the registry's entry went with it: {:?}",
+        d.core().pids
+    );
+    assert!(
+        matches!(d.core().turns[&second].state, TurnState::Running { .. }),
+        "R2's request is untouched by R1's death: {:?}",
+        d.core().turns[&second].state
+    );
+    assert_eq!(d.core().residents, vec![a], "the model stays resident (F7)");
+    assert_eq!(d.core().current, Some(a), "and current (F7)");
+
+    // And the model still serves, on the engine that is up.
+    d.step(Event::RequestEnded {
+        turn: second,
+        replica: r2,
+        generation: resident_generation(d.core(), r2),
+    });
+    let next = d.join(a);
+    assert_eq!(running_on_of(&d, next), r2, "the engine that is up serves it");
     d.assert_invariants();
 }
 
