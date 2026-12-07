@@ -900,12 +900,7 @@ impl Actor {
         let cards = entry
             .and_then(|replica| replica.cards.clone())
             .map_or_else(Vec::new, |cards| cards.into_iter().collect());
-        LaunchSpec {
-            model: name.clone(),
-            model_path: name,
-            cards,
-            flags: Vec::new(),
-        }
+        LaunchSpec::new(name.clone(), name).with_cards(cards)
     }
 
     /// The free MiB per card a wake of this replica may use (rule R3.3): the
