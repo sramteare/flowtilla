@@ -272,12 +272,7 @@ impl TestServer {
     /// A short `String` when an engine refused its start.
     pub async fn raise(&self) -> Result<(), String> {
         for (name, backend, generation) in &self.engines {
-            let spec = LaunchSpec {
-                model: name.clone(),
-                model_path: format!("/packs/{name}.basalt"),
-                cards: Vec::new(),
-                flags: Vec::new(),
-            };
+            let spec = LaunchSpec::new(name.clone(), format!("/packs/{name}.basalt"));
             let report: SpawnReport = Box::new(|_spawned: Spawned| {});
             let started = Arc::clone(backend)
                 .start_op(spec, EngineGeneration(generation.0), report)
