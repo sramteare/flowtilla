@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use flowtilla_router::core::state::{Config, Core, Model, Placement, Replica};
 use flowtilla_router::core::types::{
-    Card, CardRow, Cards, Effect, Event, HoldId, ModelId, Need, OpKind, PlacementId, Release, ReplicaId, ReplicaState,
-    Reply, Reserve, ReserveAnswer, TurnId, TurnState, Views,
+    Card, CardRow, Cards, Effect, Event, HoldId, ModelId, Need, OpId, OpKind, OpResult, Outcome, PlacementId, Release,
+    ReplicaId, ReplicaState, Reply, Reserve, ReserveAnswer, TurnId, TurnState, Unload, Views,
 };
 use flowtilla_router::driver::Driver;
 
@@ -323,3 +323,135 @@ pub fn reserved_by(driver: &Driver, card: Card) -> Option<String> {
 
 /// The answer window of R2.5 as a clock jump.
 pub const WINDOW: Duration = flowtilla_router::bounds::HOLD_ANSWER_S;
+
+// ------------------------------------------------ the 15c sweep fixtures ----
+//
+// The load-path shapes the parity sweep needs over and over: a resident engine
+// on a pid the test names, a cold model, the model's primary, and the four
+// readings of an effect list (the op of a kind it started, the unload's answer,
+// the turns it granted, the turns it failed).
+
+/// A model whose engine is `Resident` on the process `pid`, `current` and
+/// resident (T12): what a finished load leaves behind, on the pid the test
+/// names to the actor.
+pub fn resident_with_pid(driver: &mut Driver, name: &str, pid: u32) -> (ModelId, ReplicaId) {
+    let (model, replica) = resident(driver, name, None);
+    if let Some(entry) = driver.core_mut().replicas.get_mut(&replica) {
+        if let ReplicaState::Resident { pid: standing, .. } = &mut entry.state {
+            *standing = Some(pid);
+        }
+    }
+    (model, replica)
+}
+
+/// A registered model with one cold engine and no placements (T12, P1): what
+/// start-up leaves a model that has not loaded.
+pub fn cold_model(driver: &mut Driver, name: &str) -> ModelId {
+    let model = driver.core().next_model();
+    let replica = cold_replica(driver.core_mut(), model, None);
+    registered_model(driver.core_mut(), name, model, vec![replica], Vec::new())
+}
+
+/// The model's first engine, its primary (P1).
+pub fn primary(driver: &Driver, model: ModelId) -> ReplicaId {
+    driver
+        .core()
+        .models
+        .get(&model)
+        .expect("the model")
+        .replicas
+        .first()
+        .copied()
+        .expect("the model has an engine")
+}
+
+/// The last `StartOp` of `kind` among `effects`, or `None` where none stands.
+pub fn started_op_of(effects: &[Effect], kind: OpKind) -> Option<OpId> {
+    effects.iter().rev().find_map(|effect| match effect {
+        Effect::StartOp { op, kind: started, .. } if *started == kind => Some(*op),
+        Effect::Reply(_)
+        | Effect::StartOp { .. }
+        | Effect::Kill { .. }
+        | Effect::PersistRamNeeds
+        | Effect::ReadRam
+        | Effect::Log { .. } => None,
+    })
+}
+
+/// The answer of the (one) `Reply::Unloaded` among the effects (F10).
+pub fn unload_result(effects: &[Effect]) -> Option<OpResult> {
+    effects.iter().find_map(|effect| match effect {
+        Effect::Reply(Reply::Unloaded { result, .. }) => Some(result.clone()),
+        Effect::Reply(_)
+        | Effect::StartOp { .. }
+        | Effect::Kill { .. }
+        | Effect::PersistRamNeeds
+        | Effect::ReadRam
+        | Effect::Log { .. } => None,
+    })
+}
+
+/// The turns the effects granted, in order (T10).
+pub fn granted(effects: &[Effect]) -> Vec<TurnId> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Reply(Reply::Granted { turn, .. }) => Some(*turn),
+            Effect::Reply(_)
+            | Effect::StartOp { .. }
+            | Effect::Kill { .. }
+            | Effect::PersistRamNeeds
+            | Effect::ReadRam
+            | Effect::Log { .. } => None,
+        })
+        .collect()
+}
+
+/// The turns the effects failed, as (turn, error), in order (T10, F4).
+pub fn failed_turns(effects: &[Effect]) -> Vec<(TurnId, Outcome)> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Reply(Reply::Failed { turn, error }) => Some((*turn, error.clone())),
+            Effect::Reply(_)
+            | Effect::StartOp { .. }
+            | Effect::Kill { .. }
+            | Effect::PersistRamNeeds
+            | Effect::ReadRam
+            | Effect::Log { .. } => None,
+        })
+        .collect()
+}
+
+/// The pids the effects would kill, in order (T12, F11).
+pub fn killed(effects: &[Effect]) -> Vec<u32> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Kill { pid } => Some(*pid),
+            Effect::Reply(_)
+            | Effect::StartOp { .. }
+            | Effect::PersistRamNeeds
+            | Effect::ReadRam
+            | Effect::Log { .. } => None,
+        })
+        .collect()
+}
+
+/// A start that exited before its READY line, as the actor reports it.
+pub fn exited_before_ready() -> Outcome {
+    Outcome::EngineDied {
+        message: "the engine exited before it was ready".to_string(),
+    }
+}
+
+/// The `/unload` command of a model: every replica of it, no idle bound (F10).
+#[must_use]
+pub fn unload_of(model: ModelId) -> Unload {
+    Unload {
+        model,
+        replica: None,
+        idle_for: None,
+        started_at: None,
+    }
+}
