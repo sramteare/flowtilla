@@ -78,6 +78,44 @@ PLANTS = [
         b"    if err.kind() == ErrorKind::InvalidOperation {",
         ["jinja_la6 other_invalid_operations_are_template_errors"],
     ),
+    # (f) PySeq::render falls back to minijinja's Display (the default Seq
+    # render, minijinja's own debug list): `~` and `|join` print `["low"]`
+    # where Python gives `['low']`.
+    (
+        "pyseq_renders_with_minijinja_display",
+        b"""    fn render(self: &Arc<Self>, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&py_repr(&Value::from_dyn_object(Arc::clone(self))))
+    }
+}
+
+/// The environment formatter""",
+        b"""    fn render(self: &Arc<Self>, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut dbg = f.debug_list();
+        for value in &self.0 {
+            dbg.entry(value);
+        }
+        dbg.finish()
+    }
+}
+
+/// The environment formatter""",
+        [
+            "jinja_la6 concat_prints_a_list_with_python_str",
+            "jinja_la6 join_prints_containers_with_python_str",
+            "jinja_la6 chat_template_refuses_a_list_reasoning_effort_like_python",
+            "jinja_la6 template_corpus",
+        ],
+    ),
+    # (g) tojson does not refuse undefined (the run-6 behaviour): write_json
+    # quietly writes `null` where Python raises `TypeError: Object of type
+    # Undefined is not JSON serializable`.
+    (
+        "tojson_writes_undefined_as_null",
+        b"""    assert_json_defined(value)?;
+    let mut out = String::new();""",
+        b"    let mut out = String::new();",
+        ["jinja_la6 tojson_refuses_undefined_like_python"],
+    ),
 ]
 
 

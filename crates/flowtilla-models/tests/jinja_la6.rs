@@ -128,6 +128,75 @@ fn str_prints_like_python() {
 }
 
 #[test]
+fn concat_prints_a_list_with_python_str() {
+    // Python (reference environment, `{{ "x " ~ v }}` with `v = ["low"]`): `x ['low']` —
+    // `~` stringifies with `str()`, not minijinja's own list repr (`["low"]`).
+    let mut kwargs = Map::new();
+    kwargs.insert("v".to_string(), json!(["low"]));
+    let got = render_str(r#"{{ "x " ~ v }}"#, &kwargs).unwrap();
+    assert_eq!(got, "x ['low']");
+}
+
+#[test]
+fn concat_prints_a_map_with_python_str() {
+    // Python (reference environment, `{{ "x " ~ v }}` with `v = {"a": 1, "b": [True, None,
+    // 1.5, "q'"]}`): `x {'a': 1, 'b': [True, None, 1.5, "q'"]}` — the key order kept.
+    let mut kwargs = Map::new();
+    kwargs.insert("v".to_string(), json!({"a": 1, "b": [true, null, 1.5, "q'"]}));
+    let got = render_str(r#"{{ "x " ~ v }}"#, &kwargs).unwrap();
+    assert_eq!(got, "x {'a': 1, 'b': [True, None, 1.5, \"q'\"]}");
+}
+
+#[test]
+fn join_prints_containers_with_python_str() {
+    // Python (reference environment, `{{ v|join(",") }}` with `v = [["a"], {"k": "v"}]`):
+    // `['a'],{'k': 'v'}`.
+    let mut kwargs = Map::new();
+    kwargs.insert("v".to_string(), json!([["a"], {"k": "v"}]));
+    let got = render_str(r#"{{ v|join(",") }}"#, &kwargs).unwrap();
+    assert_eq!(got, "['a'],{'k': 'v'}");
+}
+
+#[test]
+fn chat_template_refuses_a_list_reasoning_effort_like_python() {
+    // Python (the real `serve/chat_template.jinja`, `reasoning_effort = ["low"]`):
+    // `TemplateRequestError: Unexpected reasoning effort ['low']. Supported types are
+    // xhigh (default), medium, and low.`
+    let source = fs::read_to_string(Path::new(DATA).join("chat_template.jinja")).unwrap();
+    let mut kwargs = Map::new();
+    kwargs.insert("reasoning_effort".to_string(), json!(["low"]));
+    let result =
+        ChatTemplate::new(&source)
+            .unwrap()
+            .render(&json!([{"role": "user", "content": "hi"}]), None, true, &kwargs);
+    match result {
+        Err(TemplateError::Request(msg)) => assert_eq!(
+            msg,
+            "Unexpected reasoning effort ['low']. Supported types are xhigh (default), medium, and low."
+        ),
+        Err(TemplateError::Template(msg)) => panic!("expected a Request error, got Template({msg:?})"),
+        Ok(got) => panic!("expected an error, got Ok({:?})", window(&got, 0)),
+    }
+}
+
+#[test]
+fn tojson_refuses_undefined_like_python() {
+    // Python: both raise `TypeError: Object of type Undefined is not JSON serializable` —
+    // a plain template error, from the value itself or from anything nested in it.
+    for source in ["{{ x|tojson }}", "{{ [x]|tojson }}"] {
+        match render_str(source, &Map::new()) {
+            Err(TemplateError::Template(msg)) => {
+                assert!(msg.contains("not JSON serializable"), "{source} -> {msg:?}");
+            }
+            Err(TemplateError::Request(msg)) => {
+                panic!("expected a Template error for {source:?}, got Request({msg:?})");
+            }
+            Ok(got) => panic!("expected an error for {source:?}, got Ok({got:?})"),
+        }
+    }
+}
+
+#[test]
 fn tojson_is_python_json_dumps() {
     // Python (reference environment, `{{ d | tojson }}|{{ s | tojson }}`):
     //   {"n": 1e-05, "deep": {"s": "café", "b": true, "z": null}, "l": ["<b>", "&", "'"]}|"<b>&'</b>"

@@ -107,6 +107,19 @@ async fn cancel_stops_the_stream() {
     assert_eq!(drain(rx).await, Vec::<u32>::new());
 }
 
+/// python: `t5c 72 []` — the same cancel after the first token with delay 0:
+/// the generator is pulled, so the `next()` after a cancel returns without a
+/// token and the drain sees nothing more.
+#[tokio::test]
+async fn cancel_at_zero_delay_sends_no_further_token() {
+    let eng = engine(&["Hi"], MockOptions::default());
+    let state = GenState::new();
+    let mut rx = eng.generate(vec![1, 2, 3], 20, Sampling::default(), Arc::clone(&state));
+    assert_eq!(rx.recv().await, Some(72));
+    state.cancel();
+    assert_eq!(drain(rx).await, Vec::<u32>::new());
+}
+
 /// python: `t6 [([1], {}), ([2, 2], {'temperature': 0.5}), ([3, 3, 3], {})] [3, 3, 3]`
 #[tokio::test]
 async fn requests_and_last_prompt_record_arrival_order() {

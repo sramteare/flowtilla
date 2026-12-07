@@ -58,7 +58,8 @@ PLANTS = [
         ["batch_two_caps_concurrency_and_admits_fifo"],
     ),
     # (d) cancel is not checked between tokens: a cancelled stream keeps
-    # sending. Both loop checks go: the pre-delay one and the send-boundary one.
+    # sending. All three checks go: the pre-delay one, the pre-reserve one and
+    # the post-reserve one.
     (
         "no_cancel_check_between_tokens",
         b"""        for &token in script.iter().take(max_new) {
@@ -68,25 +69,54 @@ PLANTS = [
             if !self.delay.is_zero() {
                 tokio::time::sleep(self.delay).await;
             }
-            // The send stands where Python's `yield` does: a cancel that lands
-            // during the delay must stop the stream before the token goes out,
-            // as it would before the generator's next step.
+            // The send stands where Python's `yield` does: Python's generator
+            // hands a token only when the consumer pulls, so a cancel that
+            // lands after the previous token (mock.py:78-81) is seen by the
+            // next `next()`, which returns without one. Reserve the slot
+            // first, look at the cancel flag once the reserve comes back, and
+            // only then hand the token over: a cancel during a blocked send
+            // stops the stream before the token goes out, never after it.
             if state.cancelled() {
                 return;
             }
-            if tx.send(token).await.is_err() {
+            let Ok(permit) = tx.reserve().await else {
+                return;
+            };
+            if state.cancelled() {
                 return;
             }
+            permit.send(token);
         }""",
         b"""        for &token in script.iter().take(max_new) {
             if !self.delay.is_zero() {
                 tokio::time::sleep(self.delay).await;
             }
-            if tx.send(token).await.is_err() {
+            let Ok(permit) = tx.reserve().await else {
+                return;
+            };
+            permit.send(token);
+        }""",
+        [
+            "cancel_stops_the_stream",
+            "cancel_at_zero_delay_sends_no_further_token",
+        ],
+    ),
+    # (e) the send is not preceded by the reserve (the run-6 shape): the
+    # producer blocks in `tx.send` with the token already in hand, so a cancel
+    # that lands while it waits still lets that one token out.
+    (
+        "send_without_reserve",
+        b"""            let Ok(permit) = tx.reserve().await else {
+                return;
+            };
+            if state.cancelled() {
                 return;
             }
-        }""",
-        ["cancel_stops_the_stream"],
+            permit.send(token);""",
+        b"""            if tx.send(token).await.is_err() {
+                return;
+            }""",
+        ["cancel_at_zero_delay_sends_no_further_token"],
     ),
 ]
 

@@ -321,15 +321,23 @@ impl MockEngine {
             if !self.delay.is_zero() {
                 tokio::time::sleep(self.delay).await;
             }
-            // The send stands where Python's `yield` does: a cancel that lands
-            // during the delay must stop the stream before the token goes out,
-            // as it would before the generator's next step.
+            // The send stands where Python's `yield` does: Python's generator
+            // hands a token only when the consumer pulls, so a cancel that
+            // lands after the previous token (mock.py:78-81) is seen by the
+            // next `next()`, which returns without one. Reserve the slot
+            // first, look at the cancel flag once the reserve comes back, and
+            // only then hand the token over: a cancel during a blocked send
+            // stops the stream before the token goes out, never after it.
             if state.cancelled() {
                 return;
             }
-            if tx.send(token).await.is_err() {
+            let Ok(permit) = tx.reserve().await else {
+                return;
+            };
+            if state.cancelled() {
                 return;
             }
+            permit.send(token);
         }
     }
 }

@@ -9,7 +9,7 @@
 //! `add_generation_prompt` appears), so it is out of scope (LA6 brief, item 7).
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 use std::sync::Arc;
 
 use minijinja::value::{DynObject, Enumerator, Kwargs, Object, ObjectExt, ObjectRepr, Rest, Value, ValueKind};
@@ -151,7 +151,7 @@ fn to_minijinja(value: &serde_json::Value) -> Value {
             }
         }
         serde_json::Value::String(s) => Value::from(s.as_str()),
-        serde_json::Value::Array(items) => Value::from(items.iter().map(to_minijinja).collect::<Vec<Value>>()),
+        serde_json::Value::Array(items) => Value::from_object(PySeq(items.iter().map(to_minijinja).collect())),
         serde_json::Value::Object(map) => Value::from_object(PyMap(
             map.iter()
                 .map(|(key, item)| (key.clone(), to_minijinja(item)))
@@ -193,6 +193,44 @@ impl Object for PyMap {
 
     fn enumerator_len(self: &Arc<Self>) -> Option<usize> {
         Some(self.0.len())
+    }
+
+    /// minijinja's `~` and `{{ }}`-outside-the-formatter stringification print an object through
+    /// `Display`, which for an object calls [`Object::render`]. The default map repr is minijinja's
+    /// own `{"a": 1}`; Python's `str({"a": 1})` is `{'a': 1}`, so `render` writes [`py_repr`].
+    fn render(self: &Arc<Self>, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&py_repr(&Value::from_dyn_object(Arc::clone(self))))
+    }
+}
+
+/// A JSON array: a `Vec`-backed seq object so it can override [`Object::render`] to print Python's
+/// `str()` of a list (minijinja's built-in seq object prints its own repr, e.g. `["low"]` where
+/// Python gives `['low']`). Iteration, indexing, `length`, `loop`, `|first`/`|last`, slicing and
+/// `in` all come from `ObjectRepr::Seq` plus the enumerator below.
+#[derive(Debug)]
+struct PySeq(Vec<Value>);
+
+impl Object for PySeq {
+    fn repr(self: &Arc<Self>) -> ObjectRepr {
+        ObjectRepr::Seq
+    }
+
+    fn get_value(self: &Arc<Self>, key: &Value) -> Option<Value> {
+        // Negative indexes are normalized to positive ones by minijinja before `get_value`
+        // is called for a `Seq` object, so the key here is a plain index.
+        self.0.get(usize::try_from(key.clone()).ok()?).cloned()
+    }
+
+    fn enumerate(self: &Arc<Self>) -> Enumerator {
+        Enumerator::Values(self.0.clone())
+    }
+
+    fn enumerator_len(self: &Arc<Self>) -> Option<usize> {
+        Some(self.0.len())
+    }
+
+    fn render(self: &Arc<Self>, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&py_repr(&Value::from_dyn_object(Arc::clone(self))))
     }
 }
 
@@ -383,9 +421,37 @@ fn tojson_filter(value: &Value, args: Rest<Value>, mut kwargs: Kwargs) -> Result
         key_sep,
         sort_keys,
     };
+    assert_json_defined(value)?;
     let mut out = String::new();
     write_json(&mut out, value, &opts, 0);
     Ok(out)
+}
+
+/// The refusal Python's `json.dumps` makes at an undefined value — `TypeError: Object of type
+/// Undefined is not JSON serializable`, from the value itself or anything nested in it — as the
+/// plain template error it is (never a `TemplateRequestError`).
+fn assert_json_defined(value: &Value) -> Result<(), Error> {
+    let kind = value.kind();
+    if kind == ValueKind::Undefined {
+        return Err(Error::new(
+            ErrorKind::InvalidOperation,
+            "Object of type Undefined is not JSON serializable",
+        ));
+    }
+    if kind == ValueKind::Seq || kind == ValueKind::Iterable {
+        if let Ok(items) = value.try_iter() {
+            for item in items {
+                assert_json_defined(&item)?;
+            }
+        }
+    } else if kind == ValueKind::Map {
+        if let Some(pairs) = value.as_object().and_then(DynObject::try_iter_pairs) {
+            for (_key, item) in pairs {
+                assert_json_defined(&item)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn option_arg(args: &[Value], index: usize, kwargs: &mut Kwargs, name: &str) -> Result<Option<Value>, Error> {
