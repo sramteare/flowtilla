@@ -52,3 +52,4 @@ LOW review findings that did not block a commit. Newest first.
 - DeepSeek LOWs not taken: chat stream truthiness/404 shape are in p1-ds-chat2; holds L (reads answer without reaping, 50 ms window); core L1 (busy park re-issued at once instead of every 100 ms).
 - holds LOW: the UNVERIFIABLE_START sentinel is permanent (pid_liveness only updates start 0; the beat skips the sentinel): one failed read leaves the hold never re-read, so a reused pid is missed. Re-probe sentinel holds on the holder beat.
 - holds LOW: a pid booking whose 1 s answer window runs out before the reading stands 202 pending and step_ten (card errors, picks) and the held/clash/stuck re-checks never run (PID_PROBE_WAIT 500 ms makes it unlikely).
+- ram room: a ram::room -> park edge in tools/router-layers.toml would let book_evict call park/evict.rs's booking instead of writing the two steps out (ds-ram round 1 note; LOW)
