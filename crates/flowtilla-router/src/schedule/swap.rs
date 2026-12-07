@@ -22,6 +22,7 @@ use crate::core::types::{
 };
 use crate::ram;
 use crate::schedule::coresident;
+use crate::schedule::pool;
 use crate::schedule::vram;
 
 /// An old's `Unload` answered (S1 step 5, `serve/router.py` L1485-1488): the
@@ -55,7 +56,7 @@ pub(crate) fn ended_old(
         // F10's finally runs whatever the engine said: a claimed unload is
         // answered, so a handler waiting on the command is never left hanging.
         if let Some(model) = core.replicas.get(&replica).map(|entry| entry.model) {
-            answer_unload(core, op, model, result, effects);
+            answer_unload(core, op, model, result, true, effects);
         }
         return;
     }
@@ -69,15 +70,21 @@ pub(crate) fn ended_old(
     let Some(model) = core.replicas.get(&replica).map(|entry| entry.model) else {
         return;
     };
-    // T12 / S1 step 5: it is out now, and `current` is the last resident left.
-    core.residents.retain(|kept| *kept != model);
-    core.current = core.residents.last().copied();
+    // T12 / S1 step 5: it is out now, and `current` is the last resident left. A
+    // pool is out only when every one of its replicas is (P1, P3's finally): an
+    // idle unload of one replica leaves the pool a resident while another replica
+    // serves, and a swap ends a pool's old one replica at a time.
+    if pool::all_down(core, model) {
+        core.residents.retain(|kept| *kept != model);
+        core.current = core.residents.last().copied();
+    }
     // F10's finally: an unload the core claimed is answered here, and its claim is
-    // cleared whatever the engine said (`serve/router.py` L860-869). A swap's own
-    // move-on is [`hand_back`]'s, which the worker pass runs once per event on
-    // either path - the ending this function folds and the park in
-    // `crate::park::old`.
-    answer_unload(core, op, model, result, effects);
+    // cleared whatever the engine said (`serve/router.py` L860-869). A pool's
+    // claim outlives one replica's answer (P3), so `last` says whether this was
+    // its last. A swap's own move-on is [`hand_back`]'s, which the worker pass runs
+    // once per event on either path - the ending this function folds and the park
+    // in `crate::park::old`.
+    answer_unload(core, op, model, result, pool::all_down(core, model), effects);
 }
 
 /// F10's end of an unload the core claimed (rule F10, `serve/router.py`
@@ -90,9 +97,16 @@ fn answer_unload(
     op: OpId,
     model: ModelId,
     result: &Result<OpResult, Outcome>,
+    last: bool,
     effects: &mut Vec<Effect>,
 ) {
     if core.unloading != Some(model) {
+        return;
+    }
+    if !last {
+        // P3: a pool is claimed once and its replicas are answered one at a time,
+        // so the claim stands until the last of them has. A failure ends the
+        // claim at once, as the Python's `finally` runs whatever the engine said.
         return;
     }
     core.unloading = None;
@@ -123,40 +137,24 @@ fn answer_unload(
     }
 }
 
-/// Open the ending of a resident the core is unloading (rule F10): the op joins
-/// the table with its deadline, the replica moves to the state that carries it and
-/// the `StartOp` goes out with it. A replica whose state cannot carry an ending is
-/// answered "not loaded" at once and the claim is cleared.
+/// Open the ending of one replica the core is unloading (rules F10, P3): the op
+/// joins the table with its deadline and the replica moves to the state that
+/// carries it. `None` where the replica's state cannot carry an ending, which the
+/// caller reads as "nothing to end" and the Python answers "not loaded".
 ///
-/// The command's answer goes out in **this** event, ahead of the `StartOp`: the
-/// actor closes a turn-less command's channel when the event ends
-/// (`actor::core_task`'s `ReplyOwner::None` arm), and the Python's `svc.unload()`
-/// is synchronous where the Core's ending is an op. So the command is answered with
-/// the outcome it was accepted for and the engine's own answer folds into the books
-/// when it lands ([`answer_unload`]) - the way E1's sleep control answers `Asleep`
-/// before its transition runs (`crate::sleep::control`).
-pub(crate) fn open_unload(core: &mut Core, replica: ReplicaId, model: ModelId, now: Instant) -> Vec<Effect> {
+/// The command's answer is **not** here: a pool's unload ends every replica with
+/// one claim and one answer (P3), so [`super::on_unload`] pushes the
+/// `Reply::Unloaded` ahead of the `StartOp`s itself. The actor closes a turn-less
+/// command's channel when the event ends (`actor::core_task`'s `ReplyOwner::None`
+/// arm) and the Python's `svc.unload()` is synchronous where the Core's ending is
+/// an op, so the command is answered with the outcome it was accepted for and the
+/// engine's own answer folds into the books when it lands ([`answer_unload`]) - the
+/// way E1's sleep control answers `Asleep` before its transition runs
+/// (`crate::sleep::control`).
+pub(crate) fn open_unload_of(core: &mut Core, replica: ReplicaId, now: Instant) -> Option<OpId> {
     let op = core.next_op();
     open_op(core, replica, op, OpKind::Unload, now);
-    if !core.ops.contains_key(&op) {
-        core.unloading = None;
-        return vec![Effect::Reply(Reply::Unloaded {
-            model,
-            result: OpResult::NotLoaded,
-        })];
-    }
-    vec![
-        Effect::Reply(Reply::Unloaded {
-            model,
-            result: OpResult::Done,
-        }),
-        Effect::StartOp {
-            op,
-            replica,
-            kind: OpKind::Unload,
-            credit_mib: 0,
-        },
-    ]
+    core.ops.contains_key(&op).then_some(op)
 }
 
 /// S1 steps 5-7's end, the one owner of it (rule S1, `serve/router.py`
@@ -172,6 +170,10 @@ pub(crate) fn open_unload(core: &mut Core, replica: ReplicaId, model: ModelId, n
 /// other (`tools/router-layers.toml`: no `park -> schedule` edge).
 pub(crate) fn hand_back(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) {
     let Some(old) = out_old(core) else {
+        // P1 / S1 step 5: a pool's old ends one replica at a time, so the next
+        // one's ending opens on the pass that follows the answer - there is no old
+        // to hand back yet.
+        open_next_ending(core, now, effects);
         return;
     };
     core.residents.retain(|kept| *kept != old);
@@ -179,11 +181,34 @@ pub(crate) fn hand_back(core: &mut Core, now: Instant, effects: &mut Vec<Effect>
     advance_swap(core, now, effects);
 }
 
+/// Open the ending of the next replica of a pool old that is still up (P1, S1
+/// step 5's per-replica loop), or `None` where no old is mid-ending.
+///
+/// A replica that already carries an op is left alone: the pass runs once per
+/// event and the ending it opened is still running.
+fn open_next_ending(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) {
+    let Some(old) = core.swap.as_ref().and_then(|swap| {
+        swap.olds.iter().copied().find(|old| {
+            core.residents.contains(old)
+                && pool::next_loaded(core, *old).is_some()
+                && !pool::unloading(core, *old).into_iter().any(|replica| {
+                    core.replicas
+                        .get(&replica)
+                        .is_some_and(|entry| replica_carries_op(&entry.state))
+                })
+        })
+    }) else {
+        return;
+    };
+    open_ending(core, old, now, effects);
+}
+
 /// The swap's old that is out: one that is no longer a resident - its engine ended
 /// - or one whose engine is parked in the books (S1 step 5's end on the park path).
 fn out_old(core: &Core) -> Option<ModelId> {
     core.swap.as_ref()?.olds.iter().copied().find(|old| {
         !core.residents.contains(old)
+            || pool::all_down(core, *old)
             || core
                 .models
                 .get(old)
@@ -227,7 +252,7 @@ fn next_old(core: &Core) -> Option<ModelId> {
         .olds
         .iter()
         .copied()
-        .find(|old| core.residents.contains(old) && first_replica(core, *old).is_some())
+        .find(|old| core.residents.contains(old) && pool::next_loaded(core, *old).is_some())
 }
 
 /// Open the ending of one old (S1 step 5): its first engine's `Unload` joins the
@@ -235,7 +260,9 @@ fn next_old(core: &Core) -> Option<ModelId> {
 /// engine is ended without a wake, so the state that carries it is the same one
 /// a resident's is ([`opening_state`]).
 fn open_ending(core: &mut Core, old: ModelId, now: Instant, effects: &mut Vec<Effect>) {
-    let Some(replica) = first_replica(core, old) else {
+    // P1 / S1 step 5: a pool's old ends one replica at a time, in pool order, so
+    // the next one whose engine is still up is the one this ending runs on.
+    let Some(replica) = pool::next_loaded(core, old) else {
         return;
     };
     if let Some(op) = open_parking(core, replica, now, effects) {
@@ -295,7 +322,9 @@ fn start_loading(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) {
     let Some(target) = core.swap.as_ref().map(|swap| swap.target) else {
         return;
     };
-    let Some(replica) = first_replica(core, target) else {
+    // P1 / S1 step 7: a pool's replicas load one at a time, in pool order, and
+    // [`finish_swap`] starts the next one on each answer.
+    let Some(replica) = pool::next_loading(core, target).or_else(|| first_replica(core, target)) else {
         return;
     };
     let Some(op) = core.replicas.get(&replica).and_then(|entry| replica_op(&entry.state)) else {
@@ -304,12 +333,29 @@ fn start_loading(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) {
         settle_resident(core, target);
         return;
     };
+    start_load_on(core, target, replica, op, now, effects);
+}
+
+/// Start one replica's claimed load (S1 step 7): the `StartOp` goes out with the
+/// wake credit it earns, the record's op follows it, and the VRAM gate holds the
+/// start back where the free VRAM is not there yet.
+///
+/// P1 / S1 step 7: a pool's replicas load one at a time, and [`finish_swap`] calls
+/// this for the next one on every answer but the last.
+fn start_load_on(
+    core: &mut Core,
+    model: ModelId,
+    replica: ReplicaId,
+    op: OpId,
+    now: Instant,
+    effects: &mut Vec<Effect>,
+) {
     let kind = core.ops.get(&op).map_or(OpKind::Load, |record| record.kind);
     let credit_mib = wake_credit(core, replica, kind);
     if let Some(swap) = core.swap.as_mut() {
         swap.op = Some(op);
     }
-    if kind == OpKind::Load && !vram::gate(core, target, replica, op, credit_mib, now, effects) {
+    if kind == OpKind::Load && !vram::gate(core, model, replica, op, credit_mib, now, effects) {
         return;
     }
     effects.push(Effect::StartOp {
@@ -447,7 +493,7 @@ pub(crate) fn load_answered(
             core.errors.remove(&model);
             core.boot_error.remove(&model);
             core.restarts.remove(&replica);
-            finish_swap(core, op, replica, model);
+            finish_swap(core, op, replica, model, now, effects);
             effects.extend(measured);
         }
         // R1.9: a failed load ends the pick. F1's error record (`errors`) and the
@@ -477,7 +523,7 @@ pub(crate) fn load_answered(
 /// that made it load (T8).
 ///
 /// Rule T13 step 9, `docs/design-rules-scheduling.md` §1.
-fn finish_swap(core: &mut Core, op: OpId, replica: ReplicaId, model: ModelId) {
+fn finish_swap(core: &mut Core, op: OpId, replica: ReplicaId, model: ModelId, now: Instant, effects: &mut Vec<Effect>) {
     core.ops.remove(&op);
     // The engine's own pid first, then its sidecars (rule R1.2 `_own_pids`): the
     // books hold the tree `Event::Spawned` brought and the state names the one
@@ -495,6 +541,14 @@ fn finish_swap(core: &mut Core, op: OpId, replica: ReplicaId, model: ModelId) {
             draining: None,
             drain_deadline: None,
         };
+    }
+    // S1 step 7 with a pool (P1): the next replica's weights load starts now, and
+    // the swap - `residents`, `current`, the count - finishes with the last one.
+    if let Some(next) = pool::next_loading(core, model) {
+        if let Some(op) = core.replicas.get(&next).and_then(|entry| replica_op(&entry.state)) {
+            start_load_on(core, model, next, op, now, effects);
+            return;
+        }
     }
     settle_resident(core, model);
 }
@@ -632,9 +686,9 @@ pub(crate) fn start_swap(core: &mut Core, head: ModelId, now: Instant, effects: 
         swap.op = Some(op);
     }
     effects.extend(parked);
-    if has_olds {
-        claim_load(core, head, now);
-    }
+    // S1 step 3 runs on every swap, with olds or not: the target's replicas are
+    // all marked loading before the first `StartOp` goes out (P1).
+    claim_load(core, head, now);
 }
 
 /// Claim the target's first replica for the swap's load (S1 step 3: the new
@@ -644,18 +698,15 @@ pub(crate) fn start_swap(core: &mut Core, head: ModelId, now: Instant, effects: 
 /// effect goes with the phase that runs the load ([`start_loading`], S1 step 7),
 /// and a replica that already carries an op needs no claim.
 fn claim_load(core: &mut Core, target: ModelId, now: Instant) {
-    let Some(replica) = first_replica(core, target) else {
-        return;
-    };
-    if core
-        .replicas
-        .get(&replica)
-        .is_some_and(|entry| replica_carries_op(&entry.state))
-    {
-        return;
+    // S1 step 3 claims every replica of the target, not only the primary (P1):
+    // `loading = True` is set on each before the olds end, and the load itself
+    // runs one at a time ([`start_loading`], [`finish_swap`]). A replica that
+    // already carries an op - the first of them, whose `StartOp` the opening effect
+    // carries - needs no claim.
+    for replica in pool::unclaimed(core, target) {
+        let op = core.next_op();
+        open_op(core, replica, op, OpKind::Load, now);
     }
-    let op = core.next_op();
-    open_op(core, replica, op, OpKind::Load, now);
 }
 
 /// The wake credit a `Load` carries (`docs/design.md` §4.2 #6, R4.6 step 3):
@@ -781,8 +832,8 @@ fn opening_state(state: &ReplicaState, op: OpId, kind: OpKind, generation: Gener
 ///
 /// A replica whose state cannot carry the kind keeps its state and no op is
 /// registered, so nothing is asked of the actor for it: the swap's phases run
-/// the per-replica op selection for the primary ([`open_ending`] and
-/// [`start_loading`], S1 steps 5-7), and a pool's other replicas are task 5d's.
+/// the per-replica op selection over every replica of a pool ([`open_ending`],
+/// [`start_loading`] and [`finish_swap`], S1 steps 3, 5 and 7; rule P1).
 fn open_op(core: &mut Core, replica: ReplicaId, op: OpId, kind: OpKind, now: Instant) {
     // The generation the op starts under: the replica's own where it has one,
     // a fresh one where it has none (design.md §4.1: generations are never

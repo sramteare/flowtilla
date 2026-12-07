@@ -20,22 +20,26 @@
 //! option on (T4, T5), the batch of the residents' turns a pass serves (T9), the
 //! worker pass's own co-resident steps (T13 steps 5-6) and the model that loads
 //! beside the residents (T14) - all of which [`coresident`] reads and this root
-//! decides with. The pool's replica choice (P2) and the failed-load batch (F4)
-//! belong to tasks 5d-5e and are stubbed below.
+//! decides with. Task 5d owns the pools: [`pool`] holds the replica choice (P2),
+//! the per-replica lists the swap's phases and the unload walk read (P1) and the
+//! idle unload of one replica (P3), which this root's `on_unload` and
+//! `on_preload` (F8) call.
 //!
 //! The file grew past the 400-line mark, so it is split by concern (task M-B2
 //! item 5, a move only - no behaviour changed): this root keeps the entry points
 //! `crate::core::dispatch` calls and the worker pass that decides between them;
 //! [`grant`] holds the turn and the grant rule (T1-T9), [`coresident`] the
 //! co-resident reads - the admission (T4-T6), the olds (S5) and the load beside
-//! (T14) - [`swap`] the swap's phases (S1, S2) and the state an op carries, and
-//! [`fail`] the failure of a swap op and of a batch (S1's exception path, F4). A
-//! submodule reaches the core, the bounds and its siblings, and never back up
-//! into this root, so the module graph stays acyclic.
+//! (T14) - [`swap`] the swap's phases (S1, S2) and the state an op carries,
+//! [`pool`] the pools (P1, P2, P3) and [`fail`] the failure of a swap op and of a
+//! batch (S1's exception path, F4). A submodule reaches the core, the bounds and
+//! its siblings, and never back up into this root, so the module graph stays
+//! acyclic.
 
 mod coresident;
 mod fail;
 mod grant;
+mod pool;
 mod swap;
 mod vram;
 
@@ -47,13 +51,14 @@ use crate::core::state::{Core, Tombstone};
 use crate::core::transitions::{replica_generation, replica_pid};
 use crate::core::types::{
     Effect, Generation, HoldId, HoldState, Join, ModelId, OpId, OpKind, OpResult, Outcome, Preload, ReplicaId,
-    ReplicaState, Reply, TurnId, TurnKind, TurnState, Unload,
+    ReplicaState, Reply, SwapPhase, Turn, TurnId, TurnKind, TurnState, Unload,
 };
 
 use coresident::{load_beside, olds, waiting_before};
 use fail::{fail_batch, fail_head, fail_swap, worker_error};
 use grant::{admit, admit_residents, grant, grant_batch, refused, turn_of};
-use swap::{ended_old, load_answered, open_unload, restart_load, start_swap};
+use pool::{is_pool, loaded_beside, unload_targets, unloading as unloading_replicas};
+use swap::{ended_old, load_answered, open_unload_of, restart_load, start_swap};
 
 /// The message the Python raises for a turn refused during a stop (T2 step 1,
 /// F11): `EngineDied("the server is stopping")`, `serve/router.py` L709-710.
@@ -236,9 +241,14 @@ pub fn on_unsubmitted(core: &mut Core, turn: TurnId, now: Instant) -> Vec<Effect
 /// control is held, otherwise it joins the queue with `holds = false` and the
 /// worker pass loads it.
 ///
-/// Owned by task 5d (`docs/plan.md` §6). The whole [`Preload`] comes in: its
-/// turn id is the one the handler's reply will name (`docs/design.md` §3.2).
-pub fn on_preload(core: &mut Core, _preload: Preload, _now: Instant) -> Vec<Effect> {
+/// Rule F8, `docs/design-rules-scheduling.md` §4 (`Router.preload`,
+/// `serve/router.py` L723-730). The turn is a [`TurnKind::Preload`] of its own:
+/// it holds nothing once granted, so `running` and `running_by` do not move for
+/// it, and it takes its place in the queue like any other turn - which is what
+/// makes a request that arrives during the load go with the batch (T8). F8 does
+/// not check `stopping`, and the server preloads the first entry at start-up
+/// (`serve/server.py` L800).
+pub fn on_preload(core: &mut Core, preload: Preload, now: Instant) -> Vec<Effect> {
     // E2 / F8: the sleep gate refuses a preload while a model is externally
     // asleep or an ownership transition is under way, before any turn is
     // queued (Python: `Router.preload`, `serve/router.py` L725-727). F8 does
@@ -251,8 +261,32 @@ pub fn on_preload(core: &mut Core, _preload: Preload, _now: Instant) -> Vec<Effe
             },
         })];
     }
-    // owned by task 5d (plan §6): the queueing of the preload turn (F8).
-    Vec::new()
+    // A model the core does not know is not registered yet, as in `on_join`:
+    // nothing is booked for it (invariant I1).
+    if !core.models.contains_key(&preload.model) {
+        return Vec::new();
+    }
+    core.turns.insert(
+        preload.turn,
+        Turn {
+            model: preload.model,
+            kind: TurnKind::Preload,
+            // F8: "once granted it holds nothing".
+            holds: false,
+            // A preload is not a request, so it asks for no generation of its own
+            // and takes no replica by P2's rule (T7).
+            own_generation: false,
+            state: TurnState::Queued {
+                at: now,
+                deadline: now + QUEUE_DEADLINE,
+            },
+            error: None,
+            session: None,
+            prefix: String::new(),
+        },
+    );
+    core.queue.push_back(preload.turn);
+    vec![Effect::Reply(Reply::Preloaded { model: preload.model })]
 }
 
 /// An unload, idle or not (rules F10, P3): the busy checks, then one op per
@@ -268,8 +302,12 @@ pub fn on_preload(core: &mut Core, _preload: Preload, _now: Instant) -> Vec<Effe
 /// the last request the grant stamped or the start the command carries (F10's
 /// `last_request_at or started_at`).
 ///
-/// A pool's replicas one at a time (P3) are task 5d's: this answers the one
-/// replica the command names, or the model's primary.
+/// A pool's replicas are ended one op each (P3, S1 step 5's per-replica loop) and
+/// the command is answered once, ahead of them: the claim is the model's, not a
+/// replica's. An idle unload of one replica names it in [`Unload::replica`]; every
+/// other unload ends every replica of the model, and the primary leaves
+/// `residents` only when the last of them has (P3's finally,
+/// [`swap::ended_old`]).
 pub fn on_unload(core: &mut Core, unload: Unload, now: Instant) -> Vec<Effect> {
     let model = unload.model;
     let busy = || {
@@ -278,24 +316,50 @@ pub fn on_unload(core: &mut Core, unload: Unload, now: Instant) -> Vec<Effect> {
             result: OpResult::Busy,
         })]
     };
-    // F10's busy checks, in the Python's order: a swap under way that claims it -
-    // its target, one of its olds, or the model `current` names while one is under
-    // way, all three inside `self.swap is not None` (`serve/router.py` L849-851) -
-    // another model being unloaded, a turn of it queued, or a request running on it.
-    if let Some(swap) = core.swap.as_ref() {
-        if swap.target == model || swap.olds.contains(&model) || core.current == Some(model) {
+    if is_pool(core, model) {
+        // P3's busy checks (`_unload_pool`, `serve/router.py` L889-893), which are
+        // the pool's own and stricter than F10's: *any* swap under way holds a
+        // pool's unload, not only one that names it, and so does any other model
+        // being unloaded.
+        if core.swap.is_some() || core.unloading.is_some() {
             return busy();
         }
-    }
-    if core.unloading.is_some() {
-        return busy();
-    }
-    if core
-        .queue
-        .iter()
-        .any(|turn| core.turns.get(turn).is_some_and(|entry| entry.model == model))
-    {
-        return busy();
+        if core
+            .queue
+            .iter()
+            .any(|turn| core.turns.get(turn).is_some_and(|entry| entry.model == model))
+        {
+            return busy();
+        }
+        // P3: an idle unload of one replica of a primary that is not resident is
+        // "not loaded", and nothing is claimed for it.
+        if unload.replica.is_some() && !core.residents.contains(&model) {
+            return vec![Effect::Reply(Reply::Unloaded {
+                model,
+                result: OpResult::NotLoaded,
+            })];
+        }
+    } else {
+        // F10's busy checks, in the Python's order: a swap under way that claims
+        // it - its target, one of its olds, or the model `current` names while one
+        // is under way, all three inside `self.swap is not None`
+        // (`serve/router.py` L849-851) - another model being unloaded, a turn of it
+        // queued, or a request running on it.
+        if let Some(swap) = core.swap.as_ref() {
+            if swap.target == model || swap.olds.contains(&model) || core.current == Some(model) {
+                return busy();
+            }
+        }
+        if core.unloading.is_some() {
+            return busy();
+        }
+        if core
+            .queue
+            .iter()
+            .any(|turn| core.turns.get(turn).is_some_and(|entry| entry.model == model))
+        {
+            return busy();
+        }
     }
     // The idle bound: `last_request_at or started_at`, and a model that served
     // inside it is busy (F10, `Service.unload` L956-989).
@@ -310,30 +374,7 @@ pub fn on_unload(core: &mut Core, unload: Unload, now: Instant) -> Vec<Effect> {
         }
     }
     if core.residents.contains(&model) {
-        if core.running_by.get(&model).copied().unwrap_or(0) > 0 {
-            return busy();
-        }
-        // F10: the model is claimed, and its pick ends with the claim - the next
-        // load picks a placement again (R1.9's `finally`, `serve/router.py` L867).
-        core.unloading = Some(model);
-        choice::end_choice(core, model);
-        let replica = match unload.replica {
-            Some(replica) => Some(replica),
-            None => core
-                .models
-                .get(&model)
-                .and_then(|entry| entry.replicas.first().copied()),
-        };
-        let Some(replica) = replica else {
-            // Nothing to end: the model is claimed with no engine, which is the
-            // Python's "not loaded".
-            core.unloading = None;
-            return vec![Effect::Reply(Reply::Unloaded {
-                model,
-                result: OpResult::NotLoaded,
-            })];
-        };
-        return open_unload(core, replica, model, now);
+        return unload_resident(core, model, unload.replica, now);
     }
     // Not resident: the parked half (R3.4, F10), which evicts without waking.
     let mut effects = Vec::new();
@@ -356,6 +397,54 @@ pub fn on_unload(core: &mut Core, unload: Unload, now: Instant) -> Vec<Effect> {
                 result: OpResult::NotLoaded,
             }));
         }
+    }
+    effects
+}
+
+/// End a resident the core is unloading (rules F10, P3): the running count is the
+/// last busy check, the model is claimed and its pick ends with the claim - the
+/// next load picks a placement again (R1.9's `finally`, `serve/router.py` L867) -
+/// and every replica the unload names gets an ending of its own (S1 step 5's
+/// per-replica loop).
+///
+/// A pool is claimed once and answered once however many replicas its unload ends
+/// (P3), and the command's answer goes out ahead of the `StartOp`s, as
+/// [`open_unload_of`] answers a single replica's. Nothing to end - a model with no
+/// engine, or one whose engines cannot carry an ending - is the Python's "not
+/// loaded", and the claim goes with it.
+fn unload_resident(core: &mut Core, model: ModelId, targeted: Option<ReplicaId>, now: Instant) -> Vec<Effect> {
+    if core.running_by.get(&model).copied().unwrap_or(0) > 0 {
+        return vec![Effect::Reply(Reply::Unloaded {
+            model,
+            result: OpResult::Busy,
+        })];
+    }
+    core.unloading = Some(model);
+    choice::end_choice(core, model);
+    let mut opened = Vec::new();
+    for replica in &unload_targets(core, model, targeted) {
+        if let Some(op) = open_unload_of(core, *replica, now) {
+            opened.push((*replica, op));
+        }
+    }
+    if opened.is_empty() {
+        core.unloading = None;
+        return vec![Effect::Reply(Reply::Unloaded {
+            model,
+            result: OpResult::NotLoaded,
+        })];
+    }
+    let mut effects = vec![Effect::Reply(Reply::Unloaded {
+        model,
+        result: OpResult::Done,
+    })];
+    for (replica, op) in opened {
+        effects.push(Effect::StartOp {
+            op,
+            replica,
+            kind: OpKind::Unload,
+            credit_mib: 0,
+        });
     }
     effects
 }
@@ -447,6 +536,17 @@ pub fn on_op_done(core: &mut Core, op: OpId, result: &Result<OpResult, Outcome>,
     let Some(record) = core.ops.get(&op).cloned() else {
         return Vec::new();
     };
+    // S1's exception path with a pool (P1): an ending of one of the replicas a
+    // failed load left behind. It is not an old's ending - the swap's record is
+    // still standing, `Failing`, on this very target - so it folds here and F1's
+    // transaction runs once the last of them has answered.
+    if record.kind == OpKind::Unload {
+        if let Some(model) = core.replicas.get(&record.target).map(|entry| entry.model) {
+            if cleaning_up(core, model) {
+                return cleanup_answered(core, op, record.target, result, now);
+            }
+        }
+    }
     // S1's exception path: an op of the swap under way that failed takes the
     // swap with it, and the swap keeps the error so F1 can fail the batch with
     // it once the cleanup is done. An op that ran out its deadline arrives here
@@ -506,6 +606,20 @@ pub fn on_op_done(core: &mut Core, op: OpId, result: &Result<OpResult, Outcome>,
                     entry.state = ended;
                 }
             }
+            // S1's exception path with a pool (P1, its `loaded` list): the
+            // replicas whose weights did load are ended, one op each, and F1's
+            // transaction waits for the last of them. The swap stays `Failing`,
+            // which is both the record of the error and the bound on the cleanup -
+            // the worker makes no decision while one stands (T13's preamble), and
+            // every op carries its own deadline.
+            if record.kind == OpKind::Load {
+                if let Some(model) = core.replicas.get(&record.target).map(|entry| entry.model) {
+                    if is_pool(core, model) && cleaning_up(core, model) {
+                        cleanup_opened(core, model, record.target, now, &mut effects);
+                        return effects;
+                    }
+                }
+            }
             if let Some(target) = core.swap.as_ref().map(|swap| swap.target) {
                 fail_head(core, target, error, &mut effects);
             }
@@ -534,6 +648,147 @@ fn answered(
         Some(OpKind::Unload) => ended_old(core, op, replica, result, now, effects),
         Some(OpKind::Load) => load_answered(core, op, replica, result, now, effects),
         Some(OpKind::Park | OpKind::Evict | OpKind::Wake | OpKind::Sleep | OpKind::WakeFromSleep) | None => {}
+    }
+}
+
+/// Whether the swap under way is a pool's failed load with replicas still to end
+/// (P1, S1's exception path): its target is `model` and the record stands `Failing`
+/// on it.
+fn cleaning_up(core: &Core, model: ModelId) -> bool {
+    core.swap
+        .as_ref()
+        .is_some_and(|swap| swap.target == model && matches!(swap.phase, SwapPhase::Failing { .. }))
+}
+
+/// Open the endings S1's exception path asks of a pool whose load failed (P1,
+/// `serve/router.py` L1516-1523): every replica whose weights did load gets an
+/// op of its own, bounded by its deadline, and the swap stays `Failing` so the
+/// worker decides nothing until the last of them has answered
+/// ([`cleanup_answered`]).
+///
+/// The failed replica's own state is left to the caller, which has already taken
+/// it out of the op table.
+fn cleanup_opened(core: &mut Core, model: ModelId, failed: ReplicaId, now: Instant, effects: &mut Vec<Effect>) {
+    let loaded = loaded_beside(core, model, failed);
+    let mut opened = Vec::new();
+    for replica in &loaded {
+        if let Some(op) = open_unload_of(core, *replica, now) {
+            opened.push((*replica, op));
+        }
+    }
+    for (replica, op) in opened {
+        effects.push(Effect::StartOp {
+            op,
+            replica,
+            kind: OpKind::Unload,
+            credit_mib: 0,
+        });
+    }
+}
+
+/// One of S1's exception path's cleanups answered (P1, `serve/router.py`
+/// L1516-1523): the replica is down and the fold moves on, or - where the engine
+/// could not be ended - the model may still run, so it is kept counted once at the
+/// end of `residents` and made `current`, exactly as the Python's `except` does.
+/// F1's transaction runs once every replica has answered, with the error the swap
+/// kept.
+fn cleanup_answered(
+    core: &mut Core,
+    op: OpId,
+    replica: ReplicaId,
+    result: &Result<OpResult, Outcome>,
+    _now: Instant,
+) -> Vec<Effect> {
+    let mut effects = Vec::new();
+    let Some(model) = core.replicas.get(&replica).map(|entry| entry.model) else {
+        return effects;
+    };
+    core.ops.remove(&op);
+    let mut error = None;
+    match result {
+        // The engine answered its ending, so the replica is down. The Core has no
+        // engine to ask twice: an answer other than `Done`, `NotLoaded` or
+        // `Already` - a `Busy` or an `Unsupported` one, which the Python leaves
+        // loaded - is taken as the engine being down here, since no rule of this
+        // task tests it and an answered op must leave a state that carries none.
+        Ok(
+            OpResult::Done
+            | OpResult::NotLoaded
+            | OpResult::Already
+            | OpResult::EndedAsleep { .. }
+            | OpResult::Parked { .. }
+            | OpResult::Loaded { .. }
+            | OpResult::Busy
+            | OpResult::Unsupported
+            | OpResult::Refused(_),
+        ) => {
+            if let Some(entry) = core.replicas.get_mut(&replica) {
+                entry.state = ReplicaState::Cold;
+            }
+        }
+        Err(why) => {
+            // The engine is still up, so the replica stays a resident one and the
+            // model is counted once, at the end of `residents` (S1's exception
+            // path: "it may still run: keep the placement it is counted on").
+            let (placement, generation, pid) = core.replicas.get(&replica).map_or((None, None, None), |entry| {
+                (
+                    carried_placement_of(&entry.state),
+                    crate::core::transitions::replica_generation(&entry.state),
+                    crate::core::transitions::replica_pid(&entry.state),
+                )
+            });
+            let generation = generation.unwrap_or_else(|| core.next_generation());
+            if let Some(entry) = core.replicas.get_mut(&replica) {
+                entry.state = ReplicaState::Resident {
+                    placement,
+                    generation,
+                    pid,
+                    draining: None,
+                    drain_deadline: None,
+                };
+            }
+            core.residents.retain(|kept| *kept != model);
+            core.residents.push(model);
+            core.current = Some(model);
+            error = Some(why.clone());
+        }
+    }
+    // Another replica's ending is still running: the transaction waits for it.
+    if !unloading_replicas(core, model).is_empty() {
+        return effects;
+    }
+    let Some(swap) = core.swap.as_ref() else {
+        return effects;
+    };
+    if swap.target != model {
+        return effects;
+    }
+    let kept = error.or_else(|| match &swap.phase {
+        SwapPhase::Failing { error } => Some(error.clone()),
+        SwapPhase::Unloading | SwapPhase::Loading => None,
+    });
+    core.swap = None;
+    if let Some(kept) = kept {
+        fail_head(core, model, &kept, &mut effects);
+    }
+    effects
+}
+
+/// The placement a replica's state carries, or `None` where it carries none (F7).
+fn carried_placement_of(state: &ReplicaState) -> Option<crate::core::types::PlacementId> {
+    match state {
+        ReplicaState::Loading { placement, .. }
+        | ReplicaState::Resident { placement, .. }
+        | ReplicaState::Parked { placement, .. }
+        | ReplicaState::Asleep { placement, .. }
+        | ReplicaState::Waking { placement, .. }
+        | ReplicaState::Parking { placement, .. }
+        | ReplicaState::Sleeping { placement, .. }
+        | ReplicaState::Unloading { placement, .. } => *placement,
+        ReplicaState::Cold
+        | ReplicaState::Exiting { .. }
+        | ReplicaState::Killing { .. }
+        | ReplicaState::Stuck { .. } => None,
     }
 }
 

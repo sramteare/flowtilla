@@ -60,7 +60,11 @@ driver = ["core"]
 # head and F11's shutdown all go through. Neither reaches back into `schedule`, so
 # the graph stays a tree.
 schedule = ["core", "bounds", "choice", "holds", "park", "schedule"]
-"schedule::grant" = ["core", "schedule::coresident"]
+"schedule::grant" = ["core", "schedule::coresident", "schedule::pool"]
+# Task 5d's pools (rules P1, P2, P3): the replica choice and its books, the
+# per-replica lists the swap's phases and the unload walk read. A leaf over the
+# core and the bounds, like `coresident`.
+"schedule::pool" = ["core", "bounds"]
 "schedule::coresident" = ["core", "choice"]
 "schedule::swap" = [
   "core",
@@ -69,6 +73,7 @@ schedule = ["core", "bounds", "choice", "holds", "park", "schedule"]
   "park",
   "ram",
   "schedule::coresident",
+  "schedule::pool",
   "schedule::vram",
 ]
 # `fail` reaches `holds` for R2.1's one setter: a failed hold (F1), a failed head
@@ -76,7 +81,9 @@ schedule = ["core", "bounds", "choice", "holds", "park", "schedule"]
 "schedule::fail" = ["core", "bounds", "choice", "holds"]
 # Task 5e's load path: the bounded wait for `min_free_vram_mib` and the restart
 # tries, which end in `fail`'s F1 transaction. It reaches the core, the bounds and
-# `choice` (`choice::free_vram`) and never `schedule`'s root.
+# `choice` (`choice::free_vram`) and never `schedule`'s root. Task 5d added
+# `schedule::pool`: the swap's phases walk a pool's replicas (P1, S1 steps 3, 5
+# and 7) and a pool leaves `residents` only when every one of them is down.
 "schedule::vram" = ["core", "bounds", "choice", "schedule::fail"]
 choice = ["core", "bounds"]
 placements = ["core", "bounds"]
