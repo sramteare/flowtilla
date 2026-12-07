@@ -613,3 +613,8 @@ why = "LB4's tests: the generic backend's lifecycle against the scripted fake"
 glob = "crates/flowtilla-engine/tests/data/openai_child_lb4/**"
 owner = "LB4"
 why = "LB4's scripted children and plants"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/openai_lc1*.rs"
+owner = "LC1"
+why = "LC1's tests: the OpenAI chat goldens 010-015"

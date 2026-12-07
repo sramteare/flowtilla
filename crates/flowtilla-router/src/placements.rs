@@ -209,42 +209,91 @@ pub fn use_placement(core: &mut Core, model: ModelId, placement: PlacementId) ->
 
 /// A process was observed gone (rule F7): the replica whose state names it is
 /// the engine that died - a sidecar is never in a state, only in the tree the
-/// registry retires first (R1.2, the dispatch order). A resident's engine died
-/// with nothing running on it: the replica goes Cold, and its placement stands:
-/// it is the one `Service.load` restarts on
-/// (`Placements::test_a_resident_with_a_dead_engine_...`); a non-resident's
-/// engine died: the replica goes Cold and its next `place` picks again, because
+/// registry retires first (R1.2, the dispatch order). A non-resident's engine
+/// died: the replica goes Cold and its next `place` picks again, because
 /// `_placement_of` steps 5-6 read `loaded()` off this state (R1.7) - so it may
 /// move to a free card, and nothing is drained for it.
 ///
-/// A resident whose engine died mid-request is left standing: the request has
-/// to be answered `EngineDied` before the replica may leave `Resident` (the
-/// invariant `RunningTurnNotResident`), and answering a running turn on a
-/// death report is supervision's step (task 12b), not the placement's - until
-/// it lands, a resident with a dead engine and a live request keeps counting
-/// its cards, which is honest: the kernel has not taken the memory back.
+/// A resident's engine died: the decision is per REPLICA and not per model (the
+/// review's A-H2) - the engine that died is this replica's, and what the rest of
+/// the model does is no business of it. With no turn of its own running here the
+/// one owner of ends ([`crate::schedule::fail::end_corpse`]) ends it at once:
+/// `Cold`, its placement and its pick ended, and the registry's "exited, not yet
+/// ended" entry taken back out - whatever other engines of the model are serving,
+/// so a pool's R1 dying beside a serving R2 goes Cold on this report and not on
+/// some later leave of a turn it never had.
+///
+/// A resident whose engine died mid-request is the one case the invariant
+/// `RunningTurnNotResident` holds: it stays `Resident` on the registry's empty
+/// tree (`Core::pids` carries the meaning and `schedule::grant::engine_lives` is
+/// the reading, so neither the grant nor the restart serves on it) and
+/// `schedule::on_leave` ends it once that turn leaves.
 ///
 /// A replica whose state carries a live op is left where it is: the actor
 /// reports the failure of the op the state carries (design.md §3.3), and that
 /// answer is the cleanup's (`on_failed_load`, through the failed load's
 /// `OpDone` - the call `schedule` owes it, reported with this task); a swap's
 /// target left unaccounted is exactly the invariant `SwapTargetUnknown`
-/// refuses, so this handler moves no op state. Supervision (task 12b) owns the
-/// corpses of endings that run out their signals.
+/// refuses, so this handler moves no op state.
+///
+/// The states that name a process and no longer serve - `Stuck`, the corpse an
+/// ending that ran out its signals left, and `Killing`/`Exiting`, the signals
+/// still running - are ended by the failure owner
+/// ([`crate::schedule::fail::end_corpse`]): the report is the only time the death
+/// is said, so a state that names the pid has to answer it here or the model is a
+/// corpse the worker can never load again - `start_swap` finds no state an op
+/// opens on, and the head wedges to the queue deadline instead of restarting
+/// (`Routing::test_a_stuck_replica_whose_process_exited_goes_cold_...`).
 pub fn on_process_exited(core: &mut Core, pid: u32, generation: Generation, _now: Instant) -> Vec<Effect> {
-    for replica in core.replicas.values_mut() {
-        // A report naming an older generation is stale (M5): the replica has
-        // started since, and that start owns the process this report names no
-        // more than its state does.
-        if replica_pid(&replica.state) != Some(pid) || replica_generation(&replica.state) != Some(generation) {
-            continue;
-        }
-        let running = core.running_by.get(&replica.model).copied().unwrap_or(0);
-        if matches!(replica.state, ReplicaState::Resident { .. }) && running == 0 {
-            replica.state = ReplicaState::Cold;
-        }
-        break;
+    // A report naming an older generation is stale (M5): the replica has
+    // started since, and that start owns the process this report names no
+    // more than its state does.
+    let Some((replica, corpse)) = core.replicas.iter().find_map(|(id, entry)| {
+        (replica_pid(&entry.state) == Some(pid) && replica_generation(&entry.state) == Some(generation)).then_some({
+            (
+                *id,
+                matches!(
+                    entry.state,
+                    ReplicaState::Stuck { .. } | ReplicaState::Killing { .. } | ReplicaState::Exiting { .. }
+                ),
+            )
+        })
+    }) else {
+        return Vec::new();
+    };
+    // The states that name a process and no longer serve are ended by the failure
+    // owner: this report is the only time the death is said, so a state that
+    // names the pid has to answer it here or the model is a corpse the worker
+    // can never load again (`start_swap` finds no state an op opens on, and the
+    // head wedges to the queue deadline).
+    if corpse {
+        crate::schedule::fail::end_corpse(core, replica);
+        return Vec::new();
     }
+    let resident = core
+        .replicas
+        .get(&replica)
+        .is_some_and(|entry| matches!(entry.state, ReplicaState::Resident { .. }));
+    if !resident {
+        // Not a resident: a state that carries a live op is its owner's, and the
+        // states that name a corpse were ended above.
+        return Vec::new();
+    }
+    // The review's A-H2, decided per REPLICA and not per model: the engine that
+    // died is this replica's and what the rest of the model does is no business of
+    // it. With no turn of its own running here the replica is ended at once -
+    // `Cold`, its placement and its pick ended, the registry's "exited, not yet
+    // ended" entry taken back out - whatever other engines of the model are
+    // serving, so a pool's R1 dying beside a serving R2 goes Cold on this report
+    // and not on some later leave of a turn it never had.
+    //
+    // A replica that DOES have its own turn running is the one case
+    // `RunningTurnNotResident` holds: it stays `Resident` on the registry's empty
+    // tree, and `schedule::on_leave` ends it when that turn leaves.
+    if crate::schedule::fail::running_on(core, replica) {
+        return Vec::new();
+    }
+    crate::schedule::fail::end_corpse(core, replica);
     Vec::new()
 }
 
