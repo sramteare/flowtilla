@@ -105,3 +105,4 @@ p2-p0b3,qwen3.8-flash-next,high,schema,~40,3,~8,y,0,0,0,0,0,0,n,"two placeholder
 p2-p0a3,qwen4-35b-a3b,high,interface,~30,2,~8,y,0,0,0,0,0,0,n,"f64 Sampling; failing-before shown"
 p2-p1,qwen4-35b-a3b,high,feature,~1500,24,~60,y,0,0,0,0,0,0,n,"supervisor per brief, no unsafe; 29 tests, 2 plant scripts kept; rustix+2 deps; caught 2 own bugs"
 p1-a5,qwen4-35b-a3b,high,refactor+bugfix,~860,32,~120,y,1,0,0,0,0,2,n,"goals met in r1 (asked a good question); r2 fixed dead resident under a hold (14 of 15 seeds); r2 and r3 stopped mid-task without a report; r3 left debug eprintlns; Claude stripped them, ran fmt, planted a Kill (gate caught), split seed 10543 into A11"
+p1-c1,qwen4-35b-a3b,high,gate,~900,21,~45,y,0,0,0,0,0,0,n,"api facade + Setup builder, internals feature via self dev-dep, router_api gate with 3 plants; 42 warnings in internals-off build (followup)"
