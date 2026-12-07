@@ -20,25 +20,18 @@
 //! `Swap::test_a_request_for_a_sleeping_engine_wakes_it_with_no_swap`).
 
 mod check;
+mod control;
 mod fold;
 
 pub(crate) use check::start_op;
 pub use check::{idle_check, idle_period, IdleBounds};
+pub(crate) use control::on_sleep_control;
 pub use fold::on_op_done;
 
 use std::time::Instant;
 
 use crate::core::state::Core;
 use crate::core::types::{Effect, ReplicaState};
-
-/// An external sleep or wake (rule E1): the busy checks, the claim, then one op
-/// per replica, and the state the transition leaves behind.
-///
-/// Owned by task 11c (`docs/plan.md` §6).
-pub fn on_sleep_control(_core: &mut Core, _control: crate::core::types::SleepControl, _now: Instant) -> Vec<Effect> {
-    // owned by task 11c (plan §6)
-    Vec::new()
-}
 
 /// The core's deadline (rules F10, E2): first the wake of the model the queue's
 /// head waits for (an idle sleep "the next request wakes it", F10), then the
@@ -78,7 +71,7 @@ fn wake_for_the_queue_head(core: &mut Core, now: Instant) -> Vec<Effect> {
         if let Some(ReplicaState::Asleep { external: false, .. }) =
             core.replicas.get(&replica).map(|entry| entry.state.clone())
         {
-            return vec![start_op(core, replica, crate::core::types::OpKind::WakeFromSleep, now)];
+            return vec![start_op(core, replica, crate::core::types::OpKind::WakeFromSleep, now).1];
         }
     }
     Vec::new()

@@ -35,9 +35,13 @@ fn fold_sleep(
     op: OpId,
     replica: ReplicaId,
     result: &Result<OpResult, Outcome>,
-    _now: Instant,
+    now: Instant,
 ) -> Vec<Effect> {
+    // E1: whether this transition is the external control's, and the model
+    // its claim owns.
     let external = core.sleep.op == Some(op);
+    let control_model = external.then_some(core.sleep.target).flatten();
+    let slept = matches!(result, Ok(OpResult::Done | OpResult::Already));
     let Some(ReplicaState::Sleeping {
         placement, generation, ..
     }) = core.replicas.get(&replica).map(|entry| entry.state.clone())
@@ -95,9 +99,14 @@ fn fold_sleep(
     if let Some(entry) = core.replicas.get_mut(&replica) {
         entry.state = state;
     }
-    vec![Effect::Log {
+    let mut effects = vec![Effect::Log {
         line: format!("replica {replica:?} sleep ended: {note}"),
-    }]
+    }];
+    if let Some(model) = control_model {
+        // E1: the control's transition folded: the claim advances or backs out.
+        effects.extend(super::control::transition_done(core, model, slept, now));
+    }
+    effects
 }
 
 /// Where a wake leaves the engine: restored and resident at the same
@@ -110,9 +119,10 @@ fn fold_wake(
     op: OpId,
     replica: ReplicaId,
     result: Result<OpResult, Outcome>,
-    _now: Instant,
+    now: Instant,
 ) -> Vec<Effect> {
     let external = core.sleep.op == Some(op);
+    let control_model = external.then_some(core.sleep.target).flatten();
     let Some(ReplicaState::Waking {
         placement, generation, ..
     }) = core.replicas.get(&replica).map(|entry| entry.state.clone())
@@ -132,7 +142,10 @@ fn fold_wake(
                 drain_deadline: None,
             };
         }
-        return Vec::new();
+        return control_model.map_or(Vec::new(), |model| {
+            // E1: the control's wake folded: the claim advances or ends.
+            super::control::transition_done(core, model, true, now)
+        });
     }
     let error = match result {
         Err(outcome) => outcome,
@@ -172,6 +185,11 @@ fn fold_wake(
         line: format!("replica {replica:?} wake refused: {error}"),
     }];
     effects.extend(model.map_or(Vec::new(), |model| fail_model_turns(core, model, &error)));
+    if let Some(model) = control_model {
+        // E1: the control's wake failed: the model keeps its recorded sleep
+        // and stays blocked (E2).
+        effects.extend(super::control::transition_done(core, model, false, now));
+    }
     effects
 }
 

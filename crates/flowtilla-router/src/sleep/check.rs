@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::bounds::{IDLE_PERIOD_DIVISOR, IDLE_PERIOD_MAX_S, IDLE_PERIOD_MIN_S, OP_DEADLINE};
 use crate::core::state::Core;
-use crate::core::types::{Effect, ModelId, Op, OpKind, ReplicaId, ReplicaState, TurnState};
+use crate::core::types::{Effect, ModelId, Op, OpId, OpKind, ReplicaId, ReplicaState, TurnState};
 
 /// The idle bounds the server interface gives the core (`--idle-sleep`,
 /// `--idle-unload`; Python's `svc.idle_sleep_s` and `svc.idle_unload_s`,
@@ -129,7 +129,7 @@ pub fn idle_check(core: &mut Core, bounds: &IdleBounds, now: Instant) -> Vec<Eff
             // sleeping engine is asked on a later round (F10: the two idle
             // threads run on their own; the sleep bound is the short one).
             for (replica, _) in states {
-                effects.push(start_op(core, replica, OpKind::Sleep, now));
+                effects.push(start_op(core, replica, OpKind::Sleep, now).1);
             }
             effects.push(Effect::Log {
                 line: format!("model {model:?} idle past the sleep bound: sleeping it"),
@@ -141,7 +141,7 @@ pub fn idle_check(core: &mut Core, bounds: &IdleBounds, now: Instant) -> Vec<Eff
             // completion is `schedule::on_op_done` (tasks 5a/5d).
             core.unloading = Some(model);
             for (replica, _) in states {
-                effects.push(start_op(core, replica, OpKind::Unload, now));
+                effects.push(start_op(core, replica, OpKind::Unload, now).1);
             }
             effects.push(Effect::Log {
                 line: format!("model {model:?} idle past the unload bound: unloading it"),
@@ -210,8 +210,9 @@ fn replica_states(core: &Core, model: ModelId) -> Option<Vec<(ReplicaId, Replica
 /// Start one op on one replica: the state moves to the one that carries it
 /// (M9: one live op per replica, matching its state), the op joins the core's
 /// table with its deadline (M6), and the core arms the earlier of its
-/// deadline and what it had.
-pub(crate) fn start_op(core: &mut Core, replica: ReplicaId, kind: OpKind, now: Instant) -> Effect {
+/// deadline and what it had. The op's id travels with the effect so the
+/// external control (rule E1) can claim the transition it owns.
+pub(crate) fn start_op(core: &mut Core, replica: ReplicaId, kind: OpKind, now: Instant) -> (OpId, Effect) {
     let op = core.next_op();
     let state = core.replicas.get(&replica).map(|entry| entry.state.clone());
     let (placement, generation, pid) = match &state {
@@ -225,9 +226,12 @@ pub(crate) fn start_op(core: &mut Core, replica: ReplicaId, kind: OpKind, now: I
             placement, generation, ..
         }) => (*placement, *generation, None),
         _ => {
-            return Effect::Log {
-                line: format!("replica {replica:?} cannot carry a {kind:?}"),
-            }
+            return (
+                op,
+                Effect::Log {
+                    line: format!("replica {replica:?} cannot carry a {kind:?}"),
+                },
+            )
         }
     };
     let new_state = match kind {
@@ -250,9 +254,12 @@ pub(crate) fn start_op(core: &mut Core, replica: ReplicaId, kind: OpKind, now: I
         OpKind::Load | OpKind::Park | OpKind::Evict | OpKind::Wake => None,
     };
     let Some(new_state) = new_state else {
-        return Effect::Log {
-            line: format!("idle sleep asked a {kind:?} op: not this module's"),
-        };
+        return (
+            op,
+            Effect::Log {
+                line: format!("idle sleep asked a {kind:?} op: not this module's"),
+            },
+        );
     };
     if let Some(entry) = core.replicas.get_mut(&replica) {
         entry.state = new_state;
@@ -267,12 +274,15 @@ pub(crate) fn start_op(core: &mut Core, replica: ReplicaId, kind: OpKind, now: I
         },
     );
     arm(core, deadline, now);
-    Effect::StartOp {
+    (
         op,
-        replica,
-        kind,
-        credit_mib: 0,
-    }
+        Effect::StartOp {
+            op,
+            replica,
+            kind,
+            credit_mib: 0,
+        },
+    )
 }
 
 /// Arm the core's next deadline at `at` or earlier (M9: a deadline that has
