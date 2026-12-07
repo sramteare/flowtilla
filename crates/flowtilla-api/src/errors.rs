@@ -145,7 +145,12 @@ pub fn engine_status_and_body(error: &EngineError) -> (u16, String) {
         // Python: `handler.py:876-877` -> 503 `server_error`, no hint.
         EngineError::Stuck { .. } => (503, error_body("server_error", &error.to_string())),
         // Python: `serve/service.py:798-800` raises the refusal as a `GpuBusy`
-        // naming the engine's reason -> `handler.py:872-873` 503.
+        // carrying the reason `Service._wake_vram_check` built
+        // (`serve/service.py:814-832`): every short card named as
+        // `GPU {g} needs {n} MiB and has {f} MiB free`, then the holders when it
+        // read any. That reason is the engine's `Display` text, so it is handed
+        // on here and rebuilt nowhere - the API only adds the wrapper's prefix.
+        // -> `handler.py:872-873` 503.
         EngineError::WakeBlocked { .. } => (503, error_body("server_error", &format!("{WAKE_PREFIX}{error}"))),
         // Python: `handler.py:663-667` - a control the engine cannot do answers
         // 501 with `{"status": "unsupported"}`, the sleep/wake body, not an error
