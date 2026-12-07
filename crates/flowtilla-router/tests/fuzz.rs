@@ -25,8 +25,12 @@
 //! `HolderExited` and `PidLiveness` for a holder, an `Hw` reading with random
 //! free VRAM and outside processes, an `OpDone` for the ops the Core started
 //! (ok, an error, busy, or never: left to its deadline), `ProcessExited` for a
-//! live engine, `SleepControl`, a `VramReserve` figure, and clock jumps (to the
-//! next deadline, or a small step). Around them the harness plays the actor: it
+//! live engine, `SleepControl`, a `VramReserve` figure, clock jumps (to the
+//! next deadline, or a small step), and a worker error (F5: the guard call
+//! `schedule::on_worker_error` the actor runs when an effect task reports a
+//! panic, with the queue's head model - there is no `Event` for it, so the
+//! harness calls it on the driver's core and folds its effects like any other
+//! action). Around them the harness plays the actor: it
 //! reports a `Spawned`
 //! for a load it is asked to start, answers an `Effect::ReadRam` with a fresh
 //! reading, and reads the liveness of every pid a reserve named (R2.2 step 6).
@@ -53,17 +57,24 @@
 //! - (e) answer consistency: an `ok` answer shows its holder on every card it
 //!   asked for, and a release naming another holder's card frees nothing.
 //! - (f) sticky choice (R1.9): a pick never stands on a card a live hold holds.
+//! - (g) the worker-error guard (F5): once a seed has drawn a worker error, no
+//!   turn is answered with a second `Failed` - the guard's batch fail owns each
+//!   turn it ends exactly once.
 //!
 //! ## Replaying a seed
 //!
 //! A failing seed prints its machine, its last 50 actions and the findings, so
 //! `FLOWTILLA_FUZZ_SEED=<n> cargo nextest run -p flowtilla-router --test fuzz`
 //! replays exactly it. `FLOWTILLA_FUZZ_SEEDS=<n>` raises the seed count: 300 by
-//! default, 10 000 for the slow tier.
+//! default, 10 000 for the slow tier. `FLOWTILLA_FUZZ_MAX_STEPS=<n>` runs the
+//! first `n` actions of the replay and `FLOWTILLA_FUZZ_DROP=<i,j,..>` drops
+//! actions by index, the two hooks a shortest-trace shrink of a failing seed
+//! runs on.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{self, AssertUnwindSafe};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use flowtilla_hw::hardware::{CardReading, GpuProcess, PidIdentity, Snapshot};
@@ -74,6 +85,7 @@ use flowtilla_router::core::types::{
     Unload, Views,
 };
 use flowtilla_router::driver::Driver;
+use flowtilla_router::schedule;
 
 mod common;
 
@@ -121,6 +133,14 @@ const OUTSIDE_PID: u32 = 999_999;
 
 /// How many join slots the actions can address.
 const SLOTS: usize = 8;
+
+/// The fixed message the worker-error action reports (the `failed_loads.rs`
+/// guard tests use).
+const WORKER_ERROR_MESSAGE: &str = "the pass fell over";
+
+/// How many worker-error actions the run drew, for the summary line that proves
+/// the action is actually drawn.
+static WORKER_ERROR_DRAWS: AtomicU64 = AtomicU64::new(0);
 
 // ---------------------------------------------------------------------- the rng ----
 
@@ -361,6 +381,9 @@ enum Act {
     TickNext,
     /// The clock jumps a small amount.
     Step(u64),
+    /// The worker pass died (F5): the actor's guard call
+    /// `schedule::on_worker_error` with the queue's head model, if any.
+    WorkerError,
 }
 
 /// An action with the op-answer policy that follows it.
@@ -406,6 +429,7 @@ impl Step {
             Act::Answer => format!("{head} answer the open ops {:?}", self.ans),
             Act::TickNext => format!("{head} the clock to the next deadline"),
             Act::Step(ms) => format!("{head} the clock {ms} ms"),
+            Act::WorkerError => format!("{head} the worker pass dies: {WORKER_ERROR_MESSAGE}"),
         }
     }
 
@@ -427,6 +451,7 @@ impl Step {
             Act::Answer => "answer",
             Act::TickNext => "tick",
             Act::Step(_) => "step",
+            Act::WorkerError => "worker-error",
         }
     }
 }
@@ -491,8 +516,12 @@ fn draw(rng: &mut Rng, machine: &Machine) -> Vec<Step> {
         let holder = rng.index(HOLDERS.len());
         let cards = random_cards(rng, machine);
         let named = if rng.chance(55) { Some(holder) } else { None };
+        // The worker error takes its four points from the join band: every roll
+        // from 22 on draws what it drew before, so the seeds that never roll
+        // 18-21 keep the action list they had.
         let act = match roll {
-            0..=21 => Act::Join(model, rng.chance(30)),
+            0..=17 => Act::Join(model, rng.chance(30)),
+            18..=21 => Act::WorkerError,
             22..=28 => Act::Leave(slot),
             29..=32 => Act::Unsubmitted(slot),
             33..=38 => Act::Ended(slot),
@@ -511,6 +540,9 @@ fn draw(rng: &mut Rng, machine: &Machine) -> Vec<Step> {
             97 => Act::VramReserve(rng.between(0, 8 * 1024)),
             _ => Act::Step(rng.between(1, 400)),
         };
+        if matches!(act, Act::WorkerError) {
+            WORKER_ERROR_DRAWS.fetch_add(1, Ordering::Relaxed);
+        }
         push(&mut steps, rng, err_rate, act);
     }
     steps
@@ -649,6 +681,11 @@ struct Run {
     alive: BTreeSet<u32>,
     /// The next pid to hand a spawned engine.
     next_pid: u32,
+    /// Whether this seed has drawn a worker error: oracle (g) reads
+    /// double-`Failed` turns only after the guard has run once.
+    worker_error_seen: bool,
+    /// How many `Failed` replies each turn has been answered with (oracle g).
+    failed_replies: BTreeMap<TurnId, u32>,
     reference: Reference,
     findings: Vec<String>,
 }
@@ -687,6 +724,8 @@ impl Run {
             release_holder: None,
             alive: HOLDERS.iter().map(|(_, pid)| *pid).collect(),
             next_pid: FIRST_ENGINE_PID,
+            worker_error_seen: false,
+            failed_replies: BTreeMap::new(),
             reference: Reference::default(),
             findings: Vec::new(),
         }
@@ -858,7 +897,22 @@ impl Run {
                 }
                 Effect::Reply(reply) => {
                     match reply {
-                        Reply::Failed { turn, .. } | Reply::Granted { turn, .. } | Reply::Turn { turn } => {
+                        Reply::Failed { turn, .. } => {
+                            // (g) after a worker error, no turn is failed twice.
+                            let count = self.failed_replies.entry(*turn).or_default();
+                            *count = count.saturating_add(1);
+                            let count = *count;
+                            if self.worker_error_seen && count > 1 {
+                                self.found(
+                                    "DOUBLE-FAIL",
+                                    format!(
+                                        "turn {turn:?} was answered with its {count}th Failed after a worker error"
+                                    ),
+                                );
+                            }
+                            self.answered.insert(*turn);
+                        }
+                        Reply::Granted { turn, .. } | Reply::Turn { turn } => {
                             self.answered.insert(*turn);
                         }
                         _ => {}
@@ -1375,6 +1429,29 @@ impl Run {
             Act::Step(ms) => {
                 self.note(line);
                 self.jump(Duration::from_millis(ms));
+            }
+            Act::WorkerError => {
+                self.note(line);
+                self.worker_error_seen = true;
+                // The head the actor hands the guard is the pass's choice; the
+                // fuzz reads the queue's head model, the turn the next pass
+                // would take (`queue.front()`).
+                let head = self
+                    .driver
+                    .core()
+                    .queue
+                    .front()
+                    .and_then(|turn| self.driver.core().turns.get(turn))
+                    .map(|entry| entry.model);
+                let error = Outcome::EngineDied {
+                    message: WORKER_ERROR_MESSAGE.to_string(),
+                };
+                let now = self.driver.now();
+                // There is no `Event` for the guard: the actor calls it with a
+                // mutable core, and the harness folds its effects like every
+                // other action's.
+                let effects = schedule::on_worker_error(self.driver.core_mut(), head, &error, now);
+                self.apply_effects(&effects);
             }
         }
         if !matches!(step.act, Act::Answer) {
@@ -2129,7 +2206,25 @@ fn run_seed(seed: u64) -> Option<String> {
     LAST_DEBUG.with(|last| *last.borrow_mut() = None);
     let held = std::panic::catch_unwind(AssertUnwindSafe(|| {
         let mut run = Run::new(seed);
-        let steps = draw(&mut run.rng, &run.machine);
+        let mut steps = draw(&mut run.rng, &run.machine);
+        if let Ok(text) = std::env::var("FLOWTILLA_FUZZ_MAX_STEPS") {
+            if let Ok(n) = text.parse::<usize>() {
+                steps.truncate(n);
+            }
+        }
+        if let Ok(text) = std::env::var("FLOWTILLA_FUZZ_DROP") {
+            let drop: Vec<usize> = text
+                .split(',')
+                .filter_map(|one| one.trim().parse::<usize>().ok())
+                .collect();
+            let mut keep = Vec::new();
+            for (at, step) in steps.into_iter().enumerate() {
+                if !drop.contains(&at) {
+                    keep.push(step);
+                }
+            }
+            steps = keep;
+        }
         for step in &steps {
             run.apply(step);
             run.settle(BURST_TICKS, step.ans);
@@ -2196,6 +2291,10 @@ fn fuzz_seeds() {
         }
     }
     panic::set_hook(hook);
+    println!(
+        "summary: {seeds} seed(s) drew {} worker-error action(s)",
+        WORKER_ERROR_DRAWS.load(Ordering::Relaxed)
+    );
     assert!(
         failed.is_empty(),
         "the fuzz found {} seed(s) of {seeds}: {failed:?}; each is printed above with its last 50 actions",
