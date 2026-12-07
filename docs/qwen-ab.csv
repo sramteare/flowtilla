@@ -101,3 +101,5 @@ p2-p0b,qwen4-35b-a3b,high,interface,~330,5,~40+10,y,0,0,0,0,0,0,n,"schema as des
 p2-lb3hooks,qwen3.8-flash-next,high,interface,~120,6,~15+20,n,0,0,0,0,0,1,n,"r1 stopped correctly on new crates; r2 left the plant in errors.rs + 3 lint errors (Claude finished); bytes dropped (machete stale-check collision)"
 p2-lb3hooks,qwen3.8-flash-next,high,interface,~120,6,~15+20,n,0,0,0,0,0,1,n,"r1 stopped correctly on new crates; r2 left the plant in errors.rs + 3 lint errors (Claude finished); bytes dropped (machete stale-check collision)"
 p2-p0a2,qwen4-35b-a3b,high,interface,~250,5,~25,y,0,0,0,0,0,0,n,"LaunchSpec per design §5.6; from_model_spec; 4 tests, plant 2 fail"
+p2-p0b3,qwen3.8-flash-next,high,schema,~40,3,~8,y,0,0,0,0,0,0,n,"two placeholders; sanctioned message change; plant caught"
+p2-p0a3,qwen4-35b-a3b,high,interface,~30,2,~8,y,0,0,0,0,0,0,n,"f64 Sampling; failing-before shown"
