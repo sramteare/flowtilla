@@ -1,5 +1,12 @@
 # cargo-deny configuration; run by `cargo deny check` (fast tier: deny).
 
+[graph]
+# Check every feature's dependency tree, not just default features: check.sh
+# compiles and tests the optional `nvml` feature, so nvml-wrapper and its
+# whole tree must be covered by the license, advisory, ban and source checks
+# (plan review D-M7).
+all-features = true
+
 [advisories]
 version = 2
 db-urls = ["https://github.com/rustsec/advisory-db"]
