@@ -25,8 +25,8 @@ the `doctest` step covers them.
 | typos | fast | `typos` | Typos in tracked text (excludes per `_typos.toml`: conformance golden/fake-engine, test fixtures, logs, target) | Fix the typo; add to `_typos.toml` only if the spelling is intended |
 | taplo | fast | `taplo fmt --check` | Unformatted TOML: all Cargo.toml + `tools/*.toml` (`.taplo.toml`) | Run `taplo fmt`, commit the result |
 | dup | fast | `npx --yes jscpd@4` (`.jscpd.json`) | Rust duplicates of 12+ lines over 3% in `crates/` | Factor the duplicate into one place (plan §3: single sources) |
-| test | fast | `cargo nextest run --workspace` | Failing or missing tests; bounded by `.config/nextest.toml` slow-timeout (30s period, 4 strikes). Does not run doctests — see `doctest` | Fix the failing test |
-| doctest | fast | `cargo test --doc --workspace` (timeout 600) | Failing doc examples (nextest does not run doctests) | Fix the failing doc example |
+| test | fast | `cargo nextest run --workspace` | Failing or missing tests; bounded by `.config/nextest.toml` slow-timeout (30s period, 4 strikes). Does not run doctests — see `doctest`. Runs under `systemd-run --user --scope -p MemoryMax=<MemAvailable/4, 4..64>G` at OOM score 1000 (`choom`), and refuses to run uncapped (a runaway test binary reached 221 GB; the cgroup cap kills it at the cap, `CONSTRAINT_MEMCG`, instead of letting the global OOM kill the live router) | Fix the failing test |
+| doctest | fast | `cargo test --doc --workspace` (timeout 600) | Failing doc examples (nextest does not run doctests). Runs under the same run-time cgroup cap and OOM score as `test`, and refuses to run uncapped | Fix the failing doc example |
 | miri | slow | `cargo +nightly miri test -p CRATE` | Undefined behaviour in crates listed in `tools/miri-crates.txt` (empty file = skip) | Fix the UB Miri reports |
 | mutants | slow | `cargo mutants --in-diff` vs `git diff $(git merge-base main HEAD)` | Surviving mutants in changed Rust code = tests too weak; covers tracked changes vs the merge base, working tree included — untracked files are not covered until added; total budget `MUTANTS_BUDGET_S` (default 1200s), per-mutant timeout 120s; runs under `systemd-run --user --scope -p MemoryMax=<MemAvailable/4, 4..64>G` at OOM score 1000 (`choom`), and refuses to run uncapped (a mutant once grew a test to 221 GB); no tracked Rust changes = skip | Strengthen the tests that missed the mutant |
 | fuzz | slow | `cargo +nightly fuzz run TARGET -- -max_total_time=30` | Panics/UB found by fuzzing crates with a `fuzz/` subdir (none = skip) | Fix the crash the fuzzer found |
@@ -40,7 +40,7 @@ are **crate-name rules**: they match dependency names in `cargo metadata`, so
 they catch honest edits, not a determined rename or a dependency pulled in
 transitively under another name. They are a guardrail, not a sandbox.
 
-Every cargo call in `tools/check.sh` goes through `cargo_run`, which runs it at `oom_score_adj` 1000 (`choom -n 1000`), the score the live router gives its engines, so a runaway build or test is the kernel's OOM victim instead of the router (plan §7). `tools/check.sh --self-test-runner` prints the score.
+Every cargo call in `tools/check.sh` goes through `cargo_run`, which runs it at `oom_score_adj` 1000 (`choom -n 1000`), the score the live router gives its engines, so a runaway build or test is the kernel's OOM victim instead of the router (plan §7). `tools/check.sh --self-test-runner` prints the score. The cargo calls of `test`, `doctest`, `fuzz` and `mutants` go through `cargo_run CAPPED` / `cap_prefix`, which additionally puts the whole `timeout`/`choom`/`cargo` tree in a `systemd-run --user --scope` with `MemoryMax=<MemAvailable/4, 4..64>G` and `MemorySwapMax=0`, prints the cap it chose, and FAILs without executing when `systemd-run` is missing or `MemAvailable` cannot be read: capped steps are never run uncapped (choom only picks the victim; the cgroup cap contains the runaway).
 
 ## Gaps and planned gate changes (plan review 2026-12-07)
 
@@ -53,12 +53,13 @@ Nothing in this section is wired yet unless it says so. Each line names the plan
   The limit is raised or removed.
 - **clippy and test with the nvml feature (C4), planned.** The clippy step runs without `--all-features`, so
   `hw/src/nvml.rs`, the first FFI module, is never linted or tested. The gates compile the nvml feature.
-- **fuzz under the memory cap (C4, G2), planned.** The fuzz step runs at OOM score 1000 but with no memory cap; it
-  gets the same run-time cap as `mutants`. Plant scripts get it too.
-- **Every test run under a memory cap (G2), planned.** Today only `mutants` runs under `systemd-run ... MemoryMax`.
-  Every test run gets `choom -n 1000` (already true for cargo calls in `check.sh`) and a cap derived from
-  MemAvailable at run time. A `config_file` test binary grew to 90-221 GB and caused the OOM kills on the live
-  router at 01:26, 01:53 and 08:08 (plan §6 closing task A3).
+- **fuzz under the memory cap (C4, G2), done in `tools/check.sh`.** The fuzz step now runs under the same run-time
+  cap as `mutants` (and refuses to run uncapped). Plant scripts do not have it yet.
+- **Every test run under a memory cap (G2), done for `tools/check.sh`.** `test`, `doctest` and `fuzz` joined
+  `mutants` under `systemd-run ... MemoryMax=<MemAvailable/4, 4..64>G` at OOM score 1000 (`choom`), and the
+  capped steps refuse to run when `systemd-run` is missing or `MemAvailable` cannot be read. Runs outside
+  `check.sh` (plant scripts) are not covered yet. A `config_file` test binary grew to 90-221 GB and caused the
+  OOM kills on the live router at 01:26, 01:53 and 08:08 (plan §6 closing task A3).
 - **Heavy-job lock (G2), planned.** At most 2 heavy cargo jobs (test, mutants, fuzz soak) machine-wide, through one
   `flock` in `tools/check.sh`.
 - **miri, loom, fuzz (B3), planned.** `tools/miri-crates.txt` and `tools/loom-crates.txt` are empty and no crate has
