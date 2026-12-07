@@ -21,6 +21,7 @@ use crate::core::types::{
     Swap, SwapPhase,
 };
 use crate::ram;
+use crate::schedule::coresident;
 
 /// An old's `Unload` answered (S1 step 5, `serve/router.py` L1485-1488): the
 /// engine is down, the op leaves the table, the old leaves `residents` and
@@ -145,7 +146,7 @@ fn start_loading(core: &mut Core, effects: &mut Vec<Effect>) {
     };
     let Some(op) = core.replicas.get(&replica).and_then(|entry| replica_op(&entry.state)) else {
         // Nothing was claimed to load on: the target is standing already, which
-        // is a load beside a resident (T14, task 5c) rather than a swap.
+        // is a load beside a resident (T14) rather than a swap.
         settle_resident(core, target);
         return;
     };
@@ -268,27 +269,6 @@ fn settle_resident(core: &mut Core, model: ModelId) {
     }
 }
 
-/// The non-resident models queued ahead of `head`'s first turn (rule T6,
-/// `serve/router.py` L405-414): the queue walked in order, stopping at the first
-/// turn of `head` itself, each model taken once and in the order it came. A model
-/// with no turn of its own queued is every non-resident one, which is what a read
-/// made outside the queue asks for.
-///
-/// Rule T6, `docs/design-rules-scheduling.md` §1. The pick reads it so that a
-/// placement cannot be chosen onto cards a model queued ahead of the head needs.
-fn waiting_before(core: &Core, head: ModelId) -> Vec<ModelId> {
-    let mut before: Vec<ModelId> = Vec::new();
-    for turn in core.queue.iter().filter_map(|id| core.turns.get(id)) {
-        if turn.model == head {
-            break;
-        }
-        if !core.residents.contains(&turn.model) && !before.contains(&turn.model) {
-            before.push(turn.model);
-        }
-    }
-    before
-}
-
 /// Start the swap to `head` (T13 step 8, rule S2): the record, and the one
 /// effect that opens it - the first old's engine ending, or the target's
 /// loading when there is no old.
@@ -304,18 +284,23 @@ pub(crate) fn start_swap(core: &mut Core, head: ModelId, now: Instant, effects: 
     // R1.8 / S1: the worker places the head before the swap opens its load, so the
     // load starts on the placement the router picked and the line it says names
     // that placement. `waiting_before` is rule T6's list - empty for the head of
-    // the queue, whose own turn is the first, and the list T14's load beside
-    // (task 5c) has models ahead of it.
-    let waiting = waiting_before(core, head);
+    // the queue, whose own turn is the first, and the list T14's load beside has
+    // models ahead of it.
+    let waiting = coresident::waiting_before(core, head);
     effects.extend(choice::place(core, head, &waiting));
-    // T13 step 7, co-resident OFF: the old is the current model, and with co-
-    // resident OFF at most one model is resident at a time (T12). S5's list -
-    // every non-hold resident that conflicts with the head, in residents order -
-    // is the co-resident half, which task 5c opens with `admit_co`; it reads
-    // S6's cards through `choice::conflicts`, public since M-B2 item 4.
-    let olds: Vec<ModelId> = match core.current {
-        Some(current) if current != head => vec![current],
-        Some(_) | None => Vec::new(),
+    // The olds (S5). With co-resident off at most one model is resident at a time
+    // (T12), so the old is `current`; with co-resident on it is every non-hold
+    // resident that conflicts with the head, in residents order, which the worker
+    // pass reads before it decides whether the swap may start at all (T13 step
+    // 5d). A load beside (T14) reaches here with a head that conflicts with no
+    // resident, so its list is empty and the swap opens on the load itself.
+    let olds: Vec<ModelId> = if core.config.co_resident {
+        coresident::olds(core, head)
+    } else {
+        match core.current {
+            Some(current) if current != head => vec![current],
+            Some(_) | None => Vec::new(),
+        }
     };
     let (replica, kind) = match olds.first() {
         Some(old) => (first_replica(core, *old), OpKind::Unload),
