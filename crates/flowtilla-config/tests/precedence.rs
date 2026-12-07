@@ -341,3 +341,159 @@ fn test_model_line_pads_the_name() {
     );
     assert_eq!(schema::model_line("Qwen", 4, &[]), "[server] Qwen");
 }
+
+/// The same merge as `parse`, the refusal returned instead of a panic.
+fn refused(tag: &str, cli_words: &[&str], cfg: &Value) -> String {
+    let p = conf(tag, &v2(cfg));
+    let mut full = strs(&["--config"]);
+    full.push(p.to_string_lossy().into_owned());
+    full.extend(strs(cli_words));
+    let file = match schema::load_config_file(&p) {
+        Err(e) => return e,
+        Ok(f) => f,
+    };
+    match cli::parse_server_cli(&full).and_then(|parsed| cli::model_settings(&file, &parsed)) {
+        Ok(v) => panic!("expected {cli_words:?} over {cfg} to be refused, parsed: {v:?}"),
+        Err(e) => e,
+    }
+}
+
+/// Python: tests/test_config.py::Precedence::test_server_options, the `=` form
+/// of the same words: `argparse` reads `--port=9000` as `--port 9000`, so it
+/// wins over the file's word just the same.
+#[test]
+fn test_the_equals_form_finds_the_value_option() {
+    let a = parse("eq_port", &["--port=9000"], Some(json!({"server": {"port": 7000}})));
+    assert_eq!(a.port(), 9000);
+    let a = parse("eq_seed", &["--seed=7"], None);
+    assert_eq!(a.seed(), Some(7));
+}
+
+/// Python: tests/test_config.py::Precedence::test_repeatable_options_replace,
+/// the `=` form: the command line's `--cors-origin=VALUE` replaces the file's.
+#[test]
+fn test_the_equals_form_replaces_a_repeatable_option() {
+    let a = parse(
+        "eq_cors",
+        &["--cors-origin=http://cli"],
+        Some(json!({"server": {"cors-origin": ["http://file"]}})),
+    );
+    assert_eq!(a.cors_origin(), ["http://cli"]);
+}
+
+/// Python: `argparse` refuses an explicit argument on a switch (`argparse.
+/// BooleanOptionalAction` / `store_true`): `--kv-pool=false` is
+/// "ignored explicit argument 'false'", not the switch staying on.
+#[test]
+fn test_a_switch_refuses_an_explicit_argument() {
+    let msg = refused("eq_kvpool", &["--kv-pool=false"], &json!({"engine": {"kv-pool": true}}));
+    assert!(
+        msg.contains("argument --kv-pool/--no-kv-pool: ignored explicit argument 'false'"),
+        "got: {msg}"
+    );
+    for (flag, word) in [("lazy", "--lazy=1"), ("mock-engine", "--mock-engine=1")] {
+        let msg = refused("eq_switch", &[word], &json!({"server": {"port": 9000}}));
+        assert!(
+            msg.contains(&format!("argument --{flag}: ignored explicit argument '1'")),
+            "{word}: got: {msg}"
+        );
+    }
+}
+
+/// Python: `argparse` takes a negative number as an option's value
+/// (`config.py`'s `--seed`, `SAMPLING_KEYS["top_k"] >= -1`): both parse.
+#[test]
+fn test_a_negative_number_is_the_value() {
+    let a = parse("neg_seed", &["--seed", "-1"], None);
+    assert_eq!(a.seed(), Some(-1));
+    let a = parse("neg_topk", &["--top-k", "-1"], None);
+    assert_eq!(
+        a.sampling_launch()
+            .into_iter()
+            .find(|(k, _)| *k == "top_k")
+            .map(|(_, v)| v.as_whole()),
+        Some(Some(-1)),
+        "top_k -1: off, every token"
+    );
+    assert!(a.cli_words.is_empty(), "a sampling word never reaches the engine");
+}
+
+/// Python: `serve.config.parse_settings` parses `file_argv + cli` with one
+/// parser (`config.py` ~414): the file's server options reach the typed args,
+/// the command line's words over them win.
+#[test]
+fn test_the_file_s_server_words_are_parsed_too() {
+    let a = parse(
+        "file_mib",
+        &[],
+        Some(json!({"server": {"outside-mib": 0, "host": "0.0.0.0"}})),
+    );
+    assert_eq!(a.args.outside_mib, 0);
+    assert_eq!(a.args.host, "0.0.0.0");
+    let a = parse(
+        "cli_mib",
+        &["--outside-mib", "1"],
+        Some(json!({"server": {"outside-mib": 0}})),
+    );
+    assert_eq!(a.args.outside_mib, 1);
+    assert_eq!(a.port(), 8080, "an option neither side gave keeps its default");
+}
+
+/// Python: a server option the file gives badly makes `argparse` exit
+/// (`argument --port: invalid int value: 'abc'`), not fall back to the default.
+#[test]
+fn test_a_bad_file_value_is_refused_like_the_cli_s() {
+    let msg = refused("file_port", &[], &json!({"server": {"port": "abc"}}));
+    assert!(msg.contains("argument --port: invalid int value: 'abc'"), "got: {msg}");
+    let msg = refused("cli_port", &["--port", "abc"], &json!({"server": {"lazy": true}}));
+    assert!(msg.contains("argument --port: invalid int value: 'abc'"), "got: {msg}");
+}
+
+/// Python: `argparse` applies a switch and its `--no-` form in the order the
+/// words stand, the last one winning.
+#[test]
+fn test_the_last_switch_word_wins() {
+    let a = parse("sw_off_last", &["--kv-pool", "--no-kv-pool"], None);
+    assert!(!a.kv_pool());
+    assert_eq!(schema::flag_value(&a.cli_words, "--kv-pool"), Some("off"));
+    let a = parse("sw_on_last", &["--no-kv-pool", "--kv-pool"], None);
+    assert!(a.kv_pool());
+    assert!(a.cli_words.iter().all(|w| w != "--kv-pool"), "{:?}", a.cli_words);
+}
+
+/// Python: `serve.config.parse_settings` gives the engine's `--max-running`
+/// to the side that set it (`a_cli.max_running` says which).
+#[test]
+fn test_max_running_goes_to_the_side_that_gave_it() {
+    let a = parse("mr_file", &[], Some(json!({"server": {"max-running": 4}})));
+    assert_eq!(schema::flag_value(&a.file_words, "--max-running"), Some("4"));
+    assert_eq!(schema::flag_value(&a.cli_words, "--max-running"), None);
+    let a = parse(
+        "mr_cli",
+        &["--max-running", "2"],
+        Some(json!({"server": {"max-running": 4}})),
+    );
+    assert_eq!(schema::flag_value(&a.cli_words, "--max-running"), Some("2"));
+    assert_eq!(
+        schema::flag_value(&a.file_words, "--max-running"),
+        None,
+        "the command line's value won"
+    );
+}
+
+/// Python: `argparse` takes `-1` as `--model`'s value, so `--config` still
+/// sees a `--model` given and refuses the pair.
+#[test]
+fn a_model_path_that_starts_with_a_dash_is_still_a_model() {
+    // argparse takes `-1` and the bare `-` as values, never as option names
+    let msg = refused("neg_dash", &["--model", "-"], &json!({"server": {}}));
+    assert!(
+        msg.contains("--model is not supported when using a config file"),
+        "got: {msg}"
+    );
+    let msg = refused("neg_model", &["--model", "-1"], &json!({"server": {}}));
+    assert!(
+        msg.contains("--model is not supported when using a config file"),
+        "got: {msg}"
+    );
+}

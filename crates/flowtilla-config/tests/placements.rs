@@ -29,6 +29,16 @@ fn refused(value: &Value, cards: u32) -> String {
     }
 }
 
+/// The option words of a placement that names only its cards ("" for one
+/// that names none: the engine chooses).
+fn gpu_words(cards: &[u32]) -> Vec<String> {
+    if cards.is_empty() {
+        return Vec::new();
+    }
+    let shown = cards.iter().map(ToString::to_string).collect::<Vec<_>>().join(",");
+    vec!["--gpu".to_string(), shown]
+}
+
 /// A placement as written out: no shape, no mode, no shares, no vision.
 fn written(group: usize, cards: &[u32]) -> Placement {
     Placement {
@@ -38,6 +48,7 @@ fn written(group: usize, cards: &[u32]) -> Placement {
         gpu_share: None,
         vision: None,
         from_shape: false,
+        words: gpu_words(cards),
     }
 }
 
@@ -49,6 +60,25 @@ fn stood(group: usize, cards: &[u32]) -> Placement {
     }
 }
 
+/// The rows of `[{"gpu": "0,1", "gpu-mode": "split"}, {"gpu": "1"}]`, written
+/// as they stand or as a shape ("all") stands for the first of them.
+fn split_rows(from_shape: bool) -> Vec<Placement> {
+    vec![
+        Placement {
+            gpu_mode: Some(GpuMode::Split),
+            words: vec![
+                "--gpu".to_string(),
+                "0,1".to_string(),
+                "--gpu-mode".to_string(),
+                "split".to_string(),
+            ],
+            from_shape,
+            ..written(0, &[0, 1])
+        },
+        written(1, &[1]),
+    ]
+}
+
 fn groups(placements: &[Placement]) -> Vec<usize> {
     placements.iter().map(|p| p.group).collect()
 }
@@ -58,16 +88,7 @@ fn groups(placements: &[Placement]) -> Vec<usize> {
 #[test]
 fn the_shape() {
     let parsed = ok(&json!([{"gpu": "0,1", "gpu-mode": "split"}, {"gpu": "1"}]), 2);
-    assert_eq!(
-        parsed,
-        vec![
-            Placement {
-                gpu_mode: Some(GpuMode::Split),
-                ..written(0, &[0, 1])
-            },
-            written(1, &[1])
-        ]
-    );
+    assert_eq!(parsed, split_rows(false));
 }
 
 /// Python: tests/test_config.py::Placements::test_the_expansion_is_one_checked_cfg_per_placement
@@ -161,10 +182,12 @@ fn the_engine_section_does_not_give_the_cards_either() {
         vec![
             Placement {
                 vision: Some(Vision::Dynamic),
+                words: vec!["--vision".to_string(), "dynamic".to_string()],
                 ..written(0, &[])
             },
             Placement {
                 vision: Some(Vision::Card(2)),
+                words: vec!["--vision".to_string(), "2".to_string()],
                 ..written(1, &[])
             },
         ]
@@ -183,6 +206,12 @@ fn the_command_line_does_not_give_the_cards_either() {
             written(0, &[1]),
             Placement {
                 gpu_mode: Some(GpuMode::Split),
+                words: vec![
+                    "--gpu".to_string(),
+                    "0,1".to_string(),
+                    "--gpu-mode".to_string(),
+                    "split".to_string()
+                ],
                 ..written(1, &[0, 1])
             }
         ]
@@ -261,16 +290,7 @@ fn a_placement_is_checked_like_an_entry() {
 #[test]
 fn a_key_is_read_in_any_case_and_with_underscores() {
     let parsed = ok(&json!([{"GPU": "0,1", "Gpu_Mode": "split"}, {"gpu": "1"}]), 2);
-    assert_eq!(
-        parsed,
-        vec![
-            Placement {
-                gpu_mode: Some(GpuMode::Split),
-                ..written(0, &[0, 1])
-            },
-            written(1, &[1])
-        ]
-    );
+    assert_eq!(parsed, split_rows(false));
     assert_eq!(
         refused(&json!([{"max_running": 2}, {"gpu": "1"}]), 2),
         "models[0].placements[0].max_running: not a placement setting (gpu, gpu-mode, gpu-share, vision)"
@@ -296,6 +316,16 @@ fn the_written_value_is_parsed_as_typed_values() {
                 gpu_share: Some(vec![1.0, 2.5]),
                 vision: Some(Vision::Off),
                 from_shape: false,
+                words: vec![
+                    "--gpu".to_string(),
+                    "0 , 1".to_string(),
+                    "--gpu-mode".to_string(),
+                    "tensor".to_string(),
+                    "--gpu-share".to_string(),
+                    "1,2.5".to_string(),
+                    "--vision".to_string(),
+                    "OFF".to_string(),
+                ],
             },
             Placement {
                 group: 1,
@@ -303,7 +333,13 @@ fn the_written_value_is_parsed_as_typed_values() {
                 gpu_mode: None,
                 gpu_share: None,
                 vision: Some(Vision::Cpu),
-                from_shape: false
+                from_shape: false,
+                words: vec![
+                    "--gpu".to_string(),
+                    "3".to_string(),
+                    "--vision".to_string(),
+                    "cpu".to_string()
+                ],
             },
         ]
     );
@@ -383,16 +419,7 @@ fn a_shape_keeps_its_group_beside_an_explicit_placement() {
 #[test]
 fn all_is_one_placement_on_every_card() {
     let parsed = ok(&json!([{"gpu": "all", "gpu-mode": "split"}, {"gpu": "1"}]), 2);
-    assert_eq!(
-        parsed,
-        vec![
-            Placement {
-                gpu_mode: Some(GpuMode::Split),
-                ..stood(0, &[0, 1])
-            },
-            written(1, &[1])
-        ]
-    );
+    assert_eq!(parsed, split_rows(true));
     assert_eq!(groups(&parsed), vec![0, 1]);
 }
 
@@ -449,10 +476,22 @@ fn a_shape_keeps_a_vision_mode() {
         vec![
             Placement {
                 vision: Some(Vision::Dynamic),
+                words: vec![
+                    "--gpu".to_string(),
+                    "0".to_string(),
+                    "--vision".to_string(),
+                    "dynamic".to_string(),
+                ],
                 ..stood(0, &[0])
             },
             Placement {
                 vision: Some(Vision::Dynamic),
+                words: vec![
+                    "--gpu".to_string(),
+                    "1".to_string(),
+                    "--vision".to_string(),
+                    "dynamic".to_string(),
+                ],
                 ..stood(0, &[1])
             },
         ]
@@ -550,6 +589,12 @@ fn all_over_three_cards() {
         vec![
             Placement {
                 gpu_mode: Some(GpuMode::Split),
+                words: vec![
+                    "--gpu".to_string(),
+                    "0,1,2".to_string(),
+                    "--gpu-mode".to_string(),
+                    "split".to_string()
+                ],
                 ..stood(0, &[0, 1, 2])
             },
             written(1, &[1])
@@ -563,4 +608,22 @@ fn any_over_one_card() {
     let parsed = ok(&json!([{"gpu": "any"}, {"gpu": "0"}]), 1);
     assert_eq!(parsed, vec![stood(0, &[0]), written(1, &[0])]);
     assert_eq!(groups(&parsed), vec![0, 1]);
+}
+
+/// Python: `serve.engine.vision.check_gpu`: a share is a positive number, and
+/// `float("inf")` is not one (`n > 0 and n != float("inf")`).
+/// adapted: the Python tests the same check through `check_model`; here it is
+/// the placements parser's own card check.
+#[test]
+fn test_a_share_of_infinity_is_not_a_share() {
+    for text in ["inf", "inf,1", "1,inf", "infinity"] {
+        let got = refused(
+            &json!([{"gpu": "0,1", "gpu-mode": "split", "gpu-share": text}, {"gpu": "0"}]),
+            2,
+        );
+        assert!(
+            got.contains(&format!("gpu-share \"{text}\": expected one positive number per card")),
+            "{text}: got {got}"
+        );
+    }
 }

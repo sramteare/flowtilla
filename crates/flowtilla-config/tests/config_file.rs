@@ -77,8 +77,6 @@ fn strs(items: &[&str]) -> Vec<String> {
 }
 
 /// Python: tests/test_config.py::ConfigFile::test_blocks
-/// adapted: the entry's `--gpu` stays the raw value (the placements parser
-/// lands in a later step), so it is checked as `gpu_raw` instead of as words.
 #[test]
 fn test_blocks() {
     let cfg = load(
@@ -94,7 +92,7 @@ fn test_blocks() {
     );
     let entry = &cfg.models[0];
     assert_eq!(ss(&entry.argv[..2]), ["--vision", "2"]);
-    assert_eq!(entry.gpu_raw, Some(json!("0,1")));
+    assert_eq!(flag_value(&entry.argv, "--gpu"), Some("0,1"));
     assert_eq!(ss(&entry.shared_words), ["--kv", "int8", "--resident-experts"]);
     assert_eq!(ss(&entry.own_words), ["--max-context", "32768"]);
 }
@@ -119,7 +117,7 @@ fn test_paths_are_relative_to_the_file() {
 
 /// Python: tests/test_config.py::ConfigFile::test_the_exact_shape
 /// adapted: `model_settings` merges the file with the command line into typed
-/// settings; this checks the loaded file's words and raw `gpu` directly.
+/// settings; this checks the loaded file's words directly.
 #[test]
 fn test_the_exact_shape() {
     let cfg = load(
@@ -135,9 +133,9 @@ fn test_the_exact_shape() {
     let (qwen, ds) = (&cfg.models[0], &cfg.models[1]);
     assert_eq!(flag_value(&qwen.argv, "--alias"), Some("Qwen 3.8 FN"));
     assert_eq!(flag_value(&qwen.argv, "--max-running"), Some("4"));
-    assert_eq!(qwen.gpu_raw, Some(json!("all")));
+    assert_eq!(flag_value(&qwen.argv, "--gpu"), Some("all"));
     assert_eq!(flag_value(&ds.argv, "--gpu-mode"), Some("peer"));
-    assert_eq!(ds.gpu_raw, Some(json!([0, 1])));
+    assert_eq!(flag_value(&ds.argv, "--gpu"), Some("0,1"));
     assert_eq!(flag_value(&ds.argv, "--gpu-share"), Some("3,1"));
     assert_eq!(flag_value(&ds.argv, "--alias"), Some("DeepSeek V4.1 Flash"));
     assert_eq!(flag_value(&ds.argv, "--max-running"), None);
@@ -557,4 +555,28 @@ fn engine_extras_pass_through_split() {
     );
     let err = cli::split_engine_extras(&strs(&["-x", "--y"])).expect_err("a leading non-flag");
     assert!(err.contains("unexpected '-x'"), "got: {err}");
+}
+
+/// Python: a refused value is named with `!r` in every `option_words` and
+/// `vision_mode` message: `True`, `'x'`, `None`, `[1]`, `{'a': 1}` — never the
+/// Rust debug form (`Bool(true)`, `String("x")`).
+#[test]
+fn refusals_name_the_value_as_python_does() {
+    let entry = json!({"model": "m.basalt"});
+    let said = |tag: &str, section: (&str, Value)| {
+        let mut obj = serde_json::Map::new();
+        obj.insert("version".to_string(), json!(2));
+        obj.insert("models".to_string(), json!([entry]));
+        obj.insert(section.0.to_string(), section.1);
+        schema::load_config_file(&conf(tag, Value::Object(obj))).expect_err("the value must be refused")
+    };
+    let room = |value: Value| said("repr_room", ("engine", json!({"answer-room": value})));
+    assert!(room(json!(true)).contains("not True"));
+    assert!(room(json!("abc")).contains("not 'abc'"));
+    assert!(room(Value::Null).contains("not None"));
+    assert!(room(json!([1])).contains("not [1]"));
+    assert!(room(json!({"a": 1})).contains("not {'a': 1}"));
+    assert!(said("repr_vision", ("engine", json!({"vision": true}))).contains("(got True)"));
+    assert!(said("repr_switch", ("engine", json!({"reasoning-effort": {"a": 1}}))).contains("not {'a': 1}"));
+    assert!(said("repr_item", ("server", json!({"script": [["a"]]}))).contains("not ['a']"));
 }
