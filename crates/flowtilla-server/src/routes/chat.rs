@@ -54,9 +54,11 @@ use super::body::{
 use super::gates::api_gates;
 use super::{await_name, Shared};
 
-/// The body cap of a chat request: the Python's `shared.max_payload`
-/// (`serve/server.py` 620-622, `--max-payload-mib`, whose default is 256). Not
-/// the control cap - a chat body carries the whole conversation.
+/// The default body cap of a chat request and the bound of an answer body
+/// read: the Python's `shared.max_payload` (`serve/server.py` 620-622,
+/// `--max-payload-mib`, whose default is 256). The request's own cap is
+/// `ServerConfig::max_payload`, which starts at this figure; not the control
+/// cap - a chat body carries the whole conversation.
 const CHAT_BODY_MAX: usize = 256 << 20;
 /// The cap as the 413 names it (`serve/handler.py` 116-117 `_size_text`).
 const CHAT_SIZE_TEXT: &str = "256 MiB";
@@ -144,7 +146,7 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool), Response> {
     api_gates(shared, &path, &parts.headers)?;
     let headers = header_pairs(&parts.headers);
     let req = Request::from_parts(parts, body);
-    let fields = json_chat_body(req).await?;
+    let fields = json_chat_body(req, shared.cfg.max_payload).await?;
     // Python reads `stream` as truthiness, not as a strict bool:
     // `serve/handler.py` 1053 `bool(req.get("stream"))` and 1061
     // `if not req.get("stream")` make `1`, `"true"`, even `"false"` and a
@@ -365,8 +367,12 @@ fn status_of(code: u16) -> StatusCode {
 /// the same three answers (`serve/handler.py` 279-296, 963-991) - and under
 /// the Python's socket deadline too ([`HTTP_BODY_S`]), the bound this route's
 /// last unbounded await was missing (design §3.1: "every await is bounded").
-async fn json_chat_body(req: Request) -> Result<serde_json::Map<String, Value>, Response> {
-    let body = chat_body_bytes(req, CHAT_BODY_MAX, HTTP_BODY_S).await?;
+///
+/// The cap is the configured one (`ServerConfig::max_payload`, the Python's
+/// `shared.max_payload`, `serve/server.py` 643-645), so the 413 names the
+/// cap the server actually runs under.
+async fn json_chat_body(req: Request, cap: usize) -> Result<serde_json::Map<String, Value>, Response> {
+    let body = chat_body_bytes(req, cap, HTTP_BODY_S).await?;
     if body.is_empty() {
         return Ok(serde_json::Map::new());
     }
