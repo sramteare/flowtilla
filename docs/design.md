@@ -4,6 +4,9 @@
 > engine-agnostic (a `Backend` trait; Basalt is one adapter), the phases and their numbers are the plan's, and the
 > Python router tests are the specification. §4 is being rewritten from the Python router and its tests (plan task 0);
 > where §4 below contradicts a Python test, the test wins. §5 and §5a describe the Basalt adapter and the HTTP surface.
+> Decisions since (plan §12): no merged Python reference (the port is where the trees meet); backends are the Basalt
+> adapter plus one config-driven OpenAI-HTTP-child adapter; logging is `tracing` + OpenTelemetry (OTLP), so the
+> `[server]` console-line question in §9 is closed.
 
 Flowtilla began as a Rust rewrite of Basalt's Python front end (`serve/`, ~23k lines plus ~34k lines of tests). The reference is the tree
 that runs live today (`basalt-slots-live/serve/`, commit ccf8e80fb), plus two router branches that are not merged
