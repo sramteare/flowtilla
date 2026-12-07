@@ -172,9 +172,12 @@ pub(crate) fn reserve(core: &mut Core, reserve: &Reserve, now: Instant) -> Vec<E
     })]
 }
 
-/// A pid liveness reading (rule R2.2 step 6): the reserve that parked on its
-/// pid answers now. A reading for an identity no unverified hold carries
-/// belongs to the reap of a verified hold, which is task 9d's.
+/// A pid liveness reading (rule R2.2 step 6, R2.7): the reserve that parked
+/// on its pid answers now, and a reading of `alive: false` also reaps every
+/// other hold the identity stands for (task 9d: the dead holder's whole cards
+/// go, and the reserves that waited on them answer `released` naming the
+/// reaping, R2.5). A reading of a verified identity that no longer matches
+/// names a reused pid: it verifies and reaps nothing.
 pub(crate) fn pid_liveness(core: &mut Core, identity: PidIdentity, alive: bool, _now: Instant) -> Vec<Effect> {
     let waiting: Vec<HoldId> = core
         .holds
@@ -185,20 +188,21 @@ pub(crate) fn pid_liveness(core: &mut Core, identity: PidIdentity, alive: bool, 
         })
         .map(|(id, _)| *id)
         .collect();
-    if waiting.is_empty() {
-        return Vec::new();
-    }
-    let parked: Vec<(TurnId, PendingReply)> = core
-        .pending
-        .iter()
-        .filter(|(_, pending)| pending.holds.iter().any(|id| waiting.contains(id)))
-        .map(|(turn, pending)| (*turn, pending.clone()))
-        .collect();
-    let mut effects = Vec::new();
     if !alive {
+        // Step 6's reading, then the reap (R2.7): the reserve that parked on
+        // this pid is refused its booking, and every hold the reading still
+        // finds standing - the stamped-but-not-parked pid of a repeat, the
+        // verified pid of a booked one, the same identity or none yet read -
+        // is reaped (task 9d, rule R2.7: `_reap_holds`).
+        let parked: Vec<(TurnId, PendingReply)> = core
+            .pending
+            .iter()
+            .filter(|(_, pending)| pending.holds.iter().any(|id| waiting.contains(id)))
+            .map(|(turn, pending)| (*turn, pending.clone()))
+            .collect();
+        let mut effects = Vec::new();
         for (turn, pending) in parked {
-            // Step 6: a holder that has already exited keeps no cards. The
-            // standing record goes the way a release takes it: the refusal
+            // A holder that has already exited keeps no cards: the refusal
             // ends with nothing booked (all or nothing, R2.2).
             core.pending.remove(&turn);
             let booked = pending.holds.first().copied();
@@ -212,9 +216,21 @@ pub(crate) fn pid_liveness(core: &mut Core, identity: PidIdentity, alive: bool, 
                 let _ = state::hold_to(core, booked, HoldState::Released, None, &mut effects);
             }
         }
-        // Stamped-but-not-parked holds (a repeat's pid) wait for 9d's reap.
+        // The reaped holds answer their waiting reserves `released` (R2.5);
+        // the refused ones are gone, so this reaps the standing rest.
+        effects.extend(crate::holds::reap::reap_identity(core, identity));
         return effects;
     }
+    if waiting.is_empty() {
+        return Vec::new();
+    }
+    let parked: Vec<(TurnId, PendingReply)> = core
+        .pending
+        .iter()
+        .filter(|(_, pending)| pending.holds.iter().any(|id| waiting.contains(id)))
+        .map(|(turn, pending)| (*turn, pending.clone()))
+        .collect();
+    let mut effects = Vec::new();
     for id in &waiting {
         if let Some(hold) = core.holds.get_mut(id) {
             hold.pid = Some(identity); // the reading confirms the process (M2)
