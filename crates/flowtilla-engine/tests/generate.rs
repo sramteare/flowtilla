@@ -82,8 +82,10 @@ async fn the_tokens_and_the_end_come_back_in_order() {
     );
 }
 
-/// Python: `serve/tests/test_router.py::Turns::test_a_reply_that_reaches_its_cap_keeps_length`
-/// - the cap cuts the reply and the engine says `length`.
+/// Python: no test; covers `serve/engine/process.py` L5-23, the wire contract
+/// this `Backend` shape re-asks: `GEN <max_new>` asks for the cap and the
+/// `DONE`/`BDONE` line answers with its finish word - the cap cuts the reply
+/// and the engine says `length`.
 #[tokio::test]
 async fn a_cap_cuts_the_reply_and_says_length() {
     let be = up(vec!["one".into(), "two".into(), "three".into()]).await;

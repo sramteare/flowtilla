@@ -211,14 +211,16 @@ fn no_grant(effects: &[Effect]) {
     );
 }
 
-/// The Python's `test_sleep_blocks_new_requests_and_wake_loads_first`: the
-/// external sleep refuses new requests, and the explicit wake loads the
+/// The external sleep refuses new requests, and the explicit wake loads the
 /// engine before its model serves again.
 ///
-/// Python: tests/test_sleep_control.py::SleepControlTests::test_sleep_blocks_new_requests_and_wake_loads_first
-/// adapted: the 503 `/load` half is the preload gate, which lives in
-/// `schedule::on_preload` (not this task's file); the wake's load is the
-/// `WakeFromSleep` op, which must start before the model serves again.
+/// Python: adapted: `SleepControlTests`'
+/// `test_new_turn_during_checkpoint_is_refused_and_cannot_wake` (the refused
+/// request wakes nothing) and `test_idempotence_and_explicit_wake` (the sleep
+/// answers 503s and the wake loads once) of `test_sleep_control.py` - the 503
+/// `/load` half is the preload gate, which lives in `schedule::on_preload`
+/// (not this task's file); the wake's load is the `WakeFromSleep` op, which
+/// must start before the model serves again.
 #[test]
 fn sleep_blocks_new_requests_and_wake_loads_first() {
     let mut d = driver();

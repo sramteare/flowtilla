@@ -14,7 +14,8 @@
 //! ## Deferred, with the reason
 //!
 //! - `Swap::test_a_sidecar_runs_only_with_its_model`: the vision sidecar is the
-//!   engine's encoder process, owned by the adapter (phase 2).
+//!   engine's encoder process, owned by the adapter; vision beyond the MVP set
+//!   is the fourth phase (phase 4, plan §5).
 //!
 //! The rows this file deferred and task 15d ported are in
 //! `tests/parity_sweep3.rs` (the model-cache `Setting` checks and the
