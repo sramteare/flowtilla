@@ -110,7 +110,7 @@ fn test_one_argument_set_per_placement() {
     );
 }
 
-/// Python: tests/test_config.py::Placements::test_a_placement_keeps_the_entry's_other_options
+/// Python: tests/test_config.py::Placements::test_a_placement_keeps_the_entrys_other_options
 /// adapted: `server.placement_variants` is the router's; the variant's merged
 /// words stand for its typed `vision`.
 #[test]

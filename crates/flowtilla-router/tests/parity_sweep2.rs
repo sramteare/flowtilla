@@ -30,33 +30,41 @@
 //! - `tests/test_fatal_recovery.py::FatalRecovery::test_http_health_and_next_request_recovery` -
 //!   phase 2 (Basalt adapter): needs the fatal `ERR` invalidating
 //!   `engine.alive()` under `/health` and the error frame of the streamed
-//!   `/v1/chat/completions` (the SSE chat route is task 6b-2).
+//!   `/v1/chat/completions` (the SSE chat route landed with 6b-2; what is
+//!   missing is the adapter's fatal line).
 //! - `tests/test_fatal_recovery.py::FatalRecovery::test_validation_error_does_not_kill_engine` -
 //!   phase 2 (Basalt adapter): needs the engine's `ERR prompt exceeds context`
 //!   answer, which the Python raises as `ValueError` and leaves the process
 //!   alive, so the next `generate` of the same process works.
 //! - `tests/test_restart_waiters.py::RestartWaiters::test_an_engine_err_answers_at_once_not_batched` -
-//!   phase 2 (Basalt adapter): needs the engine's up-front `ERR` refusal on an
-//!   unbatched prompt: `ProcessEngine` answers at once instead of draining a
-//!   `DONE` that never comes while holding the control lines.
+//!   phase 2 (Basalt adapter, the SessionCore of LA3): needs the engine's
+//!   up-front `ERR` refusal on an unbatched prompt: `ProcessEngine` answers at
+//!   once instead of draining a `DONE` that never comes while holding the
+//!   control lines - the `ERR` answer of the batch loop is LA3's.
 //! - `tests/test_restart_waiters.py::RestartWaiters::test_an_engine_err_answers_at_once_solo_loop` -
-//!   phase 2 (Basalt adapter): the same up-front `ERR` refusal on the solo
-//!   `GEN` loop of `ProcessEngine.generate`.
+//!   phase 2 (Basalt adapter, the SessionCore of LA3): the same up-front `ERR`
+//!   refusal on the solo `GEN` loop of `ProcessEngine.generate`, which is the
+//!   solo half of LA3.
 //! - `tests/test_restart_waiters.py::RestartWaiters::test_an_old_request_meets_a_restart_in_progress` -
-//!   phase 2 (Basalt adapter): needs the process pipes themselves: `_send` on
-//!   an engine whose `proc` `restart()` has already closed raising `EngineDied`
-//!   and `death_note()` reading the dead process without an `AttributeError`.
+//!   phase 2 (the shared process supervisor P1): needs the process pipes
+//!   themselves: `_send` on an engine whose `proc` `restart()` has already
+//!   closed raising `EngineDied` and `death_note()` reading the dead process
+//!   without an `AttributeError` - the kill ladder and the death note from the
+//!   log tail land with P1.
 //! - `tests/test_restart_waiters.py::RestartWaiters::test_solo_engine_is_unchanged` -
-//!   phase 2 (Basalt adapter): needs the engine's `INFO ... batch_slots=0`
-//!   answer, which sets `ProcessEngine.batch` to 0 and keeps the restart solo.
+//!   phase 2 (Basalt adapter, the reader of LA4): needs the engine's
+//!   `INFO ... batch_slots=0` answer, which sets `ProcessEngine.batch` to 0 and
+//!   keeps the restart solo - the INFO lines are parsed by LA4's reader.
 //! - `tests/test_restart_waiters.py::RestartWaiters::test_waiters_get_a_clean_503_when_the_engine_stays_down_4_slots` -
-//!   phase 2 (Basalt adapter): what the variant adds over its twin is the four
-//!   `--max-running` slot queues (`slot_q`, `slot_cv`) the waiters sit on; the
-//!   rule is adapted at Core level by
+//!   phase 2 (Basalt adapter, the SessionCore of LA3): what the variant adds
+//!   over its twin is the four `--max-running` slot queues (`slot_q`, `slot_cv`)
+//!   the waiters sit on - the `BWAIT`/`BYIELD` slot queues of LA3; the rule is
+//!   adapted at Core level by
 //!   `tests/load_path.rs::the_boot_error_is_kept_and_replayed`.
 //! - `tests/test_restart_waiters.py::RestartWaiters::test_waiters_go_on_with_the_new_engine_4_slots` -
-//!   phase 2 (Basalt adapter): as for its 503 twin, only the engine's four slot
-//!   queues differ; the rule is ported by its 2-slot twin below.
+//!   phase 2 (Basalt adapter, the SessionCore of LA3): as for its 503 twin,
+//!   only the engine's four slot queues differ; the rule is ported by its
+//!   2-slot twin below.
 //! - `tests/test_parallel.py::ParallelService::test_the_same_session_lands_in_the_same_slot` -
 //!   phase 2 (Basalt adapter): needs the engine's conversation cache - the
 //!   `--reuse`/`--slotcache` slots and `ProcessEngine.slot_owner` - which lands
@@ -76,12 +84,16 @@
 //! - `tests/test_parallel.py::ParallelService::test_x_session_conversations_1_pins_session_to_one_slot` -
 //!   phase 2 (Basalt adapter): needs the engine's `x-session-conversations: 1`
 //!   pinning, which serialises a whole session on one of its slots.
-//! - `tests/test_router_fuzz.py::RouterFuzz::test_fuzz` - task 14 (fuzz): the
-//!   seeded random driver of the router over `FuzzEngine`s whose loads and
-//!   endings are random timings.
-//! - `tests/test_router_fuzz.py::RouterFuzz::test_sticky_choice` - task 14
-//!   (fuzz): the replay of a fuzz finding (oracle f) over those same
-//!   `FuzzEngine`s: the sticky choice of an "any" model beside a freed card.
+//! - `tests/test_router_fuzz.py::RouterFuzz::test_fuzz` - the seeded random
+//!   driver is ported by `tests/fuzz.rs` (oracles a-b and d-g over the
+//!   `Core`); what stays unported is the Python's worker-thread interleavings,
+//!   which wait for the loom/shuttle wiring of §7.11: closing task C4, or
+//!   early phase 2.
+//! - `tests/test_router_fuzz.py::RouterFuzz::test_sticky_choice` - the replay
+//!   of the finding is oracle (f) of `tests/fuzz.rs` (R1.9: a pick never
+//!   stands on a held card); what stays unported is its replay over engine
+//!   processes with random timings - the same wiring: closing task C4, or
+//!   early phase 2.
 
 #![allow(
     clippy::doc_markdown,

@@ -316,13 +316,13 @@ why = "wiring"
 
 [[own]]
 glob = "crates/flowtilla-engine/tests/data/basalt/**"
-owner = "LA0"
-why = "worker lane-a prep: wire goldens and DONE/BDONE transcripts from prototype/ and fake_batch.py"
+owner = "LA1"
+why = "worker lane-a: wire goldens, DONE/BDONE transcripts and their generator, from prototype/ and fake_batch.py (built early as prep)"
 
 [[own]]
-glob = "crates/flowtilla-models/tests/data/**"
-owner = "LA0"
-why = "worker lane-a prep: Qwen4-35B-A3B tokenizer and encoding corpora from tools/tokenizer.py and qwen4_encoding.py"
+glob = "crates/flowtilla-models/tests/data/qwen4/**"
+owner = "LA5"
+why = "worker lane-a: Qwen4-35B-A3B tokenizer and encoding corpora and their generator, from tools/tokenizer.py and qwen4_encoding.py (built early as prep; the pack's vocab/merges are not committed, the corpora carry their sha256)"
 
 [[own]]
 glob = "crates/flowtilla-engine/tests/data/openai_child/**"

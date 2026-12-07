@@ -427,11 +427,12 @@ fn min_free_vram_unreadable_loads() {
     driver.assert_invariants();
 }
 
-/// Python: tests/test_server.py::SharingTheGpu::test_min_free_vram_waits_for_memory_being_given_back
+/// Python: tests/test_server.py::SharingTheGpu::test_min_free_vram_refuses_to_load
 ///
-/// adapted: the Python's third min-free-VRAM assertion is the wait itself
-/// (`assertGreater(time.time() - t0, 10)` - it waited for memory being given back
-/// first); at Core level the wait is the bounded poll, and this pins that the load
+/// adapted: this is that test's wait half - its `assertGreater(time.time() - t0, 10)`
+/// ("waited for memory being given back first") and its final load once the free
+/// figure comes back; the refusal half is `min_free_vram_refuses_to_load` above.
+/// At Core level the wait is the bounded poll, and this pins that the load
 /// starts on the reading that comes up inside the bound instead of being refused.
 #[test]
 fn min_free_vram_waits_for_memory_being_given_back() {

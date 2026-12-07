@@ -13,7 +13,8 @@
 //! - `tests/test_loading.py::Loading::test_failed_start_up_load_answers_waiting_requests_in_each_apis_shape`
 //!   - the Anthropic (`/v1/messages`) and Responses (`/v1/responses`) shapes of
 //!     the same failed load: both are APIs this server does not mount yet, and
-//!     their routes are task 14's (phase 3). The OpenAI shape is ported above.
+//!     their routes are the APIs' (phase 3, plan §5). The OpenAI shape is
+//!     ported above.
 
 #![allow(
     clippy::doc_markdown,

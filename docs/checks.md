@@ -24,6 +24,7 @@ the `doctest` step covers them.
 | machete | fast | `cargo machete` | Unused dependencies in Cargo.toml files (stale ignore entries are caught by the `deps` step, `tests/machete_ignores.rs`) | Remove the unused dependency (or actually use it) |
 | typos | fast | `typos` | Typos in tracked text (excludes per `_typos.toml`: conformance golden/fake-engine, test fixtures, logs, target) | Fix the typo; add to `_typos.toml` only if the spelling is intended |
 | taplo | fast | `taplo fmt --check` | Unformatted TOML: all Cargo.toml + `tools/*.toml` (`.taplo.toml`) | Run `taplo fmt`, commit the result |
+| allows | fast | `python3 tools/lint_allows.py --self-test && python3 tools/lint_allows.py` (python3 ≥ 3.11, stdlib only; its lexer fixtures run first, then the gate) | Lint suppressions and unsafe code (plan §6 C2, §7 item 14): every `allow`/`expect` attribute in `crates/**/*.rs` (outer and inner, single- and multi-line, comments and strings blanked first) splits into (file, lint) pairs and each needs a `[[allow]]` entry in `tools/lint-allows.toml` (a glob wider than one file appears only for test directories); an entry that matches no attribute is stale; every `unsafe` block/fn/impl needs a `[[unsafe]]` path (the table is empty: there is no unsafe code, and every crate root has `#![forbid(unsafe_code)]` after its crate doc — a local allow cannot override the workspace `deny`); a suppression of the `unsafe_code` lint itself fails as its own error. `crates/*/target` is skipped | Fix the lint instead of suppressing it; a needed suppression means a reviewed entry in `tools/lint-allows.toml` with a real reason (plan §7: never silence a deny locally without a plan change) |
 | dup | fast | `npx --yes jscpd@4` (`.jscpd.json`) | Rust duplicates of 12+ lines at the 0% threshold in `crates/`, **source code only**: `**/tests/**` is in the ignore list, so duplication *between test files* is out of the gate until the test-dedup followup lands (the 0% rule is about the single-source rule of plan §3, which integration tests do not break by repeating arrange/assert blocks). `maxLines: 20000` and `maxSize: 2mb` lift jscpd's default 1000-line file cap | Factor the duplicate into one place (plan §3: single sources) |
 | test | fast | `cargo nextest run --workspace`, then `cargo nextest run -p flowtilla-hw --features nvml` | Failing or missing tests; bounded by `.config/nextest.toml` slow-timeout (30s period, 4 strikes). Does not run doctests — see `doctest`. The second run is what executes `hw/tests/cuda_map.rs`: that file is wholly `#![cfg(feature = "nvml")]`, so the workspace run compiles it to nothing. Runs under `systemd-run --user --scope -p MemoryMax=<MemAvailable/4, 4..64>G` at OOM score 1000 (`choom`), and refuses to run uncapped (a runaway test binary reached 221 GB; the cgroup cap kills it at the cap, `CONSTRAINT_MEMCG`, instead of letting the global OOM kill the live router) | Fix the failing test |
 | doctest | fast | `cargo test --doc --workspace` (timeout 600) | Failing doc examples (nextest does not run doctests). Runs under the same run-time cgroup cap and OOM score as `test`, and refuses to run uncapped | Fix the failing doc example |
@@ -77,11 +78,14 @@ Nothing in this section is wired yet unless it says so. Each line names the plan
   a `fuzz/` directory, so these steps skip. Planned: miri and loom on the id counters (`Arc<AtomicU64>` shared
   between handlers and the core, `core/types.rs`) and the actor channels, and a cargo-fuzz target for the Basalt
   wire codec. Until they run, plan §7.11 calls them "planned".
-- **Suppressions (C2), planned.** Every `allow`/`expect` attribute and every `unsafe` is checked against a list
-  (`tools/suppressions.toml`); an unlisted one fails. The engine fakes bring a `Mutex` in through
-  `#![allow(clippy::disallowed_types)]` (`fake.rs`, `fake_api.rs`). Each crate gets `#![forbid(unsafe_code)]`; the
-  workspace lint is `deny` today, which a local `allow` overrides. Future low-level modules carry their own
-  documented allow (plan §7).
+- **Suppressions (C2), done in `tools/check.sh` (step `allows`), `tools/lint-allows.toml`, `tools/lint_allows.py`.**
+  Every `allow`/`expect` attribute and every `unsafe` in `crates/` is checked against `tools/lint-allows.toml`; an
+  unlisted one fails and a stale entry fails too. The engine fakes keep their `#![allow(clippy::disallowed_types)]`
+  (`fake.rs`, `fake_api.rs`), now listed with the reason "the fakes share state across tasks with a std Mutex; not
+  router code". Every crate root (`crates/*/src/lib.rs`, `server/src/main.rs`) carries `#![forbid(unsafe_code)]`
+  after its crate doc; the workspace lint was `deny`, which a local `allow` overrode. The `[[unsafe]]` table is
+  empty: `grep -w unsafe crates/` finds no unsafe code. Future low-level modules carry their own documented allow
+  plus an `[[unsafe]]` entry (plan §7).
 - **Router public API (C1), planned.** The router's modules are all `pub`; `server/src/testing.rs` builds
   `core::state::Core` and `api/src/errors.rs` imports `core::types`. The deps step checks crate edges only. The
   module-layer check is extended across crates so that other crates may use only the router's narrow public API.
