@@ -92,6 +92,7 @@ holds = ["core", "bounds", "holds"]
 # placement touches a freshly booked card through R1.9's one setter
 # (`choice::end_choice`), so the pick cannot outlive the card it chose.
 "holds::booking" = ["core", "bounds", "holds", "choice"]
+"holds::reap" = ["core", "holds"]
 "holds::release" = ["core", "holds"]
 "holds::reply" = ["core", "bounds", "holds"]
 "holds::state" = ["core", "holds"]

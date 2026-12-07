@@ -8,6 +8,7 @@
 //! holder (R2.7) task 9d: the hooks are named where they belong.
 
 mod booking;
+mod reap;
 mod release;
 mod reply;
 mod state;
@@ -45,12 +46,12 @@ pub fn on_release(core: &mut Core, release: &Release, now: Instant) -> Vec<Effec
 
 /// A holder's process was observed gone (rule R2.7): every hold of that
 /// identity is released `reaped`, through the release path so a dead holder's
-/// whole cards go.
+/// whole cards go. The report carries the identity the process died under: a
+/// pid reused by another process reaps nothing it did not stand for.
 ///
 /// Owned by task 9d (`docs/plan.md` §6).
-pub fn on_holder_exited(_core: &mut Core, _identity: PidIdentity, _now: Instant) -> Vec<Effect> {
-    // owned by task 9d (plan §6): the reap through `_release_holds` (R2.7).
-    Vec::new()
+pub fn on_holder_exited(core: &mut Core, identity: PidIdentity, _now: Instant) -> Vec<Effect> {
+    reap::reap_identity(core, identity)
 }
 
 /// A holder's pid liveness was read (rule R2.2 step 6, 9d pid reuse): a reserve
@@ -62,20 +63,26 @@ pub fn on_pid_liveness(core: &mut Core, identity: PidIdentity, alive: bool, now:
     booking::pid_liveness(core, identity, alive, now)
 }
 
-/// A process was observed gone (rule R2.7): a hold of that pid is released
-/// `reaped` through the release path, so a dead holder's whole cards go.
+/// A process was observed gone - the report of an ENGINE the router started,
+/// whose generation is the registry's book (rule R2.7, task 12c's half of the
+/// event): a holder's exit arrives as `HolderExited` or `PidLiveness` with
+/// its identity, never by pid alone, because a
+/// dead engine's pid tells nothing about the holder that once borrowed it.
 ///
-/// Owned by task 9d (`docs/plan.md` §6).
+/// Owned by task 9d, and a no-op by its decision (`docs/plan.md` §6).
 pub fn on_process_exited(_core: &mut Core, _pid: u32, _generation: Generation, _now: Instant) -> Vec<Effect> {
-    // owned by task 9d (plan §6)
+    // 9d's decision: the reap rides the holder's own reports (R2.7), not the
+    // engine's exit - reaping a hold on a bare pid is the pid reuse R2.7 and
+    // M2 forbid.
     Vec::new()
 }
 
-/// The core's deadline (rules R2.3, R2.5): the holds with a pid are reaped
-/// (task 9d), and a reserve whose `HOLD_ANSWER_S` ran out answers `pending`.
+/// The core's deadline (rules R2.3, R2.5): a reserve whose `HOLD_ANSWER_S`
+/// ran out answers `pending`. The reap (R2.7) is not here: the Core has no
+/// pid reading of its own, and the watcher's `HolderExited`/`PidLiveness`
+/// events are what move the books (rule R2.7's Rust shape, task 9d).
 ///
-/// Owned by tasks 9a and 9b for the awaited answers (rule R2.5) and task 9d
-/// for the reap (`docs/plan.md` §6).
+/// Owned by tasks 9a and 9b for the awaited answers (rule R2.5).
 pub fn on_tick(core: &mut Core, now: Instant) -> Vec<Effect> {
     reply::on_tick(core, now)
 }
