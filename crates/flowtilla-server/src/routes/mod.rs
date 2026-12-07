@@ -106,6 +106,11 @@ pub struct ServerConfig {
     pub created: u64,
     /// The per-replica engine rows of `/slots` (see [`SlotRows`]).
     pub slot_rows: SlotRows,
+    /// The `--gbnf-grammar` option: whether a request may carry its own GBNF
+    /// `grammar`. Off by default, as in the Python (`serve/config.py:792`); a
+    /// request's grammar is then the 400 "start the server with
+    /// --gbnf-grammar on" (`serve/handler.py:1261-1262`).
+    pub gbnf_grammar: bool,
 }
 
 impl Default for ServerConfig {
@@ -127,6 +132,7 @@ impl Default for ServerConfig {
             queue_beat: QUEUE_BEAT_S,
             created: 0,
             slot_rows: empty_rows,
+            gbnf_grammar: false,
         }
     }
 }

@@ -191,7 +191,7 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool), Response> {
     // (`serve/handler.py` 1037-1055); a refusal is the 400
     // `invalid_request_error` the route answers with, before anything joins or
     // streams (`serve/handler.py` 845-848, 863-867).
-    let gen_request = match chat_request(&fields, session_key, &ChatDefaults::default(), true) {
+    let gen_request = match chat_request(&fields, session_key, &ChatDefaults::default(), shared.cfg.gbnf_grammar) {
         Ok(request) => request,
         Err(message) => {
             return Err(json_response(
