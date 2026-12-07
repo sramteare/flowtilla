@@ -373,14 +373,19 @@ schema. Python: no counterpart — `serve/` drives Basalt alone (§4), so it rea
 
 The profile is data only (`flowtilla-config`'s `profile.rs`): no I/O, no process code, and no branching beyond
 parsing and checking what a profile says. An `if` in a profile means it should have been a code adapter (plan §6,
-LB1). Its `argv` and `env` words are templates carrying exactly five placeholders — `{model_path}`, `{port}`,
-`{alias}`, `{cards}`, `{free_vram_mib}` — which the adapter fills at launch. `{free_vram_mib}` is handed in by the
-router from its hardware snapshot, because the engine crate may not read the hardware (plan §3).
+LB1). Its `argv` and `env` words are templates carrying exactly seven placeholders — `{model_path}`, `{port}`,
+`{alias}`, `{cards}`, `{free_vram_mib}`, `{n_cards}`, `{shares}` — which the adapter fills at launch.
+`{free_vram_mib}` is handed in by the router from its hardware snapshot, because the engine crate may not read the
+hardware (plan §3). `{n_cards}` is the number of cards in the launch, decimal, and `{shares}` the per-card shares
+as a comma list in the order of `{cards}`, each the shortest decimal of its `f64`; the two are what a multi-card
+launch word needs as data (`--tensor-parallel-size {n_cards}` on vLLM, `--tp {n_cards}` on SGLang,
+`--tensor-split {shares}` on `llama-server`), and rendering them is the adapter's (LB1), not the schema's.
 
 ```json
 {"version": 2,
- "profiles": [{"name": "llama",
-   "argv": ["llama-server", "--model", "{model_path}", "--port", "{port}", "--alias", "{alias}"],
+  "profiles": [{"name": "llama",
+    "argv": ["llama-server", "--model", "{model_path}", "--port", "{port}", "--alias", "{alias}",
+             "--tensor-split", "{shares}"],
    "env": [["CUDA_VISIBLE_DEVICES", "{cards}"], ["LLAMA_ARG_NGL", "{free_vram_mib}"]],
    "health": {"path": "/health", "loading_status": [503], "ready_status": 200},
    "slots": {"path": "/slots", "format": "llama_server_json"},
@@ -407,7 +412,7 @@ The refusals, each naming the location first as `serve/config.py` does:
 | --- | --- |
 | a `"profiles"` that is not a list | `"profiles": expected a list of profiles` |
 | a key that is not a profile setting | `profiles[<index>].<bad>: not a profile setting (name, argv, env, health, slots, metrics, stop, sleep, caps, card_index)` |
-| a placeholder that is not one of the five | `profiles[<index>].argv[i]: unknown placeholder '{foo}' (expected {model_path}, {port}, {alias}, {cards}, {free_vram_mib})` |
+| a placeholder that is not one of the seven | `profiles[<index>].argv[i]: unknown placeholder '{foo}' (expected {model_path}, {port}, {alias}, {cards}, {free_vram_mib}, {n_cards}, {shares})` |
 | an `argv` with no command in it | `profiles[<index>].argv: a profile needs a command to launch` |
 | two profiles with one name | `profiles: '<name>' names two profiles: give each its own name` |
 | a `"backend"` that names no engine | `models[i]: "backend": '<word>' is not one of basalt, openai_child` |
@@ -422,7 +427,8 @@ what `ModelSpec`/`LaunchOptions` in `flowtilla-config` already resolve, so P0a o
 - `card_index: CardIndexSpace` — which numbering `cards` uses, the profile's `"nvml"` or `"cuda"`; the adapter
   maps to CUDA order when it launches.
 - `gpu_mode: Option<String>` and `shares: Vec<f64>` — the entry's `--gpu-mode` and per-card `--gpu-share`, which
-  the profile's `{cards}` expansion and the engine's own multi-card words both need.
+  the profile's `{cards}`, `{n_cards}` and `{shares}` expansions and the engine's own multi-card words all need
+  (`{n_cards}` is `cards.len()`, `{shares}` is `shares` in the order of `cards`).
 - `vision: Option<String>` — the entry's `--vision`. Note the brief calls this an mmproj path; the Python has no
   mmproj-path key (Basalt keeps the projector inside the pack as the `vision/mmproj` section,
   `serve/engine/modelfile.py:73-81`), and the entry key `vision` is a mode (`serve/config.py:27`,

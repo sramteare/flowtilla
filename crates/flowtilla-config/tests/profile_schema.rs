@@ -193,7 +193,7 @@ fn a_profile_object_is_refused() {
     assert!(
         err.contains(
             "profiles[0].argv[1]: unknown placeholder '{foo}' \
-                      (expected {model_path}, {port}, {alias}, {cards}, {free_vram_mib})"
+                      (expected {model_path}, {port}, {alias}, {cards}, {free_vram_mib}, {n_cards}, {shares})"
         ),
         "got: {err}"
     );
@@ -218,7 +218,7 @@ fn a_profiles_that_is_not_a_list_is_refused() {
 }
 
 /// adapted: a `{` with no `}` after it is a brace, not a placeholder, and is left
-/// alone; a well-formed span that is not one of the five is refused wherever it
+/// alone; a well-formed span that is not one of the seven is refused wherever it
 /// sits, in an `argv` word or an `env` value.
 #[test]
 fn only_wellformed_spans_are_placeholders() {
@@ -237,6 +237,73 @@ fn only_wellformed_spans_are_placeholders() {
     assert!(
         err.contains("profiles[0].env[0][1]: unknown placeholder '{gpu}'"),
         "got: {err}"
+    );
+}
+
+/// adapted: `{n_cards}` and `{shares}` are placeholders like the other five — a
+/// `vLLM` profile's `--tensor-parallel-size {n_cards}` and a `llama-server`
+/// profile's `--tensor-split {shares}` parse, and the words reach the templates
+/// exactly as written. What they are filled with is the adapter's business
+/// (LB1, engine side), so nothing here renders them.
+#[test]
+fn the_multi_card_placeholders_parse() {
+    let obj = json!({
+        "version": 2,
+        "profiles": [
+            {
+                "name": "vllm",
+                "argv": ["vllm", "serve", "{model_path}", "--port", "{port}",
+                         "--served-model-name", "{alias}", "--tensor-parallel-size", "{n_cards}"],
+                "env": [],
+                "health": {"path": "/health", "loading_status": [503], "ready_status": 200},
+                "stop": "signals",
+                "caps": {"tools": false, "grammar": false, "logprobs": true, "vision": false,
+                         "prompt_cache": true, "multi_card": "tensor_parallel"}
+            },
+            {
+                "name": "llama",
+                "argv": ["llama-server", "--model", "{model_path}", "--port", "{port}",
+                         "--tensor-split", "{shares}"],
+                "env": [["CUDA_VISIBLE_DEVICES", "{cards}"], ["N_CARDS", "{n_cards}"]],
+                "health": {"path": "/health", "loading_status": [503], "ready_status": 200},
+                "stop": "quit_then_signals",
+                "caps": {"tools": true, "grammar": true, "logprobs": false, "vision": false,
+                         "prompt_cache": true, "multi_card": "tensor_parallel"}
+            }
+        ],
+        "models": [
+            {"model": "v.basalt", "alias": "V", "backend": "openai_child", "profile": "vllm"},
+            {"model": "l.basalt", "alias": "L", "backend": "openai_child", "profile": "llama"}
+        ]
+    });
+    let cfg = loaded("multi_card", &obj);
+    assert_eq!(cfg.profiles.len(), 2, "both profiles parse");
+
+    let vllm = cfg.profiles.get("vllm").expect("the profile is named \"vllm\"");
+    assert!(
+        vllm.argv
+            .windows(2)
+            .any(|w| w[0] == "--tensor-parallel-size" && w[1] == "{n_cards}"),
+        "the card count reaches the template as written: {:?}",
+        vllm.argv
+    );
+
+    let llama = cfg.profiles.get("llama").expect("the profile is named \"llama\"");
+    assert!(
+        llama
+            .argv
+            .windows(2)
+            .any(|w| w[0] == "--tensor-split" && w[1] == "{shares}"),
+        "the per-card shares reach the template as written: {:?}",
+        llama.argv
+    );
+    assert_eq!(
+        llama.env,
+        vec![
+            ("CUDA_VISIBLE_DEVICES".to_string(), "{cards}".to_string()),
+            ("N_CARDS".to_string(), "{n_cards}".to_string()),
+        ],
+        "the two reach an `env` value as they reach an `argv` word"
     );
 }
 
