@@ -570,12 +570,65 @@ fn random_cards(rng: &mut Rng, machine: &Machine) -> Vec<usize> {
 /// `ResModel`): a card an `ok`/`pending` answer booked for holder H with pid P is
 /// H's until H releases it, its pid exits, or a hold fails on the card
 /// (`card_errors`, which excuses a card that went while the pid ran).
+///
+/// The pid a card stands on is the pid of the HOLD it sits in, not of the reserve
+/// that last named it: a reserve that carries a pid sets it on every hold it
+/// covers (R2.2 step 10, the Python's `for hold in covering: hold.pid = pid`, and
+/// its repeat arm at `serve/router.py` 1022-1026), so the cards it shares a hold
+/// with - which it did not name - take the pid too, and the reaping of that pid
+/// (R2.7, `_reap_holds` `serve/router.py` 1158-1169: a hold is reaped whole, and
+/// "a hold reserved without a pid lasts until it is released" only until a
+/// covering reserve gives it one) then takes the whole hold, co-held cards
+/// included. `group` mirrors the core's holds so the reference propagates a pid
+/// the way the core does and drops the same cards on the same event.
 #[derive(Debug, Default)]
 struct Reference {
     expected: BTreeMap<Card, (String, Option<u32>)>,
     /// The cards of a reserve whose answer has not come yet: the book cannot be
     /// compared with the core while one stands.
     unknown: BTreeSet<Card>,
+    /// The hold each held card stands in (its group id): cards share a group while
+    /// they stand in one hold, so a covering reserve's pid reaches all of them.
+    group: BTreeMap<Card, u64>,
+    /// The next group id to hand a fresh hold.
+    next_group: u64,
+}
+
+impl Reference {
+    /// A holder's pid exited: the holds carrying it go, co-held cards included
+    /// (R2.7), so every card of this holder standing on `pid` leaves the book. A
+    /// card that never took a pid lasts until it is released (R2.7: "a hold
+    /// reserved without a pid lasts until it is released").
+    fn drop_dead_pid(&mut self, holder: &str, pid: u32) {
+        let gone: Vec<Card> = self
+            .expected
+            .iter()
+            .filter(|(_, (name, at))| name == holder && *at == Some(pid))
+            .map(|(card, _)| *card)
+            .collect();
+        for card in gone {
+            self.expected.remove(&card);
+            self.group.remove(&card);
+        }
+    }
+
+    /// The pid a reserve names goes on every card of the holds it covers (R2.2
+    /// step 10: "if pid given, every covering hold takes it"), the co-held cards
+    /// it never named included: the pid belongs to the hold and so to all of its
+    /// cards, and a reap of it takes them with the rest (R2.7).
+    fn stamp_covered(&mut self, covered: &BTreeSet<u64>, pid: u32) {
+        let co_held: Vec<Card> = self
+            .group
+            .iter()
+            .filter(|(_, group)| covered.contains(*group))
+            .map(|(card, _)| *card)
+            .collect();
+        for card in co_held {
+            if let Some((_, at)) = self.expected.get_mut(&card) {
+                *at = Some(pid);
+            }
+        }
+    }
 }
 
 /// What a reserve asked for, kept until its answer arrives so the answer can be
@@ -600,18 +653,59 @@ fn reference_reserve(
     }
     match answer {
         ReserveAnswer::Ok | ReserveAnswer::Pending => {
+            // The cards this holder already stands for sit in their holds; a card
+            // of another holder never answers ok/pending (a refusal books nothing),
+            // so a held requested card is this holder's. The reserve's fresh cards
+            // join one brand-new hold (the core books a reserve's whole fresh set
+            // as a single `CardHold`, R2.2 step 10).
+            let mut touched: BTreeSet<u64> = BTreeSet::new();
+            let mut fresh: Vec<Card> = Vec::new();
             for card in &booking.cards {
-                let pid = booking.pid.or_else(|| {
-                    reference
-                        .expected
-                        .get(card)
-                        .filter(|(holder, _)| *holder == booking.holder)
-                        .and_then(|(_, pid)| *pid)
-                });
-                reference.expected.insert(*card, (booking.holder.clone(), pid));
+                match reference.group.get(card).copied() {
+                    Some(group) => {
+                        touched.insert(group);
+                    }
+                    None => fresh.push(*card),
+                }
+            }
+            let new_group = if fresh.is_empty() {
+                None
+            } else {
+                let group = reference.next_group;
+                reference.next_group = reference.next_group.wrapping_add(1);
+                for card in &fresh {
+                    reference.group.insert(*card, group);
+                    // A fresh card's hold carries the reserve's pid; a reserve with
+                    // no pid books a hold with none (R2.7: it lasts until released).
+                    reference.expected.insert(*card, (booking.holder.clone(), booking.pid));
+                }
+                Some(group)
+            };
+            // The reserve covers the holds its requested cards stand in plus the
+            // one it just booked, and its pid goes on all of them (R2.2 step 10):
+            // that reaches the co-held cards the booking never named, which the
+            // core then drops with the rest when the pid is reaped (R2.7).
+            if let Some(pid) = booking.pid {
+                let covered: BTreeSet<u64> = touched.union(&new_group.into_iter().collect()).copied().collect();
+                reference.stamp_covered(&covered, pid);
             }
         }
         ReserveAnswer::Failed(_) | ReserveAnswer::Released(_) => {
+            // A booking that booked and then answered 409 took its own hold back
+            // (R2.5: `_hold_to(booked, "released")`) and nothing else: the pid its
+            // stamp left on the holds it covered stands, because only a refusal
+            // takes a stamp back (`unstamp`, `holds/booking.rs`; the Python's
+            // `serve/router.py` 1030-1034 releases the booked hold alone). So the
+            // co-held cards ride that pid here too, and only the cards that no
+            // longer stand for the holder leave the book.
+            if let Some(pid) = booking.pid {
+                let covered: BTreeSet<u64> = booking
+                    .cards
+                    .iter()
+                    .filter_map(|card| reference.group.get(card).copied())
+                    .collect();
+                reference.stamp_covered(&covered, pid);
+            }
             for card in &booking.cards {
                 let stands_for_holder = view.get(card).is_some_and(|shown| *shown == booking.holder);
                 let mine = reference
@@ -620,6 +714,7 @@ fn reference_reserve(
                     .is_some_and(|(holder, _)| *holder == booking.holder);
                 if mine && !stands_for_holder {
                     reference.expected.remove(card);
+                    reference.group.remove(card);
                 }
             }
         }
@@ -1012,6 +1107,7 @@ impl Run {
             } else {
                 for card in &cards {
                     self.reference.expected.remove(card);
+                    self.reference.group.remove(card);
                 }
             }
         }
@@ -1383,9 +1479,7 @@ impl Run {
                 let name = holder_name(holder);
                 let pid = holder_pid(holder);
                 let was = self.alive.remove(&pid);
-                self.reference
-                    .expected
-                    .retain(|_, (holder, at)| *holder != name || at.is_none_or(|at| at != pid));
+                self.reference.drop_dead_pid(&name, pid);
                 self.step(
                     format!("{line} (was {})", if was { "alive" } else { "already gone" }),
                     Event::HolderExited {
@@ -1402,9 +1496,7 @@ impl Run {
                 let pid = holder_pid(holder);
                 if !alive {
                     self.alive.remove(&pid);
-                    self.reference
-                        .expected
-                        .retain(|_, (holder, at)| *holder != name || at.is_none_or(|at| at != pid));
+                    self.reference.drop_dead_pid(&name, pid);
                 }
                 self.step(
                     line,
