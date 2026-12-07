@@ -4,7 +4,9 @@
 //! byte offsets here; the Python takes code-point indices, so spans over
 //! non-ASCII text are converted in the comments. Expected values marked
 //! "Python:" were produced by running
-//! `/home/ripper/dev/basalt-builds/basalt-live-main/.venv/bin/python -I -c 'import sys; sys.path.insert(0, "/home/ripper/dev/basalt-builds/basalt-live-main"); from serve.util.text import ByteTokenizer; ...'`
+//! `BASALT/.venv/bin/python -I -c 'import sys; sys.path.insert(0, "BASALT");
+//! from serve.util.text import ByteTokenizer; ...'`, where `BASALT` stands for
+//! the local checkout of the Python reference.
 
 use flowtilla_models::byte_tok::{ByteTokError, ByteTokenizer, SPECIALS};
 
