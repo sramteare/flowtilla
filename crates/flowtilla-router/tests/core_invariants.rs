@@ -921,6 +921,7 @@ fn m9_a_swap_with_no_target_is_a_violation() {
         phase: SwapPhase::Loading,
         since: Instant::now(),
         waiting: 0,
+        waking: Vec::new(),
     });
     assert_eq!(check(&core), Err(Violation::SwapTargetUnknown { target: model }));
 }
@@ -1025,6 +1026,7 @@ fn m10_a_queue_with_a_decision_under_way_is_not_a_violation() {
         phase: SwapPhase::Unloading,
         since: Instant::now(),
         waiting: 1,
+        waking: Vec::new(),
     });
     assert_eq!(check(&core), Ok(()));
     core.swap = None;

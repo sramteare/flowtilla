@@ -14,7 +14,7 @@ use flowtilla_hw::hardware::Snapshot;
 use crate::bounds::{OUTSIDE_MIB, RAM_FLOOR_DEFAULT_MIB};
 use crate::core::types::{
     Card, Cards, Generation, Hold, HoldId, IdSource, ModelId, Need, Op, OpId, Outcome, PlacementId, RamNeeds,
-    ReplicaId, ReplicaState, RoundKey, SessionKey, Swap, Turn, TurnId, TurnKind,
+    ReplicaId, ReplicaState, RoomHold, RoundKey, SessionKey, Swap, Turn, TurnId, TurnKind,
 };
 
 /// The configuration values the rules read (R1.1, R3.1, R4.7).
@@ -139,6 +139,21 @@ pub struct Model {
     /// idle check does not retry a refused sleep while this is set; the grant
     /// clears it (a new request re-bases the idle bound).
     pub sleep_refused_at: Option<Instant>,
+    /// The pack's real path (R4.4's `_pack_of`: `realpath(model_path)`), which only
+    /// the actor can read - the core does no file I/O and never sees an engine's
+    /// argv (`docs/design.md` §3.4). With the size and the cards the replica
+    /// carries it is the RAM needs ledger's key, which [`crate::ram::need_keys`]
+    /// builds for the room check: a saved need under it refuses the load before its
+    /// engine starts (rule R4.6 step 2). `None` until the start-up wiring names it,
+    /// and a model that cannot be keyed has no saved need and is never refused for
+    /// one (R4.4: unkeyable is not saved and not read).
+    pub pack: Option<String>,
+    /// The engine's launch words behind the ledger key's `flags` hash (R4.4's
+    /// `_flags_of`: the flags decide how much RAM the load adds, so a changed flag
+    /// is a new key). The model's config's, named at registration as `pack` is: a
+    /// replica carries no engine argv of its own, so a pool's replicas share one
+    /// key until an event of its own carries each engine's words.
+    pub flags: Option<Vec<String>>,
 }
 
 impl Model {
@@ -159,6 +174,8 @@ impl Model {
             external_sleep: false,
             last_request_at: None,
             sleep_refused_at: None,
+            pack: None,
+            flags: None,
         }
     }
 }
@@ -380,6 +397,18 @@ pub struct Core {
     /// (R4.8) and the idle checks run every idle period (F10). `None` when
     /// nothing is armed.
     pub next_deadline: Option<Instant>,
+    /// When the floor guard next looks at the RAM (rule R4.8): the Python's guard
+    /// thread sleeps `GUARD_BEAT_S` before every look (`start_guard`,
+    /// `serve/router.py` L1146-1152), so a `Tick` that comes sooner - another owner
+    /// armed it - does not look again, and the beat is armed here because the core
+    /// owns no thread. `None` before the first beat.
+    pub guard_next: Option<Instant>,
+    /// The weights load held for RAM (rule R4.6 step 4's "re-read and repeat"), and
+    /// what its room check booked to end: the swap of S1 step 7 and the F9 load path
+    /// both hold here, because both are the worker pass re-running them on the
+    /// ending's answer or on the reading their `ReadRam` brought back. `None` when
+    /// no load is held.
+    pub room: Option<RoomHold>,
     /// The never-reused ids, shared with the actor (`docs/design.md` §3.2).
     ids: IdSource,
 }
@@ -440,6 +469,8 @@ impl Core {
             stopping: false,
             swaps: 0,
             next_deadline: None,
+            guard_next: None,
+            room: None,
             worker_error: WorkerError::default(),
             restarts: BTreeMap::new(),
             vram_reserve: BTreeMap::new(),

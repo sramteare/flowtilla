@@ -556,6 +556,7 @@ fn nothing_sleeps_while_a_turn_runs_or_is_queued_or_a_control_holds() {
         phase: SwapPhase::Unloading,
         since: d.now(),
         waiting: 0,
+        waking: Vec::new(),
     });
     assert!(check(&mut d, &bound).is_empty(), "not during a swap");
     d.core_mut().swap = None;

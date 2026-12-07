@@ -37,7 +37,12 @@
 //! acyclic.
 
 mod coresident;
-mod fail;
+// `pub(crate)` and not private as its siblings are: task M-C3 item 1 lets the F9 load
+// path answer a refusal with the books a failed start's answer leaves
+// (`placements::refuse_load_engine`), and only this module owns F2's text and the
+// `/v1/load` turns. It reaches the core, the bounds, `choice` and `holds`, so the
+// graph stays a tree.
+pub(crate) mod fail;
 mod grant;
 mod pool;
 mod swap;
@@ -55,7 +60,7 @@ use crate::core::types::{
 };
 
 use coresident::{load_beside, olds, waiting_before};
-use fail::{fail_batch, fail_head, fail_swap, load_failure, name_of, worker_error};
+use fail::{fail_batch, fail_head, fail_load_turns, fail_swap, live_load_turns, load_failure, name_of, worker_error};
 use grant::{admit, admit_residents, grant, grant_batch, refused, turn_of, Grant};
 use pool::{is_pool, loaded_beside, next_loaded, unload_targets, unloading as unloading_replicas};
 use swap::{ended_old, load_answered, open_ending, open_unload_of, restart_load, start_swap};
@@ -1337,21 +1342,6 @@ fn head_is_load(core: &Core) -> bool {
         .is_some_and(|entry| entry.kind == TurnKind::Load)
 }
 
-/// The `/v1/load` turns of `model` still waiting for a load (F9): queued behind
-/// the work they waited for, or granted over the engine's restart. The load's
-/// end answers them, and they are the one turns the failed-load arms answer.
-fn live_load_turns(core: &Core, model: ModelId) -> Vec<TurnId> {
-    core.turns
-        .iter()
-        .filter(|(_, entry)| {
-            entry.model == model
-                && entry.kind == TurnKind::Load
-                && matches!(entry.state, TurnState::Queued { .. } | TurnState::Running { .. })
-        })
-        .map(|(turn, _)| *turn)
-        .collect()
-}
-
 /// F9's answer at a load that ended well: every `/v1/load` turn of `model`
 /// still waiting is answered with the turn it took - the 200 the handler's
 /// `/v1/load` carries (`serve/handler.py` L699) - and leaves with the answer
@@ -1360,25 +1350,6 @@ fn answer_load_turns(core: &mut Core, model: ModelId, now: Instant, effects: &mu
     for turn in live_load_turns(core, model) {
         effects.push(Effect::Reply(Reply::Turn { turn }));
         effects.extend(on_leave(core, turn, now));
-    }
-}
-
-/// F9's answer at a load that failed: every `/v1/load` turn of `model` still
-/// waiting is failed with the model-naming error (F2's `load_failure`) and
-/// leaves failed with it, as a failed batch's turns are
-/// ([`fail::fail_batch`]); the queue keeps its other turns, and the worker
-/// retries them.
-fn fail_load_turns(core: &mut Core, model: ModelId, failure: &Outcome, effects: &mut Vec<Effect>) {
-    for turn in live_load_turns(core, model) {
-        core.queue.retain(|kept| *kept != turn);
-        if let Some(entry) = core.turns.get_mut(&turn) {
-            entry.state = TurnState::Failed;
-            entry.error = Some(failure.clone());
-        }
-        effects.push(Effect::Reply(Reply::Failed {
-            turn,
-            error: failure.clone(),
-        }));
     }
 }
 

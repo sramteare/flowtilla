@@ -10,7 +10,9 @@ use std::time::Instant;
 use crate::bounds::{WORKER_BACKOFF_S, WORKER_ERR_S};
 use crate::choice;
 use crate::core::state::Core;
-use crate::core::types::{Effect, HoldId, HoldState, ModelId, Outcome, ReplicaId, Reply, SwapPhase, TurnId, TurnState};
+use crate::core::types::{
+    Effect, HoldId, HoldState, ModelId, Outcome, ReplicaId, Reply, SwapPhase, TurnId, TurnKind, TurnState,
+};
 
 /// The swap under way goes to [`SwapPhase::Failing`] when an op of it failed
 /// (S1's exception path, `serve/router.py` L1497-1523). The error is kept so F1
@@ -221,4 +223,38 @@ pub(crate) fn worker_error(core: &mut Core, head: Option<ModelId>, error: &Outco
     let backoff = now + WORKER_BACKOFF_S;
     core.next_deadline = Some(core.next_deadline.map_or(backoff, |at| at.min(backoff)));
     effects
+}
+
+/// The `/v1/load` turns of `model` still waiting for a load (F9): queued behind
+/// the work they waited for, or granted over the engine's restart. The load's
+/// end answers them, and they are the one turns the failed-load arms answer.
+pub(crate) fn live_load_turns(core: &Core, model: ModelId) -> Vec<TurnId> {
+    core.turns
+        .iter()
+        .filter(|(_, entry)| {
+            entry.model == model
+                && entry.kind == TurnKind::Load
+                && matches!(entry.state, TurnState::Queued { .. } | TurnState::Running { .. })
+        })
+        .map(|(turn, _)| *turn)
+        .collect()
+}
+
+/// F9's answer at a load that failed: every `/v1/load` turn of `model` still
+/// waiting is failed with the model-naming error (F2's `load_failure`) and
+/// leaves failed with it, as a failed batch's turns are
+/// ([`fail_batch`]); the queue keeps its other turns, and the worker
+/// retries them.
+pub(crate) fn fail_load_turns(core: &mut Core, model: ModelId, failure: &Outcome, effects: &mut Vec<Effect>) {
+    for turn in live_load_turns(core, model) {
+        core.queue.retain(|kept| *kept != turn);
+        if let Some(entry) = core.turns.get_mut(&turn) {
+            entry.state = TurnState::Failed;
+            entry.error = Some(failure.clone());
+        }
+        effects.push(Effect::Reply(Reply::Failed {
+            turn,
+            error: failure.clone(),
+        }));
+    }
 }

@@ -75,6 +75,23 @@ pub fn saved_need(core: &Core, key: &RamNeedKey) -> Option<u64> {
     core.ram_needs.ledger.get(key).copied()
 }
 
+/// The cards `replica` loads on (R4.4's `_load_cards`): the active placement's when
+/// the model has placements, its own otherwise, and `None` where they are unknown.
+///
+/// Owned by task 10a (`docs/plan.md` §6); the room check's ledger keys read it
+/// (rule R4.6 step 2).
+#[must_use]
+pub fn load_cards(core: &Core, replica: ReplicaId) -> Cards {
+    let entry = core.replicas.get(&replica)?;
+    match core.models.get(&entry.model) {
+        Some(model) if !model.placements.is_empty() => match model.active {
+            Some(placement) => core.placements.get(&placement).and_then(|p| p.cards.clone()),
+            None => None,
+        },
+        _ => entry.cards.clone(),
+    }
+}
+
 /// The RAM `replica`'s first weights load will add, before anything is
 /// measured: the pack file's size minus the TOTAL VRAM of the cards it loads
 /// on, floored at 0; `None` where a size, a card or the card's reading is
@@ -87,16 +104,7 @@ pub fn saved_need(core: &Core, key: &RamNeedKey) -> Option<u64> {
 pub fn estimate_need(core: &Core, replica: ReplicaId, snapshot: &Snapshot) -> Option<u64> {
     let entry = core.replicas.get(&replica)?;
     let size_bytes = entry.size_bytes?;
-    // The cards it loads on: the active placement's when the model has
-    // placements, its own otherwise (`_load_cards`, `serve/router.py` L118-124).
-    let cards: Cards = match core.models.get(&entry.model) {
-        Some(model) if !model.placements.is_empty() => match model.active {
-            Some(placement) => core.placements.get(&placement).and_then(|p| p.cards.clone()),
-            None => None,
-        },
-        _ => entry.cards.clone(),
-    };
-    let cards = cards?;
+    let cards = load_cards(core, replica)?;
     let mut total: u64 = 0;
     for card in &cards {
         let reading = snapshot.cards.iter().find(|r| r.nvml_index == *card)?;
@@ -107,6 +115,37 @@ pub fn estimate_need(core: &Core, replica: ReplicaId, snapshot: &Snapshot) -> Op
         total = total.saturating_add(reading.total_mib?);
     }
     Some((size_bytes >> 20).saturating_sub(total))
+}
+
+/// The RAM needs ledger keys of `model`'s replicas, as the room check reads them
+/// (rule R4.6 step 2's saved need): the pack's real path and the engine's launch
+/// words are the model's config's (`Model::pack`, `Model::flags`, named at
+/// registration) and the size and the cards are the replica's, built as the actor
+/// builds it with [`crate::ram_store::ledger_key`] (R4.4's `_pack_of`).
+///
+/// A replica with no pack, no size or unknown cards cannot be keyed, so it gets no
+/// key: it has no saved need and is never refused for one (R4.4: unkeyable is not
+/// saved and not read).
+///
+/// Owned by task 10a (`docs/plan.md` §6), for task M-C3's swap.
+#[must_use]
+pub fn need_keys(core: &Core, model: ModelId) -> Vec<(ReplicaId, RamNeedKey)> {
+    let Some(entry) = core.models.get(&model) else {
+        return Vec::new();
+    };
+    let (Some(pack), Some(flags)) = (entry.pack.as_deref(), entry.flags.as_deref()) else {
+        return Vec::new();
+    };
+    entry
+        .replicas
+        .iter()
+        .copied()
+        .filter_map(|replica| {
+            let size_bytes = core.replicas.get(&replica)?.size_bytes?;
+            let cards = load_cards(core, replica)?;
+            Some((replica, ram_store::ledger_key(pack, size_bytes, &cards, flags)))
+        })
+        .collect()
 }
 
 /// A weights load ended with its measurement: remember the most RAM the

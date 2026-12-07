@@ -404,6 +404,7 @@ fn sleep_checks_service_queue_and_control_lock() {
         phase: SwapPhase::Unloading,
         since: d.now(),
         waiting: 0,
+        waking: Vec::new(),
     });
     let e = control(&mut d, false);
     assert_eq!(slept(&e), vec![SleepResult::Busy], "a held control answers busy");

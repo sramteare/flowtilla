@@ -216,6 +216,7 @@ fn m7_a_swap_can_fail_and_keep_its_error() {
         phase: SwapPhase::Failing { error: error.clone() },
         since: std::time::Instant::now(),
         waiting: 0,
+        waking: Vec::new(),
     };
     assert!(matches!(swap.phase, SwapPhase::Failing { .. }));
     assert_eq!(swap.op, None);
