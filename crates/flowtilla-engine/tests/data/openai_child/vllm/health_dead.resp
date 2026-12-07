@@ -1,0 +1,4 @@
+# unverified: from docs/code
+# source: https://docs.vllm.ai/en/latest/serving/online_serving/index.html (/health: 503 while the model is not loaded, empty body)
+status: 503
+

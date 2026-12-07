@@ -1,0 +1,4 @@
+# unverified: from docs/code
+# source: sglang python/sglang/srt/entrypoints/http_server.py:776-777 (30fd0df) health_generate, ServerStatus.Starting -> 503
+status: 503
+

@@ -1,0 +1,6 @@
+# unverified: from docs/code
+# source: https://docs.vllm.ai/en/latest/serving/online_serving/index.html (/is_sleeping with --enable-sleep-mode)
+status: 200
+header: Content-Type: application/json
+
+{"is_sleeping": false}

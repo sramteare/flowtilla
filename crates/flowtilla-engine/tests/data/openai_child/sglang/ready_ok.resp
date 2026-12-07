@@ -1,0 +1,4 @@
+# unverified: from docs/code
+# source: sglang python/sglang/srt/entrypoints/http_server.py:755-759 (30fd0df) ready(); is_ready() -> 200
+status: 200
+
