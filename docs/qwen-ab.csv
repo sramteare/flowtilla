@@ -62,3 +62,4 @@ p1-lows,qwen3.8-flash-next,default,test,~125,0,~20 (2 runs; first cut by the 08:
 p1-choom,qwen3.8-flash-next,default,fix,~105,0,~8,y,0,0,0,0,0,0,n,"every cargo call via choom 1000; run-time mutants cap; self-test prints 1000"
 p1-checks2,qwen3.8-flash-next,default,fix,~200,3,~8,y,0,0,0,0,0,0,n,"deny offline + deny-fetch slow step; deps out-of-workspace check with plant proof; flagged the stale docs table itself"
 p1-pid,qwen4-35b-a3b,high,new,~485,4,~45 (2 runs; first cut by the 08:08 OOM),y,0,0,0,0,0,0,n,"pid probe effect + holder beat + pid reuse; unkeyed reserve reply dropped; 3 plants caught; honest note that item c is defensive"
+p1-sched,qwen4-35b-a3b,high,fix,~1150,21,~65 (4 runs; r2 cut by the 08:08 OOM),y,0,1,4,3,3,0,n,"one failure-cleanup owner; r1 review 1 HIGH + 2 MED (fix in one branch, catch-all swallowed sweep overrun, early end left drain op); r2 2 MED (same pattern in drain branch, pool cleanup kill); r3 clean; 12 plants; 2000 fuzz seeds"
