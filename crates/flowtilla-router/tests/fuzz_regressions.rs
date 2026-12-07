@@ -4,10 +4,15 @@ mod common;
 
 use flowtilla_hw::hardware::PidIdentity;
 use flowtilla_router::core::state::Config;
-use flowtilla_router::core::types::{Effect, Event, Generation, Join, ReplicaState, ReserveAnswer};
+use flowtilla_router::core::types::{
+    Effect, Event, Generation, Join, OpKind, OpResult, Preload, ReplicaState, ReserveAnswer, TurnState,
+};
 use flowtilla_router::driver::Driver;
 
-use common::{driver_co, hold_on_card, placed, reserve, reserved, reserved_by, resident};
+use common::{
+    cards, driver_cache, driver_co, end_turn, hold_on_card, placed, reserve, reserved, reserved_by, resident,
+    started_op_of, started_ops, WINDOW,
+};
 
 /// A pid liveness reading (R2.2 step 6): the actor's `PidProbe` answer.
 fn liveness(driver: &mut Driver, pid: u32, start_time_ticks: u64, alive: bool) -> Vec<Effect> {
@@ -144,6 +149,91 @@ fn a_reserve_refused_for_its_dead_pid_reaps_nothing_it_only_stamped() {
         reserved_by(&driver, 1).as_deref(),
         Some("job"),
         "card 1 still shows job: the death reading followed no stamp it should not have"
+    );
+}
+
+/// The fuzz found this (seed 2824, once a reserve may overlap a standing hold
+/// again): a hold booked over a resident drained straight over a turn still
+/// running on that resident's engine. The turn was a preload, so `running_by`
+/// counted 0 (T1: a preload turn holds nothing) and the drain saw no reason to
+/// wait - it opened the old's ending, the replica left `Resident`, and the
+/// running turn was left on an unresident replica: the invariant
+/// `RunningTurnNotResident`.
+///
+/// Rule R2.4: the drain ends an old only once the turns running on it are over.
+/// Python: an ending never touches an engine a turn still holds - `swap_out` and
+/// `evict` take the model's fifo and wait on it (`Service._take_turn`,
+/// `serve/service.py` L710-716, taken at L738 and L784), `park` answers `busy`
+/// while it is held (`Service.sleep` L846-847), and `Router._run` L1351 does not
+/// start the drain behind a running turn at all. The drain waits, and ends the
+/// old when the turn has left.
+#[test]
+fn a_hold_drain_waits_for_a_running_turn_that_holds_nothing() {
+    let mut driver = driver_cache();
+    let (old, replica) = resident(driver.core_mut(), "m0", cards(&[0]));
+    // A preload of the resident: granted at once, it runs on its engine and
+    // holds nothing, so the running totals say nothing is running (T1, F8).
+    let turn = driver.core().next_turn();
+    driver.step(Event::Preload(Preload { turn, model: old }));
+    assert!(
+        matches!(
+            driver.core().turns.get(&turn),
+            Some(entry) if matches!(entry.state, TurnState::Running { .. })
+        ),
+        "the resident's engine is up: the preload is granted"
+    );
+    assert_eq!(
+        driver.core().running_by.get(&old).copied().unwrap_or(0),
+        0,
+        "a preload turn holds nothing, so no running total counts it"
+    );
+    // A pid-less reserve on card 0 books and its drain runs in the same event.
+    let effects = reserve(&mut driver, &[0], "job", None);
+    let booked = hold_on_card(&driver, 0);
+    assert!(reserved(&effects).is_empty(), "the answer waits for the hold (R2.5)");
+    // The drain ends nothing under the running turn: it waits.
+    assert!(
+        started_ops(&effects).is_empty(),
+        "the drain ended an engine while a turn still ran on it"
+    );
+    assert!(
+        matches!(
+            driver.core().replicas.get(&replica).map(|entry| &entry.state),
+            Some(ReplicaState::Resident { .. })
+        ),
+        "the old's engine stays resident under its running turn"
+    );
+    assert!(
+        driver.core().holds.values().any(|hold| hold.holder == "job"),
+        "the booked hold waits with its drain"
+    );
+    // The POST waits its second out and gets the Python's 202: the drain is held
+    // back by the running turn (R2.3, R2.5).
+    let effects = driver.advance(WINDOW);
+    assert_eq!(
+        reserved(&effects),
+        vec![(booked, ReserveAnswer::Pending)],
+        "a turn running on the old holds the drain back"
+    );
+    assert!(
+        started_ops(&effects).is_empty(),
+        "the wait is still no ending over the running turn"
+    );
+    // The turn leaves and the drain opens the ending it owes, then lands.
+    let mark = driver.mark();
+    end_turn(&mut driver, turn);
+    let started = driver.effects_since(mark);
+    assert_eq!(
+        started_ops(started),
+        vec![(replica, OpKind::Park)],
+        "with the turn gone the drain ends the old"
+    );
+    let park = started_op_of(started, OpKind::Park).expect("the drain's park");
+    driver.complete_op(park, Ok(OpResult::Parked { held_mib: 3_000 }));
+    assert_eq!(
+        reserved_by(&driver, 0).as_deref(),
+        Some("job"),
+        "the wait was no wedge: with the old ended the hold lands on its card"
     );
 }
 
