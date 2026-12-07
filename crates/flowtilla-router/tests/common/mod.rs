@@ -231,6 +231,7 @@ pub fn cards_view(driver: &mut Driver) -> Vec<CardRow> {
             | Effect::PersistRamNeeds
             | Effect::ReadRam
             | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. }
             | Effect::Log { .. } => None,
         })
         .expect("the GET answers its rows")
@@ -248,6 +249,7 @@ pub fn reserved(effects: &[Effect]) -> Vec<(HoldId, ReserveAnswer)> {
             | Effect::PersistRamNeeds
             | Effect::ReadRam
             | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -282,6 +284,7 @@ fn started_op(effect: &Effect) -> Option<(ReplicaId, OpKind)> {
         | Effect::PersistRamNeeds
         | Effect::ReadRam
         | Effect::PidProbe { .. }
+        | Effect::ApplyVramReserve { .. }
         | Effect::Log { .. } => None,
     }
 }
@@ -305,7 +308,8 @@ fn log_line(effect: &Effect) -> Option<&str> {
         | Effect::Kill { .. }
         | Effect::PersistRamNeeds
         | Effect::ReadRam
-        | Effect::PidProbe { .. } => None,
+        | Effect::PidProbe { .. }
+        | Effect::ApplyVramReserve { .. } => None,
     }
 }
 
@@ -385,6 +389,7 @@ pub fn started_op_of(effects: &[Effect], kind: OpKind) -> Option<OpId> {
         | Effect::PersistRamNeeds
         | Effect::ReadRam
         | Effect::PidProbe { .. }
+        | Effect::ApplyVramReserve { .. }
         | Effect::Log { .. } => None,
     })
 }
@@ -399,6 +404,7 @@ pub fn unload_result(effects: &[Effect]) -> Option<OpResult> {
         | Effect::PersistRamNeeds
         | Effect::ReadRam
         | Effect::PidProbe { .. }
+        | Effect::ApplyVramReserve { .. }
         | Effect::Log { .. } => None,
     })
 }
@@ -417,6 +423,7 @@ fn turns(effects: &[Effect]) -> Vec<(TurnId, Option<Outcome>)> {
             | Effect::PersistRamNeeds
             | Effect::ReadRam
             | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. }
             | Effect::Log { .. } => {}
         }
     }
@@ -467,6 +474,7 @@ pub fn killed(effects: &[Effect]) -> Vec<u32> {
             | Effect::PersistRamNeeds
             | Effect::ReadRam
             | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -519,3 +527,16 @@ pub async fn settle(waiter: ReplyWaiter) -> Result<Reply, RouterError> {
         .await
         .unwrap_or_else(|_| panic!("the actor never answered the waiter"))
 }
+
+// ---------------------------------------------- the paused-clock reading guards ----
+//
+// The actor tests that wait on a pid reading share one set of guards against
+// tokio's paused-clock auto-advance: the probe's `PID_PROBE_WAIT` bound runs
+// on virtual time, and a wait that PARKS while a `spawn_blocking` read is in
+// flight lets the clock jump over the bound and the reading lands as the
+// unreadable pid. The guards (`readings.rs`) never park while a reading may
+// be in flight: a scripted machine that counts its reads in flight, and the
+// spin-until-routed waits that ride them. `actor_pid.rs` and
+// `ds_holds_fixes.rs` use them.
+
+pub mod readings;

@@ -89,6 +89,7 @@ fn ops(effects: &[Effect]) -> Vec<(ReplicaId, OpKind)> {
             | Effect::PersistRamNeeds
             | Effect::ReadRam
             | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -104,6 +105,7 @@ fn op_of(effects: &[Effect], kind: OpKind) -> Option<OpId> {
         | Effect::PersistRamNeeds
         | Effect::ReadRam
         | Effect::PidProbe { .. }
+        | Effect::ApplyVramReserve { .. }
         | Effect::Log { .. } => None,
     })
 }

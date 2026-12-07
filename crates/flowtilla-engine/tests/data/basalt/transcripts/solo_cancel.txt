@@ -1,0 +1,16 @@
+# generated_by: BASALT/.venv/bin/python -I crates/flowtilla-engine/tests/data/basalt/gen_wire_transcripts.py --basalt BASALT
+# basalt_commit: 0db0a4faae74abd09a8315aa6b7727118fe24b50
+# fake_flags: (none)
+# drives: generate(list(b'LONGREPLY'), 200, {}, cancel), cancel set after the 3rd token (STOP, a short DONE)
+# source: serve/engine/process.py:2017-2060 (generate: the GEN head), 2060-2146 (STOP and the drain), 686-700 (unload)
+< INFO engine=0.0.1
+< READY 4096 stop
+> STATS
+> GEN 200 76,79,78,71,82,69,80,76,89
+< T 111
+< T 107
+< T 44
+< T 32
+> STOP
+< DONE 4 9 5.0 80.0 cancel 0 0 0
+> QUIT

@@ -6,6 +6,9 @@ Extract every `#[allow(..)]` / `#![allow(..)]` / `#[expect(..)]` /
 multi-line), split into (file, lint) pairs, and check every pair against the
 permitted list in tools/lint-allows.toml. Also check every `unsafe` block /
 fn / impl / trait / extern against the `[[unsafe]]` entries of that table.
+`key = "value"` items inside a lint list (any key, e.g. `reason = "..."`)
+are not lints: they are skipped, and a `reason` item's text is the pair's
+reason (the trailing-comment fallback applies only when none is present).
 
 FAILS on:
   - an (file, lint) pair no `[[allow]]` entry permits (names file and lint);
@@ -47,6 +50,8 @@ CONFIG_DEFAULT = REPO_DEFAULT / "tools" / "lint-allows.toml"
 
 ATTR_RE = re.compile(r"#(!?)\[(allow|expect)\(")
 LINT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z0-9_]+)*")
+KEY_VALUE_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\s*=")
+ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "0": "\0"}
 UNSAFE_RE = re.compile(r"\bunsafe\b")
 CHAR_RE = re.compile(r"'(?:\\.|[^'\\])'")
 RAW_RE = re.compile(r"(?:b?r|rb)(#+)\"")
@@ -135,6 +140,45 @@ def line_at(text: str, pos: int) -> str:
     return text[start:] if end < 0 else text[start:end]
 
 
+def string_value(text: str, i: int, rel: str, attr_start: int) -> str:
+    """Contents of the string literal starting at text[i] (the value of a
+    `key = value` item; whitespace, r/b prefixes and raw-string hashes are
+    skipped, escapes unescaped). Read from the ORIGINAL text: the blanked
+    copy has the literal blanked."""
+    n = len(text)
+    while i < n and text[i].isspace():
+        i += 1
+    begin = i
+    raw = False
+    while i < n and text[i] in "rb":
+        raw = raw or text[i] == "r"
+        i += 1
+    hashes = 0
+    while i < n and text[i] == "#":
+        i += 1
+        hashes += 1
+    if i >= n or text[i] != '"':
+        raise ValueError(f"{rel}: expected a string value at offset {begin} (attribute at {attr_start})")
+    i += 1
+    if raw or hashes:
+        end = text.find('"' + "#" * hashes, i)
+        if end < 0:
+            raise ValueError(f"{rel}: unterminated string value at offset {begin} (attribute at {attr_start})")
+        return text[i:end]
+    chars = []
+    while i < n:
+        c = text[i]
+        if c == "\\":
+            chars.append(ESCAPES.get(text[i + 1], text[i + 1]) if i + 1 < n else "")
+            i += 2
+        elif c == '"':
+            return "".join(chars)
+        else:
+            chars.append(c)
+            i += 1
+    raise ValueError(f"{rel}: unterminated string value at offset {begin} (attribute at {attr_start})")
+
+
 def extract(text: str, rel: str):
     """Return (pairs, unsafes) for one file's text:
     pairs   = [{'file','line','kind','lint','reason'}...] one per (file, lint),
@@ -156,19 +200,31 @@ def extract(text: str, rel: str):
     pairs = []
     for m, close in spans:
         kind = m.group(2)
-        reason = trailing_comment(text, close)
+        lints = []
+        kv_reason = None
+        pos = m.end()
         for part in code[m.end() : close].split(","):
-            part = part.strip()
-            if not part:
+            # the part's first non-blank offset, for locating the value text
+            head = pos + len(part) - len(part.lstrip())
+            pos += len(part) + 1
+            item = part.strip()
+            if not item:
                 continue
-            if LINT_RE.fullmatch(part) is None:
-                raise ValueError(f"{rel}: unexpected attribute item {part!r} at offset {m.start()}")
+            if KEY_VALUE_RE.match(item) is not None:  # a `key = value` item, not a lint
+                if item.split("=", 1)[0].strip() == "reason":
+                    kv_reason = string_value(text, head + item.find("=") + 1, rel, m.start())
+                continue
+            if LINT_RE.fullmatch(item) is None:
+                raise ValueError(f"{rel}: unexpected attribute item {item!r} at offset {m.start()}")
+            lints.append(item)
+        reason = trailing_comment(text, close) if kv_reason is None else kv_reason
+        for lint in lints:
             pairs.append(
                 {
                     "file": rel,
                     "line": line_of(text, m.start()),
                     "kind": kind,
-                    "lint": part,
+                    "lint": lint,
                     "reason": reason,
                 }
             )
@@ -305,6 +361,21 @@ UNSAFE_FIXTURES = [
 
 REASON_FIXTURE = '#[allow(clippy::too_many_lines)] // the Python\'s one table\nfn f() {}\n'
 
+# `reason = "..."` is a key-value item of the lint list: it must not become a
+# pair, and its text is the pair reason (ahead of the trailing-comment fallback).
+KV_REASON_FIXTURES = [
+    # (a) one pair, reason from the key-value item
+    ('#[expect(dead_code, reason = "x")]\n', [("dead_code", "x")]),
+    # (b) multi-line list with the item between two lints: two pairs
+    ('#![allow(\n  clippy::a,\n  reason = "y",\n  clippy::b,\n)]\n',
+     [("clippy::a", "y"), ("clippy::b", "y")]),
+    # (c) an attribute-shaped string inside the reason adds no pair
+    ('#[allow(dead_code, reason = "see allow(clippy::foo) in the docs")]\n',
+     [("dead_code", "see allow(clippy::foo) in the docs")]),
+    # a trailing comment stays only when there is no reason = item
+    ('#[allow(z)] // trailing\n', [("z", "trailing")]),
+]
+
 
 def self_test() -> int:
     bad = 0
@@ -322,6 +393,16 @@ def self_test() -> int:
     if reason != "the Python's one table":
         bad += 1
         print(f"SELF-TEST FAIL: trailing reason: got {reason!r}")
+    for text, want in KV_REASON_FIXTURES:
+        try:
+            got = [(p["lint"], p["reason"]) for p in extract(text, "fixture.rs")[0]]
+        except ValueError as exc:
+            bad += 1
+            print(f"SELF-TEST FAIL: key-value reason in {text!r}: crashed: {exc}")
+            continue
+        if got != want:
+            bad += 1
+            print(f"SELF-TEST FAIL: key-value reason in {text!r}\n  want {want}\n  got  {got}")
     kind = extract("#![expect(a)]", "fixture.rs")[0][0]["kind"]
     if kind != "expect":
         bad += 1

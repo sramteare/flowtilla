@@ -1,13 +1,20 @@
 # File ownership for parallel work (docs/plan.md §8a, plan review 2026-12-07 G5).
 #
-# Data only. A gate that fails when a task's diff against its merge base
-# touches a file no entry here gives to that task is PLANNED, not wired
-# (docs/checks.md, "Gaps and planned gate changes").
+# The gate is tools/owners_check.py (closing task C6, plan §6): it fails when
+# a branch's diff against its merge base touches a file no entry here gives
+# that task. The tools/check.sh step is wired by the integrator (docs/checks.md,
+# the `owners` row). `tools/owners_check.py --self-test` validates this table:
+# duplicate globs, unknown keys, owners that are neither the `integrator` role
+# nor a task id in the docs/plan.md §6 tables.
 #
 # Each [[own]] entry: `glob` (repo-relative path or glob), `owner` (a task id
 # from docs/plan.md §6, or a role below), `why`. One owner per file: when two
-# globs match a file, the more specific one wins, and two entries with the
-# same glob are an error.
+# globs match a file, the more specific one wins - precisely: fewest wildcard
+# characters ('*' and '?'; a '**' segment counts as two), then the longest
+# literal prefix, then the longest glob (the rule is implemented and documented
+# in tools/owners_check.py); two entries with the same glob are an error, and
+# two matching entries of equal specificity with different owners are an error
+# too ("ambiguous").
 #
 # Roles:
 #   integrator - the one session that merges (plan §8a); also lands each
@@ -328,3 +335,142 @@ why = "worker lane-a: Qwen4-35B-A3B tokenizer and encoding corpora and their gen
 glob = "crates/flowtilla-engine/tests/data/openai_child/**"
 owner = "LB0"
 why = "worker lane-bc prep: recorded-payload fixtures for the generic adapter, marked unverified until a GPU window records real ones"
+
+# --- Phase-1 closing tasks, still open (plan §6) -----------------------------
+# Added by C6 (2026-12-07). More specific than the area entries at the bottom
+# of this table, so they win for their files. Files a closing task needs but
+# does not own (the integrator's shared files) go request-then-land (plan
+# §8a G5); the gate fails on them, which is the point.
+
+[[own]]
+glob = "crates/flowtilla-router/src/**"
+owner = "C1"
+why = "C1: the router's narrow public API, its internals pub(crate) (plan §6 C1); the integrator's shared router files and the task files below are more specific and win"
+
+[[own]]
+glob = "crates/flowtilla-workspace-checks/tests/layers.rs"
+owner = "C1"
+why = "C1: the layer check extends across crates (plan §6 C1); C5 (which follows C1) adds the api/server tables to the same test - the integrator lands C5's patch or reassigns this row"
+
+[[own]]
+glob = "crates/*/src/lib.rs"
+owner = "C2"
+why = "C2: #![forbid(unsafe_code)] and the gated lint suppressions, one per crate root (plan §6 C2); note this beats C1's router glob for crates/flowtilla-router/src/lib.rs (fewer wildcard characters)"
+
+[[own]]
+glob = "tools/lint-allows.toml"
+owner = "integrator"
+why = "C2's list of allowed lint suppressions (C2 done): shared by every task that adds an allow, so entries land through the integrator; more specific than tools/*.toml"
+
+[[own]]
+glob = "tools/lint_allows.py"
+owner = "C2"
+why = "C2: the lint-suppression gate's extractor (plan §6 C2)"
+
+[[own]]
+glob = "tools/owners_check.py"
+owner = "C6"
+why = "C6: the file-ownership gate itself (plan §6 C6)"
+
+[[own]]
+glob = "tools/tests/**"
+owner = "C6"
+why = "C6: the ownership gate's tests and plant script (plan §6 C6)"
+
+[[own]]
+glob = "docs/checks.md"
+owner = "C6"
+why = "C6: the gate documentation; C6 adds the owners row (the integrator wires the step and may reassign this row)"
+
+[[own]]
+glob = "crates/flowtilla-router/src/schedule/fail.rs"
+owner = "A5"
+why = "A5: the one owner for every kill or unload, schedule::fail::fail_end (plan §3, §6 A5)"
+
+[[own]]
+glob = "crates/flowtilla-router/src/schedule.rs"
+owner = "A5"
+why = "A5: two of the four kill/unload copies come out of here (schedule.rs:192 and :1251 at f16bb81; plan §6 A5)"
+
+[[own]]
+glob = "crates/flowtilla-router/src/sleep/check.rs"
+owner = "A5"
+why = "A5: the kill/unload copy at sleep/check.rs:210 (f16bb81) comes out (plan §6 A5)"
+
+[[own]]
+glob = "crates/flowtilla-router/src/holds/drain.rs"
+owner = "A5"
+why = "A5: the kill/unload copy at holds/drain.rs:309 (f16bb81) comes out (plan §6 A5)"
+
+[[own]]
+glob = "tools/parity.sh"
+owner = "A7"
+why = "A7: the parity gate shows every deferred row with a current reason and a plan line (plan §6 A7)"
+
+[[own]]
+glob = "docs/parity/router.csv"
+owner = "A7"
+why = "A7: the parity table itself - fuzz rows, deferred rows, unresolved names (plan §6 A7)"
+
+[[own]]
+glob = "crates/flowtilla-router/src/park/wake.rs"
+owner = "A9"
+why = "A9: a failed wake re-parks with the MiB the replica held (park/wake.rs ~72; plan §6 A9)"
+
+[[own]]
+glob = "crates/flowtilla-router/src/core/transitions.rs"
+owner = "A10"
+why = "A10: the per-model VRAM reserve rides the start/restart/wake effect (core/transitions.rs ~154; plan §6 A10)"
+
+# C5 gets no file entry of its own: its deliverables, the api/server layer
+# tables, match tools/*-layers.toml below and are integrator-only (plan §8a
+# G5, and the C6 brief); C5's test work rides on the layers.rs row above or
+# lands through the integrator.
+
+# --- Area owners: every file no entry above names ----------------------------
+# One owner per file, by area. A file that exists today and matches no task
+# entry is the integrator's (plan §8a G5: the integrator merges; unassigned
+# files are touched through a request, never by a worker branch). A task entry
+# added later is more specific and wins. A path outside these areas (a new
+# top-level directory, say) stays an "unowned file" failure until an entry
+# names it - the gate keeps that failure mode on purpose.
+
+[[own]]
+glob = "*"
+owner = "integrator"
+why = "top-level files (README, LICENSE, the root configs): the integrator's"
+
+[[own]]
+glob = ".config/**"
+owner = "integrator"
+why = "the test-runner config (.config/nextest.toml): gate configuration"
+
+[[own]]
+glob = "conformance/**"
+owner = "integrator"
+why = "the phase-1 conformance material; LC4 moves it into the conformance crate in phase 2 (plan §5), until then unassigned"
+
+[[own]]
+glob = "crates/**"
+owner = "integrator"
+why = "phase-1 crate sources no task entry names: unassigned files are the integrator's (plan §8a G5)"
+
+[[own]]
+glob = "docs/**"
+owner = "integrator"
+why = "the plan, design and review documents: they change through the integrator and the user"
+
+[[own]]
+glob = "prototype/**"
+owner = "integrator"
+why = "reference material, read-only (plan §7.8); extraction runs land through the integrator"
+
+[[own]]
+glob = "tools/**"
+owner = "integrator"
+why = "the check harness and gate tools (check.sh, the fixtures, the version pins): the integrator's"
+
+[[own]]
+glob = "tools/*-layers.toml"
+owner = "integrator"
+why = "the layer tables, including the api/server tables C5 adds: only the integrator edits them (plan §8a G5); more specific than tools/*.toml"

@@ -71,6 +71,7 @@ fn reserved(effects: &[Effect]) -> Vec<(HoldId, ReserveAnswer)> {
             | Effect::PersistRamNeeds
             | Effect::ReadRam
             | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -88,6 +89,7 @@ fn released(effects: &[Effect]) -> Vec<(Vec<Card>, Option<String>)> {
             | Effect::PersistRamNeeds
             | Effect::ReadRam
             | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. }
             | Effect::Log { .. } => None,
         })
         .collect()

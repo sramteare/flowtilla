@@ -5,7 +5,7 @@
 //! its own, so the reading is an effect ([`flowtilla_router::core::types::Effect::PidProbe`])
 //! the actor runs through the machine seam and answers as
 //! [`flowtilla_router::core::types::Event::PidLiveness`], and the holder-pid
-//! beat re-reads every pid a hold carries every [`HOLDER_BEAT`] and reports the
+//! beat re-reads every pid a hold carries every [`flowtilla_router::bounds::HOLDER_BEAT`] and reports the
 //! process that is gone as
 //! [`flowtilla_router::core::types::Event::HolderExited`].
 //!
@@ -31,18 +31,19 @@ use std::time::Duration;
 
 use flowtilla_engine::fake::FakeBackend;
 use flowtilla_hw::fake::FakeHardware;
+use flowtilla_hw::hardware::Hardware;
 use flowtilla_router::actor::ReplicaBackend;
 use flowtilla_router::actor::{Hooks, Router, RouterHandle};
-use flowtilla_router::bounds::HOLDER_BEAT;
 use flowtilla_router::core::state::{Config, Core, Placement};
 use flowtilla_router::core::types::{Card, ModelId, ReplicaId, Reply, ReserveAnswer};
 
 mod common;
 
+use common::readings::{beat, beat_reading, settle_reading, wait_until_card_free, ScriptedMachine};
 use common::{cards, cold_replica, drive, registered_model, resident, settle};
 
 /// A co-resident router over a scripted machine (R2.2 step 5 needs it on).
-fn spawn(core: Core, machine: Arc<FakeHardware>) -> RouterHandle {
+fn spawn(core: Core, machine: Arc<dyn Hardware>) -> RouterHandle {
     Router::spawn(core, BTreeMap::new(), Some(machine), Hooks::logging())
 }
 
@@ -63,17 +64,6 @@ fn pinned(core: &mut Core, name: &str, card: Card) -> (ModelId, ReplicaId) {
     let replica = cold_replica(core, model, Some(BTreeSet::from([card])));
     registered_model(core, name, model, vec![replica], vec![placement]);
     (model, replica)
-}
-
-/// Let the holder-pid beat read once (rules R2.3, R2.7): the clock runs to the
-/// beat the actor armed, and the runtime gives the actor and the reading task
-/// it spawned their passes. The beat re-arms on every `Tick` while a hold still
-/// carries a pid, so a few rounds are enough for one reading to land.
-async fn beat() {
-    for _ in 0..4 {
-        tokio::time::advance(HOLDER_BEAT + Duration::from_millis(1)).await;
-        drive().await;
-    }
 }
 
 /// The answer of a `Reply::Reserved`, or the panic that names what arrived
@@ -113,7 +103,11 @@ async fn a_reserve_for_a_dead_pid_is_refused_end_to_end() {
         .expect("the bounded channel has room");
     drive().await;
 
-    let reply = settle(waiter).await.expect("the refused reserve answers");
+    // `settle_reading`: the refusal IS the reading (R2.2 step 6), so the wait
+    // must not park the runtime over the probe's bound - a probe the paused
+    // clock timed out is the unreadable pid, taken as alive, and the answer
+    // would come back `Ok` instead.
+    let reply = settle_reading(waiter).await.expect("the refused reserve answers");
     let Reply::Reserved { answer, .. } = reply else {
         panic!("a reserve answers with its booking, not {reply:?}");
     };
@@ -208,8 +202,13 @@ async fn a_holder_that_exits_is_reaped_and_the_waiting_turn_proceeds() {
     beat().await;
 
     // The reap answers the reserve that waited on the hold (R2.5: a `reaped`
-    // hold answers 409 `released` naming the reaping).
-    let answer = reserved_of(settle(booked).await.expect("the reap answers the reserve"));
+    // hold answers 409 `released` naming the reaping). `settle_reading`: the
+    // beat's reading is what reaps, and a parked wait here would let the
+    // paused clock time that reading out; spinning keeps the clock frozen and
+    // the read lands on real time. (The waiting turn's grant below rides the
+    // load path, not a reading - by then the beat is disarmed and no read is
+    // in flight, so the parked auto-advance is the helper this needs.)
+    let answer = reserved_of(settle_reading(booked).await.expect("the reap answers the reserve"));
     assert!(
         matches!(&answer, ReserveAnswer::Released(why) if why == "reaped"),
         "a hold reaped because its holder exited answers the reserve waiting on it: {answer:?}"
@@ -245,7 +244,12 @@ async fn a_holder_that_exits_is_reaped_and_the_waiting_turn_proceeds() {
 /// one whose start time did not move is the same process and is left alone.
 #[tokio::test(start_paused = true)]
 async fn a_reused_holder_pid_counts_as_an_exit() {
-    let machine = Arc::new(FakeHardware::new());
+    // The machine sees the pid reads counted, so the waits below can spin
+    // until a reading has finished instead of parking over its bound (the
+    // guard comment in `common/readings.rs`; the plain `FakeHardware` cannot
+    // say when its read is done, and reads here are fast - the load this
+    // guards is the runtime being parked, not the read being slow).
+    let machine = ScriptedMachine::with_read_delay(Duration::ZERO);
     machine.set_pid_identity(100, 5);
     let handle = spawn(
         Core::new(Config {
@@ -256,39 +260,50 @@ async fn a_reused_holder_pid_counts_as_an_exit() {
     );
 
     // The reserve names the holder's process; the reading confirms it and the
-    // booking lands on the card (R2.2 step 6, R2.4 step 3).
+    // booking lands on the card (R2.2 step 6, R2.4 step 3). `settle_reading`:
+    // the answer IS the reading, and a hold stamped by a timed-out (so
+    // unverifiable) probe would never be reaped for a moved start time below.
     let turn = handle.ids().next_turn();
     let booked = handle
         .reserve(turn, vec![1], "x".to_string(), Some(100))
         .expect("the bounded channel has room");
     drive().await;
-    let answer = reserved_of(settle(booked).await.expect("the reserve answers"));
+    let answer = reserved_of(settle_reading(booked).await.expect("the reserve answers"));
     assert!(
         matches!(answer, ReserveAnswer::Ok),
         "the reading let the booking stand: {answer:?}"
     );
 
     // A beat that reads the same process finds nothing gone: the card is x's.
-    beat().await;
+    // `beat_reading` waits for each round's reading to land before the clock
+    // moves again, so no beat of this phase can run late enough to read the
+    // NEXT identity the phase below scripts.
+    beat_reading(&machine, 4).await;
     let turn = handle.ids().next_turn();
     let same = handle
         .reserve(turn, vec![1], "y".to_string(), None)
         .expect("the bounded channel has room");
-    let answer = reserved_of(settle(same).await.expect("the card is still x's"));
+    let answer = reserved_of(settle_reading(same).await.expect("the card is still x's"));
     assert!(
         matches!(&answer, ReserveAnswer::Held(holder) if holder == "x"),
         "a pid whose start time did not move is the same process: {answer:?}"
     );
 
     // The same pid, another start time: the process the hold stamped is gone,
-    // and the beat reports it as an exit.
+    // and the beat reports it as an exit. One strict round: the hold still
+    // stands while this round's `Tick` fires, so its reading must run and
+    // finish. The report it sends reaps with no reply of its own, so
+    // `wait_until_card_free` reads the actor's books until the reap has
+    // landed. (More rounds would have no read to wait for: the reap disarms
+    // the beat.)
     machine.set_pid_identity(100, 9);
-    beat().await;
+    beat_reading(&machine, 1).await;
+    wait_until_card_free(&handle, 1).await;
     let turn = handle.ids().next_turn();
     let reused = handle
         .reserve(turn, vec![1], "y".to_string(), None)
         .expect("the bounded channel has room");
-    let answer = reserved_of(settle(reused).await.expect("the reused pid reaped the holder"));
+    let answer = reserved_of(settle_reading(reused).await.expect("the reused pid reaped the holder"));
     assert!(
         !matches!(answer, ReserveAnswer::Held(_)),
         "a reused pid is a different process, so the hold went (R2.7): {answer:?}"
@@ -305,6 +320,11 @@ async fn a_reused_holder_pid_counts_as_an_exit() {
 /// gets the release's answer, and never the reserve's - a `Reply::Reserved` with
 /// no key is dropped and logged, never handed to `self.current`, which here is
 /// the release's sender.
+///
+/// No pid is named, so no reading runs on a blocking thread: there is no
+/// `PID_PROBE_WAIT` bound for the paused clock to jump over, and the plain
+/// `settle`/`drive` are safe here (the pattern the reading guards in
+/// `common/readings.rs` exist for does not occur).
 #[tokio::test(start_paused = true)]
 async fn a_reserve_answer_never_reaches_another_command_s_waiter() {
     let mut core = Core::new(Config {
@@ -358,5 +378,64 @@ async fn a_reserve_answer_never_reaches_another_command_s_waiter() {
     assert!(
         matches!(&answer, ReserveAnswer::Released(why) if why == "released"),
         "the reserve waiting on the released hold is answered by its own hold: {answer:?}"
+    );
+}
+
+/// The flake pinned: `a_reused_holder_pid_counts_as_an_exit` run on a machine
+/// whose pid reads take 150 ms of REAL time on the blocking-pool thread -
+/// what a loaded box does to every read. On the test's OLD shape (a parked
+/// `settle`, the plain `beat`) this failed every time: while the test waited
+/// parked on a reply, the current-thread runtime had nothing runnable but the
+/// probe's `PID_PROBE_WAIT` timer, tokio auto-advanced the paused clock to it
+/// (tokio `park_thread_timeout`), the reading was dropped as unverifiable,
+/// the reused pid was never recognized - and it all ended in 0.30 s of wall
+/// time without ever waiting for a single read. With the reading guards
+/// (spins, never parks) the reads complete on real time and the scenario
+/// lands, delay or no delay.
+#[tokio::test(start_paused = true)]
+async fn a_reused_holder_pid_with_slow_pid_reads() {
+    let machine = ScriptedMachine::with_read_delay(Duration::from_millis(150));
+    machine.set_pid_identity(100, 5);
+    let handle = spawn(
+        Core::new(Config {
+            co_resident: true,
+            ..Config::default()
+        }),
+        machine.clone(),
+    );
+
+    let turn = handle.ids().next_turn();
+    let booked = handle
+        .reserve(turn, vec![1], "x".to_string(), Some(100))
+        .expect("the bounded channel has room");
+    drive().await;
+    let answer = reserved_of(settle_reading(booked).await.expect("the reserve answers"));
+    assert!(
+        matches!(answer, ReserveAnswer::Ok),
+        "the reading let the booking stand: {answer:?}"
+    );
+
+    beat_reading(&machine, 4).await;
+    let turn = handle.ids().next_turn();
+    let same = handle
+        .reserve(turn, vec![1], "y".to_string(), None)
+        .expect("the bounded channel has room");
+    let answer = reserved_of(settle_reading(same).await.expect("the card is still x's"));
+    assert!(
+        matches!(&answer, ReserveAnswer::Held(holder) if holder == "x"),
+        "a pid whose start time did not move is the same process: {answer:?}"
+    );
+
+    machine.set_pid_identity(100, 9);
+    beat_reading(&machine, 1).await;
+    wait_until_card_free(&handle, 1).await;
+    let turn = handle.ids().next_turn();
+    let reused = handle
+        .reserve(turn, vec![1], "y".to_string(), None)
+        .expect("the bounded channel has room");
+    let answer = reserved_of(settle_reading(reused).await.expect("the reused pid reaped the holder"));
+    assert!(
+        !matches!(answer, ReserveAnswer::Held(_)),
+        "a reused pid is a different process, so the hold went (R2.7): {answer:?}"
     );
 }

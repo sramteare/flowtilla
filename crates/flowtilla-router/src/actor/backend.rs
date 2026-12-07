@@ -62,6 +62,11 @@ pub trait ReplicaBackend: Send + Sync + 'static {
     /// [`Backend::wake_from_sleep`].
     fn wake_from_sleep_op(self: Arc<Self>) -> BoxedFuture<EngineResult<()>>;
 
+    /// [`Backend::vram`]: the machine's VRAM reserve for this replica's engine
+    /// (`Effect::ApplyVramReserve`, task A10). Boxed like every other backend
+    /// future; the actor runs it once the engine is up and logs the answer.
+    fn vram_op(self: Arc<Self>, reserve_mib: u64) -> BoxedFuture<EngineResult<()>>;
+
     /// [`Backend::exited`]: the actor sends its `Exit` as
     /// `Event::ProcessExited` (`docs/design.md` §3.1).
     fn exited_task(self: Arc<Self>) -> BoxedFuture<Exit>;
@@ -106,6 +111,10 @@ impl<B: Backend> ReplicaBackend for B {
 
     fn wake_from_sleep_op(self: Arc<Self>) -> BoxedFuture<EngineResult<()>> {
         Box::pin(async move { self.wake_from_sleep().await })
+    }
+
+    fn vram_op(self: Arc<Self>, reserve_mib: u64) -> BoxedFuture<EngineResult<()>> {
+        Box::pin(async move { self.vram(reserve_mib).await })
     }
 
     fn exited_task(self: Arc<Self>) -> BoxedFuture<Exit> {

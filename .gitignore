@@ -4,3 +4,4 @@
 *.part
 conformance/golden/**/*.server.log
 conformance/golden/**/*.raw.json
+__pycache__/

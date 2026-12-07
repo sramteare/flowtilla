@@ -84,7 +84,15 @@ fn wake_for_the_queue_head(core: &mut Core, now: Instant) -> Vec<Effect> {
         if let Some(ReplicaState::Asleep { external: false, .. }) =
             core.replicas.get(&replica).map(|entry| entry.state.clone())
         {
-            return vec![start_op(core, replica, crate::core::types::OpKind::WakeFromSleep, now).1];
+            let mut effects = vec![start_op(core, replica, crate::core::types::OpKind::WakeFromSleep, now).1];
+            // The wake re-applies the reserve the replica keeps (task A10:
+            // `serve/service.py` L806-810, `Service._wake` applies the reserve
+            // once the engine answered the wake, a failure logged and gone
+            // over): the line and the `ApplyVramReserve` effect after the start
+            // they go with - the actor holds the figure until the replica is
+            // `Resident`. Only the wake carries it: a sleep releases the VRAM.
+            effects.extend(crate::core::transitions::reserve_effects(core, replica, true));
+            return effects;
         }
     }
     Vec::new()

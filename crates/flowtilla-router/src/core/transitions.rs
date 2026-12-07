@@ -228,14 +228,18 @@ pub fn op_matches(state: &ReplicaState, kind: OpKind) -> bool {
     }
 }
 
-/// The line saying a replica's VRAM reserve goes with an engine start: the
-/// reserve the replica keeps free is applied with every start
-/// (`serve/service.py` L523-527 and L793-795 re-apply it after a restart and
-/// after a sleep a reserve arrived during); the engine's own `vram()` call is
-/// the actor's (`docs/design.md` §4.1: only the actor touches an engine, and the
-/// `vram` session is the adapter's - task 6b-3), so the core keeps the figure
-/// and says it goes out with the start. `again` words the restart and the wake,
-/// where the engine had the reserve before.
+/// The effects a replica's VRAM reserve goes with: the line every start says
+/// and [`Effect::ApplyVramReserve`], which puts the figure on the engine
+/// (task A10); empty where the replica keeps no reserve. The reserve the
+/// replica keeps free is applied with every start (`serve/service.py`
+/// L523-527 and L806-810 re-apply it after a restart and
+/// after a wake a reserve arrived during); the engine's own `vram()` call is
+/// the actor's (`docs/design.md` §4.1: only the actor touches an engine), and
+/// Python applies it once the engine is up - after `engine.restart` returned
+/// (L523-527) and after `engine.wake` succeeded (L806-810) - so the reserve
+/// effect comes after the start or wake effect it goes with, and the actor
+/// holds it until the engine answers ready. `again` words the restart and the
+/// wake, where the engine had the reserve before.
 ///
 /// It lives here, beside the other state reads, so every start site - the
 /// swap's `start_load_on`, the load command's `place`, the VRAM gate's release
@@ -245,15 +249,23 @@ pub fn op_matches(state: &ReplicaState, kind: OpKind) -> bool {
 /// Python: `Service.vram_reserve` and the re-apply on restart
 /// (`serve/tests/test_router.py` `Swap::test_a_reserve_applies_to_the_models_loaded_later`).
 #[must_use]
-pub fn reserve_note(core: &Core, replica: ReplicaId, again: bool) -> Option<Effect> {
-    let reserve = *core.vram_reserve.get(&replica)?;
+pub fn reserve_effects(core: &Core, replica: ReplicaId, again: bool) -> Vec<Effect> {
+    let Some(reserve) = core.vram_reserve.get(&replica).copied() else {
+        return Vec::new();
+    };
     let name = core
         .replicas
         .get(&replica)
         .and_then(|entry| core.models.get(&entry.model))
         .map_or_else(String::new, |model| model.name.clone());
     let word = if again { "re-applying" } else { "applying" };
-    Some(Effect::Log {
-        line: format!("{word} the {reserve} MiB VRAM reserve of {name}"),
-    })
+    vec![
+        Effect::Log {
+            line: format!("{word} the {reserve} MiB VRAM reserve of {name}"),
+        },
+        Effect::ApplyVramReserve {
+            replica,
+            reserve_mib: reserve,
+        },
+    ]
 }

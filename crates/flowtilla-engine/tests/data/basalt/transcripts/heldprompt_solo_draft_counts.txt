@@ -1,0 +1,25 @@
+# generated_by: BASALT/.venv/bin/python -I crates/flowtilla-engine/tests/data/basalt/gen_wire_transcripts.py --basalt BASALT
+# basalt_commit: 0db0a4faae74abd09a8315aa6b7727118fe24b50
+# fake_flags: --max-running 2 --draft-counts
+# drives: one generate_batched(list(b'hello'), 8, {}, cancel)
+# source: serve/engine/process.py:1417-1430 (generate_batched), 1672-1674 (the BGEN head), 1754-1792 (BSTOP), 686-700 (unload)
+# note: a lone generate_batched request runs solo: process.py:1511-1527 (alone) sends the prompt's GEN with its held-prompt ref (#handle); no BGEN/BADM/BT/BDONE line, those need a second request waiting (process.py:1535,1584), which this transcript set drives one at a time; the solo run's DONE carries the draft counts (--draft-counts)
+< INFO engine=0.0.1 text_prompt=1 batch_slots=2
+< READY 4096 stop
+> STATS
+> PROMPTI 104,101,108,108,111
+< PROMPT 1 5
+> PMATCH 1
+< PMATCH 1 0:0 0:0
+> GEN 8 #1
+< T 107
+< T 44
+< T 32
+< T 100
+< T 111
+< T 110
+< T 101
+< T 46
+< DONE 8 5 5.0 160.0 length 8 16 0
+> PFREE 1
+> QUIT

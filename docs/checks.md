@@ -33,6 +33,7 @@ the `doctest` step covers them.
 | fuzz | slow | `cargo +nightly fuzz run TARGET -- -max_total_time=30` | Panics/UB found by fuzzing crates with a `fuzz/` subdir (none = skip) | Fix the crash the fuzzer found |
 | loom | slow | `RUSTFLAGS="--cfg loom" cargo test` | Concurrency bugs in crates listed in `tools/loom-crates.txt` (empty file = skip) | Fix the interleaving loom found |
 | coverage | slow | `cargo llvm-cov nextest --workspace --summary-only` | Untested code (summary only) | Add tests for uncovered critical paths |
+| owners | fast | `python3 tools/owners_check.py --task <id>` — **wired: `tools/check.sh` fast step `owners` (the table self-test always; the diff check on p1/, p2/ and lane-*/ branches, task id from the branch suffix or FLOWTILLA_TASK)** | A branch's diff against its merge base (`tools/owners.toml`, plan §8a G5): a file the task does not own, an `integrator` file a worker touched, a file no entry names, an ambiguous or duplicate table entry | Move the edit to the file's owner, run as `--task integrator`, or add the missing `tools/owners.toml` entry (the integrator lands table changes) |
 
 Skips always state their reason. Scratch output lives under `logs/tmp/`.
 
@@ -90,5 +91,14 @@ Nothing in this section is wired yet unless it says so. Each line names the plan
   `core::state::Core` and `api/src/errors.rs` imports `core::types`. The deps step checks crate edges only. The
   module-layer check is extended across crates so that other crates may use only the router's narrow public API.
   Today the layer table covers the router alone (`tests/layers.rs`).
-- **File ownership (G5), planned.** A gate fails when a task's diff against its merge base touches a file
-  `tools/owners.toml` does not give that task. The table exists as data; the gate does not.
+- **File ownership (G5), gate built by C6; the `check.sh` step is wired: `tools/check.sh` fast step `owners` (the table self-test always; the diff check on p1/, p2/ and lane-*/ branches, task id from the branch suffix or FLOWTILLA_TASK).**
+  `tools/owners_check.py` reads `tools/owners.toml` and fails when a branch's diff against its
+  merge base touches a file the task does not own (`--task <id>`; `--self-test` validates the
+  table: duplicate globs, unknown keys, owners that are neither the `integrator` role nor a task
+  id in the plan §6 tables). The base is `git merge-base main HEAD`, falling back to
+  `git merge-base phase1 HEAD` while `main` is older than `phase1` (phase 1 integrates through
+  `phase1` until it merges to `main`, plan §7.10); the run prints which base it chose and why.
+  Tests: `python3 -m unittest discover -s tools/tests`; the plant script
+  `tools/tests/plant_owners_check.py` shows each test failing on a planted bug in the checker.
+  The `owners` step is **not** in `tools/check.sh` yet: the integrator pastes the `step_owners`
+  function (in the C6 report) and adds `owners` to `FAST_STEPS`.

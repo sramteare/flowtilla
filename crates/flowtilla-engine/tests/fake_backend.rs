@@ -416,6 +416,7 @@ async fn figures_come_from_the_builder() {
             can_unload: true,
             can_park: false,
             can_sleep: true,
+            can_vram: false,
             vision: true,
             memory_model: flowtilla_engine::capabilities::MemoryModel::MappedWeights,
             multi_card: vec![flowtilla_engine::capabilities::GpuMode::Tensor],

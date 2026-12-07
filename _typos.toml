@@ -6,6 +6,9 @@ extend-exclude = [
   "conformance/golden",
   "conformance/fake-engine",
   "**/tests/fixtures",
+  # Generated test data (wire goldens, transcripts, tokenizer corpora): byte-exact
+  # output of the Python reference, with test text such as "café" on purpose.
+  "**/tests/data",
   "logs",
   "target",
   # `cargo mutants` run in a worktree leaves its output dir (and archived
@@ -17,3 +20,7 @@ extend-exclude = [
   # only regenerated.
   "docs/parity/router.csv",
 ]
+
+[default]
+# Commit hashes (7-40 hex digits) in plans and notes are not words.
+extend-ignore-re = ["\\b[0-9a-f]{7,40}\\b"]
