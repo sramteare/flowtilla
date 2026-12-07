@@ -2,12 +2,15 @@
 //! R2.2 card-number checks and the bounded awaits of a router answer.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
+use axum::body::Bytes;
 use axum::extract::Request;
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use flowtilla_api::errors::{retry_after_secs, status_and_body};
 use flowtilla_router::api::{Card, Reply, ReplyWaiter, RouterError};
+use futures_util::TryStreamExt;
 
 use super::Shared;
 
@@ -18,6 +21,67 @@ pub const CONTROL_BODY_MAX: usize = 64 << 10;
 /// The Python's `_size_text(64 << 10)` (`serve/handler.py` 116-117): the
 /// control cap as the 413 names it.
 const CONTROL_SIZE_TEXT: &str = "64 KiB";
+
+/// The Python's `HTTP_BODY_S` (`serve/handler.py` 96): `timeout =
+/// HTTP_BODY_S` (158) is put on the connection by `setup`, so every body read
+/// carries the deadline, and `_read` (225-231) turns a read that stops
+/// arriving into the 408 `BadBody` the `except BadBody` arm (857-862) answers.
+/// The JSON control bodies read under [`bounded_body_bytes`] with this bound.
+const HTTP_BODY_S: Duration = Duration::from_secs(60);
+
+/// The 2 s `_control_body` drops the connection timeout to while it reads the
+/// body it throws away (`serve/handler.py` 944, the `BadBody` arm at
+/// 950-952): the drained `/load` and `/unload` bodies stand under the shorter
+/// bound, the same 408 and all.
+const CONTROL_BODY_IDLE: Duration = Duration::from_secs(2);
+
+/// A control body, read whole within `idle` of silence per chunk and at most
+/// `cap` bytes: the chat body's reader in the Python's shape - the connection
+/// carries the deadline (`serve/handler.py` 158), `_read` (225-231) turns a
+/// read that stops arriving into the 408 `BadBody`, and the `except BadBody`
+/// arm (857-862) answers it `invalid_request_error` with the connection
+/// closed. The deadline is per chunk, not total: a slow client that keeps
+/// sending is never cut off (`serve/handler.py` 91-96). The cap and a body
+/// the server cannot read keep the answer the calling route owes
+/// (`unreadable`), as before the bound.
+async fn bounded_body_bytes(
+    req: Request,
+    cap: usize,
+    idle: Duration,
+    unreadable: impl FnOnce() -> Response,
+) -> Result<Bytes, Response> {
+    let mut stream = req.into_body().into_data_stream();
+    let mut whole: Vec<u8> = Vec::new();
+    loop {
+        let arrived = tokio::time::timeout(idle, stream.try_next()).await;
+        let Ok(next) = arrived else {
+            return Err(stalled_body());
+        };
+        match next {
+            Ok(Some(part)) => whole.extend_from_slice(&part),
+            Ok(None) => return Ok(Bytes::from(whole)),
+            Err(_) => return Err(unreadable()),
+        }
+        if whole.len() > cap {
+            return Err(unreadable());
+        }
+    }
+}
+
+/// The answer of a body that stopped arriving: the `BadBody(408, ...)` the
+/// chat body's reader answers for the same Python read (`serve/handler.py`
+/// 225-231, 857-862) - 408 with the `invalid_request_error` shape, then the
+/// connection closes, `Connection: close` being that close on the wire.
+fn stalled_body() -> Response {
+    let mut response = json_response(
+        StatusCode::REQUEST_TIMEOUT,
+        &err_body("invalid_request_error", "the request body stopped arriving"),
+    );
+    response
+        .headers_mut()
+        .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    response
+}
 // The JSON writer: `serve/handler.py` 434-444 answers `json.dumps(obj,
 // ensure_ascii=False)` with `Content-Type: application/json`, and the bodies
 // are built by hand so the key order is the Python's (`serde_json`'s map
@@ -73,7 +137,8 @@ pub(crate) fn control_body(content_length: Option<&str>) -> Result<(), Response>
 }
 
 /// The 413 of `serve/handler.py` 974-977: the control route's own sentence,
-/// by header `Content-Length` or by the read bytes when there is none.
+/// by the announced `Content-Length` and by the drained read running past the
+/// cap; the JSON routes' read answers their own 413.
 fn control_too_large() -> Response {
     json_response(
         StatusCode::PAYLOAD_TOO_LARGE,
@@ -83,30 +148,34 @@ fn control_too_large() -> Response {
 
 /// `_control_body` reads the body it throws away under its own 64 KiB cap
 /// (`serve/handler.py` 977-981) - so the cap must guard the bytes too, not
-/// only the header.
+/// only the header - and under the 2 s it drops the connection timeout to
+/// (`serve/handler.py` 944-952). The read is [`bounded_body_bytes`], the chat
+/// body's reader in shape: a body that stops arriving is the `BadBody` 408
+/// (`serve/handler.py` 225-231), not a handler parked for the life of the
+/// connection. The `Content-Length` pre-check with the control route's own
+/// messages stays in the route (`control_body`).
 pub(crate) async fn drain_control_body(req: Request) -> Result<(), Response> {
-    axum::body::to_bytes(req.into_body(), CONTROL_BODY_MAX)
+    bounded_body_bytes(req, CONTROL_BODY_MAX, CONTROL_BODY_IDLE, control_too_large)
         .await
         .map(|_| ())
-        .map_err(|_| control_too_large())
 }
 
 /// A control route's JSON body: `serve/handler.py` 654-658 - the control cap
-/// (the `_body` 413), then `json.loads`, then "send a JSON object". A parse
-/// failure is the 400 `invalid_request_error` of the `except ValueError` arm
-/// (845-848); the message text is `serde_json`'s, Python's is `json`'s.
+/// (the `_body` 413), read under the `HTTP_BODY_S` deadline (96, 158) by
+/// [`bounded_body_bytes`], then `json.loads`, then "send a JSON object". A
+/// parse failure is the 400 `invalid_request_error` of the `except ValueError`
+/// arm (845-848); the message text is `serde_json`'s, Python's is `json`'s.
 pub(crate) async fn json_control_body(req: Request) -> Result<serde_json::Map<String, serde_json::Value>, Response> {
-    let body = axum::body::to_bytes(req.into_body(), CONTROL_BODY_MAX)
-        .await
-        .map_err(|_| {
-            json_response(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                &err_body(
-                    "invalid_request_error",
-                    &format!("the request body is larger than {CONTROL_SIZE_TEXT}"),
-                ),
-            )
-        })?;
+    let body = bounded_body_bytes(req, CONTROL_BODY_MAX, HTTP_BODY_S, || {
+        json_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            &err_body(
+                "invalid_request_error",
+                &format!("the request body is larger than {CONTROL_SIZE_TEXT}"),
+            ),
+        )
+    })
+    .await?;
     if body.is_empty() {
         return Ok(serde_json::Map::new());
     }
