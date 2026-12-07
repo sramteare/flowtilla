@@ -61,8 +61,6 @@ use crate::security;
 /// `ServerConfig::max_payload`, which starts at this figure; not the control
 /// cap - a chat body carries the whole conversation.
 const CHAT_BODY_MAX: usize = 256 << 20;
-/// The cap as the 413 names it (`serve/handler.py` 116-117 `_size_text`).
-const CHAT_SIZE_TEXT: &str = "256 MiB";
 /// How long a stream may go without progress before the request is taken as
 /// gone: the Python's 60 s socket timeout (`serve/server.py`), which cuts a
 /// client whose connection died without a close.
@@ -476,21 +474,21 @@ pub async fn chat_body_bytes(req: Request, cap: usize, idle: Duration) -> Result
         };
         total += chunk.len();
         if total > cap {
-            return Err(body_too_large());
+            return Err(body_too_large(cap));
         }
         parts.push(chunk);
     }
 }
 
 /// The body cap's 413 with the cap as the Python names it (`serve/handler.py`
-/// 116-117 `_size_text`): the sentence always names the chat cap, because this
-/// reader exists for the chat route alone.
-fn body_too_large() -> Response {
+/// 116-117 `_size_text`): the sentence names the cap the server actually runs
+/// under, as the `Content-Length` pre-check above does.
+fn body_too_large(cap: usize) -> Response {
     json_response(
         StatusCode::PAYLOAD_TOO_LARGE,
         &err_body(
             "invalid_request_error",
-            &format!("the request body is larger than {CHAT_SIZE_TEXT}"),
+            &format!("the request body is larger than {}", security::size_text(cap)),
         ),
     )
 }
@@ -1190,10 +1188,10 @@ mod tests {
     #[tokio::test]
     async fn a_body_over_the_cap_keeps_the_413() {
         let req = Request::new(Body::from_stream(stream::iter(vec![
-            Ok::<_, std::io::Error>(Bytes::from(vec![b'x'; 64])),
+            Ok::<_, std::io::Error>(Bytes::from(vec![b'x'; 1 << 20])),
             Ok(Bytes::from(vec![b'x'; 8])),
         ])));
-        let Err(answer) = chat_body_bytes(req, 64, Duration::from_secs(5)).await else {
+        let Err(answer) = chat_body_bytes(req, 1 << 20, Duration::from_secs(5)).await else {
             panic!("the cap must refuse");
         };
         assert_eq!(answer.status(), StatusCode::PAYLOAD_TOO_LARGE);
@@ -1202,7 +1200,7 @@ mod tests {
             .expect("the body reads");
         assert_eq!(
             String::from_utf8_lossy(&bytes),
-            "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"the request body is larger than 256 MiB\"}}"
+            "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"the request body is larger than 1 MiB\"}}"
         );
     }
 
