@@ -33,9 +33,9 @@ fn card(nvml_index: Card, total_mib: u64) -> CardReading {
     CardReading {
         nvml_index,
         cuda_index: Some(nvml_index),
-        total_mib,
-        free_mib: 2_000,
-        processes: Vec::new(),
+        total_mib: Some(total_mib),
+        free_mib: Some(2_000),
+        processes: Some(Vec::new()),
     }
 }
 
@@ -534,7 +534,7 @@ fn a_stale_free_vram_reading_right_after_a_swap_does_not_refuse_a_load_that_fits
     let (_model, replica) = model_plain(&mut driver, "D", Some(190_000 << 20), Some(vec![0]));
     make_loading(&mut driver, replica, LoadKind::Weights);
     let mut reading = snapshot(vec![card(0, 98_000)], Some(100_000));
-    reading.cards[0].free_mib = 2_000; // stale: the swap's memory still shows as used
+    reading.cards[0].free_mib = Some(2_000); // stale: the swap's memory still shows as used
     let effects = driver.step(Event::Hw(reading));
     assert_eq!(
         only_log(&effects),

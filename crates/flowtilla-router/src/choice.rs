@@ -54,8 +54,10 @@ impl fmt::Display for Reason {
 /// the most free (R1.11). Keeping a reading for `FREE_CACHE_S` is the sampler's
 /// (`flowtilla_hw::hardware::CachedReader`), so a decision never re-reads.
 ///
-/// A card this snapshot does not list keeps the reading it had: the sampler reads
-/// every card it can, and one it cannot is not in the snapshot at all.
+/// A card's free MiB is carried as the reader reports it: `None` where NVML could
+/// not read it, which the ranking reads as the most free (R1.3, R1.11). A card
+/// this snapshot does not list keeps the reading it had: the sampler reads every
+/// card it can, and one it cannot is not in the snapshot at all.
 pub fn on_snapshot(core: &mut Core, snapshot: &Snapshot, _now: Instant) -> Vec<Effect> {
     core.snapshot = Some((snapshot.clone(), snapshot.taken_at));
     for reading in &snapshot.cards {
@@ -63,7 +65,9 @@ pub fn on_snapshot(core: &mut Core, snapshot: &Snapshot, _now: Instant) -> Vec<E
             reading.nvml_index,
             FreeReading {
                 at: snapshot.taken_at,
-                free_mib: Some(reading.free_mib),
+                // The reader's own `None` (an unreadable card) is carried as it
+                // is: R1.3 ranks an unreadable card as the most free.
+                free_mib: reading.free_mib,
             },
         );
     }
@@ -76,15 +80,22 @@ pub fn on_snapshot(core: &mut Core, snapshot: &Snapshot, _now: Instant) -> Vec<E
 /// as the card's reading. A card the snapshot lists is read whether or not it holds
 /// anyone, so a card NVML reported empty has a reading of none. A card the snapshot
 /// does not list has none at all, which the rules read as nobody holding it (R1.11).
+///
+/// Two readings of "no row" are the same to the rules (R1.2, R1.11): a card whose
+/// process list NVML could not read at all (`processes: None`) is never taken, so
+/// its reading holds no row; and a row whose memory NVML listed but could not price
+/// (`used_mib: None`) is unknown, never zero, so it is not a row at all.
 fn outside_processes(core: &mut Core, snapshot: &Snapshot) {
     let own = own_pids(core);
     for card in &snapshot.cards {
         let mut procs: Vec<(u32, u64)> = card
             .processes
+            .as_deref()
+            .unwrap_or(&[])
             .iter()
             .take(NVML_PROCESSES_PER_CARD)
             .filter(|row| !own.contains(&row.pid))
-            .map(|row| (row.pid, row.used_mib))
+            .filter_map(|row| row.used_mib.map(|mib| (row.pid, mib)))
             .collect();
         // Most memory first, and stable between equals as the Python's `sorted`
         // (`sort_by_key` is stable too), because R1.1 judges the first row alone.
@@ -101,14 +112,16 @@ fn outside_processes(core: &mut Core, snapshot: &Snapshot) {
 
 /// The pids of the engines the router started, wherever they are (rule R1.2
 /// `_own_pids`): the memory they hold on a card is the router's, not an outside
-/// job's. Every replica with a process counts - the state the process is in does
-/// not, because a dying engine holds its memory until the kernel takes it back -
-/// and a process the state does not name counts as nothing (R1.2).
+/// job's. The pid tree each replica reported at spawn (`Core::pids`) is the whole
+/// list - the engine's own pid and its sidecars - and a replica's state adds the
+/// pid it carries now, so a sidecar and a sleeping (Parked or Asleep) engine are
+/// the router's own too: a dying engine holds its memory until the kernel takes it
+/// back, and a parked one is alive while it sleeps. A process neither the tree nor
+/// the state names counts as nothing (R1.2).
 fn own_pids(core: &Core) -> BTreeSet<u32> {
-    core.replicas
-        .values()
-        .filter_map(|replica| replica_pid(&replica.state))
-        .collect()
+    let mut pids: BTreeSet<u32> = core.pids.values().flatten().copied().collect();
+    pids.extend(core.replicas.values().filter_map(|replica| replica_pid(&replica.state)));
+    pids
 }
 
 /// A card's free MiB from the last reading (rule R1.3): `None` where the machine

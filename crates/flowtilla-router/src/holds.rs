@@ -12,6 +12,8 @@ use crate::core::types::{Effect, Generation, Release, Reserve};
 /// Owned by task 9a for the booking checks and task 9b for the states
 /// (`docs/plan.md` §6).
 pub fn on_reserve(_core: &mut Core, _reserve: &Reserve, _now: Instant) -> Vec<Effect> {
+    // R1.9: end_choice here (task 9a) - a reserve that books fresh cards ends every
+    // pick whose placement touches them (`serve/router.py` L1012-1014).
     // owned by tasks 9a and 9b (plan §6)
     Vec::new()
 }

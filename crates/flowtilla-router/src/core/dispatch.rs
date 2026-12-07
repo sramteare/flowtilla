@@ -85,8 +85,8 @@ impl Core {
             Event::Spawned {
                 replica,
                 generation,
-                pid,
-            } => effects.extend(crate::registry::on_spawned(self, replica, generation, pid, now)),
+                pids,
+            } => effects.extend(crate::registry::on_spawned(self, replica, generation, pids, now)),
             Event::OpDone { op, result } => {
                 let kind = self.ops.get(&op).map(|record| record.kind);
                 match kind {
@@ -96,7 +96,7 @@ impl Core {
                         line: format!("op {op:?} finished after it was gone"),
                     }),
                     Some(OpKind::Load | OpKind::Unload) => {
-                        effects.extend(crate::schedule::on_op_done(self, op, result, now));
+                        effects.extend(crate::schedule::on_op_done(self, op, &result, now));
                     }
                     Some(OpKind::Park | OpKind::Evict | OpKind::Wake) => {
                         effects.extend(crate::park::on_op_done(self, op, result, now));

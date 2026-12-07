@@ -103,7 +103,9 @@ pub fn estimate_need(core: &Core, replica: ReplicaId, snapshot: &Snapshot) -> Op
     let mut total: u64 = 0;
     for card in &cards {
         let reading = snapshot.cards.iter().find(|r| r.nvml_index == *card)?;
-        total = total.wrapping_add(reading.total_mib);
+        // R4.5: the estimate is `None` where any input is unreadable, and a card
+        // whose TOTAL VRAM NVML could not read is one of them.
+        total = total.wrapping_add(reading.total_mib?);
     }
     Some((size_bytes >> 20).saturating_sub(total))
 }

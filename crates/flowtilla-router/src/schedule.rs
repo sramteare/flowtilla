@@ -13,12 +13,14 @@
 use std::time::Instant;
 
 use crate::bounds::{HOLD_BEAT_S, OP_DEADLINE, QUEUE_DEADLINE, TOMBSTONE_TTL};
+use crate::choice;
 use crate::core::state::{Core, Tombstone};
 use crate::core::transitions::{replica_carries_op, replica_generation};
 use crate::core::types::{
     Effect, Generation, Join, LoadKind, ModelId, Op, OpId, OpKind, OpResult, Outcome, PlacementId, Preload, ReplicaId,
     ReplicaState, Reply, Swap, SwapPhase, Turn, TurnId, TurnKind, TurnState, Unload,
 };
+use crate::ram;
 
 /// The message the Python raises for a turn refused during a stop (T2 step 1,
 /// F11): `EngineDied("the server is stopping")`, `serve/router.py` L709-710.
@@ -152,8 +154,8 @@ pub fn on_leave(core: &mut Core, turn: TurnId, now: Instant) -> Vec<Effect> {
     if let Some(entry) = core.turns.get_mut(&turn) {
         entry.state = TurnState::Left;
     }
-    // T11: no turn of its model is left and nothing of it runs, so the pick
-    // must not outlive it (`_end_choice`, `serve/router.py` L751-754).
+    // T11 / R1.9: no turn of its model is left and nothing of it runs, so the
+    // pick must not outlive it (`_end_choice`, `serve/router.py` L751-754).
     if core.choice.contains_key(&model)
         && core.running_by.get(&model).copied().is_none_or(|count| count == 0)
         && !core
@@ -161,7 +163,7 @@ pub fn on_leave(core: &mut Core, turn: TurnId, now: Instant) -> Vec<Effect> {
             .iter()
             .any(|queued| core.turns.get(queued).is_some_and(|entry| entry.model == model))
     {
-        core.choice.remove(&model);
+        choice::end_choice(core, model);
     }
     record(core, turn, now, model, kind);
     schedule(core, now)
@@ -193,6 +195,9 @@ pub fn on_preload(_core: &mut Core, _preload: Preload, _now: Instant) -> Vec<Eff
 /// Owned by task 5d for a pool and task 5a for a single model (`docs/plan.md`
 /// §6).
 pub fn on_unload(_core: &mut Core, _unload: Unload, _now: Instant) -> Vec<Effect> {
+    // R1.9: end_choice here (task 5e) - an unload of a claimed resident drops its
+    // pick in its finally (`serve/router.py` L867), and the idle unload of a pool
+    // replica the same.
     // owned by tasks 5a and 5d (plan §6)
     Vec::new()
 }
@@ -201,8 +206,15 @@ pub fn on_unload(_core: &mut Core, _unload: Unload, _now: Instant) -> Vec<Effect
 /// fails with the stopping error and every pick goes.
 ///
 /// Owned by task 5e (`docs/plan.md` §6).
-pub fn on_stop(_core: &mut Core, _now: Instant) -> Vec<Effect> {
-    // owned by task 5e (plan §6)
+pub fn on_stop(core: &mut Core, _now: Instant) -> Vec<Effect> {
+    // F11 / R1.9: a stop drops every pick - the queued turns are over, so no
+    // choice may outlive them (`serve/router.py` L767-768).
+    let picks: Vec<ModelId> = core.choice.keys().copied().collect();
+    for model in picks {
+        choice::end_choice(core, model);
+    }
+    // owned by task 5e (plan §6): the holds released, the queued turns failed, the
+    // queue cleared and the engines stopped
     Vec::new()
 }
 
@@ -211,10 +223,55 @@ pub fn on_stop(_core: &mut Core, _now: Instant) -> Vec<Effect> {
 /// `WakeFromSleep` task 11c's, `Unload` tasks 5a and 5d's. This is the one
 /// entry point `crate::core::dispatch` calls.
 ///
-/// Owned by task 5b (`docs/plan.md` §6).
-pub fn on_op_done(_core: &mut Core, _op: OpId, _result: Result<OpResult, Outcome>, _now: Instant) -> Vec<Effect> {
-    // owned by task 5b (plan §6)
-    Vec::new()
+/// What is wired here is the card choice and the RAM a load's answer carries
+/// (rules R1.6, R1.9, R4.3). The swap's own phases - the olds ending one at a
+/// time, the replicas' states moving, `residents` and `current`, and a failed
+/// swap's error record and batch (F1) - are task 5b's and task 5e's.
+pub fn on_op_done(core: &mut Core, op: OpId, result: &Result<OpResult, Outcome>, _now: Instant) -> Vec<Effect> {
+    // `crate::core::dispatch` only calls this for an op the table still holds; a
+    // stale completion is logged and ignored there.
+    let Some(record) = core.ops.get(&op) else {
+        return Vec::new();
+    };
+    if record.kind != OpKind::Load {
+        // R1.9: end_choice here (task 5b) - the swap's Unload phase and its
+        // failure path own the olds' and the target's picks as it moves them.
+        return Vec::new();
+    }
+    let Some(model) = core.replicas.get(&record.target).map(|entry| entry.model) else {
+        return Vec::new();
+    };
+    match result {
+        // R4.3: a weights load that ended measured its RAM, or could not; R1.6:
+        // the round-robin moves past the placement a SUCCESSFUL load used, and a
+        // failed load, a pick or a read never moves it; R1.9: the load's success
+        // ends the pick.
+        Ok(OpResult::Loaded { measured_mib }) => {
+            let effects = ram::on_load_measured(core, record.target, *measured_mib);
+            choice::round_up(core, model);
+            choice::end_choice(core, model);
+            effects
+        }
+        // R1.9: a failed load ends the pick. F1's error record (`errors`) and the
+        // failed batch are task 5e's.
+        // R1.9: end_choice here (task 5b) for the swap's failure path.
+        Err(_) => {
+            choice::end_choice(core, model);
+            Vec::new()
+        }
+        // A load that answered anything else ran no weights load: it moves no
+        // pointer, ends no pick and remembers no need.
+        Ok(
+            OpResult::Done
+            | OpResult::Parked { .. }
+            | OpResult::Busy
+            | OpResult::NotLoaded
+            | OpResult::Unsupported
+            | OpResult::EndedAsleep { .. }
+            | OpResult::Refused(_)
+            | OpResult::Already,
+        ) => Vec::new(),
+    }
 }
 
 /// A request ended and the engine released it (rule T11): the turn leaves, but
@@ -373,6 +430,36 @@ fn grant_batch(core: &mut Core, model: ModelId, now: Instant, effects: &mut Vec<
     granted
 }
 
+/// Fail every queued turn of `model` with `error` and remove it (rule F4
+/// `_fail_batch`): the refusal of a load that cannot start, and of a head with
+/// nowhere to load (R1.10). A pick the model holds and nothing of it runs must not
+/// outlive the refusal (R1.9's `_fail_batch` point, `serve/router.py` L1313-1314).
+fn fail_batch(core: &mut Core, model: ModelId, error: &Outcome) -> Vec<Effect> {
+    let queued: Vec<TurnId> = core
+        .queue
+        .iter()
+        .copied()
+        .filter(|turn| core.turns.get(turn).is_some_and(|entry| entry.model == model))
+        .collect();
+    let mut effects = Vec::new();
+    for turn in queued {
+        core.queue.retain(|kept| *kept != turn);
+        if let Some(entry) = core.turns.get_mut(&turn) {
+            entry.state = TurnState::Failed;
+            entry.error = Some(error.clone());
+        }
+        effects.push(Effect::Reply(Reply::Failed {
+            turn,
+            error: error.clone(),
+        }));
+    }
+    // R1.9: the batch is over and nothing of the model runs, so its pick ends.
+    if core.choice.contains_key(&model) && core.running_by.get(&model).copied().is_none_or(|count| count == 0) {
+        choice::end_choice(core, model);
+    }
+    effects
+}
+
 /// One worker pass (rule T13), the co-resident OFF half: the head of the queue
 /// alone decides (S4), the current model's turns go as a batch (T8), and with
 /// nothing running the swap to the head starts (T13 steps 7 and 8).
@@ -397,6 +484,14 @@ fn schedule(core: &mut Core, now: Instant) -> Vec<Effect> {
             continue;
         }
         if core.running == 0 {
+            // R1.10 / F6 / T13 step 7: every card the head could use is one the
+            // router may not use, so its batch is refused at once with GpuBusy
+            // instead of starting a swap that cannot load. The refusal is F4's
+            // `_fail_batch`, which also ends the head's pick when nothing runs.
+            if let Some(message) = choice::nowhere(core, head) {
+                effects.extend(fail_batch(core, head, &Outcome::GpuBusy { message }));
+                continue;
+            }
             start_swap(core, head, now, &mut effects);
         }
         break;
@@ -425,6 +520,11 @@ fn head_model(core: &Core) -> Option<ModelId> {
 /// `current` and `residents` moving) and the per-replica op selection are task
 /// 5b's.
 fn start_swap(core: &mut Core, head: ModelId, now: Instant, effects: &mut Vec<Effect>) {
+    // R1.8 / S1: the worker places the head before the swap opens its load, so the
+    // load starts on the placement the router picked and the line it says names
+    // that placement. `waiting_before` is rule T6's list, which task 5b computes;
+    // until then the pick sees no model queued ahead of the head.
+    effects.extend(choice::place(core, head, &[]));
     let olds: Vec<ModelId> = match core.current {
         Some(current) if current != head => vec![current],
         Some(_) | None => Vec::new(),

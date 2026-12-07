@@ -941,8 +941,11 @@ pub enum Event {
         replica: ReplicaId,
         /// The generation it was spawned under.
         generation: Generation,
-        /// Its process.
-        pid: u32,
+        /// Its process tree: the engine's own pid first, then its sidecars (the
+        /// vision encoder), as `Router._own_pids` collects them (rule R1.2). The
+        /// card choice reads the whole tree, so a sidecar's memory is the
+        /// router's own too.
+        pids: Vec<u32>,
     },
     /// An effect task finished (design.md §4.1).
     OpDone {

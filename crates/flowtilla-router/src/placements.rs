@@ -11,6 +11,10 @@ use crate::core::types::{Effect, Generation, Load};
 ///
 /// Owned by task 8b (`docs/plan.md` §6).
 pub fn on_load(_core: &mut Core, _load: &Load, _now: Instant) -> Vec<Effect> {
+    // R1.10 / F6: nowhere is checked here before placing - a model with nowhere to
+    // load is refused at once with GpuBusy (`serve/router.py` L506-508) instead of
+    // being placed and started. The worker head's copy of this is wired in
+    // `crate::schedule`; this one lands with the place and the load (task 8b).
     // owned by task 8b (plan §6)
     Vec::new()
 }

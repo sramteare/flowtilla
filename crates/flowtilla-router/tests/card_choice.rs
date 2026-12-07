@@ -188,9 +188,9 @@ fn sample(driver: &mut Driver, free: &[(u32, u64)]) {
             .map(|(card, mib)| CardReading {
                 nvml_index: *card,
                 cuda_index: Some(*card),
-                total_mib: TOTAL_MIB,
-                free_mib: *mib,
-                processes: Vec::new(),
+                total_mib: Some(TOTAL_MIB),
+                free_mib: Some(*mib),
+                processes: Some(Vec::new()),
             })
             .collect(),
         available_ram_mib: Some(64 * 1024),

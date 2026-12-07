@@ -4,20 +4,12 @@
 use std::time::Instant;
 
 use crate::core::state::Core;
+// The books are state (`core::state`, as its own comment has always said); task
+// 11a-1 owns the bookkeeping methods below and re-exports the type, so
+// `crate::park::ModelCache` is the core's cache keyed by `ReplicaId`. One
+// definition, and no `core::state -> park` edge for the cycles gate to refuse.
+pub use crate::core::state::ModelCache;
 use crate::core::types::{Effect, Generation};
-
-/// The parked models with the MiB each holds, least recently used first, against one budget (R3.1).
-///
-/// Python: `ModelCache` (`serve/parking.py` L14-74), rule R3.1. The books hold no memory; they
-/// decide what the budget allows. Generic over the key: the core keys by `ReplicaId`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModelCache<K> {
-    /// The budget in MiB. 0 means the books are off (R3.1, `Config::cache_mib`); only `new`
-    /// refuses it, the `Default` off-state is the core's no-cache state.
-    pub budget_mib: u64,
-    /// The parked keys with the RAM each holds, least recently used first (R3.1, R3.3).
-    pub entries: Vec<(K, u64)>,
-}
 
 impl<K> Default for ModelCache<K> {
     /// The off books: no budget, nothing parked (`Config::cache_mib` 0, R3.1).

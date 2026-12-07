@@ -7,9 +7,10 @@
 //! the sampler sends, because that is the Core's only reading of the machine: the
 //! Python's `fuller(card)` (the free MiB) and `taken(card, mib, pid)` (its process
 //! list) are one card's free MiB and rows of one reading. A process whose memory NVML
-//! will not report is not a row at all - the reader drops it (`flowtilla_hw::nvml`,
-//! rule R1.2) - so the Core's twin of a card it cannot read is a card whose list holds
-//! no row, or a card with no reading at all (R1.11).
+//! will not report is listed with its amount unknown (`used_mib: None`,
+//! `flowtilla_hw::nvml`, rule R1.2); the Core counts an unknown amount as no row at
+//! all, so the card is not taken - the twin of the Python's `outside[card] = [(pid, None)]`
+//! is a card whose row holds no priced memory, or a card with no reading at all (R1.11).
 //!
 //! `schedule` does not call `choice::nowhere` yet (the worker is task 5b), so the tests
 //! call it where the Python's `place` and the worker do. What a chosen card drains is
@@ -51,6 +52,12 @@ const TOTAL_MIB: u64 = 80 * GIB;
 
 /// The pid of the process the Python's `taken` puts on a card by default.
 const OUTSIDE_PID: u32 = 4242;
+
+/// The pid of an engine the router started, and of its vision sidecar (rule
+/// R1.2 `_own_pids`): neither is an outside process, and a sidecar is only ever
+/// in the pid tree the `Spawned` reported, never in a replica's state.
+const MAIN_PID: u32 = 4243;
+const SIDECAR_PID: u32 = 4244;
 
 /// The four models of `OutsideCards.make_router`.
 struct Table {
@@ -175,20 +182,44 @@ fn add_unknown(driver: &mut Driver, name: &str) -> ModelId {
     model
 }
 
-/// One card of a reading: its free MiB and the rows NVML gave for it.
+/// One card of a reading: its free MiB, the rows NVML gave for it, and whether it
+/// could list them at all. `rows: None` is a card whose process list NVML could not
+/// read (rule R1.2: the card is then never taken); a row's memory is `None` where
+/// NVML lists the process but cannot read what it holds (R1.2: the row is there, the
+/// amount is not).
 struct Read {
     card: u32,
     free: u64,
-    rows: Vec<(u32, u64)>,
+    rows: Option<Vec<(u32, Option<u64>)>>,
 }
 
-/// One card of a reading, with `(pid, MiB)` rows in the order the reader listed them.
+/// One card of a reading, with `(pid, MiB)` rows in the order the reader listed
+/// them; every amount is priced.
 fn read(card: u32, free: u64, rows: &[(u32, u64)]) -> Read {
     Read {
         card,
         free,
-        rows: rows.to_vec(),
+        rows: Some(rows.iter().map(|&(pid, mib)| (pid, Some(mib))).collect()),
     }
+}
+
+/// One card of a reading whose process list NVML could not price: the rows are
+/// listed with their memory unknown (`used_mib: None`), as the Python's
+/// `outside[card] = [(pid, None)]` does in
+/// `OutsideCards::test_a_card_nvml_cannot_read_is_not_taken`.
+fn read_unpriced(card: u32, free: u64, rows: &[(u32, Option<u64>)]) -> Read {
+    Read {
+        card,
+        free,
+        rows: Some(rows.to_vec()),
+    }
+}
+
+/// One card whose process list NVML could not read at all (`processes: None`,
+/// `flowtilla_hw::nvml`): rule R1.2 reads an unreadable list as nobody holding the
+/// card, so it is never taken.
+fn read_no_list(card: u32, free: u64) -> Read {
+    Read { card, free, rows: None }
 }
 
 /// Send a reading of the machine as the `Hw` event the sampler sends (rules R1.2,
@@ -200,14 +231,14 @@ fn sample(driver: &mut Driver, cards: &[Read]) {
         .iter()
         .map(|at| CardReading {
             cuda_index: Some(at.card),
-            free_mib: at.free,
+            free_mib: Some(at.free),
             nvml_index: at.card,
-            processes: at
-                .rows
-                .iter()
-                .map(|&(pid, used_mib)| GpuProcess { pid, used_mib })
-                .collect(),
-            total_mib: TOTAL_MIB,
+            processes: at.rows.as_deref().map(|rows| {
+                rows.iter()
+                    .map(|&(pid, used_mib)| GpuProcess { pid, used_mib })
+                    .collect()
+            }),
+            total_mib: Some(TOTAL_MIB),
         })
         .collect();
     driver.step(Event::Hw(Snapshot {
@@ -248,6 +279,16 @@ fn resident(driver: &mut Driver, model: ModelId) {
 /// A process id no other replica claims, so the pid invariant holds.
 fn engine_pid(engine: ReplicaId) -> u32 {
     900 + u32::try_from(engine.0).expect("a test's replica ids stay far below 2^32")
+}
+
+/// The model's first engine, the primary (P1).
+fn first_replica(driver: &Driver, model: ModelId) -> ReplicaId {
+    driver
+        .core()
+        .models
+        .get(&model)
+        .and_then(|entry| entry.replicas.first().copied())
+        .expect("the model has a replica")
 }
 
 /// The pid the model's resident engine reports - what
@@ -530,17 +571,143 @@ fn an_engine_the_router_is_ending_is_still_its_own_process() {
     driver.assert_invariants();
 }
 
+/// Python: adapted: rule R1.2 `_own_pids` collects the vision sidecar's pid too
+/// (`serve/router.py` L277-287), and the engine reports the whole tree at spawn
+/// (`flowtilla_engine::backend::Spawned`). A sidecar is only ever in that tree,
+/// never in a replica's state, so the card choice must read the tree: card 1 holds
+/// the sidecar's memory, which is the router's own, and C loads beside it.
+#[test]
+fn a_sidecar_pid_on_a_card_is_the_routers_own() {
+    let (mut driver, table) = table();
+    let engine = first_replica(&driver, table.b);
+    let generation = driver.core_mut().next_generation();
+    driver.step(Event::Spawned {
+        replica: engine,
+        generation,
+        pids: vec![MAIN_PID, SIDECAR_PID],
+    });
+    sample(
+        &mut driver,
+        &[
+            read(0, THE_FULLER_MIB, &[(OUTSIDE_PID, 10 * 1024)]),
+            read(1, THE_LESSER_MIB, &[(SIDECAR_PID, 10 * 1024)]),
+        ],
+    );
+    assert!(
+        choice::kept_from(driver.core(), 0).is_some(),
+        "card 0 is taken by a real outside job"
+    );
+    assert_eq!(
+        choice::kept_from(driver.core(), 1),
+        None,
+        "the sidecar's memory is the router's own, not an outside job's"
+    );
+    resident(&mut driver, table.c);
+    assert_eq!(
+        active(&driver, table.c),
+        Some(table.c_placements[1]),
+        "C loads on the card the sidecar stands on"
+    );
+    driver.assert_invariants();
+}
+
+/// Python: adapted: rule R1.2 with rule R3.1 - a parked engine's process is asleep
+/// but alive, so its pid tree is kept and the memory it holds on a card is still
+/// the router's own. The state of a Parked replica names no pid, so only the tree
+/// can say the card is the router's.
+#[test]
+fn a_parked_replicas_pid_is_the_routers_own() {
+    let (mut driver, table) = table();
+    let engine = first_replica(&driver, table.b);
+    let generation = driver.core_mut().next_generation();
+    driver.step(Event::Spawned {
+        replica: engine,
+        generation,
+        pids: vec![MAIN_PID],
+    });
+    driver.core_mut().replicas.get_mut(&engine).expect("the replica").state = ReplicaState::Parked {
+        placement: None,
+        generation,
+        held_mib: 2048,
+    };
+    sample(
+        &mut driver,
+        &[
+            read(0, THE_FULLER_MIB, &[]),
+            read(1, THE_LESSER_MIB, &[(MAIN_PID, 10 * 1024)]),
+        ],
+    );
+    assert_eq!(
+        choice::kept_from(driver.core(), 1),
+        None,
+        "a parked engine's process is alive, so its memory is the router's own"
+    );
+    driver.assert_invariants();
+}
+
+/// Python: adapted: rule R1.2 - a process the router observed gone is no longer the
+/// router's, so its pid tree leaves the books when the process exits. The pid is
+/// then nobody's to excuse: a card it shows on is taken (as a reused pid would be).
+#[test]
+fn an_exited_engine_pid_is_no_longer_the_routers_own() {
+    let (mut driver, table) = table();
+    let engine = first_replica(&driver, table.b);
+    let generation = driver.core_mut().next_generation();
+    driver.step(Event::Spawned {
+        replica: engine,
+        generation,
+        pids: vec![MAIN_PID],
+    });
+    // While the engine lives, the card its pid holds is the router's own.
+    sample(&mut driver, &[read(1, THE_LESSER_MIB, &[(MAIN_PID, 10 * 1024)])]);
+    assert_eq!(choice::kept_from(driver.core(), 1), None);
+    // The process is observed gone: the tree leaves the books (rule R1.2).
+    driver.step(Event::ProcessExited {
+        pid: MAIN_PID,
+        generation,
+    });
+    sample(&mut driver, &[read(1, THE_LESSER_MIB, &[(MAIN_PID, 10 * 1024)])]);
+    assert!(
+        choice::kept_from(driver.core(), 1).is_some(),
+        "the exited engine's pid is no longer the router's own"
+    );
+    driver.assert_invariants();
+}
+
 /// Python: tests/test_router.py::OutsideCards::test_a_card_nvml_cannot_read_is_not_taken
 ///
 /// Rule R1.2: a process whose memory NVML will not report counts as nothing, so card 1
-/// is not taken and C loads on it. The reader is what drops the row
-/// (`flowtilla_hw::nvml`), so the reading here lists card 1 with no row.
+/// is not taken and C loads on it. The reader lists the process with its amount unknown
+/// (`used_mib: None`, as the Python's `outside[1] = [(999, None)]` does), and the Core
+/// counts an unpriced row as no row at all.
 #[test]
 fn a_card_nvml_cannot_read_is_not_taken() {
     let (mut driver, table) = table();
     sample(
         &mut driver,
-        &[read(0, THE_FULLER_MIB, &[(7, 10 * 1024)]), read(1, THE_LESSER_MIB, &[])],
+        &[
+            read(0, THE_FULLER_MIB, &[(7, 10 * 1024)]),
+            read_unpriced(1, THE_LESSER_MIB, &[(999, None)]),
+        ],
+    );
+    resident(&mut driver, table.c);
+    assert_eq!(active(&driver, table.c), Some(table.c_placements[1]));
+    driver.assert_invariants();
+}
+
+/// Python: adapted: rule R1.2 with the reader unable to list a card's processes at
+/// all (`processes: None`, `flowtilla_hw::nvml`): an unreadable list is nobody
+/// holding the card, so card 1 is not taken and C loads on it beside the priced job
+/// on card 0.
+#[test]
+fn a_card_whose_process_list_cannot_be_read_is_not_taken() {
+    let (mut driver, table) = table();
+    sample(
+        &mut driver,
+        &[
+            read(0, THE_FULLER_MIB, &[(7, 10 * 1024)]),
+            read_no_list(1, THE_LESSER_MIB),
+        ],
     );
     resident(&mut driver, table.c);
     assert_eq!(active(&driver, table.c), Some(table.c_placements[1]));
