@@ -349,7 +349,7 @@ pub struct SlotRow {
 /// `None` where the engine reports none.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Metrics {
-    /// The prompt tokens served since the engine came up.
+    /// The prompt tokens read since the engine came up, cache hits excluded.
     pub prompt_tokens_total: u64,
     /// The reply tokens generated since the engine came up.
     pub generated_tokens_total: u64,

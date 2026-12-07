@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# fake_basalt_noflags: an engine that predates --list-flags: the option
+# prints nothing and exits 0, the ("", 0) case of serve/tests/
+# test_startup.py:296-298 — serve/config.py:44-46 turns it into the
+# "does not list its flags" ValueError.
+for a in "$@"; do
+  if [ "$a" = "--list-flags" ]; then
+    exit 0
+  fi
+done
+echo "basalt: error: unknown argument: ${1-}" >&2
+exit 2

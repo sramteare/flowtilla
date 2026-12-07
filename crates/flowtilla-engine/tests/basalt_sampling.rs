@@ -11,12 +11,24 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::collections::BTreeMap;
 use std::fs;
 
 use serde_json::Value;
 
+use flowtilla_config::sampling::{ModelDefault, SamplingValue};
 use flowtilla_engine::basalt::sampling::{from_gen, sampling_words, Num, Relaxed, WireSampling};
 use flowtilla_engine::generate::GenRequest;
+
+/// A `ModelDefault::Sampled` of a [`SamplingValue::Decimal`].
+fn dec(v: f64) -> ModelDefault {
+    ModelDefault::Sampled(SamplingValue::Decimal(v))
+}
+
+/// A `ModelDefault::Sampled` of a [`SamplingValue::Whole`].
+fn whole(v: i128) -> ModelDefault {
+    ModelDefault::Sampled(SamplingValue::Whole(v))
+}
 
 /// The golden table.
 fn golden() -> Value {
@@ -197,7 +209,7 @@ fn seed_keeps_the_last_bit() {
 #[test]
 fn from_gen_default_sends_nothing() {
     let req = GenRequest::text(String::new(), 8);
-    assert_eq!(sampling_words(&from_gen(&req)), "");
+    assert_eq!(sampling_words(&from_gen(&req, &[])), "");
 }
 
 /// A full request through [`from_gen`]: the engine's words in `sampling_words`'
@@ -216,7 +228,7 @@ fn from_gen_full_request() {
     req.sampling.seed = Some(7);
     req.sampling.logit_bias = vec![(9, 0.5), (2, -1.0)];
     assert_eq!(
-        sampling_words(&from_gen(&req)),
+        sampling_words(&from_gen(&req, &[])),
         " temperature=0.7 top_p=0.9 top_k=40 min_p=0.05 penalty_repeat=1.1 penalty_freq=0.2 \
          penalty_present=0.3 penalty_last_n=64 seed=7 logit_bias=2:-1,9:0.5"
     );
@@ -230,7 +242,7 @@ fn from_gen_full_request() {
 fn from_gen_seed_keeps_every_digit() {
     let mut req = GenRequest::text(String::new(), 8);
     req.sampling.seed = Some(i64::MIN);
-    assert_eq!(sampling_words(&from_gen(&req)), " seed=-9223372036854775808");
+    assert_eq!(sampling_words(&from_gen(&req, &[])), " seed=-9223372036854775808");
 }
 
 /// A temperature through [`from_gen`] is the same float, written as `repr`
@@ -239,7 +251,7 @@ fn from_gen_seed_keeps_every_digit() {
 fn from_gen_temperature() {
     let mut req = GenRequest::text(String::new(), 8);
     req.sampling.temperature = Some(0.1);
-    assert_eq!(sampling_words(&from_gen(&req)), " temperature=0.1");
+    assert_eq!(sampling_words(&from_gen(&req, &[])), " temperature=0.1");
 }
 
 /// The grammar goes through as the compact-JSON text it carries and `logprobs`
@@ -250,7 +262,164 @@ fn from_gen_grammar_and_logprobs() {
     req.grammar = Some("{\"kind\":\"json_object\"}".to_string());
     req.logprobs = Some(3);
     assert_eq!(
-        sampling_words(&from_gen(&req)),
+        sampling_words(&from_gen(&req, &[])),
         " grammar={\"kind\":\"json_object\"} logprobs=3"
+    );
+}
+
+/// Defaults fill the fields the request leaves out (`with_defaults`,
+/// service.py:378): the request's `top_p` and the defaults' temperature and
+/// `top_k`, in `sampling_words`' order.
+#[test]
+fn from_gen_defaults_fill_gaps() {
+    let mut req = GenRequest::text(String::new(), 8);
+    req.sampling.top_p = Some(0.9);
+    let defaults = vec![("temperature".to_string(), dec(0.6)), ("top_k".to_string(), whole(20))];
+    assert_eq!(
+        sampling_words(&from_gen(&req, &defaults)),
+        " temperature=0.6 top_p=0.9 top_k=20"
+    );
+}
+
+/// The request wins over a default of the same key.
+#[test]
+fn from_gen_request_wins() {
+    let mut req = GenRequest::text(String::new(), 8);
+    req.sampling.temperature = Some(0.8);
+    let defaults = vec![("temperature".to_string(), dec(0.6))];
+    assert_eq!(sampling_words(&from_gen(&req, &defaults)), " temperature=0.8");
+}
+
+/// A greedy request (temperature 0) drops the default penalties and their
+/// window — and sends no temperature — while its defaults' other keys stay
+/// (service.py:371-377); the same defaults apply at temperature 0.7.
+#[test]
+fn from_gen_greedy_drops_default_penalties() {
+    let defaults = vec![
+        ("repetition_penalty".to_string(), dec(1.1)),
+        ("penalty_last_n".to_string(), whole(128)),
+        ("top_k".to_string(), whole(20)),
+    ];
+    let mut req = GenRequest::text(String::new(), 8);
+    req.sampling.temperature = Some(0.0);
+    assert_eq!(sampling_words(&from_gen(&req, &defaults)), " top_k=20");
+    req.sampling.temperature = Some(0.7);
+    assert_eq!(
+        sampling_words(&from_gen(&req, &defaults)),
+        " temperature=0.7 top_k=20 penalty_repeat=1.1 penalty_last_n=128"
+    );
+}
+
+/// The greedy drop only touches the defaults: the request's own penalty stays
+/// at temperature 0, at the default window.
+#[test]
+fn from_gen_greedy_keeps_own_penalties() {
+    let mut req = GenRequest::text(String::new(), 8);
+    req.sampling.temperature = Some(0.0);
+    req.sampling.repeat_penalty = Some(1.2);
+    assert_eq!(
+        sampling_words(&from_gen(&req, &[])),
+        " penalty_repeat=1.2 penalty_last_n=64"
+    );
+}
+
+/// The `extra` keys reach the wire under the engine's own names.
+#[test]
+fn from_gen_extra_keys() {
+    let mut req = GenRequest::text(String::new(), 8);
+    req.sampling.extra = BTreeMap::from([
+        ("tfs".to_string(), SamplingValue::Decimal(0.5)),
+        ("xtc_probability".to_string(), SamplingValue::Decimal(0.3)),
+        ("xtc_threshold".to_string(), SamplingValue::Decimal(0.1)),
+    ]);
+    assert_eq!(sampling_words(&from_gen(&req, &[])), " tfs=0.5 xtc_p=0.3 xtc_t=0.1");
+}
+
+/// A `Projection` default is the speed projection's bool: `cvec=1`.
+#[test]
+fn from_gen_projection_default() {
+    let req = GenRequest::text(String::new(), 8);
+    let defaults = vec![(
+        "experimental_speed_projection".to_string(),
+        ModelDefault::Projection(true),
+    )];
+    assert_eq!(sampling_words(&from_gen(&req, &defaults)), " cvec=1");
+}
+
+/// A negative seed and a negative `top_k` go out exactly as they came.
+#[test]
+fn from_gen_negative_numbers() {
+    let mut req = GenRequest::text(String::new(), 8);
+    req.sampling.seed = Some(-5);
+    assert_eq!(sampling_words(&from_gen(&req, &[])), " seed=-5");
+    let mut req = GenRequest::text(String::new(), 8);
+    req.sampling.top_k = Some(-1);
+    assert_eq!(sampling_words(&from_gen(&req, &[])), " top_k=-1");
+}
+
+/// A key `sampling_keys` does not read changes nothing around the keys it does.
+#[test]
+fn from_gen_unknown_key_ignored() {
+    let mut req = GenRequest::text(String::new(), 8);
+    req.sampling.top_p = Some(0.9);
+    req.sampling.extra = BTreeMap::from([("foo".to_string(), SamplingValue::Decimal(1.5))]);
+    assert_eq!(sampling_words(&from_gen(&req, &[])), " top_p=0.9");
+}
+
+/// `relaxed_drafting` as a `Flag` is a switch, not a number: `Flag(false)` is
+/// Python's `rd is False` and sends `relax=0`, `Flag(true)` sends nothing, and
+/// the number `Decimal(0.0)` is not `False` — it goes out as `relax=0.0`
+/// (process.py:1023-1026).
+#[test]
+fn from_gen_relaxed_drafting_flags() {
+    let mut req = GenRequest::text(String::new(), 8);
+    req.sampling.extra = BTreeMap::from([("relaxed_drafting".to_string(), SamplingValue::Flag(false))]);
+    assert_eq!(sampling_words(&from_gen(&req, &[])), " relax=0");
+    req.sampling.extra = BTreeMap::from([("relaxed_drafting".to_string(), SamplingValue::Flag(true))]);
+    assert_eq!(sampling_words(&from_gen(&req, &[])), "");
+    req.sampling.extra = BTreeMap::from([("relaxed_drafting".to_string(), SamplingValue::Decimal(0.0))]);
+    assert_eq!(sampling_words(&from_gen(&req, &[])), " relax=0.0");
+}
+
+/// A request `Flag` under `experimental_speed_projection` is the bool
+/// `projection_key` sends, and the request wins over a `Projection` default as
+/// it wins over every key: `Flag(false)` there beats `Projection(true)`.
+#[test]
+fn from_gen_speed_projection_flag_beats_projection_default() {
+    let mut req = GenRequest::text(String::new(), 8);
+    req.sampling.extra = BTreeMap::from([("experimental_speed_projection".to_string(), SamplingValue::Flag(false))]);
+    assert_eq!(sampling_words(&from_gen(&req, &[])), " cvec=0");
+    let defaults = vec![(
+        "experimental_speed_projection".to_string(),
+        ModelDefault::Projection(true),
+    )];
+    assert_eq!(sampling_words(&from_gen(&req, &defaults)), " cvec=0");
+}
+
+/// `_number` refuses a bool: a `Flag` under a numeric key sends nothing for
+/// that key. `top_k` takes an `i64`, so no field here could hand it a bool —
+/// `tfs` and `typical` carry the bools, both through `extra`.
+#[test]
+fn from_gen_flag_in_numeric_keys_sends_nothing() {
+    let mut req = GenRequest::text(String::new(), 8);
+    req.sampling.extra = BTreeMap::from([("tfs".to_string(), SamplingValue::Flag(true))]);
+    assert_eq!(sampling_words(&from_gen(&req, &[])), "");
+    req.sampling.extra = BTreeMap::from([("typical".to_string(), SamplingValue::Flag(true))]);
+    assert_eq!(sampling_words(&from_gen(&req, &[])), "");
+}
+
+/// A `Flag` temperature is never greedy (`not isinstance(temp, bool)`,
+/// service.py:375) — and `extra` can carry one: its insert runs after the
+/// typed fields', so the bool is the request's temperature, sends no
+/// temperature word, and leaves the default penalties in place at the default
+/// window.
+#[test]
+fn from_gen_flag_temperature_is_not_greedy() {
+    let mut req = GenRequest::text(String::new(), 8);
+    req.sampling.extra = BTreeMap::from([("temperature".to_string(), SamplingValue::Flag(false))]);
+    let defaults = vec![("repetition_penalty".to_string(), dec(1.1))];
+    assert_eq!(
+        sampling_words(&from_gen(&req, &defaults)),
+        " penalty_repeat=1.1 penalty_last_n=64"
     );
 }
