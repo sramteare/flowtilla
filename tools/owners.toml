@@ -608,3 +608,13 @@ why = "LB2's tests: health/readiness poll, slots and metrics parsers, sleep call
 glob = "crates/flowtilla-engine/tests/openai_child_lb4*.rs"
 owner = "LB4"
 why = "LB4's tests: the generic backend's lifecycle against the scripted fake"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/openai_child_lb4*.rs"
+owner = "LB4"
+why = "LB4's tests: the generic adapter's backend lifecycle, generate and sleep"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/openai_child_lb4/**"
+owner = "LB4"
+why = "LB4's scripted children and plants"
