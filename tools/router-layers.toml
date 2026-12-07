@@ -47,7 +47,10 @@ schedule = ["core", "bounds"]
 choice = ["core", "bounds"]
 placements = ["core", "bounds"]
 holds = ["core", "bounds"]
-ram = ["core", "bounds"]
+# Task 10a (plan §6): `ram` is the core half of the RAM guard and `ram_store`
+# its pure text/table half; the guard merges into and warns about the ledger
+# through it, which is the whole reason the pair exists.
+ram = ["core", "bounds", "ram_store"]
 ram_store = ["core", "bounds"]
 park = ["core", "bounds"]
 sleep = ["core", "bounds"]

@@ -13,6 +13,12 @@ flowtilla-config = { path = "../flowtilla-config" }
 flowtilla-hw = { path = "../flowtilla-hw" }
 flowtilla-engine = { path = "../flowtilla-engine" }
 
+# Task 10a: `ram_store.rs` reads and writes `ram-needs.json` (rule R4.4) with
+# these; the file format is JSON, and the key's flags are the Python's
+# `sha256` digest of the launch words (rule R4.4).
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+
 # Task I-A references flowtilla-config (a placement's `gpu-mode`) and
 # flowtilla-hw (`Snapshot` in `Event::Hw`); flowtilla-engine stays unreferenced
 # until the actor maps a backend error onto `Outcome` (plan §6, task 12a).
