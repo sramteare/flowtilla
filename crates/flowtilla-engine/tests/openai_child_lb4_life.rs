@@ -34,6 +34,7 @@ use flowtilla_engine::backend::{Backend, Generation, Health, LaunchSpec};
 use flowtilla_engine::openai_child::backend::{LifeBounds, OpenAiChildBackend};
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_engine::process::stop::StopBounds;
+use flowtilla_engine::process::tree;
 use serde_json::json;
 
 /// The bound of every await in this file: the longest thing a test waits for
@@ -135,19 +136,47 @@ fn alive(pid: u32) -> bool {
 /// green path the pid is already gone and the kill just fails harmlessly.
 /// Tests that end a child through the backend also exercise the backend's
 /// own drop path (dropping the backend stops the child), so no test that
-/// starts a child can leak one.
-struct KillGuard(u32);
+/// starts a child can leak one. The kill only goes out while the pid still
+/// carries the start-time identity it had at `new`: a pid the kernel
+/// recycled after the test already saw the child reaped is a stranger's
+/// number and must not be signalled.
+struct KillGuard {
+    pid: u32,
+    identity: Option<(u64, u32)>,
+}
 
 impl KillGuard {
     fn new(pid: u32) -> Self {
-        Self(pid)
+        Self {
+            pid,
+            identity: tree::identity(pid),
+        }
     }
 }
 
 impl Drop for KillGuard {
     fn drop(&mut self) {
-        let _ = Command::new("kill").args(["-9", &self.0.to_string()]).status();
+        if self.identity.is_some_and(|id| tree::identity(self.pid) == Some(id)) {
+            let _ = Command::new("kill").args(["-9", &self.pid.to_string()]).status();
+        }
     }
+}
+
+/// The `sh -c` body of a child that records its forked member: the shell
+/// forks a `sleep` into its own process group, writes the member's pid to
+/// `member_pid`, then waits on it — the shape of an engine that forks a
+/// worker a moment after it starts.
+fn member_argv(member_pid: &Path) -> String {
+    format!("sleep 600 & echo $! > {}; wait", member_pid.display())
+}
+
+/// The pid a member recorded into its file, trimmed and parsed.
+fn recorded_member(path: &Path) -> u32 {
+    std::fs::read_to_string(path)
+        .unwrap_or_else(|e| panic!("the member pid file {} reads: {e}", path.display()))
+        .trim()
+        .parse()
+        .unwrap_or_else(|e| panic!("the member pid file holds a pid: {e}"))
 }
 
 /// Waits until `/proc/<pid>` is gone, bounded: false when it never went.
@@ -436,17 +465,15 @@ async fn a_reused_generation_is_refused() {
 async fn exited_resolves_when_the_child_is_killed_from_outside() {
     let fake = start(ready());
     let dir = scratch("killed_outside");
-    let backend = OpenAiChildBackend::new(
-        profile("lb4", &["sh", "-c", "sleep 600"], false),
-        dir.clone(),
-        "replica",
-    )
-    .with_bounds(bounds(
-        Duration::from_secs(5),
-        Duration::from_secs(60),
-        Duration::from_millis(500),
-        Duration::from_secs(2),
-    ));
+    let member = dir.join("member.pid");
+    let cmd = member_argv(&member);
+    let backend = OpenAiChildBackend::new(profile("lb4", &["sh", "-c", &cmd], false), dir.clone(), "replica")
+        .with_bounds(bounds(
+            Duration::from_secs(5),
+            Duration::from_secs(60),
+            Duration::from_millis(500),
+            Duration::from_secs(2),
+        ));
     let (report, seen) = spawn_report();
     bounded!(backend.start(&spec(fake.port), Generation(4), report.into_report())).expect("the child starts");
     let pid = seen.try_recv().expect("the spawn was reported").pids[0];
@@ -470,6 +497,11 @@ async fn exited_resolves_when_the_child_is_killed_from_outside() {
     assert!(
         matches!(bounded!(backend.health()), Ok(Health::Failed(_))),
         "a dead child is Failed health"
+    );
+    let member_pid = recorded_member(&member);
+    assert!(
+        wait_gone(member_pid).await,
+        "the reaped leader's group KILL ends the member forked after the last tree read"
     );
 }
 
@@ -954,18 +986,17 @@ async fn exited_reports_each_end_once_and_ignores_the_previous_process() {
     // for the next process's end.
     let fake1 = start(ready());
     let dir = scratch("exited_per_generation");
+    let member = dir.join("member.pid");
+    let cmd = member_argv(&member);
     let backend = Arc::new(
-        OpenAiChildBackend::new(
-            profile("lb4", &["sh", "-c", "sleep 600"], false),
-            dir.clone(),
-            "replica",
-        )
-        .with_bounds(bounds(
-            Duration::from_secs(5),
-            Duration::from_secs(60),
-            Duration::from_millis(500),
-            Duration::from_secs(2),
-        )),
+        OpenAiChildBackend::new(profile("lb4", &["sh", "-c", &cmd], false), dir.clone(), "replica").with_bounds(
+            bounds(
+                Duration::from_secs(5),
+                Duration::from_secs(60),
+                Duration::from_millis(500),
+                Duration::from_secs(2),
+            ),
+        ),
     );
     let (report, seen) = spawn_report();
     bounded!(backend.start(&spec(fake1.port), Generation(1), report.into_report())).expect("generation 1 starts");
@@ -1003,6 +1034,11 @@ async fn exited_reports_each_end_once_and_ignores_the_previous_process() {
         backend.death_note(),
         Some(second.note),
         "killed from outside is a death on its own"
+    );
+    let member_pid = recorded_member(&member);
+    assert!(
+        wait_gone(member_pid).await,
+        "the file now holds generation 2's member: the group KILL of the killed leader ends it too"
     );
 }
 

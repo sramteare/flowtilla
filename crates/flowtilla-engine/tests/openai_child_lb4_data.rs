@@ -37,6 +37,7 @@ use flowtilla_engine::generate::{
 use flowtilla_engine::openai_child::backend::{LifeBounds, OpenAiChildBackend};
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_engine::process::stop::StopBounds;
+use flowtilla_engine::process::tree;
 use serde_json::{json, Value};
 
 /// The bound of every await in this file.
@@ -144,19 +145,47 @@ impl SpawnReportIn {
 }
 
 /// The drop guard every started child gets: a failing assertion below still
-/// ends the child on unwind.
-struct KillGuard(u32);
+/// ends the child on unwind. The kill only goes out while the pid still
+/// carries the start-time identity it had at `new`: a pid the kernel
+/// recycled after the test already saw the child reaped is a stranger's
+/// number and must not be signalled.
+struct KillGuard {
+    pid: u32,
+    identity: Option<(u64, u32)>,
+}
 
 impl KillGuard {
     fn new(pid: u32) -> Self {
-        Self(pid)
+        Self {
+            pid,
+            identity: tree::identity(pid),
+        }
     }
 }
 
 impl Drop for KillGuard {
     fn drop(&mut self) {
-        let _ = Command::new("kill").args(["-9", &self.0.to_string()]).status();
+        if self.identity.is_some_and(|id| tree::identity(self.pid) == Some(id)) {
+            let _ = Command::new("kill").args(["-9", &self.pid.to_string()]).status();
+        }
     }
+}
+
+/// The `sh -c` body of a child that records its forked member: the shell
+/// forks a `sleep` into its own process group, writes the member's pid to
+/// `member_pid`, then waits on it — the shape of an engine that forks a
+/// worker a moment after it starts.
+fn member_argv(member_pid: &Path) -> String {
+    format!("sleep 600 & echo $! > {}; wait", member_pid.display())
+}
+
+/// The pid a member recorded into its file, trimmed and parsed.
+fn recorded_member(path: &Path) -> u32 {
+    std::fs::read_to_string(path)
+        .unwrap_or_else(|e| panic!("the member pid file {} reads: {e}", path.display()))
+        .trim()
+        .parse()
+        .unwrap_or_else(|e| panic!("the member pid file holds a pid: {e}"))
 }
 
 /// Waits until `/proc/<pid>` is gone, bounded: false when it never went.
@@ -709,9 +738,11 @@ async fn a_wake_after_the_child_died_is_died() {
     let run = async {
         let mut routes = ready();
         routes.push(Route::post("/wake_up", vec![reply(200)]));
+        let member = scratch("wake_dead").join("member.pid");
+        let cmd = member_argv(&member);
         let (fake, backend, pid) = started(
             "lb4d",
-            &["sh", "-c", "sleep 600"],
+            &["sh", "-c", &cmd],
             &json!({"sleep": sleep_calls()}),
             routes,
             bounds(Duration::from_secs(10), Duration::from_secs(10)),
@@ -746,6 +777,11 @@ async fn a_wake_after_the_child_died_is_died() {
             "the dead child's port is never woken: {}",
             seen_list(&fake.requests())
         );
+        let member_pid = recorded_member(&member);
+        assert!(
+            wait_gone(member_pid).await,
+            "the reaped leader's group KILL ends the member forked after the last tree read"
+        );
     };
     bounded!(run);
 }
@@ -761,9 +797,11 @@ async fn a_wake_whose_child_dies_mid_the_call_is_died() {
     let run = async {
         let mut routes = ready();
         routes.push(Route::post("/wake_up", vec![vec![Step::Close]]));
+        let member = scratch("wake_dies_mid_call").join("member.pid");
+        let cmd = member_argv(&member);
         let (fake, backend, pid) = started(
             "lb4d",
-            &["sh", "-c", "sleep 600"],
+            &["sh", "-c", &cmd],
             &json!({"sleep": sleep_calls()}),
             routes,
             bounds(Duration::from_secs(10), Duration::from_secs(10)),
@@ -807,6 +845,11 @@ async fn a_wake_whose_child_dies_mid_the_call_is_died() {
             "a death during the wake outranks the transport error: {err:?}"
         );
         assert!(wait_gone(pid).await, "the child is gone");
+        let member_pid = recorded_member(&member);
+        assert!(
+            wait_gone(member_pid).await,
+            "the group KILL before the reap ends the member that outlived its leader"
+        );
         let _ = fake;
     };
     bounded!(run);
