@@ -14,18 +14,54 @@ pub type Sample = (String, Vec<(String, String)>, f64);
 // each engine prints. The data below is a table, not engine branches: one
 // scrape carries one engine's names and the other lines are simply absent.
 //
+// The PROMPT_TOKENS field means prompt tokens READ (cache hits excluded,
+// `Metrics::prompt_tokens_total`), and each engine spells that a little
+// differently: llama.cpp counts it that way from the start (see
+// [PROMPT_CACHE_HITS] - it is absent there by design), while vLLM and SGLang
+// count the WHOLE prompt here and put the hits in their own counter, which
+// [PROMPT_CACHE_HITS] names for the subtraction [`metrics_from_prometheus`]
+// does.
+//
 // `llamacpp:prompt_tokens_total` - llama.cpp `tools/server/server-task.cpp`
-// L1571 (name) prefixed with `llamacpp:` at L1643 (`to_metrics`).
+// L1571, value `(double) metrics.prompt.count` L1573, prefixed `llamacpp:`
+// at L1643 (`to_metrics`); L1572 already spells it "Number of prompt tokens
+// processed, excluding cached tokens".
 // `vllm:prompt_tokens_total` - vLLM `v1/metrics/loggers.py` L748 (counter
-// `vllm:prompt_tokens`; `prometheus_client` renders a counter sample with the
-// `_total` suffix, as the `vllm/metrics.resp` fixture shows).
+// `vllm:prompt_tokens`, incremented with `iteration_stats.num_prompt_tokens`
+// - the whole prompt - at L1262; `prometheus_client` renders a counter
+// sample with the `_total` suffix, as the `vllm/metrics.resp` fixture shows).
 // `sglang:prompt_tokens_total` - SGLang `srt/observability/metrics_collector.py`
-// L1985 (`TokenizerMetricsCollector`).
+// L1985 (`TokenizerMetricsCollector`), `.inc(prompt_tokens)` - the whole
+// prompt - at L2238.
 const PROMPT_TOKENS: [&str; 3] = [
     "llamacpp:prompt_tokens_total",
     "vllm:prompt_tokens_total",
     "sglang:prompt_tokens_total",
 ];
+
+// The prompt-CACHE-HIT counters still contained in the [PROMPT_TOKENS]
+// totals above: subtracting their sum leaves the prompt tokens actually
+// read, saturating at 0.
+//
+// `vllm:prompt_tokens_cached_total` - vLLM `v1/metrics/loggers.py` L773
+// (counter `vllm:prompt_tokens_cached`, "Number of cached prompt tokens
+// (local + external)", `_total` on render as above): the hits land here at
+// L1269, `.inc(pts.cached_tokens)`.
+// `sglang:cached_tokens_total` - SGLang `srt/observability/metrics_collector.py`
+// L2064 ("Number of cached prompt tokens by source (device/host/storage)"):
+// incremented with the hit at L2250 and L2263; its extra `cache_source`
+// label (L2066) splits one hit into samples that [`sum_field`] adds back
+// into one total.
+//
+// llama.cpp is deliberately NOT in this table: its `prompt_tokens_total`
+// already EXCLUDES the hits - the HELP at `server-task.cpp` L1572 says so
+// and the value is true: `metrics.prompt.count` only ever sees tokens put
+// into a decode batch, since `add_prompt` (`server-common.h` L561-564) is
+// fed by `metrics_queue_prompt` of the prompt truncated at the cached prefix
+// (`server-context.cpp` L4468 and L5129) - so its `prompt_tokens_cached_total`
+// (`server-task.cpp` L1575-1577) sits outside the total and would take the
+// hit off a second time if listed here.
+const PROMPT_CACHE_HITS: [&str; 2] = ["vllm:prompt_tokens_cached_total", "sglang:cached_tokens_total"];
 
 // `llamacpp:tokens_predicted_total` - llama.cpp `server-task.cpp` L1583 +
 // `llamacpp:` prefix L1643. `vllm:generation_tokens_total` - vLLM
@@ -123,8 +159,10 @@ fn f32_of(v: f64) -> Option<f32> {
 }
 
 /// Read a finite metric value back as an unsigned integer: the number's
-/// whole part rendered and parsed, saturating at the target's maximum (the
-/// way a checked conversion of an impossible counter total can only answer).
+/// whole part rendered and parsed, saturating at `0` below (a difference of
+/// two counters can catch the engines between their increments) and at the
+/// target's maximum above (the way a checked conversion of an impossible
+/// counter total can only answer).
 fn uint_of<T: std::str::FromStr>(v: f64, maximum: T) -> T {
     // Display never writes an exponent, and the truncated value never a
     // fraction, so the text is the plain whole number and parses back.
@@ -133,6 +171,12 @@ fn uint_of<T: std::str::FromStr>(v: f64, maximum: T) -> T {
 
 /// Fill [`Metrics`] from one engine's `/metrics` body in the Prometheus text
 /// format ([`parse_prometheus`] does the reading of samples).
+///
+/// `prompt_tokens_total` is the prompt tokens READ, cache hits excluded:
+/// vLLM's and `SGLang`'s prompt totals count the whole prompt, so the cached
+/// totals of [`PROMPT_CACHE_HITS`] are subtracted from the sum (saturating
+/// at `0`); llama.cpp's total already excludes the hits and its cached
+/// counter is not in the table, so it subtracts nothing.
 ///
 /// Counters and gauges sum across label sets ([`sum_field`]);
 /// `requests_processing` keeps only the `tp_rank="0"` samples of a labelled
@@ -144,8 +188,11 @@ fn uint_of<T: std::str::FromStr>(v: f64, maximum: T) -> T {
 #[must_use]
 pub fn metrics_from_prometheus(text: &str) -> Metrics {
     let samples = parse_prometheus(text);
+    // A data table, not an engine branch: a llama.cpp scrape names none of
+    // PROMPT_CACHE_HITS, so its subtraction is 0.0 and its total stands.
+    let read = sum_field(&samples, &PROMPT_TOKENS) - sum_field(&samples, &PROMPT_CACHE_HITS);
     Metrics {
-        prompt_tokens_total: uint_of(sum_field(&samples, &PROMPT_TOKENS), u64::MAX),
+        prompt_tokens_total: uint_of(read, u64::MAX),
         generated_tokens_total: uint_of(sum_field(&samples, &GENERATED_TOKENS), u64::MAX),
         requests_processing: uint_of(requests_field(&samples, &REQUESTS_PROCESSING), u32::MAX),
         kv_used_frac: max_field(&samples, &KV_USED_FRAC),
@@ -170,11 +217,15 @@ fn u32_field(slot: &Value, key: &str) -> Option<u32> {
 /// other formats answer [`EngineError::Unsupported("slots")`]. For llama.cpp
 /// (fields of `server_slot::to_json`, llama.cpp `tools/server/
 /// server-context.cpp` L811-845, commit b1b770d90): `id` L815, `n_ctx` L816,
-/// `busy` from `is_processing` L818, and `n_past` from
-/// `n_prompt_tokens_cache` L827 - the field naming the slot's prompt tokens
-/// already in the KV cache (`stats.n_prompt_cached`). A slot that never had a
-/// task carries only `id`, `n_ctx`, `speculative` and `is_processing`
-/// (L813-818), so its `n_past` is `0`.
+/// `busy` from `is_processing` L818, and `n_past` from `n_prompt_tokens`
+/// L825 - `(int32_t) prompt.tokens.size()`, the prompt tokens the slot holds
+/// in its KV cache, which is the context already read. The neighbouring
+/// `n_prompt_tokens_cache` L827 is NOT that: `stats.n_prompt_cached` is set
+/// once to the prompt's cached prefix at the prompt's start (L4346, the same
+/// count feeds the `prompt_tokens_cached_total` metric at L4349) - the cache
+/// hit of the prompt, not its size, and no growth of the slot's context ever
+/// moves it. A slot that never had a task prints neither field (they appear
+/// only while a task is present, L822-827), so its `n_past` is `0`.
 ///
 /// # Errors
 ///
@@ -200,10 +251,12 @@ pub fn parse_slots(format: PayloadFormat, body: &[u8]) -> Result<Vec<SlotRow>, E
             .get("is_processing")
             .and_then(Value::as_bool)
             .ok_or_else(|| slots_failed("slot without a boolean is_processing".to_string()))?;
-        // A slot that never had a task prints no cache field at all: no
-        // context is in it, so 0, not a parse error.
+        // The slot's context in its KV is `prompt.tokens` (L825); the cache
+        // field beside it (L827) is only the prompt's cached prefix. A slot
+        // that never had a task prints neither: no context is in it, so 0,
+        // not a parse error.
         let n_past = item
-            .get("n_prompt_tokens_cache")
+            .get("n_prompt_tokens")
             .and_then(Value::as_u64)
             .and_then(|n| u32::try_from(n).ok())
             .unwrap_or(0);

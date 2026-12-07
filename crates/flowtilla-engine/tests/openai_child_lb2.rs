@@ -29,6 +29,9 @@ const CALL: Duration = Duration::from_secs(5);
 /// Far under the fake's 5 s stall step: the probe must give up first.
 const SHORT: Duration = Duration::from_millis(200);
 const STALL: Duration = Duration::from_secs(5);
+/// Past even the test's own bound: only the probe obeying `bound` ends a
+/// health wait on time when the engine answers nothing at all.
+const LONG_STALL: Duration = Duration::from_secs(120);
 
 async fn bounded<T>(future: impl std::future::Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(20), future)
@@ -239,6 +242,63 @@ sglang:num_running_reqs{model_name="m",engine_type="unified",tp_rank="1",pp_rank
     assert_eq!(m.requests_processing, 2);
 }
 
+#[test]
+fn metrics_prompt_total_is_the_prompt_read_not_the_prompt_counted() {
+    // vLLM counts the WHOLE prompt in prompt_tokens_total (loggers.py L1262)
+    // and the hits in prompt_tokens_cached_total (L773, L1269): what the
+    // engine READ is the difference.
+    let m = metrics_from_prometheus(
+        r#"vllm:prompt_tokens_total{model_name="m"} 4096.0
+vllm:prompt_tokens_cached_total{model_name="m"} 1024.0
+"#,
+    );
+    assert_eq!(m.prompt_tokens_total, 3072);
+}
+
+#[test]
+fn metrics_sglang_cached_tokens_sums_its_cache_sources_before_subtracting() {
+    // sglang:cached_tokens_total splits one hit over cache_source labels
+    // (metrics_collector.py L2064-L2066, L2250, L2263); the subtracted hit
+    // is their sum, taken from the whole-prompt total of L1985/L2238.
+    let m = metrics_from_prometheus(
+        r#"sglang:prompt_tokens_total{model_name="m",engine_type="unified",is_streaming="true"} 4096.0
+sglang:cached_tokens_total{model_name="m",engine_type="unified",cache_source="device"} 700.0
+sglang:cached_tokens_total{model_name="m",engine_type="unified",cache_source="host"} 324.0
+"#,
+    );
+    assert_eq!(m.prompt_tokens_total, 3072);
+}
+
+#[test]
+fn metrics_prompt_total_subtraction_saturates_at_zero() {
+    // Two counters increment separately; a scrape cannot report more read
+    // than there were hits, so the difference never goes negative.
+    let m = metrics_from_prometheus(
+        r#"vllm:prompt_tokens_total{model_name="m"} 10.0
+vllm:prompt_tokens_cached_total{model_name="m"} 40.0
+"#,
+    );
+    assert_eq!(m.prompt_tokens_total, 0);
+}
+
+#[test]
+fn metrics_llama_cached_counter_is_never_subtracted() {
+    // llama.cpp's total already excludes the hits (server-task.cpp
+    // L1571-1573): its prompt_tokens_cached_total (L1575-1577) is outside
+    // the total, and subtracting it would take the hit off twice.
+    let m = metrics_from_prometheus("llamacpp:prompt_tokens_total 100\nllamacpp:prompt_tokens_cached_total 40\n");
+    assert_eq!(m.prompt_tokens_total, 100);
+}
+
+#[test]
+fn metrics_llama_exponent_rendered_value_counts() {
+    // server-task.cpp L1643 writes the sample with a default std::ostream,
+    // so a counter at or over 1e7 renders in exponent form - and the field
+    // still counts tokens, not the digits of the mantissa.
+    let m = metrics_from_prometheus("llamacpp:tokens_predicted_total 1.23457e+07\n");
+    assert_eq!(m.generated_tokens_total, 12_345_700);
+}
+
 // ---------------------------------------------------------------- parse_slots
 
 #[test]
@@ -247,12 +307,14 @@ fn slots_llama_fixture_both_shapes() {
     assert_eq!(
         rows,
         vec![
-            // The slot with a task: n_past is n_prompt_tokens_cache.
+            // The slot with a task: n_past is n_prompt_tokens - the whole
+            // context in its KV (120), not the cache-hit field (64).
+            // (Approved expectation change of the LB2 fix round.)
             SlotRow {
                 id: 0,
                 busy: true,
                 n_ctx: 16384,
-                n_past: 64,
+                n_past: 120,
             },
             // The slot that never had a task: only id/n_ctx/speculative/
             // is_processing - its n_past is 0.
@@ -264,6 +326,16 @@ fn slots_llama_fixture_both_shapes() {
             },
         ]
     );
+}
+
+#[test]
+fn slots_n_past_is_the_prompt_never_the_cache_hit() {
+    // A first turn with nothing cached (server-context.cpp L825 exports the
+    // slot KV's prompt.tokens, L827 the cache hit, L4346): the whole prompt
+    // is the context already read, the cache-hit 0 says nothing about it.
+    let body = br#"[{"id":0,"n_ctx":8192,"speculative":false,"is_processing":true,"id_task":7,"n_prompt_tokens":10240,"n_prompt_tokens_processed":10240,"n_prompt_tokens_cache":0}]"#;
+    let rows = parse_slots(PayloadFormat::LlamaServerJson, body).unwrap();
+    assert_eq!(rows[0].n_past, 10240);
 }
 
 #[test]
@@ -369,15 +441,41 @@ async fn health_unexpected_status_is_failed_naming_status_and_path() {
 }
 
 #[tokio::test]
-async fn health_stall_past_the_bound_is_failed_naming_the_timeout() {
-    let fake = start(vec![Route::get("/health", vec![vec![Step::Stall(STALL)]])]);
+async fn health_stall_past_the_bound_is_loading() {
+    // backend.rs: Health::Loading is "starting or not answering yet" and
+    // Failed is "ended and asking to be ended". A probe that times out only
+    // proves "not answering" - whether the process lives and how long
+    // Loading may take is the supervisor's knowledge and deadline, not the
+    // probe's. (Approved expectation change of the LB2 fix round.)
+    //
+    // The fake stalls past this test's own bound too: the only thing that
+    // ends the wait on time is the probe obeying `bound`.
+    let fake = start(vec![Route::get("/health", vec![vec![Step::Stall(LONG_STALL)]])]);
     let profile = builtin("llama_server").unwrap();
     let h = bounded(probe::health(addr(fake.port), &profile.health, SHORT)).await;
-    let Health::Failed(text) = h else {
-        panic!("a stall is not {h:?}");
-    };
-    assert!(text.contains("timed out"), "{text}");
-    assert!(text.contains("/health"), "{text}");
+    assert_eq!(h, Health::Loading);
+}
+
+#[tokio::test]
+async fn health_broken_connection_is_loading() {
+    // A connection the engine broke is "not answering" too, and only that.
+    let fake = start(vec![Route::get("/health", vec![vec![Step::Close]])]);
+    let profile = builtin("llama_server").unwrap();
+    let h = bounded(probe::health(addr(fake.port), &profile.health, CALL)).await;
+    assert_eq!(h, Health::Loading);
+}
+
+#[tokio::test]
+async fn health_big_body_answers_by_status_only() {
+    // 4 MiB + 1: health reads the status before (and instead of) the body,
+    // so an oversized body is never read and cannot turn the answer - a 200
+    // is Ready whatever body follows it.
+    let big = vec![b'x'; 4 * 1024 * 1024 + 1];
+    let fake = start(vec![Route::get("/health", vec![plain(200, &big)])]);
+    let profile = builtin("llama_server").unwrap();
+    let h = bounded(probe::health(addr(fake.port), &profile.health, CALL)).await;
+    assert_eq!(h, Health::Ready);
+    assert_eq!(fake.requests().len(), 1);
 }
 
 // -------------------------------------------------------------- slots/metrics
@@ -395,7 +493,7 @@ async fn slots_replays_the_fixture_over_http() {
             id: 0,
             busy: true,
             n_ctx: 16384,
-            n_past: 64
+            n_past: 120
         }
     );
     assert_eq!(
@@ -437,9 +535,51 @@ async fn slots_stall_is_timed_out() {
         .await
         .unwrap_err();
     assert!(
-        matches!(err, EngineError::TimedOut { op: "slots", .. }),
-        "the bound must end as TimedOut: {err:?}"
+        matches!(
+            err,
+            EngineError::TimedOut {
+                op: "slots",
+                after_s: 1
+            }
+        ),
+        "a 200 ms bound must end as TimedOut naming the whole second that \
+         covers it, never 0 s: {err:?}"
     );
+}
+
+#[tokio::test]
+async fn slots_body_over_the_cap_is_failed_naming_the_cap() {
+    // 4 MiB + 1 is the engine's oversized reply, not a transport break.
+    let big = vec![b'x'; 4 * 1024 * 1024 + 1];
+    let fake = start(vec![Route::get("/slots", vec![plain(200, &big)])]);
+    let profile = builtin("llama_server").unwrap();
+    let endpoint = profile.slots.clone().unwrap();
+    let err = bounded(probe::slots(addr(fake.port), &endpoint, CALL))
+        .await
+        .unwrap_err();
+    let EngineError::Failed { status, kind, message } = err else {
+        panic!("an oversized reply is a Failed, not {err:?}");
+    };
+    assert_eq!(status, None);
+    assert_eq!(kind, "slots");
+    assert_eq!(message, "the reply is larger than 4 MiB");
+}
+
+#[tokio::test]
+async fn metrics_body_over_the_cap_is_failed_naming_the_cap() {
+    let big = vec![b'x'; 4 * 1024 * 1024 + 1];
+    let fake = start(vec![Route::get("/metrics", vec![plain(200, &big)])]);
+    let profile = builtin("vllm").unwrap();
+    let endpoint = profile.metrics.clone().unwrap();
+    let err = bounded(probe::metrics(addr(fake.port), &endpoint, CALL))
+        .await
+        .unwrap_err();
+    let EngineError::Failed { status, kind, message } = err else {
+        panic!("an oversized reply is a Failed, not {err:?}");
+    };
+    assert_eq!(status, None);
+    assert_eq!(kind, "metrics");
+    assert_eq!(message, "the reply is larger than 4 MiB");
 }
 
 #[tokio::test]
