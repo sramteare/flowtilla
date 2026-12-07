@@ -331,9 +331,18 @@ fn edge_label(line: &str) -> Option<&str> {
 
 // ---------------------------------------------------------- text scanning ----
 
-/// Remove `//` and `/* */` comments (block comments may nest) and string and
-/// raw-string literals, so a `crate::foo` path inside a comment or string is not
-/// counted as a reference.
+/// Remove `//` and `/* */` comments (block comments may nest) and string,
+/// raw-string, byte-string and char literals, so a `crate::foo` path inside a
+/// comment or string is not counted as a reference. Newlines inside a blanked
+/// comment or raw string are kept, so line numbers of what survives line up
+/// with the source.
+///
+/// A `'` opens a char literal only when a closing `'` follows exactly one char
+/// or one escape (`'x'`, `'\"'`, `'\n'`, `'\''`); a lifetime (`'a`, `'_`,
+/// `'static`) has no such closing quote and is left for the scanners, which
+/// never read past an identifier. Without this rule the `"` of a `'"'` char
+/// literal opens a "string" that eats the code up to the next real `"` and
+/// flips string parity from there on (gate review D-M1).
 #[must_use]
 pub fn strip_comments_and_strings(src: &str) -> String {
     let chars: Vec<char> = src.chars().collect();
@@ -362,18 +371,35 @@ pub fn strip_comments_and_strings(src: &str) -> String {
                     depth -= 1;
                     i += 2;
                 } else {
+                    if chars[i] == '\n' {
+                        out.push('\n');
+                    }
                     i += 1;
                 }
             }
             prev_ident = false;
             continue;
         }
+        // A byte raw string `br"..."` / `br#"..."#`: the `b` makes the `r` an
+        // identifier char, so the raw-string rule below never sees it.
+        if c == 'b' && !prev_ident && next == Some('r') && looks_like_raw_string_start(&chars, i + 1) {
+            i = skip_raw_string(&chars, i + 1, &mut out);
+            prev_ident = false;
+            continue;
+        }
         if c == 'r' && !prev_ident && looks_like_raw_string_start(&chars, i) {
-            i = skip_raw_string(&chars, i);
+            i = skip_raw_string(&chars, i, &mut out);
+            prev_ident = false;
+            continue;
+        }
+        // A char or byte-char literal (not a lifetime): blanked whole.
+        if let Some(end) = char_literal_end(&chars, i) {
+            i = end;
             prev_ident = false;
             continue;
         }
         if c == '"' {
+            // A plain string, and the tail of a byte string `b"..."`.
             i += 1;
             while i < chars.len() {
                 if chars[i] == '\\' {
@@ -382,6 +408,9 @@ pub fn strip_comments_and_strings(src: &str) -> String {
                     i += 1;
                     break;
                 } else {
+                    if chars[i] == '\n' {
+                        out.push('\n');
+                    }
                     i += 1;
                 }
             }
@@ -403,7 +432,35 @@ fn looks_like_raw_string_start(chars: &[char], mut i: usize) -> bool {
     chars.get(i) == Some(&'"')
 }
 
-fn skip_raw_string(chars: &[char], mut i: usize) -> usize {
+/// The end (exclusive) of the char literal at `i` (`chars[i] == '\''`), or
+/// `None` when `chars[i]` is not a quote or what stands there is a lifetime:
+/// `'` must be followed by exactly one char or one `\`-escape and then a
+/// closing `'`. `'a` and `'static` (lifetimes) fail the closing-quote test;
+/// `'"'`, `'\"'`, `'\n'` and `'\''` (char literals) pass.
+fn char_literal_end(chars: &[char], i: usize) -> Option<usize> {
+    if chars.get(i) != Some(&'\'') {
+        return None;
+    }
+    let mut j = i + 1;
+    if chars.get(j) == Some(&'\\') {
+        j += 2;
+    } else {
+        match chars.get(j) {
+            Some(&'\'' | &'\\') | None => return None,
+            Some(_) => j += 1,
+        }
+    }
+    if chars.get(j) == Some(&'\'') {
+        Some(j + 1)
+    } else {
+        None
+    }
+}
+
+/// Skip the raw string starting at `i` (`chars[i] == 'r'`), pushing every
+/// newline inside it so line numbers survive, and return the position just
+/// past its closing quote (or the end of the source when it never closes).
+fn skip_raw_string(chars: &[char], mut i: usize, out: &mut String) -> usize {
     i += 1; // past 'r'
     let mut hashes = 0usize;
     while chars.get(i) == Some(&'#') {
@@ -423,6 +480,9 @@ fn skip_raw_string(chars: &[char], mut i: usize) -> usize {
             if k == hashes {
                 return j;
             }
+        }
+        if chars[i] == '\n' {
+            out.push('\n');
         }
         i += 1;
     }
@@ -448,22 +508,47 @@ pub fn parent_module(module: &str) -> Option<String> {
 /// Modules referenced by `crate::...` and `super::...` paths in `src` (already
 /// comment/string-stripped), from within `current`, mapped to the deepest known
 /// module prefix, excluding `current` itself.
+///
+/// A `super` path is resolved exactly: the leading `super` keyword pops one
+/// parent of `current`, and every further leading `super` segment pops one more
+/// (`super::super::x` from `routes::openai::chat` is `routes::x`, the
+/// grandparent's child - gate review D-M10), a leading `self` segment is a
+/// no-op. A run of `super`s that pops past the crate root resolves to nothing.
 #[must_use]
 pub fn referenced_modules(stripped: &str, current: &str, modules: &BTreeSet<String>) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     for (kind, rest) in path_tokens(stripped) {
         let mut segments: Vec<String> = Vec::new();
+        let mut idx = 0usize;
         match kind {
             PathKind::Crate => {}
             PathKind::Super => {
-                if let Some(parent) = parent_module(current) {
-                    if parent != "crate" {
-                        segments.extend(parent.split("::").map(str::to_string));
+                // The `super` keyword itself: one parent pop.
+                let Some(mut cur) = parent_module(current) else {
+                    continue;
+                };
+                // Further leading `super`/`self` segments of the same path.
+                let mut unresolved = false;
+                while idx < rest.len() && (rest[idx] == "super" || rest[idx] == "self") {
+                    if rest[idx] == "super" {
+                        if let Some(parent) = parent_module(&cur) {
+                            cur = parent;
+                        } else {
+                            unresolved = true;
+                            break;
+                        }
                     }
+                    idx += 1;
+                }
+                if unresolved {
+                    continue;
+                }
+                if cur != "crate" {
+                    segments.extend(cur.split("::").map(str::to_string));
                 }
             }
         }
-        segments.extend(rest.iter().cloned());
+        segments.extend(rest[idx..].iter().cloned());
         // Longest known-module prefix wins.
         let mut best: Option<String> = None;
         let mut acc: Vec<String> = Vec::new();
@@ -492,6 +577,13 @@ enum PathKind {
 /// Emit `(kind, trailing `::`-separated idents)` for each `crate::a::b` or
 /// `super::a::b` path token (the `crate`/`super` keyword must be a standalone
 /// word, not a suffix of an identifier).
+///
+/// A `{...}` group is expanded into one token per member, nested groups
+/// included (gate review D-H5): `use crate::{holds::H, core::state::S};`
+/// emits `crate::holds::H` and `crate::core::state::S`; the old scan stopped
+/// at the `{` and saw neither. A member that is `self` or `*`, or one with an
+/// `as` alias, yields what its leading segments say (`self`/`*` resolve to no
+/// module downstream; the alias's target is ignored).
 fn path_tokens(stripped: &str) -> Vec<(PathKind, Vec<String>)> {
     let mut out = Vec::new();
     let chars: Vec<char> = stripped.chars().collect();
@@ -514,34 +606,122 @@ fn path_tokens(stripped: &str) -> Vec<(PathKind, Vec<String>)> {
             && chars.get(i) == Some(&':')
             && chars.get(i + 1) == Some(&':')
         {
-            let mut j = i + 2;
-            let mut idents = Vec::new();
-            loop {
-                let s = j;
-                while j < chars.len() && is_ident(chars[j]) {
-                    j += 1;
-                }
-                if j == s {
-                    break;
-                }
-                idents.push(chars[s..j].iter().collect::<String>());
-                if chars.get(j) == Some(&':') && chars.get(j + 1) == Some(&':') {
-                    j += 2;
-                } else {
-                    break;
+            let kind = if word == "crate" {
+                PathKind::Crate
+            } else {
+                PathKind::Super
+            };
+            let (alts, end) = path_tail_segments(&chars, i + 2);
+            for segs in alts {
+                if !segs.is_empty() {
+                    out.push((kind, segs));
                 }
             }
-            if !idents.is_empty() {
-                out.push((
-                    if word == "crate" {
-                        PathKind::Crate
-                    } else {
-                        PathKind::Super
-                    },
-                    idents,
-                ));
-            }
+            // Resume past the whole tail: a `super::super::x` tail contains a
+            // `super` that is a segment of this path, not a new path's start.
+            i = end;
         }
     }
+    out
+}
+
+/// Every segment list of the path tail at `j` (just past a `crate::`/`super::`
+/// keyword), groups expanded: `a::b` -> `[[a, b]]`; `a::{b, c::d}` ->
+/// `[[a, b], [a, c, d]]`; `{b}` -> `[[b]]`; `a::{b::{c, d}}` ->
+/// `[[a, b, c], [a, b, d]]`. A tail that starts with neither an identifier
+/// nor a `{` (a `*`, a `(`, the end) yields no segment list. The second
+/// element is the position the tail ends at (where the caller resumes).
+fn path_tail_segments(chars: &[char], j: usize) -> (Vec<Vec<String>>, usize) {
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let mut segs: Vec<String> = Vec::new();
+    let mut j = j;
+    loop {
+        if chars.get(j) == Some(&'{') {
+            // A group ends the path: every member is a path of its own,
+            // prefixed by the segments read so far.
+            let (body_start, body_end) = group_body(chars, j);
+            let body: String = chars[body_start..body_end].iter().collect();
+            let mut out = Vec::new();
+            for member in split_group_members(&body) {
+                let member = member.trim();
+                if member.is_empty() {
+                    continue;
+                }
+                let mchars: Vec<char> = member.chars().collect();
+                let (alts, _) = path_tail_segments(&mchars, 0);
+                for alt in alts {
+                    let mut combined = segs.clone();
+                    combined.extend(alt);
+                    out.push(combined);
+                }
+            }
+            let end = if body_end < chars.len() {
+                body_end + 1
+            } else {
+                chars.len()
+            };
+            return (out, end);
+        }
+        let s = j;
+        while j < chars.len() && is_ident(chars[j]) {
+            j += 1;
+        }
+        if j == s {
+            break;
+        }
+        segs.push(chars[s..j].iter().collect::<String>());
+        if chars.get(j) == Some(&':') && chars.get(j + 1) == Some(&':') {
+            j += 2;
+        } else {
+            break;
+        }
+    }
+    let alts = if segs.is_empty() { Vec::new() } else { vec![segs] };
+    (alts, j)
+}
+
+/// The body range of the `{...}` group at `chars[start] == '{'`: between the
+/// matching braces, or to the end of the slice when it never closes (the same
+/// malformed-source policy as the router API scan: report what is there).
+fn group_body(chars: &[char], start: usize) -> (usize, usize) {
+    let mut depth = 0usize;
+    let mut k = start;
+    while k < chars.len() {
+        match chars[k] {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return (start + 1, k);
+                }
+            }
+            _ => {}
+        }
+        k += 1;
+    }
+    (start + 1, chars.len())
+}
+
+/// Split a group body on its top-level commas: a nested `{...}` or `(...)`
+/// keeps its commas inside the member (`core::{types, state}` is one member).
+fn split_group_members(body: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut depth = 0usize;
+    for ch in body.chars() {
+        match ch {
+            '{' | '(' => {
+                depth += 1;
+                current.push(ch);
+            }
+            '}' | ')' => {
+                depth = depth.saturating_sub(1);
+                current.push(ch);
+            }
+            ',' if depth == 0 => out.push(std::mem::take(&mut current)),
+            _ => current.push(ch),
+        }
+    }
+    out.push(current);
     out
 }

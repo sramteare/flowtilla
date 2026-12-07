@@ -7,11 +7,17 @@
 //! tests' dev-dependency on itself - is on for every crate's test build, and
 //! a reach-in from another crate into `flowtilla_router::core::...` and
 //! friends would still compile there. This test reads the sources instead:
-//! every `.rs` file of every other crate's `src/` and `tests/` (the router
-//! itself is skipped - its own tests reach the internals through the feature;
-//! `target` directories are never scanned) is stripped of comments and
-//! strings and scanned for `flowtilla_router::<path>`; a path that does not
-//! start with `flowtilla_router::api` is a violation, named with its file.
+//! every `.rs` file under every other crate's directory - `src/`, `tests/`,
+//! `benches/`, `examples/`, `build.rs` and `fuzz/` alike (the router itself is
+//! skipped - its own tests reach the internals through the feature; `target`
+//! directories are never scanned) is stripped of comments and strings and
+//! scanned for `flowtilla_router::<path>`; a path that does not start with
+//! `flowtilla_router::api` is a violation, named with its file.
+//!
+//! A dependency that renames the router in its Cargo.toml
+//! (`router = { package = "flowtilla-router" }`) is reached under the renamed
+//! extern-crate name: each crate's manifests are read for the renames, and
+//! every renamed name is scanned like the canonical one (gate review D-M9).
 //!
 //! The three forms the task plants are the three the scanner catches: a
 //! `use` in another crate's src, the same in its tests, and the
@@ -129,17 +135,19 @@ fn split_members(body: &str) -> Vec<String> {
 }
 
 /// One violation line: the file and the offending path, named against the
-/// rule.
-fn violation(rel: &str, path: &str) -> String {
+/// rule. `token` is the extern-crate name the path was reached through: the
+/// canonical `flowtilla_router`, or a Cargo rename of the router in the
+/// crate's manifest (gate review D-M9).
+fn violation(rel: &str, token: &str, path: &str) -> String {
     format!(
-        "{rel}: `{path}` does not start with `{CRATE_TOKEN}::{API_SEGMENT}` \
+        "{rel}: `{path}` does not start with `{token}::{API_SEGMENT}` \
          (closing task C1: the router's public surface is one module)"
     )
 }
 
-/// The violations of one `flowtilla_router` path: the tail after the
-/// `flowtilla_router::` at `k` (the position just past the `::`).
-fn scan_path_tail(rel: &str, chars: &[char], k: usize) -> Vec<String> {
+/// The violations of one router path: the tail after the `{token}::` at `k`
+/// (the position just past the `::`).
+fn scan_path_tail(rel: &str, token: &str, chars: &[char], k: usize) -> Vec<String> {
     let mut segments: Vec<String> = Vec::new();
     let mut group: Option<(usize, usize)> = None;
     let mut cursor = k;
@@ -188,12 +196,12 @@ fn scan_path_tail(rel: &str, chars: &[char], k: usize) -> Vec<String> {
                     .unwrap_or_default()
                     .to_string();
                 if root != API_SEGMENT {
-                    out.push(violation(rel, &format!("{CRATE_TOKEN}::{member}")));
+                    out.push(violation(rel, token, &format!("{token}::{member}")));
                 }
             }
         }
         _ => {
-            let mut path = String::from(CRATE_TOKEN);
+            let mut path = String::from(token);
             for segment in &segments {
                 path.push_str("::");
                 path.push_str(segment);
@@ -203,55 +211,144 @@ fn scan_path_tail(rel: &str, chars: &[char], k: usize) -> Vec<String> {
                 path.push_str(&chars[body_start..body_end].iter().collect::<String>());
                 path.push('}');
             }
-            out.push(violation(rel, &path));
+            out.push(violation(rel, token, &path));
         }
     }
     out
 }
 
-/// Every `flowtilla_router` token of one source file (comments and strings
-/// stripped first): a `::` path is checked segment by segment, an `as` alias
-/// and a bare crate root are violations of their own.
-fn scan_source(rel: &str, src: &str) -> Vec<String> {
+/// Every router token of one source file (comments and strings stripped
+/// first): a `::` path is checked segment by segment, an `as` alias and a bare
+/// crate root are violations of their own.
+fn scan_source_with_tokens(rel: &str, src: &str, tokens: &[String]) -> Vec<String> {
     let stripped = common::strip_comments_and_strings(src);
     let chars: Vec<char> = stripped.chars().collect();
-    let token: Vec<char> = CRATE_TOKEN.chars().collect();
     let mut violations = Vec::new();
-    let mut i = 0;
-    while i + token.len() <= chars.len() {
-        let matches = chars[i..i + token.len()] == token[..]
-            && (i == 0 || !is_ident(chars[i - 1]))
-            && (i + token.len() == chars.len() || !is_ident(chars[i + token.len()]));
-        if matches {
-            let after = i + token.len();
-            if chars.get(after) == Some(&':') && chars.get(after + 1) == Some(&':') {
-                violations.extend(scan_path_tail(rel, &chars, after + 2));
-            } else if is_alias(&chars, after) {
-                violations.push(format!(
-                    "{rel}: `use {CRATE_TOKEN} as ...` - a crate alias hides the path rule; \
-                     the surface is `{CRATE_TOKEN}::{API_SEGMENT}`"
-                ));
-            } else {
-                violations.push(format!(
-                    "{rel}: bare `{CRATE_TOKEN}` - the crate root is not the surface; \
-                     the surface is `{CRATE_TOKEN}::{API_SEGMENT}`"
-                ));
+    for token in tokens {
+        let needle: Vec<char> = token.chars().collect();
+        let mut i = 0;
+        while i + needle.len() <= chars.len() {
+            let matches = chars[i..i + needle.len()] == needle[..]
+                && (i == 0 || !is_ident(chars[i - 1]))
+                && (i + needle.len() == chars.len() || !is_ident(chars[i + needle.len()]));
+            if matches {
+                let after = i + needle.len();
+                if chars.get(after) == Some(&':') && chars.get(after + 1) == Some(&':') {
+                    violations.extend(scan_path_tail(rel, token, &chars, after + 2));
+                } else if is_alias(&chars, after) {
+                    violations.push(format!(
+                        "{rel}: `use {token} as ...` - a crate alias hides the path rule; \
+                         the surface is `{token}::{API_SEGMENT}`"
+                    ));
+                } else {
+                    violations.push(format!(
+                        "{rel}: bare `{token}` - the crate root is not the surface; \
+                         the surface is `{token}::{API_SEGMENT}`"
+                    ));
+                }
+                i = after;
+                continue;
             }
-            i = after;
-            continue;
+            i += 1;
         }
-        i += 1;
     }
     violations.sort();
     violations.dedup();
     violations
 }
 
+/// The violations of one source file, with the router tokens of the crate the
+/// path stands in: the canonical `flowtilla_router` plus every Cargo rename of
+/// the router in that crate's manifests (gate review D-M9 - a dependency
+/// renamed in Cargo.toml reaches the router under its new name, which the
+/// literal `flowtilla_router` token never matches).
+fn scan_source(rel: &str, src: &str) -> Vec<String> {
+    let tokens = router_tokens_for_rel(rel);
+    scan_source_with_tokens(rel, src, &tokens)
+}
+
+/// The router tokens of the crate a repo-relative path stands in: the crate
+/// directory is the `crates/<name>` component pair of `rel`, resolved against
+/// the workspace root; the crate's Cargo.toml decides the renames. A path
+/// whose crate has no manifest is scanned with the canonical token alone.
+fn router_tokens_for_rel(rel: &str) -> Vec<String> {
+    let parts: Vec<&str> = rel.split('/').collect();
+    let dir = parts
+        .iter()
+        .position(|part| *part == "crates")
+        .filter(|&n| n + 1 < parts.len())
+        .map(|n| parts[..=n + 1].join("/"));
+    let Some(dir) = dir else {
+        return vec![CRATE_TOKEN.to_string()];
+    };
+    router_tokens(&common::workspace_root().join(dir))
+}
+
+/// The extern-crate names through which `crate_dir`'s sources can reach the
+/// router: the canonical `flowtilla_router`, plus every dependency of the
+/// crate's manifests that renames the router package
+/// (`router = { package = "flowtilla-router" }` reaches the router as
+/// `router`; gate review D-M9).
+fn router_tokens(crate_dir: &Path) -> Vec<String> {
+    let mut tokens = vec![CRATE_TOKEN.to_string()];
+    let manifest = crate_dir.join("Cargo.toml");
+    let Ok(text) = std::fs::read_to_string(&manifest) else {
+        return tokens;
+    };
+    let Ok(value) = text.parse::<toml::Value>() else {
+        return tokens;
+    };
+    tokens.extend(renamed_router_keys(&value));
+    tokens.sort();
+    tokens.dedup();
+    tokens
+}
+
+/// Every dependency key of one manifest that renames the router: the keys of
+/// `dependencies`, `dev-dependencies` and `build-dependencies` (and the same
+/// three under each `target.<cfg>` table) whose value carries
+/// `package = "flowtilla-router"`. The key is the extern-crate name, with `-`
+/// become `_` as Rust spells it.
+fn renamed_router_keys(manifest: &toml::Value) -> Vec<String> {
+    let mut tables: Vec<&toml::Value> = Vec::new();
+    for key in ["dependencies", "dev-dependencies", "build-dependencies"] {
+        if let Some(table) = manifest.get(key) {
+            tables.push(table);
+        }
+    }
+    if let Some(target) = manifest.get("target").and_then(toml::Value::as_table) {
+        for cfg in target.values() {
+            for key in ["dependencies", "dev-dependencies", "build-dependencies"] {
+                if let Some(table) = cfg.get(key) {
+                    tables.push(table);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for table in tables {
+        let Some(entries) = table.as_table() else { continue };
+        for (key, value) in entries {
+            let renames = value
+                .get("package")
+                .and_then(toml::Value::as_str)
+                .is_some_and(|package| package == "flowtilla-router");
+            if renames {
+                out.push(key.replace('-', "_"));
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 // ------------------------------------------------------------------- walk ----
 
-/// Every crate directory under `crates/` but the router's, sorted.
-fn crate_dirs() -> Vec<PathBuf> {
-    let crates_dir = common::workspace_root().join("crates");
+/// Every crate directory under `root/crates/` but the router's, sorted (the
+/// fixture tests walk a planted scratch tree through this).
+fn crate_dirs_in(root: &Path) -> Vec<PathBuf> {
+    let crates_dir = root.join("crates");
     let mut dirs = Vec::new();
     for entry in std::fs::read_dir(&crates_dir).unwrap_or_else(|e| panic!("cannot read {}: {e}", crates_dir.display()))
     {
@@ -289,23 +386,23 @@ fn rs_files(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// `(repo-relative path, source)` of every scanned file: the `src/` and
-/// `tests/` of every crate but the router's.
+/// `(repo-relative path, source)` of every scanned file: every `.rs` under
+/// every crate directory but the router's - `src/`, `tests/`, `benches/`,
+/// `examples/`, `build.rs` and `fuzz/` alike (gate review D-M9: a reach-in
+/// hides in any of them), `target/` never entered.
 fn scanned() -> Vec<(String, String)> {
-    let root = common::workspace_root();
+    scanned_in(&common::workspace_root())
+}
+
+/// [`scanned`] against `root`'s `crates/` directory: the fixture tests plant
+/// a scratch crate under `root` and walk it through the same pipeline.
+fn scanned_in(root: &Path) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    for crate_dir in crate_dirs() {
-        for part in ["src", "tests"] {
-            let dir = crate_dir.join(part);
-            if !dir.is_dir() {
-                continue;
-            }
-            for file in rs_files(&dir) {
-                let rel = file.strip_prefix(&root).unwrap_or(file.as_path()).display().to_string();
-                let src =
-                    std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("cannot read {}: {e}", file.display()));
-                out.push((rel, src));
-            }
+    for crate_dir in crate_dirs_in(root) {
+        for file in rs_files(&crate_dir) {
+            let rel = file.strip_prefix(root).unwrap_or(file.as_path()).display().to_string();
+            let src = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("cannot read {}: {e}", file.display()));
+            out.push((rel, src));
         }
     }
     out
@@ -467,4 +564,84 @@ let _ = my_flowtilla_router::core::state::Core;
 ";
     let violations = scan_source("crates/flowtilla-server/src/lib.rs", src);
     assert!(violations.is_empty(), "got {violations:?}");
+}
+
+/// A scratch crate tree under `logs/tmp/<name>`, removed and re-created fresh.
+fn scratch_root(name: &str) -> PathBuf {
+    let dir = common::workspace_root().join("logs/tmp").join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("cannot create {}: {e}", dir.display()));
+    dir
+}
+
+/// D-M9: a dependency that renames the router in its Cargo.toml
+/// (`router = { package = "flowtilla-router" }`) is reached through the renamed
+/// extern-crate name, which the literal `flowtilla_router` token never matches.
+/// The crate is planted in a scratch tree whose manifest renames the router;
+/// `scan_source` reads the rename from the manifest the path stands in, so the
+/// reach-in through `router::` is caught.
+#[test]
+fn fixture_a_renamed_cargo_dep_reach_in_is_caught() {
+    let root = scratch_root("router_api_renamed_dep");
+    let crate_dir = root.join("crates/flowtilla-server");
+    std::fs::create_dir_all(crate_dir.join("src")).expect("cannot create the scratch crate");
+    std::fs::write(
+        crate_dir.join("Cargo.toml"),
+        "[dependencies]\nrouter = { package = \"flowtilla-router\", path = \"../../flowtilla-router\" }\n",
+    )
+    .expect("cannot plant the manifest");
+    let rel = "logs/tmp/router_api_renamed_dep/crates/flowtilla-server/src/lib.rs";
+    let violations = scan_source(rel, "use router::core::state::Core;\n");
+    assert!(
+        !violations.is_empty(),
+        "a reach-in through a renamed router dependency must be caught (got {violations:?})"
+    );
+    assert!(
+        violations[0].contains("router::core::state::Core"),
+        "the renamed path must be named, got {violations:?}"
+    );
+    // The same crate's API surface still passes: the rename does not widen the
+    // rule, it only names the crate's own extern name.
+    let clean = scan_source(rel, "use router::api::{ModelId, RouterHandle};\n");
+    assert!(
+        clean.is_empty(),
+        "the renamed dep's API surface must pass (got {clean:?})"
+    );
+}
+
+/// D-M9 (the walk): `benches/`, `examples/`, `build.rs` and `fuzz/` are walked
+/// like `src/` and `tests/`: a reach-in planted in each is caught. The crate is
+/// planted in a scratch tree and walked by the same `scanned_in` the real gate
+/// walks.
+#[test]
+fn fixture_benches_examples_build_and_fuzz_are_walked() {
+    let root = scratch_root("router_api_walk");
+    let crate_dir = root.join("crates/flowtilla-server");
+    for part in ["src", "benches", "examples", "fuzz/fuzz_targets"] {
+        std::fs::create_dir_all(crate_dir.join(part)).expect("cannot create the scratch crate dirs");
+    }
+    std::fs::write(crate_dir.join("Cargo.toml"), "[package]\nname = \"flowtilla-server\"\n")
+        .expect("cannot plant the manifest");
+    let plant = "use flowtilla_router::core::state::Core;\n";
+    let plants = ["benches/b.rs", "examples/e.rs", "build.rs", "fuzz/fuzz_targets/f.rs"];
+    for part in &plants {
+        std::fs::write(crate_dir.join(part), plant).expect("cannot plant the reach-in");
+    }
+    let mut rels = Vec::new();
+    let mut violations = Vec::new();
+    for (rel, src) in scanned_in(&root) {
+        rels.push(rel.clone());
+        violations.extend(scan_source(&rel, &src));
+    }
+    for part in &plants {
+        assert!(
+            rels.iter().any(|rel| rel.ends_with(part)),
+            "the walk must cover `{part}` (walked: {rels:?})"
+        );
+    }
+    assert_eq!(
+        violations.len(),
+        plants.len(),
+        "every planted reach-in must be caught (got {violations:?})"
+    );
 }

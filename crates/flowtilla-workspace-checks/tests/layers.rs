@@ -196,16 +196,259 @@ fn module_file(src_dir: &Path, module: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// Where a module's text stands, for the text scan (gate review D-M11): the
+/// scan must see every module of the graph, and must FAIL on a module it
+/// cannot place, instead of skipping it silently.
+enum ModuleSource {
+    /// A real file: the conventional `<m>.rs` / `<m>/mod.rs`, or the file a
+    /// `#[path = "..."]` on the module's declaration names (resolved relative
+    /// to the directory of the file declaring it).
+    File(PathBuf),
+    /// An inline `mod x { .. }` in its parent's file: it has no file of its
+    /// own, and the parent file's scan reads its text (edges of the inline
+    /// body are recorded for the parent module).
+    Inline,
+    /// Neither: no conventional file, no `#[path]` file that exists, no inline
+    /// declaration. The scan fails on it.
+    Unknown,
+}
+
+/// The file of `module`, resolved beyond the conventional paths: a
+/// `#[path = "..."] mod <name>;` declaration in the parent's file wins over
+/// the conventional location's absence, and an inline `mod <name> { .. }`
+/// declaration marks the module as parent-covered.
+fn module_source(src_dir: &Path, module: &str) -> ModuleSource {
+    if let Some(path) = module_file(src_dir, module) {
+        return ModuleSource::File(path);
+    }
+    let name = module.rsplit("::").next().unwrap_or(module);
+    // The declaration stands in the parent's file; a top-level module's stands
+    // in the crate root's file.
+    let parent = common::parent_module(module).expect("a non-root module has a parent");
+    let parent_file = if parent == "crate" {
+        src_dir.join("lib.rs")
+    } else {
+        match module_file(src_dir, &parent) {
+            Some(file) => file,
+            // The parent itself has no file to declare in: nothing to resolve
+            // against, and the scan must not guess.
+            None => return ModuleSource::Unknown,
+        }
+    };
+    let Ok(text) = std::fs::read_to_string(&parent_file) else {
+        return ModuleSource::Unknown;
+    };
+    let stripped = common::strip_comments_and_strings(&text);
+    if let Some(rel) = path_attr_of_mod(&stripped, name) {
+        let resolved = parent_file.parent().expect("a file's directory has a parent").join(rel);
+        if resolved.is_file() {
+            return ModuleSource::File(resolved);
+        }
+    }
+    if declares_inline_mod(&stripped, name) {
+        return ModuleSource::Inline;
+    }
+    ModuleSource::Unknown
+}
+
+/// The two forms of a module declaration: `mod <name>;` (a file) and
+/// `mod <name> { .. }` (inline).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ModForm {
+    File,
+    Inline,
+}
+
+/// The `#[path = "..."]` value of the `mod <name>` declaration in `text`, if
+/// one stands right above it (other attributes and blank lines in between are
+/// skipped). The attributes are read on the stripped text, so a `mod <name>`
+/// mentioned in a comment or a string never resolves a module.
+fn path_attr_of_mod(text: &str, name: &str) -> Option<String> {
+    let chars: Vec<char> = text.chars().collect();
+    for kw in mod_keywords(&chars, name) {
+        if let Some(value) = path_attr_above(&chars, kw) {
+            return Some(value);
+        }
+    }
+    None
+}
+
+/// `true` when `text` declares `mod <name> { .. }` inline (a `{` after the
+/// name, not a `;`).
+fn declares_inline_mod(text: &str, name: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    mod_keywords(&chars, name)
+        .iter()
+        .any(|&kw| mod_decl_form(&chars, kw, name) == Some(ModForm::Inline))
+}
+
+/// The positions of the `mod` keywords of a declaration naming `name`, in
+/// either form (visibility prefixes allowed).
+fn mod_keywords(chars: &[char], name: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == 'm' && is_mod_keyword(chars, i) && mod_decl_form(chars, i, name).is_some() {
+            out.push(i);
+        }
+        i += 1;
+    }
+    out
+}
+
+/// `true` at `i` for the standalone word `mod` (not `mode`, not `xmod`).
+fn is_mod_keyword(chars: &[char], i: usize) -> bool {
+    if chars[i..].get(0..3) != Some(&['m', 'o', 'd'][..]) {
+        return false;
+    }
+    let before_ok = i == 0 || !(chars[i - 1].is_alphanumeric() || chars[i - 1] == '_');
+    let after = chars.get(i + 3).copied();
+    let after_ok = after.is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+    before_ok && after_ok
+}
+
+/// The form of the declaration whose `mod` keyword is at `kw`: `Some(File)`
+/// for `mod <name>;`, `Some(Inline)` for `mod <name> { .. }`, `None` when the
+/// declaration does not name `name` or is malformed. Visibility (`pub`,
+/// `pub(...)`, `crate`, ...) between `mod` and the name is skipped.
+fn mod_decl_form(chars: &[char], kw: usize, name: &str) -> Option<ModForm> {
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let mut i = kw + 3;
+    loop {
+        while i < chars.len() && chars[i].is_whitespace() {
+            i += 1;
+        }
+        let s = i;
+        while i < chars.len() && is_ident(chars[i]) {
+            i += 1;
+        }
+        if i == s {
+            return None;
+        }
+        let word: String = chars[s..i].iter().collect();
+        if word == "pub" || word == "crate" || word == "in" || word == "extern" {
+            // A visibility keyword: `pub`, `pub(...)`, ... - skip it and loop.
+            while i < chars.len() && chars[i].is_whitespace() {
+                i += 1;
+            }
+            if chars.get(i) == Some(&'(') {
+                let mut depth = 0usize;
+                while i < chars.len() {
+                    if chars[i] == '(' {
+                        depth += 1;
+                    } else if chars[i] == ')' {
+                        depth -= 1;
+                        if depth == 0 {
+                            i += 1;
+                            break;
+                        }
+                    }
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        // This ident is the module name: it must be `name`, and a `;` (the
+        // file form) or `{` (the inline form) must follow it.
+        if word != name {
+            return None;
+        }
+        while i < chars.len() && chars[i].is_whitespace() {
+            i += 1;
+        }
+        return match chars.get(i) {
+            Some(';') => Some(ModForm::File),
+            Some('{') => Some(ModForm::Inline),
+            _ => None,
+        };
+    }
+}
+
+/// The `#[path = "..."]` attribute value standing directly above the `mod`
+/// keyword at `i`: blank lines and other `#[...]` attributes in between are
+/// skipped; the first `#[path = "..."]` found wins.
+fn path_attr_above(chars: &[char], mut i: usize) -> Option<String> {
+    while i > 0 {
+        i -= 1;
+        let c = chars[i];
+        if c.is_whitespace() {
+            continue;
+        }
+        if c == ']' {
+            // The end of an attribute: find its `[` (nested brackets balance).
+            let mut depth = 1usize;
+            let mut j = i;
+            while j > 0 {
+                j -= 1;
+                if chars[j] == ']' {
+                    depth += 1;
+                } else if chars[j] == '[' {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+            }
+            if depth != 0 {
+                return None;
+            }
+            // j..=i is the attribute; a `#[path = "..."]` has `path` then `=`
+            // then a quoted string.
+            if let Some(value) = path_attr_value(&chars[j..=i]) {
+                return Some(value);
+            }
+            i = j;
+            continue;
+        }
+        // Any other char (a `]`-less attribute tail, code): no attribute here.
+        return None;
+    }
+    None
+}
+
+/// The string of a `#[path = "..."]` attribute, or `None` when the attribute
+/// is not a `path` one.
+fn path_attr_value(attr: &[char]) -> Option<String> {
+    let text: String = attr.iter().collect();
+    let trimmed = text.trim();
+    let inner = trimmed.strip_prefix("#[")?.strip_suffix(']')?;
+    let mut parts = inner.splitn(2, '=');
+    let key = parts.next()?.trim();
+    let value = parts.next()?.trim();
+    if key != "path" {
+        return None;
+    }
+    let value = value.strip_prefix('"')?.strip_suffix('"')?;
+    if value.is_empty() || value.contains('"') {
+        return None;
+    }
+    Some(value.to_string())
+}
+
 /// Text-scan edges: for each module file, every `crate::`/`super::` path naming
 /// another module of the crate rooted at `src_dir`.
+///
+/// Every module of `modules` must be placeable: a module with no file, no
+/// `#[path]` file and no inline declaration FAILS the scan (gate review
+/// D-M11) - it is never skipped silently. An inline `mod x { .. }` is covered
+/// by its parent's file, which this scan reads as the parent.
 fn text_scan_edges(src_dir: &Path, modules: &BTreeSet<String>) -> Vec<(String, String)> {
     let mut edges = Vec::new();
     for module in modules {
         if module == "crate" {
             continue;
         }
-        let Some(path) = module_file(src_dir, module) else {
-            continue;
+        let path = match module_source(src_dir, module) {
+            ModuleSource::File(path) => path,
+            ModuleSource::Inline => continue,
+            ModuleSource::Unknown => {
+                let rel = module.replace("::", "/");
+                panic!(
+                    "cannot locate file for module `{module}`: no {rel}.rs, no {rel}/mod.rs, \
+                     no #[path] attribute naming an existing file, and no inline `mod {rel} {{ .. }}` \
+                     declaration in its parent's file"
+                );
+            }
         };
         let src = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
         let stripped = common::strip_comments_and_strings(&src);
@@ -732,4 +975,87 @@ fn shortest_cycle_prefers_the_two_module_cycle_and_ignores_self_edges() {
     );
     let acyclic = vec![("a".to_string(), "b".to_string()), ("b".to_string(), "c".to_string())];
     assert_eq!(common::graph_shortest_cycle(&acyclic), None, "a tree has no cycle");
+}
+
+// ----------------------- gate-review fixture tests (D-M1, D-H5, D-M10, D-M11) ----
+// Each test here failed until the scanner was fixed: the slipping input from
+// the gate review (d-gates.md) is one the text scan missed or resolved wrongly.
+
+/// D-M1: a `'"'` char literal must not open a "string" that eats the code up to
+/// the next `"`. The `use crate::core::state::Core;` after it must survive the
+/// strip, and `&'static` (a lifetime, not a char literal) must not break it.
+#[test]
+fn fixture_a_char_literal_does_not_eat_following_code() {
+    let modules: BTreeSet<String> = ["crate", "core", "core::state", "holds"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let src = "fn q(c: char) -> bool { c == '\"' }\nuse crate::core::state::Core;\nfn r() -> &'static str { \"x\" }\n";
+    let stripped = common::strip_comments_and_strings(src);
+    let refs = common::referenced_modules(&stripped, "holds", &modules);
+    assert!(
+        refs.contains("core::state"),
+        "the '\"' char literal must not eat the crate:: path that follows it: {refs:?}"
+    );
+}
+
+/// D-H5: a `use` group (`crate::{a, b::c}`) is invisible to the old text scan,
+/// which stops at `{` and emits no token. Each member must resolve to its module.
+#[test]
+fn fixture_a_use_group_is_expanded_into_member_paths() {
+    let modules: BTreeSet<String> = ["crate", "core", "core::state", "core::types", "holds"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let src = "use crate::{holds::H, core::state::S};\n";
+    let stripped = common::strip_comments_and_strings(src);
+    let refs = common::referenced_modules(&stripped, "core::types", &modules);
+    assert!(
+        refs.contains("holds"),
+        "the group member crate::holds::H must resolve: {refs:?}"
+    );
+    assert!(
+        refs.contains("core::state"),
+        "the group member crate::core::state::S must resolve: {refs:?}"
+    );
+}
+
+/// D-M10: `super::super::x` is the grandparent's `x`. From `routes::openai::chat`
+/// (file `routes/openai/chat.rs`), `super::super::gates` is `routes::gates`, a
+/// sibling of `routes::openai`; the old scan resolved it to the ancestor
+/// `routes::openai`, which `allow_ancestor` exempts, so the real edge went
+/// unchecked.
+#[test]
+fn fixture_super_super_resolves_to_the_grandparent_not_an_ancestor() {
+    let modules: BTreeSet<String> = [
+        "crate",
+        "routes",
+        "routes::openai",
+        "routes::openai::chat",
+        "routes::gates",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
+    let src = "fn f() { let _ = super::super::gates::check_payload(); }\n";
+    let stripped = common::strip_comments_and_strings(src);
+    let refs = common::referenced_modules(&stripped, "routes::openai::chat", &modules);
+    assert!(
+        refs.contains("routes::gates"),
+        "super::super::gates must resolve to the grandparent's child: {refs:?}"
+    );
+    assert!(
+        !refs.contains("routes::openai"),
+        "it must not resolve to an ancestor of `current`: {refs:?}"
+    );
+}
+
+/// D-M11: a module whose file cannot be located must FAIL, not be skipped
+/// silently. `ghost_module` has no `ghost_module.rs` / `ghost_module/mod.rs` and
+/// no `#[path]`/inline declaration, so the scan must report it.
+#[test]
+#[should_panic(expected = "cannot locate")]
+fn fixture_a_module_without_a_file_fails_not_skips() {
+    let modules: BTreeSet<String> = ["crate".to_string(), "ghost_module".to_string()].into_iter().collect();
+    text_scan_edges(&src_dir_for(ROUTER_CRATE), &modules);
 }

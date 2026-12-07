@@ -6,14 +6,17 @@
 //!
 //! The rule is checked on the source text: every `.rs` file under
 //! `crates/flowtilla-router/src` (comments and strings stripped, so a doc
-//! comment naming the effect is not a construction) is read line by line, and
-//! an occurrence of `Effect::Kill {` or `OpKind::Unload` outside
-//! `schedule/fail.rs` that is a construction fails the test. The owner's
-//! answer being folded is not a construction and is allowed: a comparison
-//! (`== `), a pattern list (`| OpKind::Unload`, `OpKind::Unload |`), or the
-//! pattern side of a match arm (the occurrence sits before the line's `=>`).
-//! An occurrence after the arrow - the arm's body - is a construction like any
-//! other.
+//! comment naming the effect is not a construction) is scanned for every
+//! occurrence of the two variants - `Effect::Kill`, `OpKind::Unload`, a
+//! `Self::Kill`/`Self::Unload` inside an `impl`, and a bare `Kill`/`Unload`
+//! a `use` of that file imports - outside `schedule/fail.rs` (matched by its
+//! exact crate-relative path). An occurrence that constructs fails the test;
+//! the owner's answer being READ is not a construction and is allowed: a
+//! comparison (`== `), a `matches!` pattern, an `if let`/`while let` pattern,
+//! the pattern side of a match arm (a `=>` follows it on the line), or a
+//! pattern-list member (a `|` both before and after). A call argument
+//! (`push(OpKind::Unload)`) or a closure body (`|_| OpKind::Unload`) is a
+//! construction like any other.
 //!
 //! The test fails on a planted construction anywhere outside the owner, and it
 //! fails on the tree before A5 (the sites it names in its report were the
@@ -92,65 +95,514 @@ fn scan(files: &[PathBuf], root: &Path) -> Vec<Violation> {
     let mut out = Vec::new();
     for file in files {
         let rel = file.strip_prefix(root).unwrap_or(file).to_string_lossy().into_owned();
-        if rel.ends_with(OWNER) || JUSTIFIED.iter().any(|(path, _)| rel.ends_with(path)) {
+        if is_exempt(&rel) {
             continue;
         }
         let text = std::fs::read_to_string(file).unwrap_or_else(|e| panic!("cannot read {}: {e}", file.display()));
-        let stripped = common::strip_comments_and_strings(&text);
-        for (number, line) in stripped.lines().enumerate() {
-            if let Some(what) = constructs(line) {
-                out.push(Violation {
-                    path: rel.clone(),
-                    line: number + 1,
-                    text: format!("{what}: {}", line.trim()),
-                });
+        out.extend(scan_source(&rel, &text));
+    }
+    out
+}
+
+/// `true` for a file the rule does not police: the one owner (`OWNER`), whose
+/// constructions are the whole point, or a `JUSTIFIED` file. Matched on the
+/// exact crate-relative path: a file whose path merely ENDS with the owner's
+/// (a look-alike under another directory, gate review D-L3) is not the owner
+/// and is not exempt.
+fn is_exempt(rel: &str) -> bool {
+    rel == OWNER || JUSTIFIED.iter().any(|(path, _)| rel == *path)
+}
+
+/// The two variants the gate polices.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Variant {
+    Kill,
+    Unload,
+}
+
+impl Variant {
+    fn label(self) -> &'static str {
+        match self {
+            Variant::Kill => "Effect::Kill constructed outside schedule::fail",
+            Variant::Unload => "OpKind::Unload opened outside schedule::fail",
+        }
+    }
+}
+
+/// The variants a file's `use` statements bring into scope as bare names:
+/// `use ...::Effect::Kill;`, `use ...::OpKind::Unload;`, group members of
+/// those, and the globs `use ...::Effect::*;` / `use ...::OpKind::*;`. A bare
+/// `Kill`/`Unload` with no such import is some other name (the `Unload` struct,
+/// another enum's variant), not the policed one.
+fn variant_imports(chars: &[char]) -> [bool; 2] {
+    let mut imports = [false, false];
+    for &(start, end) in &use_statement_ranges(chars) {
+        let stmt = &chars[start..end];
+        if imports_path(stmt, "Effect", "Kill") {
+            imports[Variant::Kill as usize] = true;
+        }
+        if imports_path(stmt, "OpKind", "Unload") {
+            imports[Variant::Unload as usize] = true;
+        }
+        if imports_glob(stmt, "Effect") {
+            imports[Variant::Kill as usize] = true;
+        }
+        if imports_glob(stmt, "OpKind") {
+            imports[Variant::Unload as usize] = true;
+        }
+    }
+    imports
+}
+
+/// The char ranges of the `use` statements of `chars`: from each standalone
+/// `use` keyword (`pub use` included) to the next `;`.
+fn use_statement_ranges(chars: &[char]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if word_at(chars, i) == "use" && (i == 0 || !is_ident_char(chars[i - 1])) {
+            let mut j = i;
+            while j < chars.len() && chars[j] != ';' {
+                j += 1;
             }
+            out.push((i, j));
+            i = j + 1;
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+/// `true` when `stmt` (a `use` statement) imports `<enum>::<variant>`.
+fn imports_path(stmt: &[char], enum_name: &str, variant: &str) -> bool {
+    let mut i = 0usize;
+    while i < stmt.len() {
+        if word_at(stmt, i) == enum_name && (i == 0 || !is_ident_char(stmt[i - 1])) {
+            if let Some(after) = path_sep_after(stmt, i + enum_name.chars().count()) {
+                if word_at(stmt, after) == variant {
+                    let end = after + variant.chars().count();
+                    if end == stmt.len() || !is_ident_char(stmt[end]) {
+                        return true;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// `true` when `stmt` (a `use` statement) globs `<enum>::*`.
+fn imports_glob(stmt: &[char], enum_name: &str) -> bool {
+    let mut i = 0usize;
+    while i < stmt.len() {
+        if word_at(stmt, i) == enum_name && (i == 0 || !is_ident_char(stmt[i - 1])) {
+            if let Some(after) = path_sep_after(stmt, i + enum_name.chars().count()) {
+                if stmt.get(after) == Some(&'*') {
+                    let end = after + 1;
+                    if end == stmt.len() || !is_ident_char(stmt[end]) {
+                        return true;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// The position just past the `::` at or after `i`, when one stands there.
+fn path_sep_after(chars: &[char], i: usize) -> Option<usize> {
+    if chars.get(i) == Some(&':') && chars.get(i + 1) == Some(&':') {
+        Some(i + 2)
+    } else {
+        None
+    }
+}
+
+/// The identifier at `i`, when a standalone word starts there.
+fn word_at(chars: &[char], i: usize) -> String {
+    let mut end = i;
+    while end < chars.len() && is_ident_char(chars[end]) {
+        end += 1;
+    }
+    chars[i..end].iter().collect()
+}
+
+fn is_ident_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// The violations of one source file: every construction of `Effect::Kill` or
+/// `OpKind::Unload` outside a match arm's pattern side, a comparison, a
+/// `matches!`/`if let` pattern or a pattern list. The variant is recognised in
+/// every path shape - `Effect::Kill`, `OpKind::Unload`, a `Self::Kill` inside
+/// an `impl`, and a bare `Kill`/`Unload` a `use` of this file imports - not
+/// just the two literal spellings (gate review D-H3), and the exemptions are
+/// position-shaped: a closure body (`|_| OpKind::Unload`) or a call argument
+/// (`push(OpKind::Unload)`) is a construction, never an exemption.
+fn scan_source(rel: &str, src: &str) -> Vec<Violation> {
+    let stripped = common::strip_comments_and_strings(src);
+    let chars: Vec<char> = stripped.chars().collect();
+    let imports = variant_imports(&chars);
+    let use_ranges = use_statement_ranges(&chars);
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if !is_ident_char(chars[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < chars.len() && is_ident_char(chars[i]) {
+            i += 1;
+        }
+        let variant = match word_at(&chars, start).as_str() {
+            "Kill" => Some(Variant::Kill),
+            "Unload" => Some(Variant::Unload),
+            _ => None,
+        };
+        let Some(variant) = variant else { continue };
+        // A `Kill`/`Unload` followed by `::` is a path prefix (another name,
+        // e.g. `park::evict::Unload::Busy`), not the variant itself; a
+        // `.Kill` is a field or method, not a path.
+        if path_sep_after(&chars, i).is_some() {
+            continue;
+        }
+        if start > 0 && chars[start - 1] == '.' {
+            continue;
+        }
+        let qualified = qualified_by(&chars, start, &["Effect", "OpKind", "Self"]);
+        let bare = imports[variant as usize] && !preceded_by_sep(&chars, start);
+        if !qualified && !bare {
+            continue;
+        }
+        // The `use` statement that imports the variant is the import, not a
+        // construction.
+        if use_ranges.iter().any(|&(s, e)| s <= start && start < e) {
+            continue;
+        }
+        if let Some(what) = construction_label(&chars, start, i, variant) {
+            out.push(Violation {
+                path: rel.to_string(),
+                line: line_of(&chars, start),
+                text: format!("{what}: {}", line_text(&chars, start).trim()),
+            });
         }
     }
     out
 }
 
-/// What `line` constructs, if it constructs one: the kill effect or the unload
-/// op kind, outside a match arm's pattern side, a comparison or a pattern list.
-fn constructs(line: &str) -> Option<&'static str> {
-    if is_construction(line, "Effect::Kill {", false) {
-        return Some("Effect::Kill constructed outside schedule::fail");
+/// `true` when the segment before the identifier at `s` (skipping whitespace)
+/// is `::` and the segment before that is one of `parents`.
+fn qualified_by(chars: &[char], s: usize, parents: &[&str]) -> bool {
+    let mut j = s;
+    while j > 0 && chars[j - 1].is_whitespace() {
+        j -= 1;
     }
-    if is_construction(line, "OpKind::Unload", true) {
-        return Some("OpKind::Unload opened outside schedule::fail");
+    if j < 2 || chars[j - 2] != ':' || chars[j - 1] != ':' {
+        return false;
     }
-    None
+    j -= 2;
+    while j > 0 && chars[j - 1].is_whitespace() {
+        j -= 1;
+    }
+    let mut k = j;
+    while k > 0 && is_ident_char(chars[k - 1]) {
+        k -= 1;
+    }
+    let word: String = chars[k..j].iter().collect();
+    parents.contains(&word.as_str())
 }
 
-/// True where `needle` occurs on `line` as a construction rather than as a
-/// match pattern, a comparison or a pattern-list member. An occurrence is
-/// exempt when:
-/// - the line compares it (`== ` before it) - the owner's answer being read;
-/// - a `| ` precedes it or ` |` follows it - a pattern list of an arm;
-/// - for the op kind, a `(` precedes it (`Some(OpKind::Unload)` of an arm -
-///   the arm rule below also covers it, and the paren keeps that arm readable
-///   on its own line);
-/// - the line has an arm arrow `=>` and the occurrence sits before it - the
-///   pattern side of a match arm. An occurrence after the arrow is the arm's
-///   body, and a value there (`Some(old) => (replica, OpKind::Unload)`) is a
-///   construction like any other.
-fn is_construction(line: &str, needle: &str, kind: bool) -> bool {
-    let arrow = line.find("=>");
-    let mut from = 0usize;
-    let mut found = false;
-    while let Some(offset) = line[from..].find(needle) {
-        let start = from + offset;
-        let end = start + needle.len();
-        let before = &line[..start];
-        let after = line[end..].trim_start();
-        let compares = before.trim_end().ends_with("==");
-        let in_pattern_list = before.trim_end().ends_with('|') || after.starts_with('|');
-        let in_paren = kind && before.trim_end().ends_with('(');
-        let pattern_side = arrow.is_some_and(|at| start < at);
-        if !(compares || in_pattern_list || in_paren || pattern_side) {
-            found = true;
-        }
-        from = end;
+/// `true` when a `::` (skipping whitespace) precedes the position at `s`.
+fn preceded_by_sep(chars: &[char], s: usize) -> bool {
+    let mut j = s;
+    while j > 0 && chars[j - 1].is_whitespace() {
+        j -= 1;
     }
-    found
+    j >= 2 && chars[j - 2] == ':' && chars[j - 1] == ':'
+}
+
+/// The violation label for the occurrence at `chars[start..end]`, or `None`
+/// when the occurrence reads the owner's answer rather than constructing one:
+/// - a comparison (`==`/`!=` immediately before it);
+/// - a `matches!` pattern (inside the macro's parens, after its first
+///   top-level comma - the first argument is an expression, the rest patterns);
+/// - an `if let`/`while let` pattern (before the binding's `=`);
+/// - the pattern side of a match arm (a `=>` follows it on the line);
+/// - a pattern-list member (a `|` both before and after). A closure body is
+///   never exempt: `|_| OpKind::Unload` has no `|` after it and constructs.
+fn construction_label(chars: &[char], start: usize, end: usize, variant: Variant) -> Option<&'static str> {
+    if compares_before(chars, start) {
+        return None;
+    }
+    if in_matches_pattern(chars, start) {
+        return None;
+    }
+    if in_if_let_pattern(chars, start) {
+        return None;
+    }
+    if arm_pattern_side(chars, end) {
+        return None;
+    }
+    if pattern_list_member(chars, start, end) {
+        return None;
+    }
+    Some(variant.label())
+}
+
+/// The start of the path whose last segment is the identifier at `s`:
+/// `OpKind::Unload` from `Unload` walks back over `::OpKind` (the whole path -
+/// `==` and `|` stand before the path, not before its leaf), a bare `Kill` is
+/// its own start.
+fn path_start(chars: &[char], s: usize) -> usize {
+    let mut j = s;
+    loop {
+        let mut k = j;
+        while k > 0 && is_ident_char(chars[k - 1]) {
+            k -= 1;
+        }
+        let mut m = k;
+        while m > 0 && chars[m - 1].is_whitespace() {
+            m -= 1;
+        }
+        if m >= 2 && chars[m - 2] == ':' && chars[m - 1] == ':' {
+            j = m - 2;
+            continue;
+        }
+        return k;
+    }
+}
+
+/// `true` when `==` or `!=` (skipping whitespace) stands right before the
+/// path at `s` (`record.kind == OpKind::Unload` compares the whole path).
+fn compares_before(chars: &[char], s: usize) -> bool {
+    let mut j = path_start(chars, s);
+    while j > 0 && chars[j - 1].is_whitespace() {
+        j -= 1;
+    }
+    j >= 2 && chars[j - 1] == '=' && (chars[j - 2] == '=' || chars[j - 2] == '!')
+}
+
+/// `true` when `s` stands inside a `matches!(..)` call, after the macro's
+/// first top-level comma (the pattern side of the macro).
+fn in_matches_pattern(chars: &[char], s: usize) -> bool {
+    let mut kw: Option<usize> = None;
+    let mut i = 0usize;
+    while i + "matches!".chars().count() <= chars.len() {
+        if word_at(chars, i) == "matches" && chars.get(i + 7) == Some(&'!') && (i == 0 || !is_ident_char(chars[i - 1]))
+        {
+            let after_bang = i + 8;
+            if after_bang <= s {
+                kw = Some(after_bang);
+            }
+        }
+        i += 1;
+    }
+    let Some(open) = kw else { return false };
+    let mut j = open;
+    while j < chars.len() && chars[j].is_whitespace() {
+        j += 1;
+    }
+    if chars.get(j) != Some(&'(') {
+        return false;
+    }
+    let mut depth = 0usize;
+    let mut comma_seen = false;
+    while j < s {
+        match chars[j] {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                // The macro closed before `s`: whatever stands at `s` is not
+                // one of its patterns (a later `(` must not re-open it).
+                if depth == 0 {
+                    return false;
+                }
+            }
+            ',' if depth == 1 => comma_seen = true,
+            _ => {}
+        }
+        j += 1;
+    }
+    depth >= 1 && comma_seen
+}
+
+/// `true` when `s` stands in the pattern of an `if let`/`while let` whose
+/// binding `=` comes after `s` (the pattern side of the binding).
+fn in_if_let_pattern(chars: &[char], s: usize) -> bool {
+    // The last `if let`/`while let` before `s`.
+    let mut binding: Option<usize> = None;
+    let mut i = 0usize;
+    while i < s {
+        let word = word_at(chars, i);
+        if (word == "if" || word == "while") && (i == 0 || !is_ident_char(chars[i - 1])) {
+            let mut j = i + word.chars().count();
+            while j < chars.len() && chars[j].is_whitespace() {
+                j += 1;
+            }
+            if word_at(chars, j) == "let" && j < s {
+                let mut k = j + 3;
+                while k < chars.len() && chars[k].is_whitespace() {
+                    k += 1;
+                }
+                binding = Some(k);
+            }
+        }
+        i += 1;
+    }
+    let Some(from) = binding else { return false };
+    // The first `=` from `from` that ends the pattern (not `==`, `!=`, `=>`,
+    // a comparison or a compound assignment).
+    let mut k = from;
+    while k < chars.len() {
+        if chars[k] == '='
+            && chars.get(k + 1) != Some(&'=')
+            && chars.get(k + 1) != Some(&'>')
+            && (k == 0
+                || !matches!(
+                    chars[k - 1],
+                    '=' | '!' | '<' | '>' | '+' | '-' | '*' | '/' | '%' | '^' | '&' | '|'
+                ))
+        {
+            return s < k;
+        }
+        k += 1;
+    }
+    // No `=` at all: the binding is incomplete, but the occurrence still sits
+    // in a pattern position - do not flag it.
+    true
+}
+
+/// `true` when a `=>` (skipping to the end of the line) follows `end`: the
+/// occurrence is on the pattern side of a match arm.
+fn arm_pattern_side(chars: &[char], end: usize) -> bool {
+    let mut i = end;
+    while i < chars.len() && chars[i] != '\n' {
+        if chars[i] == '=' && chars.get(i + 1) == Some(&'>') {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// `true` when a `|` (skipping whitespace) stands both before the path at
+/// `start` and after `end`: an alternative of a pattern list (`A | OpKind::
+/// Unload | B`). One bar alone is not enough: a closure's closing bar
+/// (`|_| OpKind::Unload`) must not exempt the body.
+fn pattern_list_member(chars: &[char], start: usize, end: usize) -> bool {
+    let mut b = path_start(chars, start);
+    while b > 0 && chars[b - 1].is_whitespace() {
+        b -= 1;
+    }
+    let before = b > 0 && chars[b - 1] == '|';
+    let mut a = end;
+    while a < chars.len() && chars[a].is_whitespace() {
+        a += 1;
+    }
+    let after = a < chars.len() && chars[a] == '|';
+    before && after
+}
+
+/// The 1-based line of the char at `pos`.
+fn line_of(chars: &[char], pos: usize) -> usize {
+    chars[..pos].iter().filter(|&&c| c == '\n').count() + 1
+}
+
+/// The text of the line holding the char at `pos`.
+fn line_text(chars: &[char], pos: usize) -> String {
+    let start = chars[..pos].iter().rposition(|&c| c == '\n').map_or(0, |p| p + 1);
+    let end = chars[pos..]
+        .iter()
+        .position(|&c| c == '\n')
+        .map_or(chars.len(), |p| pos + p);
+    chars[start..end].iter().collect()
+}
+
+// ---------------------------------------------------------- fixture tests ----
+// Each slipping input from the gate review (d-gates.md D-H3 / D-L3) is a
+// construction (or the owner rule) the scanner must handle. Every test here
+// fails until the scanner is fixed: the text-shaped exemptions let each of
+// these through, and the owner was matched by suffix.
+
+/// D-H3: a kill or an unload opened in an expression the text-shaped scanner
+/// exempts — a call argument (`push(..)`, `Some(..)`, `open_op(..)`), a closure
+/// body (`|_| ..`, `|&pid| ..`), or a `Self::` path. Each must be caught.
+#[test]
+fn fixture_a_construction_in_an_expression_is_caught() {
+    let cases = [
+        "pending.push(OpKind::Unload);",
+        "let op = open_op(OpKind::Unload);",
+        "let next = Some(OpKind::Unload);",
+        ".map(|_| OpKind::Unload)",
+        "effects.extend(pids.iter().map(|&pid| Effect::Kill { pid }));",
+        "pub fn kill(pid: u32) -> Self { Self::Kill { pid } }",
+    ];
+    for case in cases {
+        let violations = scan_source("crates/flowtilla-router/src/x.rs", case);
+        assert!(
+            !violations.is_empty(),
+            "the scanner must catch this construction: `{case}` (got {violations:?})"
+        );
+    }
+}
+
+/// D-H3: a `use`-imported variant used bare (`use ..::Effect::Kill;` then
+/// `Kill { pid }`) is the same construction as `Effect::Kill { pid }`.
+#[test]
+fn fixture_an_imported_bare_variant_is_caught() {
+    let src = "\
+use crate::core::types::Effect::Kill;
+fn f(effects: &mut Vec<Effect>) {
+    effects.push(Kill { pid });
+}
+";
+    let violations = scan_source("crates/flowtilla-router/src/x.rs", src);
+    assert!(
+        !violations.is_empty(),
+        "an imported bare `Kill {{ pid }}` must be caught (got {violations:?})"
+    );
+}
+
+/// D-H3 regression: a match-arm pattern, a `matches!` pattern and an `if let`
+/// pattern are the owner's answer being READ, not constructed, and stay allowed.
+#[test]
+fn fixture_a_pattern_is_not_a_construction() {
+    let allowed = [
+        "Effect::Kill { pid } => effects.push(pid),",
+        "matches!(kind, OpKind::Unload | OpKind::Evict),",
+        "if let OpKind::Unload = record.kind { }",
+        "if record.kind == OpKind::Unload { }",
+    ];
+    for case in allowed {
+        let violations = scan_source("crates/flowtilla-router/src/x.rs", case);
+        assert!(
+            violations.is_empty(),
+            "a pattern must not be flagged: `{case}` (got {violations:?})"
+        );
+    }
+}
+
+/// D-L3: the owner is one exact crate-relative path. A file whose path merely
+/// ENDS with the owner's (a look-alike under another directory) is not the owner
+/// and is not exempt.
+#[test]
+fn fixture_the_owner_is_matched_by_exact_path_not_suffix() {
+    assert!(is_exempt("schedule/fail.rs"), "the owner itself is exempt");
+    assert!(
+        !is_exempt("park/reschedule/fail.rs"),
+        "a suffix look-alike is not the owner and must not be exempt"
+    );
+    assert!(
+        !is_exempt("sleep/schedule/fail.rs"),
+        "a suffix look-alike is not the owner and must not be exempt"
+    );
+    let violations = scan_source("park/reschedule/fail.rs", "effects.push(Effect::Kill { pid });");
+    assert!(
+        !violations.is_empty(),
+        "a look-alike file's construction must be caught (got {violations:?})"
+    );
 }
