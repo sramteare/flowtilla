@@ -57,9 +57,10 @@ async fn raised(models: &[&str], backends: Vec<Arc<dyn ReplicaBackend>>) -> Test
     server
 }
 
-/// Python: `serve/tests/test_router.py::Turns::test_a_reply_comes_back_as_the_answer`
-/// (`basalt-card-choice`) - a request's tokens are the answer, joined, with the
-/// engine's own finish reason.
+/// Python: adapted: `serve/tests/test_router.py::Routing::test_every_api_routes_by_name`
+/// - a request's tokens are the answer, joined, with the engine's own finish
+/// reason; the Python asks every API and both models, this pins the OpenAI
+/// shape with the engine's own reply.
 #[tokio::test]
 async fn a_reply_comes_back_as_the_answer() {
     let server = raised(&["A"], vec![fake_backend("A")]).await;
@@ -78,8 +79,10 @@ async fn a_reply_comes_back_as_the_answer() {
     );
 }
 
-/// Python: `serve/tests/test_router.py::Turns::test_a_stream_answers_chunk_by_chunk`
-/// - the SSE frames, the opening role chunk, the tokens and `data: [DONE]`.
+/// Python: adapted: `Turns`' `test_a_stream_gets_keep_alives_and_then_its_reply` -
+/// its reply half read frame by frame: the opening role chunk, the tokens and
+/// `data: [DONE]`; the keep-alive half is
+/// `the_keep_alive_beat_is_a_whole_comment` above.
 #[tokio::test]
 async fn a_stream_answers_chunk_by_chunk() {
     let server = raised(&["A"], vec![fake_backend("A")]).await;
@@ -115,8 +118,11 @@ async fn a_stream_answers_chunk_by_chunk() {
     );
 }
 
-/// Python: `serve/tests/test_router.py::Turns::test_a_reply_that_reaches_its_cap_keeps_length`
-/// - a reply that hits `max_tokens` answers `"length"`, not `"stop"`.
+/// Python: no test; covers `serve/api/openai.py` L52-55, the `finish_reason`
+/// map the HTTP layer runs over the engine's `DONE` word: a reply that hits
+/// `max_tokens` answers `"length"`, not `"stop"`. (The Python pins the
+/// cap-through-a-stop in `Turns`' `test_a_reply_that_reaches_its_cap_during_a_stop_keeps_length`,
+/// ported in `tests/failed_loads.rs`; the plain cap-through has no Python row.)
 #[tokio::test]
 async fn a_reply_that_reaches_its_cap_keeps_length() {
     let backend = Arc::new(
@@ -136,8 +142,10 @@ async fn a_reply_that_reaches_its_cap_keeps_length() {
     assert_eq!(body["choices"][0]["finish_reason"], "length", "{body}");
 }
 
-/// Python: `serve/tests/test_router.py::Turns::test_an_unknown_model_is_a_404`
-/// - a name nothing serves is the caller's 404, not a queue wait.
+/// Python: adapted: `serve/tests/test_router.py::Routing::test_a_wrong_name_is_the_normal_error_with_no_swap`
+/// - a name nothing serves is the caller's 404, not a queue wait; the Python
+/// walks every API and every wrong name, this pins one chat 404 with its
+/// error body.
 #[tokio::test]
 async fn an_unknown_model_is_a_404() {
     let server = raised(&["A"], vec![fake_backend("A")]).await;
@@ -192,11 +200,11 @@ async fn a_client_that_leaves_gives_its_place_up() {
     );
 }
 
-/// Python: adapted: the rule of
-/// `serve/tests/test_router.py::Turns::test_a_reply_comes_back_as_the_answer`
-/// with a reply longer than the engine's bounded token channel (review item
-/// 2): a collected request reads its whole reply - all 100 tokens, `"stop"`,
-/// and the count of them - not the first 64 answered as if they were all.
+/// Python: adapted: the answer rule of
+/// `serve/tests/test_router.py::Routing::test_every_api_routes_by_name`, with
+/// a reply longer than the engine's bounded token channel (review item 2): a
+/// collected request reads its whole reply - all 100 tokens, `"stop"`, and the
+/// count of them - not the first 64 answered as if they were all.
 #[tokio::test]
 async fn a_hundred_token_reply_is_whole_when_collected() {
     let tokens: Vec<String> = (0..100).map(|n| format!("t{n}")).collect();
@@ -256,10 +264,12 @@ async fn a_stream_with_a_slow_reader_ends_with_a_finish_and_done() {
     );
 }
 
-/// Python: `serve/tests/test_server.py::MaxTokens::test_unset_budget_is_the_rest_of_the_context`
-/// (`basalt-card-choice`) - the OpenAI rows of its table: an absent budget,
-/// a `0`, a `null` and a `-1` all mean the rest of the context, which this
-/// engine answers as the whole reply, uncapped.
+/// Python: `serve/tests/test_server.py` L104-115, `MaxTokens`'
+/// `test_unset_budget_is_the_rest_of_the_context` (`basalt-card-choice`) -
+/// that class stands outside the §1a parity union (test_server.py contributes
+/// its router classes only), so no table row carries it. The OpenAI rows of
+/// its table: an absent budget, a `0`, a `null` and a `-1` all mean the rest
+/// of the context, which this engine answers as the whole reply, uncapped.
 #[tokio::test]
 async fn unset_budget_is_the_rest_of_the_context() {
     let backend = Arc::new(
@@ -290,10 +300,12 @@ async fn unset_budget_is_the_rest_of_the_context() {
     }
 }
 
-/// Python: `serve/tests/test_server.py::MaxTokens::test_explicit_budget_is_honoured`
-/// (`basalt-card-choice`) - the first named key wins and its number is the
-/// cap. A `0` in the first key is no budget at all, and
-/// `_checked_max_tokens`' `if not picked and v` asks the next key.
+/// Python: `serve/tests/test_server.py` L116-127, `MaxTokens`'
+/// `test_explicit_budget_is_honoured` (`basalt-card-choice`) - outside the §1a
+/// parity union like its sibling above, so no table row carries it. The first
+/// named key wins and its number is the cap. A `0` in the first key is no
+/// budget at all, and `_checked_max_tokens`' `if not picked and v` asks the
+/// next key.
 #[tokio::test]
 async fn explicit_budget_is_honoured() {
     let backend = Arc::new(
@@ -677,11 +689,13 @@ async fn a_normal_collect_ends_the_turn_once() {
     assert_eq!(status, 200, "a normal collect leaked or double-ended its turn: {body}");
 }
 
-/// Python: `serve/tests/test_parallel.py::ParallelService::test_the_session_header_pins_the_replica`
-/// (`basalt-card-choice`) - the session header names the flow, and a pool keeps
-/// that flow on the replica it landed on even when another replica is the less
-/// busy one (rule P2 step 2: the session's replica wins while it is no more
-/// than `PREFERENCE_GAP` further along).
+/// Python: adapted: `serve/tests/test_router.py::PoolRouting::test_session_follows_last_replica_until_load_gap_is_two`
+/// - the session header names the flow, and a pool keeps that flow on the
+/// replica it landed on even when another replica is the less busy one (rule
+/// P2 step 2: the session's replica wins while it is no more than
+/// `PREFERENCE_GAP` further along). The Python walks the gap to the spill at
+/// the bound; this pins the pin over HTTP, and the spill at the bound is
+/// `tests/pools.rs`'s.
 ///
 /// The witness is each engine's own bookkeeping: two fake engines, one per
 /// replica, and the `("gen", model)` pair each records.

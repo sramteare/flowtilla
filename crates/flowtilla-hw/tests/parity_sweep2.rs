@@ -9,20 +9,21 @@
 //! ## Deferred, with the reason
 //!
 //! - `tests/test_vram.py::ProcessMemory::test_a_listed_process_sums_its_cards` -
-//!   phase 2 (Basalt adapter): `process_by_gpu` sums one pid's rows over the
-//!   cards it names, and `process_mib` sums that; nothing in the port sums
-//!   them - the router keeps the rows per card and judges the first one (rule
-//!   R1.1, `crate::choice::outside_processes`), and the summed figure belongs
-//!   to the start-up report of phase 2.
+//!   phase 2 (the shared process supervisor P1): `process_by_gpu` sums one
+//!   pid's rows over the cards it names, and `process_mib` sums that; nothing
+//!   in the port sums them - the router keeps the rows per card and judges the
+//!   first one (rule R1.1, `crate::choice::outside_processes`). The summed
+//!   figure is what P1's pid tree of forked, VRAM-holding workers will ask.
 //! - `tests/test_vram.py::ProcessMemory::test_holders_say_when_a_size_is_unreadable` -
-//!   phase 2 (Basalt adapter): `holders` is the human report of the card's
-//!   holders (`pid 7 (cmd7) an unreadable amount on GPU 0`) the command-line
-//!   tool prints; no such report is built here, and the process name comes from
-//!   the command line the OS reads for it.
+//!   phase 2 (the shared process supervisor P1): `holders` is the human report
+//!   of the card's holders (`pid 7 (cmd7) an unreadable amount on GPU 0`) the
+//!   refusal names; no such report is built here, and the command line it
+//!   prints is the one P1's process bookkeeping reads when it spawns a child.
 //! - `tests/test_vram.py::ProcessMemory::test_the_not_available_marker_reads_as_unknown` -
-//!   phase 2 (Basalt adapter): the `2**64 - 1` marker is NVML's own value for a
-//!   memory figure it cannot read; the port reads the typed answer
-//!   (`UsedGpuMemory::Unavailable`) in `Nvml::cards`, which needs a device.
+//!   phase 2 (the real-GPU smoke runs of LC5): the `2**64 - 1` marker is NVML's
+//!   own value for a memory figure it cannot read; the port reads the typed
+//!   answer (`UsedGpuMemory::Unavailable`) in `Nvml::cards`, which needs a
+//!   device - LC5's GPU-QUEUE window is the first one the plan gives it.
 
 #![allow(clippy::doc_markdown, clippy::unwrap_used, clippy::expect_used)]
 

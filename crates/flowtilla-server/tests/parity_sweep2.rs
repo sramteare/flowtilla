@@ -7,25 +7,27 @@
 //!
 //! ## Deferred, with the reason
 //!
-//! - `tests/test_server.py::SharingTheGpu::test_before_load_runs_first` -
-//!   dropped: plan.md non-goal (before_load is a test-only hook no flag or
-//!   config key sets).
+//! - Python dropped: tests/test_server.py::SharingTheGpu::test_before_load_runs_first - non-goal (plan §1)
+//!   A `Service` hook no flag or config key sets, tests only: the goals list
+//!   carries it as a non-goal, so it is not carried.
 //! - `tests/test_server.py::SharingTheGpu::test_crashed_vision_sidecar_restarts_for_next_image` -
-//!   phase 2 (Basalt adapter): the vision sidecar is the engine's encoder
-//!   process and the crash is answered inside `/v1/chat/completions`' media
-//!   encoding; both are the adapter's, and the chat route is task 6b-2.
+//!   phase 4 (plan §5): the vision sidecar is the engine's encoder process and
+//!   the crash is answered inside `/v1/chat/completions`' media encoding; both
+//!   are vision, which beyond the MVP set is the fourth phase.
 //! - `tests/test_server.py::SharingTheGpu::test_vision_encoder_unloads_and_starts_first` -
-//!   phase 2 (Basalt adapter): the encoder's unload and its restart ahead of
-//!   the engine's are the adapter's order over two processes it owns.
+//!   phase 4 (plan §5): the encoder's unload and its restart ahead of the
+//!   engine's are the adapter's order over two processes it owns; the vision
+//!   sidecar as a whole is the fourth phase.
 //! - `tests/test_server.py::RestartWindow::test_context_zero_is_503` - phase 2
-//!   (Basalt adapter): needs `engine.max_context` reading 0 between the restart
-//!   and its `READY` line, which the routes turn into the starting 503 instead
-//!   of the prompt's 400; the context figure is the adapter's and the chat
-//!   routes are task 6b-2.
+//!   (Basalt adapter, the `BasaltBackend` glue of LA4): needs `engine.max_context`
+//!   reading 0 between the restart and its `READY` line, which the routes turn
+//!   into the starting 503 instead of the prompt's 400; the context figure is
+//!   the adapter's read, which lands with LA4.
 //! - `tests/test_server.py::RestartWindow::test_failed_restart_keeps_the_known_context` -
-//!   phase 2 (Basalt adapter): `engine.known_ctx` is the context the adapter
-//!   keeps from the last READY while `max_context` is 0; nothing in the core
-//!   carries it.
+//!   phase 2 (Basalt adapter, the `BasaltBackend` glue of LA4):
+//!   `engine.known_ctx` is the context the adapter keeps from the last READY
+//!   while `max_context` is 0; nothing in the core carries it, and nothing in
+//!   the port keeps it across a restart until LA4.
 
 #![allow(
     clippy::doc_markdown,
