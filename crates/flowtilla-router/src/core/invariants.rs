@@ -630,24 +630,14 @@ fn check_swap_and_pending(core: &Core) -> Result<(), Violation> {
     Ok(())
 }
 
-/// A `Resident` replica of a model that stands on several engines belongs to
-/// that model in `residents`, unless a swap or an op accounts for it (the
-/// round-1 orphan, [`Violation::OrphanResident`]).
+/// A `Resident` replica's model belongs to `residents`, unless a swap or an op
+/// accounts for it (the round-1 orphan, [`Violation::OrphanResident`]). The check
+/// reads every model, whether it stands on one engine or several: a single
+/// engine reaches `Resident` only through a load that counts its model (T13 step
+/// 9) or a state that keeps it counted, exactly like a pool's replica, so it has
+/// no reading of its own.
 ///
-/// The check reads the pool's shape (P1): several engines, which S1 step 7
-/// loads one replica at a time - the only shape in which a `Resident` engine
-/// can stand while its model is not yet counted, and the shape the round-1
-/// orphan had (a pool's loaded sibling, left `Resident{pid}` by a failure path
-/// that opened no graceful end). A single engine's `Resident` comes only from a
-/// completed load that counts the model (T13 step 9) or from a state that keeps
-/// it counted, so there is nothing for this check to read there. The exemption
-/// exists for two hand-built test fixtures, not for any production path: the
-/// metrics row of `views` and `grant::running_by_follows_the_turns`, which build
-/// a `Resident` engine on a model they never count (an independent check found no
-/// production single-engine orphan). Tracked in docs/followups.md: fix those
-/// fixtures and drop the exemption.
-///
-/// The two allowances for a multi-engine model, and why:
+/// The two allowances, and why:
 ///
 /// - a swap under way for the model: a pool's replicas load one at a time (S1
 ///   step 7) and the model joins `residents` only with the last one's answer
@@ -669,9 +659,6 @@ fn check_resident_accounting(core: &Core) -> Result<(), Violation> {
         }
         let model = entry.model;
         if core.residents.contains(&model) {
-            continue;
-        }
-        if core.models.get(&model).is_none_or(|model| model.replicas.len() <= 1) {
             continue;
         }
         if core.swap.as_ref().is_some_and(|swap| swap.target == model) {

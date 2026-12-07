@@ -542,12 +542,16 @@ fn running_by_follows_the_turns() {
     assert_eq!(driver.core().running, 0);
     assert_eq!(driver.core().running_by.get(&a), Some(&0), "the counter keeps its key");
 
-    // B takes over the way a finished swap leaves it (T13 step 9, task 5b's).
+    // B takes over the way a finished swap leaves it (T13 step 9, task 5b's): A
+    // is out - a finished unload leaves its engine `Cold` - and B stands as the
+    // one resident and current, its engine loaded.
+    let old = engine(&driver, a);
     let replica = engine(&driver, b);
     let generation = driver.core_mut().next_generation();
     driver.core_mut().residents.retain(|model| *model != a);
     driver.core_mut().residents.push(b);
     driver.core_mut().current = Some(b);
+    driver.core_mut().replicas.get_mut(&old).expect("the old engine").state = ReplicaState::Cold;
     let entry = driver.core_mut().replicas.get_mut(&replica).expect("the engine");
     entry.state = ReplicaState::Resident {
         placement: None,

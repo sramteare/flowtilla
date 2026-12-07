@@ -1704,15 +1704,14 @@ fn a_worker_error_ends_the_replica_that_loaded_with_a_graceful_unload() {
 /// (`logs/tmp/mutate-poolkill.sh`'s invariant plant).
 ///
 /// The states that account for a `Resident` replica outside `residents`, and why
-/// (the checker's allowances): a model that stands on several engines only - the
-/// pool's shape (P1), the one S1 step 7 loads one replica at a time, so a
+/// (the checker's allowances): a swap under way for the model or an op any of its
+/// replicas carries - a pool loads one replica at a time (S1 step 7), so a
 /// replica that loaded mid-load is `Resident` while its model is not yet counted
-/// (T13 step 9 counts it with the last answer) - and within that shape, a swap
-/// under way for the model or an op any of its replicas carries, a load or an
-/// ending in flight moving the model's books with its answer. A single-engine
-/// model's engine only reaches `Resident` through a load that counts the model,
-/// so the check has nothing to read there (the `views` and `grant` fixtures hand
-/// one up on a single-engine model; they stay green).
+/// (T13 step 9 counts it with the last answer), and a load or an ending in flight
+/// moves the model's books with its answer. The check reads every model, one
+/// engine or several: a single engine reaches `Resident` only through a load that
+/// counts its model, so a lone `Resident` replica on an uncounted model is the
+/// same orphan and is refused the same way (the last case below).
 #[test]
 fn an_orphan_resident_replica_is_a_violation() {
     let mut core = Core::new(Config::default());
@@ -1767,6 +1766,29 @@ fn an_orphan_resident_replica_is_a_violation() {
         waking: Vec::new(),
     });
     assert_eq!(check(&core), Ok(()));
+    // The same orphan on one engine: a lone replica `Resident` while its model
+    // stands on no `residents`, no swap and no op. A single engine has no reading
+    // of its own - a completed load counts its model (T13 step 9) - so the
+    // checker refuses it exactly as it refuses the pool's loaded sibling.
+    let mut core = Core::new(Config::default());
+    let lone = core.next_model();
+    let engine = cold_replica(&mut core, lone, cards(&[2]));
+    registered_model(&mut core, "lone", lone, vec![engine], Vec::new());
+    let generation = core.next_generation();
+    core.replicas.get_mut(&engine).expect("the replica").state = ReplicaState::Resident {
+        placement: None,
+        generation,
+        pid: Some(7002),
+        draining: None,
+        drain_deadline: None,
+    };
+    assert_eq!(
+        check(&core),
+        Err(Violation::OrphanResident {
+            replica: engine,
+            model: lone
+        })
+    );
 }
 
 /// Step-in (Claude), after the round-2 check's MEDIUM 1 (probe

@@ -656,7 +656,9 @@ fn a_failed_model_reads_failed_with_its_error() {
         )]
     );
     // F3: a resident engine outlives the error - the row says `loaded` and the
-    // error no longer travels with it.
+    // error no longer travels with it. A loaded engine stands on a counted
+    // model (T13 step 9): with the option off the model is resident and shown,
+    // so the books say so with it (invariant `OrphanResident`).
     driver.core_mut().replicas.get_mut(&replica).expect("the replica").state = ReplicaState::Resident {
         placement: None,
         generation: Generation(1),
@@ -664,6 +666,8 @@ fn a_failed_model_reads_failed_with_its_error() {
         draining: None,
         drain_deadline: None,
     };
+    driver.core_mut().residents.push(model);
+    driver.core_mut().current = Some(model);
     assert_eq!(metric_rows(&mut driver), vec![("A".to_string(), "loaded", None, None)]);
 }
 
