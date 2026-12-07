@@ -159,11 +159,6 @@ why = "shared process supervisor"
 # --- Phase 2 lane A: Basalt (proposed) ---------------------------------------
 
 [[own]]
-glob = "crates/flowtilla-engine/src/basalt/pyfmt.rs"
-owner = "LA1"
-why = "Python float formatting"
-
-[[own]]
 glob = "crates/flowtilla-engine/src/basalt/wire.rs"
 owner = "LA1"
 why = "wire codec"
@@ -510,11 +505,6 @@ owner = "integrator"
 why = "module root shared by LB1-LB4 (mod lines only)"
 
 [[own]]
-glob = "crates/flowtilla-engine/tests/basalt_pyfmt.rs"
-owner = "LA1"
-why = "LA1's tests: pyfmt against tests/data/basalt"
-
-[[own]]
 glob = "crates/flowtilla-engine/tests/basalt_wire.rs"
 owner = "LA1"
 why = "LA1's tests: the wire codec against tests/data/basalt"
@@ -543,6 +533,26 @@ why = "LA6's tests: the Rust mock engine against the Python MockEngine streams"
 glob = "crates/flowtilla-models/tests/byte_tok_la6*.rs"
 owner = "LA6"
 why = "LA6's tests: the Jinja subset and the byte tokenizer"
+
+[[own]]
+glob = "crates/flowtilla-models/tests/data/byte_tok_la6/**"
+owner = "LA6"
+why = "LA6's byte tokenizer plant script and data"
+
+[[own]]
+glob = "crates/flowtilla-models/tests/jinja_la6*.rs"
+owner = "LA6"
+why = "LA6's tests: the Jinja subset"
+
+[[own]]
+glob = "crates/flowtilla-models/tests/data/jinja_la6/**"
+owner = "LA6"
+why = "LA6's Jinja test data and plants"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/mock_la6/**"
+owner = "LA6"
+why = "LA6's mock engine test data and plants"
 
 [[own]]
 glob = "crates/flowtilla-engine/tests/openai_child_lb1*.rs"

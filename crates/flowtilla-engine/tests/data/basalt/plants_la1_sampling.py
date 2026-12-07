@@ -53,14 +53,15 @@ PLANTS = [
     ),
     # f. from_gen maps repeat_penalty to frequency_penalty (briefs/la1-r4-from-gen.md);
     # the mapping is swapped both ways so the plant still compiles, and the full
-    # request test sees penalty_repeat=0.2 and penalty_freq=1.1.
+    # request test sees penalty_repeat=0.2 and penalty_freq=1.1.  (R6 moved the
+    # mapping from a struct literal into set_key's match arms.)
     (
         "from-gen-repeat-to-freq",
         SAMPLING,
-        "        repetition_penalty: s.repeat_penalty.map(Num::Float),\n"
-        "        frequency_penalty: s.frequency_penalty.map(Num::Float),",
-        "        frequency_penalty: s.repeat_penalty.map(Num::Float),\n"
-        "        repetition_penalty: s.frequency_penalty.map(Num::Float),",
+        '        "repetition_penalty" => wire.repetition_penalty = Some(num),\n'
+        '        "frequency_penalty" => wire.frequency_penalty = Some(num),',
+        '        "repetition_penalty" => wire.frequency_penalty = Some(num),\n'
+        '        "frequency_penalty" => wire.repetition_penalty = Some(num),',
     ),
     # g. from_gen drops logprobs.  (The obvious plant — an empty logit_bias turned
     # into Some(vec![]) — must not fail and does not: Python's bias_key sends
@@ -70,6 +71,56 @@ PLANTS = [
         SAMPLING,
         "logprobs: req.logprobs.map(|n| Num::Int(i128::from(n))),",
         "logprobs: None,",
+    ),
+    # h. the greedy drop is skipped: a temperature-0 request would take a
+    # preset's penalties after all (service.py:375-377,
+    # briefs/la1-r6-from-gen-defaults.md); the greedy tests see the dropped
+    # penalty_repeat=1.1 penalty_last_n=128 back on the line.
+    (
+        "greedy-drop-skipped",
+        SAMPLING,
+        ".filter(|(key, _)| !(greedy && GREEDY_DROPS.contains(&key.as_str())))",
+        ".filter(|(key, _)| !(false && GREEDY_DROPS.contains(&key.as_str())))",
+    ),
+    # i. the merge order is swapped: the defaults win over the request
+    # (service.py:378 has `{**defaults, **req_values}`); the request-wins test
+    # gets the default temperature 0.6 over its own 0.8.
+    (
+        "defaults-win-over-request",
+        SAMPLING,
+        "    merged.extend(request);",
+        "    for (key, value) in merged {\n        request.insert(key, value);\n    }\n    let merged = request;",
+    ),
+    # j. `extra` is ignored: the request's unnamed sampling keys never reach
+    # the wire; the extra-keys test loses tfs and the xtc_* pair.
+    (
+        "extra-ignored",
+        SAMPLING,
+        "    for (key, value) in &s.extra {\n        request.insert(key.as_str(), ModelDefault::Sampled(*value));\n    }\n",
+        "",
+    ),
+    # k. a `relaxed_drafting` Flag(false) maps to Relaxed::True (briefs/
+    # la1-r7-flag.md): Python's `rd is False` word `relax=0` is never sent,
+    # and the relaxed-drafting flags test loses ` relax=0` and gets
+    # ` relax=1.0` where Flag(true) must send nothing.
+    (
+        "relaxed-flag-false-reads-true",
+        SAMPLING,
+        "Some(if on { Relaxed::True } else { Relaxed::False })",
+        "Some(if on { Relaxed::True } else { Relaxed::True })",
+    ),
+    # l. a Flag in a numeric key is sent as 1/0 (briefs/la1-r7-flag.md): the
+    # early return that carries `_number`'s bool refusal (process.py:192-195)
+    # is dropped, so the Flag converts to a float and reaches the key match;
+    # the relaxed-drafting flags test sees ` relax=0.0` and ` relax=1.0` for
+    # the two bools.
+    (
+        "flag-as-number-in-numeric-key",
+        SAMPLING,
+        "            }\n            return;\n        }\n"
+        "        ModelDefault::Sampled(SamplingValue::Whole(i)) => Num::Int(i),",
+        "            }\n            Num::Float(if on { 1.0 } else { 0.0 })\n        }\n"
+        "        ModelDefault::Sampled(SamplingValue::Whole(i)) => Num::Int(i),",
     ),
 ]
 

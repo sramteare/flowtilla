@@ -42,6 +42,11 @@ lints = ["clippy::too_many_arguments"]
 reason = "the two shared sections, the file's dir and the card count"
 
 [[allow]]
+path = "crates/flowtilla-engine/src/basalt/argv.rs"
+lints = ["clippy::struct_excessive_bools"]
+reason = "BasaltOptions: the four bools are the Python server's four separate switches (--grammar, --more-samplers, --gbnf-grammar, --debug); they do not form states"
+
+[[allow]]
 path = "crates/flowtilla-engine/src/capabilities.rs"
 lints = ["clippy::struct_excessive_bools"]
 reason = "the four bools are the Python's four separate capability questions (unload, park, sleep, vision); they do not form states"
