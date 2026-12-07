@@ -8,6 +8,7 @@ Run from the worktree root:
 """
 
 import argparse
+import re
 import shutil
 import subprocess
 import sys
@@ -58,18 +59,18 @@ SCENARIOS = [
     {"name": "solo_windows_drafts", "flags": ["--windows", "--draft-counts"], "source": SOLO_SRC,
      "drives": "one generate(list(b'hello'), 8, {}, cancel) on an engine with --windows --draft-counts",
      "requests": [req("generate", list(b"hello"), 8)]},
-    {"name": "batch_one", "flags": ["--max-running", "2"], "source": BATCH_SRC, "note": ALONE_NOTE,
+    {"name": "heldprompt_solo_one", "flags": ["--max-running", "2"], "source": BATCH_SRC, "note": ALONE_NOTE,
      "drives": "one generate_batched(list(b'hello'), 8, {}, cancel)",
      "requests": [req("generate_batched", list(b"hello"), 8)]},
-    {"name": "batch_drafts_windows", "flags": ["--max-running", "2", "--bdone-drafts", "--windows"], "source": BATCH_SRC,
+    {"name": "heldprompt_solo_two", "flags": ["--max-running", "2", "--bdone-drafts", "--windows"], "source": BATCH_SRC,
      "note": ALONE_NOTE + "; with no BDONE line, --bdone-drafts changes nothing on this wire",
      "drives": "two generate_batched(list(b'hello'/'again'), 8, {}, cancel) one after the other",
      "requests": [req("generate_batched", list(b"hello"), 8), req("generate_batched", list(b"again"), 8)]},
-    {"name": "batch_draft_counts", "flags": ["--max-running", "2", "--draft-counts"], "source": BATCH_SRC,
+    {"name": "heldprompt_solo_draft_counts", "flags": ["--max-running", "2", "--draft-counts"], "source": BATCH_SRC,
      "note": ALONE_NOTE + "; the solo run's DONE carries the draft counts (--draft-counts)",
      "drives": "one generate_batched(list(b'hello'), 8, {}, cancel)",
      "requests": [req("generate_batched", list(b"hello"), 8)]},
-    {"name": "batch_cancel", "flags": ["--max-running", "2"], "source": BATCH_SRC,
+    {"name": "heldprompt_solo_cancel", "flags": ["--max-running", "2"], "source": BATCH_SRC,
      "note": ALONE_NOTE + "; the cancel of that solo run is a STOP and a DONE ... cancel "
              "(BSTOP/BDONE would be process.py:1754-1792, reached only once the request runs in a slot)",
      "drives": "generate_batched(list(b'LONGREPLY'), 200, {}, cancel), cancelled after 3 tokens",
@@ -143,12 +144,35 @@ def mask(lines):
     return [mask_line(l) for l in lines]
 
 
+TIMING = re.compile(r"\d+\.\d+")
+
+
+def mask_count_line(ln):
+    """Cancel scenarios: mask the generated token count (field 1 of DONE, field 2 of BDONE)."""
+    body = ln[2:] if ln[:2] in ("> ", "< ") else ln
+    fields = body.split()
+    idx = {"DONE": 1, "BDONE": 2}.get(fields[0] if fields else "")
+    if idx is None or len(fields) <= idx:
+        return ln
+    return ln[:2] + " ".join(fields[:idx] + ["<n>"] + fields[idx + 1:])
+
+
+def checkable(lines, cancel):
+    """One direction's lines ready for comparison; in cancel scenarios the token lines
+    (< T / < BT) are timing-dependent, as is the DONE/BDONE count, so drop/mask them."""
+    out = mask(lines)
+    if cancel:
+        out = [l for l in out if not (l.startswith("< T ") or l.startswith("< BT "))]
+        out = [mask_count_line(l) for l in out]
+    return out
+
+
 def basalt_commit(basalt):
     return subprocess.run(["git", "-C", str(basalt), "rev-parse", "HEAD"],
                           capture_output=True, text=True, check=True).stdout.strip()
 
 
-def write_transcript(sc, log_path, commit):
+def header_lines(sc, commit):
     header = [
         f"# generated_by: {COMMAND}",
         f"# basalt_commit: {commit}",
@@ -158,15 +182,52 @@ def write_transcript(sc, log_path, commit):
     ]
     if sc.get("note"):
         header.append(f"# note: {sc['note']}")
+    return header
+
+
+def write_transcript(sc, log_path, commit):
     TRANSCRIPTS.mkdir(parents=True, exist_ok=True)
     out = TRANSCRIPTS / f"{sc['name']}.txt"
-    out.write_text("\n".join(header + log_lines(log_path)) + "\n", encoding="utf-8")
+    out.write_text("\n".join(header_lines(sc, commit) + log_lines(log_path)) + "\n", encoding="utf-8")
     return out
 
 
 def disk_transcript_lines(name):
-    lines = (TRANSCRIPTS / f"{name}.txt").read_text(encoding="utf-8").splitlines()
-    return [l for l in lines if not l.startswith("# ")]
+    return (TRANSCRIPTS / f"{name}.txt").read_text(encoding="utf-8").splitlines()
+
+
+def check_scenario(sc, commit, new_body):
+    """Compare disk transcript vs rerun: headers, then `>` and `<` lines each in their own
+    order (the cross-direction interleaving is two tee threads racing, not cause and effect)."""
+    problems = []
+    disk = disk_transcript_lines(sc["name"])
+    disk_head = [l for l in disk if l.startswith("# ")]
+    disk_body = [l for l in disk if not l.startswith("# ")]
+    new_head = header_lines(sc, commit)
+    bad = [l for l in new_head + disk_head if TIMING.search(l)]
+    if bad:
+        problems.append(f"TIMING {sc['name']}: header line holds timing: {bad[0]!r}")
+    if disk_head != new_head:
+        problems.append(f"MISMATCH {sc['name']} header")
+        for i, (o, n) in enumerate(zip(disk_head, new_head)):
+            if o != n:
+                problems.append(f"  header line {i}: disk {o!r} != rerun {n!r}")
+                break
+        if len(disk_head) != len(new_head):
+            problems.append(f"  header count: disk {len(disk_head)} != rerun {len(new_head)}")
+    cancel = sc["name"].endswith("_cancel")
+    for prefix in ("> ", "< "):
+        old = checkable([l for l in disk_body if l.startswith(prefix)], cancel)
+        new = checkable([l for l in new_body if l.startswith(prefix)], cancel)
+        if old != new:
+            problems.append(f"MISMATCH {sc['name']} {prefix.strip()}")
+            for i, (o, n) in enumerate(zip(old, new)):
+                if o != n:
+                    problems.append(f"  line {i}: disk {o!r} != rerun {n!r}")
+                    break
+            if len(old) != len(new):
+                problems.append(f"  line count: disk {len(old)} != rerun {len(new)}")
+    return problems
 
 
 def main():
@@ -181,6 +242,7 @@ def main():
     import serve.engine.lifeline as lifeline
 
     LOGS.mkdir(parents=True, exist_ok=True)
+    commit = basalt_commit(basalt)
     failures, mismatches = [], []
     try:
         for sc in SCENARIOS:
@@ -192,19 +254,13 @@ def main():
                 print(f"{'[check] ' if a.check else ''}FAILED {sc['name']}: {e!r}", flush=True)
                 continue
             if a.check:
-                old = mask(disk_transcript_lines(sc["name"]))
-                new = mask(log_lines(log_path))
-                if old != new:
+                problems = check_scenario(sc, commit, log_lines(log_path))
+                if problems:
                     mismatches.append(sc["name"])
-                    print(f"MISMATCH {sc['name']}", flush=True)
-                    for i, (o, n) in enumerate(zip(old, new)):
-                        if o != n:
-                            print(f"  line {i}: disk {o!r} != rerun {n!r}", flush=True)
-                            break
-                    if len(old) != len(new):
-                        print(f"  line count: disk {len(old)} != rerun {len(new)}", flush=True)
+                    for p in problems:
+                        print(p, flush=True)
             else:
-                out = write_transcript(sc, log_path, basalt_commit(basalt))
+                out = write_transcript(sc, log_path, commit)
                 print(f"ok {sc['name']}: {len(log_lines(log_path))} wire lines -> {out.relative_to(WORKTREE)}", flush=True)
     finally:
         lifeline.reap(2.0)                             # no engine process left behind
