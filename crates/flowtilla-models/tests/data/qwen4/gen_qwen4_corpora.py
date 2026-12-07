@@ -83,7 +83,7 @@ def deep_copy(obj):
     return json.loads(json.dumps(obj))
 
 
-NAME_CH = {"<": "lt", ">": "gt", "|": "pn", "/": "sl"}
+NAME_CH = {"<": "less", ">": "greater", "|": "pipe", "/": "slash"}
 
 
 def clean_name(text):

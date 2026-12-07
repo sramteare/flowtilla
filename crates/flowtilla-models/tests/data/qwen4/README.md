@@ -46,6 +46,22 @@ A case that makes the reference raise records `"error": "<class>: <message>"`
 and no result fields. Case texts may contain U+2028/U+2029: split lines on
 `\n` only.
 
+## Reading the corpora
+
+- `plain` and `cuts` are Unicode code-point offsets into the case text (`text`,
+  or `prompt` in `encoding_corpus.jsonl`) — Python `str` indices, so not UTF-16
+  and not byte offsets. `plain_bytes` and `cuts_bytes` are the same spans as
+  UTF-8 byte offsets.
+- In `plain_cut_corpus.jsonl` a missing `plain` or `cuts` field means none was
+  given, i.e. `[]`. In `encoding_corpus.jsonl` `"tools": null`, and a `null`
+  entry in `kwargs`, mean Python `None` was passed explicitly — different from
+  leaving it out.
+- `error` holds `<Python exception class>: <message>`. Rust tests compare the
+  refusal, not the message text.
+- `tokenizer_meta.json` lists the 33 special-token literals with their ids and
+  token types; they are public strings of the model's protocol. The rest of the
+  vocabulary is only hashed (`tokenizer_sha256` in each header).
+
 ## Regenerate / verify
 
     BASALT/.venv/bin/python -I \
