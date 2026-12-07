@@ -25,3 +25,5 @@ Parked overnight (2026-12-07). Each has the default I took so work could go on; 
 9. **Queue deadline outcome.** Flowtilla gives a queued request up after 30 minutes (design §8, a deliberate change:
    the Python waits until the client leaves). Default taken: it answers 503 `server_error` (the GpuBusy refusal), and
    an op past its deadline fails its swap as EngineStuck. Alternative: a distinct timeout outcome (e.g. 504).
+
+10. **08:08 incident (no question, for your attention).** A cargo-mutants proof run I briefed (bounded by time only) ran a mutant whose test binary grew to 221 GB; the OOM killer killed both basalt engines on the shared :8000 router (08:08-08:10, they restarted on the next request). Requests from other sessions in that window failed. Every mutants run now goes under `systemd-run --user --scope -p MemoryMax=...`; a memory rule was saved. Note: flowtilla-oom-0808.md in the GPU session's notes folder.
