@@ -1,0 +1,9 @@
+//! The `Backend` trait, backend capabilities, the process launch/health/readiness
+//! adapters and the outcome/error types the router consumes (`docs/plan.md` §3).
+
+pub mod backend;
+pub mod bounds;
+pub mod capabilities;
+pub mod fake;
+pub mod fake_api;
+pub mod outcome;

@@ -1,0 +1,18 @@
+[package]
+name = "flowtilla-api"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+flowtilla-engine = { path = "../flowtilla-engine" }
+flowtilla-router = { path = "../flowtilla-router" }
+
+# Phase 1 skeleton: the modules are empty until their owning task lands, so
+# these path deps (plan §3) are declared but not yet referenced in code.
+[package.metadata.cargo-machete]
+ignored = ["flowtilla-engine", "flowtilla-router"]

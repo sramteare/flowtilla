@@ -1,0 +1,9 @@
+//! Reading the machine: cards, the NVML-to-CUDA index map, free VRAM, GPU
+//! processes, available RAM, per-pid memory and pid liveness — a trait plus the
+//! NVML/procfs implementations and a fake (`docs/plan.md` §3).
+
+pub mod fake;
+pub mod hardware;
+#[cfg(feature = "nvml")]
+pub mod nvml;
+pub mod procfs;

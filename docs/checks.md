@@ -8,20 +8,18 @@ required tool is a FAIL naming the tool and how to install it.
 `tools/check.sh versions` writes `tools/versions.txt`: one sorted version
 line per tool.
 
-Known state: the fast tier is red on main until the prototype `basalt-*`
-crates are replaced — `fmt`, `clippy`, `taplo` (unformatted Cargo.tomls),
-`test` (basalt-models template-corpus test vs the Python reference) and
-`deny` (its only failures are the basalt crates' version-less path deps:
-`allow-wildcard-paths` exempts private crates only, and the prototype crates
-are public) all fail on prototype code; `deps`, `machete`, `typos` and `dup`
-pass. nextest does not run doctests; the `doctest` step covers them.
+Known state (phase 1): the prototype `basalt-*` crates under `prototype/` are
+not workspace members (`crates/*` only), so no `cargo`-based step touches them
+and the fast tier is green on the phase-1 tree. nextest does not run doctests;
+the `doctest` step covers them.
 
 | Step | Tier | Tool | What it catches | How to fix a failure |
 | --- | --- | --- | --- | --- |
 | fmt | fast | `cargo fmt --all -- --check` | Rust not formatted per `rustfmt.toml` (edition 2021, max_width 120) | Run `cargo fmt --all`, commit the result |
-| clippy | fast | `cargo clippy --workspace --all-targets -- -D warnings` | Lints: workspace denials (`unwrap_used`, `expect_used`, wildcard matches, `dbg!`, `todo!`, unsafe) and `clippy.toml` disallowed types (plan §7: no shared locks) | Fix the reported lint; never silence a deny locally without a plan change |
+| clippy | fast | `cargo clippy --workspace --all-targets -- -D warnings` | Lints: workspace denials (`unwrap_used`, `expect_used`, wildcard matches, `dbg!`, `todo!`, unsafe) and `clippy.toml` disallowed types (plan §7: no shared locks). A crate-level `clippy.toml` REPLACES the root one for that crate, so it repeats the lock ban and adds its own: `flowtilla-router`, `flowtilla-api` and `flowtilla-config` also ban `std::process::Command::new` (they never spawn processes) | Fix the reported lint; never silence a deny locally without a plan change |
 | deny | fast | `cargo deny check` | RustSec advisories, licenses outside the allow list, wildcard deps, multiple versions (warn), non-crates.io sources | Update or replace the offending dependency; see `deny.toml` |
-| deps | fast | `cargo test -p flowtilla-workspace-checks` | Edges between `flowtilla-*` crates not allowed by `tools/deps-allowed.toml` (plan §3); a `flowtilla-*` crate missing from the table | Move the code to satisfy the layering, or change plan §3 and the table together |
+| deps | fast | `cargo nextest run -p flowtilla-workspace-checks` | Runs the workspace self-checks: crate edges between `flowtilla-*` crates not allowed by `tools/deps-allowed.toml` (plan §3) and a `flowtilla-*` crate missing from the table (`tests/deps.rs`); the router's intra-crate module `use` graph against `tools/router-layers.toml` (`tests/layers.rs`); the module-cycle mirror of the `cycles` step (`tests/cycles.rs`); and the crate-name external rules in `tests/externals.rs` (`nvml-wrapper` → `flowtilla-hw` only, `nix`/`libc` → `flowtilla-engine` only, no `axum`/`hyper`/`reqwest` in `flowtilla-router`) | Fix the offending edge or module, or change plan §3 / `tools/deps-allowed.toml` / `tools/router-layers.toml` together in a reviewed patch |
+| cycles | fast | `cargo modules dependencies --package CRATE --lib --acyclic` for every `flowtilla-*` crate | A module cycle inside any `flowtilla-*` crate (plan §7.11). The `--no-fns --no-types --no-traits --no-externs` filters keep only module nodes and `use` edges, so serde derives are not counted. Needs `cargo-modules`; a missing `cargo-modules` FAILS (never skips) | Break the cycle — the router layering rules in `tools/router-layers.toml` are the usual source |
 | machete | fast | `cargo machete` | Unused dependencies in Cargo.toml files | Remove the unused dependency (or actually use it) |
 | typos | fast | `typos` | Typos in tracked text (excludes per `_typos.toml`: conformance golden/fake-engine, test fixtures, logs, target) | Fix the typo; add to `_typos.toml` only if the spelling is intended |
 | taplo | fast | `taplo fmt --check` | Unformatted TOML: all Cargo.toml + `tools/*.toml` (`.taplo.toml`) | Run `taplo fmt`, commit the result |
@@ -35,3 +33,8 @@ pass. nextest does not run doctests; the `doctest` step covers them.
 | coverage | slow | `cargo llvm-cov nextest --workspace --summary-only` | Untested code (summary only) | Add tests for uncovered critical paths |
 
 Skips always state their reason. Scratch output lives under `logs/tmp/`.
+
+The `nvml-wrapper`/`nix`/`libc` and HTTP-crate rules in `tests/externals.rs`
+are **crate-name rules**: they match dependency names in `cargo metadata`, so
+they catch honest edits, not a determined rename or a dependency pulled in
+transitively under another name. They are a guardrail, not a sandbox.

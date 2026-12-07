@@ -9,6 +9,51 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
+name = "flowtilla-api"
+version = "0.1.0"
+dependencies = [
+ "flowtilla-engine",
+ "flowtilla-router",
+]
+
+[[package]]
+name = "flowtilla-config"
+version = "0.1.0"
+
+[[package]]
+name = "flowtilla-engine"
+version = "0.1.0"
+
+[[package]]
+name = "flowtilla-hw"
+version = "0.1.0"
+
+[[package]]
+name = "flowtilla-models"
+version = "0.1.0"
+
+[[package]]
+name = "flowtilla-router"
+version = "0.1.0"
+dependencies = [
+ "flowtilla-config",
+ "flowtilla-engine",
+ "flowtilla-hw",
+]
+
+[[package]]
+name = "flowtilla-server"
+version = "0.1.0"
+dependencies = [
+ "flowtilla-api",
+ "flowtilla-config",
+ "flowtilla-engine",
+ "flowtilla-hw",
+ "flowtilla-models",
+ "flowtilla-router",
+]
+
+[[package]]
 name = "flowtilla-workspace-checks"
 version = "0.1.0"
 dependencies = [

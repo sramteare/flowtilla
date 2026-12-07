@@ -1,0 +1,51 @@
+# Allowed intra-crate `use` edges inside flowtilla-router (plan §3, §7.4).
+# Checked by tests/layers.rs in flowtilla-workspace-checks, which gets the
+# module->module `use` edges from
+#   cargo modules dependencies --package flowtilla-router --lib \
+#     --no-externs --no-fns --no-types --no-traits
+# and fails on any edge not listed here (naming it).
+#
+# A key is a crate-relative module path ("core", "core::state", ...). Its list
+# is the set of modules that module may `use`. An entry "<m>" allows the module
+# "<m>" itself AND any submodule "<m>::...". The single entry "*" allows every
+# in-crate module.
+#
+# Rule (plan §3): the core owns the state, driver drives core at the Core level,
+# feature modules only reach the core and the bounds, and the actor may reach
+# everything (it owns the whole crate). Feature modules do not reach each other
+# yet; a task that needs such an edge edits this list in its reviewed patch.
+#
+# No module may `use` an HTTP crate; that is a crate-dependency rule enforced by
+# tests/externals.rs (axum/hyper/reqwest may not be a flowtilla-router
+# dependency at all), not by this intra-crate table.
+
+[layers]
+# core (and its submodules) may use other core modules and the bounds.
+core = ["core", "bounds"]
+"core::types" = ["core", "bounds"]
+"core::state" = ["core", "bounds"]
+"core::dispatch" = ["core", "bounds"]
+"core::transitions" = ["core", "bounds"]
+"core::invariants" = ["core", "bounds"]
+
+# bounds holds the timeout values and reaches nothing.
+bounds = []
+
+# driver drives the core at the Core level and nothing else.
+driver = ["core"]
+
+# feature modules reach the core and the bounds, and not each other yet.
+schedule = ["core", "bounds"]
+choice = ["core", "bounds"]
+placements = ["core", "bounds"]
+holds = ["core", "bounds"]
+ram = ["core", "bounds"]
+ram_store = ["core", "bounds"]
+park = ["core", "bounds"]
+sleep = ["core", "bounds"]
+registry = ["core", "bounds"]
+load_path = ["core", "bounds"]
+views = ["core", "bounds"]
+
+# the actor owns the crate and may use everything in it.
+actor = ["*"]

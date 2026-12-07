@@ -1,0 +1,5 @@
+//! API types and translation: mapping engine request/response types and the
+//! router's outcomes to HTTP. No router state (`docs/plan.md` §3).
+
+pub mod affinity;
+pub mod errors;
