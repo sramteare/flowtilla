@@ -22,15 +22,19 @@ use crate::choice;
 use crate::core::state::{Core, VramWait};
 use crate::core::types::{Card, Effect, ModelId, OpId, Outcome, ReplicaId};
 
-/// The free VRAM of the cards a model would load on: the least free of them, and
-/// `None` where no card can be read - "no NVML: never refuse"
+/// The free VRAM of the cards `replica` would load on: the least free of them,
+/// and `None` where no card can be read - "no NVML: never refuse"
 /// (`serve/tests/test_server.py` L2954-2958).
 ///
-/// Python: `Service.free_vram_mib` (`serve/service.py` L402-412) reads the model's
-/// first GPU; a model on several cards is judged on the least free of them, which
-/// is the figure a load has to fit.
+/// Python: `Service.free_vram_mib` (`serve/service.py` L402-412) reads the
+/// model's GPUs; a model on several cards is judged on the least free of them,
+/// which is the figure a load has to fit. The replica is judged on the cards IT
+/// loads on - the active placement's where the model has one, its OWN cards where
+/// it does not (P1: a pool's replicas are the engines of their own cards; the
+/// review's item 7: reading the model's FIRST replica's cards for every replica
+/// gated a pool replica on card 1 on card 0's reading).
 #[must_use]
-pub(crate) fn free_of(core: &Core, model: ModelId) -> Option<u64> {
+pub(crate) fn free_of(core: &Core, model: ModelId, replica: ReplicaId) -> Option<u64> {
     let cards: Vec<Card> = match core.models.get(&model).and_then(|entry| entry.active) {
         Some(placement) => core
             .placements
@@ -38,10 +42,8 @@ pub(crate) fn free_of(core: &Core, model: ModelId) -> Option<u64> {
             .and_then(|placement| placement.cards.clone())
             .map_or_else(Vec::new, |cards| cards.into_iter().collect()),
         None => core
-            .models
-            .get(&model)
-            .and_then(|entry| entry.replicas.first().copied())
-            .and_then(|replica| core.replicas.get(&replica))
+            .replicas
+            .get(&replica)
             .and_then(|replica| replica.cards.clone())
             .map_or_else(Vec::new, |cards| cards.into_iter().collect()),
     };
@@ -74,7 +76,7 @@ pub(crate) fn gate(
     if needed == 0 {
         return true;
     }
-    let Some(free) = free_of(core, model) else {
+    let Some(free) = free_of(core, model, replica) else {
         return true;
     };
     if free >= needed {
@@ -124,7 +126,7 @@ pub(crate) fn on_tick(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) 
             continue;
         };
         let needed = core.config.min_free_vram_mib;
-        let Some(free) = free_of(core, model) else {
+        let Some(free) = free_of(core, model, replica) else {
             // The reading is gone: nothing is refused (Python's `None`).
             start(core, replica, wait, effects);
             continue;
@@ -148,7 +150,7 @@ pub(crate) fn on_tick(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) 
             effects.push(Effect::Log {
                 line: format!("{name} did not load: {error}"),
             });
-            give_up(core, replica, model, &error, effects);
+            give_up(core, model, &error, now, effects);
             continue;
         }
         // Still short inside the bound: look again at the next poll.
@@ -174,21 +176,15 @@ fn start(core: &mut Core, replica: ReplicaId, wait: VramWait, effects: &mut Vec<
     effects.extend(crate::core::transitions::reserve_note(core, replica, false));
 }
 
-/// The bound ran out: the load is refused, which is F1's transaction, and the op
-/// the swap claimed goes with it.
-fn give_up(core: &mut Core, replica: ReplicaId, model: ModelId, error: &Outcome, effects: &mut Vec<Effect>) {
-    if let Some(op) = core
-        .replicas
-        .get(&replica)
-        .and_then(|entry| crate::core::transitions::replica_op(&entry.state))
-    {
-        core.ops.remove(&op);
-    }
-    if let Some(entry) = core.replicas.get_mut(&replica) {
-        entry.state = crate::core::types::ReplicaState::Cold;
-    }
-    super::fail::fail_head(core, model, error, effects);
-    core.swap = None;
+/// The bound ran out: the load is refused, which is F1's transaction. The one
+/// owner of it runs it (the review's item 7): every replica the swap claimed is
+/// released - not only the gated one, and not leaving a sibling claimed with
+/// nothing in the books for it - the wakes the claim took go back to the cache
+/// books with their MiB (R3.3), F7's cleanup ends the placement the load tried,
+/// the head's batch is failed once with the refusal, and the swap is cleared
+/// only if it is that swap (a stale wait must not clear another model's swap).
+fn give_up(core: &mut Core, model: ModelId, error: &Outcome, now: Instant, effects: &mut Vec<Effect>) {
+    super::fail::fail_end(core, model, error, now, effects);
 }
 
 /// Keep the earlier of two deadlines (`docs/design.md` §4.1: `next_deadline` is

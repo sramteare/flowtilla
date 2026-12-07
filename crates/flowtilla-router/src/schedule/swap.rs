@@ -56,7 +56,7 @@ pub(crate) fn ended_old(
         // F10's finally runs whatever the engine said: a claimed unload is
         // answered, so a handler waiting on the command is never left hanging.
         if let Some(model) = core.replicas.get(&replica).map(|entry| entry.model) {
-            answer_unload(core, op, model, result, true, effects);
+            answer_unload(core, model, result, true, effects);
         }
         return;
     }
@@ -84,17 +84,19 @@ pub(crate) fn ended_old(
     // its last. A swap's own move-on is [`hand_back`]'s, which the worker pass runs
     // once per event on either path - the ending this function folds and the park
     // in `crate::park::old`.
-    answer_unload(core, op, model, result, pool::all_down(core, model), effects);
+    answer_unload(core, model, result, pool::all_down(core, model), effects);
 }
 
 /// F10's end of an unload the core claimed (rule F10, `serve/router.py`
 /// L860-869's `finally`): the claim goes, the pick ends - the next load picks a
 /// placement again (R1.9) - and the command is answered with what the engine said.
-/// An ending that failed leaves the model where it was and answers the failure, so
-/// a handler waiting on the command is never left hanging.
-fn answer_unload(
+/// An ending that failed leaves the model where it was; the command is NOT answered
+/// a second time (the review's item 2: the actor closes a turn-less command's
+/// channel when the event ends, so a reply here would be an orphan no one
+/// receives) - the engine's answer folds into the books and the failure stands
+/// where the rules put it.
+pub(crate) fn answer_unload(
     core: &mut Core,
-    op: OpId,
     model: ModelId,
     result: &Result<OpResult, Outcome>,
     last: bool,
@@ -111,17 +113,21 @@ fn answer_unload(
     }
     core.unloading = None;
     choice::end_choice(core, model);
-    match result {
-        Ok(OpResult::NotLoaded) => effects.push(Effect::Reply(Reply::Unloaded {
-            model,
-            result: OpResult::NotLoaded,
-        })),
-        Ok(OpResult::Done | OpResult::Already) => {
-            effects.push(Effect::Reply(Reply::Unloaded {
-                model,
-                result: OpResult::Done,
-            }));
-        }
+    // What the command is answered with, if anything. An engine that answered a
+    // state that is not an end - parked, loaded, asleep, refused - or busy or
+    // unsupported (F10: "busy" changes nothing, `serve/service.py` L956-989)
+    // answers nothing, and so does an ending that failed: the command is not
+    // answered a second time (the review's item 2), and its op is not taken here
+    // either (round 2's item 2). Every owner of a failed ending has already taken
+    // the op - `unended` before it calls in - and the one that reaches here with
+    // the op still standing is an ending that ran out its deadline, which
+    // `crate::core::dispatch`'s sweep takes with the replica: the state that
+    // names the process that survived, and a Kill. Taking it here would leave
+    // that sweep nothing to sweep and the replica carrying an op that is gone
+    // (the invariant `OpDeadlineMissing`).
+    let answer = match result {
+        Ok(OpResult::NotLoaded) => Some(OpResult::NotLoaded),
+        Ok(OpResult::Done | OpResult::Already) => Some(OpResult::Done),
         Ok(
             OpResult::Parked { .. }
             | OpResult::Loaded { .. }
@@ -129,11 +135,11 @@ fn answer_unload(
             | OpResult::Unsupported
             | OpResult::EndedAsleep { .. }
             | OpResult::Refused(_),
-        ) => {}
-        Err(error) => {
-            core.ops.remove(&op);
-            effects.push(Effect::Reply(Reply::Error { error: error.clone() }));
-        }
+        )
+        | Err(_) => None,
+    };
+    if let Some(answer) = answer {
+        effects.push(Effect::Reply(Reply::Unloaded { model, result: answer }));
     }
 }
 
@@ -410,7 +416,7 @@ fn start_load_on(
             // on, and no engine start goes out until it answers ([`resume_room`]).
             RoomCheck::Hold => return,
             RoomCheck::Refuse(error) => {
-                refuse_load(core, model, replica, op, &error, now, effects);
+                refuse_load(core, model, &error, now, effects);
                 return;
             }
         }
@@ -433,35 +439,17 @@ fn start_load_on(
 }
 
 /// R4.6 step 5's refusal at S1 step 7 (rules R4.10 and F1): the load is answered
-/// `RamShort` and the swap goes the way a failed load's does - the claim and the op
-/// that carried it leave, F7's cleanup ends the placement the load tried, the head's
-/// pick ends, its batch is failed once with F2's text and the raw failure stands on
-/// the model (F3). Nothing was started and nothing more was ended, and the queue
-/// moves on: a later request tries again.
-fn refuse_load(
-    core: &mut Core,
-    model: ModelId,
-    replica: ReplicaId,
-    op: OpId,
-    error: &Outcome,
-    now: Instant,
-    effects: &mut Vec<Effect>,
-) {
-    core.room = None;
-    core.ops.remove(&op);
-    if let Some(entry) = core.replicas.get_mut(&replica) {
-        entry.state = ReplicaState::Cold;
-    }
-    // S1's exception path, the parked half (rule R3.3, `serve/router.py`
-    // L1512-1518): the refusal ends the swap before the wake ran, so a pool's
-    // other replicas - claimed at S1 step 2, out of the cache books and still
-    // `Loading` - go back to it asleep instead of being left claimed. The one
-    // owner of that hand-back is [`crate::park::wake::return_claimed`], which
-    // [`ended_old`] calls the same way for an op of the swap that failed.
-    crate::park::wake::return_claimed(core, model, now, effects);
-    effects.extend(crate::placements::on_failed_load(core, model, now));
-    super::fail::fail_head(core, model, error, effects);
-    core.swap = None;
+/// `RamShort` and the swap goes the way a failed load's does. The one owner of it
+/// is [`super::fail::fail_end`] (the review's core): every op the swap opened
+/// leaves the table - the refused replica's claim and the op that carried it -
+/// every claimed replica goes back to where it was (the wakes the claim took go
+/// back to the cache books, asleep, with their MiB, R3.3), F7's cleanup ends the
+/// placement the load tried, the head's pick ends, its batch is failed once with
+/// F2's text and the raw failure stands on the model (F3), and the swap goes -
+/// only if it is that swap. Nothing was started and nothing more was ended, and
+/// the queue moves on: a later request tries again.
+fn refuse_load(core: &mut Core, model: ModelId, error: &Outcome, now: Instant, effects: &mut Vec<Effect>) {
+    super::fail::fail_end(core, model, error, now, effects);
 }
 
 /// True where this replica's engine is coming up with weights (rule R4.6 step 1): a
@@ -714,13 +702,28 @@ fn settle_resident(core: &mut Core, model: ModelId) {
 /// time, the load starts on the last one's answer, and `current` and `residents`
 /// move with them.
 pub(crate) fn start_swap(core: &mut Core, head: ModelId, now: Instant, effects: &mut Vec<Effect>) {
-    // R1.8 / S1: the worker places the head before the swap opens its load, so the
-    // load starts on the placement the router picked and the line it says names
-    // that placement. `waiting_before` is rule T6's list - empty for the head of
-    // the queue, whose own turn is the first, and the list T14's load beside has
-    // models ahead of it.
-    let waiting = coresident::waiting_before(core, head);
-    effects.extend(choice::place(core, head, &waiting));
+    // R1.8 / S1 with co-resident on: the worker places the head before the swap
+    // opens its load, so the load starts on the placement the router picked and
+    // the line it says names that placement. `waiting_before` is rule T6's list -
+    // empty for the head of the queue, whose own turn is the first, and the list
+    // T14's load beside has models ahead of it.
+    //
+    // With co-resident off the worker never places (T13 step 7,
+    // `serve/router.py` L1365-1373): a placed model loads through `Service.load`,
+    // which stands on `placements[0]` when nothing is active
+    // (`serve/service.py` L725-726; the review's item 6) - the model's first
+    // placement, with no pick made for it.
+    if core.config.co_resident {
+        let waiting = coresident::waiting_before(core, head);
+        effects.extend(choice::place(core, head, &waiting));
+    } else if let Some(first) = core
+        .models
+        .get(&head)
+        .filter(|entry| entry.active.is_none())
+        .and_then(|entry| entry.placements.first().copied())
+    {
+        effects.extend(crate::placements::use_placement(core, head, first));
+    }
     // The olds (S5). With co-resident off at most one model is resident at a time
     // (T12), so the old is `current`; with co-resident on it is every non-hold
     // resident that conflicts with the head, in residents order, which the worker
@@ -728,7 +731,14 @@ pub(crate) fn start_swap(core: &mut Core, head: ModelId, now: Instant, effects: 
     // 5d). A load beside (T14) reaches here with a head that conflicts with no
     // resident, so its list is empty and the swap opens on the load itself.
     let olds: Vec<ModelId> = if core.config.co_resident {
+        // S5: a head is never its own old. The restart of a resident whose engine
+        // died (round 2's item 1) reaches here with the head itself resident, and
+        // an old that is the head would open an ending on an engine the core has
+        // already lost - the swap with no olds the restart is.
         coresident::olds(core, head)
+            .into_iter()
+            .filter(|old| *old != head)
+            .collect()
     } else {
         match core.current {
             Some(current) if current != head => vec![current],

@@ -145,10 +145,18 @@ fn a_head_with_nowhere_to_load_is_refused_at_once() {
 
 /// Python: adapted: rule R1.8 / S1 - the worker places the head before the swap
 /// opens its load, so the load starts on the placement the router picked and the
-/// line it says names that placement.
+/// line it says names that placement. This is the co-resident worker: with
+/// co-resident off the worker never places (`serve/router.py` L1365-1373, the
+/// review's item 6) and the load stands on `placements[0]` instead
+/// (`serve/service.py` L725-726), which
+/// `failure_paths::a_placed_model_swaps_in_on_its_first_placement_when_coresident_is_off`
+/// pins.
 #[test]
 fn the_swap_places_the_head_before_it_opens_its_load() {
-    let mut driver = Driver::new(Config::default());
+    let mut driver = Driver::new(Config {
+        co_resident: true,
+        ..Config::default()
+    });
     let (c, _replica, placements) = placed(&mut driver, "C", &[&[0], &[1]]);
     sample(&mut driver, &[(0, FREE_MIB, &[]), (1, FREE_MIB, &[])]);
     let mark = driver.mark();
@@ -207,10 +215,15 @@ fn a_loads_answer_moves_the_pointer_ends_the_pick_and_remembers_the_need() {
 /// Python: adapted: rule F11 / R1.9 - a stop drops every pick: the queued turns
 /// are over, so no choice may outlive them (`serve/router.py` L767-768). The rest
 /// of the stop - the holds released, the queued turns failed, the queue cleared,
-/// the engines stopped - is task 5e's.
+/// the engines stopped - is task 5e's. The pick is the co-resident worker's: with
+/// co-resident off the worker never places (the review's item 6), so no pick is
+/// made for the head to drop.
 #[test]
 fn a_stop_drops_every_pick() {
-    let mut driver = Driver::new(Config::default());
+    let mut driver = Driver::new(Config {
+        co_resident: true,
+        ..Config::default()
+    });
     let (c, _replica, _placements) = placed(&mut driver, "C", &[&[0], &[1]]);
     sample(&mut driver, &[(0, FREE_MIB, &[]), (1, FREE_MIB, &[])]);
     // The join queues C and the worker places it and opens its load, so the pick
