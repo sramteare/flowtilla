@@ -309,6 +309,14 @@ behind a safe interface (no unsafe, FFI or asm spreading into router or API code
 time (generic, never tuned to this machine); unit tests, fuzzing and miri where it applies, with the safety
 assumptions written down; its own review for memory safety and timing; a benchmark records the gain (not a gate).
 
+Shared-machine safety (2026-12-07, after the 08:08 OOM): every build and test run on this machine shares RAM with
+the live :8000 router, whose engines Basalt marks as the preferred OOM victims (oom_score_adj 1000). So test work
+runs at the same score (`choom -n 1000 --`, which `tools/check.sh` applies to its cargo calls and ocrun to every
+opencode run), and any run of mutated code (cargo-mutants, plant scripts, new fuzz seeds) also runs under a memory
+cap, `systemd-run --user --scope -p MemoryMax=<N>G -p MemorySwapMax=0`, with N derived from MemAvailable at run time
+(never a fixed number). A time bound is not a memory bound: an uncapped mutants run grew a test to 221 GB and took
+both router engines down.
+
 Who writes code: opencode on the local models by default. When the same item fails twice (two fix rounds that do not
 converge, or the model keeps misreading the brief), Claude may write that item itself, low-level modules included,
 scoped to the failing item; tests first and proven to fail, the same reviews and the diff read before commit still
