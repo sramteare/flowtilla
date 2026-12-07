@@ -219,9 +219,20 @@ pub struct ConfigFile {
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct LaunchOptions {
-    /// The model's engine words (`ModelEntry::argv`), which are today's
-    /// `LaunchSpec::flags`.
+    /// The ROUTER's entry words (`ModelEntry::argv`: `--alias`, `--gpu`,
+    /// `--gpu-share`, `--max-running`, the sampling defaults). They never go on
+    /// a child engine's command line: vLLM and llama-server exit on words they
+    /// do not know (LB1 review, HIGH). The engine's own words are
+    /// [`LaunchOptions::engine_words`].
     pub flags: Vec<String>,
+    /// The model's own engine words (`ModelEntry::shared_words` then
+    /// `ModelEntry::own_words`: ctx-size, mmproj, ...), which a profile-driven
+    /// launch appends to the child's argv.
+    ///
+    /// Python: the order is `serve/config.py`'s — the kept shared engine words
+    /// then the entry's own (`kept + entry.own_words`, `model_settings`; the
+    /// `ModelEntry` is built `s_words, own_words`).
+    pub engine_words: Vec<String>,
     /// The `--gpu-mode` the entry gave, `None` when it gave none or when its
     /// `placements` give the cards themselves.
     pub gpu_mode: Option<String>,
@@ -749,6 +760,12 @@ fn resolve_model(
         name: model_name(&entry),
         launch: LaunchOptions {
             flags: entry.argv.clone(),
+            engine_words: entry
+                .shared_words
+                .iter()
+                .chain(entry.own_words.iter())
+                .cloned()
+                .collect(),
             gpu_mode: flag_value(&entry.argv, "--gpu-mode").map(str::to_string),
             shares: gpu_shares(&entry.argv),
             vision: flag_value(&entry.argv, "--vision").map(str::to_string),
