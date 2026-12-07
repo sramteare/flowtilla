@@ -63,3 +63,4 @@ LOW review findings that did not block a commit. Newest first.
 - integration-todo: `Capabilities::can_unload` has no Core home; holds/booking.rs:665-669 reads `ReplicaState::Stuck` as its proxy; add a capability field on Replica — LOW
 - integration-todo: the single-model half of F10 /v1/unload (Python keeps the model resident, clears `active` only) has no Core path (no multi flag); tests/placements.rs:399 `emulate_single_unload` still moves state by hand — LOW
 - integration-todo: flowtilla-server routes/chat.rs:617 `prompt_of` is a placeholder for the chat template (phase 2, Basalt adapter) — LOW
+- flaky: actor_pid::a_reused_holder_pid_counts_as_an_exit failed once in a full workspace run (11:46, after the A4 merge), then passed 6 runs alone and 3 full runs. Likely a timing assumption around the 50 ms holder beat under load; make it drive time explicitly (MEDIUM: a flaky gate).

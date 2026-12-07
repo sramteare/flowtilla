@@ -82,3 +82,4 @@ p1-repeat,qwen3.8-flash-next,default,fix,~550,4,~20 (2 runs),y,0,0,0,0,0,0,y (r1
 p1-twoolds,qwen4-35b-a3b,high,fix,~370,4,~35,y,0,0,0,0,0,0,n,"two-olds wedge fixed + SwapUnloadingIdle invariant proven on the plant; gates failed only on the full disk"
 p1-a6,qwen3.8-flash-next,default,fix,~60,1,~25,y,0,0,0,0,0,0,n,"one RAM floor rule (config's, router calls it); test fails before; kept a clean plant after a non-compiling first plant"
 p1-a3,qwen3.8-flash-next,default,fix,~100,3,~15,y,0,0,0,0,0,0,n,"root cause per OOM from the kernel log; loop pass bounds; proof 221 GB -> 4 MB; measured cgroup-cap containment"
+p1-a4,qwen4-35b-a3b,high,refactor,~200,5,~20,y,0,0,0,0,0,0,n,"one may_end gate; listed every ending path with a reason; plant fails all six earlier regression tests"
