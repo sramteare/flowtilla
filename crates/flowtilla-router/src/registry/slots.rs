@@ -137,18 +137,30 @@ impl Checked {
     }
 }
 
-/// A request parked by [`Registry::await_model`](super::wait): its id, the
-/// name it waits under (re-resolved on every wake - the real name of a model
-/// whose file was not read yet can still arrive), and the instant its wait
-/// ran out.
+/// What a parked request waits under: the requested name (the Python's
+/// `Registry.wait` key, re-resolved on every wake - the real name of a model
+/// whose file was not read yet can still arrive), or the reserved `ModelId`
+/// the actor's gate holds a `Join` under (ids are reserved when the registry
+/// is made, so an id names at most one slot, forever).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum WaitKey {
+    /// The name the request asked for.
+    Name(String),
+    /// The model id the request's command named.
+    Model(ModelId),
+}
+
+/// A request parked by [`Registry::await_model`](super::wait) or
+/// [`Registry::await_model_id`]: its id, what it waits under, and the instant
+/// its wait ran out.
 ///
 /// Python: a thread standing in `Registry.wait` with its `end` deadline.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Waiter {
     /// The request's turn id, which its answer names.
     pub(super) turn: TurnId,
-    /// The name the request asked for.
-    pub(super) name: String,
+    /// The name or model id the request asked for.
+    pub(super) key: WaitKey,
     /// When the wait gives up: `REGISTER_WAIT_S` after the request came
     /// (`Registry.wait`'s `end`, bound `REGISTER_WAIT_S`).
     pub(super) deadline: std::time::Instant,
@@ -428,10 +440,54 @@ impl Registry {
         }
         self.waiters.push(Waiter {
             turn,
-            name: name.to_string(),
+            key: WaitKey::Name(name.to_string()),
             deadline: now + REGISTER_WAIT_S,
         });
         Await::Held
+    }
+
+    /// Hold a request whose command names model `model` until that slot
+    /// registers, at most `REGISTER_WAIT_S`, answering like
+    /// [`Registry::await_model`] - by the slot its reserved id names, since a
+    /// `Join` reaches the actor as an id, not a name. The actor's gate stands
+    /// between the handler's command and `Core::handle` (the core only ever
+    /// sees the `Join` of a registered model); the answers it gets from here
+    /// are `Proceed` (re-send the command), the two 503s, or `Unknown` for an
+    /// id no slot carries - ids are reserved once, so one nothing carries can
+    /// never arrive and is not worth parking.
+    pub fn await_model_id(&mut self, model: ModelId, turn: TurnId, now: Instant) -> Await {
+        if let Some(answer) = self.outcome_for_model(model) {
+            return answer;
+        }
+        self.waiters.push(Waiter {
+            turn,
+            key: WaitKey::Model(model),
+            deadline: now + REGISTER_WAIT_S,
+        });
+        Await::Held
+    }
+
+    /// When the earliest parked wait runs out, `None` with nothing parked:
+    /// the beat the actor arms its timer at so a held wait is answered at its
+    /// bound with no other event (the Python's `cv.wait_for` timeout).
+    #[must_use]
+    pub fn next_wait_deadline(&self) -> Option<Instant> {
+        self.waiters.iter().map(|waiter| waiter.deadline).min()
+    }
+
+    /// The state to read while the registration runs: the slots, the finish
+    /// and the fatal, as one value the actor publishes for the HTTP layer
+    /// (which never mutates it - the actor is the registry's only owner). The
+    /// parked waiters stay inside: an HTTP handler reads state, not requests.
+    #[must_use]
+    pub fn view(&self) -> StartupView {
+        StartupView {
+            slots: self.slots.clone(),
+            done: self.done,
+            fatal: self.fatal.clone(),
+            front: self.front,
+            waiting: self.waiters.len(),
+        }
     }
 
     /// The first model registered stands: the slot leaves `starting` with the
@@ -556,13 +612,36 @@ impl Registry {
         let mut answers = Vec::new();
         let mut kept: Vec<Waiter> = Vec::new();
         for waiter in std::mem::take(&mut self.waiters) {
-            match self.outcome_for(&waiter.name) {
+            let outcome = match &waiter.key {
+                WaitKey::Name(name) => self.outcome_for(name),
+                WaitKey::Model(model) => self.outcome_for_model(*model),
+            };
+            match outcome {
                 Some(answer) => answers.push((waiter.turn, answer)),
                 None => kept.push(waiter),
             }
         }
         self.waiters = kept;
         answers
+    }
+
+    /// The same loop body read through a model's reserved id: a slot carries
+    /// its id from the registry's making, so the id names it through the
+    /// rename `ready` does and an id no slot carries can never arrive.
+    fn outcome_for_model(&self, model: ModelId) -> Option<Await> {
+        match self.slots.iter().position(|slot| slot.model == model) {
+            Some(index) => match self.slots[index].state {
+                SlotState::Ready => Some(Await::Proceed { model }),
+                SlotState::Failed => Some(Self::refused(&self.slots[index])),
+                // A start finished over a slot still `starting` (an aborted
+                // start): the Python's loop answers it `starting` too.
+                SlotState::Starting if self.done => Some(Await::Starting {
+                    message: self.starting_text(),
+                }),
+                SlotState::Starting => None,
+            },
+            None => Some(Await::Unknown),
+        }
     }
 
     /// The loop body of `Registry.wait` without the timeout: `ready`,
@@ -596,5 +675,120 @@ impl Registry {
                 slot.error.clone().unwrap_or_default()
             ),
         }
+    }
+}
+
+/// The registry's state as one publishable value: what the routes read while
+/// the server starts - the slots and their names (name resolution, rule 12c's
+/// `Slot::answers_to`), the finish, the fatal, the front (`Router._front`)
+/// and how many requests stand waiting. The actor publishes it every time the
+/// registry moves and the HTTP layer only ever reads it, so the registry keeps
+/// its one owner (`docs/design.md` §3.1) the way the sampler's last `Hw`
+/// snapshot does (§3.4): a last value, never a lock.
+///
+/// Python: the `Router` reads `serve/router.py` L529-544 over
+/// `serve/startup.py`'s `Registry`, which the handler thread shares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartupView {
+    /// The configured slots, in the config's order (`Registry.slots`).
+    pub slots: Vec<Slot>,
+    /// Whether every slot has left `starting` (`Registry.done`).
+    pub done: bool,
+    /// The failure of the whole start (`Registry.fatal`).
+    pub fatal: Option<String>,
+    /// The first registered model's slot (`Router._front`).
+    pub front: Option<usize>,
+    /// How many requests stand waiting (the Python's blocked threads).
+    pub waiting: usize,
+}
+
+impl StartupView {
+    /// The slot answering to `name` (`Registry.slot_for`): the route's lookup
+    /// from a name to a slot - the listed name, the model file's name, or a
+    /// name the registered Service serves (rule 12c, `Slot::answers_to`).
+    #[must_use]
+    pub fn lookup(&self, name: &str) -> Option<usize> {
+        self.slots.iter().position(|slot| slot.answers_to(name))
+    }
+
+    /// The model the name resolves to (`Router.service_for` through
+    /// `Registry.slot_for`): a slot of any state answers with its reserved id;
+    /// a name nothing answers to with `None` - the caller's 404.
+    #[must_use]
+    pub fn model_of(&self, name: &str) -> Option<ModelId> {
+        self.lookup(name).map(|index| self.slots[index].model)
+    }
+
+    /// Whether the start is still registering (rule 12c, `Router.registering`).
+    #[must_use]
+    pub fn registering(&self) -> bool {
+        !self.done
+    }
+
+    /// Whether every slot has left `starting` (`Registry.done`).
+    #[must_use]
+    pub fn done(&self) -> bool {
+        self.done
+    }
+
+    /// The failure of the whole start, if there was one (`Registry.fatal`).
+    #[must_use]
+    pub fn fatal(&self) -> Option<&str> {
+        self.fatal.as_deref()
+    }
+
+    /// The text the start-up 503 carries (rule 12c, `Router.starting_text`).
+    #[must_use]
+    pub fn starting_text(&self) -> String {
+        let checked = self
+            .slots
+            .iter()
+            .filter(|slot| slot.state != SlotState::Starting)
+            .count();
+        format!(
+            "the server is starting: {checked} of {} models checked; try again shortly",
+            self.slots.len()
+        )
+    }
+
+    /// The model the routes that need a model show (rule 12c, `Router.front`
+    /// and `Router.shown`): the first registered model, or `None` - what the
+    /// HTTP layer answers the start-up 503 with, the text of
+    /// [`StartupView::starting_text`] and the `Retry-After` (rule R5.1:
+    /// `shown()` runs first, 503 + Retry-After while starting).
+    #[must_use]
+    pub fn shown(&self) -> Option<ModelId> {
+        self.front.map(|index| self.slots[index].model)
+    }
+
+    /// The first round of the Python's `Registry.wait` loop over this
+    /// published state: the answer the name has now, or [`Await::Held`] for
+    /// the reader to wait out on the wake-up, bounded by `REGISTER_WAIT_S`
+    /// (`crates/flowtilla-server/src/routes`). The same decision as the
+    /// owner's `outcome_for`: a reader never parks a request in the owner's
+    /// registry, it re-looks when the published value moves.
+    #[must_use]
+    pub fn outcome_of(&self, name: &str) -> Await {
+        match self.lookup(name) {
+            Some(index) => match self.slots[index].state {
+                SlotState::Ready => Some(Await::Proceed {
+                    model: self.slots[index].model,
+                }),
+                SlotState::Failed => Some(Await::Failed {
+                    message: format!(
+                        "{} did not start: {}",
+                        self.slots[index].name,
+                        self.slots[index].error.clone().unwrap_or_default()
+                    ),
+                }),
+                SlotState::Starting if self.done => Some(Await::Starting {
+                    message: self.starting_text(),
+                }),
+                SlotState::Starting => None,
+            },
+            None if self.done => Some(Await::Unknown),
+            None => None,
+        }
+        .unwrap_or(Await::Held)
     }
 }

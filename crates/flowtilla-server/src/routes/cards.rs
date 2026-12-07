@@ -77,7 +77,7 @@ async fn cards_state(shared: &Shared) -> Response {
         | Reply::Released { .. }
         | Reply::Slept { .. }
         | Reply::Slots(_)
-        | Reply::Metrics
+        | Reply::Metrics(_)
         | Reply::Stopped
         | Reply::Error { .. } => confused_reply("card view", &reply),
     }
@@ -138,7 +138,7 @@ pub(crate) async fn cards_post(State(shared): State<Shared>, req: Request) -> Re
         | Reply::Slept { .. }
         | Reply::Cards(_)
         | Reply::Slots(_)
-        | Reply::Metrics
+        | Reply::Metrics(_)
         | Reply::Stopped => confused_reply("card release", &reply),
     }
 }
@@ -226,7 +226,7 @@ async fn reserve_cards(
         | Reply::Slept { .. }
         | Reply::Cards(_)
         | Reply::Slots(_)
-        | Reply::Metrics
+        | Reply::Metrics(_)
         | Reply::Stopped => confused_reply("card reserve", &reply),
     }
 }

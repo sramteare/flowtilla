@@ -11,9 +11,11 @@
 //! `Reply::Slots` effect; the row's `id`, `is_processing`, `model` and `state`
 //! are the engine's own rows the actor fetches from the replica (R5.4), so the
 //! tags the core answers - `resident`, `cards`, `gpu_mode` - are what these
-//! tests read. The `shown()` 503 + Retry-After at start-up is 12c/6b's, and the
-//! `/metrics` statuses the page reads are deferred to 6b: `Reply::Metrics`
-//! carries no payload and the load percent is the engine's own (12d).
+//! tests read. The `shown()` 503 + Retry-After at start-up is the start-up
+//! registry's (task 12c/6b), answered by the HTTP layer before the core is
+//! reached. `Reply::Metrics` carries one [`flowtilla_router::core::types::ModelStatus`]
+//! per registered model - the status words the page reads (F3); the load
+//! percent stays the engine session's own measure (12d).
 
 #![allow(
     clippy::doc_markdown,
@@ -28,10 +30,11 @@ use std::collections::BTreeSet;
 
 use flowtilla_config::placements::GpuMode;
 use flowtilla_hw::hardware::{CardReading, Snapshot};
+use flowtilla_router::bounds::OP_DEADLINE;
 use flowtilla_router::core::state::{Config, Model, Placement, Replica};
 use flowtilla_router::core::types::{
-    Card, CardRow, Cards, Effect, Event, Hold, HoldId, HoldState, ModelId, Need, PlacementId, ReplicaId, ReplicaState,
-    Reply, SlotTarget, Views,
+    Card, CardRow, Cards, Effect, Event, Generation, Hold, HoldId, HoldState, LoadKind, ModelId, ModelStatus,
+    ModelValue, Need, Op, OpKind, PlacementId, ReplicaId, ReplicaState, Reply, SlotTarget, Views,
 };
 use flowtilla_router::driver::Driver;
 
@@ -551,4 +554,207 @@ fn the_get_shows_every_card_with_its_residents_and_free_vram() {
     let of = |card: Card| -> CardRow { rows.iter().find(|row| row.card == card).expect("every card").clone() };
     assert_eq!(of(0).residents, vec!["D".to_string()]);
     assert_eq!(of(1).residents, Vec::<String>::new());
+}
+
+// ---------------------------------------------------------------- /metrics ----
+
+/// One engine of `model` standing in `state` (F3, R3.1, R3.3): the row the
+/// `/metrics` read reports comes from wherever this engine stands.
+fn replica_in_state(driver: &mut Driver, model: ModelId, state: ReplicaState) -> ReplicaId {
+    let replica = driver.core().next_replica();
+    driver.core_mut().replicas.insert(
+        replica,
+        Replica {
+            model,
+            state,
+            ram_need: Need::Unmeasured,
+            size_bytes: None,
+            cards: None,
+        },
+    );
+    replica
+}
+
+/// A `GET /metrics` (F3): the core's one row per registered model, in the
+/// books' order.
+fn metrics(driver: &mut Driver) -> Vec<ModelStatus> {
+    let effects = driver.step(Event::Views(Views::Metrics));
+    match effects.as_slice() {
+        [Effect::Reply(Reply::Metrics(rows))] => rows.clone(),
+        other => panic!("the core did not answer the metrics read with one Metrics reply: {other:?}"),
+    }
+}
+
+/// The metrics rows as `(name, value word, error, parked_mib)` - the four the
+/// page reads; the load percent is the engine session's (12d), so it stays
+/// `None` here and is not read.
+fn metric_rows(driver: &mut Driver) -> Vec<(String, &'static str, Option<String>, Option<u64>)> {
+    metrics(driver)
+        .into_iter()
+        .map(|row| (row.name, row.value.as_str(), row.error, row.parked_mib))
+        .collect()
+}
+
+/// Python: tests/test_router.py::Page::test_the_page_posts_routes_and_reads_values_the_server_has
+/// (adapted to the core read: the state word a loaded model carries; the HTTP
+/// round trip that posts the load/unload routes and re-reads `/metrics` is the
+/// server test of the same name).
+#[test]
+fn a_loaded_model_reads_loaded() {
+    let mut driver = driver_off();
+    let model = loaded(&mut driver, "A", cards(&[0]));
+    let rows = metrics(&mut driver);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].name, "A");
+    assert_eq!(rows[0].value, ModelValue::Loaded);
+    assert_eq!(rows[0].error, None);
+    assert_eq!(rows[0].parked_mib, None);
+    // F3: the load percent is the engine session's own measure (12d), so the
+    // core read answers none.
+    assert_eq!(rows[0].progress_percent, None);
+    // the resident stands; the row names it and nothing else.
+    assert_eq!(driver.core().residents, vec![model]);
+}
+
+/// Python: tests/test_router.py::Page::test_the_page_posts_routes_and_reads_values_the_server_has
+/// (adapted: the `unloaded` a cold replica reads; the same test's unload turns
+/// a loaded model into this row).
+#[test]
+fn a_model_with_a_cold_replica_reads_unloaded() {
+    let mut driver = driver_off();
+    let model = driver.core().next_model();
+    let replica = cold_replica(&mut driver, model, None);
+    register_model(&mut driver, model, "A", vec![replica], false, Vec::new(), None);
+    assert_eq!(
+        metric_rows(&mut driver),
+        vec![("A".to_string(), "unloaded", None, None)]
+    );
+}
+
+/// Python: tests/test_router.py::Page - the `failed` state F3 keeps beside the
+/// last load error: the row says `failed` and carries the reason, and the
+/// `unloaded` word comes back once the error is gone (a later load cleared it).
+#[test]
+fn a_failed_model_reads_failed_with_its_error() {
+    let mut driver = driver_off();
+    let model = driver.core().next_model();
+    let replica = cold_replica(&mut driver, model, None);
+    register_model(&mut driver, model, "A", vec![replica], false, Vec::new(), None);
+    driver
+        .core_mut()
+        .errors
+        .insert(model, "the weights were corrupt".to_string());
+    assert_eq!(
+        metric_rows(&mut driver),
+        vec![(
+            "A".to_string(),
+            "failed",
+            Some("the weights were corrupt".to_string()),
+            None
+        )]
+    );
+    // F3: a resident engine outlives the error - the row says `loaded` and the
+    // error no longer travels with it.
+    driver.core_mut().replicas.get_mut(&replica).expect("the replica").state = ReplicaState::Resident {
+        placement: None,
+        generation: Generation(1),
+        pid: Some(500),
+        draining: None,
+        drain_deadline: None,
+    };
+    assert_eq!(metric_rows(&mut driver), vec![("A".to_string(), "loaded", None, None)]);
+}
+
+/// Python: tests/test_router.py::Page - the `loading` word (T13): a load under
+/// way reads loading, not unloaded.
+#[test]
+fn a_loading_model_reads_loading() {
+    let mut driver = driver_off();
+    let model = driver.core().next_model();
+    let op = driver.core().next_op();
+    let replica = replica_in_state(
+        &mut driver,
+        model,
+        ReplicaState::Loading {
+            op,
+            placement: None,
+            generation: Generation(1),
+            pid: None,
+            kind: LoadKind::Weights,
+        },
+    );
+    let now = driver.now();
+    driver.core_mut().ops.insert(
+        op,
+        Op {
+            target: replica,
+            kind: OpKind::Load,
+            deadline: now + OP_DEADLINE,
+        },
+    );
+    register_model(&mut driver, model, "A", vec![replica], false, Vec::new(), None);
+    assert_eq!(metric_rows(&mut driver), vec![("A".to_string(), "loading", None, None)]);
+}
+
+/// Python: tests/test_router.py::Page + rule R3.2 - a model asleep in the
+/// cache reads `parked` and its row carries the held MiB.
+#[test]
+fn a_parked_model_reads_parked_with_its_held_ram() {
+    let mut driver = driver_off();
+    let model = driver.core().next_model();
+    let replica = replica_in_state(
+        &mut driver,
+        model,
+        ReplicaState::Parked {
+            placement: None,
+            generation: Generation(1),
+            held_mib: 6_400,
+        },
+    );
+    register_model(&mut driver, model, "A", vec![replica], false, Vec::new(), None);
+    assert_eq!(
+        metric_rows(&mut driver),
+        vec![("A".to_string(), "parked", None, Some(6_400))]
+    );
+}
+
+/// Python: tests/test_router.py::Page + rules F10/E2 - a model asleep outside
+/// the cache reads `asleep` with its held MiB; a park in flight still reads
+/// `loaded` (S7: the engine is resident until the park ends).
+#[test]
+fn an_asleep_model_reads_asleep_and_a_park_in_flight_reads_loaded() {
+    let mut driver = driver_off();
+    let model = driver.core().next_model();
+    let replica = replica_in_state(
+        &mut driver,
+        model,
+        ReplicaState::Asleep {
+            external: false,
+            placement: None,
+            generation: Generation(1),
+            held_mib: 5_120,
+        },
+    );
+    register_model(&mut driver, model, "A", vec![replica], false, Vec::new(), None);
+    assert_eq!(
+        metric_rows(&mut driver),
+        vec![("A".to_string(), "asleep", None, Some(5_120))]
+    );
+    let generation = Generation(2);
+    let park = driver.core().next_op();
+    let now = driver.now();
+    driver.core_mut().ops.insert(
+        park,
+        Op {
+            target: replica,
+            kind: OpKind::Park,
+            deadline: now + OP_DEADLINE,
+        },
+    );
+    driver.core_mut().replicas.get_mut(&replica).expect("the replica").state = ReplicaState::Parking {
+        op: park,
+        placement: None,
+        generation,
+    };
+    assert_eq!(metric_rows(&mut driver), vec![("A".to_string(), "loaded", None, None)]);
 }

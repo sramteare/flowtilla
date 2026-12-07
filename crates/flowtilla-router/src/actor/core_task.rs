@@ -33,13 +33,14 @@ use tokio::time::{sleep, timeout, Instant as TokioInstant};
 use crate::actor::backend::{
     map_engine_error, map_park_outcome, op_overrun, BoxedFuture, CatchPanic, Hooks, ReplicaBackend,
 };
-use crate::actor::channel::{Msg, ReplyOwner};
+use crate::actor::channel::{Msg, RegCmd, ReplyOwner};
 use crate::bounds::{MACHINE_READ_WAIT, OP_DEADLINE, OP_DRAIN_WAIT, PERSIST_WAIT};
-use crate::core::state::Core;
+use crate::core::state::{Core, Model};
 use crate::core::transitions::replica_generation;
 use crate::core::types::{
-    Effect, Event, Generation, HoldId, OpId, OpKind, OpResult, Outcome, ReplicaId, ReplicaState, Reply, TurnId,
+    Effect, Event, Generation, HoldId, ModelId, OpId, OpKind, OpResult, Outcome, ReplicaId, ReplicaState, Reply, TurnId,
 };
+use crate::registry::{Await, Registry, StartupView};
 
 /// What one select iteration took in, resolved to a decision the loop makes
 /// without holding the channel borrows.
@@ -54,6 +55,8 @@ enum Inbox {
     EffectTask(Option<Result<Event, JoinError>>),
     /// The core's next deadline (`Event::Tick`), or the stop drain's bound.
     Timer,
+    /// A registration report on the registry channel (rule 12c).
+    Reg(Option<RegCmd>),
 }
 
 /// The actor's clock. The core measures time in [`std::time::Instant`], but the
@@ -132,6 +135,29 @@ pub(crate) struct Actor {
     pub drain_at: Option<Instant>,
     /// The `Core` hand-off for `stop()`: published with the actor's last act.
     pub stopped_tx: watch::Sender<Option<Arc<Core>>>,
+    /// The start-up registry (rule 12c), owned by this task like every other
+    /// router state (`docs/design.md` §3.1) - and deliberately not a `Core`
+    /// field: registration is no `Event` (`core::dispatch` is the only match
+    /// on one, and there is nothing to dispatch here), and a waiter is a reply
+    /// channel, which the pure core never holds. `None` for a router started
+    /// without the start-up registry (`Router::spawn`), which then behaves
+    /// exactly as before the wiring.
+    pub registry: Option<Registry>,
+    /// The registration pass's reports, unbounded (`docs/design.md` §3.3: a
+    /// reporter never blocks).
+    pub reg_rx: mpsc::UnboundedReceiver<RegCmd>,
+    /// The registry's last state for the HTTP layer to read: the slots and
+    /// their names (the routes' name resolution), the front and the finish
+    /// (the start-up 503). A last value, never a lock - the same shape as the
+    /// sampler's `Hw` snapshot (§3.4), the actor the one writer. Requests for
+    /// a model not registered yet wait on this wake-up, bounded by
+    /// `REGISTER_WAIT_S`, in `crates/flowtilla-server/src/routes`.
+    pub startup_tx: Option<watch::Sender<StartupView>>,
+    /// The commands standing in the registry, keyed by their turn: a held
+    /// `Join` or `Load` with its reply channel, re-sent whole when its model
+    /// registers and answered with its 503 when the wait runs out (rule 12c,
+    /// the handler thread blocked in `Registry.wait`).
+    pub reg_waiting: BTreeMap<TurnId, Msg>,
 }
 
 impl Actor {
@@ -150,7 +176,7 @@ impl Actor {
                 break;
             }
             let draining = self.draining;
-            let at = if draining {
+            let core_at = if draining {
                 self.drain_at
             } else {
                 // A deadline the core armed in the past while its queue went
@@ -166,12 +192,24 @@ impl Actor {
                     deadline => deadline,
                 }
             };
+            // The earliest held registration wait is a deadline of this loop
+            // too, next to the core's: the wait is bounded (rule 12c, the
+            // Python's `cv.wait_for(REGISTER_WAIT_S)`) and nothing else wakes
+            // for it.
+            let reg_at = (!draining)
+                .then(|| self.registry.as_ref().and_then(Registry::next_wait_deadline))
+                .flatten();
+            let at = match (core_at, reg_at) {
+                (Some(core_at), Some(reg_at)) => Some(core_at.min(reg_at)),
+                (core_at, reg_at) => core_at.or(reg_at),
+            };
             // The tokio wait to the armed instant, or a park where there is
             // none; the two `select` guards keep exactly one timer branch live.
             let remaining = at.map_or(Duration::MAX, |deadline| self.clock.until(deadline));
             let inbox = {
                 let Self {
                     report_rx,
+                    reg_rx,
                     cmd_rx,
                     cmd_open,
                     op_tasks,
@@ -183,6 +221,12 @@ impl Actor {
                     // unbounded channel's: it ends something, and a flood of
                     // new work must not starve it (design.md §3.3).
                     done = op_tasks.join_next(), if !op_tasks.is_empty() => Inbox::EffectTask(done),
+                    // A registration report unblocks waiting requests, so it
+                    // is a report too: it goes ahead of the flood of new work.
+                    // The guard keeps a closed channel (every handle dropped,
+                    // which also asks for the stop) out of the select rather
+                    // than spinning on its `None`.
+                    reg = reg_rx.recv(), if !reg_rx.is_closed() => Inbox::Reg(reg),
                     msg = cmd_rx.recv(), if *cmd_open => Inbox::Work(msg),
                     () = sleep(remaining), if at.is_some() => Inbox::Timer,
                     () = std::future::pending::<()>(), if at.is_none() => Inbox::Timer,
@@ -215,7 +259,14 @@ impl Actor {
                     // The core's next deadline (design.md §4.1: "the actor's
                     // timer is the only clock").
                     self.on_event(Event::Tick, None, None);
+                    self.tick_registry();
                 }
+                // A registration report moves the registry and wakes its waits.
+                Inbox::Reg(Some(cmd)) => self.on_reg_cmd(cmd),
+                // The registration pass's sender went away with the last
+                // handle - which is the stop's own doing; nothing more reports
+                // and the published view stands as it was.
+                Inbox::Reg(None) => tracing::debug!("the registration channel ended; the start-up view stands"),
             }
         }
         self.finish().await;
@@ -250,12 +301,160 @@ impl Actor {
             }
         }
         let owner = owner.unwrap_or(ReplyOwner::None);
+        // The registry's gate stands between the handler's command and the
+        // core (rule 12c, `Router.await_model`): a `Join` or `Load` naming a
+        // model the core does not have yet never reaches `Core::handle` -
+        // the core only ever sees the `Join` of a registered model - but
+        // stands in the registry or is answered there.
+        if let Some((turn, answer)) = self.gate(&event, now) {
+            match answer {
+                Await::Held => {
+                    // design.md §3.2's rule for a turn that leaves while
+                    // something waits on it still holds: the parked `Msg`
+                    // keeps its own channel, and a `Leave` in the queue while
+                    // it stands tombstones the turn - the re-sent `Join` then
+                    // finds the tombstone and answers itself gone.
+                    self.reg_waiting.insert(turn, Msg { event, waiter, owner });
+                    return;
+                }
+                Await::Proceed { .. } => {
+                    // The slot registered while the gate looked: the command
+                    // goes on below, the core knows its model by now.
+                }
+                // The start-up 503, the refused model's reason (both
+                // `Outcome::ModelUnavailable`, `Await::reply`), or nothing at
+                // all - `Unknown`, whose closed channel the HTTP layer answers
+                // as its 404.
+                answer @ (Await::Starting { .. } | Await::Failed { .. } | Await::Unknown) => {
+                    if let Some(Effect::Reply(reply)) = answer.reply() {
+                        if let Some(tx) = waiter {
+                            let _ = tx.send(reply);
+                        }
+                    }
+                    return;
+                }
+            }
+        }
         self.router.begin(waiter, owner.turn());
         let effects = self.core.handle(event, now);
         for effect in effects {
             self.run_effect(effect, now);
         }
         self.router.end_event(&self.core, owner);
+    }
+
+    /// The model and turn a command names when the start-up registry gates
+    /// it: a request's `Join` and the `/v1/load`'s `Load` both need a
+    /// registered model (rule 12c, `await_model` on those routes); every
+    /// other command answers on its own books.
+    fn gated_model(event: &Event) -> Option<(ModelId, TurnId)> {
+        if let Event::Join(join) = event {
+            return Some((join.model, join.turn));
+        }
+        if let Event::Load(load) = event {
+            return Some((load.model, load.turn));
+        }
+        None
+    }
+
+    /// The gate's look (rule 12c): the command of a model the core has, or
+    /// a router without the registry, or a command that is not gated, goes
+    /// on untouched - `None`. Everything else runs the first round of the
+    /// Python's `Registry.wait`: the answer now, or the request parked.
+    fn gate(&mut self, event: &Event, now: Instant) -> Option<(TurnId, Await)> {
+        let (model, turn) = Self::gated_model(event)?;
+        let answer = {
+            let registry = self.registry.as_mut()?;
+            if self.core.models.contains_key(&model) {
+                return None;
+            }
+            registry.await_model_id(model, turn, now)
+        };
+        self.publish_startup();
+        Some((turn, answer))
+    }
+
+    /// One registration report: the registry moves, the first model
+    /// registered also stands in the core's books - the actor-side half of
+    /// `add_service`: `ready` hands over the Service's names, the entry's
+    /// replicas are the start-up wiring's (phase 2) - and the requests parked
+    /// on the slot get their answers (rule 12c). This is the one write to
+    /// `core.models` outside `Core::handle`: registration is no `Event` (the
+    /// core's vocabulary is frozen, and a report is not the worker's command
+    /// the queue is for), and the actor stays the state's only writer
+    /// (`docs/design.md` §3.1).
+    fn on_reg_cmd(&mut self, cmd: RegCmd) {
+        let Some(registry) = &mut self.registry else {
+            tracing::error!("a registration report arrived on a router started without the start-up registry");
+            return;
+        };
+        let answers = match cmd {
+            RegCmd::Ready { index, checked } => {
+                let name = checked.model.clone();
+                let answers = registry.ready(index, checked);
+                if let Some(slot) = registry.slots().get(index) {
+                    let model = slot.model;
+                    self.core
+                        .models
+                        .entry(model)
+                        .and_modify(|entry| entry.name.clone_from(&name))
+                        .or_insert_with(|| Model::new(name, Vec::new(), Vec::new()));
+                }
+                answers
+            }
+            RegCmd::Failed { index, why } => registry.failed(index, &why),
+            RegCmd::Finish => registry.finish(),
+            RegCmd::Abort { why } => registry.abort(&why),
+        };
+        self.publish_startup();
+        self.resolve_reg(answers);
+    }
+
+    /// The waits whose `REGISTER_WAIT_S` ran out answer with the start-up 503
+    /// (rule 12c, `Registry.tick` - the Python's condition-variable timeout),
+    /// with the core's `Tick` in the same loop step.
+    fn tick_registry(&mut self) {
+        let now = self.clock.now();
+        let answers = match self.registry.as_mut() {
+            Some(registry) => registry.tick(now),
+            None => return,
+        };
+        if !answers.is_empty() {
+            self.publish_startup();
+        }
+        self.resolve_reg(answers);
+    }
+
+    /// The answers the registry gave for the parked requests: the ones whose
+    /// model registered go on through the gate into the core, the rest are
+    /// answered on their own channels - the 503s of `Await::reply`, or, for
+    /// `Unknown`, the closed channel the HTTP layer answers as its 404.
+    fn resolve_reg(&mut self, answers: Vec<(TurnId, Await)>) {
+        for (turn, answer) in answers {
+            let Some(Msg { event, waiter, owner }) = self.reg_waiting.remove(&turn) else {
+                continue;
+            };
+            match answer {
+                Await::Proceed { .. } => self.on_event(event, waiter, Some(owner)),
+                Await::Held => {}
+                answer @ (Await::Starting { .. } | Await::Failed { .. } | Await::Unknown) => {
+                    if let Some(Effect::Reply(reply)) = answer.reply() {
+                        if let Some(tx) = waiter {
+                            let _ = tx.send(reply);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Hand the registry's state to the HTTP readers: a last value, never a
+    /// lock, the sampler's snapshot pattern with this task as the one writer
+    /// (`docs/design.md` §3.4). No reader left listening is no error.
+    fn publish_startup(&mut self) {
+        if let (Some(registry), Some(tx)) = (&self.registry, &self.startup_tx) {
+            let _ = tx.send(registry.view());
+        }
     }
 
     /// One effect of the core, run now or handed to a bounded task.
@@ -511,6 +710,11 @@ impl Actor {
         self.cmd_open = false;
         self.drain_effect_tasks().await;
         self.router.close_all();
+        // The registration waits are answered too: nobody hangs on a server
+        // that ended (design.md §3.3, "every waiter answered"). Their channels
+        // close here, which the HTTP layer answers as the 503 every gone
+        // router's command gets.
+        self.reg_waiting.clear();
         self.stop_engines().await;
         self.side_tasks.abort_all();
         while let Some(done) = self.side_tasks.join_next().await {
@@ -836,7 +1040,7 @@ impl ReplyRouter {
             | Reply::Slept { .. }
             | Reply::Cards(_)
             | Reply::Slots(_)
-            | Reply::Metrics
+            | Reply::Metrics(_)
             | Reply::Stopped => self.current.take(),
         };
         let Some(tx) = tx else {

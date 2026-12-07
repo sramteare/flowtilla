@@ -16,7 +16,7 @@ use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::actor::backend::{Hooks, ReplicaBackend};
-use crate::actor::channel::{Msg, ReplyOwner, ReplyWaiter, RouterError};
+use crate::actor::channel::{Msg, RegCmd, ReplyOwner, ReplyWaiter, RouterError};
 use crate::actor::core_task::{Actor, Clock, ReplyRouter};
 use crate::bounds::{STOP_WAIT, WORK_QUEUE_CAPACITY};
 use crate::core::state::Core;
@@ -24,6 +24,7 @@ use crate::core::types::{
     Card, Event, Generation, IdSource, Join, Load, ModelId, Preload, Release, ReplicaId, Reserve, SleepControl, TurnId,
     Unload, Views,
 };
+use crate::registry::{Checked, Registry, StartupView};
 
 /// The router's one actor: [`Router::spawn`] takes the `Core` and its backends
 /// and returns the [`RouterHandle`]; the `Core` comes back out through
@@ -45,10 +46,33 @@ impl Router {
         hardware: Option<Arc<dyn Hardware>>,
         hooks: Hooks,
     ) -> RouterHandle {
+        Self::spawn_with_registry(core, None, backends, hardware, hooks)
+    }
+
+    /// Start the actor with the start-up registry (rule 12c, task 12c's
+    /// wiring): the actor owns the registry like every other router state,
+    /// gates a `Join` or `Load` naming a model that has not registered yet
+    /// through it (bounded by `REGISTER_WAIT_S`), and publishes its state for
+    /// the HTTP layer to read - name resolution, the shown model, and the
+    /// start-up 503 all ride that published [`StartupView`].
+    ///
+    /// `None` is [`Router::spawn`]: a server without the start-up wiring
+    /// resolves names through its own config and never waits, exactly as
+    /// before the wiring.
+    #[must_use]
+    pub fn spawn_with_registry(
+        core: Core,
+        registry: Option<Registry>,
+        backends: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>>,
+        hardware: Option<Arc<dyn Hardware>>,
+        hooks: Hooks,
+    ) -> RouterHandle {
         let ids = core.ids().clone();
         let (cmd_tx, cmd_rx) = mpsc::channel(WORK_QUEUE_CAPACITY);
         let (report_tx, report_rx) = mpsc::unbounded_channel();
+        let (reg_tx, reg_rx) = mpsc::unbounded_channel();
         let (stopped_tx, stopped) = watch::channel(None);
+        let startup = registry.as_ref().map(|registry| watch::channel(registry.view()));
         let alive = Arc::new(AliveGuard {
             report_tx: report_tx.clone(),
         });
@@ -68,6 +92,10 @@ impl Router {
             draining: false,
             drain_at: None,
             stopped_tx,
+            registry,
+            reg_rx,
+            startup_tx: startup.as_ref().map(|(tx, _rx)| tx.clone()),
+            reg_waiting: BTreeMap::new(),
         };
         tokio::spawn(actor.run());
         RouterHandle {
@@ -76,7 +104,65 @@ impl Router {
             ids,
             alive,
             stopped,
+            registry_ctl: RegistryCtl { tx: reg_tx },
+            startup: startup.map(|(_tx, rx)| rx),
         }
+    }
+}
+
+/// The registration pass's report seam to the actor (`RouterHandle::registry`):
+/// which slot's checks passed and its Service's names, which failed and why,
+/// and when the whole start ends or gives up (rule 12c - the Python calls
+/// `Registry.ready`/`failed`/`finish`/`abort` from its registration pass;
+/// here the pass is outside the loop, the way an op's engine call is, and
+/// reports in on the actor's own unbounded channel, which never blocks and
+/// never answers busy (§3.3).
+#[derive(Clone)]
+pub struct RegistryCtl {
+    tx: mpsc::UnboundedSender<RegCmd>,
+}
+
+impl RegistryCtl {
+    /// The slot's checks passed: the model registers under the Service's
+    /// names and the requests waiting for it go on (rule 12c, `add_service`
+    /// -> `Registry.ready`).
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Closed`] once the actor has ended.
+    pub fn ready(&self, index: usize, checked: Checked) -> Result<(), RouterError> {
+        self.send(RegCmd::Ready { index, checked })
+    }
+
+    /// The slot's checks failed: the model is refused alone (rule 12c).
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Closed`] once the actor has ended.
+    pub fn failed(&self, index: usize, why: impl Into<String>) -> Result<(), RouterError> {
+        self.send(RegCmd::Failed { index, why: why.into() })
+    }
+
+    /// Every slot has left `starting` (rule 12c, `Registry.finish`).
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Closed`] once the actor has ended.
+    pub fn finish(&self) -> Result<(), RouterError> {
+        self.send(RegCmd::Finish)
+    }
+
+    /// A failure of the whole start (rule 12c, `Registry.abort`).
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Closed`] once the actor has ended.
+    pub fn abort(&self, why: impl Into<String>) -> Result<(), RouterError> {
+        self.send(RegCmd::Abort { why: why.into() })
+    }
+
+    fn send(&self, cmd: RegCmd) -> Result<(), RouterError> {
+        self.tx.send(cmd).map_err(|_| RouterError::Closed)
     }
 }
 
@@ -105,6 +191,13 @@ pub struct RouterHandle {
     #[allow(dead_code)]
     alive: Arc<AliveGuard>,
     stopped: watch::Receiver<Option<Arc<Core>>>,
+    /// The registration pass's seam to the actor (rule 12c); inert on a
+    /// router started without the registry, whose actor says so in the log.
+    registry_ctl: RegistryCtl,
+    /// The registry's last published state; `None` on a router started
+    /// without the registry, whose server resolves names through its own
+    /// config as before the wiring.
+    startup: Option<watch::Receiver<StartupView>>,
 }
 
 impl RouterHandle {
@@ -115,6 +208,24 @@ impl RouterHandle {
     #[must_use]
     pub fn ids(&self) -> IdSource {
         self.ids.clone()
+    }
+
+    /// The registration pass's report seam (rule 12c): see [`RegistryCtl`].
+    /// Cheap to clone; a router started without the registry still answers
+    /// sends with `Ok` (the report channel is open) but logs them as stray.
+    #[must_use]
+    pub fn registry(&self) -> RegistryCtl {
+        self.registry_ctl.clone()
+    }
+
+    /// The start-up registry's last published state (rule 12c): the routes
+    /// read this value to resolve a name, to decide what they show, and to
+    /// answer the start-up 503; a request for a model not registered yet
+    /// waits on its wake-up, bounded by `REGISTER_WAIT_S`. `None` for a router
+    /// started without the registry ([`Router::spawn`]).
+    #[must_use]
+    pub fn startup(&self) -> Option<watch::Receiver<StartupView>> {
+        self.startup.clone()
     }
 
     /// A request takes its turn (T2, design.md §3.2): the handler drew `turn`

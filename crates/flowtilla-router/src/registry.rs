@@ -11,11 +11,18 @@
 //! starting. Name resolution - the requested name to a `ModelId` - is the
 //! slot's own rule ([`Slot::answers_to`]).
 //!
-//! The registry is pure state beside the `Core`, like everything else the
-//! actor owns: no threads and no clock of its own - waits stand parked and are
-//! answered by a registration or by [`Registry::tick`] with the actor's `now`,
-//! and the core only ever sees the `Join` of a model that is registered
-//! (`crate::schedule::on_join` holds the same boundary).
+//! The registry is pure state the actor owns - not a `Core` field: the core
+//! only ever sees the `Join` of a registered model
+//! (`crate::schedule::on_join` holds the same boundary), the parked requests
+//! are reply channels, which the pure core must never see, and the wait is a
+//! pre-core admission the core has no event for. The actor task is the one
+//! owner (`docs/design.md` §3.1): it drives the registration, gates a `Join`
+//! or `Load` for a slot that has not registered through
+//! [`Registry::await_model_id`] - held at most `REGISTER_WAIT_S`, answered by
+//! a registration or by [`Registry::tick`] with the actor's `now` - and
+//! publishes a [`StartupView`] of the state for the HTTP layer to read,
+//! name-resolution and the start-up 503 included, the way the core keeps the
+//! sampler's last `Hw` snapshot. No threads and no clock of its own.
 //!
 //! The file split (past the 400-line mark, like `crate::schedule`): this root
 //! keeps the `Core` handlers the dispatch calls and the re-exports;
@@ -37,7 +44,9 @@ mod slots;
 mod wait;
 
 pub use checks::{start_load_failure, Pass, StartLoad};
-pub use slots::{Checked, FailedModel, ModelRow, Registry, Slot, SlotEntry, SlotState, StartupFrame, StartupStatus};
+pub use slots::{
+    Checked, FailedModel, ModelRow, Registry, Slot, SlotEntry, SlotState, StartupFrame, StartupStatus, StartupView,
+};
 pub use wait::Await;
 
 /// An engine was spawned: the replica's pid tree joins the books and the model's

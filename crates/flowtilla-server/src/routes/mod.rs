@@ -20,12 +20,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::Request;
-use axum::http::StatusCode;
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::Router;
 use flowtilla_router::actor::RouterHandle;
+use flowtilla_router::bounds::{REGISTER_WAIT_S, RETRY_AFTER_S};
 use flowtilla_router::core::types::ModelId;
+use flowtilla_router::registry::{Await, StartupView};
+use tokio::sync::watch;
 
 mod body;
 mod cards;
@@ -92,6 +95,13 @@ impl Default for ServerConfig {
 pub(crate) struct Shared {
     handle: RouterHandle,
     cfg: Arc<ServerConfig>,
+    /// The start-up registry's last published state, taken from the handle
+    /// (`RouterHandle::startup`): the name resolution, the shown model and
+    /// the start-up 503 read it, and a request for a model not registered
+    /// yet waits on its wake-up ([`await_name`]). `None` for a router started
+    /// without the start-up wiring (`Router::spawn`): its routes resolve
+    /// names through their own config and answer as before the wiring.
+    startup: Option<watch::Receiver<StartupView>>,
 }
 
 /// The app: every route task 6b-1 owns (`docs/plan.md` §6). A GET on a POST
@@ -99,9 +109,11 @@ pub(crate) struct Shared {
 /// `POST_ONLY_PATHS` body; unknown paths answer 404 `{"error": {"message":
 /// "not found"}}` like the Python's default.
 pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
+    let startup = handle.startup();
     let shared = Shared {
         handle,
         cfg: Arc::new(cfg),
+        startup,
     };
     Router::new()
         .route("/health", get(status::health))
@@ -109,6 +121,7 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
         .route("/v1/models", get(status::models))
         .route("/models", get(status::models))
         .route("/slots", get(status::slots))
+        .route("/metrics", get(status::metrics))
         .route("/v1/cards", get(cards::cards_get).post(cards::cards_post))
         .route("/sleep", post(control::sleep_route))
         .route("/wake", post(control::wake_route))
@@ -139,10 +152,138 @@ async fn fallback(req: Request) -> Response {
     body::json_response(StatusCode::NOT_FOUND, &body::msg_body("not found"))
 }
 
-/// The model a route with no `model` names: `Router.shown()` runs current -
-/// a page state the `/metrics` view carries (task 6b-2); until it lands the
-/// first configured model stands, as `Router.shown` falls back to it with
-/// nothing current (`serve/router.py` 534-540, `views::shown`).
-pub(crate) fn shown_model(cfg: &ServerConfig) -> Option<ModelId> {
-    cfg.models.first().map(|(id, _name)| *id)
+/// The model a route with no `model` names: `Router.shown()` runs current.
+/// With the start-up registry wired this is the registry's front (the first
+/// registered model); while the registration runs and nothing is registered
+/// yet it is `None`, and the route that needs a model answers the start-up 503
+/// with `Retry-After` (rule R5.1, `shown()` first). Without the registry the
+/// first configured model stands, as before the wiring.
+pub(crate) fn shown_model(shared: &Shared) -> Option<ModelId> {
+    match &shared.startup {
+        Some(startup) => startup.borrow().shown(),
+        None => shared.cfg.models.first().map(|(id, _name)| *id),
+    }
+}
+
+/// The model a route with no `model` names, or the answer that route must
+/// send instead: with the registry and nothing registered yet the start-up
+/// 503 (rule R5.1 - a control route holds for the model that is not up yet,
+/// it does not 404 it); without the registry, the plain 404 of a server that
+/// has no models at all, as before the wiring.
+pub(crate) fn shown_or_answer(shared: &Shared) -> Result<ModelId, Response> {
+    shown_model(shared).ok_or_else(|| match &shared.startup {
+        Some(startup) => starting_response(&startup.borrow().starting_text()),
+        None => body::json_response(StatusCode::NOT_FOUND, &body::err_body_plain_not_found()),
+    })
+}
+
+/// The start-up 503: the Python's `ServerStarting` body shape (`server_error`)
+/// with the start-up text and the `Retry-After` of rule R4.10 (`RETRY_AFTER_S`).
+/// Only this answer carries the header; a refused model asks for no retry.
+pub(crate) fn starting_response(message: &str) -> Response {
+    let mut response = body::json_response(
+        StatusCode::SERVICE_UNAVAILABLE,
+        &body::err_body("server_error", message),
+    );
+    if let Ok(value) = HeaderValue::from_str(&RETRY_AFTER_S.to_string()) {
+        response.headers_mut().insert(header::RETRY_AFTER, value);
+    }
+    response
+}
+
+/// The start-up gate of the routes that need a shown model (rule R5.1:
+/// `shown()` runs first): `Some` of the start-up 503 while the registry is
+/// wired and has shown no model yet, `None` for a read that stands - and for
+/// a server without the start-up wiring, which never gates.
+pub(crate) fn starting_gate(shared: &Shared) -> Option<Response> {
+    let view = shared.startup.as_ref()?.borrow();
+    if view.shown().is_some() {
+        return None;
+    }
+    Some(starting_response(&view.starting_text()))
+}
+
+/// The result of looking a name up while the registration runs: either the
+/// model, or an answer to send back (the start-up 503, the refused model's
+/// reason, or the caller's 404 once every slot is checked).
+pub(crate) enum Lookup {
+    /// The name is registered: the request goes on to the router.
+    Model(ModelId),
+    /// The request must wait for its slot (the Python blocks in
+    /// `Registry.wait`); the handler awaits `StartupView` changes and retries.
+    Wait,
+    /// The answer to send now: the start-up 503 (`starting_response`), the
+    /// refused model's 503, or the 404.
+    Answer(Response),
+}
+
+/// Look `name` up through the start-up registry (`Router.await_model` and
+/// `Registry.slot_for`, rule 12c). A registered name gives its model and a
+/// still-starting one says `Wait`; a refused one answers the 503 reason, and a
+/// name nothing answers to after the finish is the caller's 404. Without the
+/// registry the name resolves through the config exactly as before the wiring.
+pub(crate) fn lookup_name(shared: &Shared, name: &str) -> Lookup {
+    let Some(startup) = &shared.startup else {
+        return match shared.cfg.models.iter().find(|(_id, model)| model == name) {
+            Some((id, _)) => Lookup::Model(*id),
+            None => Lookup::Answer(body::json_response(
+                StatusCode::NOT_FOUND,
+                &body::msg_body("model not found"),
+            )),
+        };
+    };
+    match startup.borrow().outcome_of(name) {
+        Await::Proceed { model } => Lookup::Model(model),
+        Await::Held => Lookup::Wait,
+        Await::Starting { message } => Lookup::Answer(starting_response(&message)),
+        Await::Failed { message } => Lookup::Answer(body::json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &body::err_body("server_error", &message),
+        )),
+        Await::Unknown => Lookup::Answer(body::json_response(
+            StatusCode::NOT_FOUND,
+            &body::msg_body("model not found"),
+        )),
+    }
+}
+
+/// Wait for `name` to resolve, at most `REGISTER_WAIT_S`: the Python's
+/// handler thread blocked in `Registry.wait`'s `cv.wait_for`, turned into an
+/// awaited watch - every start-up change republishes `StartupView` and the
+/// lookup runs again, and the bound answers a still-starting name the 503
+/// with `Retry-After`. Without the registry the lookup is the config's and
+/// instant, exactly as before the wiring.
+pub(crate) async fn await_name(shared: &Shared, name: &str) -> Result<ModelId, Response> {
+    let Some(mut startup) = shared.startup.clone() else {
+        return match lookup_name(shared, name) {
+            Lookup::Model(model) => Ok(model),
+            // The lookup without the registry never waits.
+            Lookup::Wait => name_still_starting(),
+            Lookup::Answer(answer) => Err(answer),
+        };
+    };
+    let deadline = tokio::time::Instant::now() + REGISTER_WAIT_S;
+    loop {
+        match lookup_name(shared, name) {
+            Lookup::Model(model) => return Ok(model),
+            Lookup::Answer(answer) => return Err(answer),
+            Lookup::Wait => {}
+        }
+        // Bounded twice over: the wait is the registry's republish or the one
+        // `REGISTER_WAIT_S` bound, whichever comes first (design.md §3.1:
+        // every await is bounded), and a gone sender is the ended server.
+        match tokio::time::timeout_at(deadline, startup.changed()).await {
+            Err(_) | Ok(Err(_)) => {
+                return Err(starting_response(&startup.borrow_and_update().starting_text()));
+            }
+            Ok(Ok(())) => {}
+        }
+    }
+}
+
+/// The `Lookup::Wait` of a server without the registry: its lookup answers
+/// from the config and cannot stand; the 503 keeps the `match` over `Lookup`
+/// a match over `Lookup` without a wildcard arm.
+fn name_still_starting() -> Result<ModelId, Response> {
+    Err(starting_response("the server is starting"))
 }

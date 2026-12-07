@@ -13,14 +13,15 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use axum::body::Body;
 use axum::extract::Request;
-use axum::http::{header, HeaderName, HeaderValue, Method, StatusCode};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::Response;
 use axum::Router;
 use flowtilla_engine::fake::FakeBackend;
 use flowtilla_hw::hardware::{CardReading, Snapshot};
-use flowtilla_router::actor::{Hooks, ReplicaBackend, Router as RouterActor, RouterHandle};
+use flowtilla_router::actor::{Hooks, RegistryCtl, ReplicaBackend, Router as RouterActor, RouterHandle};
 use flowtilla_router::core::state::{Config, Core, Model, Replica};
 use flowtilla_router::core::types::{ModelId, Need, ReplicaId, ReplicaState};
+use flowtilla_router::registry::{Registry, SlotEntry};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -39,8 +40,9 @@ pub fn fake_backend(model: &str) -> Arc<dyn ReplicaBackend> {
 pub struct TestServer {
     port: u16,
     app: Router,
-    /// Held so the actor lives as long as the server does.
-    _handle: RouterHandle,
+    /// The app's handle, held so the actor lives as long as the server does
+    /// and read by [`TestServer::registry`] and [`TestServer::model`].
+    handle: RouterHandle,
 }
 
 impl TestServer {
@@ -61,6 +63,18 @@ impl TestServer {
         Self::start_with(models, backends, |_| {}).await
     }
 
+    /// The test defaults every server starts from: a short control wait so an
+    /// unanswered command fails fast, two cards, the server's start as the
+    /// `/v1/models` row's `created`.
+    fn base_config() -> ServerConfig {
+        ServerConfig {
+            control_wait: Duration::from_millis(250),
+            card_count: 2,
+            created: UNIX_EPOCH.elapsed().map_or(0, |since| since.as_secs()),
+            ..ServerConfig::default()
+        }
+    }
+
     /// [`TestServer::start`] with the config in hand before the `Core` is
     /// built (the key, co-residency, origins, control wait).
     ///
@@ -79,11 +93,8 @@ impl TestServer {
             })]
         });
         let mut cfg = ServerConfig {
-            control_wait: Duration::from_millis(250),
-            card_count: 2,
-            created: UNIX_EPOCH.elapsed().map_or(0, |since| since.as_secs()),
             slot_rows: fake_rows,
-            ..ServerConfig::default()
+            ..Self::base_config()
         };
         adjust(&mut cfg);
         let mut core = Core::new(Config {
@@ -126,6 +137,13 @@ impl TestServer {
         handle
             .hw(machine_snapshot(cfg.card_count))
             .map_err(|err| err.to_string())?;
+        Self::serve(handle, cfg).await
+    }
+
+    /// Hand the app its cloned handle and bind the loopback listener: what a
+    /// test server is once its core and config are built, however the core
+    /// was built.
+    async fn serve(handle: RouterHandle, cfg: ServerConfig) -> Result<Self, String> {
         let router = app(handle.clone(), cfg);
         let app = router.clone();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -135,17 +153,71 @@ impl TestServer {
         tokio::spawn(async move {
             let _ = axum::serve::serve(listener, router).await;
         });
-        Ok(Self {
-            port,
-            app,
-            _handle: handle,
-        })
+        Ok(Self { port, app, handle })
+    }
+
+    /// A server that listens before any model exists (rule 12c, "the server
+    /// listens first"): the start-up registry's slots all stand `starting`
+    /// and the `Core` holds no models yet. `slots` are the configured
+    /// `(alias, model file)` pairs in the config's order; the test drives the
+    /// registration through [`TestServer::registry`], and the routes that
+    /// need a model answer the start-up 503 with `Retry-After` until the
+    /// first slot is registered (rule R5.1). The registered model's id is
+    /// [`TestServer::model`] - the id the registry reserved for its slot.
+    ///
+    /// # Errors
+    ///
+    /// A short `String` when the loopback listener cannot be bound or the
+    /// machine snapshot cannot reach the actor (a gone actor).
+    pub async fn start_startup(slots: &[(&str, &str)], adjust: impl FnOnce(&mut ServerConfig)) -> Result<Self, String> {
+        let mut cfg = Self::base_config();
+        adjust(&mut cfg);
+        let core = Core::new(Config {
+            co_resident: cfg.co_resident,
+            ..Config::default()
+        });
+        let registry = Registry::new(
+            core.ids(),
+            slots.iter().map(|(alias, file)| SlotEntry::new(*alias, *file, 4096)),
+        );
+        // `/v1/models` lists the slots by their configured names while they
+        // still start; the id behind each name is the registry's reserved one,
+        // which is also the id the model gets in the `Core` when it registers.
+        cfg.models = registry
+            .slots()
+            .iter()
+            .map(|slot| (slot.model, slot.name.clone()))
+            .collect();
+        let handle = RouterActor::spawn_with_registry(core, Some(registry), BTreeMap::new(), None, Hooks::logging());
+        handle
+            .hw(machine_snapshot(cfg.card_count))
+            .map_err(|err| err.to_string())?;
+        Self::serve(handle, cfg).await
+    }
+
+    /// The model id the start-up registry reserved for slot `index` (rule 12c:
+    /// the id is reserved at the registry's construction and is what the
+    /// registered model stands under in the `Core`).
+    #[must_use]
+    pub fn model(&self, index: usize) -> ModelId {
+        self.handle
+            .startup()
+            .map_or(ModelId(0), |startup| startup.borrow().slots[index].model)
     }
 
     /// The bound loopback address (never 8000/8013).
     #[must_use]
     pub fn url(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
+    }
+
+    /// The start-up registry's report seam: the test stands in for the
+    /// registration pass (the production server's engine probe, task 12c's
+    /// wiring), saying which slot came up under which Service names, which
+    /// failed, and when the start is over (rule 12c).
+    #[must_use]
+    pub fn registry(&self) -> RegistryCtl {
+        self.handle.registry()
     }
 
     /// Drive one request through the app in-process (axum's tower `oneshot`).
@@ -164,6 +236,26 @@ impl TestServer {
     pub async fn get_json(&self, path: &str) -> (u16, Value) {
         let req = self.build(&Method::GET, path, Vec::new(), &[]);
         self.request(req).await
+    }
+
+    /// A `GET` whose answer carries the response headers too: the start-up
+    /// 503's `Retry-After` is part of the rule (R4.10), and only the header
+    /// map can say it stands.
+    pub async fn get_headers(&self, path: &str) -> (u16, Value, HeaderMap) {
+        let req = self.build(&Method::GET, path, Vec::new(), &[]);
+        let response = self.app.clone().oneshot(req).await;
+        match response {
+            Ok(response) => {
+                let headers = response.headers().clone();
+                let (status, body) = read_response(response).await;
+                (status, body, headers)
+            }
+            Err(_) => (
+                StatusCode::INTERNAL_SERVER_ERROR.as_u16(),
+                json!({"error": {"message": "the app refused the request"}}),
+                HeaderMap::new(),
+            ),
+        }
     }
 
     /// `POST` with the server's own `Host`; `headers` default to

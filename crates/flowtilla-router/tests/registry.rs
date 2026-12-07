@@ -862,3 +862,133 @@ fn register_no_checks(up: &mut Up, index: usize) {
     let replica = cold_replica(up.driver.core_mut(), model, None);
     registered_model(up.driver.core_mut(), &alias, model, vec![replica], Vec::new());
 }
+
+// ------------------------------------------------- the published view ----
+
+/// The state the HTTP layer reads (task 12c's wiring): the published view is
+/// the registry's slots, names, front and finish as one value - the routes'
+/// name resolution while every check still runs, and the decision the waiting
+/// handler re-reads on every wake.
+///
+/// Python: tests/test_startup.py::Loading::test_the_page_and_the_model_list_answer_before_any_model_exists
+/// (the view is what the handler reads over `Router`/`Registry` there) and
+/// `Waiting::test_the_file_name_is_a_route_too_and_an_unknown_name_is_a_404_once_all_are_checked`
+/// (the `outcome_of` decision, `Registry.wait`'s loop body).
+#[test]
+fn the_published_view_answers_names_before_any_model_exists() {
+    let up = up();
+    let view = up.registry.view();
+    assert!(view.registering() && !view.done(), "the registration runs");
+    assert_eq!(view.shown(), None, "nothing stands to be shown");
+    assert_eq!(
+        view.starting_text(),
+        "the server is starting: 0 of 2 models checked; try again shortly"
+    );
+    // rule 12c, `Slot.answers_to`: the listed name and the model file's name
+    // resolve to the reserved id before the Service was ever read.
+    assert_eq!(view.model_of("Beta"), Some(slot_model(&up, 1)));
+    assert_eq!(view.model_of("b.basalt"), Some(slot_model(&up, 1)));
+    assert_eq!(view.model_of("Gamma"), None);
+    // The loop body's decision (rule 12c, `Registry.wait`): a starting slot
+    // holds, an unknown name holds too - it may still be a real name that has
+    // not been read - and no answer yet is `Held` for the waiting handler.
+    assert_eq!(view.outcome_of("Beta"), Await::Held);
+    assert_eq!(view.outcome_of("Gamma"), Await::Held);
+}
+
+/// The view tracks the registration: the first registered model is the front,
+/// its name resolves to `Proceed`, a refused model answers its reason, and the
+/// finish turns an unknown name into the caller's 404 (`Registry.wait`'s
+/// `unknown`).
+///
+/// Python: tests/test_startup.py::Loading::test_status_says_how_many_are_checked
+/// and `Waiting::test_a_model_whose_checks_failed_answers_with_the_reason`
+/// (the same decisions the handler's wait loop reads).
+#[test]
+fn the_view_follows_the_registration_to_the_finish() {
+    let mut up = up();
+    register(&mut up, 0, "Alpha");
+    let view = up.registry.view();
+    assert_eq!(
+        view.shown(),
+        Some(slot_model(&up, 0)),
+        "the front is the first model up"
+    );
+    assert_eq!(
+        view.outcome_of("Alpha"),
+        Await::Proceed {
+            model: slot_model(&up, 0)
+        }
+    );
+    assert_eq!(view.outcome_of("b.basalt"), Await::Held, "the other slot still stands");
+    assert_eq!(
+        view.starting_text(),
+        "the server is starting: 1 of 2 models checked; try again shortly"
+    );
+    up.registry.failed(1, "no such file");
+    let view = up.registry.view();
+    assert_eq!(
+        view.outcome_of("Beta"),
+        Await::Failed {
+            message: "Beta did not start: no such file".to_string()
+        }
+    );
+    up.registry.finish();
+    let view = up.registry.view();
+    assert!(view.done() && !view.registering());
+    assert_eq!(view.outcome_of("Gamma"), Await::Unknown, "spent, once all are checked");
+}
+
+/// The actor's gate speaks in ids, not names (task 12c's wiring): an id whose
+/// slot stands `starting` parks the wait like a name does, the registration
+/// wakes it with `Proceed`, and an id no slot carries is `Unknown` at once -
+/// ids are reserved once, so nothing parks on a stranger.
+///
+/// Python: tests/test_startup.py::RegistryRules::test_wait_outcomes (adapted
+/// to the id a `Join` reaches the actor under, rule 12c's boundary).
+#[test]
+fn an_unregistered_id_parks_and_its_registration_wakes_it() {
+    let mut up = up();
+    let beta = slot_model(&up, 1);
+    let turn = up.driver.core().next_turn();
+    assert_eq!(up.registry.await_model_id(beta, turn, up.driver.now()), Await::Held);
+    let answers = up.registry.ready(1, Checked::served("Beta"));
+    assert_eq!(answers, vec![(turn, Await::Proceed { model: beta })]);
+    // An id no slot carries never parks: the actor gate's caller drew it from
+    // nowhere, and the Python's early return answers it at once (404).
+    let stranger = up.driver.core().next_model();
+    let turn = up.driver.core().next_turn();
+    assert_eq!(
+        up.registry.await_model_id(stranger, turn, up.driver.now()),
+        Await::Unknown
+    );
+}
+
+/// The bound of a wait held by id is the same `REGISTER_WAIT_S` (rule 12c):
+/// `next_wait_deadline` is the beat the actor arms its timer at, and the tick
+/// past it answers the start-up 503 with the Python's text.
+///
+/// Python: tests/test_startup.py::Waiting::test_the_wait_is_bounded_and_ends_in_503_with_retry_after.
+#[test]
+fn a_wait_held_by_id_runs_out_at_the_same_bound() {
+    let mut up = up();
+    let beta = slot_model(&up, 1);
+    let turn = up.driver.core().next_turn();
+    up.registry.await_model_id(beta, turn, up.driver.now());
+    assert_eq!(
+        up.registry.next_wait_deadline(),
+        Some(up.driver.now() + bounds::REGISTER_WAIT_S)
+    );
+    up.driver.advance(bounds::REGISTER_WAIT_S);
+    let answers = up.registry.tick(up.driver.now());
+    assert_eq!(answers.len(), 1);
+    assert_eq!(answers[0].0, turn);
+    let Await::Starting { message } = &answers[0].1 else {
+        panic!("the wait ran out without the start-up answer: {:?}", answers[0].1);
+    };
+    assert_eq!(
+        message,
+        "the server is starting: 0 of 2 models checked; try again shortly"
+    );
+    assert_eq!(up.registry.next_wait_deadline(), None, "nothing stands after its bound");
+}

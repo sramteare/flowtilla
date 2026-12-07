@@ -40,11 +40,13 @@ use flowtilla_engine::capabilities::{Capabilities, MemoryModel};
 use flowtilla_engine::fake::FakeBackend;
 use flowtilla_engine::outcome::{EngineError, EngineResult};
 
-use flowtilla_router::actor::{Hooks, ReplicaBackend, ReplyWaiter, Router, RouterError};
+use flowtilla_router::actor::{Hooks, ReplicaBackend, ReplyWaiter, Router, RouterError, RouterHandle};
 use flowtilla_router::bounds;
 use flowtilla_router::bounds::WORK_QUEUE_CAPACITY;
 use flowtilla_router::core::state::{Config, Core};
-use flowtilla_router::core::types::{ModelId, ReplicaId, ReplicaState, Reply};
+use flowtilla_router::core::types::{ModelId, Outcome, ReplicaId, ReplicaState, Reply, Views};
+use flowtilla_router::registry::{Checked, Registry, StartupView};
+use tokio::sync::watch;
 
 mod common;
 
@@ -506,5 +508,256 @@ async fn stop_ends_the_task_and_answers_every_pending_oneshot() {
     assert!(
         matches!(handle.leave(after), Err(RouterError::Closed)),
         "the actor task is ended, so nothing accepts a command after the stop"
+    );
+}
+
+// ------------------------------------------------- the start-up registry ----
+
+/// The two configured models (task 12c's `Up.names`, as the server config
+/// names them): the alias and the model file's name.
+const UP_NAMES: [(&str, &str); 2] = [("Alpha", "a.basalt"), ("Beta", "b.basalt")];
+
+/// A router started with the start-up registry (task 12c's wiring, rule 12c):
+/// every slot of `names` stands `starting`, the registration reports come in
+/// through [`RouterHandle::registry`], and the core's books hold only what the
+/// test filled before the spawn - a `Join` for a model that is not in them
+/// stands at the registry's gate.
+fn spawn_starting(core: Core, names: &[(&str, &str)]) -> RouterHandle {
+    let registry = Registry::new(core.ids(), names.iter().copied());
+    Router::spawn_with_registry(core, Some(registry), BTreeMap::new(), None, Hooks::logging())
+}
+
+/// The registry's published state as the HTTP layer reads it.
+fn startup_view(handle: &RouterHandle) -> StartupView {
+    handle
+        .startup()
+        .expect("this router was started with the registry")
+        .borrow_and_update()
+        .clone()
+}
+
+/// A round trip through the work channel: when the read is back, every
+/// command sent before it has been read by the loop - one that the gate holds
+/// included, so the published view says the truth about who stands waiting.
+async fn synced(handle: &RouterHandle) {
+    let waiter = handle.views(Views::Slots).expect("the actor takes the read");
+    settle(waiter).await.expect("the views read always answers");
+}
+
+/// Wait for the next republished start-up state, bounded (the actor publishes
+/// on every registry move).
+async fn moved(startup: &mut watch::Receiver<StartupView>) -> StartupView {
+    tokio::time::timeout(Duration::from_secs(10), startup.changed())
+        .await
+        .expect("the registration republishes")
+        .expect("the actor still publishes");
+    startup.borrow_and_update().clone()
+}
+
+/// Python: tests/test_startup.py::Loading::test_the_page_and_the_model_list_answer_before_any_model_exists
+/// (adapted to the published view: it is the state the HTTP layer reads over
+/// the `Router` there - the names resolve and the start-up text says how far
+/// the checks got before any model exists).
+#[tokio::test(start_paused = true)]
+async fn the_page_and_the_model_list_answer_before_any_model_exists() {
+    let handle = spawn_starting(Core::new(Config::default()), &UP_NAMES);
+    let mut startup = handle.startup().expect("started with the registry");
+    let view = startup.borrow_and_update().clone();
+    assert!(
+        view.registering() && !view.done(),
+        "the server listens with every check running"
+    );
+    assert_eq!(view.shown(), None, "nothing stands to be shown");
+    assert_eq!(view.fatal(), None);
+    assert_eq!(
+        view.starting_text(),
+        "the server is starting: 0 of 2 models checked; try again shortly"
+    );
+    let beta = view.slots[1].model;
+    assert_eq!(
+        view.model_of("Beta"),
+        Some(beta),
+        "the alias answers before the Service was read"
+    );
+    assert_eq!(
+        view.model_of("b.basalt"),
+        Some(beta),
+        "and so does the model file's name"
+    );
+    assert_eq!(view.lookup("Gamma"), None);
+}
+
+/// Python: tests/test_startup.py::Waiting::test_a_request_waits_for_its_model_to_register
+/// (adapted: the request is a `Join` on the handle and the wait is the gate -
+/// the command never reaches the core's books while its slot stands; the
+/// registration wakes it and the core takes the turn).
+#[tokio::test(start_paused = true)]
+async fn a_request_waits_for_its_model_to_register() {
+    let handle = spawn_starting(Core::new(Config::default()), &UP_NAMES);
+    let beta = startup_view(&handle).slots[1].model;
+    let turn = handle.ids().next_turn();
+    let waiter = handle
+        .join(turn, beta, true, false, None, String::new())
+        .expect("room on the bounded channel");
+    synced(&handle).await;
+    let view = startup_view(&handle);
+    assert_eq!(view.waiting, 1, "the join for Beta stands in the registry");
+    // `Up.register`: the slots come up, and the parked request wakes.
+    handle
+        .registry()
+        .ready(0, Checked::served("Alpha"))
+        .expect("the report stands");
+    handle
+        .registry()
+        .ready(1, Checked::served("Beta"))
+        .expect("the report stands");
+    handle.registry().finish().expect("the report stands");
+    synced(&handle).await;
+    let stopped = handle.stop().await.expect("the actor stops");
+    assert_eq!(
+        stopped.models.get(&beta).expect("Beta registered").name,
+        "Beta",
+        "the registration took the model into the core's books"
+    );
+    assert!(
+        stopped.turns.contains_key(&turn),
+        "the woken `Join` reached the core - its turn is in the books"
+    );
+    drop(waiter); // the request now lives or dies by the scheduler's word, not the gate's
+}
+
+/// Python: tests/test_startup.py::Waiting::test_a_model_that_is_up_does_not_wait_for_the_others
+/// (adapted: the model already in the core's books goes through the gate at
+/// once - its request is granted while the other slot still stands `starting`).
+#[tokio::test(start_paused = true)]
+async fn a_model_that_is_up_does_not_wait_for_the_others() {
+    let mut core = Core::new(Config::default());
+    let (alpha, replica) = loaded_model(&mut core, "Alpha");
+    let registry = Registry::new(core.ids(), UP_NAMES.iter().copied());
+    let handle = Router::spawn_with_registry(core, Some(registry), BTreeMap::new(), None, Hooks::logging());
+    let turn = handle.ids().next_turn();
+    let waiter = handle
+        .join(turn, alpha, true, false, None, String::new())
+        .expect("room on the bounded channel");
+    assert_eq!(
+        settle(waiter).await.expect("the loaded model answers at once"),
+        Reply::Granted { turn, replica },
+        "Beta's check still running holds nothing Alpha owes"
+    );
+    assert_eq!(startup_view(&handle).waiting, 0, "the gate never held the request");
+}
+
+/// Python: tests/test_startup.py::Waiting::test_the_wait_is_bounded_and_ends_in_503_with_retry_after
+/// (adapted to the actor: the wait runs out at `REGISTER_WAIT_S` with the
+/// Python's start-up text as the 503's body; the `Retry-After` header is the
+/// HTTP layer's reading of the same answer, pinned in the server tests).
+#[tokio::test(start_paused = true)]
+async fn the_wait_is_bounded_and_ends_in_503_with_retry_after() {
+    let handle = spawn_starting(Core::new(Config::default()), &UP_NAMES);
+    let beta = startup_view(&handle).slots[1].model;
+    let turn = handle.ids().next_turn();
+    let waiter = handle
+        .join(turn, beta, true, false, None, String::new())
+        .expect("room on the bounded channel");
+    synced(&handle).await;
+    assert_eq!(startup_view(&handle).waiting, 1);
+    // Nothing is left to do but wait for the deadline, so the mock clock runs
+    // it out; the answer is the start-up 503, the Python's text as it stands.
+    let reply = tokio::time::timeout(Duration::from_secs(120), waiter)
+        .await
+        .expect("the bound answers the standing request")
+        .expect("the answer travels on the waiter's own channel");
+    let Reply::Error {
+        error: Outcome::ModelUnavailable { message },
+    } = reply
+    else {
+        panic!("the wait ran out without the start-up answer: {reply:?}");
+    };
+    assert_eq!(
+        message,
+        "the server is starting: 0 of 2 models checked; try again shortly"
+    );
+    assert_eq!(startup_view(&handle).waiting, 0, "nothing stands after its bound");
+}
+
+/// Python: tests/test_startup.py::Waiting::test_a_model_whose_checks_failed_answers_with_the_reason
+/// (adapted: the refused model's request is answered at the gate with
+/// `ModelUnavailable` carrying the Python's `f"{name} did not start: {error}"`
+/// text, and it never stands waiting).
+#[tokio::test(start_paused = true)]
+async fn a_model_whose_checks_failed_answers_with_the_reason() {
+    let handle = spawn_starting(Core::new(Config::default()), &UP_NAMES);
+    handle
+        .registry()
+        .failed(1, "the file was unreadable")
+        .expect("the report stands");
+    synced(&handle).await;
+    let beta = startup_view(&handle).slots[1].model;
+    let turn = handle.ids().next_turn();
+    let waiter = handle
+        .join(turn, beta, true, false, None, String::new())
+        .expect("room on the bounded channel");
+    let reply = settle(waiter).await.expect("the refused model answers at once");
+    let Reply::Error {
+        error: Outcome::ModelUnavailable { message },
+    } = reply
+    else {
+        panic!("the refused model answered something else: {reply:?}");
+    };
+    assert_eq!(message, "Beta did not start: the file was unreadable");
+    assert_eq!(startup_view(&handle).waiting, 0);
+}
+
+/// design.md §3.3's "every waiter answered": a stop ends the requests standing
+/// in the registry too - their channels close, which the HTTP layer answers as
+/// the 503 every gone-router command gets.
+#[tokio::test(start_paused = true)]
+async fn a_stop_answers_the_request_standing_in_the_registry() {
+    let handle = spawn_starting(Core::new(Config::default()), &UP_NAMES);
+    let beta = startup_view(&handle).slots[1].model;
+    let turn = handle.ids().next_turn();
+    let waiter = handle
+        .join(turn, beta, true, false, None, String::new())
+        .expect("room on the bounded channel");
+    synced(&handle).await;
+    assert_eq!(startup_view(&handle).waiting, 1);
+    handle.stop().await.expect("the actor stops");
+    assert!(
+        matches!(settle(waiter).await, Err(RouterError::Closed)),
+        "the standing request is answered by the shutdown, not left hanging"
+    );
+}
+
+/// A whole-start failure is the registry's fatal, published like every other
+/// move (rule 12c, `give_up` -> `Registry.abort`; the server ends with it -
+/// here the published state is the actor's half of that word).
+#[tokio::test(start_paused = true)]
+async fn the_abort_publishes_the_fatal_start() {
+    let handle = spawn_starting(Core::new(Config::default()), &UP_NAMES);
+    let mut startup = handle.startup().expect("started with the registry");
+    handle
+        .registry()
+        .abort("no gpu on this machine")
+        .expect("the report stands");
+    let view = moved(&mut startup).await;
+    assert_eq!(view.fatal(), Some("no gpu on this machine"));
+    assert!(view.done(), "the start is over");
+    // A request after the abort's finish answers at once: `done` closes the
+    // wait, and the still-`starting` slot reads the start-up answer (rule 12c,
+    // `Registry.wait` over `fatal`).
+    let beta = view.slots[1].model;
+    let turn = handle.ids().next_turn();
+    let waiter = handle
+        .join(turn, beta, true, false, None, String::new())
+        .expect("room on the bounded channel");
+    let reply = settle(waiter).await.expect("the finished start answers at once");
+    assert!(
+        matches!(
+            reply,
+            Reply::Error {
+                error: Outcome::ModelUnavailable { .. }
+            }
+        ),
+        "the aborted start answers its requests the start-up way: {reply:?}"
     );
 }
