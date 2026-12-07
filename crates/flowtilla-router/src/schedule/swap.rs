@@ -424,6 +424,12 @@ fn start_load_on(
         kind,
         credit_mib,
     });
+    // S1 step 7's engine start carries the machine's VRAM reserve (the figure
+    // a later-loaded model applies too, `serve/tests/test_router.py`
+    // `Swap::test_a_reserve_applies_to_the_models_loaded_later`).
+    if kind == OpKind::Load {
+        effects.extend(crate::core::transitions::reserve_note(core, replica, false));
+    }
 }
 
 /// R4.6 step 5's refusal at S1 step 7 (rules R4.10 and F1): the load is answered
@@ -559,14 +565,9 @@ pub(crate) fn restart_load(
         },
     ];
     // The reserve the replica keeps free is re-applied after the restart
-    // (`serve/service.py` L523-527); the engine's own `vram()` call is the actor's
-    // (`docs/design.md` §4.1: only the actor touches an engine), so the core keeps
-    // the figure and says it is being applied again.
-    if let Some(reserve) = core.vram_reserve.get(&replica) {
-        effects.push(Effect::Log {
-            line: format!("re-applying the {reserve} MiB VRAM reserve of {name}"),
-        });
-    }
+    // (`serve/service.py` L523-527): the one line every start says, from the
+    // figure in `Core::vram_reserve`.
+    effects.extend(crate::core::transitions::reserve_note(core, replica, true));
     if let Some(swap) = core.swap.as_mut() {
         swap.op = Some(next);
     }

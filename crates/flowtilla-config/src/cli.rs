@@ -778,3 +778,174 @@ fn merge_once(
         from_shape,
     })
 }
+
+/// One plain line for each configured model whose model file is missing, a
+/// directory or unreadable: the binary prints every one of them, each on its
+/// own `[server] error:` line, before anything loads - the whole list is
+/// built before the first engine starts, so a broken config is reported
+/// complete. The paths are the ones the engine is given: a relative one is
+/// already resolved against the config file.
+///
+/// Python: `model_file_problems` (`serve/server.py` L123-144)
+#[must_use]
+pub fn model_file_problems(settings: &[ModelSettings]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (i, m) in settings.iter().enumerate() {
+        // A mocked model file from a config file is not opened by anyone, and
+        // a model without an engine binary has nobody to open it.
+        let Some(model) = m.path.as_deref().filter(|p| !p.is_empty()) else {
+            continue;
+        };
+        if m.get("--engine-bin").is_none_or(str::is_empty) || (m.args.mock_engine && m.args.config.is_some()) {
+            continue;
+        }
+        let (who, where_key) = match m.args.config.as_deref() {
+            Some(config) => {
+                let who = match m.alias().filter(|a| !a.is_empty()) {
+                    Some(alias) => format!("model '{alias}'"),
+                    None => format!("models[{i}]"),
+                };
+                let file = config.rsplit('/').next().unwrap_or(config);
+                (who, format!(" (the \"model\" key in {file})"))
+            }
+            None => ("model".to_string(), " (--model)".to_string()),
+        };
+        let path = std::path::Path::new(model);
+        let why = if path.is_dir() {
+            format!("{model} is a directory, not a model file")
+        } else if !path.exists() {
+            format!("file not found: {model}")
+        } else {
+            match std::fs::File::open(path) {
+                Ok(_) => continue,
+                Err(e) => format!("can't read {model}: {}", os_message(&e)),
+            }
+        };
+        out.push(format!("{who}: {why}{where_key}"));
+    }
+    out
+}
+
+/// The message Python reads as `e.strerror`: the `io::Error`'s text without
+/// its `(os error N)` ending.
+fn os_message(error: &std::io::Error) -> String {
+    let text = error.to_string();
+    match text.split_once(" (os error ") {
+        Some((head, _rest)) => head.to_string(),
+        None => text,
+    }
+}
+
+/// Kept free above the engines' own RAM reserve while models are parked.
+///
+/// Python: `RAM_FLOOR_BEAT_MIB` (`serve/server.py` L487)
+pub const RAM_FLOOR_BEAT_MIB: u64 = 1024;
+
+/// The `--ram-reserve-mib` of an engine that names none.
+///
+/// Python: `RAM_RESERVE_DEFAULT_MIB` (`serve/server.py` L488)
+pub const RAM_RESERVE_DEFAULT_MIB: u64 = 2048;
+
+/// The RAM floor in MiB, whether or not the model cache is on: the highest
+/// reserve of any model and the margin, so a load is refused before the
+/// engines' own RAM guard acts. A `None` reserve is a model whose spawn words
+/// carry no `--ram-reserve-mib`: the engine's own default; the caller reads
+/// the figures off the models' engine words (Python reads them off
+/// `s.engine.spawn[1]`).
+///
+/// Python: `ram_floor_of` (`serve/server.py` L506-511)
+#[must_use]
+pub fn ram_floor_of(reserves: &[Option<i64>]) -> u64 {
+    let default = RAM_RESERVE_DEFAULT_MIB.cast_signed();
+    let highest = reserves
+        .iter()
+        .map(|reserve| reserve.unwrap_or(default))
+        .max()
+        .unwrap_or(default);
+    (highest + RAM_FLOOR_BEAT_MIB.cast_signed()).cast_unsigned()
+}
+
+/// What the model cache's setting says to the binary: the budget and the RAM
+/// floor in MiB, and the start-up line the binary prints when the cache is
+/// on (Python's `tagged("parking", ...)` line).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelCachePlan {
+    /// the MiB of switched-away models the cache may hold; `0` = off
+    pub budget_mib: i64,
+    /// the MiB of RAM the router keeps free; `0` when the cache is off
+    pub floor_mib: u64,
+    /// the start-up line, `None` when the cache is off and nothing prints
+    pub line: Option<String>,
+}
+
+/// The model cache's budget and RAM floor from the options and the models'
+/// own reserves, or the reason the setting cannot work: the binary prints
+/// that as a `[server] error:` line and stops the start.
+///
+/// adapted: `suspend.available` and `meminfo_mib("MemTotal")` are machine
+/// reads the caller brings in - `flowtilla-hw`'s procfs reading gives
+/// `total_mib` and the target platform says `suspend_available`; the config
+/// crate reads neither.
+///
+/// # Errors
+/// The Python's `fail()` text for a setting that cannot work: a negative
+/// budget, a cache with fewer than two models, `--mock-engine`, a platform
+/// without the driver's process suspend, or a budget above what the machine
+/// can park.
+///
+/// Python: `check_model_cache` and `model_cache_plan` (`serve/server.py`
+/// L491-528)
+pub fn model_cache_plan(
+    model_cache_mib: i64,
+    mock_engine: bool,
+    models: usize,
+    reserves: &[Option<i64>],
+    suspend_available: bool,
+    total_mib: Option<u64>,
+) -> Result<ModelCachePlan, ConfigError> {
+    if model_cache_mib < 0 {
+        return Err(format!("--model-cache-mib {model_cache_mib} must be 0 (off) or more"));
+    }
+    if model_cache_mib == 0 {
+        return Ok(ModelCachePlan {
+            budget_mib: 0,
+            floor_mib: 0,
+            line: None,
+        });
+    }
+    if models < 2 {
+        return Err(
+            "--model-cache-mib parks a model when the router switches to another: it needs two or more models in \
+             --config"
+                .to_string(),
+        );
+    }
+    if mock_engine {
+        return Err("--model-cache-mib needs the engine, not --mock-engine".to_string());
+    }
+    if !suspend_available {
+        return Err(
+            "--model-cache-mib needs the driver's process suspend, which is Linux only: it parks a model as an engine \
+             asleep in RAM (idle-sleep uses the same)"
+                .to_string(),
+        );
+    }
+    let floor = ram_floor_of(reserves);
+    if let Some(total) = total_mib {
+        if model_cache_mib.cast_unsigned() > total.saturating_sub(floor) {
+            return Err(format!(
+                "--model-cache-mib {model_cache_mib} is more than this machine can park: {total} MiB of RAM, {floor} \
+                 MiB of it kept free (ram-reserve-mib {})",
+                floor - RAM_FLOOR_BEAT_MIB
+            ));
+        }
+    }
+    Ok(ModelCachePlan {
+        budget_mib: model_cache_mib,
+        floor_mib: floor,
+        line: Some(format!(
+            "[server] parking  up to {model_cache_mib} MiB of switched-away models, least recently used out first; \
+             ends one when RAM available drops under {floor} MiB"
+        )),
+    })
+}

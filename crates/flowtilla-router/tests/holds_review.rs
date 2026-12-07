@@ -33,7 +33,7 @@
 //! stands on still waits, so `pending` is what the window answers there.
 //!
 //! `CardHoldParked::test_a_parked_model_on_a_held_card_is_placed_again_without_a_deadlock`
-//! reaches the parked copy from the worker pass (T13 step 5b, task 11a's,
+//! is ported below as the worker path it guards (T13 step 5b, task 11a's,
 //! where `end_held_parked` gets its second call site); its guard thread is
 //! Python's lock order, which the pure Core cannot deadlock.
 //! `CardReserve::test_the_get_shows_every_card_with_its_residents_and_free_vram`
@@ -50,7 +50,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use flowtilla_hw::hardware::PidIdentity;
+use flowtilla_hw::hardware::{CardReading, GpuProcess, PidIdentity, Snapshot};
 use flowtilla_router::bounds::{HOLD_ANSWER_S, OP_DEADLINE};
 use flowtilla_router::core::state::{Config, Model, Placement, Replica};
 use flowtilla_router::core::types::{
@@ -978,6 +978,115 @@ fn a_parked_model_whose_card_is_reserved_is_dropped_and_re_placed() {
             .collect::<Vec<_>>(),
         vec![0]
     );
+}
+
+/// Python: tests/test_router.py::CardHoldParked::test_a_parked_model_on_a_held_card_is_placed_again_without_a_deadlock
+/// adapted: the child process and the guard thread pin Python's `park_lock`/`cv`
+/// lock order, which the pure Core has no counterpart of (one worker, no locks:
+/// it cannot deadlock). What is ported is the path they guard: the worker pass
+/// reaches a parked copy on a card the router may not use, ends it outside the
+/// pick (T13 step 5b - R3.7's `end_held_parked` in `place`, its second call
+/// site) and places the model off the card, so the turn is never left waiting
+/// on a copy that must go. The card is held here by a process the router did
+/// not start; the hold's own half of the rule is
+/// [`a_parked_model_whose_card_is_reserved_is_dropped_and_re_placed`].
+#[test]
+fn a_parked_model_on_a_held_card_is_placed_again_without_a_deadlock() {
+    let mut driver = driver_cache();
+    let (d, d_replica, [_held_card_placement, free]) = parked_model(&mut driver, "D", 0, &[1, 2]);
+
+    // The parked card becomes one the router may not use: an outside process
+    // takes it (rule R1.1).
+    let gib = 1024u64;
+    let taken_at = driver.now();
+    let readings = (0..3)
+        .map(|card| CardReading {
+            cuda_index: Some(card),
+            free_mib: Some(70 * gib),
+            nvml_index: card,
+            processes: Some(
+                (card == 0)
+                    .then(|| GpuProcess {
+                        pid: 4242,
+                        used_mib: Some(20 * gib),
+                    })
+                    .into_iter()
+                    .collect(),
+            ),
+            total_mib: Some(80 * gib),
+        })
+        .collect();
+    driver.step(Event::Hw(Snapshot {
+        available_ram_mib: Some(64 * 1024),
+        cards: readings,
+        taken_at,
+    }));
+
+    // The turn comes: the worker reaches the parked copy, ends it, and places
+    // D off the held card - and answers, because there is no lock to wait on.
+    let turn = driver.join(d);
+    let effects = driver.effects();
+    assert!(
+        started_ops(effects)
+            .iter()
+            .any(|(replica, kind)| *replica == d_replica && *kind == OpKind::Evict),
+        "the worker ended the parked copy on the held card: {effects:?}"
+    );
+    assert!(
+        logs(effects).contains("cards are held"),
+        "it says why: {}",
+        logs(effects)
+    );
+
+    // Carry the ending and the load to their answers, as the settle does.
+    for _ in 0..12 {
+        let Some((op, kind)) = driver
+            .effects()
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::StartOp { op, kind, .. } => Some((*op, *kind)),
+                Effect::Reply(_)
+                | Effect::Kill { .. }
+                | Effect::PersistRamNeeds
+                | Effect::ReadRam
+                | Effect::Log { .. } => None,
+            })
+            .find(|(op, _)| driver.core().ops.contains_key(op))
+        else {
+            break;
+        };
+        let result = match kind {
+            OpKind::Evict | OpKind::Unload => Ok(OpResult::Done),
+            OpKind::Load => Ok(OpResult::Loaded { measured_mib: None }),
+            OpKind::Park | OpKind::Wake | OpKind::Sleep | OpKind::WakeFromSleep => {
+                panic!("the pass opened {kind:?} for a held-card park")
+            }
+        };
+        driver.complete_op(op, result);
+    }
+
+    // The copy is out of the books, D stands on the placement off the held
+    // card and serves - and it was never woken on the card it must not use.
+    assert!(!driver.core().cache.contains(&d_replica), "the copy left the cache");
+    assert_eq!(
+        driver.core().models[&d].active,
+        Some(free),
+        "D is placed off the held card"
+    );
+    assert!(
+        all_started(&driver).iter().all(|(_, kind)| *kind != OpKind::Wake),
+        "D was never woken on the held card: {:?}",
+        all_started(&driver)
+    );
+    assert!(
+        matches!(
+            driver.core().turns[&turn].state,
+            flowtilla_router::core::types::TurnState::Running { .. }
+        ),
+        "the turn is placed and loaded: {:?}",
+        driver.core().turns[&turn].state
+    );
+    driver.assert_invariants();
 }
 
 /// Python: tests/test_router.py::CardHoldReview::test_a_reserve_during_an_idle_unload_does_not_deadlock

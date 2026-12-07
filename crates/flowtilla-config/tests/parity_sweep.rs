@@ -9,14 +9,10 @@
 //! `schema::load_config_file`, `cli::parse_server_cli` and
 //! `placements::parse_placements`.
 //!
-//! ## Deferred, with the reason
-//!
-//! - `Startup::test_model_file_of_the_command_line`: the model-file existence
-//!   check (`file not found`, `is a directory`) runs in the server binary's
-//!   start-up, which the config crate does not own (phase 2).
-//! - `Startup::test_model_files_are_checked_before_anything_loads`: the same
-//!   binary start-up, over several entries: the whole message list is printed
-//!   before anything loads (phase 2).
+//! The model-file check of the start-up - `Startup::test_model_file_of_the_command_line`
+//! and `Startup::test_model_files_are_checked_before_anything_loads` - is the
+//! crate's own `cli::model_file_problems` and is ported in
+//! `tests/parity_sweep3.rs`.
 
 // The Python doc tags below name Python identifiers (doc_markdown), and a test
 // that cannot fail loudly is no test at all.

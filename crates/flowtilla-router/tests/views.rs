@@ -34,9 +34,11 @@ use flowtilla_router::bounds::OP_DEADLINE;
 use flowtilla_router::core::state::{Config, Model, Placement, Replica};
 use flowtilla_router::core::types::{
     Card, CardRow, Cards, Effect, Event, Generation, Hold, HoldId, HoldState, LoadKind, ModelId, ModelStatus,
-    ModelValue, Need, Op, OpKind, PlacementId, ReplicaId, ReplicaState, Reply, SlotTarget, Views,
+    ModelValue, Need, Op, OpKind, OpResult, PlacementId, ReplicaId, ReplicaState, Reply, SlotTarget, Unload, Views,
 };
 use flowtilla_router::driver::Driver;
+
+mod common;
 
 /// A driver with `co-resident` on (T3): what every `CoResident*` and
 /// `CardReserve` class runs with.
@@ -757,4 +759,114 @@ fn an_asleep_model_reads_asleep_and_a_park_in_flight_reads_loaded() {
         generation,
     };
     assert_eq!(metric_rows(&mut driver), vec![("A".to_string(), "loaded", None, None)]);
+}
+
+// ------------------------------------------------------- the loading walk (F3, R3.3) ----
+
+/// The one op the step's effects started, with its kind.
+fn open_op(effects: &[Effect]) -> (flowtilla_router::core::types::OpId, OpKind) {
+    effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::StartOp { op, kind, .. } => Some((*op, *kind)),
+            Effect::Reply(_) | Effect::Kill { .. } | Effect::PersistRamNeeds | Effect::ReadRam | Effect::Log { .. } => {
+                None
+            }
+        })
+        .expect("the step opened an op")
+}
+
+/// Python: tests/test_loading.py::Loading::test_wake_from_sleep_loads_through_the_same_state
+/// adapted: the `/metrics` HTTP round trip is the `Event::Views(Views::Metrics)`
+/// read, and `live.load.kind == "wake"` is the engine session's (task 12d); what
+/// the row walks is the core's: `asleep` - `loading` (the wake is under way) -
+/// `loaded`, the same state word a weights load shows.
+#[test]
+fn wake_from_sleep_loads_through_the_same_state() {
+    let mut driver = driver_off();
+    let model = loaded(&mut driver, "A", cards(&[0]));
+    let replica = driver.core().models[&model].replicas[0];
+    let generation = common::resident_generation(driver.core(), replica);
+    // The idle sleep has checkpointed it: asleep, holding its state.
+    driver.core_mut().replicas.get_mut(&replica).expect("the replica").state = ReplicaState::Asleep {
+        external: false,
+        placement: None,
+        generation,
+        held_mib: 5_120,
+    };
+    assert_eq!(
+        metric_rows(&mut driver),
+        vec![("A".to_string(), "asleep", None, Some(5_120))]
+    );
+
+    // A request for the sleeping engine queues - T7 asks for a Resident engine -
+    // and the tick wakes it with no swap (F10).
+    let turn = driver.join(model);
+    assert!(driver.core().queue.contains(&turn), "the turn waits for its engine");
+    let effects = driver.step(Event::Tick);
+    let (wake, kind) = open_op(&effects);
+    assert_eq!(kind, OpKind::WakeFromSleep, "the tick woke it, no swap");
+
+    // The row reads `loading` while the wake runs: the same word a load shows.
+    assert_eq!(metric_rows(&mut driver), vec![("A".to_string(), "loading", None, None)]);
+
+    driver.complete_op(wake, Ok(OpResult::Done));
+    assert_eq!(metric_rows(&mut driver), vec![("A".to_string(), "loaded", None, None)]);
+    assert!(
+        matches!(
+            driver.core().turns[&turn].state,
+            flowtilla_router::core::types::TurnState::Running { .. }
+        ),
+        "the wake's pass serves the turn that waited (T8): {:?}",
+        driver.core().turns[&turn].state
+    );
+    driver.assert_invariants();
+}
+
+/// Python: tests/test_loading.py::Loading::test_reload_after_idle_unload_loads_through_the_same_state
+/// adapted: the Python's `svc.unload()` is the single-model F10's direct call;
+/// at the Core the unload is the `Event::Unload` transaction, and the row walks
+/// the same words: `loaded` - `unloaded` - `loading` - `loaded`. The HTTP wait
+/// of the reload's request is the grant below at the Core.
+#[test]
+fn reload_after_idle_unload_loads_through_the_same_state() {
+    let mut driver = driver_off();
+    let model = loaded(&mut driver, "A", cards(&[0]));
+    assert_eq!(metric_rows(&mut driver), vec![("A".to_string(), "loaded", None, None)]);
+
+    // F10's idle unload: the ending lands and nothing runs on the engine more.
+    let effects = driver.step(Event::Unload(Unload {
+        model,
+        replica: None,
+        idle_for: None,
+        started_at: None,
+    }));
+    let (ending, kind) = open_op(&effects);
+    assert_eq!(kind, OpKind::Unload, "the unload opened an ending");
+    driver.complete_op(ending, Ok(OpResult::Done));
+    assert_eq!(
+        metric_rows(&mut driver),
+        vec![("A".to_string(), "unloaded", None, None)]
+    );
+
+    // The next request loads it again, through the same state word.
+    let turn = driver.join(model);
+    let _ = &turn;
+    let (load, kind) = driver
+        .effects()
+        .iter()
+        .rev()
+        .find_map(|effect| match effect {
+            Effect::StartOp { op, kind, .. } => Some((*op, *kind)),
+            Effect::Reply(_) | Effect::Kill { .. } | Effect::PersistRamNeeds | Effect::ReadRam | Effect::Log { .. } => {
+                None
+            }
+        })
+        .expect("the join opened the reload");
+    assert_eq!(kind, OpKind::Load, "a cold engine loads");
+    assert_eq!(metric_rows(&mut driver), vec![("A".to_string(), "loading", None, None)]);
+
+    driver.complete_op(load, Ok(OpResult::Loaded { measured_mib: None }));
+    assert_eq!(metric_rows(&mut driver), vec![("A".to_string(), "loaded", None, None)]);
+    driver.assert_invariants();
 }

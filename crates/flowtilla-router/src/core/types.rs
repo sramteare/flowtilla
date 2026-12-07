@@ -1066,6 +1066,20 @@ pub enum Event {
     Release(Release),
     /// An external sleep or wake (E1).
     SleepControl(SleepControl),
+    /// The VRAM every model keeps free from now on (`POST /v1/vram`): the
+    /// reserve belongs to the machine, so the engines already running apply
+    /// it and every model loaded later applies it too. The core keeps the
+    /// figure on every replica it carries and says it goes with each later
+    /// engine start; the `vram()` call the active engine gets at once, and
+    /// the route's 200 answer, are the adapter's and the server's (task
+    /// 6b-3).
+    ///
+    /// Python: `Router.vram` (`serve/router.py` L754-763),
+    /// `serve/tests/test_router.py` `Swap::test_a_reserve_applies_to_the_models_loaded_later`
+    VramReserve {
+        /// The MiB of VRAM every engine keeps free.
+        reserve_mib: u64,
+    },
     /// The server is stopping (F11).
     Stop,
     /// A read-only view (R2.9, R5).

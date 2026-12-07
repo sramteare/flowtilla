@@ -168,6 +168,10 @@ fn start(core: &mut Core, replica: ReplicaId, wait: VramWait, effects: &mut Vec<
         kind: crate::core::types::OpKind::Load,
         credit_mib: wait.credit_mib,
     });
+    // The start the VRAM wait held carries the machine's reserve like any
+    // other: the gate let it go, so the note goes out here and not at the
+    // held `StartOp`.
+    effects.extend(crate::core::transitions::reserve_note(core, replica, false));
 }
 
 /// The bound ran out: the load is refused, which is F1's transaction, and the op

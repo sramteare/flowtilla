@@ -13,19 +13,13 @@
 //!
 //! ## Deferred, with the reason
 //!
-//! - `Setting::test_a_setting_that_cannot_work_stops_the_start` and
-//!   `::test_unset_is_off_and_prints_nothing`: `check_model_cache` and
-//!   `model_cache_plan` are the binary's start-up check of the model-cache
-//!   setting, reading `suspend.available` and `/proc/meminfo` - machine reads
-//!   the start-up wiring owns, not the core (phase 2).
-//! - `Swap::test_a_reserve_applies_to_the_models_loaded_later`: the VRAM
-//!   reserve is applied by an engine call at every start; the `Backend` trait
-//!   has no `vram` session yet (phase 2).
 //! - `Swap::test_a_sidecar_runs_only_with_its_model`: the vision sidecar is the
 //!   engine's encoder process, owned by the adapter (phase 2).
-//! - `SleepControl::test_sidecar_is_released_and_failure_stays_latched`: the
-//!   sidecar unload is the engine's encoder call, owned by the adapter
-//!   (phase 2).
+//!
+//! The rows this file deferred and task 15d ported are in
+//! `tests/parity_sweep3.rs` (the model-cache `Setting` checks and the
+//! `Swap` VRAM reserve) and `tests/sleep_control.rs` (the sleep whose sidecar
+//! would not stop).
 
 #![allow(
     clippy::doc_markdown,

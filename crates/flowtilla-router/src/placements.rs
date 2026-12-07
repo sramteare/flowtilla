@@ -384,6 +384,9 @@ pub(crate) fn load_engine(core: &mut Core, model: ModelId, now: Instant) -> Vec<
         kind: OpKind::Load,
         credit_mib: 0,
     });
+    // The engine start carries the machine's VRAM reserve like every other
+    // start (S1 step 7's figure, task 15d).
+    effects.extend(crate::core::transitions::reserve_note(core, replica, false));
     effects
 }
 

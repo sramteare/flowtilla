@@ -16,21 +16,6 @@
 //!
 //! ## Deferred, with the reason
 //!
-//! - `CoResident::test_an_old_model_whose_end_fails_stays_resident` and
-//!   `CoResident::test_an_old_that_cannot_end_leaves_the_ones_that_did_end`:
-//!   both assert what a swap leaves behind when an old's end *fails*, which is
-//!   F1's failure transaction (task 5e). `schedule::on_op_done` only moves the
-//!   record to `SwapPhase::Failing` and keeps the error; the batch it fails and
-//!   the residents it leaves are 5e's.
-//! - `CoResident::test_unload_of_a_model_being_swapped_out_is_busy` and
-//!   `CoResidentOff::test_the_outgoing_model_is_not_busy_once_it_is_out`: both
-//!   assert the answer `Router.unload` gives ("busy" / "not loaded"), and
-//!   `schedule::on_unload` is a stub owned by tasks 5a and 5d.
-//! - `CoResidentOption::test_the_flag_is_off_by_default_and_on_from_the_command_line`
-//!   (its command-line half) and `CoResidentOption::test_the_config_file_sets_it`:
-//!   the flag is parsed by `flowtilla-config`, which owns the parser and the
-//!   config file's "server" section. The Core reads `Config::co_resident`, and
-//!   the half that is the Core's - the default - is ported below.
 //! - `Placements::test_a_model_on_card_zero_it_loads_its_second_placement_beside_it`
 //!   (rule T14 cites it): it is the `Placements` class's, and its half that is
 //!   this task's - `choice::place` reading T6's list - is what
@@ -49,13 +34,13 @@ use std::collections::BTreeSet;
 
 use flowtilla_router::core::state::{Config, OutsideReading, Placement};
 use flowtilla_router::core::types::{
-    Card, Effect, Event, ModelId, OpId, OpKind, OpResult, ReplicaId, TurnId, TurnState,
+    Card, Effect, Event, ModelId, OpId, OpKind, OpResult, Outcome, ReplicaId, TurnId, TurnState,
 };
 use flowtilla_router::driver::Driver;
 
 mod common;
 
-use common::{cold_replica, registered_model};
+use common::{cold_replica, failed_turns, registered_model};
 
 /// The five models `CoResident.make_router` builds, under the letters it gives
 /// them.
@@ -142,6 +127,27 @@ fn queued(driver: &Driver) -> Vec<ModelId> {
 fn granted(driver: &Driver, turn: TurnId) -> bool {
     let state = &driver.core().turns[&turn].state;
     !matches!(state, TurnState::Queued { .. } | TurnState::Failed | TurnState::Left)
+}
+
+/// The ending the engine cannot end: answered `EngineStuck`, it fails the turn
+/// that asked for the swap, and the failure keeps the error's type (F2's 503).
+fn stuck_ending(driver: &mut Driver, ending: OpId, c_turn: TurnId) {
+    let failed = driver.complete_op(
+        ending,
+        Err(Outcome::EngineStuck {
+            message: "still releasing".to_string(),
+        }),
+    );
+    assert_eq!(
+        failed_turns(&failed),
+        vec![(
+            c_turn,
+            Outcome::EngineStuck {
+                message: "C did not load: still releasing".to_string()
+            }
+        )],
+        "F2: an EngineStuck keeps its type, answered 503"
+    );
 }
 
 /// The turns the core granted, in the order it did (T7): the Python's `granted`
@@ -794,6 +800,64 @@ fn a_model_with_nowhere_to_load_is_not_a_load_beside_candidate() {
         "the worker waits for the reply that ends A (T13 step 5e)"
     );
     assert!(!granted(&driver, held), "C is still waiting for A");
+    driver.assert_invariants();
+}
+
+/// Python: tests/test_router.py::CoResident::test_an_old_model_whose_end_fails_stays_resident
+/// adapted: the Python's 503 is the refused turn (F2 keeps the `EngineStuck`
+/// type, which the HTTP layer answers 503).
+#[test]
+fn an_old_model_whose_end_fails_stays_resident() {
+    let (mut driver, Table { a, c, .. }) = table();
+    pin(&mut driver, c, Some(BTreeSet::from([0])));
+    let first = chat(&mut driver, a);
+    request_ended(&mut driver, first);
+
+    // The swap to C opens on A's ending, and that ending cannot end the engine.
+    let c_turn = driver.join(c);
+    let (ending, kind) = started_op(&driver).expect("the swap opened an ending");
+    assert_eq!(kind, OpKind::Unload, "the swap ends A before it starts C");
+    stuck_ending(&mut driver, ending, c_turn);
+    assert!(
+        driver.core().residents.contains(&a),
+        "the old that cannot end stays resident"
+    );
+    assert_eq!(driver.core().current, Some(a), "and it stays current");
+    assert!(driver.core().swap.is_none(), "F1: the failed swap is cleared");
+    driver.assert_invariants();
+}
+
+/// Python: tests/test_router.py::CoResident::test_an_old_that_cannot_end_leaves_the_ones_that_did_end
+/// adapted: the Python's 503 is the refused turn; the order the two olds end
+/// in is the core's own (resident order), which matches the Python's.
+#[test]
+fn an_old_that_cannot_end_leaves_the_ones_that_did_end() {
+    let (mut driver, Table { a, b, c, .. }) = table();
+    pin(&mut driver, c, Some(BTreeSet::from([0, 1])));
+    let first = chat(&mut driver, a);
+    request_ended(&mut driver, first);
+    let second = chat(&mut driver, b);
+    request_ended(&mut driver, second);
+    assert_eq!(driver.core().residents, vec![a, b], "B loaded beside A (T12)");
+
+    // C needs both cards: the swap ends the olds, A first. Its ending lands...
+    let c_turn = driver.join(c);
+    let (a_ending, kind) = started_op(&driver).expect("the swap opened A's ending");
+    assert_eq!(kind, OpKind::Unload);
+    driver.complete_op(a_ending, Ok(OpResult::Done));
+
+    // ...and B's ending cannot end the engine.
+    let (b_ending, kind) = started_op(&driver).expect("the swap opened B's ending");
+    assert_eq!(kind, OpKind::Unload);
+    stuck_ending(&mut driver, b_ending, c_turn);
+    assert!(
+        !driver.core().residents.contains(&a),
+        "A ended for C: it is out of the residents"
+    );
+    assert!(
+        driver.core().residents.contains(&b),
+        "B's end failed: it is still there"
+    );
     driver.assert_invariants();
 }
 
