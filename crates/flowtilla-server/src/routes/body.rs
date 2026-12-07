@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::Request;
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use flowtilla_api::errors::{retry_after_secs, status_and_body};
 use flowtilla_router::api::{Card, Reply, ReplyWaiter, RouterError};
@@ -41,13 +41,28 @@ const CONTROL_BODY_IDLE: Duration = Duration::from_secs(2);
 /// read that stops arriving into the 408 `BadBody`, and the `except BadBody`
 /// arm (857-862) answers it `invalid_request_error` with the connection
 /// closed. The deadline is per chunk, not total: a slow client that keeps
-/// sending is never cut off (`serve/handler.py` 91-96). The cap and a body
-/// the server cannot read keep the answer the calling route owes
-/// (`unreadable`), as before the bound.
+/// sending is never cut off (`serve/handler.py` 91-96).
+///
+/// The two refusals are the Python's two answers and they are not the same
+/// one. Running past `cap` is `over_cap`: the cap's own sentence, `_body`
+/// 290-292 for the JSON routes and `_control_body` 940 for the drained ones.
+/// A body the server cannot read at all - an announced `Content-Length` that
+/// ends early, a malformed chunk - is `unreadable`: the 400 `_body` 294-295
+/// ("the request body ended before Content-Length bytes arrived") and
+/// `_control_body` 958-960 ("incomplete control request body") give for it.
+/// Answering the cap's 413 for a body that merely did not arrive was the old
+/// shape: one closure served both arms.
+///
+/// A malformed *chunk* is the one case the Python words differently again
+/// (`_read_chunked` 244-277: "malformed chunked request body" and its
+/// siblings, all 400); hyper surfaces it through the same stream error as a
+/// short `Content-Length`, so it takes the caller's `unreadable` 400 - the
+/// status and the shape are Python's, the sentence is the short-read one.
 async fn bounded_body_bytes(
     req: Request,
     cap: usize,
     idle: Duration,
+    over_cap: impl FnOnce() -> Response,
     unreadable: impl FnOnce() -> Response,
 ) -> Result<Bytes, Response> {
     let mut stream = req.into_body().into_data_stream();
@@ -63,7 +78,7 @@ async fn bounded_body_bytes(
             Err(_) => return Err(unreadable()),
         }
         if whole.len() > cap {
-            return Err(unreadable());
+            return Err(over_cap());
         }
     }
 }
@@ -119,24 +134,33 @@ pub(crate) fn status_json(status: StatusCode, name: &str) -> Response {
 // 64 KiB sentence) and every other control route through `_body` with the
 // control cap.
 
-/// `serve/handler.py` 963-991 `_control_body` for `/load` and `/unload`: the
+/// `serve/handler.py` 929-961 `_control_body` for `/load` and `/unload`: the
 /// body is read and thrown away, but its `Content-Length` is checked first
 /// with the control route's own messages.
+///
+/// The figure is read as an `i128`, not an `i64`: Python's `int()` (935) is
+/// unbounded and its test is `0 <= length <= CONTROL_BODY_MAX` (939), so a
+/// `Content-Length` past `i64::MAX` is still a number - and one over the cap,
+/// which is the 413 at 940, not the 400 at 937. `i64` stopped being a number
+/// at `i64::MAX + 1` and answered the 400 for it. A `u64` parse would fix
+/// that and break the other half of 939: `-1` is a number Python refuses with
+/// the 413, and an unsigned parse cannot read it at all.
 pub(crate) fn control_body(content_length: Option<&str>) -> Result<(), Response> {
     let raw = content_length.unwrap_or("0");
-    let Ok(length) = raw.trim().parse::<i64>() else {
+    let Ok(length) = raw.trim().parse::<i128>() else {
         return Err(json_response(
             StatusCode::BAD_REQUEST,
             &msg_body("invalid Content-Length"),
         ));
     };
-    if !(0..=i64::try_from(CONTROL_BODY_MAX).unwrap_or(i64::MAX)).contains(&length) {
+    let cap = i128::try_from(CONTROL_BODY_MAX).unwrap_or(i128::MAX);
+    if !(0..=cap).contains(&length) {
         return Err(control_too_large());
     }
     Ok(())
 }
 
-/// The 413 of `serve/handler.py` 974-977: the control route's own sentence,
+/// The 413 of `serve/handler.py` 939-941: the control route's own sentence,
 /// by the announced `Content-Length` and by the drained read running past the
 /// cap; the JSON routes' read answers their own 413.
 fn control_too_large() -> Response {
@@ -146,18 +170,99 @@ fn control_too_large() -> Response {
     )
 }
 
+/// The 400 of `serve/handler.py` 958-960: `_control_body`'s read came up short
+/// (`complete = len(self.rfile.read(length)) == length` false, 949), so the
+/// body was announced and did not arrive. It is the bare `{"error":
+/// {"message": ...}}` with no type, and not the cap's 413 - the 413 at 940 is
+/// for a body that is *too big*, announced by its own `Content-Length` before
+/// a byte is read.
+fn incomplete_control_body() -> Response {
+    json_response(StatusCode::BAD_REQUEST, &msg_body("incomplete control request body"))
+}
+
 /// `_control_body` reads the body it throws away under its own 64 KiB cap
-/// (`serve/handler.py` 977-981) - so the cap must guard the bytes too, not
+/// (`serve/handler.py` 945-947) - so the cap must guard the bytes too, not
 /// only the header - and under the 2 s it drops the connection timeout to
 /// (`serve/handler.py` 944-952). The read is [`bounded_body_bytes`], the chat
 /// body's reader in shape: a body that stops arriving is the `BadBody` 408
 /// (`serve/handler.py` 225-231), not a handler parked for the life of the
-/// connection. The `Content-Length` pre-check with the control route's own
+/// connection, and one that cannot be read at all is the 400 of 958-960, not
+/// the cap's 413. The `Content-Length` pre-check with the control route's own
 /// messages stays in the route (`control_body`).
 pub(crate) async fn drain_control_body(req: Request) -> Result<(), Response> {
-    bounded_body_bytes(req, CONTROL_BODY_MAX, CONTROL_BODY_IDLE, control_too_large)
-        .await
-        .map(|_| ())
+    bounded_body_bytes(
+        req,
+        CONTROL_BODY_MAX,
+        CONTROL_BODY_IDLE,
+        control_too_large,
+        incomplete_control_body,
+    )
+    .await
+    .map(|_| ())
+}
+
+/// The 413 of `serve/handler.py` 290-292 through the `except BadBody` arm
+/// (857-862): the JSON control routes' cap, typed `invalid_request_error`.
+fn json_too_large() -> Response {
+    json_response(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        &err_body(
+            "invalid_request_error",
+            &format!("the request body is larger than {CONTROL_SIZE_TEXT}"),
+        ),
+    )
+}
+
+/// The 400 of `serve/handler.py` 294-295: `_body` read the announced
+/// `Content-Length` and the connection ended first. Through the `except
+/// BadBody` arm (857-862), so typed.
+fn truncated_body() -> Response {
+    json_response(
+        StatusCode::BAD_REQUEST,
+        &err_body(
+            "invalid_request_error",
+            "the request body ended before Content-Length bytes arrived",
+        ),
+    )
+}
+
+/// The 400 of `serve/handler.py` 286-289: a `Content-Length` that is not a
+/// number, or a negative one. Also through the `except BadBody` arm.
+fn invalid_announced_length() -> Response {
+    json_response(
+        StatusCode::BAD_REQUEST,
+        &err_body("invalid_request_error", "invalid Content-Length"),
+    )
+}
+
+/// `serve/handler.py` 284-292, the header half of `_body`: the announced
+/// `Content-Length` is read and refused **before a byte of the body is read**.
+/// The cap's 413 goes out at once - the Python sets `close_connection` and
+/// raises without allocating or reading, which is the whole point of checking
+/// the header first - and a figure that is not a number, or a negative one, is
+/// the 400 of 286-289. An absent header is Python's `0` (285) and passes.
+///
+/// This is the check `/load` and `/unload` already had through
+/// [`control_body`]; the JSON control routes went straight to the read and so
+/// parked for `HTTP_BODY_S` on a client that announced a gigabyte and sent
+/// nothing, instead of answering 413.
+fn announced_within_cap(headers: &HeaderMap) -> Result<(), Response> {
+    let Some(value) = headers.get(header::CONTENT_LENGTH) else {
+        return Ok(());
+    };
+    let Ok(raw) = value.to_str() else {
+        return Err(invalid_announced_length());
+    };
+    let Ok(length) = raw.trim().parse::<i128>() else {
+        return Err(invalid_announced_length());
+    };
+    if length < 0 {
+        return Err(invalid_announced_length());
+    }
+    if length > i128::try_from(CONTROL_BODY_MAX).unwrap_or(i128::MAX) {
+        return Err(json_too_large());
+    }
+    Ok(())
 }
 
 /// A control route's JSON body: `serve/handler.py` 654-658 - the control cap
@@ -165,16 +270,20 @@ pub(crate) async fn drain_control_body(req: Request) -> Result<(), Response> {
 /// [`bounded_body_bytes`], then `json.loads`, then "send a JSON object". A
 /// parse failure is the 400 `invalid_request_error` of the `except ValueError`
 /// arm (845-848); the message text is `serde_json`'s, Python's is `json`'s.
+///
+/// The announced `Content-Length` is pre-checked first ([`announced_within_cap`],
+/// `_body` 284-292), so an oversize is a 413 with no read at all, and a body
+/// that cannot be read is the 400 of 294-295 rather than the cap's 413.
 pub(crate) async fn json_control_body(req: Request) -> Result<serde_json::Map<String, serde_json::Value>, Response> {
-    let body = bounded_body_bytes(req, CONTROL_BODY_MAX, HTTP_BODY_S, || {
-        json_response(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            &err_body(
-                "invalid_request_error",
-                &format!("the request body is larger than {CONTROL_SIZE_TEXT}"),
-            ),
-        )
-    })
+    let (parts, body) = req.into_parts();
+    announced_within_cap(&parts.headers)?;
+    let body = bounded_body_bytes(
+        Request::from_parts(parts, body),
+        CONTROL_BODY_MAX,
+        HTTP_BODY_S,
+        json_too_large,
+        truncated_body,
+    )
     .await?;
     if body.is_empty() {
         return Ok(serde_json::Map::new());

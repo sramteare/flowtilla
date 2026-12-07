@@ -19,8 +19,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::Request;
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::extract::{Request, State};
+use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::Router;
@@ -205,15 +205,30 @@ const POST_ONLY_PATHS: [&str; 10] = [
 /// `do_POST` 404s): a GET on a `POST_ONLY_PATHS` route answers 405 with
 /// `Allow: POST`, an unknown `/v1/` POST the `OpenAI` 404, and anything else the
 /// bare `{"error": {"message": "not found"}}`.
-async fn fallback(req: Request) -> Response {
+///
+/// A POST is gated before it is answered, as `do_POST` gates it (621-626):
+/// `_authorized` first, then the `/v1` and tokenizer page check. Without that
+/// an unmounted POST reached the 404 with nothing but the edge `Host` check in
+/// front of it, so on a keyed server `POST /v1/nope` with no key answered the
+/// 404 instead of the 401 - the key was never asked for on a path that does not
+/// exist. The own-page check does not run here: `do_POST` reads
+/// `OWN_PAGE_ROUTES.get(path)` (628) and an unmounted path is in no such route,
+/// so Python skips it too. A GET is not gated, as `do_GET` does not gate one
+/// (610-618 checks the key only for an unimplemented family).
+async fn fallback(State(shared): State<Shared>, req: Request) -> Response {
     let path = req.uri().path();
-    if req.method() == axum::http::Method::POST && path.starts_with("/v1/") {
+    if req.method() == Method::POST {
+        if let Err(deny) = gates::api_gates(&shared, path, req.headers()) {
+            return deny;
+        }
+    }
+    if req.method() == Method::POST && path.starts_with("/v1/") {
         return body::json_response(
             StatusCode::NOT_FOUND,
             &body::err_body("invalid_request_error", &format!("Invalid URL (POST {path})")),
         );
     }
-    if req.method() == axum::http::Method::GET && POST_ONLY_PATHS.contains(&path) {
+    if req.method() == Method::GET && POST_ONLY_PATHS.contains(&path) {
         let mut response = body::json_response(
             StatusCode::METHOD_NOT_ALLOWED,
             &body::err_body("invalid_request_error", &format!("{path} answers a POST, not a GET")),
