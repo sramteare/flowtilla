@@ -95,13 +95,16 @@ fn main() {
 }
 
 fn run(options: &runner::Options) -> i32 {
-    match runner::run(options) {
+    runner::install_signal_guard();
+    let code = match runner::run(options) {
         Ok(code) => code,
         Err(e) => {
             eprintln!("error: {e}");
             2
         }
-    }
+    };
+    runner::halt_if_signal_received();
+    code
 }
 
 fn compare(args: &CompareArgs) -> i32 {

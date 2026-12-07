@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Map, Value};
 use ureq::{http, Agent};
 
+use crate::live;
 use crate::normalize::{self, Normalizer};
 use crate::scenario::{self, Loaded, Step};
 use crate::sse;
@@ -42,6 +43,61 @@ pub struct Options {
     pub targets: PathBuf,
     pub normalize: PathBuf,
     pub only: Vec<String>,
+}
+
+/// A spawned target server plus the bookkeeping that guarantees its process
+/// group is taken down and its live-registry slot freed, even if the run is
+/// abandoned by a panic or an early `?` return.
+struct Server {
+    child: Child,
+    reaped: bool,
+    slot: Option<usize>,
+}
+
+impl Server {
+    fn pgid(&self) -> Option<rustix::process::Pid> {
+        i32::try_from(self.child.id())
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+    }
+}
+
+impl std::ops::Deref for Server {
+    type Target = Child;
+
+    fn deref(&self) -> &Child {
+        &self.child
+    }
+}
+
+impl std::ops::DerefMut for Server {
+    fn deref_mut(&mut self) -> &mut Child {
+        &mut self.child
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        stop(self);
+    }
+}
+
+/// Install the process-wide SIGINT/SIGTERM guard that takes down every server
+/// group the harness started and has not reaped. Call it once at the start of
+/// the `run`/`record` subcommands (never `compare`); it is a no-op once
+/// installed, and warns on stderr if the handler cannot be built.
+pub fn install_signal_guard() {
+    live::install_signal_thread();
+}
+
+/// After a shutdown signal the guard thread owns the process exit (130): park
+/// this thread so a normal-run exit code cannot be returned in its place. The
+/// guard thread cannot fail after it has set the flag, so this never hangs for
+/// longer than the guard's own TERM grace period plus `exit`.
+pub fn halt_if_signal_received() {
+    while live::signaled() {
+        std::thread::sleep(Duration::from_secs(3600));
+    }
 }
 
 /// Runs every selected scenario against the named target and writes the raw and
@@ -93,8 +149,8 @@ fn run_scenario(
     for attempt in 0..2u32 {
         let port = free_port()?;
         println!("{id}: port {port}");
-        let mut child = match spawn(target, port, &loaded.scenario.server_args, &log_path) {
-            Ok(child) => child,
+        let mut server = match spawn(target, port, &loaded.scenario.server_args, &log_path) {
+            Ok(server) => server,
             Err(e) => {
                 println!("{id}: spawn failed: {e}");
                 outcome = Some((json!({"error": {"kind": "spawn_failed"}}), false));
@@ -102,9 +158,9 @@ fn run_scenario(
             }
         };
 
-        let result = match wait_health(agent, port, &mut child, &log_path) {
+        let result = match wait_health(agent, port, &mut server, &log_path) {
             Ok(()) => {
-                if still_ours(&mut child) {
+                if still_ours(&mut server) {
                     let steps = run_steps(agent, port, &loaded.scenario.steps, bounds, id);
                     let ok = !steps.iter().any(|step| step.get("error").is_some());
                     if ok {
@@ -114,9 +170,9 @@ fn run_scenario(
                 } else {
                     eprintln!(
                         "{id}: /health on port {port} answered 200 but our server process {} has exited; another process owns the port",
-                        child.id()
+                        server.id()
                     );
-                    stop(&mut child);
+                    stop(&mut server);
                     if attempt == 0 {
                         continue;
                     }
@@ -129,7 +185,7 @@ fn run_scenario(
             }
         };
 
-        stop(&mut child);
+        stop(&mut server);
         outcome = Some(result);
         break;
     }
@@ -173,7 +229,7 @@ fn free_port() -> Result<u16, String> {
     Err("cannot find a free port".to_string())
 }
 
-fn spawn(target: &Target, port: u16, server_args: &[String], log_path: &Path) -> Result<Child, String> {
+fn spawn(target: &Target, port: u16, server_args: &[String], log_path: &Path) -> Result<Server, String> {
     let argv = target::expand(&target.cmd, port, server_args);
     let Some(program) = argv.first() else {
         return Err("target cmd is empty".to_string());
@@ -202,7 +258,24 @@ fn spawn(target: &Target, port: u16, server_args: &[String], log_path: &Path) ->
     for (key, value) in &target.env {
         command.env(key, value);
     }
-    command.spawn().map_err(|e| format!("cannot start {program}: {e}"))
+    let child = command.spawn().map_err(|e| format!("cannot start {program}: {e}"))?;
+    let mut server = Server {
+        child,
+        reaped: false,
+        slot: None,
+    };
+    // The child was started with `process_group(0)`, so its pid is its process
+    // group id; register that pgid before anyone can wait on the child. If the
+    // live table is full the harness refuses to run this server.
+    if let Ok(pgid) = i32::try_from(server.child.id()) {
+        server.slot = live::register(pgid);
+    }
+    if server.slot.is_none() {
+        eprintln!("cannot start {program}: the live process-group table is full; refusing to run this server");
+        stop(&mut server);
+        return Err("live process-group table is full".to_string());
+    }
+    Ok(server)
 }
 
 fn wait_health(
@@ -395,27 +468,50 @@ fn join_header_values(values: &[&http::HeaderValue]) -> Option<String> {
     Some(parts.join(", "))
 }
 
-fn stop(child: &mut Child) {
+/// Takes the server's process group down and reaps the child, returning how
+/// many signals it sent. Once the child has been reaped (`try_wait` returned
+/// `Some`, or waiting errored) the group is never signalled again: a repeat
+/// `stop`, including the one from `Drop`, sends nothing and returns 0.
+fn stop(server: &mut Server) -> i32 {
+    if server.reaped {
+        return 0;
+    }
     // The child was started with `process_group(0)`, so its pid is also the id
     // of its own process group; signalling the group takes the whole tree down.
     // A child pid always fits in an `i32` and is positive, so both conversions
     // below succeed; if they ever did not there is no group to signal and we
-    // just fall through to the waits.
-    let Ok(pgid_raw) = i32::try_from(child.id()) else {
-        return;
-    };
-    let Some(pgid) = rustix::process::Pid::from_raw(pgid_raw) else {
-        return;
-    };
-    // The old `libc::killpg` call discarded its result, and a group that has
-    // already exited is not an error here, so this keeps ignoring it the same way.
-    let _ = rustix::process::kill_process_group(pgid, rustix::process::Signal::TERM);
-    if wait_bounded(child, STOP_WAIT) {
-        return;
+    // just fall through to the waits. A group that has already exited is not
+    // an error here, so the kill results are only counted, never propagated.
+    let mut sent = 0i32;
+    if let Some(pgid) = server.pgid() {
+        if rustix::process::kill_process_group(pgid, rustix::process::Signal::TERM).is_ok() {
+            sent += 1;
+        }
     }
-    let _ = rustix::process::kill_process_group(pgid, rustix::process::Signal::KILL);
-    if !wait_bounded(child, STOP_WAIT) {
-        eprintln!("warning: process {} did not exit", child.id());
+    if wait_bounded(&mut server.child, STOP_WAIT) {
+        mark_reaped(server);
+        return sent;
+    }
+    if let Some(pgid) = server.pgid() {
+        if rustix::process::kill_process_group(pgid, rustix::process::Signal::KILL).is_ok() {
+            sent += 1;
+        }
+    }
+    if wait_bounded(&mut server.child, STOP_WAIT) {
+        mark_reaped(server);
+    } else {
+        eprintln!("warning: process {} did not exit", server.child.id());
+    }
+    sent
+}
+
+/// Mark the child as reaped and release its live-registry slot before
+/// returning. Between the reap and this store the slot still names a dead
+/// group; see the window note in `live`.
+fn mark_reaped(server: &mut Server) {
+    server.reaped = true;
+    if let Some(slot) = server.slot.take() {
+        live::release(slot);
     }
 }
 
@@ -579,6 +675,42 @@ mod tests {
         assert!(still_ours(&mut sleeping));
         sleeping.kill()?;
         sleeping.wait()?;
+        Ok(())
+    }
+
+    #[test]
+    fn dropping_an_unstopped_server_takes_the_group_down() -> Result<(), Box<dyn std::error::Error>> {
+        let child = Command::new("sleep").arg("30").process_group(0).spawn()?;
+        let pid = child.id();
+        let proc_path = format!("/proc/{pid}");
+        assert!(std::path::Path::new(&proc_path).exists(), "the sleep child never started");
+        let server = Server {
+            child,
+            reaped: false,
+            slot: None,
+        };
+        drop(server);
+        let leaked = std::path::Path::new(&proc_path).exists();
+        if leaked {
+            let _ = Command::new("kill").args(["-KILL", &pid.to_string()]).status();
+        }
+        assert!(!leaked, "process {pid} outlived the guard drop");
+        Ok(())
+    }
+
+    #[test]
+    fn stop_after_the_reap_sends_no_more_signals() -> Result<(), Box<dyn std::error::Error>> {
+        let child = Command::new("sleep").arg("30").process_group(0).spawn()?;
+        let mut server = Server {
+            child,
+            reaped: false,
+            slot: None,
+        };
+        let first = stop(&mut server);
+        assert!(first >= 1, "the first stop sent {first} signals, expected at least one");
+        assert!(server.reaped, "stop should mark the child as reaped");
+        let second = stop(&mut server);
+        assert_eq!(second, 0, "a second stop must not signal a reaped group again");
         Ok(())
     }
 

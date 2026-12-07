@@ -8,6 +8,7 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -255,4 +256,138 @@ fn run_records_normalized_results_and_compare_diffs_them() {
         "{}",
         differs.stdout
     );
+}
+
+/// The pids this test started, read from the pid files its own target script
+/// wrote; the Drop kills exactly those pids and nothing else.
+struct PidCleanup {
+    pids: Vec<i32>,
+}
+
+impl Drop for PidCleanup {
+    fn drop(&mut self) {
+        for pid in self.pids.drain(..) {
+            if let Some(pid) = rustix::process::Pid::from_raw(pid) {
+                let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+            }
+        }
+    }
+}
+
+fn read_pid_file(path: &Path) -> i32 {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Ok(text) = std::fs::read_to_string(path) {
+            if let Ok(pid) = text.trim().parse::<i32>() {
+                return pid;
+            }
+        }
+        assert!(Instant::now() < deadline, "no pid in {}", path.display());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn wait_for_harness_exit(harness: &mut std::process::Child) -> ExitStatus {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(status) = harness.try_wait().unwrap() {
+            return status;
+        }
+        assert!(Instant::now() < deadline, "the harness did not exit within 10 s of SIGTERM");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn wait_gone_from_proc(pids: &[i32]) {
+    for pid in pids {
+        let path = format!("/proc/{pid}");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while std::path::Path::new(&path).exists() {
+            assert!(Instant::now() < deadline, "pid {pid} is still in /proc 5 s after the harness exited");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+fn assert_no_process_cwds_in(dir: &Path) {
+    for entry in std::fs::read_dir("/proc").unwrap() {
+        let Ok(entry) = entry else { continue };
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(cwd) = std::fs::read_link(format!("/proc/{name}/cwd")) else {
+            continue;
+        };
+        assert!(cwd != dir, "process {name} still has its cwd in {}", dir.display());
+    }
+}
+
+#[test]
+fn a_terminated_harness_takes_its_server_group_with_it() {
+    let root = scratch("sigterm");
+    let scenarios = root.join("scenarios");
+    std::fs::create_dir_all(&scenarios).unwrap();
+    write_json(
+        &scenarios.join("001-stub.json"),
+        r#"{"name": "001-stub", "steps": [{"method": "GET", "path": "/v1/models"}]}"#,
+    );
+    // A server that never answers /health: it records its own pid, starts a
+    // `sleep 300` in the same process group, records that pid, and waits.
+    let script = "echo $$ > server.pid; sleep 300 & echo $! > sleep.pid; wait";
+    let targets = root.join("targets.json");
+    write_json(
+        &targets,
+        &json!({
+            "sleeper": {
+                "cmd": ["sh", "-c", script],
+                "cwd": root.display().to_string(),
+                "env": {},
+            }
+        })
+        .to_string(),
+    );
+    let normalize = root.join("normalize.json");
+    write_json(&normalize, r#"{"id_patterns": [], "mask_keys": []}"#);
+
+    let out = root.join("out");
+    let stderr_file = std::fs::File::create(root.join("harness.stderr")).unwrap();
+    let mut harness = Command::new(harness())
+        .args([
+            "run",
+            "--target",
+            "sleeper",
+            "--out",
+            out.to_str().unwrap(),
+            "--scenarios-dir",
+            scenarios.to_str().unwrap(),
+            "--targets",
+            targets.to_str().unwrap(),
+            "--normalize",
+            normalize.to_str().unwrap(),
+        ])
+        .current_dir(repo_root())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::from(stderr_file))
+        .spawn()
+        .expect("cannot start flowtilla-conformance");
+
+    let server_pid = read_pid_file(&root.join("server.pid"));
+    let sleep_pid = read_pid_file(&root.join("sleep.pid"));
+    let _cleanup = PidCleanup {
+        pids: vec![server_pid, sleep_pid],
+    };
+
+    let harness_pid = i32::try_from(harness.id()).unwrap();
+    let harness_pid = rustix::process::Pid::from_raw(harness_pid).unwrap();
+    rustix::process::kill_process(harness_pid, rustix::process::Signal::TERM).unwrap();
+
+    let status = wait_for_harness_exit(&mut harness);
+    assert_eq!(status.code(), Some(130), "the harness must exit with 130 after SIGTERM");
+
+    wait_gone_from_proc(&[server_pid, sleep_pid]);
+    assert_no_process_cwds_in(&root.canonicalize().unwrap());
 }

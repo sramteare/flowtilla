@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod compare;
+mod live;
 mod normalize;
 pub mod runner;
 mod scenario;
