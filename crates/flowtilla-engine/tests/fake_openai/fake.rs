@@ -20,6 +20,43 @@ const SOURCE: &str = "# source: ";
 type SeenLog = Arc<Mutex<Vec<Seen>>>;
 type ArcFlag = Arc<AtomicBool>;
 
+struct LiveStream {
+    done: ArcFlag,
+    stream: TcpStream,
+}
+
+type StreamReg = Arc<Mutex<Vec<LiveStream>>>;
+
+struct StreamGuard {
+    done: ArcFlag,
+    reg: StreamReg,
+}
+
+impl Drop for StreamGuard {
+    fn drop(&mut self) {
+        self.done.store(true, Ordering::SeqCst);
+        self.reg
+            .lock()
+            .expect("fake: streams lock")
+            .retain(|l| !l.done.load(Ordering::SeqCst));
+    }
+}
+
+fn register_stream(reg: &StreamReg, stream: &TcpStream) -> Option<StreamGuard> {
+    let clone = stream.try_clone().ok()?;
+    let done = ArcFlag::new(AtomicBool::new(false));
+    let mut guard = reg.lock().expect("fake: streams lock");
+    guard.retain(|l| !l.done.load(Ordering::SeqCst));
+    guard.push(LiveStream {
+        done: Arc::clone(&done),
+        stream: clone,
+    });
+    Some(StreamGuard {
+        done,
+        reg: Arc::clone(reg),
+    })
+}
+
 #[derive(Clone)]
 pub struct Resp {
     pub status: u16,
@@ -146,6 +183,8 @@ impl Route {
 pub struct Seen {
     pub method: String,
     pub path: String,
+    pub query: String,
+    pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
 }
 
@@ -192,6 +231,7 @@ struct Ctl {
     counters: Vec<AtomicUsize>,
     seen: SeenLog,
     shutdown: ArcFlag,
+    streams: StreamReg,
 }
 
 struct Shared {
@@ -211,7 +251,45 @@ fn reason(status: u16) -> &'static str {
     }
 }
 
-type Req = (String, String, Vec<u8>, bool);
+struct Req {
+    method: String,
+    path: String,
+    query: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+    close: bool,
+}
+
+fn split_query(target: &str) -> (String, String) {
+    match target.split_once('?') {
+        Some((p, q)) => (p.to_owned(), q.to_owned()),
+        None => (target.to_owned(), String::new()),
+    }
+}
+
+fn parse_chunk_size(line: &str) -> std::io::Result<u64> {
+    let size = line.split(';').next().unwrap_or_default().trim();
+    u64::from_str_radix(size, 16)
+        .map_err(|e| std::io::Error::new(ErrorKind::InvalidData, format!("bad chunk size {line:?}: {e}")))
+}
+
+fn read_chunked_body(conn: &mut Conn) -> std::io::Result<Vec<u8>> {
+    let mut body = Vec::new();
+    loop {
+        let size = parse_chunk_size(&conn.read_line()?)?;
+        if size == 0 {
+            loop {
+                let trailer = conn.read_line()?;
+                if trailer.is_empty() {
+                    break;
+                }
+            }
+            return Ok(body);
+        }
+        body.extend_from_slice(&conn.read_exact(usize::try_from(size).unwrap_or(usize::MAX))?);
+        let _ = conn.read_line()?;
+    }
+}
 
 fn read_request(conn: &mut Conn) -> std::io::Result<Option<Req>> {
     let request_line = match conn.read_line() {
@@ -221,10 +299,11 @@ fn read_request(conn: &mut Conn) -> std::io::Result<Option<Req>> {
     };
     let mut parts = request_line.split(' ');
     let method = parts.next().unwrap_or_default().to_owned();
-    let path = parts.next().unwrap_or_default().to_owned();
+    let target = parts.next().unwrap_or_default().to_owned();
     if parts.next().is_none() {
         return Ok(None);
     }
+    let (path, query) = split_query(&target);
     let mut headers: Vec<(String, String)> = Vec::new();
     loop {
         let line = conn.read_line()?;
@@ -238,20 +317,19 @@ fn read_request(conn: &mut Conn) -> std::io::Result<Option<Req>> {
     let header_of = |name: &str| headers.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone());
     let mut body = Vec::new();
     if header_of("transfer-encoding").is_some_and(|v| v.to_lowercase().contains("chunked")) {
-        loop {
-            let size = u64::from_str_radix(conn.read_line()?.trim(), 16).unwrap_or(0);
-            if size == 0 {
-                let _ = conn.read_line();
-                break;
-            }
-            body.extend_from_slice(&conn.read_exact(usize::try_from(size).unwrap_or(usize::MAX))?);
-            let _ = conn.read_line();
-        }
+        body = read_chunked_body(conn)?;
     } else if let Some(len) = header_of("content-length") {
         body = conn.read_exact(len.trim().parse().unwrap_or(0))?;
     }
     let close = header_of("connection").is_some_and(|v| v.to_lowercase() == "close");
-    Ok(Some((method, path, body, close)))
+    Ok(Some(Req {
+        method,
+        path,
+        query,
+        headers,
+        body,
+        close,
+    }))
 }
 
 fn route_steps<'a>(routes: &'a [Route], counters: &[AtomicUsize], method: &str, path: &str) -> Option<&'a [Step]> {
@@ -329,17 +407,24 @@ fn run_steps(conn: &mut Conn, steps: &[Step], keep: bool, shutdown: &AtomicBool)
 fn handle_conn(stream: TcpStream, routes: &[Route], ctl: &Ctl) -> std::io::Result<()> {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _guard = register_stream(&ctl.streams, &stream);
     let mut conn = Conn { stream };
     loop {
-        let Some((method, path, body, close)) = read_request(&mut conn)? else {
+        if ctl.shutdown.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let Some(req) = read_request(&mut conn)? else {
             return Ok(());
         };
         ctl.seen.lock().expect("fake: seen lock").push(Seen {
-            method: method.clone(),
-            path: path.clone(),
-            body,
+            method: req.method.clone(),
+            path: req.path.clone(),
+            query: req.query,
+            headers: req.headers,
+            body: req.body,
         });
-        let Some(steps) = route_steps(routes, &ctl.counters, &method, &path) else {
+        let close = req.close;
+        let Some(steps) = route_steps(routes, &ctl.counters, &req.method, &req.path) else {
             send(&mut conn, 404, &[], br#"{"error":"not found"}"#, !close)?;
             if close {
                 return Ok(());
@@ -365,8 +450,7 @@ fn serve(listener: &TcpListener, shared: &Arc<Shared>) -> Vec<JoinHandle<()>> {
                 handles.retain(|h| !h.is_finished());
                 handles.push(handle);
             }
-            Err(e) if e.kind() == ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(5)),
-            Err(_) => break,
+            Err(_) => std::thread::sleep(Duration::from_millis(5)),
         }
     }
     handles
@@ -376,6 +460,7 @@ pub struct Fake {
     pub port: u16,
     shutdown: ArcFlag,
     seen: SeenLog,
+    streams: StreamReg,
     thread: Option<JoinHandle<Vec<JoinHandle<()>>>>,
 }
 
@@ -385,6 +470,7 @@ pub fn start(routes: Vec<Route>) -> Fake {
     listener.set_nonblocking(true).expect("fake: nonblocking");
     let shutdown = ArcFlag::new(AtomicBool::new(false));
     let seen = SeenLog::new(Mutex::new(Vec::new()));
+    let streams = StreamReg::new(Mutex::new(Vec::new()));
     let counters = routes.iter().map(|_| AtomicUsize::new(0)).collect();
     let shared = Arc::new(Shared {
         routes,
@@ -392,6 +478,7 @@ pub fn start(routes: Vec<Route>) -> Fake {
             counters,
             seen: Arc::clone(&seen),
             shutdown: Arc::clone(&shutdown),
+            streams: Arc::clone(&streams),
         },
     });
     let thread = std::thread::spawn(move || serve(&listener, &shared));
@@ -399,6 +486,7 @@ pub fn start(routes: Vec<Route>) -> Fake {
         port,
         shutdown,
         seen,
+        streams,
         thread: Some(thread),
     }
 }
@@ -407,11 +495,20 @@ impl Fake {
     pub fn requests(&self) -> Vec<Seen> {
         self.seen.lock().expect("fake: seen lock").clone()
     }
+
+    pub fn kill(&self) {
+        self.shutdown.store(true, Ordering::SeqCst);
+        let mut reg = self.streams.lock().expect("fake: streams lock");
+        for live in reg.iter() {
+            let _ = live.stream.shutdown(Shutdown::Both);
+        }
+        reg.clear();
+    }
 }
 
 impl Drop for Fake {
     fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::SeqCst);
+        self.kill();
         if let Some(t) = self.thread.take() {
             if let Ok(handles) = t.join() {
                 for h in handles {

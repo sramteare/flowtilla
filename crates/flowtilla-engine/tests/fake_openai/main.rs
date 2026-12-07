@@ -190,10 +190,16 @@ fn sse_route_replays_every_event_in_order() {
     assert_eq!(read_status(&mut c), 200);
     let body = read_all_chunked(&mut c);
     assert_eq!(body, resp.body, "the replayed stream is the fixture body");
+    let text = String::from_utf8_lossy(&body).into_owned();
+    let events: Vec<&str> = text.split("\n\n").filter(|e| !e.trim().is_empty()).collect();
     assert!(
-        String::from_utf8_lossy(&body).contains("data: [DONE]\n\n"),
-        "the stream ends with [DONE]"
+        events
+            .first()
+            .is_some_and(|e| e.starts_with("data: {\"id\":\"chatcmpl-1\"")),
+        "the first event is a chatcmpl-1 chunk, got {:?}",
+        events.first()
     );
+    assert_eq!(events.last().copied(), Some("data: [DONE]"), "the last event is [DONE]");
     assert!(
         read_line(&mut c).expect("eof check").is_none(),
         "the connection ends after the terminating chunk"
@@ -215,6 +221,15 @@ fn sse_error_mid_stream_arrives_after_the_content() {
     let error = body.find("BadRequestError").expect("the error event");
     assert!(content < error, "content chunks arrive before the error");
     assert_eq!(body, String::from_utf8_lossy(&resp.body), "replayed stream");
+    let events: Vec<&str> = body.split("\n\n").filter(|e| !e.trim().is_empty()).collect();
+    assert!(
+        events
+            .first()
+            .is_some_and(|e| e.starts_with("data: {\"id\":\"chatcmpl-1\"")),
+        "the first event is a chatcmpl-1 chunk, got {:?}",
+        events.first()
+    );
+    assert_eq!(events.last().copied(), Some("data: [DONE]"), "the last event is [DONE]");
 }
 
 #[test]
@@ -248,6 +263,12 @@ fn stall_leaves_the_client_reading_nothing() {
         waited < Duration::from_secs(1),
         "the read timeout never fired: {waited:?}"
     );
+    c.set_read_timeout(Some(Duration::from_secs(4)))
+        .expect("longer read timeout");
+    let second = read_chunk(&mut c)
+        .expect("chunk after the stall")
+        .expect("the second chunk arrives once the stall is over");
+    assert_eq!(String::from_utf8_lossy(&second), "data: {\"n\":2}\n\n");
 }
 
 #[test]
@@ -355,4 +376,153 @@ fn dropping_the_fake_frees_the_port() {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[test]
+fn drop_cuts_open_keep_alive_connections() {
+    let f = start(vec![Route::get(
+        "/health",
+        vec![vec![Step::Send(fixture("vllm/health_ok.resp"))]],
+    )]);
+    let mut c = connect(
+        f.port,
+        "GET /health HTTP/1.1\r\nHost: fake\r\n\r\n",
+        Duration::from_secs(1),
+    );
+    assert_eq!(read_status(&mut c), 200);
+    assert_eq!(f.requests().len(), 1, "the keep-alive connection stays open");
+    let started = Instant::now();
+    drop(f);
+    let dropped_in = started.elapsed();
+    assert!(
+        dropped_in < Duration::from_secs(1),
+        "the drop waited on the open keep-alive connection: {dropped_in:?}"
+    );
+    let mut buf = [0u8; 64];
+    match c.read(&mut buf) {
+        Ok(0) => {}
+        Ok(n) => panic!("unexpected {n} bytes after the drop"),
+        Err(e) => assert!(
+            matches!(
+                e.kind(),
+                ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::UnexpectedEof
+            ),
+            "the next read must see EOF or a reset, got {e}"
+        ),
+    }
+}
+
+#[test]
+fn kill_ends_an_open_stream() {
+    let steps = vec![
+        Step::SseHead(200),
+        Step::Chunk(b"data: {\"n\":1}\n\n".to_vec()),
+        Step::Stall(Duration::from_secs(3)),
+        Step::Chunk(b"data: {\"n\":2}\n\n".to_vec()),
+    ];
+    let f = start(vec![Route::post("/x", vec![steps])]);
+    let port = f.port;
+    let mut c = connect(
+        f.port,
+        "POST /x HTTP/1.1\r\nHost: fake\r\nContent-Length: 2\r\n\r\n{}",
+        Duration::from_secs(4),
+    );
+    assert_eq!(read_status(&mut c), 200);
+    let first = read_chunk(&mut c).expect("first chunk").expect("a first chunk arrives");
+    assert_eq!(String::from_utf8_lossy(&first), "data: {\"n\":1}\n\n");
+    let started = Instant::now();
+    f.kill();
+    let mut buf = [0u8; 64];
+    let ended = match c.read(&mut buf) {
+        Ok(0) => true,
+        Ok(n) => panic!("unexpected {n} bytes after kill"),
+        Err(e) => matches!(
+            e.kind(),
+            ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::UnexpectedEof
+        ),
+    };
+    let after = started.elapsed();
+    assert!(ended, "the mid-stall stream must end on kill");
+    assert!(after < Duration::from_secs(1), "the stream survived kill: {after:?}");
+    let started = Instant::now();
+    loop {
+        if TcpStream::connect(("127.0.0.1", port)).is_err() {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the fake still accepts 2 s after kill"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn the_query_string_is_split_off_the_route_and_recorded() {
+    let f = start(vec![Route::get(
+        "/slots",
+        vec![vec![Step::Send(fixture("vllm/health_ok.resp"))]],
+    )]);
+    let mut c = connect(
+        f.port,
+        "GET /slots?fail_on_no_slot=1 HTTP/1.1\r\nHost: fake\r\nAuthorization: Bearer t0ken\r\nAccept: application/json\r\nConnection: close\r\n\r\n",
+        Duration::from_secs(2),
+    );
+    assert_eq!(
+        read_status(&mut c),
+        200,
+        "the query string must not break the route match"
+    );
+    let seen = f.requests();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].path, "/slots");
+    assert_eq!(seen[0].query, "fail_on_no_slot=1");
+    assert!(
+        seen[0]
+            .headers
+            .contains(&("authorization".to_owned(), "Bearer t0ken".to_owned())),
+        "the authorization header is recorded with a lower-case name: {:?}",
+        seen[0].headers
+    );
+    assert!(
+        seen[0]
+            .headers
+            .contains(&("accept".to_owned(), "application/json".to_owned())),
+        "the accept header is recorded: {:?}",
+        seen[0].headers
+    );
+    let mut d = connect(
+        f.port,
+        "GET /slots HTTP/1.1\r\nHost: fake\r\nConnection: close\r\n\r\n",
+        Duration::from_secs(2),
+    );
+    assert_eq!(read_status(&mut d), 200);
+    let seen = f.requests();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[1].path, "/slots");
+    assert_eq!(seen[1].query, "", "no query string is recorded as empty");
+}
+
+#[test]
+fn a_chunked_body_with_a_chunk_extension_is_recorded_whole() {
+    let f = start(vec![Route::post(
+        "/v1/chat/completions",
+        vec![vec![Step::Send(fixture("vllm/models.resp"))]],
+    )]);
+    let mut c = connect(
+        f.port,
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: fake\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n1a;ext=1\r\n01234567890123456789012345\r\n0\r\nx-trailer: 1\r\n\r\n",
+        Duration::from_secs(2),
+    );
+    assert_eq!(
+        read_status(&mut c),
+        200,
+        "the chunk extension must not break the body read"
+    );
+    let seen = f.requests();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(
+        seen[0].body, b"01234567890123456789012345",
+        "the whole chunked body is recorded"
+    );
 }
