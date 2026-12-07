@@ -14,6 +14,7 @@
 #[path = "fake_openai/fake.rs"]
 mod fake;
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -105,8 +106,10 @@ fn golden_req() -> GenRequest {
             repeat_penalty: Some(1.1),
             presence_penalty: Some(0.2),
             frequency_penalty: Some(0.3),
+            penalty_last_n: None,
             seed: Some(7),
             logit_bias: vec![(42, 1.5)],
+            extra: BTreeMap::new(),
         },
         stop: vec!["END".to_string()],
         logprobs: Some(2),

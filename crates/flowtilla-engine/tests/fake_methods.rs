@@ -9,6 +9,9 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::collections::BTreeMap;
+
+use flowtilla_config::sampling::SamplingValue;
 use flowtilla_engine::backend::{Backend, Health};
 use flowtilla_engine::capabilities::Capabilities;
 use flowtilla_engine::fake::FakeBackend;
@@ -146,6 +149,8 @@ async fn wrap_up_is_unsupported() {
 #[tokio::test]
 async fn a_request_carrying_every_field_answers_content_deltas_and_done_usage() {
     let be = up(vec!["one".to_string(), "two".to_string(), "three".to_string()]).await;
+    let mut extra = BTreeMap::new();
+    extra.insert("tfs".to_string(), SamplingValue::Decimal(0.95));
     let request = GenRequest {
         input: Prompt::Messages(vec![flowtilla_engine::generate::ChatMessage {
             role: Role::User,
@@ -163,8 +168,10 @@ async fn a_request_carrying_every_field_answers_content_deltas_and_done_usage() 
             repeat_penalty: Some(1.1),
             presence_penalty: Some(0.0),
             frequency_penalty: Some(0.0),
+            penalty_last_n: Some(64),
             seed: Some(7),
             logit_bias: vec![(3, -1.5)],
+            extra,
         },
         stop: vec!["</think>".to_string()],
         logprobs: Some(3),

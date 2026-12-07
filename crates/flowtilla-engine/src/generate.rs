@@ -13,8 +13,10 @@
 //! the Python's `chunks.close()` ahead of `router.leave` (`serve/handler.py`
 //! L1108) — and the engine side reports the end once, through [`GenEvent`].
 //!
-//! This module depends on nothing but [`crate::outcome`], so
-//! [`crate::backend`] can build on it without the two modules forming a cycle
+//! This module depends on nothing but [`crate::outcome`] and
+//! `flowtilla_config::sampling` (the [`SamplingValue`] of [`Sampling::extra`],
+//! the config's own typed sampling value), so [`crate::backend`] can build on
+//! it without the two modules forming a cycle
 //! (`crates/flowtilla-workspace-checks/tests/cycles.rs`). For the same reason
 //! [`Lease`] carries the replica and the generation as plain `u64`: the
 //! router's `ReplicaId` and `Generation` are newtypes over `u64`, and the lease
@@ -23,10 +25,12 @@
 //! Python: `Service.run`'s chunk generator and its `finally` (`serve/service.py`),
 //! and the `SwapEngine.generate` reply hold of `serve/tests/test_router.py`.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use flowtilla_config::sampling::SamplingValue;
 use tokio::sync::{mpsc, Notify};
 
 use crate::outcome::EngineError;
@@ -217,7 +221,8 @@ pub struct TokenLogprob {
     pub logprob: f32,
 }
 
-/// The sampling words of one request.
+/// The sampling words of one request: everything the Python service forwards
+/// to the engine, carried whole (P0a round 3, lane-a's LA1 review).
 ///
 /// Every field is an option: `None` leaves the word out and the engine's own
 /// default stands (the send predicates of `sampling_keys`,
@@ -227,21 +232,44 @@ pub struct TokenLogprob {
 /// The numbers are `f64`: the Python sends the sampling keys as JSON doubles,
 /// and an `f32` held here and widened back to `f64` for the wire would put
 /// `temperature=0.10000000149011612` on the engine's `GEN` line (LA1 maps
-/// [`Sampling`] onto the wire; `docs/design.md` §5.2).
+/// [`Sampling`] onto the wire; `docs/design.md` §5.2). The whole words are
+/// `i64`: Python's `SAMPLING_KEYS` (`serve/config.py` L527-560) admits a
+/// `top_k` of -1 (off), a seed from -2^63 up, and a `penalty_last_n` window,
+/// and the `u32`/`u64` fields this struct carried before could name none of
+/// those.
 ///
-/// Python: the request's sampling keys (`serve/config.py`'s `SAMPLING` and
-/// `flowtilla-config`'s `sampling.rs`: `temperature`, `top_p`, `top_k`,
+/// Model-file sampling defaults are merged by the ENGINE ADAPTER, not here:
+/// the model file is engine-specific (Python's `Service.with_defaults`,
+/// `serve/service.py` L344-354: `{**defaults, **req_values}` - the request's
+/// values winning, and a greedy request - temperature 0 - dropping the default
+/// penalties, `GREEDY_DROPS` L64). The router and the config pass a request's
+/// sampling through unmerged; the engine merges the model file's defaults
+/// under what the request named.
+///
+/// The named fields are the common words every adapter reads; [`Self::extra`]
+/// is for the engine-specific samplers the rest of `SAMPLING_KEYS` and the
+/// model file name, carried as given and never dropped - the adapter maps the
+/// ones its engine knows. A key never appears in both: a doc rule, not a
+/// constructor - every field is `pub` and every caller builds a [`Sampling`]
+/// with a struct literal (as [`GenRequest::text`] and the tests do), so a
+/// constructor could not keep the rule; an adapter reads a named field and the
+/// map, never a key twice.
+///
+/// Python: the request's sampling keys (`serve/config.py`'s `SAMPLING_KEYS`
+/// and `flowtilla-config`'s `sampling.rs`: `temperature`, `top_p`, `top_k`,
 /// `min_p`, `repetition_penalty` (the engine's `penalty_repeat`),
 /// `presence_penalty` (`penalty_present`), `frequency_penalty`
-/// (`penalty_freq`), `seed`, `logit_bias=id:v,...`).
+/// (`penalty_freq`), `penalty_last_n`, `seed`, `logit_bias=id:v,...`),
+/// merged with the model file's defaults by `Service.with_defaults`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Sampling {
     /// The temperature; absent = greedy (the engine's own default).
     pub temperature: Option<f64>,
     /// The nucleus cut, `0 < top_p <= 1`.
     pub top_p: Option<f64>,
-    /// The top-k cut; 0 is no cut.
-    pub top_k: Option<u32>,
+    /// The top-k cut; 0 or -1 is no cut - every token (`serve/config.py`
+    /// L534: "an integer >= 0 (0 or -1 = off: every token)").
+    pub top_k: Option<i64>,
     /// The minimum probability cut, `0 <= min_p <= 1`.
     pub min_p: Option<f64>,
     /// The repetition penalty (the engine's `penalty_repeat`).
@@ -250,10 +278,24 @@ pub struct Sampling {
     pub presence_penalty: Option<f64>,
     /// The frequency penalty (the engine's `penalty_freq`).
     pub frequency_penalty: Option<f64>,
-    /// The seed, for a repeatable reply.
-    pub seed: Option<u64>,
+    /// The penalty window the three penalties count over (the engine's
+    /// `penalty_last_n`; Python's `SAMPLING_KEYS`: a whole number
+    /// `0..4096`, `serve/config.py`'s `PENALTY_WINDOW_MAX`).
+    pub penalty_last_n: Option<i64>,
+    /// The seed, for a repeatable reply; Python's seeds run from -2^63 up
+    /// (`SAMPLING_KEYS`: `-2**63 <= v < 2**64`), so the field is an `i64` and
+    /// carries the low end of the range whole.
+    pub seed: Option<i64>,
     /// The logit bias, `(token, bias)` pairs (the engine's `logit_bias=id:v`).
     pub logit_bias: Vec<(u32, f64)>,
+    /// The engine-specific samplers the request or the model file names and no
+    /// named field is: `tfs`, `typical`, `top_a`, `xtc_probability`,
+    /// `xtc_threshold`, `dynatemp_min`, `dynatemp_max`, `dynatemp_exponent`,
+    /// `smoothing_factor`, `smoothing_curve`, `relaxed_drafting`,
+    /// `experimental_speed_projection`, ... (`serve/config.py`'s `SAMPLING_KEYS`
+    /// past the common ones). Carried as the config's own [`SamplingValue`],
+    /// as given, never dropped; the adapter maps the ones its engine knows.
+    pub extra: BTreeMap<String, SamplingValue>,
 }
 
 /// The reasoning words of one request.
