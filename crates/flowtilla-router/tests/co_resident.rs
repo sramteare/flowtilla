@@ -174,6 +174,7 @@ fn engine_events(driver: &Driver) -> Vec<String> {
             | Effect::PersistRamNeeds
             | Effect::ReadRam
             | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -251,6 +252,7 @@ fn started_op(driver: &Driver) -> Option<(OpId, OpKind)> {
             | Effect::PersistRamNeeds
             | Effect::ReadRam
             | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. }
             | Effect::Log { .. } => None,
         })
         .find(|(op, _)| core.ops.contains_key(op))

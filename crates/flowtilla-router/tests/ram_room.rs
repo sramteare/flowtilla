@@ -418,6 +418,7 @@ impl Rig {
                 | Effect::PersistRamNeeds
                 | Effect::ReadRam
                 | Effect::PidProbe { .. }
+                | Effect::ApplyVramReserve { .. }
                 | Effect::Log { .. } => None,
             })
             .collect()
@@ -481,6 +482,7 @@ impl Rig {
                 | Effect::PersistRamNeeds
                 | Effect::ReadRam
                 | Effect::PidProbe { .. }
+                | Effect::ApplyVramReserve { .. }
                 | Effect::Log { .. } => None,
             })
             .collect()
@@ -506,7 +508,8 @@ impl Rig {
                 | Effect::Kill { .. }
                 | Effect::PersistRamNeeds
                 | Effect::ReadRam
-                | Effect::PidProbe { .. } => None,
+                | Effect::PidProbe { .. }
+                | Effect::ApplyVramReserve { .. } => None,
             })
             .collect()
     }
@@ -1537,6 +1540,7 @@ fn op_of(effects: &[Effect], kind: OpKind) -> Option<OpId> {
         | Effect::PersistRamNeeds
         | Effect::ReadRam
         | Effect::PidProbe { .. }
+        | Effect::ApplyVramReserve { .. }
         | Effect::Log { .. } => None,
     })
 }
@@ -1553,6 +1557,7 @@ fn started(effects: &[Effect]) -> Vec<(ReplicaId, OpKind)> {
             | Effect::PersistRamNeeds
             | Effect::ReadRam
             | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -1570,6 +1575,7 @@ fn failed(effects: &[Effect]) -> Vec<(TurnId, Outcome)> {
             | Effect::PersistRamNeeds
             | Effect::ReadRam
             | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -1591,6 +1597,7 @@ fn credit_of(effects: &[Effect], replica: ReplicaId) -> Option<u64> {
         | Effect::PersistRamNeeds
         | Effect::ReadRam
         | Effect::PidProbe { .. }
+        | Effect::ApplyVramReserve { .. }
         | Effect::Log { .. } => None,
     })
 }

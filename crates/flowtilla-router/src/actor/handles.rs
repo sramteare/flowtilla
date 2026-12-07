@@ -109,6 +109,9 @@ impl Router {
             // No hold carries a pid yet, so the holder-pid beat is not armed
             // (rules R2.3, R2.7): the first reserve that names one arms it.
             holder_beat_at: None,
+            // No reserve waits for an engine yet (task A10): the first
+            // `Effect::ApplyVramReserve` whose engine is not up arms it.
+            pending_reserve: BTreeMap::new(),
         };
         tokio::spawn(actor.run());
         RouterHandle {

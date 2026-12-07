@@ -1023,7 +1023,10 @@ impl Run {
                 }
                 // The probe the core asks for is the harness's own: `book_reserve`
                 // already feeds the `PidLiveness` the watcher reads back (R2.2 step 6).
-                Effect::Kill { .. } | Effect::PersistRamNeeds | Effect::PidProbe { .. } => {}
+                Effect::Kill { .. }
+                | Effect::PersistRamNeeds
+                | Effect::PidProbe { .. }
+                | Effect::ApplyVramReserve { .. } => {}
             }
         }
     }
@@ -1129,6 +1132,7 @@ impl Run {
                 | Effect::PersistRamNeeds
                 | Effect::ReadRam
                 | Effect::PidProbe { .. }
+                | Effect::ApplyVramReserve { .. }
                 | Effect::Log { .. } => None,
             })
             .expect("the read answers its rows");

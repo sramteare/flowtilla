@@ -48,6 +48,7 @@ fn probes(effects: &[Effect]) -> Vec<(PidIdentity, Instant)> {
             | Effect::Kill { .. }
             | Effect::PersistRamNeeds
             | Effect::ReadRam
+            | Effect::ApplyVramReserve { .. }
             | Effect::Log { .. } => None,
         })
         .collect()

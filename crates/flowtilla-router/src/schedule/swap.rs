@@ -459,9 +459,10 @@ fn start_load_on(
     });
     // S1 step 7's engine start carries the machine's VRAM reserve (the figure
     // a later-loaded model applies too, `serve/tests/test_router.py`
-    // `Swap::test_a_reserve_applies_to_the_models_loaded_later`).
+    // `Swap::test_a_reserve_applies_to_the_models_loaded_later`): the line and
+    // the `ApplyVramReserve` effect that puts it on the engine once it is up.
     if kind == OpKind::Load {
-        effects.extend(crate::core::transitions::reserve_note(core, replica, false));
+        effects.extend(crate::core::transitions::reserve_effects(core, replica, false));
     }
 }
 
@@ -580,9 +581,9 @@ pub(crate) fn restart_load(
         },
     ];
     // The reserve the replica keeps free is re-applied after the restart
-    // (`serve/service.py` L523-527): the one line every start says, from the
-    // figure in `Core::vram_reserve`.
-    effects.extend(crate::core::transitions::reserve_note(core, replica, true));
+    // (`serve/service.py` L523-527): the one line and the `ApplyVramReserve`
+    // effect every start says, from the figure in `Core::vram_reserve`.
+    effects.extend(crate::core::transitions::reserve_effects(core, replica, true));
     if let Some(swap) = core.swap.as_mut() {
         swap.op = Some(next);
     }

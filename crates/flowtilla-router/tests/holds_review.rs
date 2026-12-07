@@ -109,6 +109,7 @@ fn reserved(effects: &[Effect]) -> Vec<(HoldId, ReserveAnswer)> {
             | Effect::PersistRamNeeds
             | Effect::ReadRam
             | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -126,6 +127,7 @@ fn started_ops(effects: &[Effect]) -> Vec<(ReplicaId, OpKind)> {
             | Effect::PersistRamNeeds
             | Effect::ReadRam
             | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -147,7 +149,8 @@ fn logs(effects: &[Effect]) -> String {
             | Effect::Kill { .. }
             | Effect::PersistRamNeeds
             | Effect::ReadRam
-            | Effect::PidProbe { .. } => None,
+            | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. } => None,
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -203,6 +206,7 @@ fn cards_view(driver: &mut Driver) -> Vec<CardRow> {
             | Effect::PersistRamNeeds
             | Effect::ReadRam
             | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. }
             | Effect::Log { .. } => None,
         })
         .expect("the GET answers its rows")
@@ -859,6 +863,7 @@ fn a_holder_exiting_during_load_beside_leaves_the_worker_alive() {
             | Effect::PersistRamNeeds
             | Effect::ReadRam
             | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. }
             | Effect::Log { .. } => None,
         })
         .expect("the load beside started its op");
@@ -1065,6 +1070,7 @@ fn a_parked_model_on_a_held_card_is_placed_again_without_a_deadlock() {
                 | Effect::PersistRamNeeds
                 | Effect::ReadRam
                 | Effect::PidProbe { .. }
+                | Effect::ApplyVramReserve { .. }
                 | Effect::Log { .. } => None,
             })
             .find(|(op, _)| driver.core().ops.contains_key(op))

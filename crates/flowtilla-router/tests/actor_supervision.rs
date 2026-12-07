@@ -346,6 +346,7 @@ impl Backend for Engine {
             can_unload: true,
             can_park: false,
             can_sleep: false,
+            can_vram: false,
             vision: false,
             memory_model: MemoryModel::Anonymous,
             multi_card: Vec::new(),
@@ -566,7 +567,8 @@ fn a_stale_opdone_is_ignored_with_a_log_and_moves_no_book() {
             | Effect::Kill { .. }
             | Effect::PersistRamNeeds
             | Effect::ReadRam
-            | Effect::PidProbe { .. }) => {
+            | Effect::PidProbe { .. }
+            | Effect::ApplyVramReserve { .. }) => {
                 panic!("a stale completion answered with {other:?}, not with a log")
             }
         }

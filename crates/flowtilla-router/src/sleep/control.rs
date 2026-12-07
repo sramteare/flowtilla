@@ -152,7 +152,17 @@ fn start_transition(core: &mut Core, model: ModelId, now: Instant) -> Vec<Effect
     let (op, effect) = start_op(core, replica, kind, now);
     if matches!(effect, Effect::StartOp { .. }) {
         core.sleep.op = Some(op);
-        vec![effect]
+        let mut started = vec![effect];
+        if waking {
+            // The wake re-applies the reserve the replica keeps (task A10:
+            // `serve/service.py` L806-810, `Service._wake` applies the reserve
+            // once the engine answered the wake, a failure logged and gone
+            // over): the line and the `ApplyVramReserve` effect after the start
+            // they go with - the actor holds the figure until the replica is
+            // `Resident`. Only the wake carries it: a sleep releases the VRAM.
+            started.extend(crate::core::transitions::reserve_effects(core, replica, true));
+        }
+        started
     } else {
         // The engine could not carry it: the claim goes back, the log says
         // why (the state guards above make this unreachable in a driven run).

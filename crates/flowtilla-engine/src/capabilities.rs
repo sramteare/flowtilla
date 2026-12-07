@@ -28,8 +28,8 @@ pub enum MemoryModel {
 /// (`serve/engine/process.py`), `hasattr(engine, "unload")` (the `NoUnload`
 /// wrapper of `serve/tests/test_router.py`), the vision sidecar
 /// (`serve/engine/vision.py`) and the launch's gpu mode.
-// The four bools are the Python's four separate capability questions
-// (`unload`, `park`, `sleep`, `vision`); they do not form states.
+// The bools are the Python's separate capability questions
+// (`unload`, `park`, `sleep`, `vision`, `vram`); they do not form states.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Capabilities {
@@ -42,6 +42,15 @@ pub struct Capabilities {
     pub can_park: bool,
     /// The engine can sleep (idle or external sleep, Python `can_sleep()`).
     pub can_sleep: bool,
+    /// The engine can take the machine's VRAM reserve live: its expert cache
+    /// resizes so `reserve_mib` stays free ([`Backend::vram`](crate::backend::Backend::vram),
+    /// the engine's `VRAM` command). A backend without it answers
+    /// `EngineError::Unsupported`, as the Python's engines without the method
+    /// are skipped.
+    ///
+    /// Python: the `hasattr(engine, "vram")` questions of `serve/service.py`
+    /// L523, L534 and L806.
+    pub can_vram: bool,
     /// The model has a vision sidecar the backend starts and ends with it
     /// (Python `serve/engine/vision.py`, the `FakeEncoder` of
     /// `serve/tests/test_router.py`).
