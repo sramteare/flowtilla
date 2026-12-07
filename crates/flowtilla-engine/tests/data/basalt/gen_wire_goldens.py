@@ -124,14 +124,56 @@ class Gen:
                 return {int(k): float(v) for k, v in value.items()}
             return value
 
+        def typed(v):
+            if isinstance(v, bool):
+                return ["bool", v]
+            if isinstance(v, int):
+                return ["int", str(v)]
+            if isinstance(v, float):
+                return ["float", repr(v)]
+            if isinstance(v, str):
+                return ["str", v]
+            if v is None:
+                return ["null"]
+            if isinstance(v, dict):
+                return ["map", [[str(k), typed(val)] for k, val in v.items()]]
+            if isinstance(v, list):
+                return ["list", [typed(x) for x in v]]
+            raise TypeError(f"unsupported type: {type(v).__name__}")
+
         def add(name, source, sampling):
             fed = dict(sampling)
             if self.BIAS_KEY in fed:
                 fed[self.BIAS_KEY] = bias_as_fed(fed[self.BIAS_KEY])
+            typed_fed = [
+                [
+                    k,
+                    (
+                        [
+                            "json",
+                            json.dumps(
+                                v,
+                                ensure_ascii=False,
+                                allow_nan=False,
+                                separators=(",", ":"),
+                            ),
+                        ]
+                        if k == self.GRAMMAR_KEY
+                        else typed(v)
+                    ),
+                ]
+                for k, v in fed.items()
+            ]
             keys = pe.sampling_keys(fed)
             assert isinstance(keys, str)
             cases.append(
-                {"name": name, "source": source, "sampling": sampling, "keys": keys}
+                {
+                    "name": name,
+                    "source": source,
+                    "sampling": sampling,
+                    "typed": typed_fed,
+                    "keys": keys,
+                }
             )
 
         fx_source = "prototype/basalt-engine/tests/fixtures/sampling.json"
@@ -248,10 +290,16 @@ class Gen:
         ]
         header = self.header(sources)
         header["input_rules"] = [
-            "_logit_bias: the reference converts the map to {int(key): float(value)} only "
+            "_logit_bias: the generator converts the map (before calling the reference) to "
+            "{int(key): float(value)} only "
             "when every key is an int or an ASCII digit string and every value is a non-bool "
             "number; otherwise the map is fed unchanged, with string keys "
-            "(serve/api/logit_bias.py:11-41)"
+            "(serve/api/logit_bias.py:11-41)",
+            "typed: the fed dict (after the _logit_bias conversion) in key order, each value "
+            "tagged: bool, int (decimal text), float (Python repr text), str, null, map "
+            "(a list of [key, value] pairs), list; _grammar is "
+            "[\"json\", compact json.dumps text with ensure_ascii=False], which is what the "
+            "Rust side receives as GenRequest.grammar",
         ]
         return {"header": header, "cases": cases}
 
