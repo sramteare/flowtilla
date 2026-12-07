@@ -145,10 +145,11 @@ async fn a_reply_that_reaches_its_cap_keeps_length() {
 /// Python: adapted: `serve/tests/test_router.py::Routing::test_a_wrong_name_is_the_normal_error_with_no_swap`
 /// - a name nothing serves is the caller's 404, not a queue wait; the Python
 /// walks every API and every wrong name, this pins one chat 404 with its
-/// error body.
+/// error body. Two models: the single-model fallback (`serve/handler.py`
+/// 806-810) is the one-model server's alone, so a wrong name is the 404 here.
 #[tokio::test]
 async fn an_unknown_model_is_a_404() {
-    let server = raised(&["A"], vec![fake_backend("A")]).await;
+    let server = raised(&["A", "B"], vec![fake_backend("A"), fake_backend("B")]).await;
     let (status, body) = server.post("/v1/chat/completions", chat("C")).await;
     assert_eq!(status, 404, "{body}");
     assert!(body["error"]["message"].is_string(), "{body}");
@@ -689,6 +690,201 @@ async fn a_normal_collect_ends_the_turn_once() {
     assert_eq!(status, 200, "a normal collect leaked or double-ended its turn: {body}");
 }
 
+/// Python: adapted: `serve/tests/test_router.py::Turns::test_a_client_that_leaves_gives_its_place_up`
+/// read down to the queue (review C1): a streamed request that leaves while
+/// its turn is still **queued** - never granted - leaves the turn at once, as
+/// Python's `_take_turn` polls its `cancel` and raises `ClientGone`
+/// (`serve/handler.py` 352-357) and the request `finally` does (878-884).
+/// Without the leave the phantom turn stays queued and `/v1/unload` of the
+/// model answers 409 `model_busy` ("running or queued") until the turn
+/// reaches the head - which never comes while the model ahead of it is held.
+///
+/// The rig is `the_keep_alive_beat_is_a_whole_comment`'s: A's reply is held
+/// on the engine, so B's stream queues behind the swap; the client leaving is
+/// the drop of the response body, which is what a disconnect does.
+#[tokio::test]
+async fn a_queued_stream_whose_client_leaves_frees_its_model() {
+    use futures_util::StreamExt;
+    let gate = Gate::new();
+    let a = Arc::new(FakeBackend::builder("A").gate_generate(Arc::clone(&gate)).build());
+    let b = Arc::new(FakeBackend::builder("B").build());
+    let server = TestServer::start_cold_with(
+        &["A", "B"],
+        vec![Arc::clone(&a) as Arc<dyn ReplicaBackend>, b as Arc<dyn ReplicaBackend>],
+        |cfg| {
+            cfg.queue_beat = Duration::from_millis(20);
+            // The wait must outlive the disconnect: the fix is proven by the
+            // client leaving, not by the bound running out.
+            cfg.control_wait = Duration::from_secs(10);
+        },
+    )
+    .await
+    .expect("the server listens");
+    let driver = server.driver();
+    let held = tokio::spawn(async move { driver.post("/v1/chat/completions", chat("A")).await });
+    assert!(
+        wait_for(|| a.generating() == 1).await,
+        "the held reply never reached the engine"
+    );
+    let req = server.build_post(
+        "/v1/chat/completions",
+        chat_with("B", &[("stream", json!(true))]).to_string().into_bytes(),
+        &[],
+    );
+    let answer = tokio::time::timeout(Duration::from_secs(10), server.response(req))
+        .await
+        .expect("the headers come");
+    let mut frames = answer.into_body().into_data_stream();
+    let mut seen = String::new();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !seen.contains(": keep-alive") {
+            match frames.next().await {
+                Some(Ok(chunk)) => seen.push_str(&String::from_utf8_lossy(&chunk)),
+                Some(Err(_)) | None => break,
+            }
+        }
+    })
+    .await
+    .expect("the queue's beat arrives: the request is queued");
+    // The client leaves: the driver's `tx.closed()` ends the wait, and the
+    // queued turn is left with it.
+    drop(frames);
+    // The queue is free: `/v1/unload` of B answers, not 409 `model_busy`.
+    let mut status = 0;
+    let mut body = Value::Null;
+    for _ in 0..100 {
+        (status, body) = server
+            .post_json("/v1/unload", json!({"model": "B"}).to_string().into_bytes(), &[])
+            .await;
+        if status == 200 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(status, 200, "the queued stream leaked its turn: {body}");
+    // The rig ends: A's held reply is released and answered.
+    gate.release();
+    let ended = tokio::time::timeout(Duration::from_secs(10), held).await;
+    assert!(ended.is_ok(), "the held request never ended after the gate");
+}
+
+/// The collect shape of the same leak (review C1): a request whose grant
+/// never arrives answers the bounded-wait 503 when `control_wait` runs out -
+/// and its queued turn is left with it, as Python's `_end_request` leaves
+/// whatever ended the request (`serve/handler.py` 878-884). Without the
+/// leave the phantom stays queued and `/v1/unload` of the model answers 409
+/// `model_busy`.
+#[tokio::test]
+async fn a_request_whose_control_wait_runs_out_leaves_its_turn() {
+    let gate = Gate::new();
+    let a = Arc::new(FakeBackend::builder("A").gate_generate(Arc::clone(&gate)).build());
+    let b = Arc::new(FakeBackend::builder("B").build());
+    let server = TestServer::start_cold_with(
+        &["A", "B"],
+        vec![Arc::clone(&a) as Arc<dyn ReplicaBackend>, b as Arc<dyn ReplicaBackend>],
+        |cfg| {
+            // Short enough that the queued wait runs out inside the test,
+            // long enough for A's own load and grant to land first.
+            cfg.control_wait = Duration::from_secs(1);
+        },
+    )
+    .await
+    .expect("the server listens");
+    let driver = server.driver();
+    let held = tokio::spawn(async move { driver.post("/v1/chat/completions", chat("A")).await });
+    assert!(
+        wait_for(|| a.generating() == 1).await,
+        "the held reply never reached the engine"
+    );
+    // B's request queues behind the swap; the grant never comes while A is
+    // held, and the wait runs out at its bound.
+    let (status, body) = server.post("/v1/chat/completions", chat("B")).await;
+    assert_eq!(
+        status, 503,
+        "the wait that ran out answers the bounded-wait 503: {body}"
+    );
+    // The turn is left: `/v1/unload` of B answers, not 409 `model_busy`.
+    let mut status = 0;
+    let mut body = Value::Null;
+    for _ in 0..100 {
+        (status, body) = server
+            .post_json("/v1/unload", json!({"model": "B"}).to_string().into_bytes(), &[])
+            .await;
+        if status == 200 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(status, 200, "the wait that ran out leaked its turn: {body}");
+    gate.release();
+    let ended = tokio::time::timeout(Duration::from_secs(10), held).await;
+    assert!(ended.is_ok(), "the held request never ended after the gate");
+}
+
+/// The other side of review C1's invariant: the grant taken is the request's
+/// own, and the pre-grant guard owes it no leave. A leave beside the grant
+/// would free the replica in the router's books while the engine still
+/// decodes - `/v1/unload` would answer instead of 409 `model_busy` - and the
+/// turn would be reported twice. The request ends on the engine's word once,
+/// and the model is free afterwards.
+#[tokio::test]
+async fn a_granted_request_is_left_exactly_once() {
+    use futures_util::StreamExt;
+    let gate = Gate::new();
+    let backend = Arc::new(FakeBackend::builder("A").gate_generate(Arc::clone(&gate)).build());
+    let server = raised(&["A"], vec![Arc::clone(&backend) as Arc<dyn ReplicaBackend>]).await;
+    let req = server.build_post(
+        "/v1/chat/completions",
+        chat_with("A", &[("stream", json!(true))]).to_string().into_bytes(),
+        &[],
+    );
+    let answer = tokio::time::timeout(Duration::from_secs(10), server.response(req))
+        .await
+        .expect("the headers come");
+    assert_eq!(answer.status(), 200);
+    let mut frames = answer.into_body().into_data_stream();
+    // The opening frame: the grant landed and the driver runs - the request
+    // is on the engine, held on the gate.
+    let first = tokio::time::timeout(Duration::from_secs(10), frames.next())
+        .await
+        .expect("the opening chunk comes")
+        .expect("a frame");
+    let text = String::from_utf8_lossy(&first.unwrap()).to_string();
+    assert!(text.contains("\"role\": \"assistant\""), "the opening chunk: {text}");
+    // The request runs: its turn is the request's own. Poll `/v1/unload`
+    // through a window - a leave beside the grant would turn the answer to
+    // 200 once the router had it.
+    for _ in 0..20 {
+        let (status, body) = server
+            .post_json("/v1/unload", json!({"model": "A"}).to_string().into_bytes(), &[])
+            .await;
+        assert_eq!(status, 409, "a running request's turn was reported twice: {body}");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    // The reply runs to its end - `[DONE]` last - and the turn ends once.
+    gate.release();
+    let mut seen = String::new();
+    while !seen.contains("[DONE]") {
+        match tokio::time::timeout(Duration::from_secs(10), frames.next()).await {
+            Ok(Some(Ok(chunk))) => seen.push_str(&String::from_utf8_lossy(&chunk)),
+            _ => break,
+        }
+    }
+    assert!(seen.contains("[DONE]"), "the reply never ended: {seen}");
+    let mut status = 0;
+    let mut body = Value::Null;
+    for _ in 0..100 {
+        (status, body) = server
+            .post_json("/v1/unload", json!({"model": "A"}).to_string().into_bytes(), &[])
+            .await;
+        if status == 200 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(status, 200, "the request's turn never ended: {body}");
+}
+
 /// Python: adapted: `serve/tests/test_router.py::PoolRouting::test_session_follows_last_replica_until_load_gap_is_two`
 /// - the session header names the flow, and a pool keeps that flow on the
 /// replica it landed on even when another replica is the less busy one (rule
@@ -951,9 +1147,13 @@ async fn content_parts_text_reaches_the_prompt() {
 /// request naming no model and `The model 'x' does not exist` for a name
 /// nothing serves. Before the fix the Rust answers carried only a type and a
 /// message ("model is required") or the bare `model not found`.
+///
+/// Two models: the single-model fallback (`serve/handler.py` 806-810) is the
+/// one-model server's alone - `not router.multi` - so on this server a name
+/// nothing serves stays the caller's 404 in the full shape.
 #[tokio::test]
 async fn the_model_404s_are_the_python_full_shape() {
-    let server = raised(&["A"], vec![fake_backend("A")]).await;
+    let server = raised(&["A", "B"], vec![fake_backend("A"), fake_backend("B")]).await;
     let no_model = json!({"messages": [{"role": "user", "content": "hi"}]});
     let req = server.build_post("/v1/chat/completions", no_model.to_string().into_bytes(), &[]);
     let answer = server.response(req).await;
@@ -979,6 +1179,34 @@ async fn the_model_404s_are_the_python_full_shape() {
         "{\"error\": {\"message\": \"The model 'nope' does not exist\", \"type\": \"invalid_request_error\", \
          \"param\": \"model\", \"code\": \"model_not_found\"}}"
     );
+}
+
+/// Python: `serve/handler.py` 806-810 - the single-model fallback (#456,
+/// `docs/inventory.md`'s "single-model fallback", conformance golden
+/// `015-chat-unknown-model`): with one model configured, a name nothing
+/// answers to cannot route anywhere else, so the one model serves the
+/// request, and the reply names the served model, never the requested one
+/// (`serve/handler.py` 815: `self.svc.request_ctx.model = self.svc.model`).
+/// Many `OpenAI`-compatible clients send a fixed or free-form model id, so
+/// they must not break against a one-model server.
+#[tokio::test]
+async fn a_one_model_server_serves_an_unknown_name() {
+    let server = raised(&["A"], vec![fake_backend("A")]).await;
+    let (status, body) = server.post("/v1/chat/completions", chat("gpt-4o")).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["model"], "A", "the reply names the served model: {body}");
+}
+
+/// The fallback is the one-model server's alone (`serve/handler.py` 806:
+/// `not router.multi`): with two models configured, a name nothing serves
+/// stays the caller's 404, in the full `OpenAI` shape the moved test pins.
+#[tokio::test]
+async fn a_two_model_server_still_404s_an_unknown_name() {
+    let server = raised(&["A", "B"], vec![fake_backend("A"), fake_backend("B")]).await;
+    let (status, body) = server.post("/v1/chat/completions", chat("ghost")).await;
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(body["error"]["code"], "model_not_found", "{body}");
+    assert_eq!(body["error"]["message"], "The model 'ghost' does not exist", "{body}");
 }
 
 /// Python: `serve/handler.py` 1053 (`self._take_turn(bool(req.get("stream")),
