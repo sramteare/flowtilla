@@ -321,6 +321,27 @@ pub(crate) fn parked_out(core: &Core, old: ModelId) -> bool {
     })
 }
 
+/// Whether the old is out without having ended because its engines are gone, not
+/// parked: every replica is `Cold` (its process was observed gone - the fuzz's
+/// `Event::ProcessExited`), dying (`Exiting`/`Killing`: QUIT or worse was sent and
+/// the engine is on its way out), or one the core no longer carries. There is no
+/// engine for the drain to end - no state an ending opens on - and no process it
+/// would kill, so the drain ends the model at once
+/// ([`crate::schedule::fail::end_gone`]) instead of landing the hold over it and
+/// tripping `ResidentOnHeldCard` (I4). A live replica is not gone: the drain ends
+/// it through its op as it always has.
+#[must_use]
+pub(crate) fn gone(core: &Core, old: ModelId) -> bool {
+    core.models.get(&old).is_some_and(|entry| {
+        entry.replicas.iter().all(|replica| {
+            matches!(
+                core.replicas.get(replica).map(|one| &one.state),
+                None | Some(ReplicaState::Cold | ReplicaState::Exiting { .. } | ReplicaState::Killing { .. })
+            )
+        })
+    })
+}
+
 /// R2.4 step 2's per-old fold on the drain's own path: an old whose engine is
 /// parked is out, so it leaves `residents` and `current` becomes the last resident
 /// left. The swap's own olds are `crate::schedule::swap::hand_back`'s.

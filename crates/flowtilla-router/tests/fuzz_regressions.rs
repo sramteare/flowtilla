@@ -517,3 +517,96 @@ fn a_model_loads_beside_while_a_preload_runs_on_the_old() {
         "with the turn gone and the beside settled the swap ends the old"
     );
 }
+
+/// The fuzz found this (seed 373, shrunk with `FLOWTILLA_FUZZ_MAX_STEPS=15` and
+/// `FLOWTILLA_FUZZ_DROP` to `join m0, join m1 (own generation), engine-exit,
+/// reserve [0]`): a resident whose engine exited still stands on its card when a
+/// hold books over it. `Event::ProcessExited` moves the replica to `Cold`, but the
+/// model stays in `residents` (and `current`) - a dead resident - and the hold's
+/// drain lands over it, tripping the invariant `ResidentOnHeldCard` (I4). The
+/// reserve ends the dead resident at once, so the hold lands and answers ok.
+///
+/// The shrunk seed reaches the dead resident through a swap: m0 is resident on
+/// card 0, m1 joins over it with its own generation, and the swap ends m0 and
+/// loads m1 on card 0. m1's request turn is ended before its engine exits (as the
+/// fuzz's settle does), so the exit finds nothing running on it.
+///
+/// Rule R2.4 / I4: a hold's cards are the holder's, and a resident with no engine
+/// running on them is ended for the hold - an engine that is already dead ends at
+/// once, with no kill and no unload. Python: `serve/router.py` L985-992 (the
+/// reserve's `wanted`), and the drain that ends each old.
+#[test]
+fn a_reserve_ends_a_swapped_resident_whose_engine_exited() {
+    let mut driver = driver_co();
+    // m0 resident on card 0; m1 joins over it and the swap ends m0, loading m1.
+    let (_m0, _m0_replica) = resident(driver.core_mut(), "m0", cards(&[0]));
+    let (m1, m1_replica, _placements) = placed(&mut driver, "m1", &[&[0]]);
+    let mark = driver.mark();
+    let turn = driver.core().next_turn();
+    driver.step(Event::Join(Join {
+        turn,
+        model: m1,
+        holds: true,
+        own_generation: true,
+        session: None,
+        prefix: String::new(),
+    }));
+    // The swap to m1 ends m0 (the old) first, then loads m1.
+    let ending = started_op_of(driver.effects_since(mark), OpKind::Unload).expect("the swap opened an ending");
+    driver.complete_op(ending, Ok(OpResult::Done));
+    let load = started_op_of(driver.effects_since(mark), OpKind::Load).expect("the load follows the ending");
+    // The actor's spawn report gives m1's engine its pid, so the exit can name it.
+    let generation = match driver.core().replicas.get(&m1_replica).map(|entry| &entry.state) {
+        Some(ReplicaState::Loading { generation, .. }) => *generation,
+        other => panic!("the load did not open on m1: {other:?}"),
+    };
+    driver.step(Event::Spawned {
+        replica: m1_replica,
+        generation,
+        pids: vec![7001],
+    });
+    driver.complete_op(load, Ok(OpResult::Loaded { measured_mib: None }));
+    assert_eq!(driver.core().current, Some(m1), "the swap made m1 resident");
+    // m1's request turn is ended before its engine exits, as the fuzz's settle
+    // does: the exit then finds nothing running on it and moves it to Cold.
+    assert!(
+        matches!(
+            driver.core().turns.get(&turn).map(|entry| &entry.state),
+            Some(TurnState::Running { .. })
+        ),
+        "the swap's load served m1's turn"
+    );
+    end_turn(&mut driver, turn);
+    let (pid, m1_generation) = match driver.core().replicas.get(&m1_replica).map(|entry| &entry.state) {
+        Some(ReplicaState::Resident { pid, generation, .. }) => (pid.expect("the spawned engine"), *generation),
+        other => panic!("the swap left m1 {other:?}"),
+    };
+    driver.step(Event::ProcessExited {
+        pid,
+        generation: m1_generation,
+    });
+    assert!(
+        matches!(
+            driver.core().replicas.get(&m1_replica).map(|entry| &entry.state),
+            Some(ReplicaState::Cold)
+        ),
+        "the engine is gone"
+    );
+    assert!(
+        driver.core().residents.contains(&m1),
+        "before the reserve the dead resident still stands (the bug)"
+    );
+    // A reserve of card 0 ends the dead resident at once, so the hold lands.
+    let effects = reserve(&mut driver, &[0], "h1", None);
+    let hold = hold_on_card(&driver, 0);
+    assert_eq!(
+        reserved(&effects),
+        vec![(hold, ReserveAnswer::Ok)],
+        "the dead resident is ended for the hold, so it lands at once"
+    );
+    assert!(
+        !driver.core().residents.contains(&m1),
+        "the dead resident left `residents` for the hold"
+    );
+    driver.assert_invariants();
+}

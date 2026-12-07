@@ -245,11 +245,12 @@ impl Rig {
         core.cache.add(replica, held_mib);
     }
 
-    /// Take a parked replica out of the cache without waking it yet, as the swap's
-    /// claim does (S1 step 2) - the figure it held is then lost to the core, which
-    /// is why `make_room` is *given* the credit (R4.6 step 3).
+    /// A swap taking a parked replica out of the cache to wake it (S1 step 2):
+    /// the op the swap opens is a `Load` under `LoadKind::Wake` - there is no
+    /// `OpKind::Wake` (task A9) - and the figure it held is then lost to the
+    /// core, which is why `make_room` is *given* the credit (R4.6 step 3).
     fn wake_claim(&mut self, name: &'static str) -> OpId {
-        self.claim_replica(self.replica(name), OpKind::Wake)
+        self.claim_replica(self.replica(name), LoadKind::Wake)
     }
 
     /// The state the swap's claim leaves behind for a weights load (S1 step 3,
@@ -257,10 +258,10 @@ impl Rig {
     /// effect goes out.
     fn claim_weights(&mut self, name: &'static str) -> OpId {
         let replica = self.replica(name);
-        self.claim_replica(replica, OpKind::Load)
+        self.claim_replica(replica, LoadKind::Weights)
     }
 
-    fn claim_replica(&mut self, replica: ReplicaId, kind: OpKind) -> OpId {
+    fn claim_replica(&mut self, replica: ReplicaId, kind: LoadKind) -> OpId {
         let now = self.driver.now();
         let core = self.driver.core_mut();
         // The engine this replica had before: its op is gone, as the report that
@@ -279,28 +280,23 @@ impl Rig {
         }
         let op = core.next_op();
         let generation = core.next_generation();
+        // Both claims are the swap's `Load` (a wake is a `Load` under
+        // `LoadKind::Wake`, a weights load under `LoadKind::Weights`); the kind
+        // lives on the state the claim moves the replica to (S1 step 3).
         core.ops.insert(
             op,
             Op {
                 target: replica,
-                kind,
+                kind: OpKind::Load,
                 deadline: now + Duration::from_secs(3600),
             },
         );
-        core.replicas.get_mut(&replica).expect("the replica").state = if kind == OpKind::Load {
-            ReplicaState::Loading {
-                op,
-                placement: None,
-                generation,
-                pid: None,
-                kind: LoadKind::Weights,
-            }
-        } else {
-            ReplicaState::Waking {
-                op,
-                placement: None,
-                generation,
-            }
+        core.replicas.get_mut(&replica).expect("the replica").state = ReplicaState::Loading {
+            op,
+            placement: None,
+            generation,
+            pid: None,
+            kind,
         };
         op
     }
@@ -367,9 +363,7 @@ impl Rig {
             let result = match kind {
                 OpKind::Park => Ok(OpResult::Parked { held_mib: self.held }),
                 OpKind::Load => Ok(OpResult::Loaded { measured_mib: None }),
-                OpKind::Unload | OpKind::Evict | OpKind::Wake | OpKind::Sleep | OpKind::WakeFromSleep => {
-                    Ok(OpResult::Done)
-                }
+                OpKind::Unload | OpKind::Evict | OpKind::Sleep | OpKind::WakeFromSleep => Ok(OpResult::Done),
             };
             let effects = self.driver.complete_op(op, result);
             self.seen.extend(effects);
@@ -545,7 +539,7 @@ impl Rig {
         let result = match kind {
             OpKind::Park => Ok(OpResult::Parked { held_mib: self.held }),
             OpKind::Load => Ok(OpResult::Loaded { measured_mib: None }),
-            OpKind::Unload | OpKind::Evict | OpKind::Wake | OpKind::Sleep | OpKind::WakeFromSleep => Ok(OpResult::Done),
+            OpKind::Unload | OpKind::Evict | OpKind::Sleep | OpKind::WakeFromSleep => Ok(OpResult::Done),
         };
         let effects = self.driver.complete_op(op, result);
         self.seen.extend(effects.iter().cloned());
@@ -884,7 +878,13 @@ fn a_wake_ends_no_parked_model_and_remeasures_nothing() {
     assert_eq!(rig.engine_ops(), 0, "{}", rig.log());
     assert_eq!(ram::measured_need(rig.driver.core(), rig.replica("D")), Some(60_000));
     assert_eq!(rig.parked(), vec!["A", "B", "C"]);
-    assert!(matches!(rig.state_of(rig.replica("D")), ReplicaState::Waking { .. }));
+    assert!(matches!(
+        rig.state_of(rig.replica("D")),
+        ReplicaState::Loading {
+            kind: LoadKind::Wake,
+            ..
+        }
+    ));
 }
 
 /// Python: `tests/test_parking.py::MakeRoom::test_a_parked_model_survives_a_swap_whose_old_model_ends_and_frees_its_ram`
@@ -1112,8 +1112,8 @@ fn the_in_memory_need_wins_and_an_unmeasured_replica_adds_nothing() {
     let measured = ledger_key("/packs/E.basalt", 1024, &[0], &[]);
     let unmeasured = ledger_key("/packs/E.basalt", 2048, &[0], &[]);
     rig.saved(&measured, 900_000);
-    rig.claim_replica(primary, OpKind::Load);
-    rig.claim_replica(second, OpKind::Load);
+    rig.claim_replica(primary, LoadKind::Weights);
+    rig.claim_replica(second, LoadKind::Weights);
     // The primary measured 4000 this run, so the 900000 its key holds is not read;
     // the second replica measured nothing and nothing is saved under its key.
     rig.measured_on(primary, 4_000);
@@ -1152,8 +1152,8 @@ fn a_pool_makes_room_for_the_sum_of_its_replicas_needs() {
     let second = rig.add_replica("E");
     let (e_model, primary) = rig.id("E");
     // E's two replicas load one after another, after one make room for both.
-    rig.claim_replica(primary, OpKind::Load);
-    rig.claim_replica(second, OpKind::Load);
+    rig.claim_replica(primary, LoadKind::Weights);
+    rig.claim_replica(second, LoadKind::Weights);
     rig.measured_on(primary, 30_000);
     rig.measured_on(second, 30_000);
     assert_eq!(rig.driver.core().models[&e_model].replicas.len(), 2);
@@ -1198,8 +1198,8 @@ fn a_pool_credits_the_ram_its_parked_replica_s_wake_will_free() {
     // E's first replica is parked holding 3000 and wakes; its second one loads
     // weights and adds 5000.
     rig.park_replica(second, 3_000);
-    rig.claim_replica(second, OpKind::Wake);
-    rig.claim_replica(primary, OpKind::Load);
+    rig.claim_replica(second, LoadKind::Wake);
+    rig.claim_replica(primary, LoadKind::Weights);
     rig.measured_on(primary, 5_000);
 
     // Without the wake's 3000 the load cannot fit and A would have to go for
@@ -1210,7 +1210,13 @@ fn a_pool_credits_the_ram_its_parked_replica_s_wake_will_free() {
     ));
     assert_eq!(rig.make_room("E", &[], 3_000, Some(6_000)), ram::Room::Go);
     assert_eq!(rig.evicted(), vec!["A"], "ending A plus the wake's RAM is enough");
-    assert!(matches!(rig.state_of(second), ReplicaState::Waking { .. }));
+    assert!(matches!(
+        rig.state_of(second),
+        ReplicaState::Loading {
+            kind: LoadKind::Wake,
+            ..
+        }
+    ));
 }
 
 /// Python: `tests/test_parking.py::MakeRoom::test_a_wake_is_never_refused_for_ram`
@@ -1230,7 +1236,7 @@ fn a_wake_is_never_refused_for_ram() {
         ram::Room::Refuse { .. }
     ));
     // ... and let a wake through: it moves the state back to VRAM and frees RAM.
-    rig.claim_replica(rig.replica("A"), OpKind::Wake);
+    rig.claim_replica(rig.replica("A"), LoadKind::Wake);
     assert_eq!(rig.make_room("A", &[], 0, Some(1_000)), ram::Room::Go);
     assert_eq!(rig.engine_ops(), 0, "{}", rig.log());
 }
@@ -1389,7 +1395,13 @@ fn a_guard_beat_around_a_swap_never_ends_the_target_and_loads_it_cold() {
         effects.iter().filter(|e| matches!(e, Effect::StartOp { .. })).count(),
         1
     );
-    assert!(matches!(rig.state_of(rig.replica("E")), ReplicaState::Waking { .. }));
+    assert!(matches!(
+        rig.state_of(rig.replica("E")),
+        ReplicaState::Loading {
+            kind: LoadKind::Wake,
+            ..
+        }
+    ));
     // The message's real claim, and the books as R3.4 leaves them: the woken copy E
     // was never in them (the swap's claim took it out at S1 step 2), and neither is
     // A - the guard's ending took its book when it was booked, which is the Python's

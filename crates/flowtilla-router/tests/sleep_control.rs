@@ -204,11 +204,9 @@ fn control(driver: &mut Driver, wake: bool) -> Vec<Effect> {
 /// control never runs a turn, and wake loads before its model serves).
 fn no_grant(effects: &[Effect]) {
     assert!(granted(effects).is_empty(), "a control grants no turn");
+    // A swap wake is a `Load` under `LoadKind::Wake` now (task A9), so this one
+    // check covers "a control starts no swap wake" as well.
     assert!(ops_of(effects, OpKind::Load).is_empty(), "a control starts no load");
-    assert!(
-        ops_of(effects, OpKind::Wake).is_empty(),
-        "a control starts no swap wake"
-    );
 }
 
 /// The external sleep refuses new requests, and the explicit wake loads the
@@ -649,7 +647,6 @@ fn unload_and_shutdown_never_restore_external_gpu_state() {
         Vec::new(),
         "the shutdown wakes nothing"
     );
-    assert_eq!(ops_of(d.effects_since(mark), OpKind::Wake), Vec::new());
     assert!(externally_asleep(&d, m), "the sleep outlives the stop request");
 
     // After the stop a request is refused and a control answers busy: no swap or

@@ -23,7 +23,7 @@ pub fn on_op_done(core: &mut Core, op: OpId, result: Result<OpResult, Outcome>, 
         OpKind::WakeFromSleep => fold_wake(core, op, replica, result, now),
         // The other kinds are the other owners' completions; `dispatch` never
         // routes them here.
-        OpKind::Load | OpKind::Unload | OpKind::Park | OpKind::Evict | OpKind::Wake => Vec::new(),
+        OpKind::Load | OpKind::Unload | OpKind::Park | OpKind::Evict => Vec::new(),
     }
 }
 

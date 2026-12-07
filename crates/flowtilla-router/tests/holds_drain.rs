@@ -36,8 +36,8 @@ use std::collections::BTreeSet;
 use flowtilla_router::bounds::OP_DEADLINE;
 use flowtilla_router::core::state::{Model, Replica};
 use flowtilla_router::core::types::{
-    Card, HoldState, ModelId, Need, OpId, OpKind, OpResult, Outcome, ReplicaId, ReplicaState, ReserveAnswer, TurnId,
-    TurnState,
+    Card, Event, HoldState, ModelId, Need, OpId, OpKind, OpResult, Outcome, ReplicaId, ReplicaState, ReserveAnswer,
+    TurnId, TurnState,
 };
 use flowtilla_router::driver::Driver;
 
@@ -715,5 +715,56 @@ fn an_ended_parked_copy_ends_the_pick_that_stood_on_it() {
         "the copy is gone"
     );
     assert!(!driver.core().cache.contains(&d_replica), "and out of the books");
+    driver.assert_invariants();
+}
+
+// --------------------------------------------- the dead resident the drain ends ----
+
+/// The fuzz found this (seed 373, shrunk): a resident whose engine exited still
+/// stands on its card when a hold books over it. `Event::ProcessExited` moves the
+/// replica to `Cold`, but the model stays in `residents` (and `current`) - a dead
+/// resident - and the hold's drain lands over it, tripping the invariant
+/// `ResidentOnHeldCard` (I4). The reserve ends the dead resident at once: it
+/// leaves `residents`, its placement ends, and the hold lands (the answer ok).
+///
+/// Rule R2.4 / I4: a hold's cards are the holder's, and a resident with no engine
+/// running on them is ended for the hold - an engine that is already dead ends at
+/// once, with no kill and no unload. Python: `serve/router.py` L985-992 (the
+/// reserve's `wanted`), and the drain that ends each old - a dead old needs no
+/// ending op.
+#[test]
+fn a_reserve_ends_a_resident_whose_engine_is_gone() {
+    let mut driver = driver_co();
+    let (a, replica) = resident(driver.core_mut(), "A", cards(&[1]));
+    // The engine exits: the replica goes Cold, but the model stays a resident.
+    let (pid, generation) = match driver.core().replicas.get(&replica).map(|entry| &entry.state) {
+        Some(ReplicaState::Resident { pid, generation, .. }) => (pid.expect("the fixture's engine"), *generation),
+        other => panic!("the fixture left the engine {other:?}"),
+    };
+    driver.step(Event::ProcessExited { pid, generation });
+    assert!(
+        matches!(
+            driver.core().replicas.get(&replica).map(|entry| &entry.state),
+            Some(ReplicaState::Cold)
+        ),
+        "the engine is gone"
+    );
+    assert!(
+        driver.core().residents.contains(&a),
+        "before the reserve the dead resident still stands (the bug)"
+    );
+    // A reserve of the card the dead resident stands on: the hold books and its
+    // drain ends the dead resident at once, so the hold lands and answers ok.
+    let effects = common::reserve(&mut driver, &[1], "h", None);
+    let hold = hold_on_card(&driver, 1);
+    assert_eq!(
+        reserved(&effects),
+        vec![(hold, ReserveAnswer::Ok)],
+        "the dead resident is ended for the hold, so it lands at once"
+    );
+    assert!(
+        !driver.core().residents.contains(&a),
+        "the dead resident left `residents` for the hold"
+    );
     driver.assert_invariants();
 }

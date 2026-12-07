@@ -18,7 +18,7 @@
 
 use std::time::Instant;
 
-use crate::bounds::{WORKER_BACKOFF_S, WORKER_ERR_S};
+use crate::bounds::{OP_DEADLINE, WORKER_BACKOFF_S, WORKER_ERR_S};
 use crate::choice;
 use crate::core::state::Core;
 use crate::core::transitions::{carried_placement, replica_generation, replica_op, replica_pid};
@@ -27,7 +27,7 @@ use crate::core::types::{
     TurnKind, TurnState,
 };
 use crate::schedule::pool::loaded_beside;
-use crate::schedule::swap::open_unload_of;
+use crate::schedule::swap::open_op;
 
 /// The swap under way goes to [`SwapPhase::Failing`] when an op of it failed
 /// (S1's exception path, `serve/router.py` L1497-1523). The error is kept so F1
@@ -592,17 +592,17 @@ pub(crate) fn end_placement(core: &mut Core, model: ModelId, now: Instant) -> Ve
         // hung so the turn is not held (`serve/engine/process.py` L409-411) -
         // and one that survived its ending (`ProcessEngine.close`, L2185-2213,
         // whose `EngineStuck` is the `Stuck` the deadline sweep leaves).
-        let mut kill: Vec<u32> = Vec::new();
+        let mut kill_pids: Vec<u32> = Vec::new();
         if !matches!(one.state, ReplicaState::Resident { .. }) {
-            kill.extend(replica_pid(&one.state));
+            kill_pids.extend(replica_pid(&one.state));
             if let Some(tree) = core.pids.get(replica) {
-                kill.extend(tree.iter().copied());
+                kill_pids.extend(tree.iter().copied());
             }
         }
-        for pid in kill {
+        for pid in kill_pids {
             if !seen.contains(&pid) {
                 seen.push(pid);
-                effects.push(Effect::Kill { pid });
+                kill(&mut effects, pid);
             }
         }
         if matches!(one.state, ReplicaState::Loading { .. }) {
@@ -614,6 +614,39 @@ pub(crate) fn end_placement(core: &mut Core, model: ModelId, now: Instant) -> Ve
     }
     choice::end_choice(core, model);
     effects
+}
+
+/// End a resident whose engines are gone (the fuzz's seed 373): a hold booked or
+/// draining over a card the resident stands on ends it at once, because there is
+/// no engine to end and no process to kill. It leaves `residents` (and `current`
+/// if it was current), its placement ends, and the line it says is the other
+/// endings'.
+///
+/// This is the drain's dead-resident case: an old whose replica is `Cold` (its
+/// process was observed gone) or dying (`Exiting`/`Killing`) cannot be ended with
+/// an `Unload`, no state an ending opens on, so the drain would land the hold over
+/// it and trip `ResidentOnHeldCard` (I4). Ending it here, with no kill and no
+/// unload, is the Python's "an engine that is already dead ends at once": the
+/// reserve's `wanted` (`serve/router.py` L985-992) is ended by the drain, and a
+/// dead old is ended without an ending. A dead resident that is the queue head is
+/// restarted elsewhere by the next pass as usual: its placement ended, the next
+/// `place` picks again past the held card.
+pub(crate) fn end_gone(core: &mut Core, model: ModelId, effects: &mut Vec<Effect>) {
+    // It is out of the residents and current, as every other ending's is.
+    core.residents.retain(|kept| *kept != model);
+    if core.current == Some(model) {
+        core.current = core.residents.last().copied();
+    }
+    // Its placement ends: the model stands on no placement any more, and the next
+    // place picks again (elsewhere, past the held card). No kill - its processes
+    // are gone or dying - and no unload op, there being no engine to end.
+    if let Some(entry) = core.models.get_mut(&model) {
+        entry.active = None;
+    }
+    choice::end_choice(core, model);
+    effects.push(Effect::Log {
+        line: format!("{} ended: its engine is gone", name_of(core, model)),
+    });
 }
 
 /// S1's exception path's graceful ends (P1, `serve/router.py` L1515-1519): every
@@ -645,20 +678,14 @@ pub(crate) fn cleanup_opened(
     effects: &mut Vec<Effect>,
 ) -> bool {
     let loaded = loaded_beside(core, model);
-    let mut opened = Vec::new();
+    let mut any_opened = false;
     for replica in &loaded {
-        if let Some(op) = open_unload_of(core, *replica, now) {
-            opened.push((*replica, op));
+        // The one door (task A5): each ending's op and start go out together, in
+        // the replicas' order, exactly as the fold of the two loops below put
+        // them.
+        if open_unload(core, *replica, now, effects).is_some() {
+            any_opened = true;
         }
-    }
-    let any_opened = !opened.is_empty();
-    for (replica, op) in opened {
-        effects.push(Effect::StartOp {
-            op,
-            replica,
-            kind: OpKind::Unload,
-            credit_mib: 0,
-        });
     }
     if any_opened {
         if let Some(swap) = core.swap.as_mut() {
@@ -673,6 +700,66 @@ pub(crate) fn cleanup_opened(
         }
     }
     any_opened
+}
+
+// ---------------------------------------------------------------------------
+// The one door for every kill and every unload (plan §3, task A5)
+// ---------------------------------------------------------------------------
+
+/// The one door for a kill: the core asks the actor to end a process - design.md
+/// §4.1: "only the actor kills" - and this is the one place that ask is written.
+/// Every site that ends a process pushes through here - the failed load's
+/// placement cleanup ([`end_placement`]), the deadline sweep
+/// (`crate::core::dispatch`), the placement a model moves off
+/// ([`crate::placements::use_placement`]), the stop ([`crate::schedule::on_stop`])
+/// and the load path's foreign pid ([`crate::load_path::on_kill_requested`]) - so
+/// a kill is one effect from one place, and the gate
+/// (`flowtilla-workspace-checks`' `single_owner`) holds it.
+pub(crate) fn kill(effects: &mut Vec<Effect>, pid: u32) {
+    effects.push(Effect::Kill { pid });
+}
+
+/// The one door for an unload's op: the `Unload` op joins the table with its
+/// deadline and the replica moves to the state that carries it - [`open_op`]'s
+/// gate, so a replica whose state cannot carry an ending opens nothing, `None`
+/// comes back and no start goes out, the caller's "nothing to end" - and the
+/// `StartOp` goes out with it. The command's unload
+/// ([`crate::schedule::on_unload`]), the idle unload (`crate::sleep::check`),
+/// the swap's phases ([`crate::schedule::swap::open_ending`], `start_swap`) and
+/// this module's graceful ends ([`cleanup_opened`]) all open through here.
+///
+/// The park's "not parked, ended" needs the ungated [`book_unload`] below: the
+/// state a park left behind (`Parking`) is not one an ending opens on, and the
+/// ending must run on it anyway.
+pub(crate) fn open_unload(
+    core: &mut Core,
+    replica: ReplicaId,
+    now: Instant,
+    effects: &mut Vec<Effect>,
+) -> Option<OpId> {
+    let op = core.next_op();
+    open_op(core, replica, op, OpKind::Unload, now);
+    if !core.ops.contains_key(&op) {
+        return None;
+    }
+    effects.push(Effect::StartOp {
+        op,
+        replica,
+        kind: OpKind::Unload,
+        credit_mib: 0,
+    });
+    Some(op)
+}
+
+/// The one door for the unload the park's "not parked, ended" opens
+/// ([`crate::park::old::end_engine`], R3.2): the op joins the table with its
+/// deadline and the `StartOp` goes out with it - ungated, because the state a
+/// park left behind (`Parking`) is not one [`open_unload`]'s gate carries, and
+/// the ending must run on it anyway - and the caller moves the replica to the
+/// state that carries the id. The books are [`crate::park::book`]'s, the one
+/// booking every ending and every park shares.
+pub(crate) fn book_unload(core: &mut Core, replica: ReplicaId, now: Instant, effects: &mut Vec<Effect>) -> OpId {
+    crate::park::book(core, replica, OpKind::Unload, now + OP_DEADLINE, effects)
 }
 
 /// R2.4 step 2's answer on a hold's drain and F10's finally on a claimed unload:

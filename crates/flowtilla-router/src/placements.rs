@@ -180,7 +180,7 @@ pub fn use_placement(core: &mut Core, model: ModelId, placement: PlacementId) ->
             if let Some(pid) = replica_pid(&one.state) {
                 if !seen.contains(&pid) {
                     seen.push(pid);
-                    effects.push(Effect::Kill { pid });
+                    crate::schedule::fail::kill(&mut effects, pid);
                 }
             }
         }
@@ -188,7 +188,7 @@ pub fn use_placement(core: &mut Core, model: ModelId, placement: PlacementId) ->
             for &pid in tree {
                 if !seen.contains(&pid) {
                     seen.push(pid);
-                    effects.push(Effect::Kill { pid });
+                    crate::schedule::fail::kill(&mut effects, pid);
                 }
             }
         }
