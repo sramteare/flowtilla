@@ -26,6 +26,14 @@ const HEALTH_POLL: Duration = Duration::from_millis(100);
 const STOP_WAIT: Duration = Duration::from_secs(5);
 const STOP_POLL: Duration = Duration::from_millis(50);
 const LOG_TAIL_LINES: usize = 20;
+const STEP_DEADLINE: Duration = Duration::from_secs(120);
+const BODY_CAP: u64 = 64 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+struct Bounds {
+    step_deadline: Duration,
+    body_cap: u64,
+}
 
 pub struct Options {
     pub target: String,
@@ -56,10 +64,14 @@ pub fn run(opts: &Options) -> Result<i32, String> {
     let selected = scenario::select(&all, &opts.only)?;
     std::fs::create_dir_all(&opts.out).map_err(|e| format!("cannot create {}: {e}", opts.out.display()))?;
 
-    let agent = agent();
+    let bounds = Bounds {
+        step_deadline: STEP_DEADLINE,
+        body_cap: BODY_CAP,
+    };
+    let agent = agent(&bounds);
     let mut failed = 0;
     for loaded in &selected {
-        if !run_scenario(&agent, &normalizer, target, &opts.out, loaded)? {
+        if !run_scenario(&agent, &normalizer, target, &opts.out, loaded, bounds)? {
             failed += 1;
         }
     }
@@ -73,44 +85,70 @@ fn run_scenario(
     target: &Target,
     out: &Path,
     loaded: &Loaded,
+    bounds: Bounds,
 ) -> Result<bool, String> {
     let id = loaded.scenario.name.as_str();
-    let port = free_port()?;
-    println!("{id}: port {port}");
     let log_path = out.join(format!("{id}.server.log"));
-    let mut child = match spawn(target, port, &loaded.scenario.server_args, &log_path) {
-        Ok(child) => child,
-        Err(e) => {
-            println!("{id}: spawn failed: {e}");
-            let value = json!({"error": format!("spawn failed: {e}")});
-            write_results(out, id, &value, normalizer)?;
-            return Ok(false);
-        }
-    };
-
-    let (value, ok) = match wait_health(agent, port, &mut child, &log_path) {
-        Ok(()) => {
-            let steps = run_steps(agent, port, &loaded.scenario.steps);
-            let ok = !steps.iter().any(|step| step.get("error").is_some());
-            if ok {
-                println!("{id}: ok ({} steps)", steps.len());
+    let mut outcome: Option<(Value, bool)> = None;
+    for attempt in 0..2u32 {
+        let port = free_port()?;
+        println!("{id}: port {port}");
+        let mut child = match spawn(target, port, &loaded.scenario.server_args, &log_path) {
+            Ok(child) => child,
+            Err(e) => {
+                println!("{id}: spawn failed: {e}");
+                outcome = Some((json!({"error": {"kind": "spawn_failed"}}), false));
+                break;
             }
-            (json!({"steps": steps}), ok)
-        }
-        Err(e) => {
-            println!("{id}: {e}");
-            (json!({"error": e}), false)
-        }
-    };
+        };
 
-    stop(&mut child);
+        let result = match wait_health(agent, port, &mut child, &log_path) {
+            Ok(()) => {
+                if still_ours(&mut child) {
+                    let steps = run_steps(agent, port, &loaded.scenario.steps, bounds, id);
+                    let ok = !steps.iter().any(|step| step.get("error").is_some());
+                    if ok {
+                        println!("{id}: ok ({} steps)", steps.len());
+                    }
+                    (json!({"steps": steps}), ok)
+                } else {
+                    eprintln!(
+                        "{id}: /health on port {port} answered 200 but our server process {} has exited; another process owns the port",
+                        child.id()
+                    );
+                    stop(&mut child);
+                    if attempt == 0 {
+                        continue;
+                    }
+                    (json!({"error": {"kind": "port_taken"}}), false)
+                }
+            }
+            Err((error, text)) => {
+                println!("{id}: {text}");
+                (json!({"error": error}), false)
+            }
+        };
+
+        stop(&mut child);
+        outcome = Some(result);
+        break;
+    }
+    let (value, ok) = match outcome {
+        Some(result) => result,
+        None => (json!({"error": {"kind": "port_taken"}}), false),
+    };
     write_results(out, id, &value, normalizer)?;
     Ok(ok)
 }
 
-fn agent() -> Agent {
+fn still_ours(child: &mut Child) -> bool {
+    matches!(child.try_wait(), Ok(None))
+}
+
+fn agent(bounds: &Bounds) -> Agent {
     let config = ureq::config::Config::builder()
         .http_status_as_error(false)
+        .timeout_global(Some(bounds.step_deadline))
         .timeout_connect(Some(REQUEST_TIMEOUT))
         .timeout_recv_response(Some(REQUEST_TIMEOUT))
         .timeout_send_body(Some(REQUEST_TIMEOUT))
@@ -167,18 +205,32 @@ fn spawn(target: &Target, port: u16, server_args: &[String], log_path: &Path) ->
     command.spawn().map_err(|e| format!("cannot start {program}: {e}"))
 }
 
-fn wait_health(agent: &Agent, port: u16, child: &mut Child, log_path: &Path) -> Result<(), String> {
+fn wait_health(
+    agent: &Agent,
+    port: u16,
+    child: &mut Child,
+    log_path: &Path,
+) -> Result<(), (Value, String)> {
     let url = format!("http://127.0.0.1:{port}/health");
     let deadline = Instant::now() + HEALTH_WAIT;
     loop {
-        if let Some(status) = child
-            .try_wait()
-            .map_err(|e| format!("server did not start: cannot wait for the child: {e}"))?
-        {
-            return Err(format!(
-                "server did not start: process exited with {status}{}",
-                log_tail(log_path)
-            ));
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return Err((
+                    json!({"kind": "did_not_start", "exit": status.code()}),
+                    format!(
+                        "server did not start: process exited with {status}{}",
+                        log_tail(log_path)
+                    ),
+                ));
+            }
+            Ok(None) => {}
+            Err(e) => {
+                return Err((
+                    json!({"kind": "did_not_start", "exit": null}),
+                    format!("server did not start: cannot wait for the child: {e}"),
+                ));
+            }
         }
         if let Ok(response) = agent.get(&url).call() {
             if response.status().as_u16() == 200 {
@@ -186,10 +238,13 @@ fn wait_health(agent: &Agent, port: u16, child: &mut Child, log_path: &Path) -> 
             }
         }
         if Instant::now() >= deadline {
-            return Err(format!(
-                "server did not start: no 200 from {url} within {}s{}",
-                HEALTH_WAIT.as_secs(),
-                log_tail(log_path)
+            return Err((
+                json!({"kind": "did_not_start", "exit": null}),
+                format!(
+                    "server did not start: no 200 from {url} within {}s{}",
+                    HEALTH_WAIT.as_secs(),
+                    log_tail(log_path)
+                ),
             ));
         }
         std::thread::sleep(HEALTH_POLL);
@@ -212,21 +267,29 @@ fn log_tail(log_path: &Path) -> String {
     )
 }
 
-fn run_steps(agent: &Agent, port: u16, steps: &[Step]) -> Vec<Value> {
-    steps.iter().map(|step| run_step(agent, port, step)).collect()
+fn run_steps(agent: &Agent, port: u16, steps: &[Step], bounds: Bounds, id: &str) -> Vec<Value> {
+    steps
+        .iter()
+        .enumerate()
+        .map(|(index, step)| run_step(agent, port, step, bounds, id, index))
+        .collect()
 }
 
-fn run_step(agent: &Agent, port: u16, step: &Step) -> Value {
+fn run_step(agent: &Agent, port: u16, step: &Step, bounds: Bounds, id: &str, index: usize) -> Value {
     let url = format!("http://127.0.0.1:{port}{}", step.path);
     let body: Option<Vec<u8>> = match (&step.body, &step.raw_body) {
         (Some(value), None) => match serde_json::to_vec(value) {
             Ok(bytes) => Some(bytes),
-            Err(e) => return json!({"error": format!("cannot encode body: {e}")}),
+            Err(e) => {
+                eprintln!("{id}: step {index} cannot encode the body: {e}");
+                return json!({"error": {"kind": "bad_step"}});
+            }
         },
         (None, Some(raw)) => Some(raw.as_bytes().to_vec()),
         (None, None) => None,
         (Some(_), Some(_)) => {
-            return json!({"error": "step has both body and raw_body"});
+            eprintln!("{id}: step {index} has both body and raw_body");
+            return json!({"error": {"kind": "bad_step"}});
         }
     };
 
@@ -237,16 +300,29 @@ fn run_step(agent: &Agent, port: u16, step: &Step) -> Value {
     let response = match body {
         Some(bytes) => match builder.body(bytes) {
             Ok(request) => agent.run(request),
-            Err(e) => return json!({"error": format!("cannot build the request: {e}")}),
+            Err(e) => {
+                eprintln!("{id}: step {index} cannot build the request: {e}");
+                return json!({"error": {"kind": "bad_step"}});
+            }
         },
         None => match builder.body(()) {
             Ok(request) => agent.run(request),
-            Err(e) => return json!({"error": format!("cannot build the request: {e}")}),
+            Err(e) => {
+                eprintln!("{id}: step {index} cannot build the request: {e}");
+                return json!({"error": {"kind": "bad_step"}});
+            }
         },
     };
     let response = match response {
         Ok(response) => response,
-        Err(e) => return json!({"error": format!("request failed: {e}")}),
+        Err(e @ ureq::Error::Timeout(_)) => {
+            eprintln!("{id}: step {index} hit the step deadline: {e}");
+            return json!({"error": {"kind": "step_timeout"}});
+        }
+        Err(e) => {
+            eprintln!("{id}: step {index} request failed: {e}");
+            return json!({"error": {"kind": "request_failed"}});
+        }
     };
 
     let status = response.status().as_u16();
@@ -256,14 +332,27 @@ fn run_step(agent: &Agent, port: u16, step: &Step) -> Value {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
-    let text = match response.into_body().with_config().read_to_vec() {
+    let text = match response
+        .into_body()
+        .with_config()
+        .limit(bounds.body_cap)
+        .read_to_vec()
+    {
         Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
         Err(e) => {
+            eprintln!("{id}: step {index} cannot read the body: {e}");
+            let kind = if matches!(e, ureq::Error::Timeout(_)) {
+                "step_timeout"
+            } else if matches!(e, ureq::Error::BodyExceedsLimit(_)) {
+                "body_too_large"
+            } else {
+                "body_read_failed"
+            };
             return json!({
                 "status": status,
                 "headers": Value::Object(headers),
-                "error": format!("cannot read the body: {e}")
-            })
+                "error": {"kind": kind}
+            });
         }
     };
 
@@ -359,7 +448,139 @@ fn write_results(out: &Path, id: &str, value: &Value, normalizer: &Normalizer) -
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
     use super::*;
+
+    fn get_step(path: &str) -> Step {
+        Step {
+            method: "GET".to_string(),
+            path: path.to_string(),
+            headers: BTreeMap::new(),
+            body: None,
+            raw_body: None,
+        }
+    }
+
+    fn read_request_head(stream: &mut TcpStream) -> std::io::Result<()> {
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            if stream.read(&mut byte)? == 0 {
+                return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "client closed"));
+            }
+            head.push(byte[0]);
+            if head.len() > 65536 {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "head too long"));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_step_that_hits_the_deadline_records_step_timeout() -> Result<(), Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        let server = std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else { return };
+            if read_request_head(&mut stream).is_err() {
+                return;
+            }
+            if stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n")
+                .and_then(|()| stream.flush())
+                .is_err()
+            {
+                return;
+            }
+            for _ in 0..40 {
+                if stream.write_all(b":").and_then(|()| stream.flush()).is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let bounds = Bounds {
+            step_deadline: Duration::from_secs(1),
+            body_cap: BODY_CAP,
+        };
+        let started = Instant::now();
+        let recorded = run_step(&agent(&bounds), port, &get_step("/"), bounds, "trickle", 0);
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "the step took {:?}, the deadline did not bound it",
+            started.elapsed()
+        );
+        assert_eq!(recorded["error"]["kind"], json!("step_timeout"));
+        assert_eq!(recorded["status"], json!(200));
+        assert_eq!(recorded["headers"]["content-type"], json!("text/event-stream"));
+        let _ = server.join();
+        Ok(())
+    }
+
+    #[test]
+    fn a_body_over_the_cap_records_body_too_large() -> Result<(), Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        let server = std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else { return };
+            if read_request_head(&mut stream).is_err() {
+                return;
+            }
+            let body = [b'x'; 1025];
+            let _ = stream
+                .write_all(
+                    format!("HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len())
+                        .as_bytes(),
+                )
+                .and_then(|()| stream.write_all(&body))
+                .and_then(|()| stream.flush());
+        });
+        let bounds = Bounds {
+            step_deadline: Duration::from_secs(30),
+            body_cap: 1024,
+        };
+        let recorded = run_step(&agent(&bounds), port, &get_step("/"), bounds, "cap", 0);
+        assert_eq!(recorded["error"]["kind"], json!("body_too_large"));
+        assert_eq!(recorded["status"], json!(200));
+        let _ = server.join();
+        Ok(())
+    }
+
+    #[test]
+    fn a_refused_step_records_exactly_request_failed() -> Result<(), Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        drop(listener);
+        let bounds = Bounds {
+            step_deadline: Duration::from_secs(10),
+            body_cap: BODY_CAP,
+        };
+        let recorded = run_step(&agent(&bounds), port, &get_step("/"), bounds, "refused", 0);
+        assert_eq!(recorded, json!({"error": {"kind": "request_failed"}}));
+        Ok(())
+    }
+
+    #[test]
+    fn still_ours_follows_the_child_process() -> Result<(), Box<dyn std::error::Error>> {
+        let mut exited = Command::new("sh").arg("-c").arg("exit 0").spawn()?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while still_ours(&mut exited) {
+            if Instant::now() >= deadline {
+                return Err("the sh child never exited".into());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!still_ours(&mut exited));
+
+        let mut sleeping = Command::new("sleep").arg("5").spawn()?;
+        assert!(still_ours(&mut sleeping));
+        sleeping.kill()?;
+        sleeping.wait()?;
+        Ok(())
+    }
 
     #[test]
     fn tracked_headers_join_values_in_order_and_mark_non_utf8() -> Result<(), Box<dyn std::error::Error>> {
