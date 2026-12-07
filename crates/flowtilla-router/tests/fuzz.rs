@@ -1432,23 +1432,9 @@ impl Run {
             return;
         }
         let (name, pid) = HOLDERS.get(holder).copied().unwrap_or(HOLDERS[0]);
-        // The fuzz tests a fresh booking, not the overlap: a refused overlap
-        // books and stamps nothing (FIX-14), but a standing overlap's drain
-        // reaches a supervision gap outside this file's oracles (a running
-        // turn whose replica went unresident), so an overlap stays out of
-        // the drawn actions until that path has an owner.
-        let clash = self
-            .reference
-            .expected
-            .iter()
-            .find(|(card, (holder, expected))| {
-                list.contains(card) && (holder != name || expected.is_none_or(|at| at != pid))
-            })
-            .map(|(card, (holder, _))| (*card, holder.clone()));
-        if let Some((card, holder)) = clash {
-            self.note(format!("{line} - card {card} is already held by {holder}"));
-            return;
-        }
+        // An overlap over a standing hold is a drawn action again: its drain
+        // used to end the old under a running turn that holds nothing, which
+        // broke `RunningTurnNotResident` (seed 2824, and the skip that hid it).
         // A holder whose process is gone cannot book without naming it: the
         // harness knows the exit, while a pid-less Core request has no way to.
         let with_pid = self.rng.chance(70) || !self.alive.contains(&pid);
