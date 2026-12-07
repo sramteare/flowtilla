@@ -284,6 +284,35 @@ step_allows() {
   python3 "$ROOT/tools/lint_allows.py" --self-test && python3 "$ROOT/tools/lint_allows.py"
 }
 
+# owners -- file-ownership gate (plan §6 closing task C6, §8a G5): the table
+# itself is always validated; on a task branch, the branch's diff against its
+# fork point may only touch files tools/owners.toml gives the task. Task id:
+# FLOWTILLA_TASK, else the branch suffix matched case-insensitively against
+# the owners in tools/owners.toml (p1/a2 -> A2, p2/p0b -> P0b, lane-bc/lc3 ->
+# LC3); a suffix that names no owner (lane-a/prep) needs FLOWTILLA_TASK.
+step_owners() {
+  require python3 "install python3 >= 3.11 (tomllib)" || return 1
+  python3 "$ROOT/tools/owners_check.py" --self-test || return 1
+  local branch task
+  if ! branch="$(git rev-parse --abbrev-ref HEAD)"; then branch=""; fi
+  case "$branch" in main | phase1)
+    SKIP_REASON="owners: table valid; integration branch '$branch' - the diff check polices task branches"
+    STEP_SKIPPED=1; return 0 ;;
+  esac
+  task="${FLOWTILLA_TASK:-}"
+  case "$branch" in p1/* | p2/* | lane-*/*)
+    # The suffix names the task case-insensitively (p1/a2 -> A2, p2/p0b -> P0b):
+    # the spelling is the one tools/owners.toml uses.
+    [ -n "$task" ] || task="$(sed -n 's/^owner = "\([^"]*\)"$/\1/p' "$ROOT/tools/owners.toml" | sort -u |
+      awk -v want="${branch#*/}" 'tolower($0) == tolower(want) { print; exit }')" ;;
+  esac
+  if [ -z "$task" ]; then
+    SKIP_REASON="owners: table valid; no task id - branch '$branch' is not p1/, p2/ or lane-*/<task> and FLOWTILLA_TASK is unset"
+    STEP_SKIPPED=1; return 0
+  fi
+  python3 "$ROOT/tools/owners_check.py" --task "$task"
+}
+
 step_dup() {
   require npx "install Node.js/npm (https://nodejs.org); npx ships with npm" || return 1
   local rc=0
@@ -564,7 +593,7 @@ self_test_runner() {
 
 # ----------------------------------------------------------------- main ----
 
-FAST_STEPS=(fmt clippy deny deps cycles machete typos taplo allows dup test doctest)
+FAST_STEPS=(fmt clippy deny deps cycles machete typos taplo allows owners dup test doctest)
 SLOW_STEPS=(deny-fetch miri mutants fuzz loom coverage)
 ALL_STEPS=("${FAST_STEPS[@]}" "${SLOW_STEPS[@]}" versions)
 
@@ -572,7 +601,7 @@ usage() {
   cat <<'USAGE'
 usage: tools/check.sh [fast|slow|all|versions] [--only STEP]...
 
-  fast      fmt clippy deny deps cycles machete typos taplo allows dup test doctest   (default)
+  fast      fmt clippy deny deps cycles machete typos taplo allows owners dup test doctest   (default)
   slow      deny-fetch miri mutants fuzz loom coverage
   all       fast + slow
   versions  write tools/versions.txt with one version line per tool
