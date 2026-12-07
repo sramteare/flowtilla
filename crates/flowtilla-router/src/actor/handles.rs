@@ -1,0 +1,370 @@
+//! The command surface: `Router::spawn` and the `RouterHandle` every handler
+//! talks to (`docs/plan.md` §6, task 12a; `docs/design.md` §3.1, §3.2).
+//!
+//! A handler never holds router state: it draws ids from the core's own never-
+//! reused counters (`docs/design.md` §3.2, through [`RouterHandle::ids`]),
+//! sends its command on the right one of the two channels, and awaits its
+//! answer. A full bounded channel answers [`RouterError::Busy`] at once —
+//! back-pressure, never an unbounded wait.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use flowtilla_hw::hardware::{Hardware, PidIdentity, Snapshot};
+use tokio::sync::mpsc::error::TrySendError;
+use tokio::sync::{mpsc, oneshot, watch};
+
+use crate::actor::backend::{Hooks, ReplicaBackend};
+use crate::actor::channel::{Msg, ReplyOwner, ReplyWaiter, RouterError, STOP_WAIT, WORK_QUEUE_CAPACITY};
+use crate::actor::core_task::{Actor, Clock, ReplyRouter};
+use crate::core::state::Core;
+use crate::core::types::{
+    Card, Event, Generation, IdSource, Join, Load, ModelId, Preload, Release, ReplicaId, Reserve, SleepControl, TurnId,
+    Unload, Views,
+};
+
+/// The router's one actor: [`Router::spawn`] takes the `Core` and its backends
+/// and returns the [`RouterHandle`]; the `Core` comes back out through
+/// [`RouterHandle::stop`] so a shutting-down server can inspect what the
+/// actor owned (design.md §3.1: one owner, messages in, effects out).
+pub struct Router;
+
+impl Router {
+    /// Start the actor task. Must be called from inside a tokio runtime.
+    ///
+    /// `hardware` is the machine seam for `Effect::ReadRam` (and, once the
+    /// sampler task lands, the periodic `Event::Hw`); `None` runs the router
+    /// without machine readings. `hooks` are the kill and persist seams
+    /// ([`Hooks`]).
+    #[must_use]
+    pub fn spawn(
+        core: Core,
+        backends: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>>,
+        hardware: Option<Arc<dyn Hardware>>,
+        hooks: Hooks,
+    ) -> RouterHandle {
+        let ids = core.ids().clone();
+        let (cmd_tx, cmd_rx) = mpsc::channel(WORK_QUEUE_CAPACITY);
+        let (report_tx, report_rx) = mpsc::unbounded_channel();
+        let (stopped_tx, stopped) = watch::channel(None);
+        let alive = Arc::new(AliveGuard {
+            report_tx: report_tx.clone(),
+        });
+        let actor = Actor {
+            core,
+            clock: Clock::new(),
+            backends,
+            hardware,
+            hooks,
+            cmd_rx,
+            report_rx,
+            report_tx: report_tx.clone(),
+            router: ReplyRouter::default(),
+            op_tasks: tokio::task::JoinSet::new(),
+            side_tasks: tokio::task::JoinSet::new(),
+            cmd_open: true,
+            draining: false,
+            drain_at: None,
+            stopped_tx,
+        };
+        tokio::spawn(actor.run());
+        RouterHandle {
+            cmd_tx,
+            report_tx,
+            ids,
+            alive,
+            stopped,
+        }
+    }
+}
+
+/// The last live handle: dropping every handle ends the actor too, so the
+/// guard's drop sends `Stop` on the unbounded channel (design.md §3.3:
+/// unbounded sends never block; a dropper must not wait on the router).
+struct AliveGuard {
+    report_tx: mpsc::UnboundedSender<Event>,
+}
+
+impl Drop for AliveGuard {
+    fn drop(&mut self) {
+        let _ = self.report_tx.send(Event::Stop);
+    }
+}
+
+/// Every handler's handle to the actor (design.md §3.2): cheap to clone, and
+/// the last live clone to go ends the actor.
+#[derive(Clone)]
+pub struct RouterHandle {
+    cmd_tx: mpsc::Sender<Msg>,
+    report_tx: mpsc::UnboundedSender<Event>,
+    ids: IdSource,
+    /// Never read: its only job is its `Drop`, which asks the actor to stop
+    /// when the last live handle goes.
+    #[allow(dead_code)]
+    alive: Arc<AliveGuard>,
+    stopped: watch::Receiver<Option<Arc<Core>>>,
+}
+
+impl RouterHandle {
+    /// The core's never-reused id source (design.md §3.2: "a handler
+    /// allocates a `TurnId` (a never-reused u64 from an atomic counter)"): a
+    /// handler draws its turn ids here, so they can never collide with the
+    /// ids the core draws for its own preloads or holds.
+    #[must_use]
+    pub fn ids(&self) -> IdSource {
+        self.ids.clone()
+    }
+
+    /// A request takes its turn (T2, design.md §3.2): the handler drew `turn`
+    /// from [`RouterHandle::ids`] before the send, and the answer — the grant
+    /// naming its replica, or the refusal — comes back on the returned
+    /// waiter.
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Busy`] when the bounded work channel is full
+    /// (design.md §3.3), or [`RouterError::Closed`] once the actor has ended.
+    pub fn join(
+        &self,
+        turn: TurnId,
+        model: ModelId,
+        holds: bool,
+        own_generation: bool,
+        session: Option<[u8; 16]>,
+        prefix: String,
+    ) -> Result<ReplyWaiter, RouterError> {
+        self.command(
+            Event::Join(Join {
+                turn,
+                model,
+                holds,
+                own_generation,
+                session,
+                prefix,
+            }),
+            ReplyOwner::TurnBased(turn),
+        )
+    }
+
+    /// A preload is queued (F8), on a turn drawn from [`RouterHandle::ids`]
+    /// so the reply can name it (design.md §3.2).
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Busy`] when the bounded work channel is full
+    /// (design.md §3.3), or [`RouterError::Closed`] once the actor has ended.
+    pub fn preload(&self, turn: TurnId, model: ModelId) -> Result<ReplyWaiter, RouterError> {
+        self.command(Event::Preload(Preload { turn, model }), ReplyOwner::TurnBased(turn))
+    }
+
+    /// The `/v1/load` of a model (F9), naming the turn the load waits behind.
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Busy`] when the bounded work channel is full
+    /// (design.md §3.3), or [`RouterError::Closed`] once the actor has ended.
+    pub fn load(&self, turn: TurnId, model: ModelId) -> Result<ReplyWaiter, RouterError> {
+        self.command(Event::Load(Load { turn, model }), ReplyOwner::TurnBased(turn))
+    }
+
+    /// An unload, idle or not (F10, P3).
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Busy`] when the bounded work channel is full
+    /// (design.md §3.3), or [`RouterError::Closed`] once the actor has ended.
+    pub fn unload(
+        &self,
+        model: ModelId,
+        replica: Option<ReplicaId>,
+        idle_for: Option<Duration>,
+        started_at: Option<Instant>,
+    ) -> Result<ReplyWaiter, RouterError> {
+        self.command(
+            Event::Unload(Unload {
+                model,
+                replica,
+                idle_for,
+                started_at,
+            }),
+            ReplyOwner::None,
+        )
+    }
+
+    /// A card reservation (R2.2) on a turn drawn from [`RouterHandle::ids`];
+    /// the answer names the hold (R2.5 keys the awaited answer the same way,
+    /// through the hold's turn).
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Busy`] when the bounded work channel is full
+    /// (design.md §3.3), or [`RouterError::Closed`] once the actor has ended.
+    pub fn reserve(
+        &self,
+        turn: TurnId,
+        cards: Vec<Card>,
+        holder: String,
+        pid: Option<u32>,
+    ) -> Result<ReplyWaiter, RouterError> {
+        self.command(
+            Event::Reserve(Reserve {
+                cards,
+                holder,
+                pid,
+                turn,
+            }),
+            ReplyOwner::Reserve(turn),
+        )
+    }
+
+    /// Cards given back (R2.6).
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Busy`] when the bounded work channel is full
+    /// (design.md §3.3), or [`RouterError::Closed`] once the actor has ended.
+    pub fn release(&self, cards: Vec<Card>, holder: Option<String>) -> Result<ReplyWaiter, RouterError> {
+        self.command(Event::Release(Release { cards, holder }), ReplyOwner::None)
+    }
+
+    /// The external sleep control (E1).
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Busy`] when the bounded work channel is full
+    /// (design.md §3.3), or [`RouterError::Closed`] once the actor has ended.
+    pub fn sleep_control(&self, wake: bool) -> Result<ReplyWaiter, RouterError> {
+        self.command(Event::SleepControl(SleepControl { wake }), ReplyOwner::None)
+    }
+
+    /// A read-only view (R2.9, R5).
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Busy`] when the bounded work channel is full
+    /// (design.md §3.3), or [`RouterError::Closed`] once the actor has ended.
+    pub fn views(&self, views: Views) -> Result<ReplyWaiter, RouterError> {
+        self.command(Event::Views(views), ReplyOwner::None)
+    }
+
+    /// A turn leaves, before or after its grant (T11): the unbounded channel,
+    /// so a leave can overtake its join and the tombstone absorbs it
+    /// (design.md §3.2).
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Closed`] once the actor has ended; the unbounded
+    /// channel it rides never answers busy.
+    pub fn leave(&self, turn: TurnId) -> Result<(), RouterError> {
+        self.report(Event::Leave(turn))
+    }
+
+    /// A turn the handler never submitted (task 5a).
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Closed`] once the actor has ended; the unbounded
+    /// channel it rides never answers busy.
+    pub fn unsubmitted(&self, turn: TurnId) -> Result<(), RouterError> {
+        self.report(Event::Unsubmitted(turn))
+    }
+
+    /// The engine session's word that a request ended and the engine released
+    /// it (design.md §3.2: the session names the turn, the replica and the
+    /// generation the request ran on).
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Closed`] once the actor has ended; the unbounded
+    /// channel it rides never answers busy.
+    pub fn request_ended(&self, turn: TurnId, replica: ReplicaId, generation: Generation) -> Result<(), RouterError> {
+        self.report(Event::RequestEnded {
+            turn,
+            replica,
+            generation,
+        })
+    }
+
+    /// A holder's process was observed gone (R2.7).
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Closed`] once the actor has ended; the unbounded
+    /// channel it rides never answers busy.
+    pub fn holder_exited(&self, identity: PidIdentity) -> Result<(), RouterError> {
+        self.report(Event::HolderExited { identity })
+    }
+
+    /// A holder's pid liveness was read (R2.2 step 6).
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Closed`] once the actor has ended; the unbounded
+    /// channel it rides never answers busy.
+    pub fn pid_liveness(&self, identity: PidIdentity, alive: bool) -> Result<(), RouterError> {
+        self.report(Event::PidLiveness { identity, alive })
+    }
+
+    /// A machine reading, from the sampler (design.md §3.4).
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Closed`] once the actor has ended; the unbounded
+    /// channel it rides never answers busy.
+    pub fn hw(&self, snapshot: Snapshot) -> Result<(), RouterError> {
+        self.report(Event::Hw(snapshot))
+    }
+
+    /// Stop the actor (F11, design.md §3.3): send `Stop`, let the actor run
+    /// its effects and wait its op tasks out bounded, and take the `Core`
+    /// back when it ends. The wait itself is bounded by [`STOP_WAIT`]; only a
+    /// wedged actor can overrun it, and then the caller gets
+    /// [`RouterError::StopTimedOut`] (and loses the `Core`, which only the
+    /// actor ever held).
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::StopTimedOut`] if the actor has not published its final
+    /// `Core` within the stop drain bound, or [`RouterError::Closed`] if the
+    /// actor ended without one.
+    pub async fn stop(&self) -> Result<Arc<Core>, RouterError> {
+        let mut stopped = self.stopped.clone();
+        self.report(Event::Stop)?;
+        let answered = tokio::time::timeout(STOP_WAIT, stopped.changed()).await;
+        match answered {
+            Err(_elapsed) => Err(RouterError::StopTimedOut),
+            Ok(Err(_gone)) => Err(RouterError::Closed),
+            Ok(Ok(())) => stopped.borrow_and_update().clone().ok_or(RouterError::Closed),
+        }
+    }
+
+    /// One command on the bounded channel: a full queue answers
+    /// [`RouterError::Busy`] at once (`docs/design.md` §3.3), never a wait.
+    fn command(&self, event: Event, owner: ReplyOwner) -> Result<ReplyWaiter, RouterError> {
+        let (tx, rx) = oneshot::channel();
+        let turn = match owner {
+            ReplyOwner::TurnBased(turn) | ReplyOwner::Reserve(turn) => Some(turn),
+            ReplyOwner::None => None,
+        };
+        self.send_work(Msg {
+            event,
+            waiter: Some(tx),
+            owner,
+        })?;
+        Ok(ReplyWaiter::new(turn, rx))
+    }
+
+    /// One report or ending on the unbounded channel: never blocks, and
+    /// answers [`RouterError::Closed`] only when the actor is gone.
+    fn report(&self, event: Event) -> Result<(), RouterError> {
+        self.report_tx.send(event).map_err(|_| RouterError::Closed)
+    }
+
+    fn send_work(&self, msg: Msg) -> Result<(), RouterError> {
+        self.cmd_tx.try_send(msg).map_err(|err| match err {
+            TrySendError::Full(_) => RouterError::Busy,
+            TrySendError::Closed(_) => RouterError::Closed,
+        })
+    }
+}
