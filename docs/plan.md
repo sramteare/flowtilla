@@ -385,7 +385,8 @@ Both local Qwen models write tasks: `llamacpp/qwen4-35b-a3b` and `llamacpp/qwen3
 2. Phase 2 backends: Basalt first, then one generic OpenAI-HTTP-child adapter; no dedicated llama-server adapter.
 3. Logging: `tracing` with OpenTelemetry (OTLP); no copy of Basalt's `[server]` lines.
 4. Engines: generic wrappers driven by engine profiles; Maya through the generic adapter.
-5. GitHub: public repository `sramteare/flowtilla`, after an author/email check, a secrets scan and a private-path
+5. GitHub: public repository `sramteare/flowtilla` (https://github.com/sramteare/flowtilla), pushed 2026-12-07 after an
+   author/email check, a secrets scan and a private-path
    check.
 
 ## 13. Plan check (2026-12-06): what changed
