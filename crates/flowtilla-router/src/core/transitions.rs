@@ -6,7 +6,9 @@
 //! carries, so the invariants and the feature modules read one source.
 
 use crate::core::state::Core;
-use crate::core::types::{Effect, Generation, HoldState, ModelId, OpId, OpKind, ReplicaId, ReplicaState, TurnState};
+use crate::core::types::{
+    Effect, Generation, HoldState, ModelId, OpId, OpKind, PlacementId, ReplicaId, ReplicaState, TurnState,
+};
 
 /// True where a hold is in one of the three terminal states (R2.1).
 ///
@@ -179,6 +181,26 @@ pub fn replica_generation(state: &ReplicaState) -> Option<Generation> {
         | ReplicaState::Exiting { generation, .. }
         | ReplicaState::Killing { generation, .. }
         | ReplicaState::Stuck { generation, .. } => Some(*generation),
+    }
+}
+
+/// The placement a replica's state carries, or `None` where it carries none
+/// (F7: the placement stays with the replica through the engine's states).
+#[must_use]
+pub fn carried_placement(state: &ReplicaState) -> Option<PlacementId> {
+    match state {
+        ReplicaState::Loading { placement, .. }
+        | ReplicaState::Resident { placement, .. }
+        | ReplicaState::Parked { placement, .. }
+        | ReplicaState::Asleep { placement, .. }
+        | ReplicaState::Waking { placement, .. }
+        | ReplicaState::Parking { placement, .. }
+        | ReplicaState::Sleeping { placement, .. }
+        | ReplicaState::Unloading { placement, .. } => *placement,
+        ReplicaState::Cold
+        | ReplicaState::Exiting { .. }
+        | ReplicaState::Killing { .. }
+        | ReplicaState::Stuck { .. } => None,
     }
 }
 

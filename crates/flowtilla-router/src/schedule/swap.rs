@@ -15,7 +15,7 @@ use std::time::Instant;
 use crate::bounds::{OP_DEADLINE, RESTART_TRIES};
 use crate::choice;
 use crate::core::state::Core;
-use crate::core::transitions::{replica_carries_op, replica_generation, replica_op};
+use crate::core::transitions::{carried_placement, replica_carries_op, replica_generation, replica_op};
 use crate::core::types::{
     Effect, Generation, LoadKind, ModelId, Op, OpId, OpKind, OpResult, Outcome, PlacementId, ReplicaId, ReplicaState,
     Reply, RoomCheck, Swap, SwapPhase,
@@ -673,16 +673,7 @@ fn finish_swap(core: &mut Core, op: OpId, replica: ReplicaId, model: ModelId, no
     let (placement, generation) = core.replicas.get(&replica).map_or((None, None), |entry| {
         (carried_placement(&entry.state), replica_generation(&entry.state))
     });
-    let generation = generation.unwrap_or_else(|| core.next_generation());
-    if let Some(entry) = core.replicas.get_mut(&replica) {
-        entry.state = ReplicaState::Resident {
-            placement,
-            generation,
-            pid,
-            draining: None,
-            drain_deadline: None,
-        };
-    }
+    mark_resident(core, replica, placement, generation, pid);
     // S1 step 7 with a pool (P1): the next replica's weights load starts now, and
     // the swap - `residents`, `current`, the count - finishes with the last one.
     if let Some(next) = pool::next_loading(core, model) {
@@ -698,6 +689,33 @@ fn finish_swap(core: &mut Core, op: OpId, replica: ReplicaId, model: ModelId, no
     // whose load then failed move it nothing (R1.6: only a successful load does).
     choice::round_up(core, model);
     settle_resident(core, model);
+}
+
+/// The move an engine that is up makes the replica's state: [`ReplicaState::Resident`]
+/// on the placement, generation and pid the caller read, with no drain standing on
+/// it. A `None` generation is a fresh one (design.md §4.1: generations are never
+/// reused), and a replica the core does not know keeps no state.
+///
+/// The swap's load answer ([`finish_swap`], T13 step 9) and the failure of a swap's
+/// ending on an engine still up (`schedule::on_op_done`'s S1 exception path) are the
+/// two moves of it, so it is one function and not two copies.
+pub(crate) fn mark_resident(
+    core: &mut Core,
+    replica: ReplicaId,
+    placement: Option<PlacementId>,
+    generation: Option<Generation>,
+    pid: Option<u32>,
+) {
+    let generation = generation.unwrap_or_else(|| core.next_generation());
+    if let Some(entry) = core.replicas.get_mut(&replica) {
+        entry.state = ReplicaState::Resident {
+            placement,
+            generation,
+            pid,
+            draining: None,
+            drain_deadline: None,
+        };
+    }
 }
 
 /// T13 step 9's end of a swap: the model is resident and `current`, the swap is
@@ -935,25 +953,6 @@ fn claimed_credit(core: &Core, replica: ReplicaId) -> Option<u64> {
         .waking
         .iter()
         .find_map(|(waking, held_mib)| (*waking == replica).then_some(*held_mib))
-}
-
-/// The placement a replica's state carries, or `None` where it carries none
-/// (F7: the placement stays with the replica through the engine's states).
-fn carried_placement(state: &ReplicaState) -> Option<PlacementId> {
-    match state {
-        ReplicaState::Loading { placement, .. }
-        | ReplicaState::Resident { placement, .. }
-        | ReplicaState::Parked { placement, .. }
-        | ReplicaState::Asleep { placement, .. }
-        | ReplicaState::Waking { placement, .. }
-        | ReplicaState::Parking { placement, .. }
-        | ReplicaState::Sleeping { placement, .. }
-        | ReplicaState::Unloading { placement, .. } => *placement,
-        ReplicaState::Cold
-        | ReplicaState::Exiting { .. }
-        | ReplicaState::Killing { .. }
-        | ReplicaState::Stuck { .. } => None,
-    }
 }
 
 /// The load kind an opening `Load` starts under (S1 step 3: a parked replica

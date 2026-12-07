@@ -13,18 +13,18 @@
 //! every op the swap or load opened, returns every claimed replica to where it
 //! was, ends the pick (F4's tail), fails the batch once (F1) and clears the swap
 //! only if it is that swap. [`release`] is its half a worker error owes (F5's
-//! head handling is its own); [`unended`], [`carried_placement_of`] and
-//! [`end_placement`] are the steps the failure paths share.
+//! head handling is its own); [`unended`] and [`end_placement`] are the steps the
+//! failure paths share.
 
 use std::time::Instant;
 
 use crate::bounds::{WORKER_BACKOFF_S, WORKER_ERR_S};
 use crate::choice;
 use crate::core::state::Core;
-use crate::core::transitions::{replica_generation, replica_op, replica_pid};
+use crate::core::transitions::{carried_placement, replica_generation, replica_op, replica_pid};
 use crate::core::types::{
-    Effect, HoldId, HoldState, ModelId, OpId, OpKind, Outcome, PlacementId, ReplicaId, ReplicaState, Reply, SwapPhase,
-    TurnId, TurnKind, TurnState,
+    Effect, HoldId, HoldState, ModelId, OpId, OpKind, Outcome, ReplicaId, ReplicaState, Reply, SwapPhase, TurnId,
+    TurnKind, TurnState,
 };
 use crate::schedule::pool::loaded_beside;
 use crate::schedule::swap::open_unload_of;
@@ -689,7 +689,7 @@ pub(crate) fn unended(core: &mut Core, op: OpId, replica: ReplicaId) {
     let Some(state) = core.replicas.get(&replica).map(|entry| entry.state.clone()) else {
         return;
     };
-    let placement = carried_placement_of(&state);
+    let placement = carried_placement(&state);
     let pid = replica_pid(&state).or_else(|| core.pids.get(&replica).and_then(|tree| tree.first().copied()));
     let generation = replica_generation(&state).unwrap_or_else(|| core.next_generation());
     if let Some(entry) = core.replicas.get_mut(&replica) {
@@ -700,24 +700,6 @@ pub(crate) fn unended(core: &mut Core, op: OpId, replica: ReplicaId) {
             draining: None,
             drain_deadline: None,
         };
-    }
-}
-
-/// The placement a replica's state carries, or `None` where it carries none (F7).
-pub(crate) fn carried_placement_of(state: &ReplicaState) -> Option<PlacementId> {
-    match state {
-        ReplicaState::Loading { placement, .. }
-        | ReplicaState::Resident { placement, .. }
-        | ReplicaState::Parked { placement, .. }
-        | ReplicaState::Asleep { placement, .. }
-        | ReplicaState::Waking { placement, .. }
-        | ReplicaState::Parking { placement, .. }
-        | ReplicaState::Sleeping { placement, .. }
-        | ReplicaState::Unloading { placement, .. } => *placement,
-        ReplicaState::Cold
-        | ReplicaState::Exiting { .. }
-        | ReplicaState::Killing { .. }
-        | ReplicaState::Stuck { .. } => None,
     }
 }
 
