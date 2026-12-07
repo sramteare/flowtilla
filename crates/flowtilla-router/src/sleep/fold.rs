@@ -27,6 +27,25 @@ pub fn on_op_done(core: &mut Core, op: OpId, result: Result<OpResult, Outcome>, 
     }
 }
 
+/// Whether this answer is the deadline sweep's and not the fold's (the review's
+/// A-M1): an error that arrived at or after the op's bound.
+///
+/// `crate::core::dispatch`'s sweep reports an op that ran out its deadline as the
+/// failed `OpDone` these two folds receive, and then owns the replica it leaves
+/// behind: it takes the op out of the table, puts the replica in the state that
+/// names the process that survived and asks the actor - the one killer - for the
+/// kill. A fold that took the op out with it left the sweep's `core.ops.remove`
+/// nothing to sweep, which is how a hung engine went back to the state that
+/// serves the next request with no kill behind it.
+///
+/// The schedule owners keep the same bound guard - `record.deadline > now`, the
+/// one `crate::schedule::on_op_done` and `crate::schedule::fail::unending_olds`
+/// read - and `crate::park::old` and `crate::park::evict` keep a copy of it, so
+/// the rule is one for every answer handler an op's kind has.
+fn overran(core: &Core, op: OpId, result: &Result<OpResult, Outcome>, now: Instant) -> bool {
+    result.is_err() && core.ops.get(&op).is_some_and(|record| record.deadline <= now)
+}
+
 /// Where the sleep leaves the engine: a transition the sleep control owns
 /// (its `op` claim, E1) is an external sleep, an idle one is not (rule F10:
 /// idle sleep does not set `external_sleep`).
@@ -48,6 +67,28 @@ fn fold_sleep(
     else {
         return Vec::new();
     };
+    // An error that arrived at or after the op's bound is the deadline sweep's,
+    // not this fold's (the review's A-M1): `crate::core::dispatch`'s sweep
+    // reports the overrun as the failed `OpDone` this handler is folding and then
+    // owns the replica - it takes the op out of the table, puts the replica in the
+    // state that names the process that survived and asks for the kill. Taking
+    // the op out here and restoring the `Resident` the engine sleeps under left
+    // the sweep's `core.ops.remove` nothing to sweep, so an idle sleep that hung
+    // went back to the state that serves the next request and the hung engine
+    // kept it. The schedule owners keep the same bound guard
+    // (`crate::schedule::on_op_done`'s and `crate::schedule::fail::unending_olds`'s
+    // `record.deadline > now`).
+    //
+    // E1's claim is not the sweep's to fold and this call is the only place
+    // `Core::sleep`'s op is cleared, so it backs out here as a failed transition
+    // does: leaving it standing would hold back the idle check, the wake of the
+    // queue's head, the swap's opening, a hold's booking and the placement's load
+    // for the life of the server.
+    if overran(core, op, result, now) {
+        return control_model.map_or(Vec::new(), |model| {
+            super::control::transition_done(core, model, false, now)
+        });
+    }
     core.ops.remove(&op);
     let (state, note) = match result {
         // (matched by reference: nothing here moves the answer out)
@@ -142,6 +183,17 @@ fn fold_wake(
     else {
         return Vec::new();
     };
+    // An error that arrived at or after the op's bound is the deadline sweep's,
+    // not this fold's (the review's A-M1, as `fold_sleep`'s is): the sweep owns
+    // the replica once it has reported the overrun, and restoring the `Asleep`
+    // the engine never left left it with nothing to sweep - so the next head of
+    // the queue woke the hung engine again and it hung again, for ever. E1's
+    // claim backs out here for the reason `fold_sleep`'s guard gives.
+    if overran(core, op, &result, now) {
+        return control_model.map_or(Vec::new(), |model| {
+            super::control::transition_done(core, model, false, now)
+        });
+    }
     core.ops.remove(&op);
     let model = core.replicas.get(&replica).map(|entry| entry.model);
     let woke = matches!(result, Ok(OpResult::Done | OpResult::Already));
@@ -206,7 +258,27 @@ fn fold_wake(
     let mut effects = vec![Effect::Log {
         line: format!("replica {replica:?} wake refused: {error}"),
     }];
-    effects.extend(model.map_or(Vec::new(), |model| fail_model_turns(core, model, &error)));
+    // A wake that found the engine dead answers nobody (the review's A-M3):
+    // Python's `_wake` catches `(ValueError, EngineDied)`, prints "waking the
+    // model failed ({e}); loading it again" and **returns**
+    // (`serve/service.py` L801-803), and `_ensure_loaded` then finds the engine
+    // not loaded and starts it with weights (L462-466) - so the turns that
+    // waited for the wake stay queued and the pass that follows this event
+    // restarts the model through the RAM guard (`schedule::restartable_head` over
+    // a `Cold` head, then `swap::start_swap` with no olds, a weights load:
+    // `docs/design.md` §8 bullet 1, "A failed wake that falls back to a weights
+    // load goes through the RAM guard"). Failing them here answered every
+    // request behind a dead engine's wake 503 `EngineDied` where the Python
+    // reloads the model and serves them.
+    //
+    // A refusal the cards gave (`WakeBlocked`, which the actor maps to
+    // [`Outcome::GpuBusy`] - `actor::backend`'s `map_engine_error`) is the other
+    // half of Python's `_wake`: it re-raises `GpuBusy`, the engine is untouched
+    // and stays asleep "until the memory is free", and the waiting requests are
+    // answered with who holds the card. Those keep failing their turns.
+    if !dead {
+        effects.extend(model.map_or(Vec::new(), |model| fail_model_turns(core, model, &error)));
+    }
     if let Some(model) = control_model {
         // E1: the control's wake failed: the model keeps its recorded sleep
         // and stays blocked (E2).
