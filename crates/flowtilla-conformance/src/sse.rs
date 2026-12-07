@@ -10,7 +10,7 @@ pub fn parse(body: &str) -> Vec<Value> {
 
     for line in lines(body) {
         if line.is_empty() {
-            if data_seen || event.is_some() || id.is_some() {
+            if data_seen || event.is_some() || id.is_some() || retry.is_some() {
                 events.push(event_value(event.take(), id.take(), retry.take(), data.take()));
             }
             event = None;
@@ -46,7 +46,7 @@ pub fn parse(body: &str) -> Vec<Value> {
         }
     }
 
-    if data_seen || event.is_some() || id.is_some() {
+    if data_seen || event.is_some() || id.is_some() || retry.is_some() {
         events.push(event_value(event, id, retry, data));
     }
     events
@@ -134,6 +134,15 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert!(events[0].get("id").is_none());
         assert!(events[0].get("retry").is_none());
+    }
+
+    #[test]
+    fn a_retry_only_frame_is_kept() {
+        let events = parse("retry: 3000\n\n");
+        assert_eq!(events.len(), 1, "a retry-only frame must not vanish");
+        assert_eq!(events[0], json!({"event": null, "retry": "3000", "data": null}));
+        let keepalive = parse(": keepalive\nretry-note: x\n\n");
+        assert_eq!(keepalive, Vec::<Value>::new(), "unknown fields alone flush nothing");
     }
 
     #[test]

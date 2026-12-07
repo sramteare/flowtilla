@@ -112,9 +112,10 @@ fn run(options: &runner::Options) -> i32 {
 
 /// Records a target's results as goldens. The run goes into a fresh sibling
 /// staging dir `<golden_dir>/<target>.new`; only when every scenario succeeded
-/// is the previous golden dir swapped out for it (via `<target>.old`, removed
-/// afterwards). On any failure the old goldens stay untouched and the staging
-/// dir is kept for inspection.
+/// and no shutdown signal has been seen is the previous golden dir swapped out
+/// for it (via `<target>.old`, removed afterwards). On any failure, and while
+/// shutting down (a run cut short may hold results for only some scenarios),
+/// the old goldens stay untouched and the staging dir is kept for inspection.
 fn record(args: &RecordArgs) -> i32 {
     if let Err(e) = check_reference(&args.reference) {
         eprintln!("error: {e}");
@@ -143,16 +144,21 @@ fn record(args: &RecordArgs) -> i32 {
             return 2;
         }
     };
-    if code != 0 {
+    if !may_swap(code, runner::shutting_down()) {
         runner::halt_if_signal_received();
+        let reason = if code != 0 {
+            "at least one scenario failed"
+        } else {
+            "shutting down: the recorded set may be partial"
+        };
         println!(
-            "record: at least one scenario failed; goldens in {} left unchanged, new results kept in {}",
+            "record: {reason}; goldens in {} left unchanged, new results kept in {}",
             golden.display(),
             staging.display()
         );
         return 1;
     }
-    let swap = swap_golden(&golden, &staging, &old);
+    let swap = swap_golden(&golden, &staging, &old, runner::shutting_down);
     runner::halt_if_signal_received();
     match swap {
         Ok(()) => 0,
@@ -163,13 +169,35 @@ fn record(args: &RecordArgs) -> i32 {
     }
 }
 
+/// The swap decision of `record`: the staged set goes in only when every
+/// scenario passed (exit code 0) and no shutdown signal has been seen. A run
+/// cut short by SIGINT/SIGTERM stops starting scenarios and reports the ones
+/// it never started as failed, but a signal may still arrive between the run
+/// and the swap, so this decision (and the swap itself) re-checks the flag.
+fn may_swap(code: i32, shutting_down: bool) -> bool {
+    code == 0 && !shutting_down
+}
+
 /// Move `staging` into `golden`, parking the previous `golden` at `old` first
 /// and deleting it once the new one is in place. A failure at any step leaves
-/// the previous goldens reachable.
-fn swap_golden(golden: &Path, staging: &Path, old: &Path) -> Result<(), String> {
+/// the previous goldens reachable. The shutdown check (a seam like
+/// `runner::spawn_with`'s; production passes `runner::shutting_down`) is
+/// consulted between the two renames: a signal arriving in that window must
+/// not let a possibly-partial set in, so the parked `old` is renamed back and
+/// the swap is refused.
+fn swap_golden(golden: &Path, staging: &Path, old: &Path, shutting_down: fn() -> bool) -> Result<(), String> {
     if golden.exists() {
         std::fs::rename(golden, old)
             .map_err(|e| format!("cannot move {} to {}: {e}", golden.display(), old.display()))?;
+    }
+    if shutting_down() {
+        if old.exists() {
+            std::fs::rename(old, golden)
+                .map_err(|e| format!("cannot restore {} from {}: {e}", golden.display(), old.display()))?;
+        }
+        return Err(
+            "shutting down: the golden swap was refused, the previous goldens were left in place".to_string(),
+        );
     }
     match std::fs::rename(staging, golden) {
         Ok(()) => {}
@@ -221,4 +249,90 @@ fn compare(args: &CompareArgs) -> i32 {
     }
     println!("{} scenarios, {} differ", report.scenarios, report.differing);
     report.exit_code()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> Result<PathBuf, String> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../logs/tmp")
+            .join(format!("record-swap-test-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{e}"))?;
+        Ok(dir)
+    }
+
+    fn make_tree(dir: &Path, content: &str) -> Result<(), String> {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{e}"))?;
+        std::fs::write(dir.join("001-x.json"), content).map_err(|e| format!("{e}"))?;
+        Ok(())
+    }
+
+    #[test]
+    fn may_swap_only_says_yes_for_a_complete_successful_run() {
+        assert!(may_swap(0, false));
+        assert!(!may_swap(0, true), "a signal must never swap the set in");
+        assert!(!may_swap(1, false));
+        assert!(!may_swap(1, true));
+        assert!(!may_swap(2, true));
+    }
+
+    #[test]
+    fn swap_refused_mid_flight_restores_the_parked_goldens() -> Result<(), String> {
+        let root = scratch("refused")?;
+        let golden = root.join("fake");
+        let staging = root.join("fake.new");
+        let old = root.join("fake.old");
+        make_tree(&golden, "old golden")?;
+        make_tree(&staging, "new partial set")?;
+
+        let result = swap_golden(&golden, &staging, &old, || true);
+        assert!(result.is_err(), "a swap during shutdown must be refused: {result:?}");
+        assert_eq!(
+            std::fs::read_to_string(golden.join("001-x.json")).map_err(|e| format!("{e}"))?,
+            "old golden",
+            "the parked .old must be renamed back"
+        );
+        assert!(!old.exists(), "no .old may survive the refused swap");
+        assert!(staging.is_dir(), "the staged results stay for inspection");
+        std::fs::remove_dir_all(&root).map_err(|e| format!("{e}"))?;
+        Ok(())
+    }
+
+    #[test]
+    fn swap_refused_without_previous_goldens_keeps_the_staging_dir() -> Result<(), String> {
+        let root = scratch("refused-no-golden")?;
+        let golden = root.join("fake");
+        let staging = root.join("fake.new");
+        let old = root.join("fake.old");
+        make_tree(&staging, "new partial set")?;
+
+        let result = swap_golden(&golden, &staging, &old, || true);
+        assert!(result.is_err());
+        assert!(!golden.exists());
+        assert!(staging.is_dir());
+        std::fs::remove_dir_all(&root).map_err(|e| format!("{e}"))?;
+        Ok(())
+    }
+
+    #[test]
+    fn swap_without_a_signal_moves_the_staged_set_in() -> Result<(), String> {
+        let root = scratch("allowed")?;
+        let golden = root.join("fake");
+        let staging = root.join("fake.new");
+        let old = root.join("fake.old");
+        make_tree(&golden, "old golden")?;
+        make_tree(&staging, "new complete set")?;
+
+        swap_golden(&golden, &staging, &old, || false)?;
+        assert_eq!(
+            std::fs::read_to_string(golden.join("001-x.json")).map_err(|e| format!("{e}"))?,
+            "new complete set"
+        );
+        assert!(!staging.exists());
+        assert!(!old.exists());
+        std::fs::remove_dir_all(&root).map_err(|e| format!("{e}"))?;
+        Ok(())
+    }
 }

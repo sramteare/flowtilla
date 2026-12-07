@@ -598,6 +598,67 @@ fn a_stale_result_file_is_replaced_by_the_next_run() {
 }
 
 #[test]
+fn a_run_clears_stale_results_of_scenarios_it_did_not_select() {
+    let (root, scenarios, shared) = setup(
+        "stale-unselected",
+        &[
+            (
+                "001-models.json",
+                r#"{"name": "001-models", "steps": [{"method": "GET", "path": "/v1/models"}]}"#,
+            ),
+            (
+                "002-notfound.json",
+                r#"{"name": "002-notfound", "steps": [{"method": "GET", "path": "/v1/nope"}]}"#,
+            ),
+        ],
+        &json!({"fake": {"cmd": ["/bin/sleep", "120"], "cwd": ".", "env": {}}}),
+    );
+    let shared: Vec<&str> = shared.iter().map(String::as_str).collect();
+    let out = root.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    // An older run left results for 002-notfound; this run selects only
+    // 001-models, so those files must be gone afterwards, not compared as if
+    // they were current.
+    write_json(&out.join("002-notfound.json"), r#"{"stale": true}"#);
+    std::fs::write(out.join("002-notfound.raw.json"), "stale, not json").unwrap();
+    std::fs::write(out.join("002-notfound.server.log"), "stale log line\n").unwrap();
+
+    let run = run_harness(
+        &[
+            "run",
+            "--target",
+            "fake",
+            "--out",
+            out.to_str().unwrap(),
+            "--scenario",
+            "001-models",
+        ]
+        .into_iter()
+        .chain(shared.iter().copied())
+        .collect::<Vec<_>>(),
+        &root,
+        "run-unselected",
+    );
+    assert!(run.status.success(), "{}", run.stdout);
+    assert!(run.stdout.contains("1 scenarios, 0 failed"), "{}", run.stdout);
+    assert_eq!(
+        read_json(&out.join("001-models.json"))["steps"][0]["status"],
+        json!(200)
+    );
+    for suffix in [".json", ".raw.json", ".server.log"] {
+        assert!(
+            !out.join(format!("002-notfound{suffix}")).exists(),
+            "the stale 002-notfound{suffix} survived the run"
+        );
+    }
+
+    let diffs = compare(&out, &out, &scenarios);
+    assert_eq!(diffs.status.code(), Some(1), "{}", diffs.stdout);
+    assert!(diffs.stdout.contains("002-notfound: missing on A"), "{}", diffs.stdout);
+    assert!(diffs.stdout.contains("002-notfound: missing on B"), "{}", diffs.stdout);
+}
+
+#[test]
 fn a_failing_record_leaves_the_previous_goldens_untouched() {
     let (root, _scenarios, shared) = setup(
         "record-fail",

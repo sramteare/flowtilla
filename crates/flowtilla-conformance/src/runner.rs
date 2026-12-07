@@ -13,12 +13,13 @@ use crate::scenario::{self, Loaded, Step};
 use crate::sse;
 use crate::target::{self, Target};
 
-const TRACKED_HEADERS: [&str; 5] = [
+const TRACKED_HEADERS: [&str; 6] = [
     "content-type",
     "retry-after",
     "allow",
     "cache-control",
     "x-accel-buffering",
+    "location",
 ];
 const RESERVED_PORTS: [u16; 2] = [8000, 8013];
 /// Default health-wait budget; see [`health_wait`] for the test seam.
@@ -106,6 +107,15 @@ pub fn halt_if_signal_received() {
     }
 }
 
+/// True once the shutdown guard has caught SIGINT/SIGTERM/SIGHUP and the
+/// process is on its way out with 130. Exposed (like
+/// [`install_signal_guard`]) for the binary: `record` must refuse to swap a
+/// possibly-partial recorded set into the goldens while shutting down.
+#[must_use]
+pub fn shutting_down() -> bool {
+    live::signaled()
+}
+
 /// The `name` field of every scenario in `scenarios_dir`, sorted — exactly the
 /// file stems `run` writes (`<name>.json`). An empty selection is an error.
 ///
@@ -122,8 +132,12 @@ pub fn scenario_names(scenarios_dir: &Path) -> Result<Vec<String>, String> {
 }
 
 /// Runs every selected scenario against the named target and writes the raw and
-/// normalized results under `out`. The exit code is the number of scenarios that
-/// failed, clamped to 0 or 1.
+/// normalized results under `out`. At its start it removes the result files of
+/// every scenario in the scenarios dir from `out`, so no older result of a
+/// scenario that is not (or no longer) run can survive into a comparison. The
+/// exit code is the number of scenarios that failed, clamped to 0 or 1.
+/// Scenarios the run never started (because a shutdown signal stopped it)
+/// count as failed, so a run cut short is never exit 0.
 ///
 /// # Errors
 ///
@@ -131,6 +145,14 @@ pub fn scenario_names(scenarios_dir: &Path) -> Result<Vec<String>, String> {
 /// cannot be loaded, when the output directory cannot be created, or when a
 /// result file cannot be written.
 pub fn run(opts: &Options) -> Result<i32, String> {
+    run_with_shutdown_check(opts, live::signaled)
+}
+
+/// The body of [`run`] with the shutdown check behind a seam (like
+/// [`spawn_with`]): production passes `live::signaled`; a test can stop the
+/// run before any scenario starts without setting the process-wide flag
+/// (tests run in parallel threads and other tests spawn).
+fn run_with_shutdown_check(opts: &Options, shutting_down: fn() -> bool) -> Result<i32, String> {
     let targets = target::load(&opts.targets)?;
     let target = targets
         .get(&opts.target)
@@ -141,17 +163,27 @@ pub fn run(opts: &Options) -> Result<i32, String> {
     let selected = scenario::select(&all, &opts.only)?;
     std::fs::create_dir_all(&opts.out).map_err(|e| format!("cannot create {}: {e}", opts.out.display()))?;
 
+    // Clear the stale results of EVERY scenario the scenarios dir holds —
+    // not just the selected ones — so a `--scenario X` run, or a run that
+    // stops early, cannot leave an older `<name>.json` of another scenario in
+    // the out dir for `compare` to mistake for a current result.
+    for loaded in &all {
+        clean_stale(&opts.out, &loaded.scenario.name)?;
+    }
+
     let bounds = Bounds {
         step_deadline: STEP_DEADLINE,
         body_cap: BODY_CAP,
     };
     let agent = agent(&bounds);
-    let mut failed = 0;
+    let mut failed = 0usize;
+    let mut not_started = 0usize;
     for (index, loaded) in selected.iter().enumerate() {
-        if live::signaled() {
+        if shutting_down() {
+            not_started = selected.len() - index;
             println!(
                 "shutting down: not starting {} of {} scenarios",
-                selected.len() - index,
+                not_started,
                 selected.len()
             );
             break;
@@ -168,6 +200,7 @@ pub fn run(opts: &Options) -> Result<i32, String> {
             failed += 1;
         }
     }
+    let failed = failed + not_started;
     println!("{} scenarios, {} failed", selected.len(), failed);
     Ok(i32::from(failed != 0))
 }
@@ -199,18 +232,34 @@ fn run_scenario(
 
         let result = match wait_health(agent, port, &server, &log_path) {
             Ok(()) => {
-                if still_ours(&server) {
-                    let steps = run_steps(agent, port, &loaded.scenario.steps, bounds, id);
+                let alive_before = still_ours(&server);
+                let steps = if alive_before {
+                    run_steps(agent, port, &loaded.scenario.steps, bounds, id)
+                } else {
+                    Vec::new()
+                };
+                // A foreign server may have taken the port while our steps
+                // ran: our child can still be failing its bind at the first
+                // /health 200, so `still_ours` is re-checked AFTER the steps
+                // and the steps are discarded when the child is gone by then.
+                if steps_are_ours(alive_before, still_ours(&server)) {
                     let ok = !steps.iter().any(|step| step.get("error").is_some());
                     if ok {
                         println!("{id}: ok ({} steps)", steps.len());
                     }
                     (json!({"steps": steps}), ok)
                 } else {
-                    eprintln!(
-                        "{id}: /health on port {port} answered 200 but our server process {} has exited; another process owns the port",
-                        server.id()
-                    );
+                    if alive_before {
+                        eprintln!(
+                            "{id}: our server process {} exited while its steps ran on port {port}; the recorded steps may belong to another process on the port",
+                            server.id()
+                        );
+                    } else {
+                        eprintln!(
+                            "{id}: /health on port {port} answered 200 but our server process {} has exited; another process owns the port",
+                            server.id()
+                        );
+                    }
                     stop(&mut server);
                     if attempt == 0 {
                         continue;
@@ -284,9 +333,21 @@ fn still_ours(child: &Child) -> bool {
     leader_exited(child).is_none()
 }
 
+/// The steps count only when our child was alive BEFORE and is still alive
+/// AFTER them: a child that exited in between means a foreign server may have
+/// owned the port for all or part of the steps, so they are discarded and the
+/// scenario is treated as `port_taken` (with the existing retry).
+fn steps_are_ours(alive_before: bool, alive_after: bool) -> bool {
+    alive_before && alive_after
+}
+
 fn agent(bounds: &Bounds) -> Agent {
     let config = ureq::config::Config::builder()
         .http_status_as_error(false)
+        // `max_redirects(0)` (ureq 3.6.0, config.rs): no redirect is ever
+        // followed and the 3xx itself is always returned, so a step records
+        // the redirect's own status, headers and body.
+        .max_redirects(0)
         .timeout_global(Some(bounds.step_deadline))
         .timeout_connect(Some(REQUEST_TIMEOUT))
         .timeout_recv_response(Some(REQUEST_TIMEOUT))
@@ -802,6 +863,44 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn a_redirect_is_recorded_as_the_redirect_itself() -> Result<(), Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        let server = std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else { return };
+            if read_request_head(&mut stream).is_err() {
+                return;
+            }
+            let body = "redirecting";
+            let _ = stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 302 Found\r\nlocation: /other\r\ncontent-type: text/plain\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .and_then(|()| stream.flush());
+        });
+        let bounds = Bounds {
+            step_deadline: Duration::from_secs(10),
+            body_cap: BODY_CAP,
+        };
+        let recorded = run_step(&agent(&bounds), port, &get_step("/"), bounds, "redirect", 0);
+        assert_eq!(
+            recorded,
+            json!({
+                "status": 302,
+                "headers": {"content-type": "text/plain", "location": "/other"},
+                "body": {"text": "redirecting"},
+            }),
+            "the 3xx must be recorded as itself, not followed"
+        );
+        let _ = server.join();
+        Ok(())
+    }
+
     /// `/proc/<pid>/stat` field 3 must read `Z`: the non-reaping checks
     /// `still_ours`/`leader_exited` have to leave an exited leader a zombie,
     /// otherwise its pgid could be recycled while its group is signalled.
@@ -834,6 +933,17 @@ mod tests {
         sleeping.kill()?;
         sleeping.wait()?;
         Ok(())
+    }
+
+    #[test]
+    fn steps_are_kept_only_while_the_child_lived_through_them() {
+        assert!(steps_are_ours(true, true));
+        assert!(
+            !steps_are_ours(true, false),
+            "a child gone by the end of the steps must void them (the port may have belonged to a foreign server)"
+        );
+        assert!(!steps_are_ours(false, true));
+        assert!(!steps_are_ours(false, false));
     }
 
     #[test]
@@ -999,6 +1109,51 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_run_cut_short_before_any_scenario_never_reports_success() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../logs/tmp")
+            .join(format!("runner-test-{}-cut-short", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let scenarios_dir = dir.join("scenarios");
+        std::fs::create_dir_all(&scenarios_dir)?;
+        std::fs::write(
+            scenarios_dir.join("001-a.json"),
+            r#"{"name": "001-a", "steps": [{"method": "GET", "path": "/x"}]}"#,
+        )?;
+        std::fs::write(
+            scenarios_dir.join("002-b.json"),
+            r#"{"name": "002-b", "steps": [{"method": "GET", "path": "/x"}]}"#,
+        )?;
+        let targets = dir.join("targets.json");
+        std::fs::write(&targets, r#"{"crasher": {"cmd": ["sh", "-c", "exit 3"], "cwd": ".", "env": {}}}"#)?;
+        let normalize = dir.join("normalize.json");
+        std::fs::write(&normalize, r#"{"id_patterns": [], "mask_keys": []}"#)?;
+        let out = dir.join("out");
+        let opts = Options {
+            target: "crasher".to_string(),
+            out: out.clone(),
+            scenarios_dir,
+            targets,
+            normalize,
+            only: Vec::new(),
+            reference: None,
+        };
+        // The seam always reports "shutting down": the run starts no scenario
+        // at all, so every selected scenario is a scenario that did not pass.
+        let code = run_with_shutdown_check(&opts, || true)?;
+        assert_eq!(code, 1, "a run that started no scenario must not report success");
+        assert!(!out.join("001-a.json").exists(), "no scenario was run");
+        assert!(!out.join("002-b.json").exists(), "no scenario was run");
+        // Without the signal the same run finishes both (both crash, still 1,
+        // but the results are written — the seam alone cut the first run short).
+        let code = run_with_shutdown_check(&opts, || false)?;
+        assert_eq!(code, 1);
+        assert!(out.join("001-a.json").exists());
+        std::fs::remove_dir_all(&dir)?;
         Ok(())
     }
 
