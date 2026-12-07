@@ -276,6 +276,28 @@ pub enum Violation {
         /// The replica whose weights load is held.
         replica: ReplicaId,
     },
+    /// A room hold waiting for its reading with no `Tick` promised at the bound it
+    /// carries: the wait is bounded, but nothing is woken to end it, so the load it
+    /// holds stands for ever (M6, `docs/design.md` §3.1 - a bound nobody is woken
+    /// for is not one). `crate::ram::room`'s `hold_reads` runs on every `Tick`
+    /// whatever the swap under way, and both places that arm a bound (`room_ready`
+    /// and `hold_reads`' re-ask) fold it into `Core::next_deadline` with a `min`,
+    /// which is what keeps the actor's timer coming to it; what must not stand is a
+    /// hold whose bound is later than the core's next deadline, or none at all.
+    ///
+    /// Task A11's second half: a room hold left behind by a swap that ended is not
+    /// a wait the sweep ignores, because the wait it carries is armed whatever the
+    /// swap. The hold itself is the failure owner's to end (`schedule::fail`'s
+    /// `release`, which takes back the room hold of the target it releases), and a
+    /// hold no load stands under any more is spent on the next room check -
+    /// `check_load` takes back a hold of another replica and `room_ready` one whose
+    /// replica is no longer coming up with weights.
+    RoomHoldWaitUnarmed {
+        /// The replica whose weights load is held.
+        replica: ReplicaId,
+        /// The bound the hold carries, which no `Tick` is promised at.
+        deadline: Instant,
+    },
     /// A swap `Unloading` with no old left to end and no ending of one in flight:
     /// the worker pass has nothing to hand back and nothing to open, so the load
     /// of step 7 never starts, the swap never leaves the books and the turns
@@ -637,8 +659,8 @@ fn check_cache(core: &Core) -> Result<(), Violation> {
     Ok(())
 }
 
-/// The room hold's wait for its reading, bounded (rule R4.6 step 4's re-read,
-/// M6: every wait is bounded, `docs/design.md` §3.1).
+/// The room hold's wait for its reading, bounded and armed (rule R4.6 step 4's
+/// re-read, M6: every wait is bounded, `docs/design.md` §3.1).
 ///
 /// A hold whose evict has answered waits for the reading its `ReadRam` asked for;
 /// the read is one the actor bounds and can lose without reporting, so the hold
@@ -647,10 +669,27 @@ fn check_cache(core: &Core) -> Result<(), Violation> {
 /// `hold_reads`). A hold waiting with neither is the unbounded wait the rule
 /// forbids. A hold whose evict has not answered waits on the op table, whose
 /// deadlines the sweep bounds, and carries no reading wait of its own.
+///
+/// The bound is also *armed* (`RoomHoldWaitUnarmed`, task A11's second half): the
+/// `Tick` that `hold_reads` runs on is what ends the wait, so a hold whose bound is
+/// later than `Core::next_deadline` - or with none promised - is a wait nothing is
+/// woken for, whatever the swap under way.
 fn check_room(core: &Core) -> Result<(), Violation> {
     let Some(hold) = core.room.as_ref() else {
         return Ok(());
     };
+    // The wait is armed: the bound the hold carries is one the actor's timer comes
+    // to, so `hold_reads` - which runs on every `Tick` whatever the swap under way -
+    // is what ends it. A bound later than the core's next deadline, or no deadline
+    // at all, is a wait nothing is woken for (task A11's second half).
+    if let Some(deadline) = hold.read_deadline {
+        if core.next_deadline.is_none_or(|next| next > deadline) {
+            return Err(Violation::RoomHoldWaitUnarmed {
+                replica: hold.replica,
+                deadline,
+            });
+        }
+    }
     if hold.evict.is_some() {
         return Ok(());
     }

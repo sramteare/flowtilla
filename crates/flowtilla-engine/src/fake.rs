@@ -80,6 +80,10 @@ struct State {
     /// The last VRAM reserve the engine was asked to keep free (task A10: the
     /// figure a router test reads back, in the place of the Python's mock call).
     vram_reserve: Option<u64>,
+    /// The last request this engine accepted: the request copy a test reads
+    /// back to check the request's fields reach the engine whole (P0a round 3:
+    /// `Sampling` carries every sampling word the Python service forwards).
+    last_request: Option<GenRequest>,
 }
 
 /// The operation counters and live-request count, visible to tests.
@@ -261,6 +265,15 @@ impl FakeBackend {
     #[must_use]
     pub fn generating(&self) -> usize {
         self.shared.generating.load(Ordering::SeqCst)
+    }
+
+    /// The last request this engine accepted, as it reached the engine: the
+    /// copy a test reads back to check the request's fields ride whole (P0a
+    /// round 3: `Sampling`'s `top_k`, `seed`, `penalty_last_n` and `extra`).
+    /// `None` before the first accepted request.
+    #[must_use]
+    pub fn last_request(&self) -> Option<GenRequest> {
+        self.lock_state().last_request.clone()
     }
 
     /// A request reaches the engine: counts up and records `("gen", model)`
@@ -777,7 +790,7 @@ impl Backend for FakeBackend {
         let gate_wait = self.gate_wait;
         async move {
             {
-                let state = lock(&shared.state);
+                let mut state = lock(&shared.state);
                 if !state.up {
                     return Err(EngineError::Died { note: exit_note(&cfg) });
                 }
@@ -789,6 +802,9 @@ impl Backend for FakeBackend {
                         ),
                     });
                 }
+                // The request copy a test reads back (`last_request`): every
+                // field the request carries reaches the engine whole.
+                state.last_request = Some(request.clone());
             }
             // Python: `self.events.append(("gen", self.name)); self.generating += 1`
             // happen before the `release` wait, so a held reply still counts as a

@@ -1,18 +1,20 @@
-#![allow(clippy::expect_used)]
+#![allow(clippy::expect_used, clippy::too_many_lines)]
 
 mod common;
 
-use flowtilla_hw::hardware::PidIdentity;
+use std::time::Duration;
+
+use flowtilla_hw::hardware::{CardReading, PidIdentity, Snapshot};
 use flowtilla_router::core::state::Config;
 use flowtilla_router::core::types::{
-    Effect, Event, Generation, Join, ModelId, OpKind, OpResult, Preload, ReplicaId, ReplicaState, ReserveAnswer,
-    TurnId, TurnState,
+    Effect, Event, Generation, Join, LoadKind, ModelId, Need, OpId, OpKind, OpResult, Outcome, Preload, ReplicaId,
+    ReplicaState, ReserveAnswer, TurnId, TurnState,
 };
 use flowtilla_router::driver::Driver;
 
 use common::{
-    cards, cold_model, driver_cache, driver_co, end_turn, hold_on_card, placed, reserve, reserved, reserved_by,
-    resident, started_op_of, started_ops, WINDOW,
+    cards, cold_model, driver_cache, driver_co, end_turn, hold_on_card, parked_model, placed, reserve, reserved,
+    reserved_by, resident, started_op_of, started_ops, WINDOW,
 };
 
 /// A pid liveness reading (R2.2 step 6): the actor's `PidProbe` answer.
@@ -607,6 +609,256 @@ fn a_reserve_ends_a_swapped_resident_whose_engine_exited() {
     assert!(
         !driver.core().residents.contains(&m1),
         "the dead resident left `residents` for the hold"
+    );
+    driver.assert_invariants();
+}
+
+// --------------------------------------------- task A11: seed 10543's restart ----
+
+/// What m0's engine needs on its next start (R4.1's measured need): the figure the
+/// room check adds up.
+const A11_NEED_MIB: u64 = 4_096;
+/// What each parked copy holds, as its cache book (R3.2) and as the room the ending
+/// of it frees (R4.6 step 4).
+const A11_HELD_MIB: u64 = 4_000;
+/// The RAM floor (R4.7), named here so the figures below read against it.
+const A11_FLOOR_MIB: u64 = 4_000;
+/// The model cache's budget: on, so a parked copy exists to make room with and the
+/// floor guard looks (R4.8).
+const A11_CACHE_MIB: u64 = 40_000;
+/// Free RAM under the need: `TIGHT - NEED < FLOOR`, so the load has to make room,
+/// and `TIGHT + HELD - NEED >= FLOOR`, so ending one parked copy is enough and the
+/// check books an ending instead of refusing (R4.6 step 4's "refuse first").
+const A11_TIGHT_MIB: u64 = 5_000;
+/// Free RAM over the need: `ROOMY - NEED >= FLOOR`, so the room is there and the
+/// held load decides to start.
+const A11_ROOMY_MIB: u64 = 20_000;
+/// The clock step between the ending's answer and the reading that follows it: the
+/// room check decides on the first reading taken *after* the ending answered
+/// (`ram::room`'s `room_ready`), and a reading of its own is one the clock has moved
+/// past.
+const A11_READ_STEP: Duration = Duration::from_millis(1);
+
+/// A machine reading of `available_mib` free RAM and one card, stamped now.
+fn a11_reading(driver: &Driver, available_mib: u64) -> Snapshot {
+    Snapshot {
+        taken_at: driver.now(),
+        cards: vec![CardReading {
+            nvml_index: 0,
+            cuda_index: Some(0),
+            total_mib: Some(40_960),
+            free_mib: Some(40_960),
+            processes: Some(Vec::new()),
+        }],
+        available_ram_mib: Some(available_mib),
+    }
+}
+
+/// The op of `kind` the core booked on `replica`, however its `StartOp` went: the
+/// claim a load waits for room under is booked and not started.
+fn a11_op_booked(driver: &Driver, replica: ReplicaId, kind: OpKind) -> OpId {
+    *driver
+        .core()
+        .ops
+        .iter()
+        .find(|(_, record)| record.target == replica && record.kind == kind)
+        .expect("the op is booked")
+        .0
+}
+
+/// The state of `turn`, for an assertion's message.
+fn a11_turn_state(driver: &Driver, turn: TurnId) -> TurnState {
+    driver
+        .core()
+        .turns
+        .get(&turn)
+        .map_or(TurnState::Left, |entry| entry.state.clone())
+}
+
+/// The fuzz found this (seed 10543, the only failing seed of 20 000; shrunk with
+/// `FLOWTILLA_FUZZ_MAX_STEPS=21` and
+/// `FLOWTILLA_FUZZ_DROP=0,1,2,3,5,7,8,9,12,13,14,15,16,18,19`, which keeps
+/// `join m1, load /v1/load m0, hw a reading, engine-exit, join m0, worker-error`):
+/// a worker error against a restart that was waiting for RAM room wedged the model
+/// for the length of an op's 30-minute bound.
+///
+/// The sequence the shrunk seed drives: m1 loads, `/v1/load m0` parks m1 and loads
+/// m0, a reading of the machine, m0's engine exits while idle - so m0 stays
+/// resident and `current` (F7) with its engine `Cold` - and m0's request restarts
+/// it through the swap with no olds (`schedule::restart_dead_engine` ->
+/// `swap::start_swap`, F7 / `Service.ensure_loaded`). That restart's weights load
+/// waits for the RAM room it needs like any other (rule R4.6 at S1 step 7): the
+/// room check books an ending of the parked m1, leaves a `RoomHold` naming the
+/// load, and no engine start goes out until the room is made.
+///
+/// The worker error (F5) then clears the swap so it cannot answer busy for ever,
+/// and the review's item 8 made the one owner (`schedule::fail`) release what the
+/// swap opened first. The release was skipped wherever the target is resident and
+/// `current` - "a head that is resident and `current` loaded before the error and is
+/// left alone" - which for a swap under way is the restart: the model is resident
+/// and `current` *because* its engine died, so there is no engine to leave alone.
+/// What the swap had opened and not started stayed behind - the `Load` op whose
+/// `StartOp` never went out, the `Loading` replica carrying it and the room hold -
+/// and the pass that follows reads `restartable_head`, which refuses a model with an
+/// op under way on any of its replicas. Nothing ever started or ended that claim
+/// again: m0 was "loading" until the op's bound ran out and its turns never ran (the
+/// fuzz's liveness findings: the queue did not drain, the join was never answered).
+///
+/// The fix is the guard's - "loaded" reads the engines, not the books - and this is
+/// what it owed: the error ends the swap's unstarted load and its room hold, the
+/// pass that follows restarts the model, the room is made a second time on the
+/// parked copy the first ending left standing, and the request is served once the
+/// reading with room lands.
+///
+/// Rule F5 (`docs/design-rules-scheduling.md` §4) and R4.6 step 4's re-read; the
+/// one owner is `schedule::fail`'s `release`.
+#[test]
+fn a_worker_error_ends_the_restart_that_was_waiting_for_room() {
+    let mut driver = Driver::new(Config {
+        co_resident: false,
+        cache_mib: A11_CACHE_MIB,
+        ram_floor_mib: A11_FLOOR_MIB,
+        ..Config::default()
+    });
+    let (m0, r0) = resident(driver.core_mut(), "m0", None);
+    driver.core_mut().replicas.get_mut(&r0).expect("the engine").ram_need = Need::Scalar(A11_NEED_MIB);
+    let (pid, generation) = match driver.core().replicas.get(&r0).map(|entry| &entry.state) {
+        Some(ReplicaState::Resident { pid, generation, .. }) => {
+            (pid.expect("the fixture's engine has a pid"), *generation)
+        }
+        other => panic!("the fixture's engine is {other:?}, not resident"),
+    };
+    // The machine is under the room the load needs (R4.6 step 4's figures).
+    driver.step(Event::Hw(a11_reading(&driver, A11_TIGHT_MIB)));
+    // m0's engine exits while idle: the model stays resident and `current` (F7).
+    driver.step(Event::ProcessExited { pid, generation });
+    assert_eq!(
+        driver.core().replicas[&r0].state,
+        ReplicaState::Cold,
+        "the engine is gone"
+    );
+    assert_eq!(driver.core().residents, vec![m0], "the model stays resident (F7)");
+    // The parked copies the room is made from, stood up after the exit: R3.4 prunes
+    // a parked copy whose engine ended by itself, and these have none of their own.
+    // Two, because the restart the error leaves standing makes room a second time
+    // and the copy the first ending took is not one an ending runs on twice.
+    parked_model(&mut driver, "m1", 0, A11_HELD_MIB, &[1]);
+    parked_model(&mut driver, "m2", 1, A11_HELD_MIB, &[0]);
+
+    // The request restarts m0, and the restart waits for RAM room: the `Load` op is
+    // booked on the engine and its `StartOp` is held while the room is made.
+    let mark = driver.mark();
+    let turn = driver.join(m0);
+    let first = driver.effects_since(mark);
+    let load1 = a11_op_booked(&driver, r0, OpKind::Load);
+    assert_eq!(
+        started_op_of(first, OpKind::Load),
+        None,
+        "the restart's engine start is held for room"
+    );
+    let evict1 = started_op_of(first, OpKind::Evict).expect("the room is made by ending the parked copy");
+    assert_eq!(
+        driver.core().room.as_ref().map(|hold| hold.replica),
+        Some(r0),
+        "the hold names the load that waits for it"
+    );
+    assert_eq!(
+        driver.core().room.as_ref().and_then(|hold| hold.evict),
+        Some(evict1),
+        "the hold carries the ending the check booked"
+    );
+    assert!(
+        matches!(
+            driver.core().replicas[&r0].state,
+            ReplicaState::Loading {
+                op,
+                kind: LoadKind::Weights,
+                pid: None,
+                ..
+            } if op == load1
+        ),
+        "the restart's claim stands while it waits: {:?}",
+        driver.core().replicas[&r0].state
+    );
+
+    // The worker pass dies (F5) with the restart waiting.
+    let failure = driver.step(Event::WorkerError {
+        head: Some(m0),
+        error: Outcome::EngineDied {
+            message: "the pass fell over".to_string(),
+        },
+    });
+
+    // The error ended the swap, and what the swap had opened and not started ended
+    // with it: the `Load` op whose `StartOp` never went out is out of the table.
+    // That op is what wedged the model - the pass reads `restartable_head`, which
+    // refuses a model with an op under way on any of its replicas, so nothing ever
+    // started or ended the claim again and the model's turns waited for ever.
+    assert!(
+        !driver.core().ops.contains_key(&load1),
+        "the load whose start never went out ends with the swap: {:?} stands",
+        driver.core().ops.get(&load1)
+    );
+    assert!(
+        matches!(a11_turn_state(&driver, turn), TurnState::Queued { .. }),
+        "F5's head handling leaves a resident `current` head's batch alone: {:?}",
+        a11_turn_state(&driver, turn)
+    );
+
+    // The pass that follows restarts the model, and that restart waits for room a
+    // second time - on the parked copy the first ending left standing - exactly as
+    // the first one was held.
+    let evict2 = started_op_of(&failure, OpKind::Evict).expect("the restart makes room again");
+    assert_ne!(evict2, evict1, "the restart books its own ending");
+    assert_eq!(
+        started_op_of(&failure, OpKind::Load),
+        None,
+        "the restart's engine start is held for room again"
+    );
+    assert_eq!(
+        driver.core().room.as_ref().and_then(|hold| hold.evict),
+        Some(evict2),
+        "the room hold that stands is the restart's own"
+    );
+    let load2 = a11_op_booked(&driver, r0, OpKind::Load);
+    assert_ne!(load2, load1, "the restart claims the engine again");
+
+    // The ending answers, and the check takes the figure it has and asks for the
+    // reading to decide on (R4.6 step 4's re-read): still no engine start.
+    let answered = driver.complete_op(evict2, Ok(OpResult::Done));
+    assert_eq!(
+        started_op_of(&answered, OpKind::Load),
+        None,
+        "the check waits for the reading taken after the ending"
+    );
+    assert!(
+        matches!(
+            driver.core().replicas[&r0].state,
+            ReplicaState::Loading { op, .. } if op == load2
+        ),
+        "the claim stands until the room is made"
+    );
+
+    // A reading with room, taken after that ending: the held load decides on it and
+    // its engine start goes out at last.
+    driver.advance(A11_READ_STEP);
+    let mark = driver.mark();
+    driver.step(Event::Hw(a11_reading(&driver, A11_ROOMY_MIB)));
+    let started = driver.effects_since(mark);
+    assert_eq!(
+        started_op_of(started, OpKind::Load),
+        Some(load2),
+        "the restart's engine starts once the room is there"
+    );
+    assert_eq!(driver.core().room, None, "the hold is spent once the load starts");
+
+    // And the answer to the load finishes the restart: the batch that made it loads
+    // is served (T13 step 9).
+    driver.complete_op(load2, Ok(OpResult::Loaded { measured_mib: None }));
+    assert!(
+        matches!(a11_turn_state(&driver, turn), TurnState::Running { .. }),
+        "the request is served: {:?}",
+        a11_turn_state(&driver, turn)
     );
     driver.assert_invariants();
 }

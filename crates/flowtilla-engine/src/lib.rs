@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub mod backend;
+pub mod basalt;
 pub mod bounds;
 pub mod capabilities;
 pub mod fake;
