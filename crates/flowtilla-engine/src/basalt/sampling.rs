@@ -362,8 +362,10 @@ const GREEDY_DROPS: [&str; 4] = [
     "penalty_last_n",
 ];
 
-/// The engine key a [`ModelDefault::Projection`] carries: the `cvec` control
-/// vector (process.py:1047-1050).
+/// The engine key the speed projection arrives under, from a
+/// [`ModelDefault::Projection`] default or a request [`SamplingValue::Flag`]:
+/// the `cvec` control vector, which `projection_key` sends only as a bool
+/// (process.py:1047-1050).
 const SPEED_PROJECTION_KEY: &str = "experimental_speed_projection";
 
 /// The frozen engine request (P0a, [`GenRequest`](crate::generate::GenRequest))
@@ -386,8 +388,9 @@ const SPEED_PROJECTION_KEY: &str = "experimental_speed_projection";
 /// `extra` entry goes under its own key; and an absent field is no key at all.
 /// [`set_key`] maps each merged key onto its [`WireSampling`] field, ignoring a
 /// key `sampling_keys` never reads. A `Projection` default is the
-/// `experimental_speed_projection` key with a bool value — a request cannot set
-/// that key yet, so its default always applies.
+/// `experimental_speed_projection` key with a bool value; a request's
+/// [`SamplingValue::Flag`] under that key — `extra` is its only route there —
+/// wins over the default, as the request wins over every key.
 ///
 /// `grammar`, `logit_bias` and `logprobs` come from the request as is:
 /// `logit_bias` is the `{int(id): float(v)}` map Python sends, an empty `Vec`
@@ -422,12 +425,13 @@ pub fn from_gen(req: &crate::generate::GenRequest, defaults: &[(String, ModelDef
     for (key, value) in &s.extra {
         request.insert(key.as_str(), ModelDefault::Sampled(*value));
     }
-    // service.py:375-376: `temp == 0` over the ints and floats of the request —
-    // `-0.0` too — and never a bool, which `SamplingValue` cannot carry.
+    // service.py:375: `temp == 0` over the ints and floats of the request —
+    // `-0.0` too — and never a bool: `not isinstance(temp, bool)` keeps a
+    // `Flag` temperature from ever being greedy.
     let greedy = request.get("temperature").is_some_and(|value| match value {
         ModelDefault::Sampled(SamplingValue::Whole(i)) => *i == 0,
         ModelDefault::Sampled(SamplingValue::Decimal(f)) => *f == 0.0,
-        ModelDefault::Projection(_) => false,
+        ModelDefault::Sampled(SamplingValue::Flag(_)) | ModelDefault::Projection(_) => false,
     });
     // service.py:378: `{**defaults, **req_values}` — the request wins; an empty
     // `defaults` has nothing to drop and nothing to fill, so it is just the
@@ -453,18 +457,31 @@ pub fn from_gen(req: &crate::generate::GenRequest, defaults: &[(String, ModelDef
 
 /// One merged sampling key onto its [`WireSampling`] field: the number as
 /// [`Num::Int`] or [`Num::Float`] by its [`SamplingValue`] tag, a
-/// [`ModelDefault::Projection`] as the bool of [`SPEED_PROJECTION_KEY`], and an
-/// unknown key ignored — `sampling_keys` ignores keys it does not read.
+/// [`ModelDefault::Projection`] or a [`SamplingValue::Flag`] as the bool of
+/// [`SPEED_PROJECTION_KEY`], and an unknown key ignored — `sampling_keys`
+/// ignores keys it does not read.
 ///
-/// `relaxed_drafting` can only carry a number here, so it lands as a
-/// [`Relaxed::Threshold`]: a JSON `false` (the engine's `relax=0`) cannot reach
-/// this map yet — `SamplingValue` has no bool, and a `Flag(bool)` variant is
-/// coming for it.
+/// A `Flag` (a JSON bool, which only `extra` can carry) is a switch, not a
+/// number: `_number` (process.py:192-195) refuses a bool, so a `Flag` under a
+/// numeric key sends nothing. Only the two bool-reading keys take it:
+/// `relaxed_drafting`, where `false` is Python's `rd is False` and sends
+/// `relax=0` while `true` sends nothing (process.py:1023-1026), and
+/// [`SPEED_PROJECTION_KEY`], whose `cvec=0|1` takes only a bool
+/// (process.py:1047-1050). A `relaxed_drafting` number lands as a
+/// [`Relaxed::Threshold`], as before.
 fn set_key(wire: &mut WireSampling, key: &str, value: ModelDefault) {
     let num = match value {
         ModelDefault::Projection(on) => {
             if key == SPEED_PROJECTION_KEY {
                 wire.speed_projection = Some(on);
+            }
+            return;
+        }
+        ModelDefault::Sampled(SamplingValue::Flag(on)) => {
+            if key == SPEED_PROJECTION_KEY {
+                wire.speed_projection = Some(on);
+            } else if key == "relaxed_drafting" {
+                wire.relaxed_drafting = Some(if on { Relaxed::True } else { Relaxed::False });
             }
             return;
         }

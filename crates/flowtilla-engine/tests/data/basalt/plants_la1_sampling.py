@@ -99,6 +99,29 @@ PLANTS = [
         "    for (key, value) in &s.extra {\n        request.insert(key.as_str(), ModelDefault::Sampled(*value));\n    }\n",
         "",
     ),
+    # k. a `relaxed_drafting` Flag(false) maps to Relaxed::True (briefs/
+    # la1-r7-flag.md): Python's `rd is False` word `relax=0` is never sent,
+    # and the relaxed-drafting flags test loses ` relax=0` and gets
+    # ` relax=1.0` where Flag(true) must send nothing.
+    (
+        "relaxed-flag-false-reads-true",
+        SAMPLING,
+        "Some(if on { Relaxed::True } else { Relaxed::False })",
+        "Some(if on { Relaxed::True } else { Relaxed::True })",
+    ),
+    # l. a Flag in a numeric key is sent as 1/0 (briefs/la1-r7-flag.md): the
+    # early return that carries `_number`'s bool refusal (process.py:192-195)
+    # is dropped, so the Flag converts to a float and reaches the key match;
+    # the relaxed-drafting flags test sees ` relax=0.0` and ` relax=1.0` for
+    # the two bools.
+    (
+        "flag-as-number-in-numeric-key",
+        SAMPLING,
+        "            }\n            return;\n        }\n"
+        "        ModelDefault::Sampled(SamplingValue::Whole(i)) => Num::Int(i),",
+        "            }\n            Num::Float(if on { 1.0 } else { 0.0 })\n        }\n"
+        "        ModelDefault::Sampled(SamplingValue::Whole(i)) => Num::Int(i),",
+    ),
 ]
 
 

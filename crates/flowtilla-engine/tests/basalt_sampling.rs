@@ -365,3 +365,61 @@ fn from_gen_unknown_key_ignored() {
     req.sampling.extra = BTreeMap::from([("foo".to_string(), SamplingValue::Decimal(1.5))]);
     assert_eq!(sampling_words(&from_gen(&req, &[])), " top_p=0.9");
 }
+
+/// `relaxed_drafting` as a `Flag` is a switch, not a number: `Flag(false)` is
+/// Python's `rd is False` and sends `relax=0`, `Flag(true)` sends nothing, and
+/// the number `Decimal(0.0)` is not `False` — it goes out as `relax=0.0`
+/// (process.py:1023-1026).
+#[test]
+fn from_gen_relaxed_drafting_flags() {
+    let mut req = GenRequest::text(String::new(), 8);
+    req.sampling.extra = BTreeMap::from([("relaxed_drafting".to_string(), SamplingValue::Flag(false))]);
+    assert_eq!(sampling_words(&from_gen(&req, &[])), " relax=0");
+    req.sampling.extra = BTreeMap::from([("relaxed_drafting".to_string(), SamplingValue::Flag(true))]);
+    assert_eq!(sampling_words(&from_gen(&req, &[])), "");
+    req.sampling.extra = BTreeMap::from([("relaxed_drafting".to_string(), SamplingValue::Decimal(0.0))]);
+    assert_eq!(sampling_words(&from_gen(&req, &[])), " relax=0.0");
+}
+
+/// A request `Flag` under `experimental_speed_projection` is the bool
+/// `projection_key` sends, and the request wins over a `Projection` default as
+/// it wins over every key: `Flag(false)` there beats `Projection(true)`.
+#[test]
+fn from_gen_speed_projection_flag_beats_projection_default() {
+    let mut req = GenRequest::text(String::new(), 8);
+    req.sampling.extra = BTreeMap::from([("experimental_speed_projection".to_string(), SamplingValue::Flag(false))]);
+    assert_eq!(sampling_words(&from_gen(&req, &[])), " cvec=0");
+    let defaults = vec![(
+        "experimental_speed_projection".to_string(),
+        ModelDefault::Projection(true),
+    )];
+    assert_eq!(sampling_words(&from_gen(&req, &defaults)), " cvec=0");
+}
+
+/// `_number` refuses a bool: a `Flag` under a numeric key sends nothing for
+/// that key. `top_k` takes an `i64`, so no field here could hand it a bool —
+/// `tfs` and `typical` carry the bools, both through `extra`.
+#[test]
+fn from_gen_flag_in_numeric_keys_sends_nothing() {
+    let mut req = GenRequest::text(String::new(), 8);
+    req.sampling.extra = BTreeMap::from([("tfs".to_string(), SamplingValue::Flag(true))]);
+    assert_eq!(sampling_words(&from_gen(&req, &[])), "");
+    req.sampling.extra = BTreeMap::from([("typical".to_string(), SamplingValue::Flag(true))]);
+    assert_eq!(sampling_words(&from_gen(&req, &[])), "");
+}
+
+/// A `Flag` temperature is never greedy (`not isinstance(temp, bool)`,
+/// service.py:375) — and `extra` can carry one: its insert runs after the
+/// typed fields', so the bool is the request's temperature, sends no
+/// temperature word, and leaves the default penalties in place at the default
+/// window.
+#[test]
+fn from_gen_flag_temperature_is_not_greedy() {
+    let mut req = GenRequest::text(String::new(), 8);
+    req.sampling.extra = BTreeMap::from([("temperature".to_string(), SamplingValue::Flag(false))]);
+    let defaults = vec![("repetition_penalty".to_string(), dec(1.1))];
+    assert_eq!(
+        sampling_words(&from_gen(&req, &defaults)),
+        " penalty_repeat=1.1 penalty_last_n=64"
+    );
+}
