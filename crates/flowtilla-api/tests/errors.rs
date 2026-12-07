@@ -142,6 +142,7 @@ fn router_rows() -> Vec<Row> {
     ]
 }
 
+#[allow(clippy::too_many_lines)] // one row per EngineError variant: the table grows with the enum
 fn engine_rows() -> Vec<EngineRow> {
     vec![
         EngineRow {
@@ -236,6 +237,42 @@ fn engine_rows() -> Vec<EngineRow> {
             body: "{\"error\": {\"type\": \"server_error\", \"message\": \
                    \"the engine did not finish start within 300 s; the next request restarts it\"}}",
         },
+        EngineRow {
+            // new (LB3): a live engine refused THIS request with a 4xx -> that
+            // status and the child's own error type/message, with no restart hint.
+            name: "Failed (400 invalid_request_error)",
+            error: EngineError::Failed {
+                status: Some(400),
+                kind: "invalid_request_error".to_string(),
+                message: "bad".to_string(),
+            },
+            status: 400,
+            body: "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"bad\"}}",
+        },
+        EngineRow {
+            // new (LB3): a 5xx from the still-alive engine -> 503 `server_error`
+            // (neither the 5xx nor the child's own type pass through), no hint.
+            name: "Failed (500)",
+            error: EngineError::Failed {
+                status: Some(500),
+                kind: "upstream_error".to_string(),
+                message: "boom".to_string(),
+            },
+            status: 503,
+            body: "{\"error\": {\"type\": \"server_error\", \"message\": \"boom\"}}",
+        },
+        EngineRow {
+            // new (LB3): a malformed/cut-short stream answers with no HTTP
+            // status at all -> 503 `server_error`, no hint.
+            name: "Failed (no status)",
+            error: EngineError::Failed {
+                status: None,
+                kind: "server_error".to_string(),
+                message: "the stream ended mid-answer".to_string(),
+            },
+            status: 503,
+            body: "{\"error\": {\"type\": \"server_error\", \"message\": \"the stream ended mid-answer\"}}",
+        },
     ]
 }
 
@@ -303,6 +340,12 @@ fn only_a_death_promises_a_restart() {
         EngineError::WakeBlocked {
             short: vec![short_card(1, 10, 1, &[])],
         },
+        // new (LB3): a refused request on a live engine is not a death either.
+        EngineError::Failed {
+            status: Some(500),
+            kind: "upstream_error".to_string(),
+            message: "boom".to_string(),
+        },
     ] {
         let (_, body) = engine_status_and_body(&error);
         assert!(!body.contains("restarts it"), "{error:?}: {body}");
@@ -369,4 +412,41 @@ fn the_body_is_the_python_s_json_text() {
         "{\"error\": {\"type\": \"server_error\", \"message\": \
          \"a\\rb\\fc\\bd\\u0001e\\u001f\"}}"
     );
+}
+
+/// new (LB3): a request the live engine refused keeps its own 4xx and error
+/// type; a 5xx or a status-less (malformed/cut-short) failure becomes a 503
+/// `server_error` - the child's 5xx and type do not pass through - and none of
+/// them carry the restart hint, because the engine is alive.
+#[test]
+fn a_failed_request_keeps_its_4xx_and_never_a_restart_hint() {
+    let (status, body) = engine_status_and_body(&EngineError::Failed {
+        status: Some(400),
+        kind: "invalid_request_error".to_string(),
+        message: "bad".to_string(),
+    });
+    assert_eq!(status, 400);
+    assert_eq!(
+        body,
+        "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"bad\"}}"
+    );
+    assert!(!body.contains("restarts it"), "{body}");
+
+    let (status, body) = engine_status_and_body(&EngineError::Failed {
+        status: Some(500),
+        kind: "upstream_error".to_string(),
+        message: "boom".to_string(),
+    });
+    assert_eq!(status, 503);
+    assert_eq!(body, server_error("boom"));
+    assert!(!body.contains("restarts it"), "{body}");
+
+    let (status, body) = engine_status_and_body(&EngineError::Failed {
+        status: None,
+        kind: "server_error".to_string(),
+        message: "the stream ended mid-answer".to_string(),
+    });
+    assert_eq!(status, 503);
+    assert_eq!(body, server_error("the stream ended mid-answer"));
+    assert!(!body.contains("restarts it"), "{body}");
 }

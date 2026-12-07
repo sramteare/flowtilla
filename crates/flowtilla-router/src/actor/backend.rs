@@ -326,6 +326,17 @@ pub(crate) fn map_engine_error(error: EngineError) -> Result<OpResult, Outcome> 
         EngineError::WakeBlocked { short } => Err(Outcome::GpuBusy {
             message: EngineError::WakeBlocked { short }.to_string(),
         }),
+        // new (LB3): the live engine refused *this* op with an error, so this is
+        // not a death and must not read as one. The `Ok(OpResult::Busy)` and
+        // `Ok(OpResult::Unsupported)` arms do not fit: they assert the engine
+        // answered "busy"/"unsupported" (which the rules retry or skip) and drop
+        // the reason. `Outcome::GpuBusy` is the alive-refusal the `WakeBlocked`
+        // arm already uses - only `EngineDied` ends the replica
+        // (`sleep/fold.rs:193`), a `GpuBusy` leaves it as it is - and the API
+        // maps it to the very 503 `server_error` without the restart hint the
+        // `Failed` variant maps to beside it (`errors.rs`), so the message
+        // survives to the client unchanged.
+        EngineError::Failed { message, .. } => Err(Outcome::GpuBusy { message }),
     }
 }
 
