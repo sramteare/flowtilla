@@ -573,3 +573,18 @@ why = "Python float/str repr (pyfmt), moved down from engine::basalt so the Qwen
 glob = "crates/flowtilla-models/tests/basalt_pyfmt.rs"
 owner = "LA1"
 why = "pyfmt's golden tests (data in engine/tests/data/basalt/pyfmt.json), moved with it"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_probe.rs"
+owner = "LA2"
+why = "LA2's tests: engine flag probes (--list-flags, --gpu-plan)"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_argv.rs"
+owner = "LA2"
+why = "LA2's tests: the Basalt argv"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/basalt_la2/**"
+owner = "LA2"
+why = "LA2's fake engine-bin scripts (--list-flags, --gpu-plan, a refused placement)"
