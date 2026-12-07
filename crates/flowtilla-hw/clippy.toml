@@ -1,0 +1,9 @@
+# flowtilla-hw clippy rules. A crate-level clippy.toml REPLACES the
+# workspace-root one for this crate (clippy reads a single config file per
+# crate), so the root's lock ban does not reach this crate: that ban is about
+# router state being owned by one task (plan §7), and this crate is not the
+# router. `FakeHardware` scripts its readings behind a `Mutex` so a test can
+# re-script a fake while a reader such as `CachedReader` holds it (fix round 1,
+# item 5); nothing here is shared router state.
+
+disallowed-types = []
