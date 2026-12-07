@@ -10,7 +10,9 @@
 
 use std::time::Instant;
 
-use crate::bounds::{GUARD_BEAT_S, OP_DEADLINE, RAM_FLOOR_BEAT_MIB, RAM_RESERVE_DEFAULT_MIB};
+use crate::bounds::{
+    GUARD_BEAT_S, OP_DEADLINE, RAM_FLOOR_BEAT_MIB, RAM_RESERVE_DEFAULT_MIB, ROOM_READ_RETRIES, ROOM_READ_WAIT,
+};
 use crate::core::state::Core;
 use crate::core::types::{
     Effect, LoadKind, ModelId, Op, OpId, OpKind, Outcome, RamNeedKey, ReplicaId, ReplicaState, RoomCheck, RoomHold,
@@ -44,7 +46,7 @@ pub fn check_load(
     if core.room.as_ref().is_some_and(|hold| hold.replica != replica) {
         core.room = None;
     }
-    if !room_ready(core, effects) {
+    if !room_ready(core, now, effects) {
         return RoomCheck::Hold;
     }
     let available = core
@@ -64,6 +66,10 @@ pub fn check_load(
                 replica,
                 evict: Some(op),
                 at: core.snapshot.as_ref().map(|(_, at)| *at),
+                // The evict carries its own deadline in the op table; the reading
+                // wait is not armed until the ending has answered.
+                read_deadline: None,
+                reads: 0,
             });
             RoomCheck::Hold
         }
@@ -75,17 +81,27 @@ pub fn check_load(
 }
 
 /// True where a held weights load decides again (rule R4.6 step 4's "re-read and
-/// repeat"): the evict the check booked has answered or been swept, or a reading of
-/// its own has come in since it decided.
+/// repeat"): on the first reading taken after the evict the check booked answered or
+/// was swept.
 ///
-/// An ending that answered leaves the RAM it freed out of the core until the reading
-/// its [`Effect::ReadRam`] brings back, so a check that ran then would decide on a
-/// figure the evict has moved and could end a second parked copy: it asks for the
-/// reading instead, which is the Python's loop re-reading under `park_lock`. A hold
-/// whose replica is no longer one a weights load runs on is spent - the load ended, a
-/// swap that failed or an engine that died - and goes, so it never gates the next
-/// one.
-fn room_ready(core: &mut Core, effects: &mut Vec<Effect>) -> bool {
+/// The order is the Python's loop's, not the events': `_make_room` reads
+/// `available_ram_mib()` at the top of its turn and ends the victim at the bottom
+/// (`serve/router.py` L1112-1125), so every read it makes is after the `_evict`
+/// before it returned. A reading that lands while the engine is ending is therefore
+/// the pre-evict figure - the RAM the ending frees is not in it yet - and a check that
+/// ran on one could refuse the load (`RamShort`, R4.10) or end a second parked copy
+/// the first would have freed. So the hold waits for the ending, and the read it asks
+/// for then is the one it decides on.
+///
+/// A hold whose replica is no longer one a weights load runs on is spent - the load
+/// ended, a swap that failed or an engine that died - and goes, so it never gates the
+/// next one.
+///
+/// The wait for that reading is bounded (M6, `docs/design.md` §3.1): the hold carries
+/// its own deadline, armed at the core's next `Tick`, and [`on_tick`] asks for the
+/// reading again or decides on the figure it has when the reading never comes - a
+/// read the actor loses never reports, so the wait cannot stand on one for ever.
+fn room_ready(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) -> bool {
     let Some(hold) = core.room else {
         return true;
     };
@@ -100,28 +116,46 @@ fn room_ready(core: &mut Core, effects: &mut Vec<Effect>) -> bool {
         core.room = None;
         return true;
     }
-    // A reading of its own came in: the check decides on it, which is the Python's
-    // loop re-reading under `park_lock` after every evict.
-    if core.snapshot.as_ref().is_none_or(|(_, at)| Some(*at) != hold.at) {
-        return true;
-    }
-    // No reading of its own, so the evict's answer is the other trigger. An ending
-    // that answered leaves the RAM it freed out of the core until the reading its
-    // `ReadRam` brings back, so a check that ran then would decide on a figure the
-    // evict has moved and could end a second parked copy: it asks for the reading
-    // instead. A hold that already asked decides on whatever came back - a machine
-    // that cannot be read decides on the last figure it has (R4.9).
+    // The evict the check booked has not answered: nothing decides until it has,
+    // whatever readings land in the meantime (above).
     let Some(evict) = hold.evict else {
-        return true;
+        // This hold has asked for its reading, so the one that comes back is the first
+        // taken after the ending answered and the check decides on it. A machine that
+        // cannot be read at all has no reading to wait for, and R4.9 lets the check
+        // decide on the figure it has.
+        if core.snapshot.as_ref().is_none_or(|(_, at)| Some(*at) != hold.at) {
+            return true;
+        }
+        // No reading of its own yet: the wait is bounded. While the bound stands the
+        // hold waits; once the bound ran out and the asks are spent - [`on_tick`]
+        // takes `read_deadline` off - the check decides on the figure it has, the
+        // pre-retry behaviour R4.9 allows, instead of holding the load for ever.
+        return hold.read_deadline.is_none();
     };
     if core.ops.contains_key(&evict) {
         return false;
     }
+    // The ending answered - or its deadline swept it. The figure the core holds may be
+    // the pre-evict one, so the hold takes it as the figure it has and asks for the
+    // reading to decide on: an ending leaves the RAM it freed out of the machine until
+    // a reading is taken after it, which is the Python's loop re-reading under
+    // `park_lock` after every evict. The ask is bounded: the hold carries the bound
+    // of its wait, armed at the core's next `Tick`, and [`on_tick`] asks again or
+    // decides on the last figure when the reading never comes (M6).
     effects.push(Effect::ReadRam);
+    let read_deadline = now + ROOM_READ_WAIT;
     core.room = Some(RoomHold {
         replica: hold.replica,
         evict: None,
-        at: hold.at,
+        at: core.snapshot.as_ref().map(|(_, at)| *at),
+        read_deadline: Some(read_deadline),
+        reads: 0,
+    });
+    core.next_deadline = Some(match core.next_deadline {
+        // A deadline that has already passed will never come (design.md §4.1, M9):
+        // the bound re-arms instead of keeping it.
+        Some(at) if at > now => at.min(read_deadline),
+        _ => read_deadline,
     });
     false
 }
@@ -140,8 +174,13 @@ pub enum Room {
     /// The parked copy of `replica` is ended to make room, and `op` is its booked
     /// evict op. The effects of the decision are the log line naming the victim,
     /// the need and the reading, the evict itself and [`Effect::ReadRam`] (R4.6
-    /// step 4: "re-read and repeat"); the caller emits them and decides again on
-    /// the fresh figure.
+    /// step 4: "re-read and repeat"). The actor runs the evict and the read at once,
+    /// so the reading may come back before the ending answers: it is then the pre-evict
+    /// figure and decides nothing, and [`room_ready`] asks for the reading again once
+    /// the ending has - the figure the loop decides on is the first taken after it,
+    /// and the wait for it is bounded ([`hold_reads`], M6): a reading the actor loses
+    /// never arrives, and the hold asks again a bounded number of times before it
+    /// decides on the last figure it has.
     Evict {
         /// The parked model being ended, least recently used first (R4.6 step 4).
         replica: ReplicaId,
@@ -354,13 +393,18 @@ pub fn guard_once(core: &mut Core, available_mib: Option<u64>, now: Instant) -> 
 /// sleeps the beat before every look, so a `Tick` that comes sooner, because
 /// another owner armed it, does not look at the RAM a second time.
 pub fn on_tick(core: &mut Core, now: Instant) -> Vec<Effect> {
+    // The room hold's wait for its reading is checked here, on every `Tick`, before
+    // the guard's beat: the hold must not have to wait on the guard's beat to end a
+    // wait whose bound has run out (M6), and the beat is what keeps the actor
+    // ticking while the cache is on.
+    let mut effects = hold_reads(core, now);
     if core.config.cache_mib == 0 || core.stopping {
-        return Vec::new();
+        return effects;
     }
     let next = now + GUARD_BEAT_S;
     if let Some(due) = core.guard_next.filter(|due| *due > now) {
         core.next_deadline = Some(core.next_deadline.map_or(due, |at| at.min(due)));
-        return Vec::new();
+        return effects;
     }
     core.guard_next = Some(next);
     core.next_deadline = Some(match core.next_deadline {
@@ -373,7 +417,65 @@ pub fn on_tick(core: &mut Core, now: Instant) -> Vec<Effect> {
         .snapshot
         .as_ref()
         .and_then(|(snapshot, _)| snapshot.available_ram_mib);
-    guard_once(core, available, now)
+    effects.extend(guard_once(core, available, now));
+    effects
+}
+
+/// The room hold's wait for the reading it asked for, bounded (rule R4.6 step 4's
+/// "re-read and repeat", `docs/design.md` §3.1 and M6: every wait is bounded).
+///
+/// A reading the hold waits for is one [`Effect::ReadRam`] asked for after the
+/// evict answered; the actor reads the machine on a bounded task
+/// (`MACHINE_READ_WAIT`), and a read that overruns its bound or whose task dies
+/// never reports - so the hold cannot wait for it for ever. When
+/// [`ROOM_READ_WAIT`] runs out without a reading, the hold asks again, up to
+/// [`ROOM_READ_RETRIES`] times; when the asks are spent the wait ends -
+/// [`room_ready`] sees `read_deadline` gone and the check decides on the figure it
+/// has, which R4.9 lets it - and the give-up is logged. The pass that follows this
+/// `Tick` runs the check, so the decision lands on the same step.
+fn hold_reads(core: &mut Core, now: Instant) -> Vec<Effect> {
+    let Some(hold) = core.room else {
+        return Vec::new();
+    };
+    let Some(deadline) = hold.read_deadline else {
+        return Vec::new();
+    };
+    if now < deadline {
+        return Vec::new();
+    }
+    // A reading that landed after the bound but before this `Tick` ends the wait
+    // without a re-ask: the pass that follows decides on it.
+    if core.snapshot.as_ref().is_none_or(|(_, at)| Some(*at) != hold.at) {
+        if let Some(room) = core.room.as_mut() {
+            room.read_deadline = None;
+        }
+        return Vec::new();
+    }
+    if hold.reads < ROOM_READ_RETRIES {
+        let armed = now + ROOM_READ_WAIT;
+        if let Some(room) = core.room.as_mut() {
+            room.reads += 1;
+            room.read_deadline = Some(armed);
+        }
+        core.next_deadline = Some(match core.next_deadline {
+            // A deadline that has already passed will never come (design.md §4.1,
+            // M9): the bound re-arms instead of keeping it.
+            Some(at) if at > now => at.min(armed),
+            _ => armed,
+        });
+        return vec![Effect::ReadRam];
+    }
+    // The asks are spent: the wait ends and the check decides on the last figure it
+    // has (R4.9) - the pass that follows this `Tick` runs it - and says that it did.
+    if let Some(room) = core.room.as_mut() {
+        room.read_deadline = None;
+    }
+    vec![Effect::Log {
+        line: format!(
+            "the reading the room check asked for never arrived ({} bounds ran out); the load decides on the last figure it has",
+            hold.reads + 1
+        ),
+    }]
 }
 
 /// True where this replica is the one a weights load is bringing up: not loaded, and
@@ -398,11 +500,25 @@ fn ending_under_way(core: &Core, replica: ReplicaId) -> bool {
         .any(|record| record.target == replica && record.kind == OpKind::Evict)
 }
 
-/// Book a parked copy's ending: the op joins the table with its deadline and the
-/// guard's beat keeps the actor's promise of the `Tick` that sweeps it. A `Parked`
-/// replica carries no op and may still be an `Evict`'s target (rule R3.4,
-/// `crate::core::transitions::op_matches`); the books of the ending are task 11a's.
+/// Book a parked copy's ending: the books first, then the engine, which is R3.4's
+/// `_evict` (`serve/router.py` L1572-1580: `held = self.cache.take(svc)` then
+/// `svc.evict()`) and the order `crate::park::evict::evict` runs for the same
+/// Python. The book leaves in this step, because every loop that names a victim
+/// reads the books - `eviction_for`, `over_budget`, `short_of_ram`, and this file's
+/// own `victims` - and a copy whose ending is under way is not room any more; and
+/// the replica leaves `Parked` for the state that carries an `Evict`
+/// (`crate::core::transitions::op_matches`), because a `Parked` replica with no book
+/// is the invariant `ParkedWithoutCacheEntry` (R3.1, M9) and the book is gone by
+/// now. Booking here rather than calling the park's is the layer table's doing:
+/// `tools/router-layers.toml` lets `ram::room` reach the core, the bounds and `ram`,
+/// and not `park`, which `tests/layers.rs` enforces on a text scan of the paths.
 fn book_evict(core: &mut Core, replica: ReplicaId, op: OpId, now: Instant) {
+    core.cache.take(&replica);
+    let Some(state) = core.replicas.get(&replica).map(|entry| entry.state.clone()) else {
+        return;
+    };
+    let generation = crate::core::transitions::replica_generation(&state).unwrap_or_else(|| core.next_generation());
+    let pid = core.pids.get(&replica).and_then(|tree| tree.first().copied());
     let deadline = now + OP_DEADLINE;
     core.ops.insert(
         op,
@@ -413,6 +529,17 @@ fn book_evict(core: &mut Core, replica: ReplicaId, op: OpId, now: Instant) {
         },
     );
     core.next_deadline = Some(core.next_deadline.map_or(deadline, |at| at.min(deadline)));
+    if let Some(entry) = core.replicas.get_mut(&replica) {
+        // The copy's placement goes with it, as it does in the park's own ending:
+        // `Service.evict` ends with "its placement is gone with it: the next load
+        // picks again" (`serve/router.py` L789).
+        entry.state = ReplicaState::Unloading {
+            op,
+            placement: None,
+            generation,
+            pid,
+        };
+    }
 }
 
 /// A model's name, as the log lines and the Python's `_evict` print it.

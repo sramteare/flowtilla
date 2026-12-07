@@ -299,6 +299,30 @@ pub const STOP_WAIT: Duration = OP_DRAIN_WAIT.saturating_add(Duration::from_secs
 /// used anyway, so waiting longer than that for one buys nothing.
 pub const MACHINE_READ_WAIT: Duration = Duration::from_secs(5);
 
+/// The bound of a room hold's wait for the reading it asked for (rule R4.6 step 4's
+/// "re-read and repeat", made bounded per M6: every wait is bounded,
+/// `docs/design.md` §3.1).
+///
+/// Python: adapted: the Python's `_make_room` re-reads under `park_lock` and so
+/// waits inline (`serve/router.py` L1078-1127); the Rust hold waits for the
+/// machine reading it asked for (`Effect::ReadRam`) to come back, and that read is
+/// bounded at [`MACHINE_READ_WAIT`] - a read that overruns its bound or whose task
+/// dies never reports (`crate::actor::core_task`), so the hold cannot wait on one
+/// for ever. [`MACHINE_READ_WAIT`] plus one second of slack: the slack is the
+/// actor's own - the read is armed at `MACHINE_READ_WAIT` and the hold's bound is
+/// checked at a `Tick`, so a reading that arrives just inside the read's own bound
+/// is not asked for again.
+pub const ROOM_READ_WAIT: Duration = MACHINE_READ_WAIT.saturating_add(Duration::from_secs(1));
+
+/// How many times a room hold asks for its reading again after
+/// [`ROOM_READ_WAIT`] ran out without one arriving.
+///
+/// Python: adapted: as [`ROOM_READ_WAIT`], the Python has no such count - its loop
+/// reads inline under `park_lock` - and M6 bounds the wait instead. Two re-asks
+/// past the first are a machine the router cannot read, and R4.9 lets the check
+/// decide on the figure it has rather than hold the load for ever.
+pub const ROOM_READ_RETRIES: u32 = 2;
+
 /// The bound of one RAM-needs ledger write (`Effect::PersistRamNeeds`): a
 /// persist that overruns is logged, and the books carry on without it (rule
 /// R4.4: a failed write is only ever logged, via `Event::PersistFailed`).

@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
+use crate::bounds::ROOM_READ_RETRIES;
 use crate::core::state::Core;
 use crate::core::transitions::{
     hold_is_terminal, op_matches, replica_carries_op, replica_generation, replica_op, replica_pid,
@@ -263,6 +264,16 @@ pub enum Violation {
     FailingSwapIdle {
         /// The model the swap is for.
         target: ModelId,
+    },
+    /// A room hold waiting for its reading - its evict answered, the reading it
+    /// asked for not arrived - with no bound on the wait (`RoomHold::read_deadline`
+    /// gone) and its asks not spent: the read it waits for is one the actor bounds
+    /// (`MACHINE_READ_WAIT`) and one it can lose without reporting, so a hold in
+    /// this state holds its load for ever (M6, `docs/design.md` §3.1: every wait is
+    /// bounded; rule R4.6 step 4's re-read, made bounded).
+    RoomHoldWithoutDeadline {
+        /// The replica whose weights load is held.
+        replica: ReplicaId,
     },
 }
 
@@ -609,6 +620,32 @@ fn check_cache(core: &Core) -> Result<(), Violation> {
     Ok(())
 }
 
+/// The room hold's wait for its reading, bounded (rule R4.6 step 4's re-read,
+/// M6: every wait is bounded, `docs/design.md` §3.1).
+///
+/// A hold whose evict has answered waits for the reading its `ReadRam` asked for;
+/// the read is one the actor bounds and can lose without reporting, so the hold
+/// carries the bound of that wait (`RoomHold::read_deadline`) or its asks are
+/// spent and the check decides on the figure it has (`crate::ram::room`'s
+/// `hold_reads`). A hold waiting with neither is the unbounded wait the rule
+/// forbids. A hold whose evict has not answered waits on the op table, whose
+/// deadlines the sweep bounds, and carries no reading wait of its own.
+fn check_room(core: &Core) -> Result<(), Violation> {
+    let Some(hold) = core.room.as_ref() else {
+        return Ok(());
+    };
+    if hold.evict.is_some() {
+        return Ok(());
+    }
+    // Waiting: the reading the hold asked for has not arrived - the figure the
+    // core holds is the one the hold took as the figure it has.
+    let waiting = core.snapshot.as_ref().is_some_and(|(_, at)| Some(*at) == hold.at);
+    if waiting && hold.read_deadline.is_none() && hold.reads < ROOM_READ_RETRIES {
+        return Err(Violation::RoomHoldWithoutDeadline { replica: hold.replica });
+    }
+    Ok(())
+}
+
 /// The swap and the pending reserves against what is still standing (S2, R2.5).
 fn check_swap_and_pending(core: &Core) -> Result<(), Violation> {
     if let Some(swap) = &core.swap {
@@ -703,6 +740,7 @@ pub fn check(core: &Core) -> Result<(), Violation> {
     check_queue(core)?;
     check_scheduling(core)?;
     check_cache(core)?;
+    check_room(core)?;
     check_ops(core)?;
     check_turns_and_pids(core)?;
     check_counters(core)?;
