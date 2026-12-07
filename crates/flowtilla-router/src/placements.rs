@@ -1,30 +1,358 @@
 //! Placements on the router: lifecycle, lone placement and model card sets
-//! (`docs/plan.md` §6, tasks 8a–8b).
+//! (`docs/plan.md` §6, tasks 8a-8b).
+//!
+//! `choice` is the reading - what the router picks, where it stands, what
+//! clashes (rules R1.4-R1.7, S6, single source). This module is the lifecycle
+//! around that reading: the place a `/v1/load` command makes (rule F9), the
+//! engine's `use` of a placement, which ends the placement it leaves (rule
+//! R1.8's `Service.use`), and what a death or a failed load does to the
+//! placement it stood on (rule F7). It adds no `Effect` variant: ending a
+//! placement's processes is [`Effect::Kill`] for each pid of its engine's
+//! process tree (rule R1.2: the tree is what the router started), which is the
+//! effect `run_effect` already knows how to run, and the books move with the
+//! observed [`Event::ProcessExited`] like any other ending (M5, design.md §4.1).
 
 use std::time::Instant;
 
+use crate::bounds::OP_DEADLINE;
+use crate::choice;
 use crate::core::state::Core;
-use crate::core::types::{Effect, Generation, Load};
+use crate::core::transitions::{replica_generation, replica_op, replica_pid};
+use crate::core::types::{
+    Effect, Generation, Load, LoadKind, ModelId, Op, OpKind, Outcome, PlacementId, ReplicaId, ReplicaState, Reply,
+};
 
-/// `/v1/load` of a model (rule F9): the turn's grant already made it resident,
-/// so this places it and starts the weights without touching `residents`.
+/// The message the Python answers a model control with while requests of the
+/// model are active or queued (F9: the handler raises `ModelBusy` when the
+/// model's fifo is held or its status says busy/queued, `serve/handler.py`
+/// L691-697).
+const LOAD_BUSY: &str = "a request is running or queued";
+
+/// The message the Python refuses a turn with while the GPU control is held
+/// (T2 step 2, E1); a `/v1/load` whose turn has already passed answers the same
+/// refusal, since the load runs under that control (rule F9, E2).
+const GPU_CONTROL_HELD: &str = "GPU control is held; POST /wake before using the model";
+
+/// `/v1/load` of a model (rule F9): the handler has taken the request's turn,
+/// so this places the model - nowhere is refused before anything is placed
+/// (R1.10) - and starts the weights on its engine without touching `residents`.
 ///
-/// Owned by task 8b (`docs/plan.md` §6).
-pub fn on_load(_core: &mut Core, _load: &Load, _now: Instant) -> Vec<Effect> {
-    // R1.10 / F6: nowhere is checked here before placing - a model with nowhere to
-    // load is refused at once with GpuBusy (`serve/router.py` L506-508) instead of
-    // being placed and started. The worker head's copy of this is wired in
-    // `crate::schedule`; this one lands with the place and the load (task 8b).
-    // owned by task 8b (plan §6)
+/// Python: the handler's `/v1/load` body (`serve/handler.py` L674-700) after
+/// `_take_turn`: `router.place(target)` - which raises `GpuBusy` where the
+/// model has no card (R1.10) - then, busy-checked, `target.ensure_loaded()`.
+/// A model the core does not know is not registered yet: the handler holds the
+/// request for it and sends this `Load` only once it is (task 12c, as in
+/// `schedule::on_join`), so nothing is answered here.
+pub fn on_load(core: &mut Core, load: &Load, now: Instant) -> Vec<Effect> {
+    if !core.models.contains_key(&load.model) {
+        return Vec::new();
+    }
+    // E2 / F9: while the GPU control is held no engine may start, the same
+    // refusal the load's own turn would have got at join (T2 step 2).
+    if core.sleep.external_sleep.is_some() || core.sleep.op.is_some() {
+        return vec![Effect::Reply(Reply::Error {
+            error: Outcome::GpuBusy {
+                message: GPU_CONTROL_HELD.to_string(),
+            },
+        })];
+    }
+    // F9 / R1.10: `place()` first - a model with nowhere to load is refused at
+    // once, before the busy check and before any engine starts.
+    if let Some(message) = choice::nowhere(core, load.model) {
+        return vec![Effect::Reply(Reply::Error {
+            error: Outcome::GpuBusy { message },
+        })];
+    }
+    let mut effects = place(core, load.model, now);
+    // F9: busy - a request of the model running or queued - refuses the load
+    // with `ModelBusy` once the placement stands (`serve/handler.py` L691-697).
+    if core.running_by.get(&load.model).copied().unwrap_or(0) > 0
+        || core
+            .queue
+            .iter()
+            .any(|turn| core.turns.get(turn).is_some_and(|entry| entry.model == load.model))
+    {
+        effects.push(Effect::Reply(Reply::Error {
+            error: Outcome::ModelBusy {
+                message: LOAD_BUSY.to_string(),
+            },
+        }));
+        return effects;
+    }
+    effects.extend(load_engine(core, load.model, now));
+    // The handler stamps `last_request_at` on the load that ran (F10 reads it
+    // for the idle bound, `serve/handler.py` L699).
+    if let Some(entry) = core.models.get_mut(&load.model) {
+        entry.last_request_at = Some(now);
+    }
+    effects
+}
+
+/// `Router.place(svc)` (R1.8, `serve/router.py` L502-513): a model with nowhere
+/// to load is refused (R1.10), a parked copy standing on a card the router may
+/// not use ends first (R3.7), and the model is then placed (`choice::place`).
+///
+/// The reap of holds whose holder exited (`_reap_holds`) is the reports'
+/// (R2.7: `HolderExited` and `PidLiveness`), not a place's: the books are
+/// already reaped by the time this reads them.
+///
+/// T6's `waiting_before` list is the worker pass's read; the load command ran
+/// after its own turn was waited for, and the models queued before that turn
+/// are the ones a load beside must not take cards from - read here the same way
+/// `schedule::coresident::waiting_before` reads it (that list is private to the
+/// worker; this is the one read outside it, and `tests/card_choice.rs` pins the
+/// worker's).
+pub fn place(core: &mut Core, model: ModelId, now: Instant) -> Vec<Effect> {
+    if let Some(message) = choice::nowhere(core, model) {
+        return vec![Effect::Reply(Reply::Error {
+            error: Outcome::GpuBusy { message },
+        })];
+    }
+    let mut effects = Vec::new();
+    crate::park::evict::end_held_parked(core, model, now, &mut effects);
+    effects.extend(choice::place(core, model, &waiting_before(core, model)));
+    effects
+}
+
+/// `Service.use(placement)` (R1.8, `serve/service.py` L693-708): the model
+/// moves to this placement's engine, and the placement it leaves is ended -
+/// engine and encoder together, which at the Core are the pids of the engine's
+/// process tree (R1.2). The ending is the actor's: the engine's state, and with
+/// it the load-ability of the model, moves with the exit the Kill is reported
+/// back as (rule F7's dead-engine step; the router would not do this while
+/// loaded, as the Python's comment says).
+///
+/// The books move now: `active` and the engine's cards are the placement's, and
+/// `residents` stand (the model is still resident, only on another placement).
+pub fn use_placement(core: &mut Core, model: ModelId, placement: PlacementId) -> Vec<Effect> {
+    let Some(entry) = core.models.get(&model) else {
+        return Vec::new();
+    };
+    if !entry.placements.contains(&placement) {
+        return Vec::new();
+    }
+    let standing = core.placements.get(&placement).and_then(|one| one.cards.clone());
+    let replicas: Vec<ReplicaId> = entry.replicas.clone();
+    let mut effects = Vec::new();
+    let mut seen: Vec<u32> = Vec::new();
+    for replica in &replicas {
+        if let Some(one) = core.replicas.get(replica) {
+            if let Some(pid) = replica_pid(&one.state) {
+                if !seen.contains(&pid) {
+                    seen.push(pid);
+                    effects.push(Effect::Kill { pid });
+                }
+            }
+        }
+        if let Some(tree) = core.pids.get(replica) {
+            for &pid in tree {
+                if !seen.contains(&pid) {
+                    seen.push(pid);
+                    effects.push(Effect::Kill { pid });
+                }
+            }
+        }
+    }
+    if let Some(entry) = core.models.get_mut(&model) {
+        entry.active = Some(placement);
+    }
+    // `gpu_indices` joins the placement's engine's cards (R1.8's `use`); a
+    // placed model is judged on the placement anyway (S6), and an encoder card
+    // of the old placement leaves with it.
+    for replica in &replicas {
+        if let Some(one) = core.replicas.get_mut(replica) {
+            one.cards.clone_from(&standing);
+        }
+    }
+    effects
+}
+
+/// A process was observed gone (rule F7): the replica whose state names it is
+/// the engine that died - a sidecar is never in a state, only in the tree the
+/// registry retires first (R1.2, the dispatch order). A resident's engine died
+/// with nothing running on it: the replica goes Cold, and its placement stands:
+/// it is the one `Service.load` restarts on
+/// (`Placements::test_a_resident_with_a_dead_engine_...`); a non-resident's
+/// engine died: the replica goes Cold and its next `place` picks again, because
+/// `_placement_of` steps 5-6 read `loaded()` off this state (R1.7) - so it may
+/// move to a free card, and nothing is drained for it.
+///
+/// A resident whose engine died mid-request is left standing: the request has
+/// to be answered `EngineDied` before the replica may leave `Resident` (the
+/// invariant `RunningTurnNotResident`), and answering a running turn on a
+/// death report is supervision's step (task 12b), not the placement's - until
+/// it lands, a resident with a dead engine and a live request keeps counting
+/// its cards, which is honest: the kernel has not taken the memory back.
+///
+/// A replica whose state carries a live op is left where it is: the actor
+/// reports the failure of the op the state carries (design.md §3.3), and that
+/// answer is the cleanup's (`on_failed_load`, through the failed load's
+/// `OpDone` - the call `schedule` owes it, reported with this task); a swap's
+/// target left unaccounted is exactly the invariant `SwapTargetUnknown`
+/// refuses, so this handler moves no op state. Supervision (task 12b) owns the
+/// corpses of endings that run out their signals.
+pub fn on_process_exited(core: &mut Core, pid: u32, generation: Generation, _now: Instant) -> Vec<Effect> {
+    for replica in core.replicas.values_mut() {
+        // A report naming an older generation is stale (M5): the replica has
+        // started since, and that start owns the process this report names no
+        // more than its state does.
+        if replica_pid(&replica.state) != Some(pid) || replica_generation(&replica.state) != Some(generation) {
+            continue;
+        }
+        let running = core.running_by.get(&replica.model).copied().unwrap_or(0);
+        if matches!(replica.state, ReplicaState::Resident { .. }) && running == 0 {
+            replica.state = ReplicaState::Cold;
+        }
+        break;
+    }
     Vec::new()
 }
 
-/// A process was observed gone (rule F7): a non-resident model whose engine
-/// died is re-picked, and may move to a free card; a resident one keeps the
-/// placement `Service.load` restarts on.
+/// A load that failed ends the placement it tried (rule F7's failed-load
+/// cleanup, `Router.load`'s exception path through `Service.unload`): the
+/// placement goes, the pick goes with it ("it did not load: the next try picks
+/// again", R1.9), and the processes the failed start brought up - the engine
+/// and the encoder that started before it (R1.2) - are ended.
 ///
-/// Owned by task 8a (`docs/plan.md` §6).
-pub fn on_process_exited(_core: &mut Core, _pid: u32, _generation: Generation, _now: Instant) -> Vec<Effect> {
-    // owned by task 8a (plan §6)
-    Vec::new()
+/// The failed *batch* is F1's (task 5e): the refused turns and the swap record
+/// move there, and `schedule` is to call this in the same step it fails the
+/// batch (the exact call is reported with this task). An engine that cannot be
+/// ended keeps its placement counted: that is the supervision report the Kill
+/// has no answer yet (task 12b), not something this cleanup can see.
+///
+/// A parked or asleep engine is not woken to be ended (R1.7 step 3, F7: a
+/// blocked wake touches nothing); the placement of a model with none of its
+/// copies standing is simply dropped.
+pub fn on_failed_load(core: &mut Core, model: ModelId, _now: Instant) -> Vec<Effect> {
+    let Some(entry) = core.models.get(&model) else {
+        return Vec::new();
+    };
+    if core.replicas.values().any(|replica| {
+        replica.model == model && matches!(replica.state, ReplicaState::Parked { .. } | ReplicaState::Asleep { .. })
+    }) {
+        return Vec::new();
+    }
+    let replicas: Vec<ReplicaId> = entry.replicas.clone();
+    let mut effects = Vec::new();
+    let mut seen: Vec<u32> = Vec::new();
+    for replica in &replicas {
+        let Some(one) = core.replicas.get_mut(replica) else {
+            continue;
+        };
+        // The cleanup owns the books of the load that failed: its op leaves the
+        // table with the state that carried it, so no later Tick finds an op
+        // on a replica that is no longer loading (design.md §4.1).
+        if let Some(op) = replica_op(&one.state) {
+            core.ops.remove(&op);
+        }
+        let mut kill: Vec<u32> = replica_pid(&one.state).into_iter().collect();
+        if let Some(tree) = core.pids.get(replica) {
+            kill.extend(tree.iter().copied());
+        }
+        for pid in kill {
+            if !seen.contains(&pid) {
+                seen.push(pid);
+                effects.push(Effect::Kill { pid });
+            }
+        }
+        if matches!(one.state, ReplicaState::Loading { .. }) {
+            one.state = ReplicaState::Cold;
+        }
+    }
+    if let Some(entry) = core.models.get_mut(&model) {
+        entry.active = None;
+    }
+    choice::end_choice(core, model);
+    effects
+}
+
+/// Start the weights load of the model's engine, if it is not up and nothing
+/// else runs on it (F9's `ensure_loaded`): the load op joins the core's table
+/// with its deadline and the replica moves to the state that carries it
+/// (design.md §4.1), on the placement the model now stands on (R1.8's `use`
+/// already moved it).
+///
+/// - `Cold`: nothing runs - load.
+/// - `Resident { pid: None, .. }` with no drain: the engine died unobserved
+///   (`types.rs`: "None where it died without being observed"), and
+///   `ensure_loaded` restarts it - this is the path of `test_v1_load_does_not_
+///   move_a_resident_off_its_placement` and its `test_a_dead_engine_...` sister.
+/// - `Resident { pid: Some(..), .. }`: the engine is up; nothing is asked.
+/// - Anything else (loading, waking, parking, sleeping, ending) belongs to its
+///   owner; a parked or asleep copy wakes through the sleep module's ops
+///   (R3.3, E1), never through this one, and a blocked wake touches no
+///   placement (F7).
+fn load_engine(core: &mut Core, model: ModelId, now: Instant) -> Vec<Effect> {
+    let Some(replica) = core
+        .models
+        .get(&model)
+        .and_then(|entry| entry.replicas.first().copied())
+    else {
+        return Vec::new();
+    };
+    let open = matches!(
+        core.replicas.get(&replica).map(|one| &one.state),
+        Some(
+            ReplicaState::Cold
+                | ReplicaState::Resident {
+                    pid: None,
+                    draining: None,
+                    ..
+                }
+        )
+    );
+    if !open {
+        return Vec::new();
+    }
+    let placement = core.models.get(&model).and_then(|entry| entry.active);
+    let generation = core
+        .replicas
+        .get(&replica)
+        .and_then(|one| replica_generation(&one.state))
+        .unwrap_or_else(|| core.next_generation());
+    let op = core.next_op();
+    let Some(one) = core.replicas.get_mut(&replica) else {
+        return Vec::new();
+    };
+    one.state = ReplicaState::Loading {
+        op,
+        placement,
+        generation,
+        pid: None,
+        kind: LoadKind::Weights,
+    };
+    let deadline = now + OP_DEADLINE;
+    core.ops.insert(
+        op,
+        Op {
+            target: replica,
+            kind: OpKind::Load,
+            deadline,
+        },
+    );
+    core.next_deadline = Some(core.next_deadline.map_or(deadline, |at| at.min(deadline)));
+    vec![Effect::StartOp {
+        op,
+        replica,
+        kind: OpKind::Load,
+        credit_mib: 0,
+    }]
+}
+
+/// The non-resident models queued before `model`'s first turn (rule T6), each
+/// once, in the order it came; every one of them when the model has no turn
+/// queued. This is the list `choice::place` reads so a load beside never takes
+/// a card an earlier waiter needs (T14, M1); the worker reads its own copy in
+/// `schedule::coresident`, which is private to the worker pass.
+fn waiting_before(core: &Core, model: ModelId) -> Vec<ModelId> {
+    let mut before: Vec<ModelId> = Vec::new();
+    for turn in core.queue.iter().filter_map(|id| core.turns.get(id)) {
+        if turn.model == model {
+            break;
+        }
+        if !core.residents.contains(&turn.model) && !before.contains(&turn.model) {
+            before.push(turn.model);
+        }
+    }
+    before
 }

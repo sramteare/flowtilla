@@ -79,7 +79,12 @@ schedule = ["core", "bounds", "choice", "holds", "park", "schedule"]
 # `choice` (`choice::free_vram`) and never `schedule`'s root.
 "schedule::vram" = ["core", "bounds", "choice", "schedule::fail"]
 choice = ["core", "bounds"]
-placements = ["core", "bounds"]
+# Task 8a-8b (plan §6): `placements` is the placement lifecycle around the
+# choice - the `/v1/load` place (F9, R1.10), the `use` that ends the placement
+# left (R1.8) and the death/failed-load steps of F7. It reads the choice (R1.8's
+# `place`, R1.9's `end_choice`) and R3.7's held-parked eviction, and nothing
+# else; the choice never reaches back here (it is a pure reading, its own file).
+placements = ["core", "bounds", "choice", "park"]
 holds = ["core", "bounds", "holds"]
 # `holds` split into submodules (task 9a, the file grew past 400 lines); a
 # submodule reaches the core, the bounds and its siblings, and nothing else.
