@@ -54,3 +54,12 @@ LOW review findings that did not block a commit. Newest first.
 - holds LOW: a pid booking whose 1 s answer window runs out before the reading stands 202 pending and step_ten (card errors, picks) and the held/clash/stuck re-checks never run (PID_PROBE_WAIT 500 ms makes it unlikely).
 - ram room: a ram::room -> park edge in tools/router-layers.toml would let book_evict call park/evict.rs's booking instead of writing the two steps out (ds-ram round 1 note; LOW)
 - actor/channel.rs: the ReplyOwner::Reserve doc comment still describes hold-keyed routing; replies are routed by turn since p1-repeat (LOW, docs).
+
+## integration-todo.md triage (A8, 2026-12-07)
+
+- integration-todo: park/wake.rs:72 a failed Wake from `Waking` re-parks with held_mib 0 (the cache book holds 0 MiB); read the figure from `Swap::waking` or the claim, or guard it — MEDIUM
+- integration-todo: the VRAM reserve (`Core::vram_reserve`, /vram) reaches no engine: core/transitions.rs:154 `reserve_note` only logs "applying/re-applying", no Effect or Backend call carries it (start, restart, wake) — MEDIUM
+- integration-todo: RAM-needs ledger start-up wiring: nothing calls `ram::load_ledger` at start and the only persist hook is `LogPersist` (actor/backend.rs:166), so ram-needs.json is never read or written; belongs to LC5 wiring — LOW
+- integration-todo: `Capabilities::can_unload` has no Core home; holds/booking.rs:665-669 reads `ReplicaState::Stuck` as its proxy; add a capability field on Replica — LOW
+- integration-todo: the single-model half of F10 /v1/unload (Python keeps the model resident, clears `active` only) has no Core path (no multi flag); tests/placements.rs:399 `emulate_single_unload` still moves state by hand — LOW
+- integration-todo: flowtilla-server routes/chat.rs:617 `prompt_of` is a placeholder for the chat template (phase 2, Basalt adapter) — LOW
