@@ -1,7 +1,11 @@
 //! LB4 run (b): the data plane of the generic OpenAI-HTTP child backend
 //! (`openai_child::backend`) — `generate` with its lease rules, the
 //! checkpoint sleep/wake, the `/slots` + `/metrics` reads, the slot facts
-//! `Ready` carries, and the launch's working directory.
+//! `Ready` carries, and the launch's working directory. The run (b) review's
+//! rules are covered here too: a process that dies DURING a wake is that death
+//! (not the transport error it left), a timed-out sleep wakes the engine back
+//! up, a start dropped during the readiness slot read stops its child, and
+//! `Ready.slots` is never 0.
 //!
 //! Same harness as `tests/openai_child_lb4_life.rs` (run (a), not edited
 //! here): a real shell child for the process side, the scripted fake
@@ -556,6 +560,81 @@ async fn sleep_calls_the_vllm_style_endpoint_and_sleeps() {
     bounded!(run);
 }
 
+/// A `sleep` that runs out its bound leaves no engine that falls asleep LATER:
+/// with `mode=wait` the engine lets its running requests finish after the
+/// client hung up and puts the weights away then (`vLLM` 0.33.0,
+/// `vllm/entrypoints/serve/dev/sleep/api_router.py` — the disconnect does not
+/// cancel the sleep), so the adapter wakes the engine once more before it
+/// answers, and the answer is a `Failed` naming BOTH the timeout and what the
+/// recovery did (`EngineError::TimedOut` is fixed-shape and cannot carry that).
+#[tokio::test]
+async fn a_timed_out_sleep_wakes_the_engine_again_and_says_so() {
+    let run = async {
+        let mut routes = ready();
+        // The engine takes the sleep POST and answers nothing within the
+        // (short) stall bound: the client gives up while the engine drains.
+        routes.push(Route::post("/sleep", vec![vec![Step::Stall(Duration::from_secs(30))]]));
+        routes.push(Route::post("/wake_up", vec![reply(200)]));
+        let (fake, backend, pid) = started(
+            "lb4d",
+            &["sh", "-c", "sleep 600"],
+            &json!({"sleep": sleep_calls()}),
+            routes,
+            // 200 ms is the sleep's bound; the recovery wake runs on twice the
+            // probe bound, which `bounds()` gives 500 ms.
+            bounds(Duration::from_millis(200), Duration::from_secs(10)),
+            None,
+            "sleep_timeout",
+        )
+        .await;
+        let _guard = KillGuard::new(pid);
+        let err = bounded!(backend.sleep(Box::new(|_parked: Parked| true)))
+            .expect_err("a sleep that never answers is an error");
+        let message = match &err {
+            EngineError::Failed { status, kind, message } => {
+                assert_eq!(*status, None, "a timed-out sleep carries no engine status");
+                assert_eq!(kind, "sleep", "it stays a sleep failure: {err:?}");
+                message.clone()
+            }
+            EngineError::Start(_)
+            | EngineError::Died { .. }
+            | EngineError::Stuck { .. }
+            | EngineError::WakeBlocked { .. }
+            | EngineError::Unsupported(_)
+            | EngineError::Busy
+            | EngineError::TimedOut { .. } => {
+                panic!("a timed-out sleep is Failed/sleep naming its recovery, got {err:?}")
+            }
+        };
+        assert!(
+            message.contains("sleep timed out") && message.contains("woken again"),
+            "the message names the timeout and the wake that undid it: {message}"
+        );
+        let calls = fake.requests();
+        let slept = calls
+            .iter()
+            .position(|r| r.method == "POST" && r.path == "/sleep")
+            .expect("the fake saw the sleep POST");
+        let wakes: Vec<usize> = calls
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.method == "POST" && r.path == "/wake_up")
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(wakes.len(), 1, "the recovery wake goes out exactly once");
+        assert!(
+            wakes[0] > slept,
+            "the wake follows the stalled sleep: {}",
+            seen_list(&calls)
+        );
+        // The engine stands awake again: the plain wake call still answers 200.
+        bounded!(backend.wake_from_sleep()).expect("the engine is awake after the recovery");
+        bounded!(backend.unload()).expect("unload ends the child");
+        assert!(wait_gone(pid).await, "the child is gone");
+    };
+    bounded!(run);
+}
+
 /// `wake_from_sleep` POSTs the profile's wake call; a 200 is `Ok`.
 #[tokio::test]
 async fn wake_calls_the_wake_endpoint() {
@@ -667,6 +746,68 @@ async fn a_wake_after_the_child_died_is_died() {
             "the dead child's port is never woken: {}",
             seen_list(&fake.requests())
         );
+    };
+    bounded!(run);
+}
+
+/// A wake whose process dies DURING the call is `Died`, not the transport
+/// error the dying left behind: the fake closes the connection the wake POST
+/// arrived on (a port that dies mid-answer breaks the client exactly like a
+/// dying engine does) and the child is killed the moment the fake sees the
+/// request — before the owner thread's 100 ms reap tick could have noticed.
+/// The wake waits the reap window (3 ticks) for the death and reports it.
+#[tokio::test]
+async fn a_wake_whose_child_dies_mid_the_call_is_died() {
+    let run = async {
+        let mut routes = ready();
+        routes.push(Route::post("/wake_up", vec![vec![Step::Close]]));
+        let (fake, backend, pid) = started(
+            "lb4d",
+            &["sh", "-c", "sleep 600"],
+            &json!({"sleep": sleep_calls()}),
+            routes,
+            bounds(Duration::from_secs(10), Duration::from_secs(10)),
+            None,
+            "wake_dies_mid_call",
+        )
+        .await;
+        // Polled, not awaited: the kill has to land while the POST is in
+        // flight, so the wake and the fake's log are driven together.
+        let mut wake = Box::pin(backend.wake_from_sleep());
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if fake
+                .requests()
+                .iter()
+                .any(|r| r.method == "POST" && r.path == "/wake_up")
+            {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the fake never saw the wake POST: {}",
+                seen_list(&fake.requests())
+            );
+            tokio::select! {
+                done = &mut wake => panic!("the wake ended before its child could be killed: {done:?}"),
+                () = tokio::time::sleep(Duration::from_millis(5)) => {}
+            }
+        }
+        Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .status()
+            .expect("kill the child while its wake is in flight");
+        let err = bounded!(wake).expect_err("a wake that died through is an error");
+        assert!(
+            matches!(&err, EngineError::Died { note }
+                     if note.contains(&pid.to_string())
+                         || note.contains("SIGKILL")
+                         || note.contains("signal")
+                         || note.contains("exit")),
+            "a death during the wake outranks the transport error: {err:?}"
+        );
+        assert!(wait_gone(pid).await, "the child is gone");
+        let _ = fake;
     };
     bounded!(run);
 }
@@ -810,6 +951,140 @@ async fn ready_carries_the_slot_facts_of_the_engine() {
         assert_eq!(slots_calls, 1, "the facts are read once at readiness");
         bounded!(backend.unload()).expect("unload ends the child");
         assert!(wait_gone(pid).await, "the child is gone");
+
+        // The other half: a profile that serves no `/slots` at all (vLLM,
+        // SGLang) reaches readiness on the minimum — 1 slot, no context claim —
+        // without ever reading the endpoint. The 1 is a readiness minimum, not a
+        // concurrency limit; those engines batch continuously.
+        let bare = OpenAiChildBackend::new(
+            profile("lb4d", &["sh", "-c", "sleep 600"], &Value::Null),
+            scratch("ready_facts_bare"),
+            "replica",
+        )
+        .with_bounds(bounds(Duration::from_secs(10), Duration::from_secs(10)));
+        let (bare_report, bare_seen) = spawn_report();
+        let ready = bounded!(bare.start(&spec(fake.port), Generation(1), bare_report.into_report()))
+            .expect("the child of a profile without /slots reaches ready");
+        let bare_pid = bare_seen.try_recv().expect("the spawn was reported").pids[0];
+        let _bare_guard = KillGuard::new(bare_pid);
+        assert_eq!(ready.slots, 1, "no slot table means the readiness minimum");
+        assert_eq!(ready.max_context, 0, "and no context claim");
+        assert_eq!(
+            fake.requests().iter().filter(|r| r.path == "/slots").count(),
+            1,
+            "a profile with no /slots endpoint reads none: {}",
+            seen_list(&fake.requests())
+        );
+        bounded!(bare.unload()).expect("unload ends the child");
+        assert!(wait_gone(bare_pid).await, "the child is gone");
+    };
+    bounded!(run);
+}
+
+/// `Ready.slots` is never 0: an engine that answers `/slots` with an EMPTY
+/// array — a well-formed payload from an engine whose slots are not open yet
+/// (an engine answering while it reloads, say) — must not read as a replica
+/// that can hold nothing. The payload is written here rather than recorded: no
+/// engine was caught returning it, and the readiness rule is what is tested.
+#[tokio::test]
+async fn an_empty_slot_table_still_starts_the_replica_with_one_slot() {
+    let run = async {
+        let mut routes = ready();
+        routes.push(Route::get(
+            "/slots",
+            vec![vec![Step::Send(Resp {
+                status: 200,
+                headers: Vec::new(),
+                body: b"[]".to_vec(),
+            })]],
+        ));
+        let fake = start(routes);
+        let backend = OpenAiChildBackend::new(
+            profile("lb4d", &["sh", "-c", "sleep 600"], &endpoints()),
+            scratch("ready_zero_slots"),
+            "replica",
+        )
+        .with_bounds(bounds(Duration::from_secs(10), Duration::from_secs(10)));
+        let (report, seen) = spawn_report();
+        let ready = bounded!(backend.start(&spec(fake.port), Generation(1), report.into_report()))
+            .expect("an empty slot table does not fail the readiness");
+        let pid = seen.try_recv().expect("the spawn was reported").pids[0];
+        let _guard = KillGuard::new(pid);
+        assert_eq!(ready.slots, 1, "an empty table still gives one slot");
+        assert_eq!(ready.max_context, 0, "and no context claim");
+        assert_eq!(
+            fake.requests().iter().filter(|r| r.path == "/slots").count(),
+            1,
+            "the empty table is what the readiness read: {}",
+            seen_list(&fake.requests())
+        );
+        bounded!(backend.unload()).expect("unload ends the child");
+        assert!(wait_gone(pid).await, "the child is gone");
+        let _ = fake;
+    };
+    bounded!(run);
+}
+
+/// (M1) A start future dropped DURING the readiness `/slots` read still stops
+/// its child: the start guard is handed over only when the readiness result is
+/// returned, so the slot read — the last await of `start` — is still covered.
+#[tokio::test]
+async fn a_start_cancelled_during_the_slots_read_stops_its_child() {
+    let run = async {
+        let mut routes = ready();
+        // The slot table answers long after the test gives up on the start, so
+        // the future is genuinely dropped inside that read.
+        routes.push(Route::get(
+            "/slots",
+            vec![vec![
+                Step::Stall(Duration::from_secs(20)),
+                Step::Send(Resp {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: b"[]".to_vec(),
+                }),
+            ]],
+        ));
+        let fake = start(routes);
+        let backend = OpenAiChildBackend::new(
+            profile("lb4d", &["sh", "-c", "sleep 600"], &endpoints()),
+            scratch("cancel_during_slots"),
+            "replica",
+        )
+        .with_bounds(LifeBounds {
+            probe: Duration::from_secs(30),
+            ..bounds(Duration::from_secs(10), Duration::from_secs(10))
+        });
+        let (report, seen) = spawn_report();
+        let launch = spec(fake.port);
+        let mut future = Box::pin(backend.start(&launch, Generation(1), report.into_report()));
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if fake.requests().iter().any(|r| r.path == "/slots") {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "readiness never read /slots: {}",
+                seen_list(&fake.requests())
+            );
+            tokio::select! {
+                done = &mut future => panic!("the stalled /slots read must keep the start busy: {done:?}"),
+                () = tokio::time::sleep(Duration::from_millis(20)) => {}
+            }
+        }
+        let pid = seen.try_recv().expect("the spawn was reported").pids[0];
+        let _guard = KillGuard::new(pid);
+        drop(future);
+        assert!(
+            wait_gone(pid).await,
+            "a start dropped during the slots read left its child behind"
+        );
+        let exit = bounded!(backend.exited());
+        assert_eq!(exit.pid, pid);
+        assert_eq!(exit.generation, Generation(1));
+        assert_eq!(backend.death_note(), None, "the guard ended it on request");
+        let _ = fake;
     };
     bounded!(run);
 }

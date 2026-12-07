@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::{oneshot, watch};
 
-use flowtilla_config::profile::EngineProfile;
+use flowtilla_config::profile::{EngineProfile, SleepCalls};
 
 use crate::backend::{
     Backend, Exit, Generation, Health, LaunchSpec, Metrics, ParkCheck, ParkOutcome, Parked, Ready, SlotRow,
@@ -73,6 +73,14 @@ const STOP_SLACK: Duration = Duration::from_secs(5);
 /// holds the `Supervised` from the moment of the fork and stops the child when
 /// this backend's command sender goes away.
 const SPAWN_REPLY: Duration = Duration::from_secs(30);
+
+/// How long a data-plane call whose probe error could mean "the process went
+/// away under us" waits for the owner thread to publish the child's end BEFORE
+/// mapping the error: three [`REAP_POLL`] ticks, so a process that died just
+/// after a tick is still seen dying. It is a reap window and nothing more: a
+/// wedged engine whose port stopped answering pays it once per failed call and
+/// then gets the call's own error, so no wait here is open-ended.
+const DEATH_WAIT: Duration = REAP_POLL.saturating_mul(3);
 
 /// The one command the owner thread takes for the child it owns. The ready
 /// stamp is not a command: the readiness loop and every `health` answer
@@ -537,7 +545,6 @@ impl OpenAiChildBackend {
             match probe::health(addr, &self.profile.health, bounds.probe).await {
                 Health::Ready => {
                     self.stamp_ready();
-                    guard.armed = false;
                     // LB4 run (b): when the profile serves `/slots`, one
                     // bounded read gives the engine's own facts — the slot
                     // count is the number of rows, the context the largest
@@ -545,10 +552,21 @@ impl OpenAiChildBackend {
                     // minimum a router needs to place one request at a time
                     // (1 slot) and no context claim (0): a readiness must not
                     // hinge on a slot table.
+                    //
+                    // `Ready.slots` is never 0, not even for an EMPTY `/slots`
+                    // array: an engine that answers before its slots are open
+                    // (while it reloads, say) is still a replica the router can
+                    // give one request to, and 0 slots would make it unusable.
+                    // The 1 is a readiness minimum, never a concurrency limit —
+                    // and for `vLLM` and `SGLang`, which serve no `/slots` at
+                    // all (`profiles/vllm.json`, `profiles/sglang.json`) and so
+                    // always report 1 here, the router must not read it as one
+                    // either: their concurrency is continuous batching, which no
+                    // readiness figure states.
                     let (slots, max_context) = match self.profile.slots.as_ref() {
                         Some(endpoint) => match probe::slots(addr, endpoint, bounds.probe).await {
                             Ok(rows) => {
-                                let count = u32::try_from(rows.len()).unwrap_or(u32::MAX);
+                                let count = u32::try_from(rows.len().max(1)).unwrap_or(u32::MAX);
                                 let largest = rows.iter().map(|row| row.n_ctx).max().unwrap_or(0);
                                 (count, largest)
                             }
@@ -556,6 +574,10 @@ impl OpenAiChildBackend {
                         },
                         None => (1, 0),
                     };
+                    // (M1) The hand-over is the LAST thing readiness does: a
+                    // start future dropped DURING the `/slots` read above still
+                    // owes its stop, and gets it.
+                    guard.armed = false;
                     return Ok(Ready {
                         slots,
                         max_context,
@@ -615,6 +637,99 @@ impl OpenAiChildBackend {
             RunState::Starting { .. } | RunState::Down => Err(EngineError::Died {
                 note: "not running".to_string(),
             }),
+        }
+    }
+
+    /// Whether a data-plane probe error can mean "the process went away during
+    /// the call" instead of "the engine answered and refused": the probe gives
+    /// [`EngineError::TimedOut`] when the engine stopped answering and
+    /// [`EngineError::Failed`] with `status: None` for a refused connect or a
+    /// connection the engine broke (`openai_child/probe.rs`) — both are also
+    /// exactly how a process that dies mid-call fails. An error that carries an
+    /// HTTP status came from a live engine and is never a death.
+    fn error_may_mean_death(e: &EngineError) -> bool {
+        match e {
+            EngineError::TimedOut { .. } | EngineError::Failed { status: None, .. } => true,
+            EngineError::Failed { status: Some(_), .. }
+            | EngineError::Start(_)
+            | EngineError::Died { .. }
+            | EngineError::Stuck { .. }
+            | EngineError::WakeBlocked { .. }
+            | EngineError::Unsupported(_)
+            | EngineError::Busy => false,
+        }
+    }
+
+    /// The owner thread's report that its child ended, waiting at most
+    /// [`DEATH_WAIT`] for it (the owner reaps on a [`REAP_POLL`] tick, so a
+    /// death that is already written is published within one tick). `None` when
+    /// the window ran out with the process still `Running` — the child lives and
+    /// the caller reports the call's own error.
+    async fn exit_within_reap_window(&self) -> Option<Exit> {
+        let mut states = self.run.subscribe();
+        let published = tokio::time::timeout(DEATH_WAIT, states.wait_for(|s| matches!(s, RunState::Exited { .. })))
+            .await
+            .is_ok_and(|seen| seen.is_ok());
+        if !published {
+            return None;
+        }
+        // Cloned out first: the borrow must not outlive the local it is read
+        // from, and nothing here may hold one across an await.
+        let state = states.borrow_and_update().clone();
+        match state {
+            RunState::Exited { exit, .. } => Some(exit),
+            RunState::Down | RunState::Starting { .. } | RunState::Running { .. } => None,
+        }
+    }
+
+    /// The adapter's own answer for a data-plane call that failed: the probe's
+    /// error while the process lives, `Died` with the death note once the owner
+    /// thread has published the child's end — including the end it publishes
+    /// within [`DEATH_WAIT`] after the call failed, so a process that died
+    /// DURING the call is reported as the death that caused the error and not
+    /// as the transport error itself.
+    async fn probe_error_or_death(&self, e: EngineError) -> EngineError {
+        match self.state() {
+            RunState::Exited { exit, .. } => return EngineError::Died { note: exit.note },
+            RunState::Down | RunState::Starting { .. } => {
+                return EngineError::Died {
+                    note: "not running".to_string(),
+                };
+            }
+            RunState::Running { .. } => {}
+        }
+        if Self::error_may_mean_death(&e) {
+            if let Some(exit) = self.exit_within_reap_window().await {
+                return EngineError::Died { note: exit.note };
+            }
+        }
+        e
+    }
+
+    /// The recovery of a sleep that ran out [`LifeBounds::stall`]: with
+    /// `mode=wait` the engine lets the running requests finish AFTER the client
+    /// disconnected and then puts the weights away — the disconnect does not
+    /// cancel the sleep (`vLLM` 0.33.0, `vllm/entrypoints/serve/dev/sleep/api_router.py`)
+    /// — so a timed-out `sleep` would otherwise leave an engine that goes to
+    /// sleep later while the router believes it awake. One wake call (bounded by
+    /// twice [`LifeBounds::probe`], the recovery gets more room than a plain
+    /// probe but not the sleep's full bound) brings it back to a known awake
+    /// state before the answer goes out.
+    ///
+    /// The answer names the timeout AND what the recovery did:
+    /// [`EngineError::TimedOut`] is fixed-shape (`op` + `after_s`) and cannot
+    /// carry that, so the error is [`EngineError::Failed`] with `kind: "sleep"`
+    /// whose message says which of the two happened — the engine is awake again,
+    /// or waking it failed too.
+    async fn wake_after_a_timed_out_sleep(&self, addr: SocketAddr, calls: &SleepCalls, after_s: u64) -> EngineError {
+        let revival = match probe::wake(addr, calls, self.bounds.probe * 2).await {
+            Ok(()) => "the engine was woken again".to_string(),
+            Err(e) => format!("waking it again failed: {e}"),
+        };
+        EngineError::Failed {
+            status: None,
+            kind: "sleep".to_string(),
+            message: format!("sleep timed out after {after_s} s; {revival}"),
         }
     }
 
@@ -684,7 +799,16 @@ impl OpenAiChildBackend {
     /// for the running requests to finish before the weights go (vLLM @
     /// 2ee805b1f, `vllm/entrypoints/serve/sleep/serving.py` — the sleep
     /// defers while requests run), so the call can legitimately outlast a
-    /// probe. Any error of the call is the probe's own [`EngineError`].
+    /// probe.
+    ///
+    /// An error is the probe's own [`EngineError`], except that a process which
+    /// died during the call is [`EngineError::Died`] with its death note
+    /// ([`OpenAiChildBackend::probe_error_or_death`]) — and except a TIMEOUT,
+    /// the one failure that leaves the engine in a state this adapter never
+    /// asked for: a `mode=wait` sleep goes on draining after the client hung up
+    /// and sleeps afterwards. So the engine is woken again before the answer
+    /// goes out, and the answer names both halves
+    /// ([`OpenAiChildBackend::wake_after_a_timed_out_sleep`]).
     async fn sleep_engine(&self, fits: ParkCheck) -> EngineResult<ParkOutcome> {
         let Some(calls) = self.profile.sleep.clone() else {
             return Err(EngineError::Unsupported("sleep"));
@@ -696,8 +820,16 @@ impl OpenAiChildBackend {
         }) {
             return Ok(ParkOutcome::Refused);
         }
-        probe::sleep(addr, &calls, self.bounds.stall).await?;
-        Ok(ParkOutcome::Slept)
+        match probe::sleep(addr, &calls, self.bounds.stall).await {
+            Ok(()) => Ok(ParkOutcome::Slept),
+            Err(e) => {
+                let mapped = self.probe_error_or_death(e).await;
+                if let EngineError::TimedOut { after_s, .. } = mapped {
+                    return Err(self.wake_after_a_timed_out_sleep(addr, &calls, after_s).await);
+                }
+                Err(mapped)
+            }
+        }
     }
 
     /// The body of [`Backend::wake_from_sleep`] (LB4 run b): the profile's
@@ -706,9 +838,15 @@ impl OpenAiChildBackend {
     /// wait a first token pays). An error while the process lives stays the
     /// probe's own `Failed`/`TimedOut` — NEVER `WakeBlocked`: the trait
     /// reserves that for a VRAM-room refusal on a wake path, and this
-    /// adapter has no VRAM books and makes no such refusal. If the process
-    /// died while the wake was in flight the death outranks the HTTP error:
-    /// `Died` with the death note.
+    /// adapter has no VRAM books and makes no such refusal. If the process died
+    /// while the wake was in flight the death outranks the HTTP error: `Died`
+    /// with the death note — and a wake whose process died DURING the call reads
+    /// as that death too, because the transport error it leaves behind (a broken
+    /// connection, a port that stopped answering) is waited out for
+    /// [`DEATH_WAIT`], the window in which the owner thread's reap tick publishes
+    /// the end ([`OpenAiChildBackend::probe_error_or_death`]). Only a process
+    /// that is still `Running` after that window is a live engine that failed
+    /// the call, and its probe error is what the caller gets.
     async fn wake_from_sleep_engine(&self) -> EngineResult<()> {
         let Some(calls) = self.profile.sleep.clone() else {
             return Err(EngineError::Unsupported("wake_from_sleep"));
@@ -716,13 +854,7 @@ impl OpenAiChildBackend {
         let addr = self.running_addr()?;
         match probe::wake(addr, &calls, self.bounds.first_token).await {
             Ok(()) => Ok(()),
-            Err(e) => match self.state() {
-                RunState::Exited { exit, .. } => Err(EngineError::Died { note: exit.note }),
-                RunState::Down | RunState::Starting { .. } => Err(EngineError::Died {
-                    note: "not running".to_string(),
-                }),
-                RunState::Running { .. } => Err(e),
-            },
+            Err(e) => Err(self.probe_error_or_death(e).await),
         }
     }
 
