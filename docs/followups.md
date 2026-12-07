@@ -22,3 +22,7 @@ LOW review findings that did not block a commit. Newest first.
 - engine: dispatch over several backends will be an enum over concrete backends (doc note in backend.rs; enum lands with the second adapter, phase 2).
 - hw: snapshot producer on a blocking task with a deadline belongs to the actor (task 12a).
 - hw tests/procfs.rs:123 writes its fixture under the repo logs/tmp; use env!("CARGO_TARGET_TMPDIR") (LOW, hw fix1).
+
+## Deferred ported tests (track for the parity table, task 15)
+- 5a deferred 10 Routing/Turns tests: name resolution (12c), routes without a turn / methods / keep-alives (HTTP task 6b), views (13), F11 stop (5e), post-swap grant (5b). See logs/run-p1-5a.txt report.
+- 5a open needs for the interface: op deadline bound, tombstone expiry bound, RequestEnded replica+generation (I-A M5), who stamps Model.last_request_at (grant time; F10).
