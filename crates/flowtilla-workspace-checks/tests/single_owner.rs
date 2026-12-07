@@ -174,12 +174,16 @@ fn use_statement_ranges(chars: &[char]) -> Vec<(usize, usize)> {
     out
 }
 
-/// `true` when `stmt` (a `use` statement) imports `<enum>::<variant>`.
+/// `true` when `stmt` (a `use` statement) imports `<enum>::<variant>`, directly
+/// or as a member of a group (`<enum>::{Load, <variant>}` - gate review R3).
 fn imports_path(stmt: &[char], enum_name: &str, variant: &str) -> bool {
     let mut i = 0usize;
     while i < stmt.len() {
         if word_at(stmt, i) == enum_name && (i == 0 || !is_ident_char(stmt[i - 1])) {
             if let Some(after) = path_sep_after(stmt, i + enum_name.chars().count()) {
+                if stmt.get(after) == Some(&'{') && group_names(stmt, after, variant) {
+                    return true;
+                }
                 if word_at(stmt, after) == variant {
                     let end = after + variant.chars().count();
                     if end == stmt.len() || !is_ident_char(stmt[end]) {
@@ -187,6 +191,35 @@ fn imports_path(stmt: &[char], enum_name: &str, variant: &str) -> bool {
                     }
                 }
             }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// `true` when the `{ .. }` group opening at `open` names `variant` as a
+/// standalone word (at any depth of the group).
+fn group_names(stmt: &[char], open: usize, variant: &str) -> bool {
+    let mut depth = 0usize;
+    let mut i = open;
+    while i < stmt.len() {
+        match stmt[i] {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return false;
+                }
+            }
+            c if is_ident_char(c) && (i == 0 || !is_ident_char(stmt[i - 1])) => {
+                let word = word_at(stmt, i);
+                if word == variant {
+                    return true;
+                }
+                i += word.chars().count();
+                continue;
+            }
+            _ => {}
         }
         i += 1;
     }
@@ -247,7 +280,8 @@ fn scan_source(rel: &str, src: &str) -> Vec<Violation> {
     let chars: Vec<char> = stripped.chars().collect();
     let imports = variant_imports(&chars);
     let use_ranges = use_statement_ranges(&chars);
-    let mut out = Vec::new();
+    let macros = macro_rules_ranges(&chars);
+    let mut out = alias_violations(rel, &chars, &use_ranges);
     let mut i = 0usize;
     while i < chars.len() {
         if !is_ident_char(chars[i]) {
@@ -283,7 +317,8 @@ fn scan_source(rel: &str, src: &str) -> Vec<Violation> {
         if use_ranges.iter().any(|&(s, e)| s <= start && start < e) {
             continue;
         }
-        if let Some(what) = construction_label(&chars, start, i, variant) {
+        let in_macro = macros.iter().any(|&(s, e)| s <= start && start < e);
+        if let Some(what) = construction_label(&chars, start, i, variant, in_macro) {
             out.push(Violation {
                 path: rel.to_string(),
                 line: line_of(&chars, start),
@@ -292,6 +327,137 @@ fn scan_source(rel: &str, src: &str) -> Vec<Violation> {
         }
     }
     out
+}
+
+/// The `use` statements that hide a policed variant from this scan (gate
+/// review R4): an alias of `Effect`/`OpKind` (`use ..::Effect as E;` then
+/// `E::Kill`), an alias of the variant itself (`use ..::OpKind::Unload as U;`),
+/// or a `pub use` re-export of the variant (another file then imports it under
+/// a path that names neither enum). The scan cannot follow a rename through
+/// files, so outside the owner a rename is itself the violation; none exists
+/// in the router today.
+fn alias_violations(rel: &str, chars: &[char], use_ranges: &[(usize, usize)]) -> Vec<Violation> {
+    let mut out = Vec::new();
+    for &(start, end) in use_ranges {
+        let stmt = &chars[start..end];
+        let mut why: Option<&str> = None;
+        for name in ["Effect", "OpKind", "Kill", "Unload"] {
+            if renames(stmt, name) {
+                let policed = match name {
+                    "Kill" => imports_path(stmt, "Effect", "Kill"),
+                    "Unload" => imports_path(stmt, "OpKind", "Unload"),
+                    _ => true,
+                };
+                if policed {
+                    why = Some("aliases a policed enum or variant (the gate cannot follow the new name)");
+                }
+            }
+        }
+        let reexported = (imports_path(stmt, "Effect", "Kill")
+            || imports_path(stmt, "OpKind", "Unload")
+            || imports_glob(stmt, "Effect")
+            || imports_glob(stmt, "OpKind"))
+            && is_pub_before(chars, start);
+        if reexported {
+            why = Some("re-exports a policed variant (another file can then name it without its enum)");
+        }
+        if let Some(what) = why {
+            out.push(Violation {
+                path: rel.to_string(),
+                line: line_of(chars, start),
+                text: format!("{what}: {}", line_text(chars, start).trim()),
+            });
+        }
+    }
+    out
+}
+
+/// `true` when `stmt` renames the standalone word `name` (`<name> as <alias>`).
+fn renames(stmt: &[char], name: &str) -> bool {
+    let mut i = 0usize;
+    while i < stmt.len() {
+        if word_at(stmt, i) == name && (i == 0 || !is_ident_char(stmt[i - 1])) {
+            let mut j = i + name.chars().count();
+            if j < stmt.len() && is_ident_char(stmt[j]) {
+                i += 1;
+                continue;
+            }
+            while j < stmt.len() && stmt[j].is_whitespace() {
+                j += 1;
+            }
+            if word_at(stmt, j) == "as" {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// `true` when a `pub` visibility (`pub`, `pub(crate)`, `pub(super)`, ..)
+/// stands right before the `use` keyword at `use_at`.
+fn is_pub_before(chars: &[char], use_at: usize) -> bool {
+    let mut j = use_at;
+    while j > 0 && chars[j - 1].is_whitespace() {
+        j -= 1;
+    }
+    if j > 0 && chars[j - 1] == ')' {
+        while j > 0 && chars[j - 1] != '(' {
+            j -= 1;
+        }
+        j = j.saturating_sub(1);
+        while j > 0 && chars[j - 1].is_whitespace() {
+            j -= 1;
+        }
+    }
+    j >= 3 && chars[j - 3..j].iter().collect::<String>() == "pub" && (j == 3 || !is_ident_char(chars[j - 4]))
+}
+
+/// The char ranges of the `macro_rules!` bodies of `chars` (gate review R5):
+/// rustfmt does not format a macro body, so a construction there can share a
+/// line with a later `=>` of the macro's own rules - the line-shaped arm and
+/// pattern-list exemptions do not apply inside them.
+fn macro_rules_ranges(chars: &[char]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if word_at(chars, i) == "macro_rules"
+            && (i == 0 || !is_ident_char(chars[i - 1]))
+            && chars.get(i + "macro_rules".len()) == Some(&'!')
+        {
+            let mut j = i + "macro_rules".len() + 1;
+            while j < chars.len() && chars[j] != '{' && chars[j] != '(' && chars[j] != '[' {
+                j += 1;
+            }
+            let close = matching_close(chars, j);
+            out.push((i, close));
+            i = close;
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+/// The position of the bracket closing the one that opens at `open` (any of
+/// `{([`, balanced over all three), or the end of `chars`.
+fn matching_close(chars: &[char], open: usize) -> usize {
+    let mut depth = 0usize;
+    let mut k = open;
+    while k < chars.len() {
+        match chars[k] {
+            '{' | '(' | '[' => depth += 1,
+            '}' | ')' | ']' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return k;
+                }
+            }
+            _ => {}
+        }
+        k += 1;
+    }
+    chars.len()
 }
 
 /// `true` when the segment before the identifier at `s` (skipping whitespace)
@@ -334,17 +500,29 @@ fn preceded_by_sep(chars: &[char], s: usize) -> bool {
 /// - the pattern side of a match arm (a `=>` follows it on the line);
 /// - a pattern-list member (a `|` both before and after). A closure body is
 ///   never exempt: `|_| OpKind::Unload` has no `|` after it and constructs.
-fn construction_label(chars: &[char], start: usize, end: usize, variant: Variant) -> Option<&'static str> {
+fn construction_label(
+    chars: &[char],
+    start: usize,
+    end: usize,
+    variant: Variant,
+    in_macro: bool,
+) -> Option<&'static str> {
     if compares_before(chars, start) {
         return None;
     }
     if in_matches_pattern(chars, start) {
         return None;
     }
-    if in_if_let_pattern(chars, start) {
+    if in_if_let_pattern(chars, start) || in_let_pattern(chars, start) {
         return None;
     }
-    if arm_pattern_side(chars, end) {
+    // Inside a `macro_rules!` body the position-shaped exemptions below do not
+    // hold (R5): rustfmt never lays a macro body out, so a later `=>` or `|`
+    // on the line may be the macro's own.
+    if in_macro {
+        return Some(variant.label());
+    }
+    if arm_pattern_side(chars, end) || arm_pattern_continues(chars, end) {
         return None;
     }
     if pattern_list_member(chars, start, end) {
@@ -476,6 +654,83 @@ fn in_if_let_pattern(chars: &[char], s: usize) -> bool {
     true
 }
 
+/// `true` when `s` stands in the pattern of a plain `let` (let-else included,
+/// gate review R7): the last `let` before `s` binds with an `=` that comes
+/// after `s`. A `;` before any `=` ends the search: a `let x;` with no
+/// initialiser holds no pattern position beyond its own statement.
+fn in_let_pattern(chars: &[char], s: usize) -> bool {
+    let mut from: Option<usize> = None;
+    let mut i = 0usize;
+    while i < s {
+        if word_at(chars, i) == "let" && (i == 0 || !is_ident_char(chars[i - 1])) {
+            from = Some(i + 3);
+        }
+        i += 1;
+    }
+    let Some(mut k) = from else { return false };
+    while k < chars.len() {
+        if chars[k] == ';' {
+            return false;
+        }
+        if chars[k] == '='
+            && chars.get(k + 1) != Some(&'=')
+            && chars.get(k + 1) != Some(&'>')
+            && !matches!(chars[k - 1], '=' | '!' | '<' | '>')
+        {
+            return s < k;
+        }
+        k += 1;
+    }
+    false
+}
+
+/// `true` when the pattern the occurrence ends continues over the following
+/// lines into a `=>` (gate review R6: rustfmt splits a long arm pattern, so
+/// `OpKind::Unload` and the `| OpKind::Evict =>` after it, or `Effect::Kill {`,
+/// its fields and `} =>`, stand on different lines). The scan crosses only what
+/// a pattern holds - whitespace, single `|` bars, paths and words, balanced
+/// `{}`/`()`/`[]` groups, `..`, `@`, `&`, and the `)`/`]` that close an
+/// enclosing tuple or slice pattern - and stops at a `,`, a `;`, an unmatched
+/// `}` or anything else. A guard (`if ..`) counts when its `=>` comes before
+/// the next `;`. A construction in an arm's body is followed by `,`, `;`, `)`
+/// then `;`, or the block's `}`, so it never reaches a `=>`.
+fn arm_pattern_continues(chars: &[char], end: usize) -> bool {
+    let mut i = end;
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_whitespace() {
+            i += 1;
+            continue;
+        }
+        if c == '=' && chars.get(i + 1) == Some(&'>') {
+            return true;
+        }
+        match c {
+            '{' | '(' | '[' => i = matching_close(chars, i) + 1,
+            ')' | ']' | '@' | '&' => i += 1,
+            '|' if chars.get(i + 1) != Some(&'|') => i += 1,
+            ':' if chars.get(i + 1) == Some(&':') => i += 2,
+            '.' if chars.get(i + 1) == Some(&'.') => i += 2,
+            c if is_ident_char(c) => {
+                let word = word_at(chars, i);
+                if word == "if" {
+                    let mut k = i;
+                    while k < chars.len() && chars[k] != ';' {
+                        if chars[k] == '=' && chars.get(k + 1) == Some(&'>') {
+                            return true;
+                        }
+                        k += 1;
+                    }
+                    return false;
+                }
+                i += word.chars().count().max(1);
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
 /// `true` when a `=>` (skipping to the end of the line) follows `end`: the
 /// occurrence is on the pattern side of a match arm.
 fn arm_pattern_side(chars: &[char], end: usize) -> bool {
@@ -604,5 +859,111 @@ fn fixture_the_owner_is_matched_by_exact_path_not_suffix() {
     assert!(
         !violations.is_empty(),
         "a look-alike file's construction must be caught (got {violations:?})"
+    );
+}
+
+// ------------------------------------------------- re-review fixtures (R3-R7) ----
+// Each input below is one the first fix round let through or flagged wrongly
+// (independent re-review of 618bed4); each test fails on that round's scanner.
+
+/// R3: a variant imported as a member of a group is a policed bare name.
+#[test]
+fn fixture_a_group_imported_variant_is_caught() {
+    let src = "use crate::core::types::OpKind::{Load, Unload};\n\
+               fn f(p: &mut Vec<OpKind>) {\n    p.push(Unload);\n}\n";
+    let v = scan_source("x.rs", src);
+    assert!(
+        v.iter().any(|v| v.line == 3),
+        "a group-imported `Unload` pushed is a construction (got {v:?})"
+    );
+}
+
+/// R4: an alias of the enum or the variant, and a re-export of the variant,
+/// are violations in themselves: the scan cannot follow the new name.
+#[test]
+fn fixture_aliases_and_reexports_are_caught() {
+    for src in [
+        "use crate::core::types::Effect as E;\nfn f() -> E {\n    E::Kill { pid: 1 }\n}\n",
+        "use crate::core::types::OpKind::Unload as U;\nfn f(p: &mut Vec<OpKind>) {\n    p.push(U);\n}\n",
+        "pub use crate::core::types::OpKind::Unload;\n",
+        "pub(crate) use crate::core::types::OpKind::*;\n",
+    ] {
+        let v = scan_source("x.rs", src);
+        assert!(!v.is_empty(), "must be caught: {src:?} (got {v:?})");
+    }
+    // A plain import of the enum, and an alias of an unrelated `Unload`, pass.
+    for src in [
+        "use crate::core::types::{Effect, OpKind};\n",
+        "use crate::park::evict::Unload as EvictUnload;\n",
+    ] {
+        let v = scan_source("x.rs", src);
+        assert!(v.is_empty(), "must pass: {src:?} (got {v:?})");
+    }
+}
+
+/// R5: a construction inside a `macro_rules!` body is caught even though the
+/// macro's own `=>` follows it on the line.
+#[test]
+fn fixture_a_construction_in_a_macro_body_is_caught() {
+    let src = "macro_rules! k { ($p:expr) => { Effect::Kill { pid: $p } }; () => {} }\n\
+               fn f() {\n    k!(1);\n}\n";
+    let v = scan_source("x.rs", src);
+    assert!(!v.is_empty(), "a kill built by a macro body must be caught (got {v:?})");
+}
+
+/// R6: a match-arm pattern that rustfmt splits over lines is a read, not a
+/// construction - both the leading alternative and a multi-line struct pattern.
+#[test]
+fn fixture_a_multi_line_arm_pattern_is_not_a_construction() {
+    let src = "fn f(k: OpKind, e: Effect) {\n\
+               \x20   match k {\n\
+               \x20       OpKind::Unload\n\
+               \x20       | OpKind::Evict => {}\n\
+               \x20       _ => {}\n\
+               \x20   }\n\
+               \x20   match e {\n\
+               \x20       Effect::Kill {\n\
+               \x20           pid, ..\n\
+               \x20       } => {}\n\
+               \x20       _ => {}\n\
+               \x20   }\n\
+               \x20   if let Some(OpKind::Unload) = Some(k) {}\n\
+               }\n";
+    let v = scan_source("x.rs", src);
+    assert!(v.is_empty(), "multi-line arm patterns must pass (got {v:?})");
+}
+
+/// R6 (the other side): a construction in an arm's BODY that a later arm's
+/// `=>` follows over the lines is still caught.
+#[test]
+fn fixture_a_construction_in_an_arm_body_is_still_caught() {
+    let src = "fn f(k: OpKind, p: &mut Vec<OpKind>) {\n\
+               \x20   match k {\n\
+               \x20       OpKind::Load => {\n\
+               \x20           p.push(OpKind::Unload)\n\
+               \x20       }\n\
+               \x20       OpKind::Evict => {}\n\
+               \x20       _ => {}\n\
+               \x20   }\n\
+               }\n";
+    let v = scan_source("x.rs", src);
+    assert!(
+        v.iter().any(|v| v.line == 4),
+        "the body's push must be caught (got {v:?})"
+    );
+}
+
+/// R7: a let-else (and plain `let`) pattern reads the variant; a `let` with
+/// no initialiser does not exempt what follows it.
+#[test]
+fn fixture_a_let_else_pattern_is_not_a_construction() {
+    let ok = "fn f(e: Effect) {\n    let Effect::Kill { pid } = e else { return };\n    let _ = pid;\n}\n";
+    let v = scan_source("x.rs", ok);
+    assert!(v.is_empty(), "a let-else pattern must pass (got {v:?})");
+    let bad = "fn f(p: &mut Vec<OpKind>) {\n    let x;\n    p.push(OpKind::Unload);\n    x = 1;\n}\n";
+    let v = scan_source("x.rs", bad);
+    assert!(
+        v.iter().any(|v| v.line == 3),
+        "a push after `let x;` must be caught (got {v:?})"
     );
 }

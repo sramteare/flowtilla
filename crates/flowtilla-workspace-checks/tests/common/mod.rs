@@ -345,6 +345,20 @@ fn edge_label(line: &str) -> Option<&str> {
 /// flips string parity from there on (gate review D-M1).
 #[must_use]
 pub fn strip_comments_and_strings(src: &str) -> String {
+    strip(src, false)
+}
+
+/// `src` with its comments removed and its string, raw-string, byte-string and
+/// char literals KEPT verbatim: the reading an attribute value needs
+/// (`#[path = "x.rs"]` - gate review R1: on the fully stripped text the value
+/// is gone). Literal boundaries follow the same rules as
+/// [`strip_comments_and_strings`], so a `//` inside a string is not a comment.
+#[must_use]
+pub fn strip_comments(src: &str) -> String {
+    strip(src, true)
+}
+
+fn strip(src: &str, keep_strings: bool) -> String {
     let chars: Vec<char> = src.chars().collect();
     let mut out = String::with_capacity(src.len());
     let mut i = 0usize;
@@ -383,37 +397,55 @@ pub fn strip_comments_and_strings(src: &str) -> String {
         // A byte raw string `br"..."` / `br#"..."#`: the `b` makes the `r` an
         // identifier char, so the raw-string rule below never sees it.
         if c == 'b' && !prev_ident && next == Some('r') && looks_like_raw_string_start(&chars, i + 1) {
-            i = skip_raw_string(&chars, i + 1, &mut out);
+            let start = i;
+            let mut blanked = String::new();
+            i = skip_raw_string(&chars, i + 1, &mut blanked);
+            keep_or_blank(&mut out, &chars[start..i], &blanked, keep_strings);
             prev_ident = false;
             continue;
         }
         if c == 'r' && !prev_ident && looks_like_raw_string_start(&chars, i) {
-            i = skip_raw_string(&chars, i, &mut out);
+            let start = i;
+            let mut blanked = String::new();
+            i = skip_raw_string(&chars, i, &mut blanked);
+            keep_or_blank(&mut out, &chars[start..i], &blanked, keep_strings);
             prev_ident = false;
             continue;
         }
         // A char or byte-char literal (not a lifetime): blanked whole.
         if let Some(end) = char_literal_end(&chars, i) {
+            if keep_strings {
+                out.extend(&chars[i..end]);
+            }
             i = end;
             prev_ident = false;
             continue;
         }
         if c == '"' {
             // A plain string, and the tail of a byte string `b"..."`.
+            let start = i;
+            let mut blanked = String::new();
             i += 1;
             while i < chars.len() {
                 if chars[i] == '\\' {
+                    // A `\`-newline continuation still ends a line: keep it,
+                    // or every line number after it is off by one (R11).
+                    if chars.get(i + 1) == Some(&'\n') {
+                        blanked.push('\n');
+                    }
                     i += 2;
                 } else if chars[i] == '"' {
                     i += 1;
                     break;
                 } else {
                     if chars[i] == '\n' {
-                        out.push('\n');
+                        blanked.push('\n');
                     }
                     i += 1;
                 }
             }
+            let end = i.min(chars.len());
+            keep_or_blank(&mut out, &chars[start..end], &blanked, keep_strings);
             prev_ident = false;
             continue;
         }
@@ -422,6 +454,16 @@ pub fn strip_comments_and_strings(src: &str) -> String {
         i += 1;
     }
     out
+}
+
+/// Push a literal's text: verbatim when the caller keeps strings, else only
+/// the newlines the blanking kept (so line numbers survive).
+fn keep_or_blank(out: &mut String, literal: &[char], blanked: &str, keep_strings: bool) {
+    if keep_strings {
+        out.extend(literal);
+    } else {
+        out.push_str(blanked);
+    }
 }
 
 fn looks_like_raw_string_start(chars: &[char], mut i: usize) -> bool {

@@ -289,19 +289,66 @@ fn router_tokens_for_rel(rel: &str) -> Vec<String> {
 /// crate's manifests that renames the router package
 /// (`router = { package = "flowtilla-router" }` reaches the router as
 /// `router`; gate review D-M9).
+///
+/// Every manifest of the crate counts, not only its top one: a nested package
+/// (`fuzz/Cargo.toml`, walked like the crate's other sources) can rename the
+/// router too (gate review R8). So does the workspace root's
+/// `[workspace.dependencies]`: `router = { workspace = true }` in a crate
+/// carries no `package` key of its own and inherits the root's rename. A
+/// manifest that does not parse fails the gate (R13): falling back to the
+/// canonical token alone would let its renames through unseen.
 fn router_tokens(crate_dir: &Path) -> Vec<String> {
     let mut tokens = vec![CRATE_TOKEN.to_string()];
-    let manifest = crate_dir.join("Cargo.toml");
-    let Ok(text) = std::fs::read_to_string(&manifest) else {
-        return tokens;
-    };
-    let Ok(value) = text.parse::<toml::Value>() else {
-        return tokens;
-    };
-    tokens.extend(renamed_router_keys(&value));
+    for manifest in manifests_under(crate_dir) {
+        tokens.extend(renamed_router_keys(&parse_manifest(&manifest)));
+    }
+    if let Some(root) = crate_dir.parent().and_then(Path::parent) {
+        let root_manifest = root.join("Cargo.toml");
+        if root_manifest.is_file() {
+            let value = parse_manifest(&root_manifest);
+            if let Some(workspace) = value.get("workspace") {
+                tokens.extend(renamed_router_keys(workspace));
+            }
+        }
+    }
     tokens.sort();
     tokens.dedup();
     tokens
+}
+
+/// Every `Cargo.toml` under `dir`, recursive, `target/` never entered.
+fn manifests_under(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&current) else {
+            continue;
+        };
+        for entry in entries {
+            let entry = entry.expect("cannot read a directory entry");
+            let path = entry.path();
+            if path.is_dir() {
+                if entry.file_name().to_string_lossy() != "target" {
+                    stack.push(path);
+                }
+            } else if entry.file_name() == "Cargo.toml" {
+                out.push(path);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// A manifest parsed, or the gate fails naming it (R13).
+fn parse_manifest(path: &Path) -> toml::Value {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+    text.parse::<toml::Value>().unwrap_or_else(|e| {
+        panic!(
+            "{} does not parse, so its router renames cannot be read: {e}",
+            path.display()
+        )
+    })
 }
 
 /// Every dependency key of one manifest that renames the router: the keys of
@@ -644,4 +691,62 @@ fn fixture_benches_examples_build_and_fuzz_are_walked() {
         plants.len(),
         "every planted reach-in must be caught (got {violations:?})"
     );
+}
+
+/// R8: a rename inherited from the workspace root
+/// (`router = { workspace = true }` in the crate, the `package` key in the
+/// root's `[workspace.dependencies]`) is a router token.
+#[test]
+fn fixture_a_workspace_inherited_rename_is_caught() {
+    let root = scratch_root("router_api_ws_rename");
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[workspace.dependencies]\nrouter = { package = \"flowtilla-router\", path = \"crates/flowtilla-router\" }\n",
+    )
+    .expect("cannot plant the root manifest");
+    let crate_dir = root.join("crates/flowtilla-server");
+    std::fs::create_dir_all(crate_dir.join("src")).expect("cannot create the scratch crate");
+    std::fs::write(
+        crate_dir.join("Cargo.toml"),
+        "[dependencies]\nrouter = { workspace = true }\n",
+    )
+    .expect("cannot plant the manifest");
+    let rel = "logs/tmp/router_api_ws_rename/crates/flowtilla-server/src/lib.rs";
+    let v = scan_source(rel, "use router::core::state::Core;\n");
+    assert!(!v.is_empty(), "a workspace-inherited rename must be caught (got {v:?})");
+}
+
+/// R8: a nested package of the crate (`fuzz/Cargo.toml`) that renames the
+/// router is read too.
+#[test]
+fn fixture_a_nested_manifest_rename_is_caught() {
+    let root = scratch_root("router_api_nested_rename");
+    let crate_dir = root.join("crates/flowtilla-server");
+    std::fs::create_dir_all(crate_dir.join("fuzz/fuzz_targets")).expect("cannot create the scratch crate");
+    std::fs::write(crate_dir.join("Cargo.toml"), "[package]\nname = \"flowtilla-server\"\n")
+        .expect("cannot plant the manifest");
+    std::fs::write(
+        crate_dir.join("fuzz/Cargo.toml"),
+        "[dependencies]\nrouter = { package = \"flowtilla-router\", path = \"../../flowtilla-router\" }\n",
+    )
+    .expect("cannot plant the nested manifest");
+    let rel = "logs/tmp/router_api_nested_rename/crates/flowtilla-server/fuzz/fuzz_targets/f.rs";
+    let v = scan_source(rel, "use router::core::state::Core;\n");
+    assert!(
+        !v.is_empty(),
+        "a rename in a nested manifest must be caught (got {v:?})"
+    );
+}
+
+/// R13: a manifest that does not parse fails the gate instead of falling back
+/// to the canonical token.
+#[test]
+#[should_panic(expected = "does not parse")]
+fn fixture_a_malformed_manifest_fails_the_gate() {
+    let root = scratch_root("router_api_bad_manifest");
+    let crate_dir = root.join("crates/flowtilla-server");
+    std::fs::create_dir_all(crate_dir.join("src")).expect("cannot create the scratch crate");
+    std::fs::write(crate_dir.join("Cargo.toml"), "[dependencies\nrouter = {\n").expect("cannot plant the manifest");
+    let rel = "logs/tmp/router_api_bad_manifest/crates/flowtilla-server/src/lib.rs";
+    let _ = scan_source(rel, "use flowtilla_router::api::ModelId;\n");
 }

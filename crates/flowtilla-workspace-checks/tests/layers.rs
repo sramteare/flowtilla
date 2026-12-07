@@ -133,6 +133,9 @@ fn crate_dot(krate: &str) -> String {
             "--package",
             krate,
             "--lib",
+            // Every feature on, so a feature-gated module is in the graph
+            // (gate review D-M11 / R2).
+            "--all-features",
             "--no-externs",
             "--no-fns",
             "--no-types",
@@ -239,7 +242,17 @@ fn module_source(src_dir: &Path, module: &str) -> ModuleSource {
         return ModuleSource::Unknown;
     };
     let stripped = common::strip_comments_and_strings(&text);
-    if let Some(rel) = path_attr_of_mod(&stripped, name) {
+    // The attribute's VALUE is a string literal, which the full strip blanks
+    // (`#[path = "x.rs"]` reads `#[path = ]` there - gate review R1): it is
+    // read on the comments-only text, and only for a declaration the full
+    // strip still shows (a `mod <name>;` inside a string declares nothing).
+    let declared = !mod_keywords(&stripped.chars().collect::<Vec<_>>(), name).is_empty();
+    let attr = if declared {
+        path_attr_of_mod(&common::strip_comments(&text), name)
+    } else {
+        None
+    };
+    if let Some(rel) = attr {
         let resolved = parent_file.parent().expect("a file's directory has a parent").join(rel);
         if resolved.is_file() {
             return ModuleSource::File(resolved);
@@ -261,8 +274,10 @@ enum ModForm {
 
 /// The `#[path = "..."]` value of the `mod <name>` declaration in `text`, if
 /// one stands right above it (other attributes and blank lines in between are
-/// skipped). The attributes are read on the stripped text, so a `mod <name>`
-/// mentioned in a comment or a string never resolves a module.
+/// skipped). `text` is the comments-only text (`common::strip_comments`), so
+/// the attribute's string value is still there and a `mod <name>` in a comment
+/// never resolves a module; the caller checks the declaration on the fully
+/// stripped text first.
 fn path_attr_of_mod(text: &str, name: &str) -> Option<String> {
     let chars: Vec<char> = text.chars().collect();
     for kw in mod_keywords(&chars, name) {
@@ -392,12 +407,19 @@ fn path_attr_above(chars: &[char], mut i: usize) -> Option<String> {
             if depth != 0 {
                 return None;
             }
-            // j..=i is the attribute; a `#[path = "..."]` has `path` then `=`
-            // then a quoted string.
-            if let Some(value) = path_attr_value(&chars[j..=i]) {
+            // The attribute starts at its `#`, one before the `[` (an outer
+            // attribute `#[..]`; the walk used to stop at the `[`, so the
+            // `#[` prefix never matched and the next step back hit the `#`).
+            if j == 0 || chars[j - 1] != '#' {
+                return None;
+            }
+            let hash = j - 1;
+            // hash..=i is the attribute; a `#[path = "..."]` has `path` then
+            // `=` then a quoted string.
+            if let Some(value) = path_attr_value(&chars[hash..=i]) {
                 return Some(value);
             }
-            i = j;
+            i = hash;
             continue;
         }
         // Any other char (a `]`-less attribute tail, code): no attribute here.
@@ -436,6 +458,19 @@ fn text_scan_edges(src_dir: &Path, modules: &BTreeSet<String>) -> Vec<(String, S
     let mut edges = Vec::new();
     for module in modules {
         if module == "crate" {
+            // The crate root's own uses are not layered (it is the hub), but an
+            // inline module it declares is a module of the graph like any
+            // other, and only this file holds its text.
+            if let Ok(src) = std::fs::read_to_string(src_dir.join("lib.rs")) {
+                let stripped = common::strip_comments_and_strings(&src);
+                for (owner, text) in inline_parts(&stripped, "crate", modules) {
+                    if owner != "crate" {
+                        for referenced in common::referenced_modules(&text, &owner, modules) {
+                            edges.push((owner.clone(), referenced));
+                        }
+                    }
+                }
+            }
             continue;
         }
         let path = match module_source(src_dir, module) {
@@ -452,11 +487,84 @@ fn text_scan_edges(src_dir: &Path, modules: &BTreeSet<String>) -> Vec<(String, S
         };
         let src = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
         let stripped = common::strip_comments_and_strings(&src);
-        for referenced in common::referenced_modules(&stripped, module, modules) {
-            edges.push((module.clone(), referenced));
+        for (owner, text) in inline_parts(&stripped, module, modules) {
+            for referenced in common::referenced_modules(&text, &owner, modules) {
+                edges.push((owner.clone(), referenced));
+            }
         }
     }
     edges
+}
+
+/// The text of `module`'s file split by inline module: each `mod x { .. }` body
+/// whose module `<module>::x` is in the graph is its own part, owned by that
+/// module (recursively), so a `super::` inside it resolves from `<module>::x`
+/// and its edges are that module's (gate review R2: the whole file used to be
+/// read as `module`, so `super::` inside an inline body resolved one level too
+/// high). An inline body that is not a graph module (a `#[cfg(test)] mod
+/// tests`) stays `module`'s, as before. The outer part keeps every line break,
+/// with the inline bodies blanked.
+fn inline_parts(stripped: &str, module: &str, modules: &BTreeSet<String>) -> Vec<(String, String)> {
+    let chars: Vec<char> = stripped.chars().collect();
+    let mut outer = chars.clone();
+    let mut parts = Vec::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == 'm' && is_mod_keyword(&chars, i) {
+            let mut j = i + 3;
+            while j < chars.len() && chars[j].is_whitespace() {
+                j += 1;
+            }
+            let name_start = j;
+            while j < chars.len() && (chars[j].is_alphanumeric() || chars[j] == '_') {
+                j += 1;
+            }
+            let name: String = chars[name_start..j].iter().collect();
+            while j < chars.len() && chars[j].is_whitespace() {
+                j += 1;
+            }
+            if !name.is_empty() && chars.get(j) == Some(&'{') {
+                let open = j;
+                let mut depth = 0usize;
+                let mut k = open;
+                while k < chars.len() {
+                    match chars[k] {
+                        '{' => depth += 1,
+                        '}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    k += 1;
+                }
+                let close = k.min(chars.len());
+                let inner: String = chars[open + 1..close].iter().collect();
+                for c in &mut outer[open + 1..close] {
+                    if *c != '\n' {
+                        *c = ' ';
+                    }
+                }
+                let child = if module == "crate" {
+                    name
+                } else {
+                    format!("{module}::{name}")
+                };
+                if modules.contains(&child) {
+                    parts.extend(inline_parts(&inner, &child, modules));
+                } else {
+                    parts.push((module.to_string(), inner));
+                }
+                i = close + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    parts.push((module.to_string(), outer.into_iter().collect()));
+    parts
 }
 
 /// The combined (cargo-modules `uses` + text-scan) module->module edge set for a
@@ -1058,4 +1166,76 @@ fn fixture_super_super_resolves_to_the_grandparent_not_an_ancestor() {
 fn fixture_a_module_without_a_file_fails_not_skips() {
     let modules: BTreeSet<String> = ["crate".to_string(), "ghost_module".to_string()].into_iter().collect();
     text_scan_edges(&src_dir_for(ROUTER_CRATE), &modules);
+}
+
+/// A scratch `src/` with the given files, for the re-review fixtures.
+fn scratch_src(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let dir = common::workspace_root().join("logs/tmp").join(name).join("src");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("cannot create {}: {e}", dir.display()));
+    for (file, text) in files {
+        let path = dir.join(file);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("cannot create a scratch dir");
+        }
+        std::fs::write(&path, text).expect("cannot plant a scratch file");
+    }
+    dir
+}
+
+fn module_set_of(names: &[&str]) -> BTreeSet<String> {
+    names.iter().map(|s| (*s).to_string()).collect()
+}
+
+/// R1: a `#[path = "..."]` declaration resolves its file (the value is a
+/// string literal, which the full strip used to blank).
+#[test]
+fn fixture_a_path_attribute_resolves_its_file() {
+    let src = scratch_src(
+        "layers_path_attr",
+        &[
+            ("lib.rs", "#[path = \"ops_impl.rs\"]\nmod ops;\nmod b;\n"),
+            ("ops_impl.rs", "use crate::b::X;\n"),
+            ("b.rs", "pub struct X;\n"),
+        ],
+    );
+    let edges = text_scan_edges(&src, &module_set_of(&["crate", "ops", "b"]));
+    assert!(
+        edges.contains(&("ops".to_string(), "b".to_string())),
+        "the #[path] module's edge must be read from its file (got {edges:?})"
+    );
+}
+
+/// R2: `super::` inside an inline module resolves from that module, and its
+/// edges are its own; inline modules of the crate root are scanned too.
+#[test]
+fn fixture_an_inline_module_owns_its_edges() {
+    let src = scratch_src(
+        "layers_inline",
+        &[
+            (
+                "lib.rs",
+                "mod a;\nmod y;\nmod b;\npub mod inl {\n    use crate::b::X;\n}\n",
+            ),
+            (
+                "a.rs",
+                "pub mod x {\n    pub fn f() {\n        super::y::g();\n    }\n}\npub mod y {\n    pub fn g() {}\n}\n",
+            ),
+            ("y.rs", "pub fn g() {}\n"),
+            ("b.rs", "pub struct X;\n"),
+        ],
+    );
+    let edges = text_scan_edges(&src, &module_set_of(&["crate", "a", "a::x", "a::y", "y", "b", "inl"]));
+    assert!(
+        edges.contains(&("a::x".to_string(), "a::y".to_string())),
+        "`super::y` inside `a::x` is `a::y` (got {edges:?})"
+    );
+    assert!(
+        !edges.contains(&("a".to_string(), "y".to_string())),
+        "`super::y` inside `a::x` is not the crate's `y` (got {edges:?})"
+    );
+    assert!(
+        edges.contains(&("inl".to_string(), "b".to_string())),
+        "an inline module of the crate root is scanned (got {edges:?})"
+    );
 }
