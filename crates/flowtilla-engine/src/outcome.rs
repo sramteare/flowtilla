@@ -73,6 +73,30 @@ pub enum EngineError {
         /// The bound it ran out, whole seconds.
         after_s: u64,
     },
+    /// The engine - still alive - answered *this* request with an error: an
+    /// HTTP 4xx/5xx before the stream opened, an SSE `{"error": ...}` event
+    /// mid-stream, or a malformed or cut-short stream. `message` is what the
+    /// client sees ([`Display`] shows it), `kind` the `OpenAI` error `type`
+    /// (e.g. `invalid_request_error`), and `status` the HTTP status when the
+    /// engine sent one.
+    ///
+    /// It is not a death: [`EngineError::Died`] is the *process* ending, so the
+    /// next request has to start a fresh one, whereas a `Failed` engine is
+    /// alive and serves the next request as it is. It is not
+    /// [`EngineError::Busy`] either: `Busy` is the transient "something else is
+    /// running, retry later", while a `Failed` is a definite answer to *this*
+    /// request, so repeating the same one would only fail the same way.
+    ///
+    /// new: the generic OpenAI-HTTP child's stream client (LB3,
+    /// `engine/openai_child/stream.rs`).
+    Failed {
+        /// The HTTP status the engine answered with, when it answered one.
+        status: Option<u16>,
+        /// The `OpenAI` error `type` (e.g. `invalid_request_error`).
+        kind: String,
+        /// The message the client sees (`Display` shows this).
+        message: String,
+    },
 }
 
 /// One card whose free VRAM fell short of what a parked engine's state needs
@@ -140,6 +164,8 @@ impl fmt::Display for EngineError {
             Self::TimedOut { op, after_s } => {
                 write!(f, "the engine did not finish {op} within {after_s} s")
             }
+            // LB3: the message the live engine answered this request with.
+            Self::Failed { message, .. } => f.write_str(message),
         }
     }
 }

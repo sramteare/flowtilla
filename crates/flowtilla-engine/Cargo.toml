@@ -10,8 +10,23 @@ workspace = true
 
 [dependencies]
 flowtilla-config = { path = "../flowtilla-config" }
-tokio = { version = "1", features = ["sync", "time", "rt", "macros"] }
+tokio = { version = "1", features = ["sync", "time", "rt", "macros", "net"] }
+# The generic OpenAI-HTTP child's stream client (LB3, engine/openai_child/
+# stream.rs). These crates were already in Cargo.lock through axum (no version
+# bump); hyper's `client` feature adds `want` and `try-lock`, which the
+# integrator accepted on 2026-12-07 (tiny, MIT, same maintainer as hyper).
+# `bytes` comes with LB3's own diff: an ignore entry for it would collide with
+# the `bytes` identifiers in fake.rs (machete_ignores stale check).
+serde_json = "1"
+hyper = { version = "1", features = ["client", "http1"] }
+http-body-util = "0.1"
 
 [dev-dependencies]
 #  for the gate bound's real-clock test.
 tokio = { version = "1", features = ["test-util"] }
+
+# LB3 has not landed yet, so these deps are declared but not referenced in code;
+# machete would flag them as unused until then.
+[package.metadata.cargo-machete]
+# used by LB3 (engine/openai_child/stream.rs); remove from this list when LB3 lands
+ignored = ["serde_json", "hyper", "http-body-util"]
