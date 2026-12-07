@@ -1,0 +1,245 @@
+//! The stop ladder of the process supervisor (plan §6 P1): optional QUIT
+//! (Basalt reads it on stdin; the HTTP child has none), then TERM to the
+//! process group, then KILL to the group, each bounded by
+//! `bounds::QUIT_S`/`TERM_S`/`KILL_S`; the answer is how the engine ended -
+//! exited, killed, or still running (`EngineStuck`). The tests run the
+//! scripted shell children under `tests/process_p1/`, never a real engine.
+//!
+//! Python: `ProcessEngine.close` (`serve/engine/process.py` L2185-2233).
+
+// A test may expect: the children it starts are its own scripted shells,
+// and a child that will not start is a bug in the test, not a case to
+// answer for.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use flowtilla_engine::bounds;
+use flowtilla_engine::process::spawn::{spawn, SpawnRequest, Stdin};
+use flowtilla_engine::process::stop::{stop, StopBounds, StopOutcome};
+use flowtilla_engine::process::tree::read_tree;
+
+/// The scratch root: `logs/tmp/process_p1` (the task rule: no /tmp, no
+/// /dev/null; `logs/` is git-ignored).
+fn scratch_dir(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../logs/tmp/process_p1")
+        .join(name);
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("the scratch dir creates under logs/tmp");
+    dir
+}
+
+/// The absolute path of a test child script under `tests/process_p1/`.
+/// Tests start ONLY these scripts, never a real engine (plan §6 P1).
+fn script(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/process_p1")
+        .join(name)
+}
+
+/// True when the process `pid` is gone: /proc has no entry for it.
+fn gone(pid: u32) -> bool {
+    !Path::new(&format!("/proc/{pid}")).exists()
+}
+
+/// Polls `cond` every 20 ms up to `bound`: every wait has a bound (plan
+/// §7.5), and a test's waits are no exception.
+fn wait_until(cond: impl Fn() -> bool, bound: Duration) -> bool {
+    let deadline = Instant::now() + bound;
+    loop {
+        if cond() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The ladder's production bounds are the engine's: `QUIT_S` / `TERM_S` /
+/// `KILL_S` (`bounds.rs`, the single source), each 20 s - the close ladder of
+/// `process.py` L2185-2233.
+#[test]
+fn the_stop_bounds_are_the_engine_bounds() {
+    let bounds = StopBounds::from_bounds();
+    assert_eq!(bounds.quit, Some(Duration::from_secs(bounds::QUIT_S)));
+    assert_eq!(bounds.term, Duration::from_secs(bounds::TERM_S));
+    assert_eq!(bounds.kill, Duration::from_secs(bounds::KILL_S));
+}
+
+/// The ignore-TERM child (plan §6 P1's test list): TERM is ignored, so the
+/// ladder ends it with KILL, within `TERM_S` + `KILL_S`. The real bounds run
+/// here: the child ignores TERM for the whole `TERM_S` wait, then KILL ends
+/// it at once.
+#[test]
+fn term_ignoring_is_killed_by_kill_within_the_bounds() {
+    let dir = scratch_dir("stop_ignore");
+    let ready = dir.join("ready");
+    let req = SpawnRequest::new(
+        vec![
+            script("ignore_term.sh").to_string_lossy().into_owned(),
+            ready.to_string_lossy().into_owned(),
+        ],
+        dir.join("logs"),
+        "replica-0",
+    );
+    let mut child = spawn(&req).expect("the TERM-ignoring child spawns");
+    let pid = child.pid();
+
+    // The trap is installed before the ready marker is written: stopping
+    // only after it keeps TERM from racing the trap's installation.
+    assert!(
+        wait_until(|| ready.exists(), Duration::from_secs(10)),
+        "the child installs its TERM trap"
+    );
+
+    let started = Instant::now();
+    let outcome = stop(&mut child, &StopBounds::from_bounds()).expect("the stop ladder runs");
+    let elapsed = started.elapsed();
+
+    match outcome {
+        StopOutcome::Killed { status } => {
+            assert_eq!(status.signal, Some(9), "KILL ended it: {status:?}");
+        }
+        StopOutcome::Exited { status } => {
+            panic!("the TERM-ignoring child must be killed, not exited: {status:?}");
+        }
+        StopOutcome::Stuck { pid } => {
+            panic!("the TERM-ignoring child must be killed, not stuck: pid {pid}");
+        }
+    }
+    assert!(
+        elapsed <= Duration::from_secs(bounds::TERM_S + bounds::KILL_S) + Duration::from_secs(5),
+        "the ladder is bounded by TERM_S + KILL_S: took {elapsed:?}"
+    );
+    assert!(wait_until(|| gone(pid), Duration::from_secs(10)), "the child is gone");
+
+    // Every child a test starts is ended by the test: the final pid-tree
+    // read holds the root and nothing else.
+    let tree = read_tree(pid).expect("the tree reads");
+    assert_eq!(tree, vec![pid], "the child left no descendants: {tree:?}");
+}
+
+/// The QUIT rung (Basalt's stdin QUIT, `docs/design.md` §5.2): the ladder
+/// writes `QUIT\n`, closes stdin - "the engine must see EOF before
+/// shutdown" (`process.py` L2201-2203) - and the engine ends cleanly within
+/// the QUIT bound, without TERM ever being sent.
+#[test]
+fn quit_on_stdin_ends_the_engine_cleanly() {
+    let dir = scratch_dir("stop_quit");
+    let mut req = SpawnRequest::new(
+        vec![script("stdin_quit.sh").to_string_lossy().into_owned()],
+        dir.join("logs"),
+        "replica-0",
+    );
+    req.stdin = Stdin::Piped;
+    let mut child = spawn(&req).expect("the QUIT-reading child spawns");
+    let pid = child.pid();
+    assert!(
+        child.stdin_mut().is_some(),
+        "a piped child hands its stdin to the caller"
+    );
+
+    let quit_bound = StopBounds {
+        quit: Some(Duration::from_secs(10)),
+        term: Duration::from_secs(5),
+        kill: Duration::from_secs(5),
+    };
+    let started = Instant::now();
+    let outcome = stop(&mut child, &quit_bound).expect("the stop ladder runs");
+    let elapsed = started.elapsed();
+
+    assert!(
+        matches!(outcome, StopOutcome::Exited { status } if status.code == Some(0)),
+        "QUIT ends the engine cleanly: {outcome:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(10),
+        "the QUIT rung answered within its bound: {elapsed:?}"
+    );
+    assert!(
+        child.stdin_mut().is_none(),
+        "the QUIT rung closed stdin: the engine saw its EOF"
+    );
+    let log = fs::read_to_string(child.log_path()).expect("the log is readable");
+    assert!(
+        log.contains("quitting"),
+        "the engine answered the QUIT in its log: {log}"
+    );
+    assert!(wait_until(|| gone(pid), Duration::from_secs(10)), "the child is gone");
+
+    let tree = read_tree(pid).expect("the tree reads");
+    assert_eq!(tree, vec![pid], "the child left no descendants: {tree:?}");
+}
+
+/// A child that already ended answers its status at once: the ladder
+/// signals nothing (Python: `close` on an ended engine, `process.py`
+/// L2199's `poll()` check).
+#[test]
+fn an_already_ended_child_answers_its_status() {
+    let dir = scratch_dir("stop_ended");
+    let req = SpawnRequest::new(
+        vec![script("early_exit.sh").to_string_lossy().into_owned(), "5".to_string()],
+        dir.join("logs"),
+        "replica-0",
+    );
+    let mut child = spawn(&req).expect("the child spawns");
+    let pid = child.pid();
+    child
+        .wait_bounded(Duration::from_secs(10))
+        .expect("the wait is bounded")
+        .expect("the child exits early");
+
+    let ladder = StopBounds {
+        quit: Some(Duration::from_secs(5)),
+        term: Duration::from_secs(5),
+        kill: Duration::from_secs(5),
+    };
+    let outcome = stop(&mut child, &ladder).expect("the stop ladder runs");
+    assert!(
+        matches!(outcome, StopOutcome::Exited { status } if status.code == Some(5)),
+        "the ended child's status is the answer: {outcome:?}"
+    );
+    let tree = read_tree(pid).expect("the tree reads");
+    assert_eq!(tree, vec![pid], "the child left no descendants: {tree:?}");
+}
+
+/// The HTTP child's ladder has no QUIT rung to wait on: with a null stdin
+/// the QUIT step is skipped at once (there is nothing to write), so TERM
+/// ends the child within the TERM bound, not the QUIT bound (the generic
+/// child has no stdin, plan §6 P1; Python: the QUIT write's failure falls
+/// to `terminate()`, `process.py` L2205-2206).
+#[test]
+fn the_http_child_ladder_skips_the_quit_rung_at_once() {
+    let dir = scratch_dir("stop_noquit");
+    let req = SpawnRequest::new(
+        vec![script("sleeper.sh").to_string_lossy().into_owned()],
+        dir.join("logs"),
+        "replica-0",
+    );
+    let mut child = spawn(&req).expect("the child spawns");
+    let pid = child.pid();
+    let ladder = StopBounds {
+        quit: Some(Duration::from_secs(10)),
+        term: Duration::from_secs(5),
+        kill: Duration::from_secs(5),
+    };
+    let started = Instant::now();
+    let outcome = stop(&mut child, &ladder).expect("the stop ladder runs");
+    let elapsed = started.elapsed();
+    assert!(
+        matches!(outcome, StopOutcome::Exited { .. }),
+        "TERM ends the child: {outcome:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(10),
+        "the QUIT step was skipped, not waited out: {elapsed:?}"
+    );
+    assert!(wait_until(|| gone(pid), Duration::from_secs(10)), "the child is gone");
+    let tree = read_tree(pid).expect("the tree reads");
+    assert_eq!(tree, vec![pid], "the child left no descendants: {tree:?}");
+}

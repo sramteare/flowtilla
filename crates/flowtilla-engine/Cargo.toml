@@ -23,6 +23,13 @@ hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 http-body-util = "0.1"
 bytes = "1"
+# The process supervisor's group signals (plan §6 P1): safe wrappers for
+# kill(2) on a process group, no unsafe in this crate. Accepted by the
+# integrator 2026-12-07; it is in the local registry and builds offline.
+rustix = { version = "1.1", default-features = false, features = [
+  "std",
+  "process",
+] }
 
 [dev-dependencies]
 #  for the gate bound's real-clock test.
