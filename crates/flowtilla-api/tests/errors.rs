@@ -6,10 +6,21 @@
 #![allow(clippy::doc_markdown, clippy::expect_used, clippy::unwrap_used)]
 
 use flowtilla_api::errors::{engine_status_and_body, status_and_body};
-use flowtilla_engine::outcome::EngineError;
+use flowtilla_engine::outcome::{EngineError, ShortCard};
 use flowtilla_router::core::types::Outcome;
 
 const HINT: &str = "; the next request restarts it";
+
+/// One card whose free VRAM fell short of the parked state, with who holds it
+/// (`Service._wake_vram_check`'s `short` entry and `vram.holders`).
+fn short_card(gpu: u32, need_mib: u64, free_mib: u64, holders: &[&str]) -> ShortCard {
+    ShortCard {
+        card: gpu,
+        need_mib,
+        free_mib,
+        holders: holders.iter().map(|h| (*h).to_string()).collect(),
+    }
+}
 
 fn died(message: &str) -> Outcome {
     Outcome::EngineDied {
@@ -150,19 +161,37 @@ fn engine_rows() -> Vec<EngineRow> {
                    \"the engine (pid 4321) is still releasing GPU/RAM; retry unloading after it exits\"}}",
         },
         EngineRow {
-            // Python: adapted: tests/test_sleep.py::IdleSleep::test_a_wake_into_a_card_someone_else_filled_names_the_holder_and_leaves_it_asleep
-            // (503; `serve/service.py:798-800` raises the wake refusal as `GpuBusy` with "the model
-            // cannot wake: " in front of it; the inner wording is the crate's own `Display`).
+            // Python: tests/test_sleep.py::IdleSleep::test_a_wake_into_a_card_someone_else_filled_names_the_holder_and_leaves_it_asleep
+            // (503, and the body names the holder and `GPU 0 needs 30000 MiB and has 1000 MiB
+            // free`); `serve/service.py:798-800` raises the refusal as `GpuBusy` with "the model
+            // cannot wake: " in front of the reason `Service._wake_vram_check` built
+            // (`serve/service.py:814-832`), which is the engine's own `Display` text.
             name: "WakeBlocked",
             error: EngineError::WakeBlocked {
-                card: 0,
-                need_mib: 30000,
-                free_mib: 1000,
+                short: vec![short_card(0, 30000, 1000, &["pid 7 (some-program) 25.0 GiB on GPU 0"])],
             },
             status: 503,
             body: "{\"error\": {\"type\": \"server_error\", \"message\": \
-                   \"the model cannot wake: the cards are held by another program: \
-                   card 0 needs 30000 MiB free, 1000 MiB free\"}}",
+                   \"the model cannot wake: GPU 0 needs 30000 MiB and has 1000 MiB free; \
+                   held by pid 7 (some-program) 25.0 GiB on GPU 0 \
+                   - the model stays asleep until that is free\"}}",
+        },
+        EngineRow {
+            // Python: adapted: the same refusal of `service.py:814-832` when two cards are short:
+            // every short card is named, and one `held by` clause names every holder.
+            name: "WakeBlocked (two short cards)",
+            error: EngineError::WakeBlocked {
+                short: vec![
+                    short_card(0, 30000, 1000, &["pid 7 (some-program) 25.0 GiB on GPU 0"]),
+                    short_card(1, 20000, 500, &["pid 9 (seedvr2) 24.0 GiB on GPU 1"]),
+                ],
+            },
+            status: 503,
+            body: "{\"error\": {\"type\": \"server_error\", \"message\": \
+                   \"the model cannot wake: GPU 0 needs 30000 MiB and has 1000 MiB free; \
+                   GPU 1 needs 20000 MiB and has 500 MiB free; \
+                   held by pid 7 (some-program) 25.0 GiB on GPU 0, pid 9 (seedvr2) 24.0 GiB on GPU 1 \
+                   - the model stays asleep until that is free\"}}",
         },
         EngineRow {
             // Python: adapted: tests/test_sleep_control.py::SleepControl::test_ram_unsupported_and_dead_engine_are_not_success
@@ -242,14 +271,23 @@ fn only_a_death_promises_a_restart() {
         EngineError::Stuck { pid: 7 },
         EngineError::Busy,
         EngineError::WakeBlocked {
-            card: 1,
-            need_mib: 10,
-            free_mib: 1,
+            short: vec![short_card(1, 10, 1, &[])],
         },
     ] {
         let (_, body) = engine_status_and_body(&error);
         assert!(!body.contains("restarts it"), "{error:?}: {body}");
     }
+    // Python: `service.py:829-830` adds the `held by` clause only when it read a
+    // holder, so a refusal that names none says nothing about who holds the card.
+    let (_, body) = engine_status_and_body(&EngineError::WakeBlocked {
+        short: vec![short_card(1, 10, 1, &[])],
+    });
+    assert_eq!(
+        body,
+        "{\"error\": {\"type\": \"server_error\", \"message\": \
+         \"the model cannot wake: GPU 1 needs 10 MiB and has 1 MiB free \
+         - the model stays asleep until that is free\"}}"
+    );
     let (_, body) = status_and_body(&Outcome::EngineStuck {
         message: "cannot be ended".to_string(),
     });
