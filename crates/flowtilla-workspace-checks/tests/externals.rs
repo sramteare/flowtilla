@@ -6,8 +6,10 @@
 //! - `nvml-wrapper` (the NVML FFI) may be depended on only by `flowtilla-hw`;
 //! - `nix`/`libc` (process control) may be depended on only by
 //!   `flowtilla-engine`, which owns the launch/health/readiness adapters;
-//! - `axum`/`hyper`/`reqwest` (HTTP) may NOT be depended on by `flowtilla-router`
-//!   at all — the router has no HTTP (plan §3); HTTP lives in `flowtilla-server`.
+//! - the HTTP/transport stack (axum, hyper, hyper-util, tower, tower-http,
+//!   http, http-body, h2, reqwest, ureq, isahc, surf, warp, actix-web, tonic)
+//!   may NOT be depended on by `flowtilla-router` at all — the router has no
+//!   HTTP (plan §3); HTTP lives in `flowtilla-server`.
 //!
 //! Reads `cargo metadata --format-version 1 --no-deps`, or the JSON file at
 //! `$FLOWTILLA_DEPS_METADATA` when that env var is set (used to prove this test
@@ -45,8 +47,28 @@ const SINGLE_OWNER: &[(&str, &str)] = &[
     ("libc", "flowtilla-engine"),
 ];
 
-/// External crates a given crate may never depend on.
-const FORBIDDEN: &[(&str, &[&str])] = &[("flowtilla-router", &["axum", "hyper", "reqwest"])];
+/// External crates a given crate may never depend on. The router has no HTTP at
+/// all (plan §3), so the whole HTTP/transport stack is off-limits to it.
+const FORBIDDEN: &[(&str, &[&str])] = &[(
+    "flowtilla-router",
+    &[
+        "axum",
+        "hyper",
+        "hyper-util",
+        "reqwest",
+        "tower",
+        "tower-http",
+        "http",
+        "http-body",
+        "h2",
+        "ureq",
+        "isahc",
+        "surf",
+        "warp",
+        "actix-web",
+        "tonic",
+    ],
+)];
 
 /// Checks each `(package, its direct dependency names)` pair against the rules.
 /// Returns human-readable violations, sorted; empty means allowed.
@@ -167,6 +189,17 @@ fn http_crate_in_router_fails() {
     assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
     assert!(
         violations[0].contains("flowtilla-router") && violations[0].contains("axum"),
+        "{violations:?}"
+    );
+}
+
+#[test]
+fn tower_http_in_router_fails() {
+    let packages = vec![("flowtilla-router".to_string(), vec!["tower-http".to_string()])];
+    let violations = confined_violations(&packages);
+    assert_eq!(violations.len(), 1, "unexpected violations: {violations:?}");
+    assert!(
+        violations[0].contains("flowtilla-router") && violations[0].contains("tower-http"),
         "{violations:?}"
     );
 }

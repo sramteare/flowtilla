@@ -77,28 +77,15 @@ step_deps() {
 
 step_cycles() {
   require cargo "rustup: https://rustup.rs" || return 1
+  require cargo-nextest "cargo install cargo-nextest --locked" || return 1
   require cargo-modules "cargo install cargo-modules" || return 1
-  # Module-cycle gate (plan §7.11): every crate under crates/ named flowtilla-*
-  # must have an acyclic internal module graph. --acyclic exits non-zero on a
-  # cycle; the --no-* filters keep only module nodes and their `use` edges so
-  # derive-generated items (e.g. serde `deserialize`) are not counted as cycles
-  # and a real module<->module `use` cycle still fails. --layout none keeps the
-  # log to the verdict (the graph is not rendered, so graphviz is not needed).
-  local rc=0 dir crate
-  shopt -s nullglob
-  for dir in "$ROOT"/crates/flowtilla-*; do
-    [ -f "$dir/Cargo.toml" ] || continue
-    crate="$(basename "$dir")"
-    echo "--- cycle check $crate"
-    if ! timeout 120 cargo modules dependencies \
-      --package "$crate" --lib --acyclic --layout none \
-      --no-externs --no-fns --no-types --no-traits; then
-      echo "FAIL: module cycle in crate '$crate' (see the 'circular dependency' error above)"
-      rc=1
-    fi
-  done
-  shopt -u nullglob
-  return $rc
+  # Module-cycle gate (plan §7.11). The check lives in tests/cycles.rs: it maps
+  # cargo-modules `uses` edges module->module and runs a Tarjan SCC (a cycle of
+  # 2+ modules fails, naming them). It does NOT use `cargo modules --acyclic`
+  # (that checks the item graph and ignores the --no-* filters, giving both false
+  # cycles like S <-> S::new and missed real module cycles). See docs/checks.md.
+  unset FLOWTILLA_DEPS_METADATA FLOWTILLA_CYCLE_MANIFEST FLOWTILLA_CYCLE_NAME
+  timeout 300 cargo nextest run -p flowtilla-workspace-checks --test cycles
 }
 
 step_machete() {

@@ -1,11 +1,12 @@
-//! Shared helpers for the integration tests that drive cargo-modules
-//! (`tests/cycles.rs`, `tests/layers.rs`). Kept in a subdirectory file and
-//! pulled in with `#[path]` so the two tests do not duplicate it (the `dup`
-//! step fails on a 12-line clone, and a subdirectory file is not a cargo test
+//! Shared helpers for the integration tests that drive cargo-modules and scan
+//! source text (`tests/cycles.rs`, `tests/layers.rs`). Kept in a subdirectory
+//! file and pulled in with `#[path]` so the tests do not duplicate it (the `dup`
+//! step fails on a 12-line clone; a subdirectory file is not a cargo test
 //! target, so an unused helper here cannot trip `-D warnings`).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -26,4 +27,449 @@ pub fn assert_cargo_modules_present() {
         "cargo-modules is not installed; install it with `cargo install cargo-modules`.\ncargo output:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+/// The crate root node id from the DOT (the node annotated `// "crate" node`).
+pub fn crate_root_node(dot: &str) -> String {
+    for line in dot.lines() {
+        if line.contains("// \"crate\" node") {
+            if let Some(id) = quoted_fields(line).into_iter().next() {
+                return id;
+            }
+        }
+    }
+    panic!("no `crate` node found in cargo-modules DOT output");
+}
+
+/// The set of module node ids as crate-relative paths (`"crate"` for the root,
+/// `"core"`, `"core::types"`, ...). Node ids are the ones annotated `// "mod"
+/// node` plus the crate node.
+pub fn module_set(dot: &str, root: &str) -> BTreeSet<String> {
+    let mut set = BTreeSet::new();
+    set.insert("crate".to_string());
+    for line in dot.lines() {
+        if !line.contains("// \"mod\" node") {
+            continue;
+        }
+        if let Some(id) = quoted_fields(line).into_iter().next() {
+            set.insert(rel_path(&id, root));
+        }
+    }
+    set
+}
+
+/// A parsed edge: two node ids and the label (`"uses"`, `"owns"`, ...).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Edge {
+    pub from: String,
+    pub to: String,
+    pub label: String,
+}
+
+/// Parse every edge line (a line containing `->`) out of the DOT. Fails (names
+/// the line) on a `->` line it cannot parse, so a cargo-modules format change
+/// fails loudly instead of silently yielding no edges.
+pub fn parse_edges(dot: &str) -> Result<Vec<Edge>, String> {
+    let mut edges = Vec::new();
+    for line in dot.lines() {
+        if !line.contains("->") {
+            continue;
+        }
+        let fields = quoted_fields(line);
+        let label = edge_label(line).ok_or_else(|| format!("edge line has no label=\"..\": {line}"))?;
+        if fields.len() < 2 {
+            return Err(format!("edge line has fewer than two quoted nodes: {line}"));
+        }
+        edges.push(Edge {
+            from: fields[0].clone(),
+            to: fields[1].clone(),
+            label: label.to_string(),
+        });
+    }
+    Ok(edges)
+}
+
+/// `crate::core::state` -> `core::state`; the crate root -> `crate`.
+pub fn rel_path(node: &str, root: &str) -> String {
+    if node == root {
+        "crate".to_string()
+    } else if let Some(rest) = node.strip_prefix(&format!("{root}::")) {
+        rest.to_string()
+    } else {
+        node.to_string()
+    }
+}
+
+/// The module containing a node id: a module node maps to itself, an item node
+/// maps to the deepest module that is a prefix of it.
+pub fn containing_module(node: &str, root: &str, modules: &BTreeSet<String>) -> String {
+    let rel = rel_path(node, root);
+    if modules.contains(&rel) {
+        return rel;
+    }
+    let mut parts: Vec<&str> = rel.split("::").collect();
+    while parts.len() > 1 {
+        parts.pop();
+        let candidate = parts.join("::");
+        if modules.contains(&candidate) {
+            return candidate;
+        }
+    }
+    "crate".to_string()
+}
+
+/// The crate-relative edges of one label, with each endpoint mapped to the
+/// module that contains it (self-edges kept; callers drop them if needed).
+pub fn module_edges(edges: &[Edge], label: &str, root: &str, modules: &BTreeSet<String>) -> Vec<(String, String)> {
+    edges
+        .iter()
+        .filter(|e| e.label == label)
+        .map(|e| {
+            (
+                containing_module(&e.from, root, modules),
+                containing_module(&e.to, root, modules),
+            )
+        })
+        .collect()
+}
+
+/// Cycles (SCCs of two or more modules) in a directed module graph. Self-edges
+/// are ignored. Returns each cycle as a sorted list of module names.
+#[must_use]
+pub fn graph_cycles(edges: &[(String, String)]) -> Vec<Vec<String>> {
+    let mut nodes: BTreeSet<&str> = BTreeSet::new();
+    for (from, to) in edges {
+        nodes.insert(from);
+        nodes.insert(to);
+    }
+    let names: Vec<&str> = nodes.into_iter().collect();
+    let index_of: BTreeMap<&str, usize> = names.iter().enumerate().map(|(i, n)| (*n, i)).collect();
+    let n = names.len();
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (from, to) in edges {
+        if from == to {
+            continue;
+        }
+        adj[index_of[from.as_str()]].push(index_of[to.as_str()]);
+    }
+    tarjan_scc(n, &adj)
+        .into_iter()
+        .filter(|scc| scc.len() >= 2)
+        .map(|scc| {
+            let mut names_in = scc.iter().map(|&i| names[i].to_string()).collect::<Vec<_>>();
+            names_in.sort();
+            names_in
+        })
+        .collect()
+}
+
+/// Tarjan's strongly-connected-components algorithm (iterative) over an
+/// index-based adjacency list, returning each component as a list of node
+/// indices.
+fn tarjan_scc(n: usize, adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    let mut index = vec![usize::MAX; n];
+    let mut low = vec![0usize; n];
+    let mut on_stack = vec![false; n];
+    let mut stack: Vec<usize> = Vec::new();
+    let mut next_neighbour = vec![0usize; n];
+    let mut counter = 0usize;
+    let mut sccs = Vec::new();
+
+    for start in 0..n {
+        if index[start] != usize::MAX {
+            continue;
+        }
+        let mut work: Vec<usize> = vec![start];
+        index[start] = counter;
+        low[start] = counter;
+        counter += 1;
+        stack.push(start);
+        on_stack[start] = true;
+
+        while let Some(&v) = work.last() {
+            let neighbours = &adj[v];
+            let mut descended = false;
+            while next_neighbour[v] < neighbours.len() {
+                let w = neighbours[next_neighbour[v]];
+                next_neighbour[v] += 1;
+                if index[w] == usize::MAX {
+                    index[w] = counter;
+                    low[w] = counter;
+                    counter += 1;
+                    stack.push(w);
+                    on_stack[w] = true;
+                    work.push(w);
+                    descended = true;
+                    break;
+                } else if on_stack[w] {
+                    low[v] = low[v].min(index[w]);
+                }
+            }
+            if descended {
+                continue;
+            }
+            work.pop();
+            if let Some(&parent) = work.last() {
+                low[parent] = low[parent].min(low[v]);
+            }
+            if low[v] == index[v] {
+                let mut component = Vec::new();
+                while let Some(w) = stack.pop() {
+                    on_stack[w] = false;
+                    component.push(w);
+                    if w == v {
+                        break;
+                    }
+                }
+                sccs.push(component);
+            }
+        }
+    }
+    sccs
+}
+
+/// The first two double-quoted fields of a line, in order.
+pub fn quoted_fields(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '"' {
+            continue;
+        }
+        let mut field = String::new();
+        for c in chars.by_ref() {
+            if c == '"' {
+                break;
+            }
+            field.push(c);
+        }
+        out.push(field);
+        if out.len() == 2 {
+            break;
+        }
+    }
+    out
+}
+
+/// The `label=".."` value on an edge line, if present.
+fn edge_label(line: &str) -> Option<&str> {
+    let after = line.split_once("label=\"")?.1;
+    after.split('"').next()
+}
+
+// ---------------------------------------------------------- text scanning ----
+
+/// Remove `//` and `/* */` comments (block comments may nest) and string and
+/// raw-string literals, so a `crate::foo` path inside a comment or string is not
+/// counted as a reference.
+#[must_use]
+pub fn strip_comments_and_strings(src: &str) -> String {
+    let chars: Vec<char> = src.chars().collect();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0usize;
+    let mut prev_ident = false;
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    while i < chars.len() {
+        let c = chars[i];
+        let next = chars.get(i + 1).copied();
+        if c == '/' && next == Some('/') {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+            prev_ident = false;
+            continue;
+        }
+        if c == '/' && next == Some('*') {
+            i += 2;
+            let mut depth = 1usize;
+            while i < chars.len() && depth > 0 {
+                if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
+                    depth += 1;
+                    i += 2;
+                } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            prev_ident = false;
+            continue;
+        }
+        if c == 'r' && !prev_ident && looks_like_raw_string_start(&chars, i) {
+            i = skip_raw_string(&chars, i);
+            prev_ident = false;
+            continue;
+        }
+        if c == '"' {
+            i += 1;
+            while i < chars.len() {
+                if chars[i] == '\\' {
+                    i += 2;
+                } else if chars[i] == '"' {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            prev_ident = false;
+            continue;
+        }
+        out.push(c);
+        prev_ident = is_ident(c);
+        i += 1;
+    }
+    out
+}
+
+fn looks_like_raw_string_start(chars: &[char], mut i: usize) -> bool {
+    i += 1; // past 'r'
+    while chars.get(i) == Some(&'#') {
+        i += 1;
+    }
+    chars.get(i) == Some(&'"')
+}
+
+fn skip_raw_string(chars: &[char], mut i: usize) -> usize {
+    i += 1; // past 'r'
+    let mut hashes = 0usize;
+    while chars.get(i) == Some(&'#') {
+        hashes += 1;
+        i += 1;
+    }
+    i += 1; // past opening '"'
+            // Read until '"' followed by `hashes` '#'.
+    while i < chars.len() {
+        if chars[i] == '"' {
+            let mut j = i + 1;
+            let mut k = 0;
+            while k < hashes && chars.get(j) == Some(&'#') {
+                j += 1;
+                k += 1;
+            }
+            if k == hashes {
+                return j;
+            }
+        }
+        i += 1;
+    }
+    i
+}
+
+/// The parent of a crate-relative module path (`"crate"` has no parent;
+/// `"core::state"` -> `Some("core")`; `"driver"` -> `Some("crate")`).
+#[must_use]
+pub fn parent_module(module: &str) -> Option<String> {
+    match module.rfind("::") {
+        Some(pos) => Some(module[..pos].to_string()),
+        None => {
+            if module == "crate" {
+                None
+            } else {
+                Some("crate".to_string())
+            }
+        }
+    }
+}
+
+/// Modules referenced by `crate::...` and `super::...` paths in `src` (already
+/// comment/string-stripped), from within `current`, mapped to the deepest known
+/// module prefix, excluding `current` itself.
+#[must_use]
+pub fn referenced_modules(stripped: &str, current: &str, modules: &BTreeSet<String>) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    for (kind, rest) in path_tokens(stripped) {
+        let mut segments: Vec<String> = Vec::new();
+        match kind {
+            PathKind::Crate => {}
+            PathKind::Super => {
+                if let Some(parent) = parent_module(current) {
+                    if parent != "crate" {
+                        segments.extend(parent.split("::").map(str::to_string));
+                    }
+                }
+            }
+        }
+        segments.extend(rest.iter().cloned());
+        // Longest known-module prefix wins.
+        let mut best: Option<String> = None;
+        let mut acc: Vec<String> = Vec::new();
+        for seg in &segments {
+            acc.push(seg.clone());
+            let candidate = acc.join("::");
+            if modules.contains(&candidate) {
+                best = Some(candidate);
+            }
+        }
+        if let Some(module) = best {
+            if module != current {
+                found.insert(module);
+            }
+        }
+    }
+    found
+}
+
+#[derive(Clone, Copy)]
+enum PathKind {
+    Crate,
+    Super,
+}
+
+/// Emit `(kind, trailing `::`-separated idents)` for each `crate::a::b` or
+/// `super::a::b` path token (the `crate`/`super` keyword must be a standalone
+/// word, not a suffix of an identifier).
+fn path_tokens(stripped: &str) -> Vec<(PathKind, Vec<String>)> {
+    let mut out = Vec::new();
+    let chars: Vec<char> = stripped.chars().collect();
+    let mut i = 0usize;
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    while i < chars.len() {
+        let word_start = i;
+        while i < chars.len() && is_ident(chars[i]) {
+            i += 1;
+        }
+        if i == word_start {
+            i += 1;
+            continue;
+        }
+        let word: String = chars[word_start..i].iter().collect();
+        // Must be preceded by a non-identifier char.
+        let preceded_ok = word_start == 0 || !is_ident(chars[word_start - 1]);
+        if preceded_ok
+            && (word == "crate" || word == "super")
+            && chars.get(i) == Some(&':')
+            && chars.get(i + 1) == Some(&':')
+        {
+            let mut j = i + 2;
+            let mut idents = Vec::new();
+            loop {
+                let s = j;
+                while j < chars.len() && is_ident(chars[j]) {
+                    j += 1;
+                }
+                if j == s {
+                    break;
+                }
+                idents.push(chars[s..j].iter().collect::<String>());
+                if chars.get(j) == Some(&':') && chars.get(j + 1) == Some(&':') {
+                    j += 2;
+                } else {
+                    break;
+                }
+            }
+            if !idents.is_empty() {
+                out.push((
+                    if word == "crate" {
+                        PathKind::Crate
+                    } else {
+                        PathKind::Super
+                    },
+                    idents,
+                ));
+            }
+        }
+    }
+    out
 }

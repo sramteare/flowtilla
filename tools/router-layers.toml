@@ -16,8 +16,12 @@
 # yet; a task that needs such an edge edits this list in its reviewed patch.
 #
 # No module may `use` an HTTP crate; that is a crate-dependency rule enforced by
-# tests/externals.rs (axum/hyper/reqwest may not be a flowtilla-router
+# tests/externals.rs (axum/hyper/tower/http/... may not be a flowtilla-router
 # dependency at all), not by this intra-crate table.
+#
+# There is intentionally no "crate" key: the crate root (lib.rs) is the
+# composition root — it only declares `pub mod` children — and tests/layers.rs
+# does not constrain edges out of it.
 
 [layers]
 # core (and its submodules) may use other core modules and the bounds.
