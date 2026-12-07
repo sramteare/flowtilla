@@ -1252,3 +1252,169 @@ fn slot_rows(driver: &mut Driver) -> Vec<flowtilla_router::core::types::SlotTarg
         })
         .unwrap_or_default()
 }
+
+// ------------------------------------------------- two olds, one swap (S1) ----
+
+/// A model with one engine per card SET named here (the review probe's `model_on`):
+/// the engine's own cards are the set, which is what S6's conflict read and S5's
+/// olds list use for a model with no placements of its own.
+fn model_on(driver: &mut Driver, name: &str, card_sets: &[&[Card]]) -> (ModelId, Vec<ReplicaId>) {
+    let model = driver.core_mut().next_model();
+    let replicas: Vec<ReplicaId> = card_sets
+        .iter()
+        .map(|cards| {
+            cold_replica(
+                driver.core_mut(),
+                model,
+                Some(cards.iter().copied().collect::<BTreeSet<Card>>()),
+            )
+        })
+        .collect();
+    registered_model(driver.core_mut(), name, model, replicas.clone(), Vec::new());
+    if replicas.len() > 1 {
+        driver.core_mut().models.get_mut(&model).expect("the model").pool = true;
+    }
+    (model, replicas)
+}
+
+/// Answer the ops the core has started, one at a time, until `turn` is granted or
+/// the script runs out (the review probe's `drive`): a park is answered parked
+/// (S7), a load loaded and every other ending done. The `(kind, replica)` of each
+/// op answered, in order.
+fn drive_until_granted(driver: &mut Driver, turn: TurnId, limit: usize) -> Vec<(OpKind, ReplicaId)> {
+    let mut log = Vec::new();
+    for _ in 0..limit {
+        if granted(driver, turn) {
+            break;
+        }
+        let Some((op, kind, replica)) = pending_op(driver, 0) else {
+            break;
+        };
+        log.push((kind, replica));
+        let result = match kind {
+            OpKind::Load => Ok(OpResult::Loaded { measured_mib: None }),
+            OpKind::Park => Ok(OpResult::Parked { held_mib: 1000 }),
+            OpKind::Unload | OpKind::Evict | OpKind::Sleep | OpKind::Wake | OpKind::WakeFromSleep => Ok(OpResult::Done),
+        };
+        driver.complete_op(op, result);
+        driver.assert_invariants();
+    }
+    log
+}
+
+/// The review's HIGH (logs/probe_review_ds.rs `probe_two_olds_cache_on`): with the
+/// model cache on and TWO olds, the swap parks them one at a time (S1 step 5,
+/// `serve/router.py` L1478-1488) and starts the new model's load only when every
+/// one of them is out (L1489-1491). An old that has left `residents` is out of the
+/// swap's olds: left in the record, `out_old` names the first one on every pass, so
+/// the second never leaves `residents`, `next_old` keeps picking it (a `Parked`
+/// replica counts as up for `next_loaded`) and `pool::next_up` has no replica left
+/// to end - no op opens, nothing is in flight and the swap wedges `Unloading` while
+/// the new model waits for its queue deadline.
+#[test]
+fn two_olds_are_parked_in_turn_before_the_new_model_loads() {
+    let mut driver = Driver::new(Config {
+        cache_mib: 40 * 1024,
+        co_resident: true,
+        ..Config::default()
+    });
+    let (a, a_replicas) = model_on(&mut driver, "A", &[&[0]]);
+    let (b, b_replicas) = model_on(&mut driver, "B", &[&[1]]);
+    let (c, c_replicas) = model_on(&mut driver, "C", &[&[0, 1]]);
+    let first = chat(&mut driver, a, None, "chat\nA");
+    driver.step(Event::Leave(first));
+    let second = chat(&mut driver, b, None, "chat\nB");
+    driver.step(Event::Leave(second));
+    assert_eq!(driver.core().residents, vec![a, b], "both olds stand (T4)");
+
+    let turn = join_generation(&mut driver, c, None, "chat\nC");
+    let log = drive_until_granted(&mut driver, turn, 24);
+
+    assert_eq!(
+        log,
+        vec![
+            (OpKind::Park, a_replicas[0]),
+            (OpKind::Park, b_replicas[0]),
+            (OpKind::Load, c_replicas[0]),
+        ],
+        "S1 step 5 parks both olds before S1 step 7 loads the new model"
+    );
+    assert!(granted(&driver, turn), "C serves the request that made it load");
+    assert_eq!(driver.core().residents, vec![c], "both olds left `residents`");
+    assert!(driver.core().swap.is_none(), "the swap is finished");
+    driver.assert_invariants();
+}
+
+/// The review's HIGH with a pool old (logs/probe_review_ds.rs
+/// `probe_two_olds_cache_on_with_pool_old`): P1 makes an old every one of its
+/// replicas, so a pool's old is parked replica by replica and leaves `residents`
+/// only when the last of them is out. The stale first old must not shadow it.
+#[test]
+fn a_pool_old_is_parked_on_every_replica_before_the_next_old_leaves() {
+    let mut driver = Driver::new(Config {
+        cache_mib: 40 * 1024,
+        co_resident: true,
+        ..Config::default()
+    });
+    let (a, a_replicas) = model_on(&mut driver, "A", &[&[0]]);
+    let (b, b_replicas) = model_on(&mut driver, "B", &[&[1], &[2]]);
+    let (c, c_replicas) = model_on(&mut driver, "C", &[&[0, 1, 2]]);
+    let first = chat(&mut driver, a, None, "chat\nA");
+    driver.step(Event::Leave(first));
+    let second = chat(&mut driver, b, None, "chat\nB");
+    driver.step(Event::Leave(second));
+    assert_eq!(driver.core().residents, vec![a, b], "both olds stand (T4)");
+
+    let turn = join_generation(&mut driver, c, None, "chat\nC");
+    let log = drive_until_granted(&mut driver, turn, 24);
+
+    assert_eq!(
+        log,
+        vec![
+            (OpKind::Park, a_replicas[0]),
+            (OpKind::Park, b_replicas[0]),
+            (OpKind::Park, b_replicas[1]),
+            (OpKind::Load, c_replicas[0]),
+        ],
+        "P1: a pool's old is parked on every replica before the swap moves on"
+    );
+    assert!(granted(&driver, turn), "C serves the request that made it load");
+    assert_eq!(driver.core().residents, vec![c], "both olds left `residents`");
+    driver.assert_invariants();
+}
+
+/// The cache off, the same two olds: S7 is the cache's, so the olds are ENDED
+/// (`replica.swap_out()`, `serve/router.py` L1483) and `ended_old` takes each out
+/// of `residents` itself - which is why the stale first old never shadowed the
+/// second here. This pins that path against the fix.
+#[test]
+fn two_olds_are_ended_in_turn_with_the_cache_off() {
+    let mut driver = Driver::new(Config {
+        co_resident: true,
+        ..Config::default()
+    });
+    let (a, a_replicas) = model_on(&mut driver, "A", &[&[0]]);
+    let (b, b_replicas) = model_on(&mut driver, "B", &[&[1]]);
+    let (c, c_replicas) = model_on(&mut driver, "C", &[&[0, 1]]);
+    let first = chat(&mut driver, a, None, "chat\nA");
+    driver.step(Event::Leave(first));
+    let second = chat(&mut driver, b, None, "chat\nB");
+    driver.step(Event::Leave(second));
+    assert_eq!(driver.core().residents, vec![a, b], "both olds stand (T4)");
+
+    let turn = join_generation(&mut driver, c, None, "chat\nC");
+    let log = drive_until_granted(&mut driver, turn, 24);
+
+    assert_eq!(
+        log,
+        vec![
+            (OpKind::Unload, a_replicas[0]),
+            (OpKind::Unload, b_replicas[0]),
+            (OpKind::Load, c_replicas[0]),
+        ],
+        "S1 step 5 ends both olds before S1 step 7 loads the new model"
+    );
+    assert!(granted(&driver, turn), "C serves the request that made it load");
+    assert_eq!(driver.core().residents, vec![c], "both olds left `residents`");
+    driver.assert_invariants();
+}
