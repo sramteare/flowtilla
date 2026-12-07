@@ -241,7 +241,7 @@ pub fn reserved(effects: &[Effect]) -> Vec<(HoldId, ReserveAnswer)> {
     effects
         .iter()
         .filter_map(|effect| match effect {
-            Effect::Reply(Reply::Reserved { hold, answer }) => Some((*hold, answer.clone())),
+            Effect::Reply(Reply::Reserved { hold, answer, .. }) => Some((*hold, answer.clone())),
             Effect::Reply(_)
             | Effect::StartOp { .. }
             | Effect::Kill { .. }

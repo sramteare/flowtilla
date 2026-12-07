@@ -64,7 +64,7 @@ fn reserved(effects: &[Effect]) -> Vec<(HoldId, ReserveAnswer)> {
     effects
         .iter()
         .filter_map(|effect| match effect {
-            Effect::Reply(Reply::Reserved { hold, answer }) => Some((*hold, answer.clone())),
+            Effect::Reply(Reply::Reserved { hold, answer, .. }) => Some((*hold, answer.clone())),
             Effect::Reply(_)
             | Effect::StartOp { .. }
             | Effect::Kill { .. }
@@ -622,6 +622,17 @@ fn a_repeat_reserve_takes_the_pid_and_answers_ok() {
     let model = driver.core().holds.get(&id).expect("the hold").model;
     driver.core_mut().residents.push(model);
     let effects = reserve(&mut driver, &[1], "job", Some(7));
+    assert!(
+        reserved(&effects).is_empty(),
+        "the repeat waits for its pid's reading (R2.2 step 6)"
+    );
+    let taken = driver.core().holds.get(&id).expect("the hold").pid;
+    assert_eq!(
+        taken.map(|identity| identity.pid),
+        Some(7),
+        "the same hold takes the pid"
+    );
+    let effects = liveness(&mut driver, 7, 3, true);
     let answers = reserved(&effects);
     assert_eq!(answers.len(), 1);
     assert_eq!(
@@ -630,13 +641,6 @@ fn a_repeat_reserve_takes_the_pid_and_answers_ok() {
         "all covering holds are resident (R2.2 step 11)"
     );
     assert_eq!(answers[0].0, id, "the answer names the covering hold");
-    let taken = driver.core().holds.get(&id).expect("the hold").pid;
-    assert_eq!(
-        taken.map(|identity| identity.pid),
-        Some(7),
-        "the same hold takes the pid"
-    );
-    liveness(&mut driver, 7, 3, true);
     assert_eq!(
         driver.core().holds.get(&id).expect("the hold").pid,
         Some(PidIdentity {
