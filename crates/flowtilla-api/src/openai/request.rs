@@ -339,6 +339,13 @@ pub fn chat_request(
     let tools = tools_of(fields)?;
     // 1038: forced_call(tool_choice, tools, ...) - a bad choice is a 400.
     let tool_choice = tool_choice_of(fields, &tools)?;
+    // serve/frontend.py 1005-1006: forced_call returns (None, None) for "none",
+    // so a none choice offers no tools to the engine or the tools grammar.
+    let tools = if matches!(tool_choice, ToolChoice::None) {
+        Vec::new()
+    } else {
+        tools
+    };
     // 1039-1040: check_format + require_grammar.
     let response_format = check_format(fields.get("response_format"))?;
     require_grammar(&response_format, defaults.grammar)?;
@@ -507,8 +514,10 @@ pub fn stop_of(fields: &Map<String, Value>) -> Result<Vec<String>, String> {
 /// or `top_logprobs: requires logprobs to be true`.
 pub fn logprobs_of(fields: &Map<String, Value>) -> Result<Option<u8>, String> {
     const MAX_TOP: i64 = 20;
-    let on = fields.get("logprobs");
-    let top = fields.get("top_logprobs");
+    // `serve/api/logprobs.py` 22-26 `checked` validates only values that are not
+    // None, so an explicit null is the absent case and is filtered out here.
+    let on = fields.get("logprobs").filter(|v| !v.is_null());
+    let top = fields.get("top_logprobs").filter(|v| !v.is_null());
     // `on is not None and not isinstance(on, bool)`.
     if let Some(on) = on {
         if !on.is_boolean() {
@@ -910,8 +919,9 @@ fn tool_choice_of(fields: &Map<String, Value>, tools: &[ToolSpec]) -> Result<Too
             // A named choice: the name must be one the request offers.
             let name = name.unwrap_or_default();
             if !tools.iter().any(|tool| tool.name == name) {
+                // `serve/frontend.py` 1014: `{name!r}`, repr's own single quotes.
                 return Err(format!(
-                    "tool_choice: the request has no tool named '{}'",
+                    "tool_choice: the request has no tool named {}",
                     py_repr_name(&name)
                 ));
             }
@@ -1177,6 +1187,11 @@ fn request_grammar(fields: &Map<String, Value>, gbnf_grammar: bool) -> Result<Op
             return Err("grammar: a GBNF string".to_string());
         }
         return Ok(Some(serde_json::json!({"kind": "gbnf", "bnf": bnf})));
+    }
+    // `serve/handler.py` 1263-1265: a grammar field that is present but not a
+    // string is "grammar: a GBNF string", not dropped to the schema arm below.
+    if text.is_some() {
+        return Err("grammar: a GBNF string".to_string());
     }
     // `grammar_schema`: an object, or a string holding one.
     let schema = match schema {
@@ -1554,69 +1569,88 @@ fn logit_bias_of(fields: &Map<String, Value>) -> Result<Vec<(u32, f64)>, String>
 /// not {value!r}` and `chat_template_kwargs must be an object`, the Python's
 /// own.
 fn reasoning_of(fields: &Map<String, Value>, defaults: &ChatDefaults) -> Result<ReasoningSpec, String> {
-    // `chat_template_kwargs` (`serve/frontend.py` 715-718): an object.
+    // `chat_template_kwargs` (`serve/frontend.py` 717-719): an object.
     let template_kw = match fields.get("chat_template_kwargs") {
         None | Some(Value::Null) => Map::new(),
         Some(Value::Object(map)) => map.clone(),
         Some(_) => return Err("chat_template_kwargs must be an object".to_string()),
     };
-    // The effort: `reasoning_effort` or `reasoning.effort`, then
-    // `chat_template_kwargs.reasoning_effort` over it (`serve/frontend.py`
-    // 719-727).
+    // serve/frontend.py 719-735: the kwargs are the level a reasoning_budget
+    // implies, the request's effort over it, the template's effort over that,
+    // and any off switch - and an off wins over every effort, the server's
+    // default included.
     let reasoning = fields.get("reasoning").and_then(Value::as_object);
+    let mut effort: Option<String> = None;
+    let mut off = false;
+    // {**llama_budget(reasoning_budget), ...} (719): the budget's own level, 0
+    // being thinking off and a negative the unbounded "max".
+    if let Some((level, budget_off)) = llama_budget(fields.get("reasoning_budget"))? {
+        effort = level;
+        off = budget_off;
+    }
+    // {..., **effort_kwargs(reasoning_effort or reasoning.effort)} (719-720).
     let asked = fields
         .get("reasoning_effort")
         .filter(|v| !v.is_null())
         .or_else(|| reasoning.and_then(|r| r.get("effort")).filter(|v| !v.is_null()));
-    let mut effort = effort_level(asked)?;
-    if let Some(kw_effort) = template_kw
-        .get("reasoning_effort")
-        .filter(|v| !v.is_null() && !v.is_string())
-    {
-        // A number in chat_template_kwargs is taken as the level it is.
-        effort = whole(kw_effort).map(|n| n.to_string());
-    } else if let Some(kw_effort) = template_kw.get("reasoning_effort").and_then(Value::as_str) {
-        effort = effort_level(Some(&Value::String(kw_effort.to_string())))?;
+    if let Some((level, asked_off)) = effort_kind(asked)? {
+        if asked_off {
+            off = true;
+        } else if let Some(level) = level {
+            effort = Some(level);
+        }
     }
-    // The server's default effort when the request names none.
-    if effort.is_none() {
-        effort.clone_from(&defaults.reasoning_effort);
+    // The template's reasoning_effort over it (727-728).
+    if let Some(kw) = template_kw.get("reasoning_effort").filter(|v| !v.is_null()) {
+        if let Some((level, tpl_off)) = effort_kind(Some(kw))? {
+            if tpl_off {
+                off = true;
+            } else if let Some(level) = level {
+                effort = Some(level);
+            }
+        }
     }
-    // Thinking off: `reasoning.enabled false`, the top-level `enable_thinking
-    // false`, or the template kwargs (`serve/frontend.py` 728-740). An effort
-    // of none/off maps to off too.
+    // The off switches (721-733): reasoning.enabled, the top-level
+    // enable_thinking, the template's enable_thinking / thinking.
     let is_false = |v: Option<&Value>| v.and_then(Value::as_bool) == Some(false);
-    let off = is_false(fields.get("reasoning").and_then(|r| r.get("enabled")))
+    off = off
+        || is_false(reasoning.and_then(|r| r.get("enabled")))
         || is_false(fields.get("enable_thinking"))
         || is_false(template_kw.get("enable_thinking"))
         || is_false(template_kw.get("thinking"));
-    // The budget: the request's fields, then the server's default
-    // (`serve/service.py` 321-341).
+    // 734-735: an off wins, so the server's default fills only a request that
+    // is on and names no level of its own.
+    if off {
+        effort = None;
+    } else if effort.is_none() {
+        effort.clone_from(&defaults.reasoning_effort);
+    }
+    // The raw cap (serve/service.py 321-341), the request's then the server's.
     let budget = budget_tokens(fields)?.or(defaults.reasoning_budget_tokens);
     // P0a's `ReasoningSpec` carries the effort word and the budget; a thinking
     // switch off has no field of its own here, so it leaves the effort unset
     // (the dialect/shaping layer, LA7, reads the switch - a follow-up names the
     // gap).
-    let _ = off;
     Ok(ReasoningSpec {
-        effort: effort.filter(|_| !off),
+        effort,
         budget_tokens: budget,
     })
 }
 
 /// `effort_kwargs` (`serve/frontend.py` 104-116): a client's reasoning effort
-/// as the level word, or None for off/absent.
+/// as the level word, as off (`enable_thinking` false for none/off and the
+/// like), or as absent (None); the unknown-value 400 is the Python's.
 ///
 /// # Errors
 ///
 /// `unknown reasoning effort {value!r}: use none, low, medium, high or max`.
-fn effort_level(value: Option<&Value>) -> Result<Option<String>, String> {
+fn effort_kind(value: Option<&Value>) -> Result<Option<(Option<String>, bool)>, String> {
     let Some(value) = value else { return Ok(None) };
     if value.is_null() {
         return Ok(None);
     }
     if value.as_bool() == Some(false) {
-        return Ok(None);
+        return Ok(Some((None, true)));
     }
     if let Value::String(text) = value {
         if text.is_empty() {
@@ -1633,12 +1667,12 @@ fn effort_level(value: Option<&Value>) -> Result<Option<String>, String> {
     if !key.is_empty() && key.chars().all(|c| c.is_ascii_digit()) {
         if let Ok(n) = key.parse::<i64>() {
             if (1..=100).contains(&n) {
-                return Ok(Some(n.to_string()));
+                return Ok(Some((Some(n.to_string()), false)));
             }
         }
     }
     let level = match key.as_str() {
-        "none" | "off" | "disabled" | "false" | "no_think" => None,
+        "none" | "off" | "disabled" | "false" | "no_think" => return Ok(Some((None, true))),
         "minimal" => Some("minimal"),
         "low" => Some("low"),
         "medium" => Some("medium"),
@@ -1651,7 +1685,45 @@ fn effort_level(value: Option<&Value>) -> Result<Option<String>, String> {
             ))
         }
     };
-    Ok(level.map(String::from))
+    Ok(Some((level.map(String::from), false)))
+}
+
+/// `llama_budget` (`serve/frontend.py` 129-141): llama.cpp's `reasoning_budget`
+/// as the level it names - 0 is thinking off, a negative is unbounded and asks
+/// for "max", and N > 0 is a token budget `budget_effort` maps to a level.
+///
+/// # Errors
+///
+/// `reasoning_budget: expected a whole number (0 = off, -1 = unbounded), not
+/// {value!r}`.
+fn llama_budget(value: Option<&Value>) -> Result<Option<(Option<String>, bool)>, String> {
+    let Some(raw) = value else { return Ok(None) };
+    if raw.is_null() {
+        return Ok(None);
+    }
+    let value = normalize_float(raw);
+    let Some(n) = whole(&value) else {
+        return Err(format!(
+            "reasoning_budget: expected a whole number (0 = off, -1 = unbounded), not {}",
+            py_repr(&value)
+        ));
+    };
+    if n == 0 {
+        return Ok(Some((None, true)));
+    }
+    if n < 0 {
+        return Ok(Some((Some("max".to_string()), false)));
+    }
+    // `budget_effort` (`serve/frontend.py` 122-127): up to 2048 low, up to 8192
+    // medium, else high.
+    let level = if n <= 2048 {
+        "low"
+    } else if n <= 8192 {
+        "medium"
+    } else {
+        "high"
+    };
+    Ok(Some((Some(level.to_string()), false)))
 }
 
 /// The thinking budget in tokens (`serve/service.py` 321-341
@@ -1724,4 +1796,151 @@ fn normalize_float(value: &Value) -> Value {
         }
     }
     value.clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    // The fields map of a JSON object body; anything else is empty.
+    fn obj(body: Value) -> Map<String, Value> {
+        if let Value::Object(map) = body {
+            map
+        } else {
+            Map::new()
+        }
+    }
+
+    #[test]
+    fn a_null_logprobs_field_asks_for_no_logprobs() {
+        // serve/api/logprobs.py checked() validates only values that are not
+        // None, so an explicit null is the absent case and must not be refused
+        // (F1).
+        let fields = obj(json!({"logprobs": null}));
+        assert_eq!(logprobs_of(&fields), Ok(None));
+    }
+
+    #[test]
+    fn a_tool_choice_naming_a_tool_the_request_lacks_is_refused() {
+        // serve/frontend.py 1014 raises f"...no tool named {name!r}": repr's
+        // single quotes. The refusal also wrapped py_repr_name in a literal
+        // '{}', doubling them (F7).
+        let fields = obj(json!({
+            "tool_choice": {"type": "function", "function": {"name": "ghost"}}
+        }));
+        let tools = [ToolSpec {
+            name: "real".to_string(),
+            description: None,
+            parameters_json: "{}".to_string(),
+        }];
+        assert_eq!(
+            tool_choice_of(&fields, &tools),
+            Err("tool_choice: the request has no tool named 'ghost'".to_string())
+        );
+    }
+
+    #[test]
+    fn a_grammar_that_is_not_a_string_is_a_gbnf_string_refusal() {
+        // serve/handler.py 1263-1265: a grammar field that is not a string is
+        // "grammar: a GBNF string", not dropped on the floor (the grammar-string
+        // gap).
+        let fields = obj(json!({"grammar": 123}));
+        assert_eq!(
+            request_grammar(&fields, true),
+            Err("grammar: a GBNF string".to_string())
+        );
+    }
+
+    #[test]
+    fn a_none_tool_choice_offers_no_tools() {
+        // serve/frontend.py 1005-1006 forced_call: tool_choice "none" returns
+        // (None, None), so the tools are dropped - neither the engine nor the
+        // tools grammar sees them (F4).
+        let fields = obj(json!({
+            "messages": [{"role": "user", "content": "hi"}],
+            "tools": [{"type": "function", "function": {"name": "get_weather", "parameters": {}}}],
+            "tool_choice": "none",
+        }));
+        let req = match chat_request(&fields, None, &ChatDefaults::default(), false) {
+            Ok(req) => req,
+            Err(e) => panic!("a valid none-choice request must translate: {e}"),
+        };
+        assert!(req.tools.is_empty(), "tool_choice none must offer no tools");
+    }
+
+    // reasoning_of as a spec, panicking on a refusal the test does not want.
+    fn reasoning_spec(fields: Value, defaults: &ChatDefaults) -> ReasoningSpec {
+        match reasoning_of(&obj(fields), defaults) {
+            Ok(spec) => spec,
+            Err(e) => panic!("the request must translate: {e}"),
+        }
+    }
+
+    #[test]
+    fn an_effort_of_none_turns_thinking_off_over_the_server_default() {
+        // frontend.py 104-116 effort_kwargs maps "none" to enable_thinking
+        // False, and 734-735 let that off win over the server's default (F5).
+        let defaults = ChatDefaults {
+            reasoning_effort: Some("high".to_string()),
+            ..Default::default()
+        };
+        let got = reasoning_spec(json!({"reasoning_effort": "none"}), &defaults);
+        assert_eq!(got.effort, None);
+    }
+
+    #[test]
+    fn an_off_effort_beats_a_template_effort() {
+        // frontend.py 727-735: the template's reasoning_effort updates the
+        // kwargs, but an off the request already set ("none") still wins (F5).
+        let got = reasoning_spec(
+            json!({
+                "reasoning_effort": "none",
+                "chat_template_kwargs": {"reasoning_effort": "high"},
+            }),
+            &ChatDefaults::default(),
+        );
+        assert_eq!(got.effort, None);
+    }
+
+    #[test]
+    fn a_zero_reasoning_budget_turns_thinking_off() {
+        // frontend.py 137-138 llama_budget: reasoning_budget 0 is thinking off
+        // (F5), over the server's default effort.
+        let defaults = ChatDefaults {
+            reasoning_effort: Some("high".to_string()),
+            ..Default::default()
+        };
+        let got = reasoning_spec(json!({"reasoning_budget": 0}), &defaults);
+        assert_eq!(got.effort, None);
+    }
+
+    #[test]
+    fn a_positive_reasoning_budget_names_a_level() {
+        // frontend.py 122-127 budget_effort: up to 2048 low, up to 8192 medium,
+        // else high; 3000 is medium (F6). The raw cap still rides along.
+        let got = reasoning_spec(json!({"reasoning_budget": 3000}), &ChatDefaults::default());
+        assert_eq!(got.effort.as_deref(), Some("medium"));
+        assert_eq!(got.budget_tokens, Some(3000));
+    }
+
+    #[test]
+    fn a_negative_reasoning_budget_asks_for_the_highest_effort() {
+        // frontend.py 139-140 llama_budget: a negative budget is unbounded,
+        // which asks for "max" (F6).
+        let got = reasoning_spec(json!({"reasoning_budget": -1}), &ChatDefaults::default());
+        assert_eq!(got.effort.as_deref(), Some("max"));
+    }
+
+    #[test]
+    fn a_request_effort_beats_the_level_a_budget_names() {
+        // frontend.py 719-720: {**llama_budget, **effort_kwargs} - the request's
+        // effort wins over the level the budget implies. 3000 would be medium,
+        // but the request names low (F6).
+        let got = reasoning_spec(
+            json!({"reasoning_budget": 3000, "reasoning_effort": "low"}),
+            &ChatDefaults::default(),
+        );
+        assert_eq!(got.effort.as_deref(), Some("low"));
+    }
 }

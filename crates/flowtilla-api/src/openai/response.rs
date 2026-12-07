@@ -65,9 +65,12 @@ pub struct Collected<'a> {
 #[must_use]
 pub fn usage_json(usage: &Usage) -> String {
     let total = u64::from(usage.prompt_tokens) + u64::from(usage.completion_tokens);
+    // `serve/api/openai.py` 154: `min(x.get("reused") or 0, len(ids))` - the
+    // cache serves at most the prompt, so a cached count above it is clamped.
+    let cached = usage.cached_tokens.min(usage.prompt_tokens);
     format!(
         "{{\"prompt_tokens\": {}, \"completion_tokens\": {}, \"total_tokens\": {total}, \"prompt_tokens_details\": {{\"cached_tokens\": {}}}}}",
-        usage.prompt_tokens, usage.completion_tokens, usage.cached_tokens,
+        usage.prompt_tokens, usage.completion_tokens, cached,
     )
 }
 
@@ -123,4 +126,26 @@ pub fn completion_body(id: &str, model: &str, created: u64, answer: &Collected) 
     }
     body.push('}');
     body
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_tokens_are_clamped_to_the_prompt_tokens() {
+        // The conversation cache serves at most the prompt, so a cached count
+        // above the prompt is clamped to it rather than written raw (the
+        // review's clamp).
+        let usage = Usage {
+            prompt_tokens: 10,
+            completion_tokens: 5,
+            cached_tokens: 20,
+        };
+        let body = usage_json(&usage);
+        assert!(
+            body.contains("\"cached_tokens\": 10}"),
+            "cached_tokens must be clamped to the prompt: {body}"
+        );
+    }
 }
