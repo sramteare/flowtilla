@@ -6,8 +6,9 @@
 //! `parse_known_args` + `split_engine_extras`.
 
 use clap::{CommandFactory, Parser};
+use serde_json::Value;
 
-use crate::schema::{error, ConfigError};
+use crate::schema::{self, error, ConfigError, ConfigFile};
 
 /// The server's own command-line options; a `--config` file names the same
 /// options without the dashes.
@@ -48,12 +49,19 @@ pub struct ServerArgs {
     pub api_key_file: String,
 }
 
-/// The parsed server options plus the engine words the unknown flags became.
+/// The parsed command line: the server's typed options, the words as given
+/// and the engine words the unknown flags became. The merge in
+/// [`model_settings`] reads the words with the config file's behind them,
+/// so the command line wins over the file.
 #[derive(Debug, Clone)]
-pub struct Parsed {
+pub struct Cli {
     pub args: ServerArgs,
+    pub words: Vec<String>,
     pub engine_words: Vec<String>,
 }
+
+/// The name the command line's parse result was known by.
+pub type Parsed = Cli;
 
 /// The addresses that mean "this PC only" (`serve.security.LOOPBACK_NAMES`).
 const LOOPBACK_NAMES: &[&str] = &["localhost", "127.0.0.1", "::1"];
@@ -85,19 +93,31 @@ pub fn parse_server_cli(cli: &[String]) -> Result<Parsed, ConfigError> {
     let mut i = 0;
     while i < cli.len() {
         let word = &cli[i];
-        match word.strip_prefix("--").and_then(|body| {
-            let name = body.split('=').next().unwrap_or(body);
-            known.iter().find(|(known, _)| known == name).map(|(_, takes)| *takes)
-        }) {
-            Some(true) => {
-                words.push(word.clone());
-                if !word.contains('=') && cli.get(i + 1).is_some_and(|next| !next.starts_with('-')) {
-                    i += 1;
-                    words.push(cli[i].clone());
-                }
+        let Some(name) = word
+            .strip_prefix("--")
+            .map(|body| body.split('=').next().unwrap_or(body))
+        else {
+            extras.push(word.clone());
+            i += 1;
+            continue;
+        };
+        if let Some(takes) = known.iter().find(|(opt, _)| opt == name).map(|(_, takes)| *takes) {
+            words.push(word.clone());
+            if takes && !word.contains('=') && cli.get(i + 1).is_some_and(|next| !next.starts_with('-')) {
+                i += 1;
+                words.push(cli[i].clone());
             }
-            Some(false) => words.push(word.clone()),
-            None => extras.push(word.clone()),
+        } else if schema::is_server_option(name) {
+            // a server option `clap` does not carry: consumed here, its words
+            // join the file's in `model_settings`
+            if schema::server_option_takes_value(name)
+                && !word.contains('=')
+                && cli.get(i + 1).is_some_and(|next| !next.starts_with('-'))
+            {
+                i += 1;
+            }
+        } else {
+            extras.push(word.clone());
         }
         i += 1;
     }
@@ -106,6 +126,7 @@ pub fn parse_server_cli(cli: &[String]) -> Result<Parsed, ConfigError> {
     let args = ServerArgs::try_parse_from(full).map_err(|e| error(format!("arguments: {e}")))?;
     Ok(Parsed {
         args,
+        words: cli.to_vec(),
         engine_words: split_engine_extras(&extras)?,
     })
 }
@@ -162,4 +183,279 @@ pub fn reject_model_cli_with_config(model: Option<&str>, alias: Option<&str>) ->
         "{} {verb} not supported when using a config file",
         given.join(" and ")
     )))
+}
+
+/// The option name of a `--flag` or `--flag=VALUE` word.
+fn flag_name(word: &str) -> Option<&str> {
+    word.strip_prefix("--")
+        .map(|body| body.split('=').next().unwrap_or(body))
+}
+
+/// True when the command line gave `--name`, with or without a value.
+fn cli_gave_flag(words: &[String], name: &str) -> bool {
+    let flag = format!("--{name}");
+    let eq = format!("--{name}=");
+    words.iter().any(|w| w == &flag || w.starts_with(&eq))
+}
+
+/// The value the command line gave `--name` (the `=` form or the next word),
+/// the last occurrence winning.
+fn cli_flag(words: &[String], name: &str) -> Option<String> {
+    let flag = format!("--{name}");
+    let eq = format!("--{name}=");
+    words.iter().enumerate().rev().find_map(|(i, w)| {
+        if let Some(rest) = w.strip_prefix(&eq) {
+            Some(rest.to_string())
+        } else if w == &flag {
+            words.get(i + 1).filter(|v| !v.starts_with('-')).map(|v| (*v).clone())
+        } else {
+            None
+        }
+    })
+}
+
+/// The state a `--name` / `--no-name` switch pair ends in in `words`, the
+/// last occurrence winning; `None` leaves it at its default (on).
+fn last_switch(words: &[String], name: &str) -> Option<bool> {
+    let yes = format!("--{name}");
+    let no = format!("--no-{name}");
+    match (
+        words.iter().rposition(|w| w == &yes),
+        words.iter().rposition(|w| w == &no),
+    ) {
+        (None, None) => None,
+        (Some(_), None) => Some(true),
+        (None, Some(_)) => Some(false),
+        (Some(y), Some(n)) => Some(y > n),
+    }
+}
+
+/// One model's settings as the router will read them: the config file's
+/// words for this model with the command line over them (`serve.config.
+/// parse_settings`). The engine reads flags in order and a later one wins,
+/// so `argv` holds the file's server and model options with the command
+/// line's words behind them; a repeatable option given on the command line
+/// replaces the file's instead of joining them.
+#[derive(Debug, Clone)]
+pub struct ModelSettings {
+    /// the server's own options the command line typed
+    pub args: ServerArgs,
+    /// the model file (the entry's, resolved, or the `--model` given)
+    pub path: Option<String>,
+    /// the merged source words: the file's, then the command line's
+    pub argv: Vec<String>,
+    /// the engine words the config file gave this model
+    pub file_words: Vec<String>,
+    /// the engine words the command line gave it
+    pub cli_words: Vec<String>,
+    /// the shared engine flags the model's engine refused (the probe filter
+    /// lands with the engine probes)
+    pub skipped: Vec<String>,
+    /// the entry's `gpu` as written (the placements parser lands next)
+    pub gpu_raw: Option<Value>,
+    /// the entry's `placements` as written (the placements parser lands next)
+    pub placements_raw: Option<Value>,
+}
+
+impl ModelSettings {
+    /// The value of the last `flag` in the merged words (a later flag wins).
+    #[must_use]
+    pub fn get(&self, flag: &str) -> Option<&str> {
+        schema::flag_value(&self.argv, flag)
+    }
+
+    /// True when the merged words carry `flag` (a switch that stayed on).
+    #[must_use]
+    pub fn has(&self, flag: &str) -> bool {
+        self.argv.iter().any(|w| w == flag)
+    }
+
+    /// The value words of every `flag` in the merged words (a repeatable one,
+    /// the command line's replacing the file's when given).
+    #[must_use]
+    pub fn values(&self, flag: &str) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        let mut i = 0;
+        while i < self.argv.len() {
+            if self.argv[i] == flag {
+                let mut j = i + 1;
+                while j < self.argv.len() && !self.argv[j].starts_with("--") {
+                    out.push(self.argv[j].as_str());
+                    j += 1;
+                }
+                i = j;
+            } else {
+                i += 1;
+            }
+        }
+        out
+    }
+
+    /// The TCP port to listen on.
+    #[must_use]
+    pub fn port(&self) -> u16 {
+        self.get("--port")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(self.args.port)
+    }
+
+    /// The address to listen on.
+    #[must_use]
+    pub fn host(&self) -> &str {
+        self.get("--host").map_or(self.args.host.as_str(), |h| h)
+    }
+
+    /// The model name the API reports.
+    #[must_use]
+    pub fn alias(&self) -> Option<&str> {
+        self.get("--alias")
+    }
+
+    /// True when the server starts unloaded and loads on the first request.
+    #[must_use]
+    pub fn lazy(&self) -> bool {
+        self.has("--lazy")
+    }
+
+    /// The web origins allowed on `/v1/*`.
+    #[must_use]
+    pub fn cors_origin(&self) -> Vec<&str> {
+        self.values("--cors-origin")
+    }
+}
+
+/// `parse_settings` for each model the server runs (`serve.config.
+/// model_settings`): the config file's entries, the command line's settings
+/// applying to every one of them; or the command line's one model when the
+/// file gives none.
+///
+/// # Errors
+/// The Python `ValueError` text for `--model` or `--alias` given with a
+/// config file, and for a `placements` entry without the `co-resident`
+/// server option or with the command line's own cards.
+pub fn model_settings(file: &ConfigFile, cli: &Cli) -> Result<Vec<ModelSettings>, ConfigError> {
+    if cli.args.config.is_none() && file.models.is_empty() {
+        return Ok(vec![merged_settings(
+            &cli.args,
+            cli_flag(&cli.words, "--model"),
+            None,
+            None,
+            &[],
+            &[],
+            cli,
+        )]);
+    }
+    reject_model_cli_with_config(
+        cli_flag(&cli.words, "--model").as_deref(),
+        cli_flag(&cli.words, "--alias").as_deref(),
+    )?;
+    if let Some(i) = file.models.iter().position(|entry| entry.placements_raw.is_some()) {
+        if !(cli.args.co_resident || file.server_argv.iter().any(|w| w == "--co-resident")) {
+            return Err(error(format!(
+                "models[{i}]: \"placements\" needs the server option \"co-resident\" \
+                 (\"server\": {{\"co-resident\": true}}, or --co-resident on the command line)"
+            )));
+        }
+        let given: std::collections::BTreeSet<String> = cli
+            .words
+            .iter()
+            .filter_map(|w| flag_name(w))
+            .map(|name| name.trim().to_lowercase().replace('_', "-"))
+            .collect();
+        let clash: Vec<&str> = ["gpu", "gpu-mode", "gpu-share"]
+            .into_iter()
+            .filter(|k| given.contains(*k))
+            .collect();
+        if !clash.is_empty() {
+            return Err(error(format!(
+                "models[{i}]: \"placements\" gives the cards itself; {} is not used with it, on the command line",
+                clash.join(", ")
+            )));
+        }
+    }
+    Ok(file
+        .models
+        .iter()
+        .map(|entry| {
+            let mut model_words: Vec<String> = Vec::new();
+            model_words.extend(file.server_argv.iter().cloned());
+            model_words.extend(entry.argv.iter().cloned());
+            let mut engine_words: Vec<String> = Vec::new();
+            engine_words.extend(entry.shared_words.iter().cloned());
+            engine_words.extend(entry.own_words.iter().cloned());
+            merged_settings(
+                &cli.args,
+                Some(entry.path.clone()),
+                entry.gpu_raw.clone(),
+                entry.placements_raw.clone(),
+                &model_words,
+                &engine_words,
+                cli,
+            )
+        })
+        .collect())
+}
+
+/// One model's merged words and engine words: the file's words first (a
+/// repeatable option the command line gave drops its file groups), the
+/// command line's words last so they win; then the engine words each side
+/// adds, `--max-running` and `--kv-pool off` going to the side that gave
+/// them (`serve.config.parse_settings`).
+#[allow(clippy::too_many_arguments)] // the merge's own parts, read once each
+fn merged_settings(
+    args: &ServerArgs,
+    path: Option<String>,
+    gpu_raw: Option<Value>,
+    placements_raw: Option<Value>,
+    model_words: &[String],
+    engine_words: &[String],
+    cli: &Cli,
+) -> ModelSettings {
+    let mut merged: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < model_words.len() {
+        let replaced = flag_name(&model_words[i])
+            .is_some_and(|name| schema::is_repeatable_option(name) && cli_gave_flag(&cli.words, name));
+        if replaced {
+            i += 1;
+            while i < model_words.len() && !model_words[i].starts_with("--") {
+                i += 1;
+            }
+            continue;
+        }
+        merged.push(model_words[i].clone());
+        i += 1;
+    }
+    merged.extend(cli.words.iter().cloned());
+    let mut file_words = engine_words.to_vec();
+    let mut cli_words = cli.engine_words.clone();
+    // the engine takes its model options as flags; the side that set it speaks
+    if let Some(value) = schema::flag_value(&merged, "--max-running") {
+        if value.parse::<i64>().is_ok_and(|n| n != 0) {
+            let words = ["--max-running".to_string(), value.to_string()];
+            if cli_gave_flag(&cli.words, "max-running") {
+                cli_words.extend(words);
+            } else {
+                file_words.extend(words);
+            }
+        }
+    }
+    if last_switch(&merged, "kv-pool") == Some(false) {
+        let words = ["--kv-pool".to_string(), "off".to_string()];
+        if cli_gave_flag(&cli.words, "no-kv-pool") {
+            cli_words.extend(words);
+        } else {
+            file_words.extend(words);
+        }
+    }
+    ModelSettings {
+        args: args.clone(),
+        path,
+        argv: merged,
+        file_words,
+        cli_words,
+        skipped: Vec::new(),
+        gpu_raw,
+        placements_raw,
+    }
 }
