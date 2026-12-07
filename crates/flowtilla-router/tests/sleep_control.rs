@@ -442,7 +442,12 @@ fn ram_unsupported_and_dead_engine_are_not_success() {
     assert!(d.core().sleep.external_sleep.is_none());
 
     // An engine that cannot sleep: it stays awake and the refused control
-    // leaves no external sleep behind (the Python's 501 `unsupported`).
+    // leaves no external sleep behind (the Python's 501 `unsupported`). The
+    // Python's fixture has the one service: the dead `m` is out of the books
+    // before `u` stands up, or the E1 two-residents busy rule would answer
+    // the control over both of them.
+    d.core_mut().residents.clear();
+    d.core_mut().current = None;
     let m = loaded(&mut d, "u");
     let e = control(&mut d, false);
     assert_eq!(slept(&e), vec![SleepResult::Asleep]);
