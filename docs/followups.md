@@ -32,3 +32,4 @@ LOW review findings that did not block a commit. Newest first.
 - parity.sh: learn a 'dropped:' vocabulary so a dropped row's note is its reason, not the next bullet's 'phase 2' (6b-3 report).
 - fuzz.rs allows clippy::wildcard_enum_match_arm (a workspace deny) and 13 other lints at file level: narrow to the lines that need them.
 - 14fix: unstamp clears a hold that held the same unverified pid before the booking (prior stamp lost) — LOW
+- fuzz seed 2824 (overlap exposure on in fuzz.rs reserve()): RunningTurnNotResident in park/evict path, pre-existing (14fix report) — MEDIUM, goes to the sched run or a later fuzz round
