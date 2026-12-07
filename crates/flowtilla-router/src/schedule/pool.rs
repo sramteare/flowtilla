@@ -226,6 +226,46 @@ pub(crate) fn next_loaded(core: &Core, model: ModelId) -> Option<ReplicaId> {
     })
 }
 
+/// The first replica of `model`, in pool order, whose engine is up and is **not**
+/// parked in the cache books (P1, S1 step 5's per-replica loop with the model
+/// cache on): the next one a pool's old is parked or ended on, and `None` where
+/// every one of them is down or parked.
+///
+/// A parked replica is out of the swap's way already - the books hold it - so a
+/// pool's old moves on to its next replica instead of being asked to park one
+/// twice. Python's `_swap` walks `replicas_for(old)` and parks the ones that are
+/// `loaded()` (`serve/router.py` L1478-1483), and a replica asleep in RAM is not
+/// loaded.
+#[must_use]
+pub(crate) fn next_up(core: &Core, model: ModelId) -> Option<ReplicaId> {
+    replicas_of(core, model).into_iter().find(|replica| {
+        !matches!(
+            core.replicas.get(replica).map(|entry| &entry.state),
+            None | Some(ReplicaState::Cold | ReplicaState::Parked { .. })
+        )
+    })
+}
+
+/// Whether every engine of `model` is out of the swap's way: parked in the cache
+/// books or down (P1, S1 step 5's end on the park path).
+///
+/// A pool's old leaves `residents` only then. Python parks **every** replica of
+/// the old before it removes the old (`serve/router.py` L1478-1488:
+/// `for replica in self.replicas_for(old): ... self._park(replica)`, then
+/// `self.residents.remove(old)`), so the first one being parked is not enough
+/// while another still runs on its card.
+#[must_use]
+pub(crate) fn all_parked_or_down(core: &Core, model: ModelId) -> bool {
+    let replicas = replicas_of(core, model);
+    !replicas.is_empty()
+        && replicas.iter().all(|replica| {
+            matches!(
+                core.replicas.get(replica).map(|entry| &entry.state),
+                None | Some(ReplicaState::Cold | ReplicaState::Parked { .. })
+            )
+        })
+}
+
 /// Whether every engine of `model` is down (P1, S1 step 5, P3's finally): the
 /// model leaves `residents` only then, so an idle unload of one replica of a pool
 /// leaves the pool a resident while another replica serves.

@@ -31,8 +31,8 @@ use std::time::Duration;
 
 use flowtilla_router::core::state::{Config, Placement};
 use flowtilla_router::core::types::{
-    Card, Effect, Event, Join, ModelId, OpId, OpKind, OpResult, Outcome, PlacementId, Preload, ReplicaId, ReplicaState,
-    Reply, SessionKey, TurnId, TurnState, Unload, Views,
+    Card, Effect, Event, Join, Load, ModelId, OpId, OpKind, OpResult, Outcome, PlacementId, Preload, ReplicaId,
+    ReplicaState, Reply, SessionKey, TurnId, TurnState, Unload, Views,
 };
 use flowtilla_router::driver::Driver;
 
@@ -839,6 +839,180 @@ fn an_idle_resident_pool_unloads_while_another_model_is_current() {
     // and B still answers.
     let again = chat(&mut driver, b.model, None, "chat\nB");
     assert!(granted(&driver, again));
+    driver.assert_invariants();
+}
+
+/// The review's HIGH 1 (logs/review.md): an idle unload of ONE replica of a pool
+/// ends one ending and leaves the rest of the pool resident (P3), so the ending
+/// that answers is not the pool's last. The claim the command took is over once
+/// **no ending of it is left** - Python's `_unload_pool` clears `_unloading` in
+/// its `finally` whatever the replicas answered (`serve/router.py` L900-912) -
+/// and not when every replica is down, which an idle unload of one replica never
+/// reaches. Left set, `core.unloading` wedges the worker pass (T13 step 4) and
+/// every later unload answers `Busy`.
+#[test]
+fn an_idle_unload_of_one_replica_leaves_no_claim_behind() {
+    let mut driver = Driver::new(Config {
+        co_resident: true,
+        ..Config::default()
+    });
+    let a = pool_on(&mut driver, "A", &[("A", 0), ("A replica", 1)]);
+    let c = pool_on(&mut driver, "C", &[("C", 2)]);
+    load(&mut driver, &a);
+
+    let effects = driver.step(Event::Unload(Unload {
+        model: a.model,
+        replica: Some(a.primary()),
+        idle_for: Some(Duration::ZERO),
+        started_at: None,
+    }));
+    assert_eq!(starts(&effects).len(), 1, "an idle unload ends one replica (P3)");
+    for (op, _, _) in starts(&effects) {
+        driver.complete_op(op, Ok(OpResult::Done));
+    }
+    // The pool is still a resident: one replica of it serves (P3's finally).
+    assert!(driver.core().residents.contains(&a.model));
+    // ... but no ending of the claim is left, so the claim goes with it.
+    assert!(
+        driver.core().unloading.is_none(),
+        "no ending is left for the claim, so the claim goes (P3's finally, serve/router.py L900-912)"
+    );
+    // A request for a model that is not current is served, not queued behind a
+    // claim nobody holds any more.
+    let turn = chat(&mut driver, c.model, None, "chat\nC");
+    assert!(
+        granted(&driver, turn),
+        "the worker pass runs again after the idle unload"
+    );
+    driver.assert_invariants();
+}
+
+/// The op the core is still waiting on among the effects since `mark`, as
+/// `(op, kind, replica)`: the Python's `pending`, which the parking rig reads to
+/// carry a swap to its answer.
+fn pending_op(driver: &Driver, mark: usize) -> Option<(OpId, OpKind, ReplicaId)> {
+    let core = driver.core();
+    driver.effects_since(mark).iter().find_map(|effect| match effect {
+        Effect::StartOp { op, replica, kind, .. } => core.ops.get(op).map(|_| (*op, *kind, *replica)),
+        Effect::Reply(_)
+        | Effect::Kill { .. }
+        | Effect::PersistRamNeeds
+        | Effect::ReadRam
+        | Effect::PidProbe { .. }
+        | Effect::Log { .. } => None,
+    })
+}
+
+/// The review's MEDIUM 3 (logs/review.md): F9's `/v1/load` of a pool is answered
+/// when the whole pool has loaded, not when its first replica does. Python's
+/// `Router.load` (`serve/router.py` L515-526) calls `load()` on **every** replica
+/// of the service before it returns, so the 200 the handler carries is the last
+/// replica's. Answered on the first one, the client sees 200 while the pool's
+/// second engine is still `Loading` and the swap is still in flight.
+#[test]
+fn a_pool_load_command_is_answered_only_when_the_whole_pool_has_loaded() {
+    let mut driver = Driver::new(Config::default());
+    let a = pool_on(&mut driver, "A", &[("A", 0), ("A replica", 1)]);
+    let b = pool_on(&mut driver, "B", &[("B", 2)]);
+    load(&mut driver, &b);
+
+    let mark = driver.mark();
+    let load_turn = driver.core_mut().next_turn();
+    driver.step(Event::Load(Load {
+        turn: load_turn,
+        model: a.model,
+    }));
+    // The swap ends B and starts A one replica at a time (S1 step 7); the command's
+    // turn waits for the last of them.
+    let mut answered_with: Option<usize> = None;
+    for _ in 0..16 {
+        let Some((op, kind, _)) = pending_op(&driver, mark) else {
+            break;
+        };
+        let result = match kind {
+            OpKind::Load => Ok(OpResult::Loaded { measured_mib: None }),
+            OpKind::Unload | OpKind::Park | OpKind::Evict | OpKind::Wake | OpKind::Sleep | OpKind::WakeFromSleep => {
+                Ok(OpResult::Done)
+            }
+        };
+        let effects = driver.complete_op(op, result);
+        let answered = effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Reply(Reply::Turn { turn }) if *turn == load_turn));
+        if answered {
+            answered_with = Some(
+                a.replicas
+                    .iter()
+                    .filter(|replica| {
+                        matches!(
+                            driver.core().replicas.get(replica).map(|entry| &entry.state),
+                            Some(ReplicaState::Resident { .. })
+                        )
+                    })
+                    .count(),
+            );
+            break;
+        }
+    }
+    assert_eq!(
+        answered_with,
+        Some(2),
+        "the /v1/load of a pool is answered once the whole pool has loaded (P1, serve/router.py L515-526)"
+    );
+    assert!(
+        !matches!(
+            driver.core().turns.get(&load_turn).map(|entry| &entry.state),
+            Some(TurnState::Queued { .. })
+        ),
+        "the answered turn has left"
+    );
+    driver.assert_invariants();
+}
+
+/// The review's HIGH 2 (logs/review.md): with the model cache on a swap parks an
+/// old instead of ending it (S7), and a pool's old is **every** one of its
+/// replicas (P1). Python's `_swap` parks every replica of the old before the old
+/// leaves `residents` (`serve/router.py` L1478-1488: `for replica in
+/// self.replicas_for(old): ... self._park(replica)`, then
+/// `self.residents.remove(old)`), so the old is out only when every one of its
+/// replicas is parked or down - not when its first one is. Read off the first
+/// replica alone, the old left `residents` with its second still `Resident` (the
+/// invariant `OrphanResident`) and B loaded over a card A still ran on.
+#[test]
+fn a_pool_old_is_parked_on_every_replica_before_it_leaves_residents() {
+    let mut driver = Driver::new(Config {
+        cache_mib: 40 * 1024,
+        ..Config::default()
+    });
+    let a = pool_on(&mut driver, "A", &[("A", 0), ("A replica", 1)]);
+    let b = pool_on(&mut driver, "B", &[("B", 2)]);
+    load(&mut driver, &a);
+
+    let mark = driver.mark();
+    let turn = join_generation(&mut driver, b.model, None, "chat\nB");
+    // S7: the swap opens by parking the old's first engine.
+    let (first_park, kind, replica) = pending_op(&driver, mark).expect("the swap parks the old");
+    assert_eq!(kind, OpKind::Park, "the old is parked, not ended (S7)");
+    assert_eq!(replica, a.primary());
+    driver.complete_op(first_park, Ok(OpResult::Parked { held_mib: 1000 }));
+    // P1: the old is a pool, so its second replica is parked next - the old has
+    // not left `residents` and B has not started loading over the replica that is
+    // still up.
+    let (second_park, kind, replica) = pending_op(&driver, mark).expect("the old's second replica is parked too");
+    assert_eq!(kind, OpKind::Park, "P1: a swap parks every replica of the old");
+    assert_eq!(replica, a.at(1));
+    assert!(
+        driver.core().residents.contains(&a.model),
+        "the old leaves `residents` only when every one of its replicas is out"
+    );
+    driver.complete_op(second_park, Ok(OpResult::Parked { held_mib: 1000 }));
+    // Now the old is out and B loads.
+    let (load_op, kind, replica) = pending_op(&driver, mark).expect("B loads once every replica of the old is out");
+    assert_eq!(kind, OpKind::Load);
+    assert_eq!(replica, b.primary());
+    driver.complete_op(load_op, Ok(OpResult::Loaded { measured_mib: None }));
+    assert!(granted(&driver, turn), "B serves the request that made it load");
+    assert!(!driver.core().residents.contains(&a.model));
     driver.assert_invariants();
 }
 
