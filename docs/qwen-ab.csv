@@ -87,3 +87,4 @@ p1-c3,qwen3.8-flash-next,high,move,~400,5,~6,y,0,0,0,0,0,0,n,"pure move api/open
 p1-c4,qwen4-35b-a3b,high,gate,~5,1,~4,n,0,0,0,0,0,0,n,"stopped as briefed when dup gate failed on test clones; nvml feasibility checked; second run c4b"
 p1-dedup,qwen4-35b-a3b,high,refactor,~60,4,~3,y,0,0,0,0,0,0,n,"carried_placement once in core::transitions, mark_resident helper; layer gate respected"
 p1-c4b,qwen4-35b-a3b,high,gate,~40,3,~6,y,0,0,0,0,0,0,n,"tests out of dup gate, nvml clippy+test runs; plants bite"
+p1-a9,qwen4-35b-a3b,high,bugfix,~90,3,~60,y,0,0,0,0,0,0,n,"proved the failed-wake branch unreachable (wake = Load), removed it; hand-back figure test fails on credit=0 plant; no final report text"
