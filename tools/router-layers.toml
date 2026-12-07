@@ -67,7 +67,13 @@ holds = ["core", "bounds", "holds"]
 ram = ["core", "bounds", "ram_store"]
 ram_store = ["core", "bounds"]
 park = ["core", "bounds"]
-sleep = ["core", "bounds"]
+sleep = ["core", "bounds", "sleep"]
+# `sleep` split into submodules (task 11b, the file grew past 400 lines); a
+# submodule reaches the core, the bounds and its siblings, and nothing else.
+"sleep::check" = ["core", "bounds", "sleep"]
+"sleep::fold" = ["core", "bounds", "sleep"]
+# `sleep` gained its control submodule (task 11c, rule E1).
+"sleep::control" = ["core", "sleep"]
 registry = ["core", "bounds"]
 load_path = ["core", "bounds"]
 views = ["core", "bounds"]

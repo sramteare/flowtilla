@@ -1,0 +1,727 @@
+//! Idle sleep and idle unload at Core level (task 11b): a model idle past its
+//! bound is put to sleep or unloaded on an idle check, the check period is a
+//! quarter of the bound within 1..30 s, and a request of a sleeping model
+//! wakes it with no swap; nothing sleeps while a turn runs or waits, during a
+//! swap, a hold or an external sleep.
+//!
+//! Python: `serve/tests/test_sleep.py` class `IdleSleep`, ported without
+//! HTTP. A request is an `Event::Join`, its answer the `Reply` effect, "the
+//! engine finished sleeping or waking" an `Event::OpDone` the test sends, and
+//! time passes by the driver's clock jump. The engine-side sleep itself is the
+//! Backend's (`Backend::sleep`, `Backend::wake_from_sleep`); the router side
+//! is when it asks and what it does with the answer.
+//!
+//! The idle bound itself comes from the server interface (`--idle-sleep`,
+//! `--idle-unload`); the core has no config field for it yet (11b's report
+//! item), so these tests hand the [`IdleBounds`] to
+//! [`flowtilla_router::sleep::idle_check`], which is exactly what
+//! [`flowtilla_router::sleep::on_tick`] will pass once `Config` carries the
+//! values. A test that needs external sleep control is 11c.
+
+#![allow(
+    clippy::doc_markdown,
+    clippy::expect_used,
+    clippy::too_many_lines,
+    clippy::unwrap_used
+)]
+
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use flowtilla_router::core::state::{Config, Model, Replica};
+use flowtilla_router::core::types::{
+    Effect, Event, Hold, HoldState, ModelId, Need, OpId, OpKind, OpResult, Outcome, ReplicaId, ReplicaState, Reply,
+    Swap, SwapPhase, Turn, TurnId, TurnKind, TurnState,
+};
+use flowtilla_router::driver::Driver;
+use flowtilla_router::sleep::{self, IdleBounds};
+
+/// A driver over a new core: the router's own defaults, co-resident off (T3).
+fn driver() -> Driver {
+    Driver::new(Config::default())
+}
+
+/// Registers one model with one engine (T12, P1): cold, or - when `pid` names
+/// the process a finished load left running - resident, `current` and
+/// resident-listed (what task 5b's load end leaves behind).
+fn register(driver: &mut Driver, name: &str, pid: Option<u32>) -> ModelId {
+    let model = driver.core_mut().next_model();
+    let replica = driver.core_mut().next_replica();
+    let state = match pid {
+        Some(pid) => ReplicaState::Resident {
+            placement: None,
+            generation: driver.core_mut().next_generation(),
+            pid: Some(pid),
+            draining: None,
+            drain_deadline: None,
+        },
+        None => ReplicaState::Cold,
+    };
+    driver.core_mut().models.insert(
+        model,
+        Model {
+            last_request_at: None,
+            external_sleep: false,
+            active: None,
+            placements: Vec::new(),
+            pool: false,
+            replicas: vec![replica],
+            name: name.to_string(),
+        },
+    );
+    driver.core_mut().replicas.insert(
+        replica,
+        Replica {
+            model,
+            state,
+            ram_need: Need::Unmeasured,
+            size_bytes: None,
+            cards: None,
+        },
+    );
+    if pid.is_some() {
+        driver.core_mut().residents.push(model);
+        driver.core_mut().current = Some(model);
+    }
+    model
+}
+
+/// A registered model that has not loaded (T12).
+fn cold(driver: &mut Driver, name: &str) -> ModelId {
+    register(driver, name, None)
+}
+
+/// A model whose engine is loaded and that is `current` and resident (T12):
+/// what a finished load leaves behind.
+fn loaded(driver: &mut Driver, name: &str) -> ModelId {
+    register(driver, name, Some(4242))
+}
+
+/// The model's first engine, the primary (P1).
+fn engine(driver: &Driver, model: ModelId) -> ReplicaId {
+    let entry = driver.core().models.get(&model).expect("the model");
+    entry.replicas.first().copied().expect("the model has an engine")
+}
+
+/// A request the engine has released (rule T11): the event names the replica
+/// and the generation the turn is actually running on (design.md §3.2).
+fn ended(driver: &mut Driver, turn: TurnId) {
+    let (replica, generation) = match driver.core().turns.get(&turn) {
+        Some(entry) if matches!(entry.state, TurnState::Running { .. }) => match entry.state {
+            TurnState::Running { replica, generation } => (replica, generation),
+            TurnState::Queued { .. } | TurnState::Failed | TurnState::Left => unreachable!("checked"),
+        },
+        Some(_) | None => panic!("turn {turn:?} is not running"),
+    };
+    driver.step(Event::RequestEnded {
+        turn,
+        replica,
+        generation,
+    });
+}
+
+/// The state of the model's first replica.
+fn replica_state(driver: &Driver, model: ModelId) -> ReplicaState {
+    let replica = engine(driver, model);
+    driver.core().replicas.get(&replica).expect("the engine").state.clone()
+}
+
+/// The `StartOp` effects among `effects`, as (op, replica, kind).
+fn started(effects: &[Effect]) -> Vec<(OpId, ReplicaId, OpKind)> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::StartOp { op, replica, kind, .. } => Some((*op, *replica, *kind)),
+            Effect::Reply(_) | Effect::Kill { .. } | Effect::PersistRamNeeds | Effect::ReadRam | Effect::Log { .. } => {
+                None
+            }
+        })
+        .collect()
+}
+
+/// The ops of one kind among the effects, by id.
+fn started_of(effects: &[Effect], kind: OpKind) -> Vec<OpId> {
+    started(effects)
+        .into_iter()
+        .filter(|(_, _, k)| *k == kind)
+        .map(|(op, _, _)| op)
+        .collect()
+}
+
+/// The failed-turn replies among the effects, as (turn, error).
+fn failed(effects: &[Effect]) -> Vec<(TurnId, Outcome)> {
+    let mut out = Vec::new();
+    for effect in effects {
+        if let Effect::Reply(Reply::Failed { turn, error }) = effect {
+            out.push((*turn, error.clone()));
+        }
+    }
+    out
+}
+
+/// The granted-turn replies among the effects.
+fn granted(effects: &[Effect]) -> Vec<TurnId> {
+    let mut out = Vec::new();
+    for effect in effects {
+        if let Effect::Reply(Reply::Granted { turn, .. }) = effect {
+            out.push(*turn);
+        }
+    }
+    out
+}
+
+/// An idle check through the core, with the invariants run after it, as every
+/// driver event runs them (`docs/design.md` §4.7).
+fn check(driver: &mut Driver, bounds: &IdleBounds) -> Vec<Effect> {
+    let now = driver.now();
+    let effects = sleep::idle_check(driver.core_mut(), bounds, now);
+    driver.assert_invariants();
+    effects
+}
+
+/// A loaded model whose engine has just served, idle-past no bound yet.
+fn loaded_and_used(driver: &mut Driver, name: &str) -> ModelId {
+    let model = loaded(driver, name);
+    let turn = driver.join(model);
+    ended(driver, turn);
+    model
+}
+
+/// The Python's `sleeps_when_idle_and_the_next_request_wakes_it`: a model idle
+/// past the bound sleeps once, and the next request wakes it with no swap.
+///
+/// Python: tests/test_sleep.py::IdleSleep::test_sleeps_when_idle_and_the_next_request_wakes_it
+#[test]
+fn sleeps_when_idle_and_the_next_request_wakes_it() {
+    let mut d = driver();
+    let m = loaded_and_used(&mut d, "m");
+    let r = engine(&d, m);
+    let bound = IdleBounds::sleep_after(Duration::from_secs(3600));
+    let mut asked: Vec<OpKind> = Vec::new();
+
+    // A request just now: not idle yet (the Python's "busy" answer).
+    assert!(check(&mut d, &bound).is_empty(), "nothing is asked while busy");
+
+    d.advance(Duration::from_secs(3600));
+    let e = check(&mut d, &bound);
+    assert_eq!(started_of(&e, OpKind::Sleep).len(), 1, "the idle check sleeps");
+    let sleep_op = started_of(&e, OpKind::Sleep)[0];
+    asked.push(OpKind::Sleep);
+    assert_eq!(started(&e)[0].1, r);
+    assert_eq!(started_of(&e, OpKind::WakeFromSleep), Vec::new());
+
+    // Once: a second check while the engine sleeps starts nothing (the Python
+    // counts one engine sleep for its two `sleep()` calls).
+    asked.extend(
+        started_of(&check(&mut d, &bound), OpKind::Sleep)
+            .into_iter()
+            .map(|_| OpKind::Sleep),
+    );
+    d.complete_op(sleep_op, Ok(OpResult::Done));
+    assert!(matches!(
+        replica_state(&d, m),
+        ReplicaState::Asleep { external: false, .. }
+    ));
+    assert_eq!(d.core().residents, vec![m]);
+    assert_eq!(d.core().current, Some(m));
+    // Idle again past the bound: already asleep, so still no op (the Python's
+    // second `sleep()` answers "asleep" without touching the engine).
+    d.advance(Duration::from_secs(3600));
+    asked.extend(
+        started_of(&check(&mut d, &bound), OpKind::Sleep)
+            .into_iter()
+            .map(|_| OpKind::Sleep),
+    );
+
+    // The next request wakes it: the wake starts on the worker's beat, the
+    // engine answers, and the request is granted - no swap (F10: idle sleep
+    // "the next request wakes it without a swap").
+    let t2 = d.join(m);
+    let e = d.advance_to_next_deadline();
+    assert_eq!(started_of(&e, OpKind::WakeFromSleep).len(), 1, "the request wakes it");
+    assert_eq!(started_of(&e, OpKind::Unload), Vec::new(), "and no swap");
+    assert!(d.core().swap.is_none());
+    let wake_op = started_of(&e, OpKind::WakeFromSleep)[0];
+    let e = d.complete_op(wake_op, Ok(OpResult::Done));
+    assert_eq!(granted(&e), vec![t2]);
+    assert!(matches!(replica_state(&d, m), ReplicaState::Resident { .. }));
+    ended(&mut d, t2);
+
+    // Exactly one sleep op (asked through the checks) and one wake op (asked
+    // on the stepped beat) were ever asked for, as the Python's
+    // `(engine.sleeps, engine.wakes) == (1, 1)`.
+    let wakes = started(d.effects())
+        .iter()
+        .filter(|(_, _, k)| *k == OpKind::WakeFromSleep)
+        .count();
+    assert_eq!((asked.iter().filter(|k| **k == OpKind::Sleep).count(), wakes), (1, 1));
+}
+
+/// The Python's `test_stays_awake_when_the_gpu_state_would_not_fit_in_ram`:
+/// the RAM-fit reading is the backend's (`Backend::sleep` answers `Refused`);
+/// the refusal leaves the engine awake.
+///
+/// Python: adapted: tests/test_sleep.py::IdleSleep::test_stays_awake_when_the_gpu_state_would_not_fit_in_ram
+/// `used_vram_mib`/`available_ram_mib` are NVML and /proc reads the actor
+/// makes, not core state; the core sees only the refused answer.
+#[test]
+fn stays_awake_when_the_sleep_is_refused_for_ram() {
+    let mut d = driver();
+    let m = loaded_and_used(&mut d, "m");
+    let bound = IdleBounds::sleep_after(Duration::from_secs(3600));
+    d.advance(Duration::from_secs(3600));
+    let e = check(&mut d, &bound);
+    let sleep_op = started_of(&e, OpKind::Sleep)[0];
+    let e = d.complete_op(
+        sleep_op,
+        Err(Outcome::RamShort {
+            need_mib: 40_000,
+            available_mib: 44_000,
+            floor_mib: 3_072,
+        }),
+    );
+    assert!(
+        matches!(replica_state(&d, m), ReplicaState::Resident { .. }),
+        "the refusal leaves it awake"
+    );
+    assert!(!started(&e).iter().any(|(_, _, k)| *k == OpKind::Unload));
+    assert_eq!(d.core().current, Some(m));
+}
+
+/// The Python's `test_a_wake_into_a_card_someone_else_filled_names_the_holder_
+/// and_leaves_it_asleep`: a wake the backend refuses for a full card names who
+/// holds it in the turn's error, leaves the engine asleep, and the next
+/// request wakes it once the memory is free.
+///
+/// Python: tests/test_sleep.py::IdleSleep::test_a_wake_into_a_card_someone_else_filled_names_the_holder_and_leaves_it_asleep
+/// (adapted: the 0.5 s per-card wait loop is `WAKE_VRAM_WAIT_S`, a backend
+/// bound; the core sees the one refused answer and the request is failed with
+/// its message, exactly as the Python's `WAKE_VRAM_WAIT_S = 0` run.)
+#[test]
+fn a_wake_into_a_full_card_names_the_holder_and_leaves_it_asleep() {
+    let mut d = driver();
+    let m = asleep_after_one_request(&mut d);
+    let t = d.join(m);
+    let e = d.advance_to_next_deadline();
+    let wake_op = started_of(&e, OpKind::WakeFromSleep)[0];
+    let why = "GPU 0 needs 30000 MiB and has 1000 MiB free - held by pid 7 (some-program)";
+    let e = d.complete_op(
+        wake_op,
+        Err(Outcome::GpuBusy {
+            message: why.to_string(),
+        }),
+    );
+    assert!(
+        matches!(replica_state(&d, m), ReplicaState::Asleep { external: false, .. }),
+        "it stays asleep until that is free"
+    );
+    assert_eq!(
+        failed(&e),
+        vec![(
+            t,
+            Outcome::GpuBusy {
+                message: why.to_string()
+            }
+        )],
+        "the request is answered with who holds the card"
+    );
+    assert!(d.core().swap.is_none());
+
+    // And it wakes once the memory is free (the Python's second chat).
+    let t2 = d.join(m);
+    let e = d.advance_to_next_deadline();
+    let wake_op = started_of(&e, OpKind::WakeFromSleep)[0];
+    let e = d.complete_op(wake_op, Ok(OpResult::Done));
+    assert_eq!(granted(&e), vec![t2]);
+    assert!(matches!(replica_state(&d, m), ReplicaState::Resident { .. }));
+}
+
+/// The Python's `test_the_wake_check_is_per_card`: the per-card free check is
+/// `_wake_vram_check` on the backend; at core level one refused wake changes
+/// nothing else - the engine is not ended and no process is killed.
+///
+/// Python: adapted: tests/test_sleep.py::IdleSleep::test_the_wake_check_is_per_card
+/// the check itself reads NVML per card, which is the actor's and the
+/// backend's; the core only sees its single answer.
+#[test]
+fn a_refused_wake_changes_nothing_but_the_wake() {
+    let mut d = driver();
+    let m = asleep_after_one_request(&mut d);
+    let _ = d.join(m);
+    let e = d.advance_to_next_deadline();
+    let wake_op = started_of(&e, OpKind::WakeFromSleep)[0];
+    let e = d.complete_op(
+        wake_op,
+        Err(Outcome::GpuBusy {
+            message: "GPU 0 is full".to_string(),
+        }),
+    );
+    assert!(
+        e.iter().all(|effect| !matches!(effect, Effect::Kill { .. })),
+        "a refused wake ends nothing"
+    );
+    assert!(
+        !matches!(replica_state(&d, m), ReplicaState::Cold),
+        "the engine is not ended by a refused wake"
+    );
+    assert!(matches!(replica_state(&d, m), ReplicaState::Asleep { .. }));
+}
+
+/// The Python's `test_an_unlisted_engine_falls_back_to_the_cards_used_memory`:
+/// whatever reason the backend's RAM check gives (here: it fell back to the
+/// cards' used MiB and refused), a refused sleep leaves the engine exactly as
+/// it was.
+///
+/// Python: adapted: tests/test_sleep.py::IdleSleep::test_an_unlisted_engine_falls_back_to_the_cards_used_memory
+/// the NVML fallback is the backend's; the core sees the refused answer.
+#[test]
+fn a_sleep_refused_with_a_reason_leaves_the_engine_untouched() {
+    let mut d = driver();
+    let m = loaded_and_used(&mut d, "m");
+    // The Python's engine is untouched; the core's `Sleeping` state carries
+    // no pid (the I-A enum gives the sleep states no process), so the
+    // comparison is over what the states can carry - the test says so rather
+    // than pretend the pid is kept (11b report: pid through sleep).
+    let before = replica_state(&d, m);
+    let bound = IdleBounds::sleep_after(Duration::from_secs(3600));
+    d.advance(Duration::from_secs(3600));
+    let e = check(&mut d, &bound);
+    let sleep_op = started_of(&e, OpKind::Sleep)[0];
+    d.complete_op(sleep_op, Ok(OpResult::Refused("RAM: not enough room".to_string())));
+    let after = replica_state(&d, m);
+    match (&before, &after) {
+        (
+            ReplicaState::Resident {
+                placement: bp,
+                generation: bg,
+                ..
+            },
+            ReplicaState::Resident {
+                placement: ap,
+                generation: ag,
+                ..
+            },
+        ) => assert_eq!((bp, bg), (ap, ag), "the refusal changes nothing it can carry"),
+        _ => panic!("the refusal moved the engine out of Resident: {after:?}"),
+    }
+}
+
+/// The Python's `test_the_ram_check_counts_the_engines_own_memory`: the core
+/// only ever acts on the answer it is given; while the model is still idle
+/// past the bound the next round asks again (the Python remembers the refusal
+/// until the next request - `Service.sleep_refused_at`, a core field 11b does
+/// not have yet, see the report).
+///
+/// Python: adapted: tests/test_sleep.py::IdleSleep::test_the_ram_check_counts_the_engines_own_memory
+/// the engine's own MiB are an NVML read of the backend; the core-level fact
+/// kept is that a refusal is not fatal: the next idle round asks again.
+#[test]
+fn a_refused_sleep_asks_again_on_the_next_round() {
+    let mut d = driver();
+    let m = loaded_and_used(&mut d, "m");
+    let bound = IdleBounds::sleep_after(Duration::from_secs(3600));
+    d.advance(Duration::from_secs(3600));
+    let e = check(&mut d, &bound);
+    let first = started_of(&e, OpKind::Sleep)[0];
+    d.complete_op(first, Ok(OpResult::Refused("RAM".to_string())));
+    assert!(matches!(replica_state(&d, m), ReplicaState::Resident { .. }));
+    d.advance(Duration::from_secs(3600));
+    let e = check(&mut d, &bound);
+    assert_eq!(started_of(&e, OpKind::Sleep).len(), 1, "the next round asks again");
+}
+
+/// The Python's `test_unload_does_not_wake_it`: an idle unload of a sleeping
+/// engine ends it itself - the core asks for no wake first.
+///
+/// Python: tests/test_sleep.py::IdleSleep::test_unload_does_not_wake_it
+#[test]
+fn unload_does_not_wake_it() {
+    let mut d = driver();
+    let m = asleep_after_one_request(&mut d);
+    let both = IdleBounds::both(Duration::from_secs(3600), Duration::from_secs(3600));
+    d.advance(Duration::from_secs(3600));
+    let e = check(&mut d, &both);
+    assert_eq!(
+        started_of(&e, OpKind::Unload).len(),
+        1,
+        "the sleeping engine is unloaded"
+    );
+    assert_eq!(started_of(&e, OpKind::WakeFromSleep), Vec::new(), "and it is not woken");
+    assert_eq!(
+        d.core().unloading,
+        Some(m),
+        "the model is claimed while it unloads (F10)"
+    );
+    assert!(matches!(replica_state(&d, m), ReplicaState::Unloading { .. }));
+}
+
+/// The Python's `test_no_sleep_once_the_server_is_stopping`: a stopping server
+/// ends its engines, it does not put them to sleep.
+///
+/// Python: tests/test_sleep.py::IdleSleep::test_no_sleep_once_the_server_is_stopping
+#[test]
+fn no_sleep_once_the_server_is_stopping() {
+    let mut d = driver();
+    let m = loaded_and_used(&mut d, "m");
+    let bound = IdleBounds::sleep_after(Duration::from_secs(3600));
+    d.advance(Duration::from_secs(3600));
+    d.core_mut().stopping = true; // F11's stop sets this; 5e owns the event.
+    assert!(check(&mut d, &bound).is_empty(), "nothing is asked while busy");
+    let both = IdleBounds::both(Duration::from_secs(3600), Duration::from_secs(3600));
+    assert!(check(&mut d, &both).is_empty(), "nor does it unload");
+    assert!(matches!(replica_state(&d, m), ReplicaState::Resident { .. }));
+}
+
+/// The Python's `test_unsupported_without_the_driver`: an engine without the
+/// sleep operation stays awake - the backend answers "unsupported" (the
+/// `can_sleep()` capability question is the actor's; at core level the answer
+/// arrives as the op's).
+///
+/// Python: adapted: tests/test_sleep.py::IdleSleep::test_unsupported_without_the_driver
+/// `can_sleep()` is asked once per replica by the actor
+/// (`flowtilla_engine::capabilities::Capabilities::can_sleep`); the core sees
+/// the `Unsupported` answer instead.
+#[test]
+fn unsupported_without_the_driver() {
+    let mut d = driver();
+    let m = loaded_and_used(&mut d, "m");
+    let bound = IdleBounds::sleep_after(Duration::from_secs(3600));
+    d.advance(Duration::from_secs(3600));
+    let e = check(&mut d, &bound);
+    let sleep_op = started_of(&e, OpKind::Sleep)[0];
+    d.complete_op(sleep_op, Ok(OpResult::Unsupported));
+    assert!(matches!(replica_state(&d, m), ReplicaState::Resident { .. }));
+    assert_eq!(d.core().current, Some(m));
+}
+
+/// Nothing sleeps while a turn of the model runs or waits, while a swap is
+/// under way, while a hold stands or while a model is externally asleep; once
+/// all of that is gone the idle check sleeps the model.
+///
+/// Python: adapted: tests/test_sleep.py::IdleSleep (the `busy` answers of
+/// `Service.sleep`: live requests, busy or queued status, the held fifo) plus
+/// the F10 preamble's swap, unload and the E2 hold: `sleep:SleepControl`'s own
+/// busy tests are 11c.
+#[test]
+fn nothing_sleeps_while_a_turn_runs_or_is_queued_or_a_control_holds() {
+    let mut d = driver();
+    let m = loaded(&mut d, "m");
+    let bound = IdleBounds::sleep_after(Duration::from_secs(3600));
+
+    // A running turn.
+    let t1 = d.join(m);
+    d.advance(Duration::from_secs(3600));
+    assert!(check(&mut d, &bound).is_empty(), "not while a turn runs");
+
+    // A queued turn too.
+    let t2 = d.join(m);
+    assert!(check(&mut d, &bound).is_empty(), "not while a turn waits");
+    ended(&mut d, t1);
+    // t2 was granted by the leave: still one running.
+    assert!(check(&mut d, &bound).is_empty(), "nothing is asked while busy");
+    ended(&mut d, t2);
+    d.advance(Duration::from_secs(3600));
+
+    // An unload claim.
+    d.core_mut().unloading = Some(m);
+    assert!(check(&mut d, &bound).is_empty(), "not while a model unloads");
+    d.core_mut().unloading = None;
+
+    // A swap under way (the target is resident, as invariant S2 asks).
+    d.core_mut().swap = Some(Swap {
+        op: None,
+        target: m,
+        from: None,
+        olds: Vec::new(),
+        phase: SwapPhase::Unloading,
+        since: d.now(),
+        waiting: 0,
+    });
+    assert!(check(&mut d, &bound).is_empty(), "not during a swap");
+    d.core_mut().swap = None;
+
+    // An external sleep (E2) - its control transition is 11c's, the gate is here.
+    d.core_mut().sleep.external_sleep = Some(m);
+    assert!(
+        check(&mut d, &bound).is_empty(),
+        "not while a model is externally asleep"
+    );
+    d.core_mut().sleep.external_sleep = None;
+    if let Some(model) = d.core_mut().models.get_mut(&m) {
+        model.external_sleep = true;
+    }
+    assert!(check(&mut d, &bound).is_empty(), "nor with the model's own flag set");
+    if let Some(model) = d.core_mut().models.get_mut(&m) {
+        model.external_sleep = false;
+    }
+
+    // A booked hold standing (its turn is queued like any model's, R2.3).
+    let hold_model = d.core_mut().next_model();
+    let hold_turn = d.core_mut().next_turn();
+    let hold_id = d.core_mut().next_hold();
+    let at = d.now();
+    let deadline = at + Duration::from_secs(60);
+    d.core_mut().turns.insert(
+        hold_turn,
+        Turn {
+            model: hold_model,
+            kind: TurnKind::HoldTurn,
+            holds: false,
+            own_generation: false,
+            state: TurnState::Queued { at, deadline },
+            error: None,
+            session: None,
+            prefix: String::new(),
+        },
+    );
+    d.core_mut().queue.push_back(hold_turn);
+    d.core_mut().holds.insert(
+        hold_id,
+        Hold {
+            model: hold_model,
+            holder: "worker".to_string(),
+            pid: None,
+            cards: BTreeSet::new(),
+            state: HoldState::Booked,
+            reason: None,
+            turn: hold_turn,
+        },
+    );
+    d.core_mut().next_deadline = Some(d.now() + Duration::from_millis(50));
+    d.assert_invariants();
+    assert!(check(&mut d, &bound).is_empty(), "not while a hold stands");
+    d.core_mut().holds.remove(&hold_id);
+    d.core_mut().queue.clear();
+    d.core_mut().turns.remove(&hold_turn);
+    d.core_mut().next_deadline = None;
+    d.assert_invariants();
+
+    // Nothing stands: the idle check sleeps it.
+    let e = check(&mut d, &bound);
+    assert_eq!(started_of(&e, OpKind::Sleep).len(), 1);
+}
+
+/// The check period is a quarter of the idle bound clamped to 1..30 s, and it
+/// arms the core's next deadline so the actor's `Tick` finds the next round
+/// (F10: "the idle checks run every idle period").
+///
+/// Python: tests/test_sleep.py::IdleSleep (the `max(1, min(30, s / 4))` of
+/// `start_idle_sleep` and `start_idle_unload`, `serve/service.py` L949, L1000)
+#[test]
+fn the_check_period_is_a_quarter_of_the_bound_within_one_and_thirty_seconds() {
+    assert_eq!(sleep::idle_period(Duration::from_secs(100)), Duration::from_secs(25));
+    assert_eq!(sleep::idle_period(Duration::from_secs(3600)), Duration::from_secs(30));
+    assert_eq!(sleep::idle_period(Duration::from_secs(2)), Duration::from_secs(1));
+
+    let mut d = driver();
+    let _m = loaded_and_used(&mut d, "m");
+    check(&mut d, &IdleBounds::sleep_after(Duration::from_secs(100)));
+    assert_eq!(d.core().next_deadline, Some(d.now() + Duration::from_secs(25)));
+
+    let mut d = driver();
+    let _m = loaded_and_used(&mut d, "m");
+    check(&mut d, &IdleBounds::unload_after(Duration::from_secs(400)));
+    assert_eq!(d.core().next_deadline, Some(d.now() + Duration::from_secs(30)));
+
+    let mut d = driver();
+    let _m = loaded_and_used(&mut d, "m");
+    check(
+        &mut d,
+        &IdleBounds::both(Duration::from_secs(100), Duration::from_secs(400)),
+    );
+    assert_eq!(d.core().next_deadline, Some(d.now() + Duration::from_secs(25)));
+
+    // A model with nothing loaded arms no idle timer (the Python starts the
+    // thread only for a live engine).
+    let mut d = driver();
+    let _m = cold(&mut d, "cold");
+    check(
+        &mut d,
+        &IdleBounds::both(Duration::from_secs(100), Duration::from_secs(100)),
+    );
+    assert_eq!(d.core().next_deadline, None);
+}
+
+/// The interface's two bounds pick the two fates: a set `--idle-sleep` sleeps
+/// the resident model, a set `--idle-unload` alone unloads it, and with both
+/// set the model sleeps first and unloads once it is asleep (F10: the sleep
+/// and the unload run as their own checks; the unload of a sleeping engine is
+/// `test_unload_does_not_wake_it`'s port above).
+///
+/// Python: adapted: tests/test_sleep.py::IdleSleep - the choice is
+/// `start_idle_sleep`/`start_idle_unload`, `serve/server.py` L777-779: the
+/// sleep bound alone sleeps, the unload bound alone unloads.
+#[test]
+fn the_set_bounds_choose_sleep_or_unload() {
+    // The unload bound alone: the resident model is unloaded, not slept.
+    let mut d = driver();
+    let m = loaded_and_used(&mut d, "m");
+    d.advance(Duration::from_secs(3600));
+    let e = check(&mut d, &IdleBounds::unload_after(Duration::from_secs(3600)));
+    assert_eq!(started_of(&e, OpKind::Unload).len(), 1);
+    assert_eq!(started_of(&e, OpKind::Sleep), Vec::new());
+    assert_eq!(d.core().unloading, Some(m));
+    assert!(matches!(replica_state(&d, m), ReplicaState::Unloading { .. }));
+
+    // Both bounds: the sleep goes first; the engine is not unloaded.
+    let mut d = driver();
+    let m = loaded_and_used(&mut d, "m");
+    d.advance(Duration::from_secs(3600));
+    let e = check(
+        &mut d,
+        &IdleBounds::both(Duration::from_secs(3600), Duration::from_secs(3600)),
+    );
+    assert_eq!(started_of(&e, OpKind::Sleep).len(), 1);
+    assert_eq!(started_of(&e, OpKind::Unload), Vec::new());
+    assert!(matches!(replica_state(&d, m), ReplicaState::Sleeping { .. }));
+
+    // No bound: nothing is ever idle-slept (the Python starts no thread).
+    let mut d = driver();
+    let _m = loaded_and_used(&mut d, "m");
+    d.advance(Duration::from_secs(100_000));
+    let e = check(&mut d, &IdleBounds::off());
+    assert!(e.iter().all(|eff| !matches!(eff, Effect::StartOp { .. })));
+    assert_eq!(d.core().next_deadline, None);
+}
+
+/// The idle bound is measured from the model's last request (stamped at the
+/// grant): before the model has served nothing sleeps, the bound runs from the
+/// grant, and a new request re-bases it.
+///
+/// Python: tests/test_sleep.py::IdleSleep::test_sleeps_when_idle_and_the_next_request_wakes_it
+/// (the `sleep(idle_for=3600)` answering "busy" right after a chat) plus the
+/// `last_request_at` bound of `Service.sleep`, `serve/service.py` L864.
+#[test]
+fn the_idle_bound_is_measured_from_the_last_request() {
+    let mut d = driver();
+    let m = loaded(&mut d, "m");
+    let bound = IdleBounds::sleep_after(Duration::from_secs(3600));
+
+    // Never served: there is no last request to measure from (the Python also
+    // waits: its `started_at` fallback is the engine's start, which 11b reads
+    // from no core state yet - see the report).
+    d.advance(Duration::from_secs(100_000));
+    assert!(check(&mut d, &bound).is_empty(), "nothing is asked while busy");
+
+    // The bound runs from the grant.
+    let t = d.join(m);
+    ended(&mut d, t);
+    d.advance(Duration::from_secs(3599));
+    assert!(check(&mut d, &bound).is_empty(), "one second short is not idle yet");
+    d.advance(Duration::from_secs(1));
+    let e = check(&mut d, &bound);
+    assert_eq!(started_of(&e, OpKind::Sleep).len(), 1, "the bound ran out");
+}
+
+/// A loaded model that served once and was then put to sleep by the idle
+/// check (the shared opening of the wake tests).
+fn asleep_after_one_request(driver: &mut Driver) -> ModelId {
+    let m = loaded_and_used(driver, "m");
+    let bound = IdleBounds::sleep_after(Duration::from_secs(3600));
+    driver.advance(Duration::from_secs(3600));
+    let e = check(driver, &bound);
+    let sleep_op = started_of(&e, OpKind::Sleep)[0];
+    driver.complete_op(sleep_op, Ok(OpResult::Done));
+    assert!(matches!(replica_state(driver, m), ReplicaState::Asleep { .. }));
+    m
+}
