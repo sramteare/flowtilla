@@ -256,8 +256,19 @@ pub struct Tombstone {
 /// A reserve's POST still waiting for its hold (R2.5).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingReply {
-    /// The holds it waits for, the booked one first (R2.5).
+    /// The holds it waits for, the booked one first (R2.5). A repeat has no
+    /// booked hold and so lists its covering holds alone (R2.2 step 11's
+    /// `not fresh` branch).
     pub holds: Vec<HoldId>,
+    /// The hold this reserve booked (R2.2 step 10), `None` for a reserve that
+    /// booked nothing: a repeat parks on its pid's reading (R2.2 step 6) having
+    /// taken no card for itself. It is the half of the record a refusal takes
+    /// with it (`holds/booking.rs`'s `unbook`, `holds/reply.rs`'s
+    /// `failed`/`released` answer) and the hold a refusal names: a repeat is
+    /// refused with nothing booked and nothing released, so its answer names no
+    /// hold, as the Python's refusal is raised before anything is booked
+    /// (`serve/router.py` L980-981).
+    pub booked: Option<HoldId>,
     /// The cards it asked for (R2.5).
     pub cards: Vec<Card>,
     /// Who asked (R2.5).

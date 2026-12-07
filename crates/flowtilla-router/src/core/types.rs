@@ -855,6 +855,13 @@ pub enum Reply {
     },
     /// A reserve answered (R2.5 step 3).
     Reserved {
+        /// The reserve command's own turn, which the reply router routes this
+        /// reply by, exactly as `Granted` and `Failed` are routed (R2.5): the
+        /// awaited answers come on later events (a liveness reading, the
+        /// window's `Tick`, a drain), and the hold they name may be one other
+        /// reserves wait on - a repeat books none - so only the turn reaches
+        /// the right waiter.
+        turn: TurnId,
         /// The hold it booked, or the covering one.
         hold: HoldId,
         /// The answer the POST gives.

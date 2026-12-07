@@ -38,7 +38,7 @@ use crate::bounds::{HOLDER_BEAT, MACHINE_READ_WAIT, OP_DEADLINE, OP_DRAIN_WAIT, 
 use crate::core::state::Core;
 use crate::core::transitions::replica_generation;
 use crate::core::types::{
-    Effect, Event, Generation, HoldId, ModelId, OpId, OpKind, OpResult, Outcome, ReplicaId, ReplicaState, Reply, TurnId,
+    Effect, Event, Generation, ModelId, OpId, OpKind, OpResult, Outcome, ReplicaId, ReplicaState, Reply, TurnId,
 };
 use crate::registry::{Await, Registry, StartupView};
 
@@ -1181,26 +1181,22 @@ fn measure_loaded(hardware: Option<&Arc<dyn Hardware>>, pid_slot: &AtomicU32) ->
 /// The waiting command channels and the keys their replies are routed by.
 ///
 /// The design's one channel of commands means the actor is the reply router
-/// (design.md §3.1): replies that name their turn go by turn id; a
-/// `Reply::Reserved` reaches its command through the hold it names — the
-/// holds a reserve waits on (its booked one and the covering ones) are keyed
-/// to the reserve's turn when its command ends, from the pending reply's own
-/// holds (rule R2.5 keys the same way): a hold's `turn` field is the preload
-/// turn `holds::booking::book` drew for it, which no command ever waits on;
-/// the variants that carry no id at all belong to the command the core is
-/// answering right now — every such emission site in the core answers the
-/// event that produced it synchronously.
+/// (design.md §3.1): every reply that names a turn goes by that turn through
+/// `by_turn` — `Granted`, `Failed`, `Turn`, and a `Reply::Reserved`, which
+/// names the reserve command's own turn (R2.5). Routing a reserve's awaited
+/// answers by the hold it names could not work: the hold a parked repeat names
+/// is a hold other reserves wait on too (a repeat books none), and the dead
+/// pid's refusal names no hold at all — keying a hold to the first reserve
+/// that named it delivered one client's answer to another client's waiter and
+/// dropped the rest. A `Reserved` whose turn has no waiter is dropped and
+/// logged, never handed to another command. The variants that carry no id at
+/// all belong to the command the core is answering right now — every such
+/// emission site in the core answers the event that produced it synchronously.
 #[derive(Default)]
 pub(crate) struct ReplyRouter {
     by_turn: BTreeMap<TurnId, oneshot::Sender<Reply>>,
-    by_hold: BTreeMap<HoldId, TurnId>,
     current: Option<oneshot::Sender<Reply>>,
     current_turn: Option<TurnId>,
-    /// Whether the command being handled is a `Reserve`: a `Reply::Reserved`
-    /// emitted while it is handled is that command's own answer (a repeat or
-    /// a refusal answers at once, and a drain the booking's own pass lands
-    /// answers the booking), not a later answer routed by its hold.
-    current_reserve: bool,
 }
 
 impl ReplyRouter {
@@ -1208,7 +1204,6 @@ impl ReplyRouter {
     fn begin(&mut self, tx: Option<oneshot::Sender<Reply>>, owner: ReplyOwner) {
         self.current = tx;
         self.current_turn = owner.turn();
-        self.current_reserve = matches!(owner, ReplyOwner::Reserve(_));
     }
 
     fn take_turn(&mut self, turn: TurnId) -> Option<oneshot::Sender<Reply>> {
@@ -1225,40 +1220,19 @@ impl ReplyRouter {
     /// gone and its turn must be treated as left (design.md §3.2).
     fn route(&mut self, reply: &Reply) -> Option<TurnId> {
         let tx = match reply {
-            Reply::Granted { turn, .. } | Reply::Failed { turn, .. } | Reply::Turn { turn } => self.take_turn(*turn),
-            Reply::Reserved { hold, .. } => {
-                // A reply emitted while the reserve command itself is being
-                // handled is that command's own answer: a repeat or a refusal
-                // answers at once, and a drain the booking's own pass lands
-                // answers the booking (`holds/reply.rs`'s settle runs inside
-                // the pass). The answers that come later - the drain's
-                // completion, the window's `Tick`, a liveness reading, a
-                // release - are routed by the hold they name, which
-                // `end_event` keyed to the reserve's turn from the pending
-                // reply's holds: the hold's own `turn` is the preload turn
-                // `holds/booking.rs`'s `book` drew for it, which no command
-                // ever waits on, so keying by it left the awaited answers
-                // without a key (the review's item 1: they were dropped, or
-                // routed to whichever command happened to be current).
-                if self.current_reserve {
-                    self.current.take()
-                } else {
-                    let keyed: Option<TurnId> = self.by_hold.get(hold).copied();
-                    // No key - the hold names no waiting reserve, or the one it
-                    // named already answered - leaves the reply to no command at
-                    // all. It is dropped and logged (below), never handed to
-                    // `self.current`: that is another command's sender, and a
-                    // `Join` being handled would answer its own waiter with a
-                    // reserve's reply (the review's item c).
-                    keyed.and_then(|turn| {
-                        let tx = self.by_turn.remove(&turn)?;
-                        // The answered reserve keys nothing more: its holds
-                        // and its sender leave the map with it.
-                        self.by_hold.retain(|_, mapped| *mapped != turn);
-                        Some(tx)
-                    })
-                }
-            }
+            Reply::Granted { turn, .. }
+            | Reply::Failed { turn, .. }
+            | Reply::Turn { turn }
+            // A reserve's answer - the synchronous one emitted while its own
+            // command is handled (`take_turn`'s `current_turn` arm) as well as
+            // the awaited ones that come on later events (the drain's
+            // completion, the window's `Tick`, a liveness reading, a release) -
+            // names the reserve command's turn and reaches exactly that
+            // command's waiter. A `Reserved` whose turn has no waiter (gone,
+            // or never parked) is dropped and logged below, never handed to
+            // the command being handled: that is another command's sender
+            // (the review's item c).
+            | Reply::Reserved { turn, .. } => self.take_turn(*turn),
             // These variants carry no request id (reported, task 12a): each
             // is emitted while the command it answers is handled, so it
             // belongs to the current command.
@@ -1292,7 +1266,6 @@ impl ReplyRouter {
     /// channel, which is an answer, not a hang).
     fn end_event(&mut self, core: &Core, owner: ReplyOwner) {
         self.current_turn = None;
-        self.current_reserve = false;
         let Some(tx) = self.current.take() else {
             return;
         };
@@ -1309,26 +1282,12 @@ impl ReplyRouter {
                 }
             }
             ReplyOwner::Reserve(turn) => {
+                // A reserve that is still waiting (parked on a reading, on
+                // its holds or on the answer window - rule R2.5) waits here
+                // for its answer the way a join waits for its grant: the
+                // awaited answers come on later events and each carries this
+                // command's turn in `Reply::Reserved`.
                 self.by_turn.insert(turn, tx);
-                // The holds this reserve waits on - its booked one and the
-                // covering ones of an extending reserve - are keyed to its
-                // turn here, from the pending reply's own holds: the awaited
-                // answers name the booked hold and arrive on later events
-                // (the drain's completion, the window's `Tick`, a liveness
-                // reading, a release), and this is the only place the
-                // reserve's turn and its holds are known together. The old
-                // `hold.turn == turn` filter never matched: a hold's `turn`
-                // is the preload turn `holds/booking.rs`'s `book` drew for
-                // it, which no command ever waits on, so the awaited answers
-                // had no key to go by (the review's item 1).
-                if let Some(pending) = core.pending.get(&turn) {
-                    for id in &pending.holds {
-                        // First key wins: a hold is booked by exactly one
-                        // reserve, and a later reserve that covers it waits
-                        // on it without owning its answer.
-                        self.by_hold.entry(*id).or_insert(turn);
-                    }
-                }
             }
             ReplyOwner::None => {}
         }
@@ -1339,8 +1298,6 @@ impl ReplyRouter {
     fn close_all(&mut self) {
         self.current = None;
         self.current_turn = None;
-        self.current_reserve = false;
         self.by_turn.clear();
-        self.by_hold.clear();
     }
 }

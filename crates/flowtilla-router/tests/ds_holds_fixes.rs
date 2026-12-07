@@ -16,6 +16,7 @@
 mod common;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use flowtilla_hw::hardware::PidIdentity;
 use flowtilla_router::actor::{Hooks, Router};
@@ -152,13 +153,13 @@ fn a_repeat_with_a_live_pid_watches_the_pid_so_the_drain_is_not_wedged() {
     let booked = hold_on(&driver, 1);
     assert_eq!(driver.core().holds[&booked].state, HoldState::Booked);
 
-    // The same holder's repeat names a live pid: it answers pending (the hold is
-    // not resident) and starts watching the pid (R2.2 step 6, `router.py` 1026).
+    // The same holder's repeat names a live pid: it stamps the pid and starts
+    // watching it (R2.2 step 6, `router.py` 1026), and answers its status once
+    // the reading is in.
     let (_t2, effects) = reserve_with_turn(&mut driver, &[1], "job", Some(100));
-    assert_eq!(
-        reserved(&effects),
-        vec![(booked, ReserveAnswer::Pending)],
-        "the hold is booked, not resident, so the repeat answers pending"
+    assert!(
+        reserved(&effects).is_empty(),
+        "the repeat parks on its pid's reading (R2.2 step 6)"
     );
     assert_eq!(
         driver.core().holds[&booked].pid,
@@ -172,6 +173,12 @@ fn a_repeat_with_a_live_pid_watches_the_pid_so_the_drain_is_not_wedged() {
         probes_pid(&effects, 100),
         "a repeat with a pid must watch it (the actor's probe), or the stamp is \
          never verified and the drain gate never opens (HIGH 2)"
+    );
+    let effects = liveness(&mut driver, 100, 5, true);
+    assert_eq!(
+        reserved(&effects),
+        vec![(booked, ReserveAnswer::Pending)],
+        "the hold is booked, not resident, so the repeat answers pending"
     );
 
     // The actor read the pid (the probe's answer): the stamp is verified now.
@@ -246,16 +253,11 @@ async fn an_unreadable_pid_still_drains_its_hold() {
 /// (`router.py` 980-981; `_reap_holds` at L984 reaps only holds already
 /// carrying a dead pid, never the one this refused repeat would have stamped).
 ///
-/// This asserts the Python's answer. It reproduces the divergence (the Core
-/// answers `ok` now, then reaps the hold when the beat reads the stamped pid
-/// gone) and is `#[ignore]`d: making it pass means parking a pid-bearing repeat
-/// until the reading, which changes the immediate answer that
-/// `holds_booking::a_repeat_reserve_takes_the_pid_and_answers_ok`,
-/// `holds_booking::a_repeat_with_a_different_pid_names_the_pid_that_holds_it`
-/// and `holds_review::an_overlapping_reserve_is_refused_and_a_repeat_returns_its_status`
-/// pin - existing expected values this round must not change. See the report.
+/// The Core has no synchronous pid read, so the repeat parks for the reading
+/// like a fresh booking does and answers from it: the 400 arrives on the
+/// `PidLiveness`, the stamp the repeat left is taken back (`unstamp`), and the
+/// hold is neither released nor reaped.
 #[test]
-#[ignore = "HIGH 1 STOP: fixing this parks a dead-pid repeat (Python 400), which changes existing expected values in a_repeat_reserve_takes_the_pid_and_answers_ok and friends"]
 fn a_repeat_with_a_dead_pid_is_refused_and_the_hold_remains() {
     let mut driver = driver_co();
     // job reserves card 1 with no pid: nothing stands on it, so the drain lands
@@ -269,9 +271,16 @@ fn a_repeat_with_a_dead_pid_is_refused_and_the_hold_remains() {
     );
     assert_eq!(driver.core().holds[&booked].state, HoldState::Resident);
 
-    // A repeat naming a pid that is not running: the Python refuses it with a
-    // 400 naming the pid, and the hold remains resident for job.
+    // A repeat naming a pid that is not running: it parks on the pid reading
+    // and stamps the hold it repeats on provisionally, so nothing is answered
+    // before the reading arrives.
     let (_t2, effects) = reserve_with_turn(&mut driver, &[1], "job", Some(99999));
+    assert!(reserved(&effects).is_empty(), "the repeat parks on the pid reading");
+    assert!(probes_pid(&effects, 99999), "the repeat watches the pid it named");
+
+    // The reading says the pid is gone: the Python refuses it with a 400 naming
+    // the pid, and the hold remains resident for job.
+    let effects = liveness(&mut driver, 99999, 0, false);
     assert_eq!(
         reserved(&effects),
         vec![(
@@ -291,5 +300,192 @@ fn a_repeat_with_a_dead_pid_is_refused_and_the_hold_remains() {
         driver.core().holds[&booked].state,
         HoldState::Resident,
         "the hold is not reaped by a pid this refused repeat should never have stamped"
+    );
+    assert_eq!(
+        driver.core().holds[&booked].pid,
+        None,
+        "the stamp the refused repeat left is taken back (unstamp)"
+    );
+}
+
+// ---- the parked repeat's answer through the actor (HIGH 1, blocker B3) -------
+//
+// A parked reserve is answered on a LATER event (the liveness reading, the
+// window's `Tick`), and `Reply::Reserved` carries the reserve command's own
+// turn, which `actor/core_task.rs`'s reply router routes through `by_turn`
+// exactly as `Granted` and `Failed` are routed. Routing by the hold the reply
+// names could not work for a repeat: the dead pid's refusal names no hold at
+// all, and a repeat's covering hold may be one other reserves wait on too (a
+// repeat books none). These three run the parked shapes end to end through a
+// `RouterHandle`: each answer reaches its own waiter, and a `Reserved` whose
+// turn has no waiter is dropped, never handed to another command.
+
+/// B3, the dead-pid shape end to end: the 400 the refused repeat deserves
+/// (`router.py` 980-981) must reach the repeat's own waiter. The refusal names
+/// `NO_HOLD`, which is never a routing key, and over HTTP the handler waits its
+/// answer bound out and answers 503 - so an answer that reaches no waiter is
+/// the wrong status for the client that asked.
+#[tokio::test(start_paused = true)]
+async fn a_parked_repeat_with_a_dead_pid_is_refused_at_its_own_waiter() {
+    let machine = Arc::new(flowtilla_hw::fake::FakeHardware::new());
+    let core = Core::new(Config {
+        co_resident: true,
+        ..Config::default()
+    });
+    let handle = Router::spawn(core, BTreeMap::new(), Some(machine), Hooks::logging());
+
+    // Card 1 is reserved for job with no pid: the drain lands it and the POST
+    // answers `ok`.
+    let turn = handle.ids().next_turn();
+    let first = handle
+        .reserve(turn, vec![1], "job".to_string(), None)
+        .expect("the bounded channel has room");
+    drive().await;
+    let answer = reserved_of(settle(first).await.expect("the pid-less reserve answers"));
+    assert!(matches!(answer, ReserveAnswer::Ok), "job holds card 1: {answer:?}");
+
+    // The same holder repeats naming a process the reader cannot find: the
+    // repeat parks on the reading, and the 400 comes back on ITS turn.
+    let turn = handle.ids().next_turn();
+    let repeat = handle
+        .reserve(turn, vec![1], "job".to_string(), Some(99999))
+        .expect("the bounded channel has room");
+    drive().await;
+    let reply = reserved_of(settle(repeat).await.expect("the refused repeat answers"));
+    let _ = handle.stop().await.expect("the actor stops");
+    assert!(
+        matches!(
+            &reply,
+            ReserveAnswer::Invalid { message } if message == "pid 99999 is not running"
+        ),
+        "the dead-pid repeat is refused with the Python's 400 at its own waiter: {reply:?}"
+    );
+}
+
+/// B3, the ordinary client retry: two parked repeats on one hold. The router
+/// keyed a hold to ONE reserve (`by_hold.entry(hold).or_insert(turn)`), so the
+/// second repeat's answer - naming the same covering hold - had no key and its
+/// waiter hung. Routing by turn answers each repeat its own `ok`.
+#[tokio::test(start_paused = true)]
+async fn two_parked_repeats_on_one_hold_answer_their_own_waiters() {
+    let machine = Arc::new(flowtilla_hw::fake::FakeHardware::new());
+    machine.set_pid_identity(100, 5);
+    let core = Core::new(Config {
+        co_resident: true,
+        ..Config::default()
+    });
+    let handle = Router::spawn(core, BTreeMap::new(), Some(machine), Hooks::logging());
+
+    // Card 1 reserved for job with no pid: resident and answered.
+    let turn = handle.ids().next_turn();
+    let first = handle
+        .reserve(turn, vec![1], "job".to_string(), None)
+        .expect("the bounded channel has room");
+    drive().await;
+    let answer = reserved_of(settle(first).await.expect("the pid-less reserve answers"));
+    assert!(matches!(answer, ReserveAnswer::Ok), "job holds card 1: {answer:?}");
+
+    // Two repeats naming the living pid: both park on the reading of the same
+    // covering hold, and `drive` runs their probes' reads at once - the clock
+    // never nears the answer window, so both answers come from the reading.
+    let turn = handle.ids().next_turn();
+    let mut one = handle
+        .reserve(turn, vec![1], "job".to_string(), Some(100))
+        .expect("the bounded channel has room");
+    let turn = handle.ids().next_turn();
+    let mut two = handle
+        .reserve(turn, vec![1], "job".to_string(), Some(100))
+        .expect("the bounded channel has room");
+    drive().await;
+
+    let first_answer = tokio::time::timeout(std::time::Duration::from_millis(200), &mut one).await;
+    let second_answer = tokio::time::timeout(std::time::Duration::from_millis(200), &mut two).await;
+    let _ = handle.stop().await.expect("the actor stops");
+    let one = reserved_of(
+        first_answer
+            .expect("the repeat that parked first answers")
+            .expect("the actor answers it"),
+    );
+    let two = reserved_of(
+        second_answer
+            .expect("the second repeat parked on the same hold gets its answer too")
+            .expect("the actor answers it"),
+    );
+    assert!(
+        matches!(one, ReserveAnswer::Ok),
+        "the first repeat gets its own ok: {one:?}"
+    );
+    assert!(
+        matches!(two, ReserveAnswer::Ok),
+        "the second repeat gets its own ok: {two:?}"
+    );
+}
+
+/// B3, the wrong-client shape: a repeat parks while a DIFFERENT reserve still
+/// waits on the same covering hold. Routing by the hold handed the repeat's
+/// answer to the OTHER reserve's waiter - a wrong answer to the wrong client,
+/// worse than the bug being fixed - and hung the repeat's own waiter. Routing
+/// by turn: the first reserve keeps waiting behind the running turn and the
+/// repeat gets its own answer.
+#[tokio::test(start_paused = true)]
+async fn a_parked_repeat_answers_its_own_waiter_not_another_waiting_reserve() {
+    let machine = Arc::new(flowtilla_hw::fake::FakeHardware::new());
+    machine.set_pid_identity(100, 5);
+    let mut core = Core::new(Config {
+        co_resident: true,
+        ..Config::default()
+    });
+    // B stands on card 1 and runs a turn, so the hold booked on that card waits
+    // for it (R2.3) and its reserve stays parked past the reading.
+    let (b, _b_replica) = resident(&mut core, "B", cards(&[1]));
+    let handle = Router::spawn(core, BTreeMap::new(), Some(machine), Hooks::logging());
+
+    let run = handle.ids().next_turn();
+    let running = handle
+        .join(run, b, true, false, None, String::new())
+        .expect("the bounded channel has room");
+    drive().await;
+    settle(running).await.expect("B runs on card 1");
+
+    // The first reserve books card 1 for job with a live pid: the reading lets
+    // the booking stand, but the hold waits behind the running turn, so the
+    // POST keeps waiting. The probes' reads run inside `drive` (no clock jump
+    // is needed), so the whole scene stays well inside the first reserve's
+    // answer window: an answer arriving for it before the window can only come
+    // from a routed reply.
+    let turn = handle.ids().next_turn();
+    let mut first = handle
+        .reserve(turn, vec![1], "job".to_string(), Some(100))
+        .expect("the bounded channel has room");
+    drive().await;
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(200), &mut first)
+            .await
+            .is_err(),
+        "the first reserve still waits behind the running turn"
+    );
+
+    // The same holder repeats on the card with the same live pid: it parks, and
+    // its reading answers pending (the hold is booked) on ITS turn.
+    let turn = handle.ids().next_turn();
+    let mut repeat = handle
+        .reserve(turn, vec![1], "job".to_string(), Some(100))
+        .expect("the bounded channel has room");
+    drive().await;
+
+    let early = tokio::time::timeout(std::time::Duration::from_millis(200), &mut first).await;
+    let late = tokio::time::timeout(std::time::Duration::from_millis(200), &mut repeat).await;
+    let _ = handle.stop().await.expect("the actor stops");
+    assert!(
+        early.is_err(),
+        "the first reserve's waiter is not answered by the repeat's reading"
+    );
+    let answer = reserved_of(
+        late.expect("the repeat gets its own answer")
+            .expect("the actor answers it"),
+    );
+    assert!(
+        matches!(answer, ReserveAnswer::Pending),
+        "the repeat's own answer is the pending the booked hold earns: {answer:?}"
     );
 }

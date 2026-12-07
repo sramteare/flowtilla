@@ -102,7 +102,7 @@ fn reserved(effects: &[Effect]) -> Vec<(HoldId, ReserveAnswer)> {
     effects
         .iter()
         .filter_map(|effect| match effect {
-            Effect::Reply(Reply::Reserved { hold, answer }) => Some((*hold, answer.clone())),
+            Effect::Reply(Reply::Reserved { hold, answer, .. }) => Some((*hold, answer.clone())),
             Effect::Reply(_)
             | Effect::StartOp { .. }
             | Effect::Kill { .. }
@@ -482,12 +482,12 @@ fn an_overlapping_reserve_is_refused_and_a_repeat_returns_its_status() {
         None,
         "x's hold still carries no pid"
     );
-    // The same holder's repeat answers with its status and takes the pid.
+    // The same holder's repeat parks for its pid's reading, takes the pid onto
+    // the hold it stands on, and answers with its status once the reading is in.
     let effects = reserve(&mut driver, &[1], "x", Some(4242));
-    assert_eq!(
-        reserved(&effects),
-        vec![(booked, ReserveAnswer::Pending)],
-        "the repeat returns the hold's status (F5)"
+    assert!(
+        reserved(&effects).is_empty(),
+        "the repeat waits for its pid's reading (R2.2 step 6)"
     );
     assert_eq!(
         driver.core().holds.get(&booked).expect("the hold").pid,
@@ -497,8 +497,14 @@ fn an_overlapping_reserve_is_refused_and_a_repeat_returns_its_status() {
         }),
         "the repeat takes the pid onto the hold it stands on"
     );
-    // The reading verifies the stamped pid; another one's repeat is 409 with it.
-    liveness(&mut driver, 4242, 5, true);
+    // The reading answers the repeat and verifies the stamped pid; another
+    // one's repeat is 409 with it.
+    let effects = liveness(&mut driver, 4242, 5, true);
+    assert_eq!(
+        reserved(&effects),
+        vec![(booked, ReserveAnswer::Pending)],
+        "the repeat returns the hold's status (F5)"
+    );
     let effects = reserve(&mut driver, &[1], "x", Some(999));
     assert_eq!(
         reserved(&effects),

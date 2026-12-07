@@ -54,17 +54,25 @@ pub(crate) fn settle(core: &mut Core) -> Vec<Effect> {
                 continue;
             };
             core.pending.remove(&turn);
-            let Some(booked) = pending.holds.first().copied() else {
+            // The answer names the hold it is about: the booked one, or - for a
+            // repeat, which booked nothing and parks on its pid's reading - the
+            // first of the covering holds it waits on.
+            let Some(named) = pending.holds.first().copied() else {
                 continue;
             };
             let terminal_answer = matches!(answer, ReserveAnswer::Failed(_) | ReserveAnswer::Released(_));
-            effects.push(Effect::Reply(Reply::Reserved { hold: booked, answer }));
+            effects.push(Effect::Reply(Reply::Reserved {
+                turn,
+                hold: named,
+                answer,
+            }));
             answered = true;
             if terminal_answer {
                 // A `failed`/`released` answer releases the booked hold, a
                 // no-op if it is the terminal one itself (R2.2 step 11: a
-                // reserve that answers 409 books nothing).
-                let _ = crate::holds::state::move_state(core, booked, HoldState::Released, None);
+                // reserve that answers 409 books nothing; a repeat, which
+                // booked nothing, releases nothing).
+                release_booked(core, &pending);
             }
         }
         crate::holds::state::finalize(core);
@@ -129,17 +137,32 @@ pub(crate) fn on_tick(core: &mut Core, now: Instant) -> Vec<Effect> {
     for turn in due {
         if let Some(pending) = core.pending.remove(&turn) {
             let answer = decide(core, &pending).unwrap_or(ReserveAnswer::Pending);
-            if let Some(booked) = pending.holds.first().copied() {
+            if let Some(named) = pending.holds.first().copied() {
                 let released = matches!(answer, ReserveAnswer::Failed(_) | ReserveAnswer::Released(_));
-                effects.push(Effect::Reply(Reply::Reserved { hold: booked, answer }));
+                effects.push(Effect::Reply(Reply::Reserved {
+                    turn,
+                    hold: named,
+                    answer,
+                }));
                 if released {
-                    let _ = crate::holds::state::move_state(core, booked, HoldState::Released, None);
+                    release_booked(core, &pending);
                     crate::holds::state::finalize(core);
                 }
             }
         }
     }
     effects
+}
+
+/// The answer's `failed`/`released` shape releases the hold the reserve booked
+/// (R2.2 step 11: a reserve that answers 409 books nothing), a no-op when the
+/// hold that went terminal is that one. A repeat booked nothing - it parks on
+/// its pid's reading over holds the earlier bookings made (`booking.rs`'s repeat
+/// branch) - so a `failed`/`released` answer for it frees nothing.
+fn release_booked(core: &mut Core, pending: &PendingReply) {
+    if let Some(booked) = pending.booked {
+        let _ = crate::holds::state::move_state(core, booked, HoldState::Released, None);
+    }
 }
 
 /// The id a refusal answers with when nothing stands: 0, which no counter

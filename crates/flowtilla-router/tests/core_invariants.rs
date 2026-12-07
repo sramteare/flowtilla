@@ -987,6 +987,7 @@ fn m9_a_pending_reserve_whose_holds_are_gone_is_a_violation() {
         turn,
         PendingReply {
             holds: vec![id],
+            booked: Some(id),
             cards: vec![0],
             holder: "alice".to_string(),
             deadline: Instant::now(),
