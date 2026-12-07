@@ -1,5 +1,10 @@
 # Flowtilla: design notes
 
+> **Status (2026-12-06):** design notes from before the plan. [plan.md](plan.md) is authoritative: Flowtilla is
+> engine-agnostic (a `Backend` trait; Basalt is one adapter), the phases and their numbers are the plan's, and the
+> Python router tests are the specification. §4 is being rewritten from the Python router and its tests (plan task 0);
+> where §4 below contradicts a Python test, the test wins. §5 and §5a describe the Basalt adapter and the HTTP surface.
+
 Flowtilla began as a Rust rewrite of Basalt's Python front end (`serve/`, ~23k lines plus ~34k lines of tests). The reference is the tree
 that runs live today (`basalt-slots-live/serve/`, commit ccf8e80fb), plus two router branches that are not merged
 there yet: card choice (`basalt-card-choice`, feat/router-card-choice 9cf54085b, `docs/cards.md`) and the RAM guard
@@ -567,11 +572,11 @@ What the mock mode can and cannot compare. The Python `--mock-engine` sits at th
 unload, sleep or delay; the Python router reads real NVML. So mock-mode parity covers the HTTP layer, the template,
 the dialect's output parsing, streaming and errors, and nothing below `generate()`. Three more modes close the gap:
 
-1. **Engine-wire parity** (phase 1): both servers drive the same fake engine (`fake_batch.py`) (a pack-shaped fixture with a
+1. **Engine-wire parity** (plan phase 2): both servers drive the same fake engine (`fake_batch.py`) (a pack-shaped fixture with a
    tokenizer and template, so the Python accepts it as `--model`), and the harness diffs the engine's received stdin
    byte for byte (GENT/PROMPT, sampling words and float formatting, STOP/BSTOP order) as well as the HTTP answers.
    This compares `RESUME`/`cached_tokens`, logprobs and grammar words that the mock never reaches.
-2. **Router parity** (phase 2): a local reference branch of the Python tree (`conformance-ref`: the live tree +
+2. **Router parity** (plan phase 1-2): a local reference branch of the Python tree (`conformance-ref`: the live tree +
    card choice + the RAM guard merged, plus a conformance-only patch: fake hardware read from a JSON file the harness
    writes, a mock engine with unload, sleep and a delay) runs router scenarios with several mock models; the Rust
    server takes the same fake-hardware file. Scenarios with concurrency are written so that their outcome does not
@@ -581,33 +586,7 @@ the dialect's output parsing, streaming and errors, and nothing below `generate(
 
 ## 7. Phases
 
-| Phase | Scope | Done when |
-| --- | --- | --- |
-| 0 | repo, this design, the plan doc, the conformance harness recording the Python mock server | harness runs against the Python reference; design reviewed |
-| 1 | config, engine (session task over the process + mock + fake-engine), byte and Basalt BPE tokenizers, the chat template with its jinja2 parity corpus, the default (Qwen) dialect's reasoning split, OpenAI chat/completions with streaming, `/v1/models`, `/health`, `/status`, `/v1/status`, `/props` (capabilities as the phase delivers them, listed as a known difference until phase 4), `/tokenize`, `/detokenize`, `/apply-template`; the actor with one model | phase-1 scenarios match the Python goldens; `ProcessEngine` passes against the fake engine; one real-GPU smoke run (a GPU-QUEUE row) |
-| 2 | router: co-resident models, placements and shapes, card choice, holds and `/v1/cards`, outside processes, RAM guard, parking, `/slots`, `/v1/load` | router scenarios match; property test clean and proven on planted bugs |
-| 3 | Anthropic messages, Responses, tool calls, structured output and grammar, logprobs, logit_bias, documents | scenarios match |
-| 4 | vision, all model encodings, conversation cache and parking to disk, telemetry, Prometheus, monitor, web UI | scenarios match; real-model tests for each dialect via the queue |
-| 5 | shadow and switch (below) | an agreed shadow window with no unexplained differences; the user decides the switch |
-
-Phase 1 already runs the actor with one model (no direct-engine path), so the handler API does not change in phase 2.
-It also carries what the live Qwen4-35B-A3B pack needs to start at all beside text: its tokenizer and template; vision
-for that pack is phase 4, so the phase-1 GPU smoke run uses a text-only start.
-
-Phase 5 never runs two routers on the same cards and RAM at once (that is the contention the RAM guard exists for):
-(a) a decision shadow: recorded live traffic (request bodies and timings from the Python's monitor) and recorded
-engine transcripts replayed through `fake-engine` into both servers, comparing router decisions, engine command
-streams and answers; (b) a real-GPU window from GPU-QUEUE.md in which the Rust server replaces the Python on :8000
-for a set time with the Python restart ready as rollback; (c) the user decides the switch.
-
-Behaviours of the Python carried into the phases that the first draft missed: pool replica affinity by session hash
-and prompt prefix (router.py:1035-1063) [2]; the per-placement `--gpu-plan` check (vision.py:48) and the start
-registry with per-model refusal [1-2]; `before_load`, the `min-free-vram-mib` wait, the vision sidecar restart,
-restart tries every 15 s, `boot_error` replayed to queued requests, and re-applying the VRAM reserve after a restart
-[2, vision 4].
-
-The live router keeps running the Python tree until phase 5's switch. Test servers use their own ports and the mock
-engine; any real-GPU run is a row in GPU-QUEUE.md.
+See [plan.md](plan.md) §5 and §6. (The earlier phase table here used different numbers and is removed.)
 
 ## 8. Deliberate changes from the Python
 
