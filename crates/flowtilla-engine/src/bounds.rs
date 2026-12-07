@@ -60,7 +60,7 @@ pub const PARK_BUSY_WAIT_S: u64 = 3;
 pub const ENGINE_OP_S: u64 = 120;
 
 /// An engine that was ready and has not answered ready for this long is failed:
-/// SGLang's 503 also means wedged, so a timed-out probe reads as Loading.
+/// `SGLang`'s 503 also means wedged, so a timed-out probe reads as `Loading`.
 ///
 /// Generic, not tuned to any machine.
 pub const LOADING_AFTER_READY_S: u64 = 120;
