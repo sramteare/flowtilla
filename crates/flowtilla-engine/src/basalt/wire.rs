@@ -867,3 +867,239 @@ fn plain_key(plain: &[(i64, i64)]) -> String {
             .join(",")
     )
 }
+
+/// The engine's `self.last` dict, as `_parse_done` writes it and `_bdone_last` updates it
+/// (process.py:752-766, 1278-1286): one `Option` per key the Python can hold, `None` being an absent key.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Last {
+    /// `generated` (process.py:753, 1285-1286).
+    pub generated: Option<i64>,
+    /// `prompt_tokens` (process.py:753).
+    pub prompt_tokens: Option<i64>,
+    /// `drafts_accepted` (process.py:756, 1279-1280).
+    pub drafts_accepted: Option<i64>,
+    /// `drafts_offered` (process.py:756, 1279-1280).
+    pub drafts_offered: Option<i64>,
+    /// `reused` (process.py:756).
+    pub reused: Option<i64>,
+    /// `hits` (process.py:758, 1283-1284).
+    pub hits: Option<i64>,
+    /// `lookups` (process.py:758, 1283-1284).
+    pub lookups: Option<i64>,
+    /// `file_reads` (process.py:760).
+    pub file_reads: Option<i64>,
+    /// `prompt_read` (process.py:762).
+    pub prompt_read: Option<i64>,
+    /// `offloaded` (process.py:764, 1283-1284).
+    pub offloaded: Option<i64>,
+    /// `windows` (process.py:766, 1281-1282).
+    pub windows: Option<i64>,
+    /// `prompt_ms` (process.py:753).
+    pub prompt_ms: Option<f64>,
+    /// `decode_ms` (process.py:754, 1285).
+    pub decode_ms: Option<f64>,
+    /// `finish` (process.py:754, 1285).
+    pub finish: Option<String>,
+}
+
+/// A wire line the Python reference would have raised on: a field out of its range (its `IndexError`) or a number
+/// it cannot parse (its `ValueError`).  The error of [`parse_done`] and [`bdone_last`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum WireError {
+    /// `line` is the line as it was asked (a BDONE field list joined back with single spaces), `why` names the
+    /// field and what was wrong with it.
+    Malformed { line: String, why: String },
+}
+
+impl std::fmt::Display for WireError {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            WireError::Malformed { line, why } => write!(out, "malformed wire line {line:?}: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for WireError {}
+
+/// Python's `str.split()` with no arguments — what `_parse_done` calls on `line` (process.py:751), and what the
+/// reader splits before handing the fields to `_note_bdone` and `_bdone_last` (process.py:1267, 1272).  The fields
+/// are the runs of characters `str.isspace` counts, and leading or trailing whitespace gives no empty field.
+/// `char::is_whitespace` is the Unicode `White_Space` property, which Python counts too; the difference is the
+/// four C0 separators U+001C to U+001F, whitespace to Python and not to Rust, counted here as well.
+#[must_use]
+pub fn py_split(line: &str) -> Vec<&str> {
+    let py_space = |c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c);
+    line.split(py_space).filter(|s| !s.is_empty()).collect()
+}
+
+/// Whether every `_` in `s` sits between two ASCII digits — the only underscores Python's `int` and `float` take;
+/// `_1`, `1_`, `1__2` and anything beside a non-digit raise there.
+fn underscores_between_digits(s: &str) -> bool {
+    let c: Vec<char> = s.chars().collect();
+    c.iter().enumerate().all(|(k, &ch)| {
+        ch != '_' || (k > 0 && c[k - 1].is_ascii_digit() && k + 1 < c.len() && c[k + 1].is_ascii_digit())
+    })
+}
+
+/// `s` with its underscores removed — only ever call it after [`underscores_between_digits`] approved them.
+fn without_underscores(s: &str) -> String {
+    s.chars().filter(|&c| c != '_').collect()
+}
+
+/// Python's `int(s)` for the forms the engine can write: an optional `+` or `-`, then ASCII digits in which single
+/// underscores may sit between two digits (`int("1_000")` is 1000).  Anything else is `None`, where Python raises
+/// `ValueError`.  Two narrowings, both outside what the engine writes: Python also takes non-ASCII decimal digits
+/// (`int("٣")` is 3), never here; and a digit run that overflows `i64` grows Python's int but is `None` here.
+fn py_int(s: &str) -> Option<i64> {
+    let body = s.strip_prefix('-').or_else(|| s.strip_prefix('+')).unwrap_or(s);
+    if body.is_empty() || !body.chars().all(|c| c.is_ascii_digit() || c == '_') {
+        return None;
+    }
+    if !underscores_between_digits(body) {
+        return None;
+    }
+    let plain = without_underscores(body);
+    if s.starts_with('-') {
+        format!("-{plain}").parse::<i64>().ok()
+    } else {
+        plain.parse::<i64>().ok()
+    }
+}
+
+/// Python's `float(s)` for the forms the engine can write: Rust's `str::parse::<f64>` after the underscores
+/// between digits are removed (`float("1_0.5")` is 10.5).  Rust's parse takes `inf`, `infinity` and `nan`, signed
+/// and case-insensitive, as Python does; an underscore outside digits (`"1__2"`, `"in_f"`) is rejected as Python
+/// rejects it.  Python's `float` also takes non-ASCII digits and surrounding whitespace, and forms like `"5."`;
+/// Rust's parse takes none of them, and the engine writes only `repr` floats.
+fn py_float(s: &str) -> Option<f64> {
+    if !underscores_between_digits(s) {
+        return None;
+    }
+    without_underscores(s).parse::<f64>().ok()
+}
+
+/// `_parse_done` (process.py:750-768): the whole `self.last` a `DONE` line leaves.  `f[1]` to `f[5]` are required,
+/// and every optional group is gated by `len(f)` exactly as the Python's `if`s at process.py:755-766 gate it.
+/// `read_ms` (process.py:752) and `_echo_request` (process.py:767-768) touch neither `last` nor the caller, so
+/// they are not mirrored here.
+///
+/// # Errors
+///
+/// [`WireError::Malformed`] where Python raises: fewer than 6 fields (`IndexError`) or a field `int`/`float`
+/// refuses (`ValueError`).  A bad value inside an optional group leaves Python's `self.last` half-updated; there
+/// is no half-`Last` here, only the error.
+pub fn parse_done(line: &str) -> Result<Last, WireError> {
+    let f = py_split(line);
+    if f.len() < 6 {
+        return Err(WireError::Malformed {
+            line: line.to_string(),
+            why: format!("{} fields, and Python reads f[5] out of that", f.len()),
+        });
+    }
+    let malformed = |why: String| WireError::Malformed {
+        line: line.to_string(),
+        why,
+    };
+    let want_int = |n: usize| -> Result<i64, WireError> {
+        py_int(f[n]).ok_or_else(|| malformed(format!("int(f[{n}]) = {:?} is not an int", f[n])))
+    };
+    let want_float = |n: usize| -> Result<f64, WireError> {
+        py_float(f[n]).ok_or_else(|| malformed(format!("float(f[{n}]) = {:?} is not a float", f[n])))
+    };
+    let mut last = Last {
+        generated: Some(want_int(1)?),
+        prompt_tokens: Some(want_int(2)?),
+        drafts_accepted: None,
+        drafts_offered: None,
+        reused: None,
+        hits: None,
+        lookups: None,
+        file_reads: None,
+        prompt_read: None,
+        offloaded: None,
+        windows: None,
+        prompt_ms: Some(want_float(3)?),
+        decode_ms: Some(want_float(4)?),
+        finish: Some(f[5].to_string()),
+    };
+    if f.len() >= 9 {
+        last.drafts_accepted = Some(want_int(6)?);
+        last.drafts_offered = Some(want_int(7)?);
+        last.reused = Some(want_int(8)?);
+    }
+    if f.len() >= 11 {
+        last.hits = Some(want_int(9)?);
+        last.lookups = Some(want_int(10)?);
+    }
+    if f.len() >= 13 {
+        last.file_reads = Some(want_int(12)?);
+    }
+    if f.len() >= 15 {
+        last.prompt_read = Some(want_int(14)?);
+    }
+    if f.len() >= 16 {
+        last.offloaded = Some(want_int(15)?);
+    }
+    if f.len() >= 17 {
+        last.windows = Some(want_int(16)?);
+    }
+    Ok(last)
+}
+
+/// `_note_bdone` (process.py:1267-1270): the slot's `(accepted, offered)` from a BDONE's fields, `(None, None)`
+/// when unknown; the wall-clock stamp Python stores beside them is not the wire's, so it is not here.  `known` is
+/// Python's: `len(f) >= 7` with both fields `isdigit` — here, as elsewhere in this crate, "non-empty and all ASCII
+/// digits".  Python's `isdigit` is also true for other Unicode digits (`٣`, and even a superscript `²` whose
+/// `int` would then raise); such a field is known to Python and unknown to us.
+#[must_use]
+pub fn note_bdone(f: &[&str]) -> (Option<i64>, Option<i64>) {
+    let known = f.len() >= 7 && digits(f[5]) && digits(f[6]);
+    if known {
+        (py_int(f[5]), py_int(f[6]))
+    } else {
+        (None, None)
+    }
+}
+
+/// `_bdone_last` (process.py:1272-1286): the thread's `last` after a BDONE.  Fewer than five fields and the Python
+/// returns without touching `self.last`, so `prior` comes back unchanged.  Otherwise `drafts_accepted`,
+/// `drafts_offered`, `windows`, `hits`, `lookups` and `offloaded` are dropped (process.py:1278 — never an earlier
+/// run's) and put back only behind their own gates: `>= 7` with both `f[5]` and `f[6]` `isdigit`, `>= 8` with
+/// `f[7]`, `>= 11` with all of `f[8..11]`; then `finish` and `decode_ms` come from `f[3]` and `f[4]`, and
+/// `generated` from `f[2]` when it is `isdigit` (Python's unbounded `int` becoming `None` if the digits overflow
+/// `i64`) or stays `prior`'s.  Python's `isinstance(self.last, dict)` guard is this type's own.
+///
+/// # Errors
+///
+/// [`WireError::Malformed`] when `float(f[4])` is not a number — Python's `ValueError` at process.py:1285.
+pub fn bdone_last(prior: &Last, f: &[&str]) -> Result<Last, WireError> {
+    if f.len() < 5 {
+        return Ok(prior.clone());
+    }
+    let mut last = prior.clone();
+    last.drafts_accepted = None;
+    last.drafts_offered = None;
+    last.windows = None;
+    last.hits = None;
+    last.lookups = None;
+    last.offloaded = None;
+    if f.len() >= 7 && digits(f[5]) && digits(f[6]) {
+        last.drafts_accepted = py_int(f[5]);
+        last.drafts_offered = py_int(f[6]);
+    }
+    if f.len() >= 8 && digits(f[7]) {
+        last.windows = py_int(f[7]);
+    }
+    if f.len() >= 11 && f[8..11].iter().all(|&x| digits(x)) {
+        last.hits = py_int(f[8]);
+        last.lookups = py_int(f[9]);
+        last.offloaded = py_int(f[10]);
+    }
+    last.finish = Some(f[3].to_string());
+    last.decode_ms = Some(py_float(f[4]).ok_or_else(|| WireError::Malformed {
+        line: f.join(" "),
+        why: format!("float(f[4]) = {:?} is not a float", f[4]),
+    })?);
+    last.generated = if digits(f[2]) { py_int(f[2]) } else { prior.generated };
+    Ok(last)
+}
