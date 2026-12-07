@@ -10,8 +10,8 @@ LOW review findings that did not block a commit. Newest first.
   the fast tier and a fetching run in the slow tier.
 - The deps test reads `cargo metadata --no-deps`: a `flowtilla-*` path dependency outside the workspace members is
   neither checked nor reported missing.
-- `read_crates` returns non-zero on a trailing blank or comment line (harmless: callers ignore it); use `if`.
-- `MUTANTS_BUDGET_S=0` means an immediate timeout, not "no bound"; document or reject it.
+- `read_crates` returns non-zero on a trailing blank or comment line (harmless: callers ignore it); use `if`. — DONE p1-tooling
+- `MUTANTS_BUDGET_S=0` means an immediate timeout, not "no bound"; document or reject it. — DONE p1-tooling
 - `{port}`/`{args}` and `${VAR}` substitution in conformance targets only work on whole words or leading `~/`.
 - The plan names `cargo modules` and "selected nursery lints"; neither runs in `check.sh` yet (`cargo modules` is
   for reviews, not a gate).
@@ -21,15 +21,15 @@ LOW review findings that did not block a commit. Newest first.
 ## Batch A review (Claude, 2026-12-07 01:40), LOW items not in a fix round
 - engine: dispatch over several backends will be an enum over concrete backends (doc note in backend.rs; enum lands with the second adapter, phase 2).
 - hw: snapshot producer on a blocking task with a deadline belongs to the actor (task 12a).
-- hw tests/procfs.rs:123 writes its fixture under the repo logs/tmp; use env!("CARGO_TARGET_TMPDIR") (LOW, hw fix1).
+- hw tests/procfs.rs:123 writes its fixture under the repo logs/tmp; use env!("CARGO_TARGET_TMPDIR") (LOW, hw fix1). — DONE p1-tooling
 
 ## Deferred ported tests (track for the parity table, task 15)
 - 5a deferred 10 Routing/Turns tests: name resolution (12c), routes without a turn / methods / keep-alives (HTTP task 6b), views (13), F11 stop (5e), post-swap grant (5b). See logs/run-p1-5a.txt report.
 - 5a open needs for the interface: op deadline bound, tombstone expiry bound, RequestEnded replica+generation (I-A M5), who stamps Model.last_request_at (grant time; F10).
 - config fix1: cargo-mutants still MISSES 10 mutants in cli.rs word classifiers (negative_number, looks_like_option, normalise guard, is_value); see flowtilla-wt/2e/logs/tmp/mutants_after.txt. The run ended without a final report (output cut); items 1-6 verified by its plant script + check.sh.
-- tooling: `cargo mutants` run in a worktree leaves mutants.out/ in the tree, which typos then scans: add `mutants.out*` to .gitignore and the typos/taplo excludes.
-- parity.sh: summary names basalt-slots-live as 1d031074e but that tree's HEAD is ccf8e80fb (plan §1a): check how the script reads the commit.
-- parity.sh: learn a 'dropped:' vocabulary so a dropped row's note is its reason, not the next bullet's 'phase 2' (6b-3 report).
+- tooling: `cargo mutants` run in a worktree leaves mutants.out/ in the tree, which typos then scans: add `mutants.out*` to .gitignore and the typos/taplo excludes. — DONE p1-tooling
+- parity.sh: summary names basalt-slots-live as 1d031074e but that tree's HEAD is ccf8e80fb (plan §1a): check how the script reads the commit. — DONE p1-tooling
+- parity.sh: learn a 'dropped:' vocabulary so a dropped row's note is its reason, not the next bullet's 'phase 2' (6b-3 report). — DONE p1-tooling
 - fuzz.rs allows clippy::wildcard_enum_match_arm (a workspace deny) and 13 other lints at file level: narrow to the lines that need them.
 - 14fix: unstamp clears a hold that held the same unverified pid before the booking (prior stamp lost) — LOW
 - fuzz seed 2824 (overlap exposure on in fuzz.rs reserve()): RunningTurnNotResident in park/evict path, pre-existing (14fix report) — MEDIUM, goes to the sched run or a later fuzz round
