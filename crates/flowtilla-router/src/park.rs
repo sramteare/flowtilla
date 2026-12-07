@@ -47,14 +47,11 @@ pub(crate) fn gib(mib: u64) -> String {
 
 /// The books' budget, which the `Config` names (`Config::cache_mib`, R3.1).
 ///
-/// The core's books start at 0 (task I-A's `Core::new` builds a `ModelCache`
-/// with its `Default`) and nothing else writes the figure, so parking reads it
-/// from the `Config` and keeps the books in step with it: `0` is off (R3.1), and
-/// every rule here asks the `Config` first (`cache_mib == 0` returns early).
-pub(crate) fn budget(core: &mut Core) -> u64 {
-    if core.cache.budget_mib != core.config.cache_mib {
-        core.cache.budget_mib = core.config.cache_mib;
-    }
+/// `Core::new` puts the figure on the books when it builds them
+/// (`core::state`'s `cache`), so there is nothing to sync here any more (M-C2
+/// item 4): `0` is off (R3.1), and every rule here asks the `Config` first
+/// (`cache_mib == 0` returns early).
+pub(crate) fn budget(core: &Core) -> u64 {
     core.config.cache_mib
 }
 

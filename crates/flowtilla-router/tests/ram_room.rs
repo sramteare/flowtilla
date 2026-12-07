@@ -233,9 +233,7 @@ impl Rig {
     /// claim does (S1 step 2) - the figure it held is then lost to the core, which
     /// is why `make_room` is *given* the credit (R4.6 step 3).
     fn wake_claim(&mut self, name: &'static str) -> OpId {
-        let replica = self.replica(name);
-        self.driver.core_mut().cache.take(&replica);
-        self.claim_replica(replica, OpKind::Wake)
+        self.claim_replica(self.replica(name), OpKind::Wake)
     }
 
     /// The state the swap's claim leaves behind for a weights load (S1 step 3,
@@ -253,6 +251,15 @@ impl Rig {
         // ended it would have taken it.
         if let Some(old) = crate_op_of(&core.replicas.get(&replica).expect("the replica").state) {
             core.ops.remove(&old);
+        }
+        // S1 step 2: a swap takes every replica of its target that is parked out of
+        // the cache before it loads it, which is what the core's own `open_op` does
+        // and what keeps the books honest (R3.1: a book names a `Parked` replica).
+        if matches!(
+            core.replicas.get(&replica).expect("the replica").state,
+            ReplicaState::Parked { .. }
+        ) {
+            core.cache.take(&replica);
         }
         let op = core.next_op();
         let generation = core.next_generation();

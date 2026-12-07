@@ -396,6 +396,11 @@ impl Core {
     /// (`docs/design.md` §3.2, M1).
     #[must_use]
     pub fn with_ids(config: Config, ids: IdSource) -> Self {
+        // R3.1: the books carry the `Config`'s budget from the start, so a reader
+        // of `cache.budget_mib` - the invariant's cache check, the over-budget
+        // walk, the wake's - never has to be told to sync it first (M-C2 item 4;
+        // `park::budget` used to).
+        let budget_mib = config.cache_mib;
         Self {
             config,
             models: BTreeMap::new(),
@@ -415,7 +420,12 @@ impl Core {
             round: BTreeMap::new(),
             holds: BTreeMap::new(),
             card_errors: BTreeMap::new(),
-            cache: ModelCache::default(),
+            // R3.1: the books carry the `Config`'s budget from the start (bound
+            // above, before `config` moves into the core).
+            cache: ModelCache {
+                budget_mib,
+                entries: Vec::new(),
+            },
             ram_needs: RamNeeds::default(),
             snapshot: None,
             sleep: SleepControl::default(),

@@ -29,10 +29,10 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use flowtilla_router::core::state::Config;
+use flowtilla_router::core::state::{Config, Placement};
 use flowtilla_router::core::types::{
-    Card, Effect, Event, Join, ModelId, OpId, OpKind, OpResult, Outcome, Preload, ReplicaId, Reply, SessionKey, TurnId,
-    TurnState, Unload, Views,
+    Card, Effect, Event, Join, ModelId, OpId, OpKind, OpResult, Outcome, PlacementId, Preload, ReplicaId, ReplicaState,
+    Reply, SessionKey, TurnId, TurnState, Unload, Views,
 };
 use flowtilla_router::driver::Driver;
 
@@ -517,6 +517,113 @@ fn a_turn_with_no_generation_of_its_own_keeps_the_primary() {
     driver.assert_invariants();
 }
 
+/// A pool of two placements in one group (R1.5), one card each: the group the
+/// R1.6 round-robin pointer is keyed by.
+fn grouped(driver: &mut Driver, table: &Pool, cards: &[Card]) -> Vec<PlacementId> {
+    let mut placements = Vec::new();
+    for card in cards {
+        let placement = driver.core_mut().next_placement();
+        driver.core_mut().placements.insert(
+            placement,
+            Placement {
+                cards: Some(BTreeSet::from([*card])),
+                gpu_mode: None,
+                group: 0,
+            },
+        );
+        placements.push(placement);
+    }
+    // `pool_on` registers the model with no placements of its own, so these are
+    // its whole list (R1.7).
+    driver
+        .core_mut()
+        .models
+        .get_mut(&table.model)
+        .expect("the model")
+        .placements
+        .extend(placements.iter().copied());
+    placements
+}
+
+/// The `Load` op the core started and that is still unanswered (design.md §4.1).
+fn open_load(driver: &Driver) -> Option<(OpId, OpKind)> {
+    let core = driver.core();
+    for effect in driver.effects() {
+        if let Effect::StartOp { op, kind, .. } = effect {
+            if *kind == OpKind::Load && core.ops.contains_key(op) {
+                return Some((*op, *kind));
+            }
+        }
+    }
+    None
+}
+
+/// Python: adapted: rule R1.6 (`_round_up`) over P1 - the round-robin pointer
+/// moves **once per model load**, not once per replica answer. A pool's replicas
+/// load through one swap (S1 step 7) and `_round_up` rides the worker's success
+/// path (T13 step 9) and `Router.load`'s (F9), each of which runs once for the
+/// whole model; R1.6 moves the pointer only after a *successful* load, so a pool
+/// whose last replica failed has no successful model load and moves it nothing.
+#[test]
+fn a_partial_pool_load_moves_the_pointer_nothing() {
+    let mut driver = Driver::new(Config::default());
+    let a = pool_on(&mut driver, "A", &[("A", 0), ("A replica", 1)]);
+    let placements = grouped(&mut driver, &a, &[0, 1]);
+
+    let turn = join_generation(&mut driver, a.model, None, "");
+    let (first, _) = started_op(&driver).expect("the primary's load starts");
+    driver.complete_op(first, Ok(OpResult::Loaded { measured_mib: None }));
+    let (second, _) = started_op(&driver).expect("the replica's load starts");
+    driver.complete_op(
+        second,
+        Err(Outcome::EngineDied {
+            message: "replica failed".to_string(),
+        }),
+    );
+    let (cleanup, _) = started_op(&driver).expect("the loaded replica is ended");
+    driver.complete_op(cleanup, Ok(OpResult::Done));
+    assert!(
+        matches!(driver.core().turns[&turn].state, TurnState::Failed),
+        "F1 ran once the cleanup answered"
+    );
+    assert!(
+        driver.core().round.is_empty(),
+        "R1.6: the pointer moved per replica answer, and the model's load failed: {:?}",
+        driver.core().round
+    );
+    assert_eq!(placements.len(), 2);
+    driver.assert_invariants();
+}
+
+/// Python: adapted: rule R1.6 over P1, the successful half - a whole pool load
+/// moves the pointer once, past the placement the pool loaded on.
+#[test]
+fn the_pointer_moves_once_for_a_whole_pool_load() {
+    let mut driver = Driver::new(Config::default());
+    let a = pool_on(&mut driver, "A", &[("A", 0), ("A replica", 1)]);
+    let placements = grouped(&mut driver, &a, &[0, 1]);
+
+    driver.join(a.model);
+    // One swap, and every replica of the pool loads through it (S1 step 7, P1).
+    for index in 0..a.replicas.len() {
+        let (op, _) = open_load(&driver).unwrap_or_else(|| panic!("replica {index} of the pool never loaded"));
+        driver.complete_op(op, Ok(OpResult::Loaded { measured_mib: None }));
+    }
+    assert_eq!(driver.core().residents, vec![a.model], "the pool loaded as a whole");
+
+    let standing = driver.core().models[&a.model].active.expect("the model was placed");
+    let index = placements
+        .iter()
+        .position(|one| *one == standing)
+        .expect("it is one of the group");
+    assert_eq!(
+        driver.core().round.get(&(a.model, 0)),
+        Some(&((index + 1) % placements.len())),
+        "the pointer moved once past the placement the pool loaded on"
+    );
+    driver.assert_invariants();
+}
+
 // ------------------------------------------------------------------ Preload ----
 
 /// Python: tests/test_router.py::Preload::test_the_first_entry_loads_through_the_queue
@@ -563,13 +670,62 @@ fn the_first_entry_loads_through_the_queue() {
     driver.assert_invariants();
 }
 
+/// Python: tests/test_router.py::Preload::test_the_first_entry_loads_through_the_queue
+///
+/// adapted: F8's "once granted it holds nothing" - the preload's whole answer is
+/// the `Reply::Preloaded` its command took, and the batch that serves it (T8)
+/// answers no second `Reply::Granted` for it. A request turn of the same batch is
+/// granted and answered; the preload runs and is left alone.
+#[test]
+fn a_preload_turn_is_answered_once() {
+    let mut driver = Driver::new(Config::default());
+    let a = pool(&mut driver, "A", &["A"]);
+
+    let preload = driver.core_mut().next_turn();
+    let queued = driver.step(Event::Preload(Preload {
+        turn: preload,
+        model: a.model,
+    }));
+    assert_eq!(
+        replies(&queued),
+        vec![Reply::Preloaded { model: a.model }],
+        "the preload's own answer is the one its command took"
+    );
+    let (op, _) = started_op(&driver).expect("the preload opens the load");
+    let later = join_generation(&mut driver, a.model, None, "chat\nlater");
+
+    let served = replies(&driver.complete_op(op, Ok(OpResult::Loaded { measured_mib: None })));
+    assert!(granted(&driver, preload), "the batch serves the preload turn");
+    assert!(
+        !served.contains(&Reply::Granted {
+            turn: preload,
+            replica: a.primary()
+        }),
+        "F8: a preload is answered once, by its own `Preloaded`: {served:?}"
+    );
+    assert!(
+        served.contains(&Reply::Granted {
+            turn: later,
+            replica: a.primary()
+        }),
+        "the request of the same batch is granted and answered: {served:?}"
+    );
+    assert_eq!(
+        driver.core().running_by.get(&a.model).copied().unwrap_or(0),
+        1,
+        "the preload holds nothing once granted, and the request does"
+    );
+    driver.assert_invariants();
+}
+
 /// Python: tests/test_router.py::Preload::test_a_failed_preload_leaves_the_server_up
 ///
 /// adapted: the Python's `status.value == "failed"` is the `/v1/models` row (task
-/// 6b) and its `boot_error is None` is `Service.boot_error`, which only
-/// `ensure_loaded` sets; the Core's `fail_head` records one for any head that was
-/// never resident (`tests/load_path.rs` pins it), so that assertion is not ported.
-/// What is ported is F4's failed batch and the server going on.
+/// 6b). Its `boot_error is None` is `Service.boot_error`, which only
+/// `Service.ensure_loaded` sets - and a preload goes through the queue and the
+/// worker (F8), not through `ensure_loaded` - so no boot error is kept for it
+/// (M-C2 item 3d). What is ported is F4's failed batch, F3's raw failure and the
+/// server going on.
 #[test]
 fn a_failed_preload_leaves_the_server_up() {
     let mut driver = Driver::new(Config::default());
@@ -595,6 +751,12 @@ fn a_failed_preload_leaves_the_server_up() {
         driver.core().errors.get(&a.model).map(String::as_str),
         Some("boom"),
         "F3: the raw failure stands on the model"
+    );
+    assert!(
+        driver.core().boot_error.is_empty(),
+        "F8: a preload is a worker head, and `Service.boot_error` is \
+         `ensure_loaded`'s alone (`/v1/load`): {:?}",
+        driver.core().boot_error
     );
     assert!(!driver.core().residents.contains(&a.model));
     // The server goes on: another model loads and serves.
@@ -732,6 +894,66 @@ fn a_load_that_cannot_end_its_replicas_keeps_the_new_model_once() {
     assert_eq!(driver.core().current, Some(a.model));
     // F1's transaction ran once the last cleanup answered.
     assert!(matches!(driver.core().turns[&turn].state, TurnState::Failed));
+    assert!(driver.core().swap.is_none());
+    driver.assert_invariants();
+}
+
+/// Python: tests/test_router.py::CoResidentPool::test_a_load_that_cannot_end_its_replicas_keeps_the_new_model_once
+///
+/// adapted: the same transaction with the other half of S1's exception path's
+/// answers - the cleanup of a replica that loaded answers `Busy` (or
+/// `Unsupported`) instead of raising. The engine could not be ended, so the
+/// Python leaves it loaded: the replica stays a resident one and the model is kept
+/// counted once at the end of `residents` and made `current`, exactly as where the
+/// ending raised. The swap's own error is what F1 fails the batch with, there being
+/// no error of the cleanup's to carry.
+#[test]
+fn a_cleanup_answering_busy_leaves_the_replica_loaded() {
+    let mut driver = Driver::new(Config::default());
+    let a = pool_on(&mut driver, "A", &[("A", 0), ("A replica", 1)]);
+
+    let turn = join_generation(&mut driver, a.model, None, "chat\nA");
+    let (first_load, _) = started_op(&driver).expect("the primary's load starts");
+    driver.complete_op(first_load, Ok(OpResult::Loaded { measured_mib: None }));
+    let (second_load, _) = started_op(&driver).expect("the replica's load starts");
+    driver.complete_op(
+        second_load,
+        Err(Outcome::EngineDied {
+            message: "boom".to_string(),
+        }),
+    );
+    // S1's exception path ends the replica that loaded, and its ending answers
+    // "busy": the engine could not be ended.
+    let (cleanup, kind) = started_op(&driver).expect("the loaded replica is ended");
+    assert_eq!(kind, OpKind::Unload);
+    driver.complete_op(cleanup, Ok(OpResult::Busy));
+
+    assert!(
+        matches!(
+            driver.core().replicas[&a.primary()].state,
+            ReplicaState::Resident { .. }
+        ),
+        "a cleanup that answered busy left the engine loaded, not down: {:?}",
+        driver.core().replicas[&a.primary()].state
+    );
+    assert_eq!(
+        driver
+            .core()
+            .residents
+            .iter()
+            .filter(|model| **model == a.model)
+            .count(),
+        1,
+        "the model is kept counted once, at the end of `residents`"
+    );
+    assert_eq!(driver.core().current, Some(a.model), "and it may still run");
+    // F1's transaction ran once the cleanup answered, with the swap's own error.
+    assert!(matches!(driver.core().turns[&turn].state, TurnState::Failed));
+    assert_eq!(
+        driver.core().errors.get(&a.model).map(String::as_str),
+        Some("boom"),
+        "F3: the raw failure stands on the model"
+    );
     assert!(driver.core().swap.is_none());
     driver.assert_invariants();
 }

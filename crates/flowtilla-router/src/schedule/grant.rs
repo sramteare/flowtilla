@@ -61,6 +61,22 @@ pub(crate) fn admit(core: &Core, model: ModelId) -> bool {
     core.current == Some(model) && core.swap.is_none() && core.unloading.is_none() && core.queue.is_empty()
 }
 
+/// What granting a turn left (T7): the turn runs on its replica and the counters
+/// move either way, and the difference is what the handler is answered.
+///
+/// F8: a preload's whole answer is the `Reply::Preloaded` its command took, so a
+/// batch that serves a preload turn answers nothing for it - a second
+/// `Reply::Granted` is one no handler is waiting for, and the actor drops it (the
+/// preload's turn is no longer its command's). `None` from [`grant`] is a
+/// different thing again: no resident engine, so the turn stays queued.
+pub(crate) enum Grant {
+    /// A request's grant (T7, T10): `Reply::Granted` names the replica it runs on.
+    Requested(Effect),
+    /// A preload's grant (F8): the turn runs, holds nothing, and is answered
+    /// nothing more.
+    Preloaded,
+}
+
 /// Grant one turn (rule T7): it runs on its model's first resident engine, at
 /// the generation that engine is at, and the running totals take it when it
 /// holds.
@@ -75,8 +91,8 @@ pub(crate) fn admit(core: &Core, model: ModelId) -> bool {
 /// counter against the granted turns, M9, and the leave takes it back). `None`
 /// where the model has no resident engine, which is a model that has not
 /// loaded (T12).
-pub(crate) fn grant(core: &mut Core, turn: TurnId, now: Instant) -> Option<Effect> {
-    let (model, holds, own_generation, session, prefix) = {
+pub(crate) fn grant(core: &mut Core, turn: TurnId, now: Instant) -> Option<Grant> {
+    let (model, holds, own_generation, session, prefix, preload) = {
         let entry = core.turns.get(&turn)?;
         (
             entry.model,
@@ -84,6 +100,7 @@ pub(crate) fn grant(core: &mut Core, turn: TurnId, now: Instant) -> Option<Effec
             entry.own_generation,
             entry.session,
             entry.prefix.clone(),
+            matches!(entry.kind, TurnKind::Preload),
         )
     };
     let (replica, generation) = grantable_replica(core, model, own_generation, session, &prefix)?;
@@ -106,11 +123,12 @@ pub(crate) fn grant(core: &mut Core, turn: TurnId, now: Instant) -> Option<Effec
         entry.last_request_at = Some(now);
         entry.sleep_refused_at = None;
     }
-    // F8: a preload's own answer is the `Reply::Preloaded` its command took, and
-    // this `Reply::Granted` is the second one it gets when the batch serves it -
-    // `grant_batch` and `admit_residents` read a `None` from here as "no resident
-    // engine, stay queued", so a preload turn is answered like any other.
-    Some(Effect::Reply(Reply::Granted { turn, replica }))
+    if preload {
+        // F8: "once granted it holds nothing", and the turn's own answer went out
+        // with its command.
+        return Some(Grant::Preloaded);
+    }
+    Some(Grant::Requested(Effect::Reply(Reply::Granted { turn, replica })))
 }
 
 /// The engine a grant goes to (T7, P1): the model's first one that is resident,
@@ -160,11 +178,15 @@ pub(crate) fn grant_batch(core: &mut Core, model: ModelId, now: Instant, effects
         .collect();
     let mut granted = 0;
     for turn in queued {
-        let Some(effect) = grant(core, turn, now) else {
+        let Some(left) = grant(core, turn, now) else {
             break;
         };
         core.queue.retain(|kept| *kept != turn);
-        effects.push(effect);
+        // F8: a preload turn runs and is answered nothing more; its own answer went
+        // out with its command.
+        if let Grant::Requested(effect) = left {
+            effects.push(effect);
+        }
         granted += 1;
     }
     granted
@@ -203,10 +225,13 @@ pub(crate) fn admit_residents(core: &mut Core, now: Instant, effects: &mut Vec<E
         }
         // A turn whose model has no resident engine stays queued and is passed
         // over, as in `grant_batch`: the pass ends in a wait instead of spinning.
-        let Some(effect) = grant(core, turn, now) else {
+        let Some(left) = grant(core, turn, now) else {
             continue;
         };
         core.queue.retain(|kept| *kept != turn);
-        effects.push(effect);
+        // F8: a preload turn runs and is answered nothing more.
+        if let Grant::Requested(effect) = left {
+            effects.push(effect);
+        }
     }
 }

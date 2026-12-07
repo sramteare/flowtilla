@@ -54,7 +54,9 @@
 use std::time::Instant;
 
 use flowtilla_router::core::state::{Config, Replica};
-use flowtilla_router::core::types::{Effect, Event, ModelId, Need, ReplicaId, ReplicaState, Reply, TurnId, TurnState};
+use flowtilla_router::core::types::{
+    Effect, Event, Load, ModelId, Need, ReplicaId, ReplicaState, Reply, TurnId, TurnState,
+};
 use flowtilla_router::driver::Driver;
 
 mod common;
@@ -564,17 +566,43 @@ fn a_restart_that_fails_wakes_the_waiters() {
     driver.assert_invariants();
 }
 
+/// Bring `model` up to a `Loading` engine on a process through `/v1/load` (rule
+/// F9): the command places the model and starts its engine - `ensure_loaded`, the
+/// one start that keeps a `Service.boot_error` - and the op that start runs on is
+/// returned. [`starting`] is the same start through the queue and the worker
+/// (T13), which keeps no boot error (F8).
+fn boot_starting(driver: &mut Driver, model: ModelId, pid: u32) -> flowtilla_router::core::types::OpId {
+    let replica = engine(driver, model);
+    let effects = driver.step(Event::Load(Load {
+        turn: driver.core().next_turn(),
+        model,
+    }));
+    let op = last_load(&effects).expect("the load command opened a load");
+    let generation = driver.core_mut().next_generation();
+    driver.step(Event::Spawned {
+        replica,
+        generation,
+        pids: vec![pid],
+    });
+    op
+}
+
 /// Python: tests/test_restart_waiters.py::RestartWaiters::test_waiters_get_a_clean_503_when_the_engine_stays_down_2_slots
 ///
 /// adapted: the Python's 503 body carries no `list.remove` traceback; at Core level
 /// the boot error is what is kept and replayed - `Service.boot_error`
 /// (`serve/service.py` L108, L445-446) - and it names the model and the cause, and
 /// is popped when a start of that model ends well.
+///
+/// M-C2 item 3d: `Service.boot_error` is `ensure_loaded`'s alone, so the start this
+/// drives is the `/v1/load` one (F9) and not the worker's - a worker head, a
+/// preload's included (F8), keeps no boot error, which
+/// `tests/pools.rs::a_failed_preload_leaves_the_server_up` pins.
 #[test]
 fn the_boot_error_is_kept_and_replayed() {
     let mut driver = driver();
     let a = cold(&mut driver, "A");
-    let op = starting(&mut driver, a, 99);
+    let op = boot_starting(&mut driver, a, 99);
     let first = driver.complete_op(op, Err(exited_before_ready()));
     let second = last_load(&first).expect("the retry opened");
     driver.complete_op(second, Err(exited_before_ready()));

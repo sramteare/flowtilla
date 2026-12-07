@@ -250,11 +250,22 @@ fn row_fields(rows: &Value, keys: &[&str]) -> Vec<Vec<Value>> {
 /// (L849-855), which `/v1/unload` answers 409 `model_busy` and the bare `/unload`
 /// 409 `{"status": "busy"}`.
 ///
-/// The `/v1/load` leg is still task 8b's stub (`placements::on_load` answers
-/// nothing), so it is the bounded 503 `server_error` asserted here; when task 8's
-/// `on_load` lands that leg becomes the 200 `{"status": "loaded"}` and the round
-/// trip is Python's in full. The 404 and the `/load`-only `_control_body` checks
-/// (Python 628, 963-991) are fully asserted.
+/// The `/v1/load` leg is still the bounded 503 `server_error`, and task 8's
+/// `on_load` landing did not turn it into the 200 (M-C2 item 2, found and not
+/// forced). Why: `placements::on_load` places the model and starts its load op
+/// and answers **nothing** on the success path, and F9's Rust shape -
+/// "`Cmd(LoadModel{m})` = `Join` then on `Grant`: `place` + `Effect::Load` per
+/// replica, then `Leave`" (`docs/design-rules-scheduling.md` §4) - is not landed
+/// there, so the turn the handler drew is never booked in `Core::turns`. The
+/// actor's `Router::load` waits under `ReplyOwner::TurnBased(turn)`, its
+/// `end_event` finds no turn for it and closes the channel
+/// (`actor/core_task.rs`), and `await_reply` answers `RouterError::Closed` as
+/// the 503 `server_error` "the router ended the command without an answer" -
+/// which is what is asserted here, on both `/v1/load` and `/models/load`. The
+/// 200 `{"status": "loaded"}` needs that `Join`/`Grant`/`Leave` half (the load
+/// waiting for the models' turns and swaps, as the Python's `_take_turn` does)
+/// and the answer the load's own `OpDone` would carry. The 404 and the
+/// `/load`-only `_control_body` checks (Python 628, 963-991) are fully asserted.
 #[tokio::test]
 async fn v1_load_unload_round_trip_on_the_fake() {
     let server = TestServer::start(&["A"], vec![fake_backend("A")])
