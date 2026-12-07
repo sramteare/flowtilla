@@ -243,9 +243,9 @@ owner = "LB1"
 why = "profile rendering"
 
 [[own]]
-glob = "profiles/*.toml"
+glob = "crates/flowtilla-engine/profiles/*.json"
 owner = "LB1"
-why = "built-in engine profiles"
+why = "built-in engine profiles as JSON (the config format; parsed by flowtilla_config::profile::parse_profiles), embedded with include_str!"
 
 [[own]]
 glob = "crates/flowtilla-engine/src/openai_child/probe.rs"
@@ -543,6 +543,11 @@ why = "LA6's tests: the Rust mock engine against the Python MockEngine streams"
 glob = "crates/flowtilla-models/tests/byte_tok_la6*.rs"
 owner = "LA6"
 why = "LA6's tests: the Jinja subset and the byte tokenizer"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/openai_child_lb1*.rs"
+owner = "LB1"
+why = "LB1's tests: profile rendering and the built-in profiles' argv/env goldens"
 
 [[own]]
 glob = "crates/flowtilla-engine/tests/openai_child_lb3*.rs"
