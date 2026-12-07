@@ -171,6 +171,34 @@ fn the_optional_settings_default_to_none() {
     assert_eq!(cfg.models[0].card_index, CardIndexSpace::Nvml);
 }
 
+/// adapted: a profile that names a working directory — the child starts in it
+/// (Maya runs `python maya.py` from its checkout, `docs/design.md` §5.6). The
+/// path reaches the struct as written; a profile that writes none carries `None`.
+#[test]
+fn a_profile_with_a_cwd_parses() {
+    let mut obj = llama();
+    break_profile(&mut obj).insert("cwd".into(), json!("/opt/llama.cpp"));
+    let cfg = loaded("cwd", &obj);
+    assert_eq!(profile_of(&cfg).cwd.as_deref(), Some("/opt/llama.cpp"));
+
+    let cfg = loaded("cwd_none", &llama());
+    assert_eq!(profile_of(&cfg).cwd, None, "a profile with no \"cwd\" carries none");
+}
+
+/// adapted: a cwd is a path and takes no placeholders — a `{...}` span in it is
+/// refused naming the key, where the same span in an `argv` word is the unknown
+/// placeholder refusal above.
+#[test]
+fn a_cwd_with_a_placeholder_is_refused() {
+    let mut obj = llama();
+    break_profile(&mut obj).insert("cwd".into(), json!("/opt/{foo}"));
+    let err = err_of("cwd_placeholder", &obj);
+    assert!(
+        err.contains("profiles[0].cwd: unknown placeholder '{foo}' (a path takes no placeholders)"),
+        "got: {err}"
+    );
+}
+
 /// adapted: the three refusals of a profile object — a key that is not a profile
 /// setting, a placeholder that is not one of [`profile::PLACEHOLDERS`], and an
 /// `argv` with no command in it.
@@ -182,7 +210,7 @@ fn a_profile_object_is_refused() {
     assert!(
         err.contains(
             "profiles[0].bogus: not a profile setting \
-                      (name, argv, env, health, slots, metrics, stop, sleep, caps, card_index)"
+                      (name, argv, env, cwd, health, slots, metrics, stop, sleep, caps, card_index)"
         ),
         "got: {err}"
     );

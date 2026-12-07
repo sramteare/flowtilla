@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# fake_basalt_failing_plan: --gpu-plan answers with an `error: ` line on
+# stderr and exit 1, no plan on stdout — the shape of serve/tests/
+# test_server.py:1317-1318 (serve/engine/vision.py:60 and :67-68 collect the
+# stderr errors and raise them). --list-flags prints one flag and exits 2:
+# the ("--kv\n", 2) case of test_startup.py:296-298.
+for a in "$@"; do
+  if [ "$a" = "--list-flags" ]; then
+    echo "--kv"
+    exit 2
+  fi
+done
+case " $* " in
+  *" --gpu-plan "*)
+    echo "error: gpu 3 is not a card" >&2
+    exit 1
+    ;;
+  *)
+    echo "basalt: error: unknown argument: ${1-}" >&2
+    exit 2
+    ;;
+esac

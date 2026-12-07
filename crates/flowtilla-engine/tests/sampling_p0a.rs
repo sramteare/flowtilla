@@ -106,3 +106,38 @@ async fn extra_and_penalty_last_n_reach_the_engine_in_order() {
     let keys: Vec<&str> = sampling.extra.keys().map(String::as_str).collect();
     assert_eq!(keys, vec!["relaxed_drafting", "tfs"]);
 }
+
+/// A bool of the JSON request reaches the engine as a `Flag`, not as a
+/// number: `relaxed_drafting: false` must send `relax=0` where the number 0
+/// sends `relax=0.0`, and `experimental_speed_projection` is sent only as a
+/// bool, `cvec=0|1` (`serve/engine/process.py` L1023-1027, L1047-1050). The
+/// `Flag` is Python's bool: `float(v)` reads the bool-is-int `1.0`/`0.0`,
+/// while `_whole` refuses it, as it refuses a string.
+#[tokio::test]
+async fn a_flag_reaches_the_engine_as_a_flag() {
+    let be = up().await;
+    let mut extra = BTreeMap::new();
+    extra.insert("relaxed_drafting".to_string(), SamplingValue::Flag(false));
+    extra.insert("experimental_speed_projection".to_string(), SamplingValue::Flag(true));
+    let request = GenRequest {
+        sampling: Sampling {
+            extra,
+            ..Sampling::default()
+        },
+        ..GenRequest::text("hi".to_string(), 1)
+    };
+    let sampling = round_trip(&be, request).await;
+    assert_eq!(
+        sampling.extra.get("relaxed_drafting"),
+        Some(&SamplingValue::Flag(false))
+    );
+    assert_eq!(
+        sampling.extra.get("experimental_speed_projection"),
+        Some(&SamplingValue::Flag(true))
+    );
+    assert_eq!(SamplingValue::Flag(true).as_whole(), None, "_whole refuses a bool");
+    // Exact `1.0`/`0.0`, compared bit for bit (the Python `float(True)` /
+    // `float(False)`).
+    assert_eq!(SamplingValue::Flag(true).as_f64().to_bits(), 1.0_f64.to_bits());
+    assert_eq!(SamplingValue::Flag(false).as_f64().to_bits(), 0.0_f64.to_bits());
+}

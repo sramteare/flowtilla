@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# fake_basalt_slow: an engine that answers too late for any probe: it sleeps
+# before writing anything, standing for the timeout runs of
+# serve/config.py:41 and serve/engine/vision.py:57 — the Python's
+# subprocess.TimeoutExpired, which serves as a run that never happened
+# (config.py:42-43) or as "could not check" (vision.py:58-59).
+sleep 5

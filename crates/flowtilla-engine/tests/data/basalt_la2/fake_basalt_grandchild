@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# fake_basalt_grandchild: exits 0 at once with `--x` on stdout, but leaves
+# `( sleep 30 ) &` holding the inherited stdout: the pipe keeps a live writer
+# after the child is gone, so a probe that waits for the output without its
+# own deadline waits for the grandchild, where Python's
+# subprocess.run(timeout=...) raises TimeoutExpired at the deadline
+# (serve/config.py:41-43 reads it as a run that never happened).
+( sleep 30 ) &
+echo --x
+exit 0

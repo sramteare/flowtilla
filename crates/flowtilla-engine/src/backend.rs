@@ -51,8 +51,19 @@ pub struct LaunchSpec {
     /// The cards to launch across, empty = let the engine choose one. The
     /// `{cards}` placeholder, numbered as [`LaunchSpec::card_index`] says.
     pub cards: Vec<u32>,
-    /// Extra engine flags (Python `serve/engine/flags.py` values).
+    /// The ROUTER's entry words (`spec.launch.flags`: `--alias`, `--gpu`,
+    /// `--gpu-share`, `--max-running`, the sampling defaults). They never go on
+    /// a child engine's command line: vLLM and llama-server exit on words they
+    /// do not know (LB1 review, HIGH). The engine's own words are
+    /// [`LaunchSpec::engine_words`].
     pub flags: Vec<String>,
+    /// The model's own engine words (`spec.launch.engine_words`:
+    /// `shared_words` then `own_words` — ctx-size, mmproj, ...), which a
+    /// profile-driven launch appends to the child's argv.
+    ///
+    /// Python: the order is `serve/config.py`'s (`kept + entry.own_words`,
+    /// `model_settings`): the kept shared engine words, then the entry's own.
+    pub engine_words: Vec<String>,
     /// Which numbering [`LaunchSpec::cards`] uses, the profile's `"nvml"` or
     /// `"cuda"`; the adapter maps to CUDA order when it launches
     /// (`docs/design.md` §5.6). A model with no profile carries the default,
@@ -127,6 +138,7 @@ impl LaunchSpec {
             model_path: model_path.into(),
             cards: Vec::new(),
             flags: Vec::new(),
+            engine_words: Vec::new(),
             card_index: CardIndexSpace::default(),
             gpu_mode: None,
             shares: Vec::new(),
@@ -148,6 +160,13 @@ impl LaunchSpec {
     #[must_use]
     pub fn with_flags(mut self, flags: Vec<String>) -> Self {
         self.flags = flags;
+        self
+    }
+
+    /// [`LaunchSpec::engine_words`].
+    #[must_use]
+    pub fn with_engine_words(mut self, engine_words: Vec<String>) -> Self {
+        self.engine_words = engine_words;
         self
     }
 
@@ -220,6 +239,7 @@ impl LaunchSpec {
             model_path: spec.entry.path.clone(),
             cards: Vec::new(),
             flags: spec.launch.flags.clone(),
+            engine_words: spec.launch.engine_words.clone(),
             card_index: spec.card_index,
             gpu_mode: spec.launch.gpu_mode.clone(),
             shares: spec.launch.shares.clone(),
