@@ -13,7 +13,8 @@ flowtilla-config = { path = "../flowtilla-config" }
 flowtilla-hw = { path = "../flowtilla-hw" }
 flowtilla-engine = { path = "../flowtilla-engine" }
 
-# Phase 1 skeleton: the modules are empty until their owning task lands, so
-# these path deps (plan §3) are declared but not yet referenced in code.
+# Task I-A references flowtilla-config (a placement's `gpu-mode`) and
+# flowtilla-hw (`Snapshot` in `Event::Hw`); flowtilla-engine stays unreferenced
+# until the actor maps a backend error onto `Outcome` (plan §6, task 12a).
 [package.metadata.cargo-machete]
-ignored = ["flowtilla-config", "flowtilla-hw", "flowtilla-engine"]
+ignored = ["flowtilla-engine"]

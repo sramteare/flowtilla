@@ -1,2 +1,840 @@
 //! Core ids, the state enums and the `Event`/`Effect`/`Outcome` types
 //! (`docs/plan.md` §6, task I-A).
+//!
+//! Nothing here decides anything: the types are the vocabulary the feature
+//! modules of `docs/plan.md` §6 speak. Every field cites the rule that reads or
+//! writes it.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::time::Instant;
+
+use flowtilla_config::placements::GpuMode;
+use flowtilla_hw::hardware::Snapshot;
+
+/// A model's id: what the queue, the residents and the round-robin are keyed by.
+///
+/// Python: a `Service` (`serve/router.py` L557); the port numbers them because
+/// the Python keys `errors` and `_free` by `id(service)` (L229, L239). Never
+/// reused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct ModelId(pub u64);
+
+/// A replica's id: one engine of a model, the primary first (P1).
+///
+/// Python: an entry of `Router.engines` / `Router.primary` (`serve/router.py`
+/// L205-206). Never reused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct ReplicaId(pub u64);
+
+/// A placement's id: one written placement, or one a shape stood for (R1.7).
+///
+/// Python: a `Placement` object of `Service.placements`. Never reused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct PlacementId(pub u64);
+
+/// A turn's id: one place in the queue (T1).
+///
+/// Python: a `Turn` object (`serve/router.py` L129-136). Never reused, so a
+/// late report naming a spent turn is stale (design.md §4.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct TurnId(pub u64);
+
+/// An op's id: one engine operation the actor runs (design.md §4.1).
+///
+/// Python: the work an effect thread does. Never reused, so a stale completion
+/// is logged and ignored (design.md §4.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct OpId(pub u64);
+
+/// A hold's id: one card reservation (H1, R2.1).
+///
+/// Python: a `CardHold` object (`serve/router.py` L156-191). Never reused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct HoldId(pub u64);
+
+/// A replica's generation: taken fresh every time its engine is started, so a
+/// turn or an op granted on an older one is stale.
+///
+/// Python: adapted: the Python's `Turn.generation` is a bool
+/// (`serve/router.py` L133), so it cannot go stale; design.md §4.1 asks for
+/// "no turn on a stale generation". Never reused, and never 0 (0 is "none").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct Generation(pub u64);
+
+/// A card, as nvidia-smi numbers it (S6).
+///
+/// Python: an entry of `Service.gpu_indices` (`serve/service.py` L705).
+pub type Card = u32;
+
+/// The cards a placement or a model stands on: `None` where they are unknown,
+/// and unknown conflicts with everything (S6, R0).
+///
+/// Python: `_placement_cards` returning `None` (`serve/router.py` L84-94).
+pub type Cards = Option<BTreeSet<Card>>;
+
+/// A session key: the first 16 bytes of its blake2b digest (T1).
+///
+/// Python: `Turn.session`, a 16-byte digest (`serve/router.py` L705-706).
+pub type SessionKey = [u8; 16];
+
+/// Why a resident replica is being drained: its turn is taken for at most
+/// `DRAIN_FIFO_S` and then it is `EngineStuck`.
+///
+/// Python: `_take_turn` (`serve/service.py` L710-716), reached from
+/// `swap_out` (L735) and from the unload and park paths.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrainReason {
+    /// Another model's turn is ending it (`Service.swap_out`, rule S1 step 5).
+    Swap,
+    /// An unload or an idle unload is ending it (rule F10, P3).
+    Unload,
+    /// A park that cannot sleep ends it instead (rule S7, R3.2).
+    Park,
+}
+
+/// What a load under way is for (R4.6 step 1, R4.2).
+///
+/// Python: `Service.load_kind`, `"weights"` or `"wake"` (`serve/service.py`
+/// L446, `serve/router.py` L1460-1463).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadKind {
+    /// Loading weights: the RAM guard checks it (rule R4.6).
+    Weights,
+    /// Waking a parked engine: the RAM guard never refuses it (rule R4.2).
+    Wake,
+}
+
+/// Where a replica is in its engine's life (design.md §4.1).
+///
+/// Python: the flags and pids of a `Service` and its `ProcessEngine`
+/// (`loaded()`, `loading`, `asleep`, `external_sleep`, `proc.pid`). Each
+/// variant carries exactly what is valid in that state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplicaState {
+    /// Nothing is running and nothing is in flight (design.md §4.1).
+    Cold,
+    /// An engine is starting or a parked state is coming back.
+    Loading {
+        /// The op running it (design.md §4.1: one live op per replica).
+        op: OpId,
+        /// The placement it loads on, if any (F7).
+        placement: Option<PlacementId>,
+        /// The generation this load was started under.
+        generation: Generation,
+        /// The process, once it was spawned (`Event::Spawned`).
+        pid: Option<u32>,
+        /// What the load is for (R4.6 step 1).
+        kind: LoadKind,
+    },
+    /// Weights are loaded and the engine serves (T12).
+    Resident {
+        /// The placement it stands on (F7).
+        placement: Option<PlacementId>,
+        /// The generation it was started under.
+        generation: Generation,
+        /// Its process, or `None` where it died without being observed.
+        pid: Option<u32>,
+        /// Why its turn is being taken for a drain (rule S1 step 5, F10).
+        draining: Option<DrainReason>,
+    },
+    /// Asleep in the model cache, holding `held_mib` of RAM (R3.1, R3.3).
+    Parked {
+        /// The placement it will wake on (F7 keeps it while asleep).
+        placement: Option<PlacementId>,
+        /// The generation it was parked under.
+        generation: Generation,
+        /// The RAM its state holds (`held_mib()`, rule R3.2).
+        held_mib: u64,
+    },
+    /// Asleep outside the cache: idle (F10) or externally (E2).
+    Asleep {
+        /// True where an external sleep control put it here (E2).
+        external: bool,
+        /// The placement it will wake on (F7).
+        placement: Option<PlacementId>,
+        /// The generation it fell asleep under.
+        generation: Generation,
+        /// The RAM its state holds (`held_mib()`, rule R3.2).
+        held_mib: u64,
+    },
+    /// A wake is running (E1, R3.3).
+    Waking {
+        /// The op running it.
+        op: OpId,
+        /// The placement it wakes on (F7).
+        placement: Option<PlacementId>,
+        /// The generation it wakes into.
+        generation: Generation,
+    },
+    /// A park is running (S7, R3.2).
+    Parking {
+        /// The op running it.
+        op: OpId,
+        /// The placement it parks from (F7).
+        placement: Option<PlacementId>,
+        /// The generation it parks under.
+        generation: Generation,
+    },
+    /// An external or idle sleep is running (E1, F10).
+    Sleeping {
+        /// The op running it.
+        op: OpId,
+        /// The placement it sleeps from (F7).
+        placement: Option<PlacementId>,
+        /// The generation it sleeps under.
+        generation: Generation,
+    },
+    /// An unload is running (F10, P3).
+    Unloading {
+        /// The op running it.
+        op: OpId,
+        /// The placement it unloads from (F7).
+        placement: Option<PlacementId>,
+        /// The generation it unloads under.
+        generation: Generation,
+        /// Its process, or `None` where it already died.
+        pid: Option<u32>,
+    },
+    /// `QUIT` was sent and the process has not been seen gone yet.
+    Exiting {
+        /// The process that is ending.
+        pid: u32,
+        /// The generation it was started under.
+        generation: Generation,
+    },
+    /// `TERM` or `KILL` was sent and the process has not been seen gone yet.
+    Killing {
+        /// The process that is ending.
+        pid: u32,
+        /// The generation it was started under.
+        generation: Generation,
+    },
+    /// It survived QUIT, TERM and KILL: the actor keeps the corpse and says so.
+    Stuck {
+        /// The process that will not end.
+        pid: u32,
+        /// The generation it was started under.
+        generation: Generation,
+    },
+}
+
+/// What a turn is for (T1, F8, F9, H1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnKind {
+    /// A request waiting for its model (T1, T2).
+    Request,
+    /// A preload: queued, holds nothing once granted (F8).
+    Preload,
+    /// The `/v1/load` of a model (F9).
+    Load,
+    /// The preload turn a booked hold sits in (H1, R2.3).
+    HoldTurn,
+}
+
+/// Where a turn is (T1: `waiting, granted, failed, left`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum TurnState {
+    /// Waiting in the queue; `at` is when it took its place (T1, T2).
+    Queued {
+        /// When it took its place, which `waited_s` is measured from (T1).
+        at: Instant,
+    },
+    /// Granted to a replica (T7): the replica and the generation it was
+    /// granted on, which the invariants check against the replica's own.
+    Running {
+        /// The replica it was granted to (T7, P2).
+        replica: ReplicaId,
+        /// The generation it was granted on.
+        generation: Generation,
+    },
+    /// Refused: `Turn::error` says why (F4, T10).
+    Failed,
+    /// Left, before or after its grant (T11).
+    Left,
+}
+
+/// A request's, a preload's or a hold's place (T1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Turn {
+    /// The model it waits for; a hold's turn names the hold's stand-in model
+    /// (H1, R2.3).
+    pub model: ModelId,
+    /// What it is for.
+    pub kind: TurnKind,
+    /// Whether it counts in the running totals once granted (T1, T11).
+    pub holds: bool,
+    /// Whether it asks for a generation of its own, so a pool grant picks a
+    /// replica by load (P2 step 1).
+    ///
+    /// Python: `Turn.generation`, `serve/router.py` L133, set from
+    /// `handler.py` L351.
+    pub own_generation: bool,
+    /// Where it is.
+    pub state: TurnState,
+    /// Why it failed, once it has (T10, F4).
+    pub error: Option<Outcome>,
+    /// Its session key, for a pool's affinity (T1, P2).
+    pub session: Option<SessionKey>,
+    /// Its prompt prefix, cut to `POOL_PREFIX_CHARS` (T1, P2).
+    pub prefix: String,
+}
+
+/// Where a hold is (R2.1): `booked -> draining -> resident`, and the three
+/// terminal states.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HoldState {
+    /// Booked, waiting for its drain.
+    Booked,
+    /// Its drain is running (R2.4).
+    Draining,
+    /// It holds its cards (R2.1).
+    Resident,
+    /// Given back, by a release, a stop or a failed answer.
+    Released,
+    /// Its holder's process exited (R2.7).
+    Reaped,
+    /// Its drain or load failed; `reason` says why.
+    Failed {
+        /// Why it failed (R2.4 step 3).
+        reason: String,
+    },
+}
+
+/// A card reservation: a stand-in model with no engine (H1, R2.1).
+///
+/// Python: `CardHold` (`serve/router.py` L156-191). Its state is set only
+/// through `core::transitions`, and it is never RAM-checked or measured
+/// (`docs/design-rules-cards-ram.md` §7.4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hold {
+    /// The id it occupies in `residents` and in its turn; it is not in
+    /// `Core::models`, because a hold is its own type and not a model (R2.1).
+    pub model: ModelId,
+    /// Who reserved the cards (R2.2 step 2).
+    pub holder: String,
+    /// The holder's process, when the reserve named one (R2.2 step 3, R2.7).
+    pub pid: Option<u32>,
+    /// The cards it stands for (R2.1 `gpu_indices`).
+    pub cards: BTreeSet<Card>,
+    /// Where it is.
+    pub state: HoldState,
+    /// Why it failed, once it has (R2.1 `reason`).
+    pub reason: Option<String>,
+    /// Its preload turn, queued like any model's (R2.3).
+    pub turn: TurnId,
+}
+
+/// Which half of a swap is running (S2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwapPhase {
+    /// The olds are being ended (S1 step 5).
+    Unloading,
+    /// The new model's replicas are being loaded (S1 step 7).
+    Loading,
+}
+
+/// The one swap under way (S2).
+///
+/// Python: `Router.swap`, `{svc, from, olds, phase, since}` plus `waiting`
+/// (`serve/router.py` L1376-1381).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Swap {
+    /// The op running it, so its completion can be recognised (S2).
+    pub op: OpId,
+    /// The model being loaded (S2 `svc`).
+    pub target: ModelId,
+    /// The model it replaces, or `None` for a load beside (S2 `from`).
+    pub from: Option<ModelId>,
+    /// The models being ended, in residents order (S5).
+    pub olds: Vec<ModelId>,
+    /// Which half is running.
+    pub phase: SwapPhase,
+    /// When it started, which `swap_status` measures (S2 `since`).
+    pub since: Instant,
+    /// How many turns were queued when it started (S2 `waiting`).
+    pub waiting: usize,
+}
+
+/// What an op does (design.md §4.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpKind {
+    /// Start or reload weights (S1 step 7, F9).
+    Load,
+    /// End an engine (F10, P3).
+    Unload,
+    /// Put a resident in the model cache (S7, R3.2).
+    Park,
+    /// Bring a parked state back (R3.3).
+    Wake,
+    /// End a parked copy (R3.4, R3.6).
+    Evict,
+    /// Put an engine to sleep (E1, F10).
+    Sleep,
+    /// Bring an asleep engine back (E1).
+    WakeFromSleep,
+}
+
+/// One engine operation the actor runs (design.md §4.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Op {
+    /// The replica it runs on.
+    pub target: ReplicaId,
+    /// What it does.
+    pub kind: OpKind,
+    /// When it runs out; the actor kills and reports (design.md §4.1).
+    pub deadline: Instant,
+}
+
+/// Why an engine operation ended (design.md §4.1, F10, S7, E1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpResult {
+    /// It ended well.
+    Done,
+    /// The engine answered "busy" and nothing changed (F10, S7).
+    Busy,
+    /// The engine answered "not loaded" (F10).
+    NotLoaded,
+    /// The backend has no such operation (F10 "unsupported", R4.9).
+    Unsupported,
+    /// A park that could not sleep ended the engine; it held this much RAM.
+    EndedAsleep {
+        /// The RAM its state held (`held_mib()`, rule R3.2).
+        held_mib: u64,
+    },
+    /// A park refused by `park_refusal`; the reason is what it said (R3.2).
+    Refused(String),
+    /// A sleep or a wake found the engine already in the state asked for (E1).
+    Already,
+}
+
+/// The errors the rules name, which the API maps to a status and a body later
+/// (R4.10, F2, T2, E1, R2.2).
+///
+/// Python: the classes of `serve/engine/errors.py` the router catches;
+/// `flowtilla-engine`'s `EngineError` is the *backend's* error and is mapped
+/// into this one by the actor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// The model is unloaded and its cards cannot take it, or the GPU control
+    /// is held (T2, F6, E2).
+    ///
+    /// Python: `GpuBusy` (`serve/engine/errors.py` L74).
+    GpuBusy {
+        /// The message the Python raises with it.
+        message: String,
+    },
+    /// The RAM the weights need does not fit, even with every parked model
+    /// ended (R4.6 step 5).
+    ///
+    /// Python: `RamShort(GpuBusy)` (`basalt-ram-room` `serve/engine/errors.py`
+    /// L78). The model name is added by `load_failure` (F2), so only the
+    /// figures are carried.
+    RamShort {
+        /// The MiB the load needs (R4.6 step 3).
+        need_mib: u64,
+        /// The MiB available when it was refused (R4.6 step 5).
+        available_mib: u64,
+        /// The floor it was measured against (R4.7).
+        floor_mib: u64,
+    },
+    /// The model's start-up checks failed, so it was never registered.
+    ///
+    /// Python: `ModelUnavailable` (`serve/engine/errors.py` L45), raised at
+    /// `serve/router.py` L574.
+    ModelUnavailable {
+        /// The message the Python raises with it.
+        message: String,
+    },
+    /// The engine process ended (F2, T2, F11).
+    ///
+    /// Python: `EngineDied` (`serve/engine/errors.py` L24).
+    EngineDied {
+        /// The death note or the stopping message.
+        message: String,
+    },
+    /// The engine survived QUIT, TERM and KILL, or could not be ended (S1
+    /// step 1, R2.4).
+    ///
+    /// Python: `EngineStuck` (`serve/engine/errors.py` L65).
+    EngineStuck {
+        /// The message the Python raises with it.
+        message: String,
+    },
+    /// A model control was refused because requests are active or queued (F9,
+    /// E2).
+    ///
+    /// Python: `ModelBusy` (`serve/engine/errors.py` L49).
+    ModelBusy {
+        /// The message the Python raises with it.
+        message: String,
+    },
+}
+
+impl fmt::Display for Outcome {
+    // The four variants that carry a message print it as it is: the arms are
+    // separate because the variants are, and the API maps each to its own
+    // status (`docs/design-rules-cards-ram.md` §7.7).
+    #[allow(clippy::match_same_arms)]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::GpuBusy { message } => f.write_str(message),
+            // Python: `RamShort("{m} needs {need} MiB of RAM, {avail} MiB
+            // available (floor {floor} MiB): not loaded")`
+            // (`basalt-ram-room` `serve/router.py`); F2 adds the model name.
+            Self::RamShort {
+                need_mib,
+                available_mib,
+                floor_mib,
+            } => write!(
+                f,
+                "needs {need_mib} MiB of RAM, {available_mib} MiB available (floor {floor_mib} MiB): not loaded"
+            ),
+            Self::ModelUnavailable { message } => f.write_str(message),
+            Self::EngineDied { message } => f.write_str(message),
+            Self::EngineStuck { message } => f.write_str(message),
+            Self::ModelBusy { message } => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for Outcome {}
+
+/// One card row of `GET /v1/cards` (R2.9).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardRow {
+    /// The card.
+    pub card: Card,
+    /// Its free VRAM, or `None` where it could not be read (R1.3).
+    pub free_mib: Option<u64>,
+    /// The holder of the non-terminal hold standing for it (R2.9).
+    pub reserved_by: Option<String>,
+    /// The non-hold residents whose cards include it (R2.9).
+    pub residents: Vec<String>,
+    /// Why the hold on it last failed (R2.1 `card_errors`).
+    pub last_error: Option<String>,
+}
+
+/// One replica a `/slots` read has to ask for its rows (R5, R5.4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlotTarget {
+    /// The resident it belongs to.
+    pub resident: ModelId,
+    /// The replica.
+    pub replica: ReplicaId,
+    /// The replica's own cards plus its encoder's (R5.4).
+    pub cards: Cards,
+    /// How its cards work together (R5.4).
+    pub gpu_mode: Option<GpuMode>,
+}
+
+/// What a read-only view asks for (design.md §4.1, R2.9, R5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Views {
+    /// `GET /v1/cards` (R2.9).
+    Cards,
+    /// `GET /v1/slots` (R5).
+    Slots,
+    /// The metrics and the page's values (R2.9, F3).
+    Metrics,
+}
+
+/// What a command's answer carries (T10, R2.5, R2.6, F10, E1, R2.9, R5).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Reply {
+    /// A turn was granted: the request runs on `replica` (T7, T10).
+    Granted {
+        /// The turn.
+        turn: TurnId,
+        /// The replica it was granted to.
+        replica: ReplicaId,
+    },
+    /// A turn failed: the waiting request gets `error` (T10, F4).
+    Failed {
+        /// The turn.
+        turn: TurnId,
+        /// Why.
+        error: Outcome,
+    },
+    /// A `join` answered with the turn it took (T2, T10).
+    Turn {
+        /// The turn.
+        turn: TurnId,
+    },
+    /// A preload was queued (F8).
+    Preloaded {
+        /// The model.
+        model: ModelId,
+    },
+    /// An unload answered (F10, P3).
+    Unloaded {
+        /// The model.
+        model: ModelId,
+        /// How it ended.
+        result: OpResult,
+    },
+    /// A reserve answered (R2.5 step 3).
+    Reserved {
+        /// The hold it booked, or the covering one.
+        hold: HoldId,
+        /// The answer the POST gives.
+        answer: ReserveAnswer,
+    },
+    /// A release answered (R2.6).
+    Released {
+        /// The cards it named.
+        cards: Vec<Card>,
+        /// Who was refused, when a holder was named and another held one.
+        held_by: Option<String>,
+    },
+    /// A sleep control answered (E1).
+    Slept {
+        /// How it ended.
+        result: SleepResult,
+    },
+    /// A `GET /v1/cards` answered (R2.9).
+    Cards(Vec<CardRow>),
+    /// A `/slots` read: the replicas to ask, in resident order (R5.3).
+    Slots(Vec<SlotTarget>),
+    /// A metrics or page read answered.
+    Metrics,
+    /// A stop answered (F11).
+    Stopped,
+}
+
+/// What a reserve's POST answers (R2.5 step 3, R2.2 step 11).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReserveAnswer {
+    /// The hold is resident and stands for every card asked for.
+    Ok,
+    /// The hold is not resident yet; the POST answers 202 (R2.5).
+    Pending,
+    /// The hold failed; the reason is what it said (R2.5).
+    Failed(String),
+    /// The hold left before the cards were ready.
+    Released(String),
+    /// Another holder stands for a card asked for (R2.2 step 11).
+    Held(String),
+    /// Another holder's hold carries a different pid (R2.2 step 9).
+    HeldPid(u32),
+    /// A model standing on a card asked for cannot be ended (R2.2 step 9).
+    Stuck(Vec<String>),
+}
+
+/// How a sleep control ended (E1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SleepResult {
+    /// Every replica is asleep.
+    Asleep,
+    /// Every replica is awake.
+    Awake,
+    /// The control was refused: something is running (E1).
+    Busy,
+    /// The engine cannot sleep (E1, R4.9).
+    Unsupported,
+    /// It ended another way; the message is the first failure (E1).
+    Failed(String),
+}
+
+/// One thing the actor must do for the core (design.md §4.1).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Effect {
+    /// Answer a command's oneshot (T10, R2.5, R2.6, F10, E1, R2.9, R5).
+    Reply(Reply),
+    /// Start an engine operation on a replica (design.md §4.1).
+    StartOp {
+        /// The op's never-reused id.
+        op: OpId,
+        /// The replica it runs on.
+        replica: ReplicaId,
+        /// What it does.
+        kind: OpKind,
+    },
+    /// Ask the actor to end a process; only the actor kills (design.md §4.1).
+    Kill {
+        /// The process.
+        pid: u32,
+    },
+    /// Write the RAM needs ledger out (R4.4).
+    PersistRamNeeds,
+    /// A line for the server log (F2, F5, R2.4, R3.2).
+    Log {
+        /// The line.
+        line: String,
+    },
+}
+
+/// A handler command, with the turn id its reply names (T2, T10).
+///
+/// The id is taken from the core's counter before the event is sent, so a
+/// reply can name the turn without a round trip; `on_join` builds the `Turn`
+/// with it.
+#[derive(Debug, Clone)]
+pub struct Join {
+    /// The turn's id.
+    pub turn: TurnId,
+    /// The model it waits for.
+    pub model: ModelId,
+    /// Whether it counts in the running totals once granted (T1).
+    pub holds: bool,
+    /// Whether it asks for a generation of its own (P2 step 1).
+    pub own_generation: bool,
+    /// Its session key (T1).
+    pub session: Option<SessionKey>,
+    /// Its prompt prefix (T1).
+    pub prefix: String,
+}
+
+/// An unload command (F10, P3).
+#[derive(Debug, Clone, Copy)]
+pub struct Unload {
+    /// The model.
+    pub model: ModelId,
+    /// The idle bound an idle unload waits for (F10).
+    pub idle_for: Option<Instant>,
+}
+
+/// A reserve command (R2.2).
+#[derive(Debug, Clone)]
+pub struct Reserve {
+    /// The cards asked for.
+    pub cards: Vec<Card>,
+    /// Who reserves them.
+    pub holder: String,
+    /// The holder's process, when the body named one (R2.2 step 3).
+    pub pid: Option<u32>,
+    /// The id the handler took from the core's counter for this reserve, which
+    /// `Core::pending` is keyed by and the reply names, as `Command::Join` takes
+    /// one (`docs/design.md` §3.2, R2.5).
+    pub turn: TurnId,
+}
+
+/// A release command (R2.6).
+#[derive(Debug, Clone)]
+pub struct Release {
+    /// The cards given back.
+    pub cards: Vec<Card>,
+    /// The holder named, when the body named one (R2.6).
+    pub holder: Option<String>,
+}
+
+/// A sleep-control command (E1).
+#[derive(Debug, Clone, Copy)]
+pub struct SleepControl {
+    /// True to wake, false to sleep (E1).
+    pub wake: bool,
+}
+
+/// Everything the core takes as input (design.md §4.1).
+///
+/// Python: adapted: the handler's calls into `Router`, the engine's reports and
+/// the router's own timer (`serve/router.py`, `serve/handler.py`).
+#[derive(Debug)]
+pub enum Event {
+    /// A request takes a turn (T2).
+    Join(Join),
+    /// A turn leaves, before or after its grant (T11).
+    Leave(TurnId),
+    /// A turn the handler never submitted: its place goes (task 5a).
+    Unsubmitted(TurnId),
+    /// A preload is queued (F8).
+    Preload(ModelId),
+    /// `/v1/load` of a model (F9).
+    Load(ModelId),
+    /// An unload, idle or not (F10, P3).
+    Unload(Unload),
+    /// A card reservation (R2.2).
+    Reserve(Reserve),
+    /// Cards given back (R2.6).
+    Release(Release),
+    /// An external sleep or wake (E1).
+    SleepControl(SleepControl),
+    /// The server is stopping (F11).
+    Stop,
+    /// A read-only view (R2.9, R5).
+    Views(Views),
+    /// An engine was spawned (design.md §4.1).
+    Spawned {
+        /// The replica.
+        replica: ReplicaId,
+        /// The generation it was spawned under.
+        generation: Generation,
+        /// Its process.
+        pid: u32,
+    },
+    /// An effect task finished (design.md §4.1).
+    OpDone {
+        /// The op.
+        op: OpId,
+        /// How it ended.
+        result: Result<OpResult, Outcome>,
+    },
+    /// A request ended and the engine released it (T11, `docs/design.md` §3.2:
+    /// the session names the turn, the replica and the generation the request
+    /// ran on, so a lease of an older generation is refused).
+    RequestEnded {
+        /// The turn.
+        turn: TurnId,
+        /// The replica it ran on.
+        replica: ReplicaId,
+        /// The generation it ran on.
+        generation: Generation,
+    },
+    /// A process was observed gone (design.md §4.1).
+    ProcessExited {
+        /// The process.
+        pid: u32,
+        /// The generation it was started under.
+        generation: Generation,
+    },
+    /// Something asked for a process to be ended; only the actor kills.
+    KillRequested {
+        /// The process.
+        pid: u32,
+    },
+    /// A reading of the machine: cards, free VRAM, processes and RAM at one
+    /// instant (R1.3, `docs/design.md` §4.2 row 9).
+    Hw(Snapshot),
+    /// The core's next deadline (design.md §4.1).
+    Tick,
+}
+
+/// The state the round-robin pointers are keyed by (R1.6).
+///
+/// Python: `Router._round`, keyed by `(model, group)` (`serve/router.py` L241).
+pub type RoundKey = (ModelId, usize);
+
+/// A model's RAM needs and the ledger they are read from (R4.1, R4.4).
+#[derive(Debug, Clone, Default)]
+pub struct RamNeeds {
+    /// The needs measured in this run, per replica (R4.1).
+    pub in_memory: BTreeMap<ReplicaId, Need>,
+    /// The ledger read from `ram-needs.json` (R4.4).
+    pub ledger: BTreeMap<RamNeedKey, u64>,
+}
+
+/// One RAM need's ledger key (R4.4).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RamNeedKey {
+    /// The model's real path.
+    pub pack: String,
+    /// The pack's size in bytes.
+    pub size_bytes: u64,
+    /// The cards it loads on.
+    pub cards: BTreeSet<Card>,
+    /// The first `FLAGS_HASH_CHARS` hex of the launch flags' hash.
+    pub flags: String,
+}
+
+/// How much RAM a replica needs (R4.1).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Need {
+    /// Nothing measured: the estimate is used and nothing is refused (R4.5).
+    #[default]
+    Unmeasured,
+    /// A model without placements: one number (R4.1).
+    Scalar(u64),
+    /// A placed model: one number per placement (`docs/design-rules-cards-ram.md`
+    /// §7.2).
+    PerPlacement(BTreeMap<PlacementId, u64>),
+}
