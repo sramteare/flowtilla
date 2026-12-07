@@ -3,24 +3,24 @@
 //!
 //! Nothing here reads hardware: the last [`Snapshot`] is the only input, and the
 //! actor's sampler is what keeps a reading for `FREE_CACHE_S`
-//! (`flowtilla_hw::hardware::CachedReader`). The choice reads `Core::free`, which
-//! [`on_snapshot`] fills from that snapshot.
+//! (`flowtilla_hw::hardware::CachedReader`). The choice reads `Core::free` and
+//! `Core::outside`, which [`on_snapshot`] fills from that snapshot.
 //!
 //! The module is one file on purpose. `_cards` reads `_placement_of`, which reads
 //! `_pick`, which reads `_cards` (rules R1.5, R1.7, S6): a cycle the module-cycle
 //! gate (`tools/check.sh` cycles) and `tools/router-layers.toml` (which has no
 //! entry for a `choice::*` submodule) both forbid splitting.
 
-use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::cmp::{Ordering, Reverse};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::Instant;
 
 use flowtilla_hw::hardware::Snapshot;
 
-use crate::bounds::{BEST_STEP, VRAM_STEP_MIB};
-use crate::core::state::{Core, FreeReading, Model};
-use crate::core::transitions::hold_is_terminal;
+use crate::bounds::{BEST_STEP, NVML_PROCESSES_PER_CARD, VRAM_STEP_MIB};
+use crate::core::state::{Core, FreeReading, Model, OutsideReading};
+use crate::core::transitions::{hold_is_terminal, replica_pid};
 use crate::core::types::{Card, Cards, Effect, Hold, ModelId, PlacementId, ReplicaState};
 
 /// Why the router chose a placement (rule R1.5): what the line it says names.
@@ -54,8 +54,8 @@ impl fmt::Display for Reason {
 /// the most free (R1.11). Keeping a reading for `FREE_CACHE_S` is the sampler's
 /// (`flowtilla_hw::hardware::CachedReader`), so a decision never re-reads.
 ///
-/// Owned by task 7a for the ranking and task 7b for the outside processes
-/// (`docs/plan.md` §6).
+/// A card this snapshot does not list keeps the reading it had: the sampler reads
+/// every card it can, and one it cannot is not in the snapshot at all.
 pub fn on_snapshot(core: &mut Core, snapshot: &Snapshot, _now: Instant) -> Vec<Effect> {
     core.snapshot = Some((snapshot.clone(), snapshot.taken_at));
     for reading in &snapshot.cards {
@@ -71,11 +71,44 @@ pub fn on_snapshot(core: &mut Core, snapshot: &Snapshot, _now: Instant) -> Vec<E
     Vec::new()
 }
 
-/// The outside-process half of the reading (rule R1.2): task 7b owns it
-/// (`docs/plan.md` §6). It records nothing until 7b lands, so [`kept_from`]
-/// refuses a card only for a hold and [`held`] never sees an outside process.
-fn outside_processes(_core: &mut Core, _snapshot: &Snapshot) {
-    // 7b: `Core::outside` per card, the router's own pids out, most memory first.
+/// The outside-process half of the reading (rule R1.2 `_outside_of`): the processes
+/// holding memory on a card that the router did not start, most memory first, kept
+/// as the card's reading. A card the snapshot lists is read whether or not it holds
+/// anyone, so a card NVML reported empty has a reading of none. A card the snapshot
+/// does not list has none at all, which the rules read as nobody holding it (R1.11).
+fn outside_processes(core: &mut Core, snapshot: &Snapshot) {
+    let own = own_pids(core);
+    for card in &snapshot.cards {
+        let mut procs: Vec<(u32, u64)> = card
+            .processes
+            .iter()
+            .take(NVML_PROCESSES_PER_CARD)
+            .filter(|row| !own.contains(&row.pid))
+            .map(|row| (row.pid, row.used_mib))
+            .collect();
+        // Most memory first, and stable between equals as the Python's `sorted`
+        // (`sort_by_key` is stable too), because R1.1 judges the first row alone.
+        procs.sort_by_key(|row| Reverse(row.1));
+        core.outside.insert(
+            card.nvml_index,
+            OutsideReading {
+                at: snapshot.taken_at,
+                procs,
+            },
+        );
+    }
+}
+
+/// The pids of the engines the router started, wherever they are (rule R1.2
+/// `_own_pids`): the memory they hold on a card is the router's, not an outside
+/// job's. Every replica with a process counts - the state the process is in does
+/// not, because a dying engine holds its memory until the kernel takes it back -
+/// and a process the state does not name counts as nothing (R1.2).
+fn own_pids(core: &Core) -> BTreeSet<u32> {
+    core.replicas
+        .values()
+        .filter_map(|replica| replica_pid(&replica.state))
+        .collect()
 }
 
 /// A card's free MiB from the last reading (rule R1.3): `None` where the machine
@@ -127,27 +160,48 @@ pub fn held(core: &Core, placement: Option<PlacementId>) -> bool {
     cards.iter().any(|card| kept_from(core, *card).is_some())
 }
 
-/// Why the router may not use `card`, or `None` (rule R1.1 `_kept_from`): a hold
-/// stands for it - a reservation for work outside the router, from the moment it
-/// is reserved.
-///
-/// 7b adds the outside-process half (R1.1(b), R1.2): a process the router did not
-/// start holding more than `Config::outside_mib` of it takes the card.
+/// Why the router may not use `card`, or `None` (rule R1.1 `_kept_from` with
+/// `outside` on): a hold stands for it - a reservation for work outside the router,
+/// from the moment it is reserved - or a process the router did not start holds more
+/// than `Config::outside_mib` of it (R1.1(b), R1.2).
 #[must_use]
 pub fn kept_from(core: &Core, card: Card) -> Option<String> {
+    kept_from_outside(core, card, true)
+}
+
+/// [`kept_from`] with the outside-process half switched on or off (rule R1.1
+/// `_kept_from(card, outside)`): off judges a model with no placements, which an
+/// outside process must never refuse (R1.10).
+fn kept_from_outside(core: &Core, card: Card, outside: bool) -> Option<String> {
     if let Some(hold) = hold_on(core, card) {
         return Some(format!(
             "card {card} ({holder}) reserved for work outside the router",
             holder = hold.holder
         ));
     }
-    outside_kept_from(core, card)
+    if outside {
+        outside_kept_from(core, card)
+    } else {
+        None
+    }
 }
 
-/// The outside-process half of [`kept_from`] (rule R1.1(b)): task 7b's, and `None`
-/// until it lands (`docs/plan.md` §6).
-fn outside_kept_from(_core: &Core, _card: Card) -> Option<String> {
-    // 7b: `Core::outside` for the card against `Config::outside_mib`, strictly.
+/// The outside-process half of [`kept_from`] (rule R1.1(b)): the card's reading judged
+/// by the process holding the most of it, strictly over `Config::outside_mib`, where
+/// `outside_mib` of 0 switches the reading off (R1.2). A card with no reading, or with
+/// no row the reader could report, is never taken (R1.11).
+fn outside_kept_from(core: &Core, card: Card) -> Option<String> {
+    if core.config.outside_mib == 0 {
+        return None;
+    }
+    let procs = core
+        .outside
+        .get(&card)
+        .map_or(&[][..], |reading| reading.procs.as_slice());
+    let (pid, mib) = procs.first().copied()?;
+    if mib > core.config.outside_mib {
+        return Some(format!("card {card} held by an outside process (pid {pid}, {mib} MiB)"));
+    }
     None
 }
 
@@ -223,7 +277,9 @@ pub fn pick(core: &Core, model: ModelId, waiting_before: &[ModelId]) -> Option<(
         }
     }
     // R1.5 step 3: every placement held - the first group with one, else the
-    // first. Unreachable in practice: `_nowhere` (7b, R1.10) refuses first.
+    // first. Unreachable once `schedule` asks [`nowhere`] before it places (rule
+    // R1.10), which the worker does in the Python; until it is wired, a model whose
+    // every card is kept still ends up here.
     let first = groups.first()?;
     let group = groups
         .iter()
@@ -372,6 +428,68 @@ fn placed_line(core: &Core, model: ModelId, placement: PlacementId, reason: Reas
         "[server] {} on cards [{listed}] (placement {position} of {}, {reason})",
         entry.name,
         entry.placements.len()
+    ))
+}
+
+/// Why `model` has nowhere to load, or `None` (rule R1.10 `_nowhere`): every card it
+/// could use is one the router may not use - reserved for work outside it, or held
+/// by a process the router did not start - so the request is refused at once instead
+/// of waiting for a drain that cannot free it. The refusal is raised as
+/// [`Outcome::GpuBusy`], which the handler answers 503 with this message and no
+/// `Retry-After`.
+///
+/// A model with placements is judged one placement at a time, and the one that
+/// avoids the kept cards makes it servable; one without has the single set of cards
+/// [`cards_of`] reads, and the outside reading never refuses it (R1.10, R1.1(b)) -
+/// a hold still does. A model whose cards are unknown is refused on every card a hold
+/// names (R1.11). The message names each card and why once, the cards in their order.
+///
+/// `None` for a model the core does not know, and for a hold's stand-in: a hold's
+/// cards are the ones it holds, so nothing turns it away.
+///
+/// [`Outcome::GpuBusy`]: crate::core::types::Outcome::GpuBusy
+#[must_use]
+pub fn nowhere(core: &Core, model: ModelId) -> Option<String> {
+    let entry = core.models.get(&model)?;
+    if core.holds.values().any(|hold| hold.model == model) {
+        return None;
+    }
+    let placements = !entry.placements.is_empty();
+    let sets: Vec<Cards> = if placements {
+        entry
+            .placements
+            .iter()
+            .map(|placement| placement_cards(core, *placement))
+            .collect()
+    } else {
+        vec![cards_of(core, model, &[])]
+    };
+    let mut why: BTreeMap<Card, String> = BTreeMap::new();
+    for cards in sets {
+        let listed = cards.unwrap_or_else(|| {
+            core.holds
+                .values()
+                .flat_map(|hold| hold.cards.iter().copied())
+                .collect()
+        });
+        let mut kept = listed
+            .iter()
+            .filter_map(|card| kept_from_outside(core, *card, placements).map(|reason| (*card, reason)));
+        let Some((card, reason)) = kept.next() else {
+            return None; // these cards avoid them: the model is servable
+        };
+        why.entry(card).or_insert(reason);
+        for (card, reason) in kept {
+            why.entry(card).or_insert(reason);
+        }
+    }
+    if why.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{} has no card: {}",
+        entry.name,
+        why.values().map(String::as_str).collect::<Vec<_>>().join("; ")
     ))
 }
 
