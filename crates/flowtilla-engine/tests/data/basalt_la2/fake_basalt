@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# fake_basalt: a fake Basalt engine binary for tests/basalt_probe.rs.
+# It stands for the runs the Python makes: serve/config.py:40-41
+# (`--list-flags`, argv exactly [bin, --list-flags] as serve/tests/
+# test_startup.py:293 pins), serve/engine/vision.py:54-55 and :75
+# (`--model ... <words> --gpu-plan [--gpu ...] ...`), and vision.py:79's
+# `error: unknown argument: <flag>` refusal (test_server.py:1317's shape).
+# --gpu-plan answers with a stderr notice, a noise line and a last JSON line
+# (the plan), echoing its argv so the test can assert the order.
+for a in "$@"; do
+  if [ "$a" = "--bogus" ]; then
+    echo "basalt: error: unknown argument: --bogus" >&2
+    exit 2
+  fi
+done
+if [ "$#" -eq 1 ] && [ "$1" = "--list-flags" ]; then
+  printf '%s\n' --list-flags --gpu-plan --gpu --gpu-mode --gpu-share --kv int8 --max-context
+  exit 0
+fi
+case " $* " in
+  *" --gpu-plan "*) ;;
+  *)
+    echo "basalt: error: unknown argument: ${1-}" >&2
+    exit 2
+    ;;
+esac
+gpu=""
+mode=""
+share=""
+prev=""
+for a in "$@"; do
+  case "$prev" in
+    --gpu) gpu="$a" ;;
+    --gpu-mode) mode="$a" ;;
+    --gpu-share) share="$a" ;;
+  esac
+  prev="$a"
+done
+argv_json="[\"$0\""
+for a in "$@"; do
+  argv_json="$argv_json,\"$a\""
+done
+argv_json="$argv_json]"
+echo "basalt: notice: planning without loading" >&2
+echo "planning: nothing to report"
+devices="$gpu"
+if [ -z "$devices" ]; then
+  devices="0"
+fi
+printf '{"devices":"%s","cards":[{"smi":0}],"mode":"%s","shares":"%s","notes":[],"warning":"","error":"","argv":%s}\n' \
+  "$devices" "$mode" "$share" "$argv_json"
+exit 0

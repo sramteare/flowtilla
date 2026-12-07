@@ -1,5 +1,7 @@
-//! The Basalt adapter (`docs/plan.md` §6, phase 2): wire codec, sampling keys and the
-//! Python float formatting they share.
+//! The Basalt adapter (`docs/plan.md` §6, phase 2): the wire codec, the sampling keys, and the
+//! engine binary's flag probes and argv.
 
+pub mod argv;
+pub mod probe;
 pub mod sampling;
 pub mod wire;
