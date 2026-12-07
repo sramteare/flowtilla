@@ -237,6 +237,68 @@ fn a_hold_drain_waits_for_a_running_turn_that_holds_nothing() {
     );
 }
 
+/// The same finding's third face (followups "14fix: unstamp clears a hold that
+/// held the same unverified pid before the booking"): the extend is over the
+/// holder's OWN cards and the SAME pid, and the older hold still carries that
+/// pid unverified when the extend books - the earlier reserve is parked on the
+/// same reading. `book` stamps the older hold, which already carries the pid,
+/// so the stamp changes nothing; the reading's `held` refusal then took the pid
+/// back with `unstamp`, and the earlier reserve's hold lost the stamp the
+/// earlier reserve gave it. R2.2 all-or-nothing: a refusal takes back the pids
+/// the booking stamped - the ones its stamp changed from carrying none - and
+/// leaves every other hold's pid alone; the reading that confirmed the older
+/// hold stands.
+#[test]
+fn a_refused_extend_leaves_the_pid_an_earlier_reserve_stamped() {
+    let mut driver = driver_co();
+    // Holder b books card 1 without a pid: the hold lands resident and answers
+    // ok, so the extend below stands on another holder's hold.
+    let effects = reserve(&mut driver, &[1], "b", None);
+    let b_hold = hold_on_card(&driver, 1);
+    assert_eq!(
+        reserved(&effects),
+        vec![(b_hold, ReserveAnswer::Ok)],
+        "card 1 lands resident and answers ok"
+    );
+    // Holder a books card 0 with pid 101: the hold parks on the reading and
+    // carries pid 101 unverified until it arrives (R2.2 step 6).
+    let effects = reserve(&mut driver, &[0], "a", Some(101));
+    assert!(
+        reserved(&effects).is_empty(),
+        "a booking that names a pid parks on the reading"
+    );
+    let a_hold = hold_on_card(&driver, 0);
+    // a extends over card 2 with the SAME pid 101: card 2 is fresh, so the
+    // booking parks on the reading, and the booking stamps a's older hold -
+    // which already carries the same unverified pid, so the stamp changes
+    // nothing.
+    let effects = reserve(&mut driver, &[0, 1, 2], "a", Some(101));
+    assert!(reserved(&effects).is_empty(), "the extend parks on its reading");
+    let extend_hold = hold_on_card(&driver, 2);
+    // The reading arrives: it confirms a's older hold, lets the earlier reserve
+    // stand, and refuses the extend for b's standing hold.
+    let effects = liveness(&mut driver, 101, 7, true);
+    assert_eq!(
+        reserved(&effects),
+        vec![
+            (extend_hold, ReserveAnswer::Held("b".to_string())),
+            (a_hold, ReserveAnswer::Ok),
+        ],
+        "the extend is refused for b's hold, and a's earlier reserve answers"
+    );
+    // All or nothing: the refused reserve took back only the pids its own stamp
+    // changed - none here - so a's older hold still carries pid 101, the
+    // reading's confirmation and all.
+    assert_eq!(
+        driver.core().holds.get(&a_hold).and_then(|hold| hold.pid),
+        Some(PidIdentity {
+            pid: 101,
+            start_time_ticks: 7
+        }),
+        "a's older hold keeps the pid the earlier reserve stamped and the reading confirmed"
+    );
+}
+
 #[test]
 fn a_swap_does_not_open_on_a_head_whose_only_engine_cannot_load() {
     let mut driver = Driver::new(Config::default());
