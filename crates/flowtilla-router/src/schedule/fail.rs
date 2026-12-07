@@ -691,16 +691,7 @@ pub(crate) fn unended(core: &mut Core, op: OpId, replica: ReplicaId) {
     };
     let placement = carried_placement(&state);
     let pid = replica_pid(&state).or_else(|| core.pids.get(&replica).and_then(|tree| tree.first().copied()));
-    let generation = replica_generation(&state).unwrap_or_else(|| core.next_generation());
-    if let Some(entry) = core.replicas.get_mut(&replica) {
-        entry.state = ReplicaState::Resident {
-            placement,
-            generation,
-            pid,
-            draining: None,
-            drain_deadline: None,
-        };
-    }
+    crate::schedule::swap::mark_resident(core, replica, placement, replica_generation(&state), pid);
 }
 
 /// The replicas of `model`, primary first (P1), or none where the core does not
