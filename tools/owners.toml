@@ -510,12 +510,27 @@ owner = "integrator"
 why = "module root shared by LB1-LB4 (mod lines only)"
 
 [[own]]
-glob = "crates/flowtilla-engine/tests/basalt_la1*.rs"
+glob = "crates/flowtilla-engine/tests/basalt_pyfmt.rs"
 owner = "LA1"
-why = "LA1's tests: pyfmt, wire codec, sampling keys against tests/data/basalt"
+why = "LA1's tests: pyfmt against tests/data/basalt"
 
 [[own]]
-glob = "crates/flowtilla-models/tests/qwen4_la5*.rs"
+glob = "crates/flowtilla-engine/tests/basalt_wire.rs"
+owner = "LA1"
+why = "LA1's tests: the wire codec against tests/data/basalt"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_sampling.rs"
+owner = "LA1"
+why = "LA1's tests: the sampling keys against tests/data/basalt"
+
+[[own]]
+glob = "crates/flowtilla-engine/fuzz/**"
+owner = "LA1"
+why = "LA1's cargo-fuzz target for the wire codec (its own crate with [workspace]; plan §7.11)"
+
+[[own]]
+glob = "crates/flowtilla-models/tests/qwen4_*.rs"
 owner = "LA5"
 why = "LA5's tests: BPE tokenizer, encoding, dialect, parser against tests/data/qwen4"
 
