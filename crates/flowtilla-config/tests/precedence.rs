@@ -497,3 +497,94 @@ fn a_model_path_that_starts_with_a_dash_is_still_a_model() {
         "got: {msg}"
     );
 }
+
+/// Python: `serve/config.py:425-427` - a repeatable command-line option
+/// replaces the file's whole list (`setattr(a, act.dest, getattr(a_cli,
+/// act.dest))`), so the replaced group goes as a group: not one of the file's
+/// value words is left in the merged words the launch reads.
+#[test]
+fn test_a_replaced_group_leaves_no_word_behind() {
+    let a = parse(
+        "rep_group",
+        &["--allowed-host", "cli.example"],
+        Some(json!({"server": {"allowed-host": ["file1.example", "file2.example"]}})),
+    );
+    assert_eq!(a.values("--allowed-host"), ["cli.example"]);
+    for gone in ["file1.example", "file2.example"] {
+        assert!(
+            !a.argv.iter().any(|w| w == gone),
+            "the replaced group left {gone} behind in {:?}",
+            a.argv
+        );
+    }
+    // The same for a group of one word, given in the `=` form.
+    let a = parse(
+        "rep_group_one",
+        &["--cors-origin=http://cli"],
+        Some(json!({"server": {"cors-origin": ["http://file"]}})),
+    );
+    assert_eq!(a.cors_origin(), ["http://cli"]);
+    assert!(
+        !a.argv.iter().any(|w| w == "http://file"),
+        "the file's origin is gone: {:?}",
+        a.argv
+    );
+}
+
+/// Python: tests/test_config.py::ApiKey::test_a_network_host_from_the_config_starts_without_a_key
+/// (`parse([], {"server": {"host": "0.0.0.0"}})[0].host`): the merged settings
+/// answer with the address the server binds - `serve/config.py:768` `--host`,
+/// default `127.0.0.1` - the file's own and the command line's over it.
+/// (`tests/config_file.rs` ports the Python's words half; this is its
+/// `(later step)` note: the merge.)
+#[test]
+fn test_the_merged_settings_answer_with_the_host() {
+    assert_eq!(parse("host_none", &[], None).host(), "127.0.0.1");
+    assert_eq!(
+        parse("host_file", &[], Some(json!({"server": {"host": "0.0.0.0"}}))).host(),
+        "0.0.0.0"
+    );
+    assert_eq!(
+        parse(
+            "host_cli",
+            &["--host", "localhost"],
+            Some(json!({"server": {"host": "0.0.0.0"}}))
+        )
+        .host(),
+        "localhost",
+        "the command line wins over the file"
+    );
+}
+
+/// Python: `serve/config.py:425-427` - the replaced group is stepped over word
+/// by word and the step stops at the end of the file's words: a repeatable
+/// option given as the file's LAST words is dropped without reading past them,
+/// and the command line's value is the only one the launch reads.
+#[test]
+fn test_a_replaced_group_at_the_end_of_the_words_stops_there() {
+    // The same `server_argv` a file's `"server"` section gives (see
+    // `tests/parity_sweep3.rs::test_the_config_file_sets_it`), here with the
+    // repeatable option as the last words and an entry that adds none.
+    let file = schema::ConfigFile {
+        server_argv: strs(&["--allowed-host", "file1.example", "file2.example"]),
+        models: vec![schema::ModelEntry {
+            path: "m.basalt".to_string(),
+            ..schema::ModelEntry::default()
+        }],
+    };
+    let parsed = parse_cli(&strs(&["--allowed-host", "cli.example"]));
+    let mut settings = match cli::model_settings(&file, &parsed) {
+        Ok(v) => v,
+        Err(e) => panic!("expected the merge to stand, refused: {e}"),
+    };
+    assert_eq!(settings.len(), 1, "one model");
+    let a = settings.pop().expect("the one model");
+    assert_eq!(a.values("--allowed-host"), ["cli.example"]);
+    for gone in ["file1.example", "file2.example"] {
+        assert!(
+            !a.argv.iter().any(|w| w == gone),
+            "the replaced group left {gone} behind in {:?}",
+            a.argv
+        );
+    }
+}

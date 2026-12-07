@@ -191,3 +191,42 @@ fn test_the_config_file_sets_it() {
     let off = schema::load_config_file(&p).expect("the file loads");
     assert_eq!(off.server_argv, Vec::<String>::new());
 }
+
+/// Python: `serve/server.py:123-144` `model_file_problems` - a model file that
+/// is there but cannot be opened is named with the OS's own words and nothing
+/// else: `why = f"can't read {m.model}: {e.strerror or e}"`, and `e.strerror`
+/// is `Permission denied` with no `(os error 13)` ending (the same reason
+/// `test_model_file_of_the_command_line` insists no line carries an `Errno`).
+#[test]
+fn test_a_model_file_that_cannot_be_read_is_named_with_the_os_message() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = dir("unreadable");
+    let engine = d.join("engine");
+    fs::write(&engine, "").expect("the engine file stands");
+    let locked = d.join("locked.basalt");
+    if locked.exists() {
+        // A run that ended between the chmod and the assert left it unreadable.
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o600)).expect("the leftover opens up");
+        fs::remove_file(&locked).expect("the leftover goes");
+    }
+    fs::write(&locked, "weights").expect("the model file stands");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("the model file is unreadable");
+    let settings = cli::model_settings(
+        &schema::ConfigFile::default(),
+        &cli::parse_server_cli(&words(&["--model", &s(&locked), "--engine-bin", &s(&engine)]))
+            .expect("the command line parses"),
+    )
+    .expect("the merge stands");
+    let opened = fs::File::open(&locked);
+    let problems = cli::model_file_problems(&settings);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o600)).expect("the model file opens up again");
+    assert!(
+        opened.is_err(),
+        "the check needs an open the OS refuses: as root a 0o000 file still opens"
+    );
+    assert_eq!(
+        problems,
+        vec![format!("model: can't read {}: Permission denied (--model)", s(&locked))],
+        "the OS message stands alone, without its (os error N) ending"
+    );
+}
