@@ -7,3 +7,9 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+# `preserve_order`: a config file's key order decides the word order the
+# Python emits, so the JSON map must keep insertion order.
+clap = { version = "4", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
