@@ -21,3 +21,4 @@ p1-9a,qwen3.8-flash-next,default,port,~900,24,~25,y,0,0,0,0,0,0,n,"holds booking
 p1-MB1,qwen4-35b-a3b,high,integration,395,8 new,~30,y,0,0,0,1,1,0,n,"merged 4 tasks; all plant scripts re-run; refused to game jscpd; cycle-safe deviation justified"
 p1-MA,qwen4-35b-a3b,high,integration,~600,5 new,~12 (after a hung -s resume),y,0,0,3,0,1,0,n,"integration; short check found 3 new MEDIUM (expired op / late Tick panic the checker; queue deadline unenforced)"
 p1-11b,qwen3.8-flash-next,default,port,~1300,13,~15,y,0,0,2,1,0,0,n,"idle sleep; report table names invented (code comments correct); gaps need Core fields (integration)"
+p1-11c,qwen3.8-flash-next,default,port,~700,11,~8,y,0,0,0,0,0,0,n,"sleep control; exact Python names (brief asked); reused 11b code"
