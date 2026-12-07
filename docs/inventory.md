@@ -10,6 +10,11 @@ Trees surveyed (local Basalt checkouts):
 
 Rows marked **[card-choice]** or **[ram-room]** exist only in that tree, at its own line numbers.
 
+Since the plan review of 2026-12-07 the plan's reference pin is **basalt-live-main** at `0db0a4faa` (plan §1a): the live
+tree on :8000, which has card choice and shapes and the RAM room and guard on top of `ccf8e80fb`. This survey was not
+redone against it. Drift known so far: `--max-running` defaults to 1 there (43d6991cc), and `/health` answers a
+`service` field (row below). Re-check the rows a task uses against the pin.
+
 Scope is exactly one of:
 
 - **core**: needed for any engine (routing, API, config, scheduling).
@@ -35,7 +40,7 @@ Scope is exactly one of:
 | `GET /api/logs?after=&limit=` | handler.py:542, 1014 | log ring lines after an id (first call 300 lines, max 500) | ui/ops |
 | `GET /api/logs/stream` | handler.py:545 | SSE log tail (`stream_logs`) | ui/ops |
 | `GET /api/state/stream` | handler.py:548 | SSE UI state frames (`util/ui_state.py`, at most 8 clients) | ui/ops |
-| `GET /health`, `/api/health` | handler.py:558 | `status`, `max_context`, `model`, `images`, `api_key`, `loaded`, `loading`, `percent`, `swap`; 503 + Retry-After while registering | core |
+| `GET /health`, `/api/health` | handler.py:558 | `status`, `max_context`, `model`, `images`, `api_key`, `loaded`, `loading`, `percent`, `swap`; 503 + Retry-After while registering. Also `service: "basalt"` (handler.py:561, 567 in basalt-live-main; missed by this survey): `llm-stats` picks its parser from it (plan §10, tool gate) | core |
 | `GET /status` | handler.py:568 | the shown model's live status dict (busy, elapsed, tok/s); needs the key | core |
 | `GET /v1/status` | handler.py:599 | `Service.v1_status()` (service.py:1247) + `models`, `swap`, `startup` | core |
 | `GET /v1/models`, `/models` | handler.py:585 | every configured model; both `data` (OpenAI) and `models` (newer Codex) keys | core |

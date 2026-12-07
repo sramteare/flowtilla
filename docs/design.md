@@ -4,12 +4,14 @@
 > engine-agnostic (a `Backend` trait; Basalt is one adapter), the phases and their numbers are the plan's, and the
 > Python router tests are the specification. §4 is being rewritten from the Python router and its tests (plan task 0);
 > where §4 below contradicts a Python test, the test wins. (Task 0 done 2026-12-07: §4 now points to the rule documents.) §5 and §5a describe the Basalt adapter and the HTTP surface.
-> Decisions since (plan §12): no merged Python reference (the port is where the trees meet); backends are the Basalt
+> Decisions since (plan §12): the reference is now the live tree basalt-live-main 0db0a4faa, which carries card choice,
+> the RAM guard and /slots (plan §1a, re-pinned 2026-12-07; the three-tree reading below is history); backends are the Basalt
 > adapter plus one config-driven OpenAI-HTTP-child adapter; logging is `tracing` + OpenTelemetry (OTLP), so the
 > `[server]` console-line question in §9 is closed.
 
-Flowtilla began as a Rust rewrite of Basalt's Python front end (`serve/`, ~23k lines plus ~34k lines of tests). The reference is the tree
-that runs live today (`basalt-slots-live/serve/`, commit ccf8e80fb), plus two router branches that are not merged
+Flowtilla began as a Rust rewrite of Basalt's Python front end (`serve/`, ~23k lines plus ~34k lines of tests). Since
+2026-12-07 the reference is `basalt-live-main` 0db0a4faa (plan §1a). Until then it was the tree that ran live
+(`basalt-slots-live/serve/`, commit ccf8e80fb), plus two router branches that are not merged
 there yet: card choice (`basalt-card-choice`, feat/router-card-choice 9cf54085b, `docs/cards.md`) and the RAM guard
 (`basalt-ram-room`, wip/router-ram-guard 359c85091). The C++/CUDA engine (`bin/basalt`) and the `.basalt` pack format
 stay Basalt's: this server starts the engine as a child process and drives it over stdin/stdout.
@@ -77,8 +79,8 @@ basalt-conformance (bin): HTTP scenarios, record/compare against any server
 - **basalt-hw**: hardware reads behind a `Hardware` trait: per-card free VRAM and processes (NVML via `nvml-wrapper`),
   available RAM (`/proc/meminfo`), pid liveness, the card count. A `FakeHardware` for tests that can also fail on
   demand. Only the sampler task calls it (§3.4).
-- **basalt-server**: the binary: wiring, logging (the `[server]` console lines the Python prints, kept where clients
-  or the user's tools read them), telemetry, Prometheus text, the monitor, the static web UI (Basalt's `serve/web`
+- **basalt-server**: the binary: wiring, logging (`tracing` + OTLP; the Python's `[server]` console lines are not kept: no
+  tool parses them, plan §10.2 / F4), telemetry, Prometheus text, the monitor, the static web UI (Basalt's `serve/web`
   files, embedded).
 - **basalt-conformance**: the parity harness (§6).
 
@@ -448,9 +450,20 @@ See [plan.md](plan.md) §5 and §6. (The earlier phase table here used different
 - `ram-needs.json` written by one writer task with an atomic rename; reserve's 202 decided by the core at its 1 s
   deadline, so the answer and `/v1/cards` agree.
 
+- **Preload turns run on their engine (recorded 2026-12-07, plan review A4).** In the Python a granted preload turn
+  holds nothing: it has `holds=False`, counts in no running total and does no engine work
+  (`docs/design-rules-scheduling.md`:23, router.py L728, L1005). In Rust a granted preload turn stays Running on its
+  engine while it still counts in no running total. Every check that asked "does a turn run here?" through the
+  running totals therefore missed it, and an engine was ended under a running preload. That caused four fixes on
+  2026-12-07: the hold drain (5facd14, fuzz seed 2824), idle sleep (73201b4), the swap gate (9480cd4, seed 8839) and
+  `/v1/unload` (a8b67e3). The check is still written out in four places (schedule.rs:192 and :1251,
+  sleep/check.rs:210, holds/drain.rs:309, at f16bb81). Plan §6 closing task A4 replaces them with one gate, "may
+  this replica be ended", which counts every running turn on the replica, preload turns included; every path that
+  ends, parks, sleeps or unloads a replica asks it.
+
 ## 9. Open questions
 
-- Whether to keep the Python's `[server]` console line formats exactly (the user's tools such as llm-stats parse
-  some of them) or offer them through structured logs plus a compatibility printer.
+- (Closed 2026-12-07, plan §10.2 / F4.) The Python's `[server]` console line formats are not kept: no tool parses
+  them; llm-stats picks its parser from `/health service:"basalt"` and reads JSON `/metrics`.
 - Engine-wire parity needs a pack-shaped fixture the Python accepts as `--model` with a fake `--engine-bin`; how
   small that fixture can be is checked at the start of phase 1.

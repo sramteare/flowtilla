@@ -41,3 +41,38 @@ they catch honest edits, not a determined rename or a dependency pulled in
 transitively under another name. They are a guardrail, not a sandbox.
 
 Every cargo call in `tools/check.sh` goes through `cargo_run`, which runs it at `oom_score_adj` 1000 (`choom -n 1000`), the score the live router gives its engines, so a runaway build or test is the kernel's OOM victim instead of the router (plan §7). `tools/check.sh --self-test-runner` prints the score.
+
+## Gaps and planned gate changes (plan review 2026-12-07)
+
+Nothing in this section is wired yet unless it says so. Each line names the plan item that owns it (plan §6
+"Phase-1 closing tasks", §7.11, §8a).
+
+- **dup (C4), planned.** jscpd 4 skips files over 1000 lines by default and `.jscpd.json` sets no `maxLines`, so the
+  19 largest files (among them `router/src/schedule.rs`, `actor/core_task.rs`, `core/types.rs`,
+  `server/routes/chat.rs`, `engine/fake.rs`, `config/cli.rs`) are not checked: the last log saw 131 of 158 files.
+  The limit is raised or removed.
+- **clippy and test with the nvml feature (C4), planned.** The clippy step runs without `--all-features`, so
+  `hw/src/nvml.rs`, the first FFI module, is never linted or tested. The gates compile the nvml feature.
+- **fuzz under the memory cap (C4, G2), planned.** The fuzz step runs at OOM score 1000 but with no memory cap; it
+  gets the same run-time cap as `mutants`. Plant scripts get it too.
+- **Every test run under a memory cap (G2), planned.** Today only `mutants` runs under `systemd-run ... MemoryMax`.
+  Every test run gets `choom -n 1000` (already true for cargo calls in `check.sh`) and a cap derived from
+  MemAvailable at run time. A `config_file` test binary grew to 90-221 GB and caused the OOM kills on the live
+  router at 01:26, 01:53 and 08:08 (plan §6 closing task A3).
+- **Heavy-job lock (G2), planned.** At most 2 heavy cargo jobs (test, mutants, fuzz soak) machine-wide, through one
+  `flock` in `tools/check.sh`.
+- **miri, loom, fuzz (B3), planned.** `tools/miri-crates.txt` and `tools/loom-crates.txt` are empty and no crate has
+  a `fuzz/` directory, so these steps skip. Planned: miri and loom on the id counters (`Arc<AtomicU64>` shared
+  between handlers and the core, `core/types.rs`) and the actor channels, and a cargo-fuzz target for the Basalt
+  wire codec. Until they run, plan §7.11 calls them "planned".
+- **Suppressions (C2), planned.** Every `allow`/`expect` attribute and every `unsafe` is checked against a list
+  (`tools/suppressions.toml`); an unlisted one fails. The engine fakes bring a `Mutex` in through
+  `#![allow(clippy::disallowed_types)]` (`fake.rs`, `fake_api.rs`). Each crate gets `#![forbid(unsafe_code)]`; the
+  workspace lint is `deny` today, which a local `allow` overrides. Future low-level modules carry their own
+  documented allow (plan §7).
+- **Router public API (C1), planned.** The router's modules are all `pub`; `server/src/testing.rs` builds
+  `core::state::Core` and `api/src/errors.rs` imports `core::types`. The deps step checks crate edges only. The
+  module-layer check is extended across crates so that other crates may use only the router's narrow public API.
+  Today the layer table covers the router alone (`tests/layers.rs`).
+- **File ownership (G5), planned.** A gate fails when a task's diff against its merge base touches a file
+  `tools/owners.toml` does not give that task. The table exists as data; the gate does not.

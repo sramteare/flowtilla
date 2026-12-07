@@ -1,0 +1,313 @@
+# File ownership for parallel work (docs/plan.md §8a, plan review 2026-12-07 G5).
+#
+# Data only. A gate that fails when a task's diff against its merge base
+# touches a file no entry here gives to that task is PLANNED, not wired
+# (docs/checks.md, "Gaps and planned gate changes").
+#
+# Each [[own]] entry: `glob` (repo-relative path or glob), `owner` (a task id
+# from docs/plan.md §6, or a role below), `why`. One owner per file: when two
+# globs match a file, the more specific one wins, and two entries with the
+# same glob are an error.
+#
+# Roles:
+#   integrator - the one session that merges (plan §8a); also lands each
+#                batch's interface patches.
+#
+# Core-type changes go request-then-land: a worker that needs a change to a
+# file it does not own stops and files a request (a docs/followups.md row with
+# the proposed signature and its callers); the owner lands it, reviewed,
+# before dependent tasks branch.
+#
+# The phase-2 rows follow the proposed phase-2 task table (plan §6); they change
+# with it.
+
+version = 1
+
+# --- Integrator only -------------------------------------------------------
+
+[[own]]
+glob = "Cargo.toml"
+owner = "integrator"
+why = "workspace members, lints and shared dependency versions"
+
+[[own]]
+glob = "Cargo.lock"
+owner = "integrator"
+why = "regenerated at merge, never merged by hand"
+
+[[own]]
+glob = "crates/*/Cargo.toml"
+owner = "integrator"
+why = "dependency edges; a task names the dependency it needs in its request"
+
+[[own]]
+glob = "tools/deps-allowed.toml"
+owner = "integrator"
+why = "crate edges (plan §3)"
+
+[[own]]
+glob = "tools/router-layers.toml"
+owner = "integrator"
+why = "router module layers; its task prose moves to docs/"
+
+[[own]]
+glob = "tools/owners.toml"
+owner = "integrator"
+why = "this table"
+
+[[own]]
+glob = "tools/*.toml"
+owner = "integrator"
+why = "gate configuration"
+
+# --- Phase 1 shared interface files (plan §6) --------------------------------
+
+[[own]]
+glob = "crates/flowtilla-router/src/core/state.rs"
+owner = "integrator"
+why = "the Core fields; the batch's interface task"
+
+[[own]]
+glob = "crates/flowtilla-router/src/core/dispatch.rs"
+owner = "integrator"
+why = "the event match; the batch's interface task"
+
+[[own]]
+glob = "crates/flowtilla-router/src/bounds.rs"
+owner = "integrator"
+why = "every router timeout value (plan §7.5)"
+
+[[own]]
+glob = "crates/flowtilla-router/src/driver.rs"
+owner = "integrator"
+why = "the Core-level test driver"
+
+[[own]]
+glob = "crates/flowtilla-server/src/testing.rs"
+owner = "integrator"
+why = "the HTTP TestServer"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/fake_api.rs"
+owner = "integrator"
+why = "the FakeBackend test API"
+
+# --- Phase 2 interface freeze (plan §6, proposed) ----------------------------
+
+[[own]]
+glob = "crates/flowtilla-engine/src/backend.rs"
+owner = "P0a"
+why = "Backend trait, LaunchSpec, Ready"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/generate.rs"
+owner = "P0a"
+why = "ChatRequest down, Delta and Done up"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/capabilities.rs"
+owner = "P0a"
+why = "Capabilities"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/outcome.rs"
+owner = "P0a"
+why = "engine outcome and error types"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/fake.rs"
+owner = "P0a"
+why = "FakeBackend follows the trait"
+
+[[own]]
+glob = "crates/flowtilla-router/src/actor/backend.rs"
+owner = "P0a"
+why = "ReplicaBackend follows the trait"
+
+[[own]]
+glob = "crates/flowtilla-config/src/schema.rs"
+owner = "P0b"
+why = "ModelSpec, backend kind and profile"
+
+[[own]]
+glob = "crates/flowtilla-config/src/profile.rs"
+owner = "P0b"
+why = "engine profile struct, data only"
+
+[[own]]
+glob = "crates/flowtilla-api/src/errors.rs"
+owner = "integrator"
+why = "outcome -> HTTP status and body, the one error-body source"
+
+[[own]]
+glob = "crates/flowtilla-server/src/routes/mod.rs"
+owner = "integrator"
+why = "route table"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/process/**"
+owner = "P1"
+why = "shared process supervisor"
+
+# --- Phase 2 lane A: Basalt (proposed) ---------------------------------------
+
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/pyfmt.rs"
+owner = "LA1"
+why = "Python float formatting"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/wire.rs"
+owner = "LA1"
+why = "wire codec"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/sampling.rs"
+owner = "LA1"
+why = "sampling keys"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/probe.rs"
+owner = "LA2"
+why = "engine flag probes"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/argv.rs"
+owner = "LA2"
+why = "engine argv"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/session/**"
+owner = "LA3"
+why = "SessionCore"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/backend.rs"
+owner = "LA4"
+why = "BasaltBackend glue"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/suspend.rs"
+owner = "LA4"
+why = "checkpoint sleep"
+
+[[own]]
+glob = "crates/flowtilla-models/src/bpe.rs"
+owner = "LA5"
+why = "Qwen4-35B-A3B BPE tokenizer"
+
+[[own]]
+glob = "crates/flowtilla-models/src/qwen4_encoding.rs"
+owner = "LA5"
+why = "Qwen4-35B-A3B encoding"
+
+[[own]]
+glob = "crates/flowtilla-models/src/qwen4_dialect.rs"
+owner = "LA5"
+why = "Qwen4-35B-A3B dialect"
+
+[[own]]
+glob = "crates/flowtilla-models/src/parse.rs"
+owner = "LA5"
+why = "output parser"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/mock.rs"
+owner = "LA6"
+why = "Rust mock engine"
+
+[[own]]
+glob = "crates/flowtilla-models/src/jinja.rs"
+owner = "LA6"
+why = "Jinja subset for the mock"
+
+[[own]]
+glob = "crates/flowtilla-models/src/byte_tok.rs"
+owner = "LA6"
+why = "byte tokenizer"
+
+# LA7 (Service.py generation logic): its files are named by P0a.
+
+# --- Phase 2 lane B: generic adapter (proposed) ------------------------------
+
+[[own]]
+glob = "crates/flowtilla-engine/src/openai_child/profile.rs"
+owner = "LB1"
+why = "profile rendering"
+
+[[own]]
+glob = "profiles/*.toml"
+owner = "LB1"
+why = "built-in engine profiles"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/openai_child/probe.rs"
+owner = "LB2"
+why = "health and readiness poll"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/openai_child/metrics.rs"
+owner = "LB2"
+why = "slots and metrics parsers"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/openai_child/stream.rs"
+owner = "LB3"
+why = "forwarding and SSE to Delta"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/openai_child/backend.rs"
+owner = "LB4"
+why = "the generic backend"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/fake_openai/**"
+owner = "LB4"
+why = "scripted HTTP fake"
+
+# --- Phase 2 lane C: API and HTTP (proposed) ---------------------------------
+
+[[own]]
+glob = "crates/flowtilla-api/src/openai/**"
+owner = "LC1"
+why = "OpenAI chat types and translation"
+
+[[own]]
+glob = "crates/flowtilla-server/src/routes/chat.rs"
+owner = "LC1"
+why = "chat route calls flowtilla-api"
+
+[[own]]
+glob = "crates/flowtilla-server/src/routes/util.rs"
+owner = "LC2"
+why = "completions, tokenize, detokenize, apply-template"
+
+[[own]]
+glob = "crates/flowtilla-server/src/routes/status.rs"
+owner = "LC2"
+why = "/props, /v1/status, JSON /metrics"
+
+[[own]]
+glob = "crates/flowtilla-server/src/security.rs"
+owner = "LC3"
+why = "keys, Host, Origin/CORS, payload cap"
+
+[[own]]
+glob = "crates/flowtilla-server/src/routes/gates.rs"
+owner = "LC3"
+why = "request gates"
+
+[[own]]
+glob = "crates/flowtilla-conformance/**"
+owner = "LC4"
+why = "conformance crate"
+
+[[own]]
+glob = "crates/flowtilla-server/src/main.rs"
+owner = "LC5"
+why = "wiring"
+
+[[own]]
+glob = "crates/flowtilla-server/src/lib.rs"
+owner = "LC5"
+why = "wiring"
