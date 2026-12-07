@@ -36,7 +36,7 @@ fn set(items: &[&str]) -> BTreeSet<String> {
 
 // --- flags.py:4-12 -------------------------------------------------------
 
-/// serve/tests/test_config.py:605: a later `--spec` wins.
+/// `serve/tests/test_config.py:605`: a later `--spec` wins.
 #[test]
 fn flag_value_takes_the_last_occurrence() {
     let w = words(&["--spec", "3", "--kv", "x", "--spec", "5"]);
@@ -44,7 +44,7 @@ fn flag_value_takes_the_last_occurrence() {
     assert_eq!(argv::flag_index(&w, "--spec"), Some(4));
 }
 
-/// serve/tests/test_config.py:606: a flag with no word after it has no value.
+/// `serve/tests/test_config.py:606`: a flag with no word after it has no value.
 #[test]
 fn flag_value_without_a_word_after_it_is_none() {
     let w = words(&["--spec"]);
@@ -52,7 +52,7 @@ fn flag_value_without_a_word_after_it_is_none() {
     assert_eq!(argv::flag_index(&w, "--spec"), Some(0));
 }
 
-/// serve/tests/test_config.py:607: an absent flag has no value.
+/// `serve/tests/test_config.py:607`: an absent flag has no value.
 #[test]
 fn flag_value_of_no_words_is_none() {
     assert_eq!(argv::flag_value(&[], "--spec"), None);
@@ -327,12 +327,57 @@ fn debug_trace_words_follow_the_python_table() {
 
 // --- server.py:455-480 and process.py:353 --------------------------------
 
+/// The `engine_argv` and `launch` tests' [`BasaltOptions`]: `engine_argv`
+/// reads only the four switches, never the vision kind or the cache folder.
+fn all_switches_on() -> BasaltOptions {
+    BasaltOptions {
+        grammar: true,
+        more_samplers: true,
+        gbnf_grammar: true,
+        debug: true,
+        vision: Vision::Off,
+        cache_dir: PathBuf::from("/cache/x"),
+    }
+}
+
+fn debug_only() -> BasaltOptions {
+    BasaltOptions {
+        debug: true,
+        ..all_switches_off()
+    }
+}
+
+fn more_samplers_only() -> BasaltOptions {
+    BasaltOptions {
+        more_samplers: true,
+        ..all_switches_off()
+    }
+}
+
+fn grammar_only() -> BasaltOptions {
+    BasaltOptions {
+        grammar: true,
+        ..all_switches_off()
+    }
+}
+
+fn all_switches_off() -> BasaltOptions {
+    BasaltOptions {
+        grammar: false,
+        more_samplers: false,
+        gbnf_grammar: false,
+        debug: false,
+        vision: Vision::Off,
+        cache_dir: PathBuf::from("/cache/x"),
+    }
+}
+
 /// server.py:457-458, 463-466, 470-471 with `known is None`: every warning
 /// prints, in the Python's order, and no engine word is added.
 #[test]
 fn engine_argv_of_an_engine_we_could_not_ask() {
     let margs = words(&["--model", "/packs/A.basalt"]);
-    let got = argv::engine_argv("/usr/bin/basalt", &margs, None, true, true, true, true);
+    let got = argv::engine_argv("/usr/bin/basalt", &margs, None, &all_switches_on());
     assert_eq!(
         got,
         EngineArgv {
@@ -352,7 +397,7 @@ fn engine_argv_of_an_engine_we_could_not_ask() {
 fn engine_argv_puts_the_model_words_before_the_grammar_words() {
     let known = set(&["--grammar", "--more-samplers", "--gap-warnings", "--trace-ring"]);
     let margs = words(&["--model", "/packs/A.basalt", "--max-context", "8192"]);
-    let got = argv::engine_argv("/usr/bin/basalt", &margs, Some(&known), true, true, true, true);
+    let got = argv::engine_argv("/usr/bin/basalt", &margs, Some(&known), &all_switches_on());
     assert_eq!(
         got.argv,
         words(&[
@@ -379,7 +424,7 @@ fn engine_argv_puts_the_model_words_before_the_grammar_words() {
 fn engine_argv_adds_no_second_gap_warnings() {
     let known = set(&["--gap-warnings", "--trace-ring"]);
     let margs = words(&["--model", "/packs/A.basalt", "--gap-warnings=5"]);
-    let got = argv::engine_argv("/usr/bin/basalt", &margs, Some(&known), false, false, false, true);
+    let got = argv::engine_argv("/usr/bin/basalt", &margs, Some(&known), &debug_only());
     assert_eq!(
         got.argv,
         words(&[
@@ -398,7 +443,7 @@ fn engine_argv_adds_no_second_gap_warnings() {
 #[test]
 fn engine_argv_refuses_more_samplers_the_engine_lacks() {
     let known = set(&["--grammar"]);
-    let got = argv::engine_argv("/usr/bin/basalt", &[], Some(&known), false, true, false, false);
+    let got = argv::engine_argv("/usr/bin/basalt", &[], Some(&known), &more_samplers_only());
     assert_eq!(got.argv, words(&["/usr/bin/basalt", "--serve", "--grammar", "on"]));
     assert_eq!(
         got.warnings,
@@ -456,10 +501,12 @@ fn options(vision: Vision) -> BasaltOptions {
 fn launch_writes_the_whole_argv_word_for_word() {
     let spec = LaunchSpec::new("A", "/packs/A.basalt")
         .with_cards(vec![7])
-        .with_flags(words(&["--conversation-cache-disk-mib", "32768"]))
+        .with_engine_words(words(&["--conversation-cache-disk-mib", "32768"]))
         .with_gpu_mode(Some("peer".to_string()));
     let known = set(&["--grammar", "--more-samplers", "--gap-warnings", "--trace-ring"]);
-    let got = argv::launch(&spec, "/usr/bin/basalt", Some(&known), &options(Vision::InEngine));
+    let mut got = argv::launch(&spec, "/usr/bin/basalt", Some(&known), &options(Vision::InEngine));
+    assert_eq!(got.len(), 1, "one engine outside pool mode");
+    let got = got.remove(0);
     assert_eq!(
         got.argv,
         words(&[
@@ -511,7 +558,9 @@ fn launch_of_two_cards_renumbers_them_and_pins_its_environment() {
         vision: Vision::Sidecar,
         cache_dir: PathBuf::from("/cache/x"),
     };
-    let got = argv::launch(&spec, "/usr/bin/basalt", Some(&known), &opts);
+    let mut got = argv::launch(&spec, "/usr/bin/basalt", Some(&known), &opts);
+    assert_eq!(got.len(), 1, "one engine outside pool mode");
+    let got = got.remove(0);
     assert_eq!(
         got.argv,
         words(&[
@@ -554,11 +603,153 @@ fn launch_of_no_cards_names_no_gpu_and_adds_no_environment() {
         vision: Vision::Off,
         cache_dir: PathBuf::from("/cache/x"),
     };
-    let got = argv::launch(&spec, "/usr/bin/basalt", None, &opts);
+    let mut got = argv::launch(&spec, "/usr/bin/basalt", None, &opts);
+    assert_eq!(got.len(), 1, "one engine outside pool mode");
+    let got = got.remove(0);
     assert_eq!(
         got.argv,
         words(&["/usr/bin/basalt", "--serve", "--model", "/packs/A.basalt"])
     );
     assert_eq!(got.env, Vec::<(String, String)>::new());
     assert_eq!(got.warnings, Vec::<String>::new());
+}
+
+/// server.py:168-185 `replica_configs`: pool mode starts one engine per card,
+/// each with `--gpu 0` in its own one-card CUDA view and its own
+/// `<dir>/gpu-<card>` conversation folder; the plan's words are skipped, so
+/// `--gpu-mode` never reaches the engine (server.py:300-304). The mode text
+/// is trimmed on its way (vision.py:747 `gpu_text`).
+#[test]
+fn launch_of_a_pool_gives_one_entry_per_card() {
+    let spec = LaunchSpec::new("A", "/packs/A.basalt")
+        .with_cards(vec![2, 5])
+        .with_gpu_mode(Some(" pool ".to_string()))
+        .with_engine_words(words(&["--conversation-cache-disk-mib", "32768"]));
+    let known = set(&["--grammar"]);
+    let opts = grammar_only();
+    let got = argv::launch(&spec, "/usr/bin/basalt", Some(&known), &opts);
+    assert_eq!(got.len(), 2, "one engine per pool card");
+    assert_eq!(
+        got[0].argv,
+        words(&[
+            "/usr/bin/basalt",
+            "--serve",
+            "--model",
+            "/packs/A.basalt",
+            "--conversation-cache-disk-mib",
+            "32768",
+            "--conversation-cache-dir",
+            "/cache/x/conversations",
+            "--gpu",
+            "0",
+            "--conversation-cache-dir",
+            "/cache/x/conversations/gpu-2",
+            "--grammar",
+            "on",
+        ])
+    );
+    assert_eq!(
+        got[1].argv,
+        words(&[
+            "/usr/bin/basalt",
+            "--serve",
+            "--model",
+            "/packs/A.basalt",
+            "--conversation-cache-disk-mib",
+            "32768",
+            "--conversation-cache-dir",
+            "/cache/x/conversations",
+            "--gpu",
+            "0",
+            "--conversation-cache-dir",
+            "/cache/x/conversations/gpu-5",
+            "--grammar",
+            "on",
+        ])
+    );
+    for word in ["--gpu-mode", "--gpu-share", "pool"] {
+        assert!(
+            !got.iter().any(|entry| entry.argv.iter().any(|w| w == word)),
+            "{word} must never reach a pool engine"
+        );
+    }
+    let one = |card: &str| {
+        vec![
+            ("CUDA_DEVICE_ORDER".to_string(), "PCI_BUS_ID".to_string()),
+            ("CUDA_VISIBLE_DEVICES".to_string(), card.to_string()),
+        ]
+    };
+    assert_eq!(got[0].env, one("2"));
+    assert_eq!(got[1].env, one("5"));
+    assert_eq!(
+        got[0].warnings, got[1].warnings,
+        "the warnings are the same for each entry"
+    );
+}
+
+/// backend.rs: `LaunchSpec::flags` are the router's own entry words and never
+/// reach the engine; its words are `engine_words` (shared, then own,
+/// config.py:350-390).
+#[test]
+fn launch_never_passes_the_routers_entry_words() {
+    let spec = LaunchSpec::new("A", "/packs/A.basalt")
+        .with_flags(words(&["--alias", "x", "--max-running", "4"]))
+        .with_engine_words(words(&["--max-context", "8192"]));
+    let opts = all_switches_off();
+    let got = argv::launch(&spec, "/usr/bin/basalt", None, &opts);
+    let argv = &got[0].argv;
+    for word in ["--alias", "x", "--max-running", "4"] {
+        assert!(
+            !argv.iter().any(|w| w == word),
+            "{word} is a router word, not an engine word"
+        );
+    }
+    assert_eq!(
+        *argv,
+        words(&[
+            "/usr/bin/basalt",
+            "--serve",
+            "--model",
+            "/packs/A.basalt",
+            "--max-context",
+            "8192"
+        ])
+    );
+}
+
+/// The share text is Python's `%g` per card (`flowtilla_models::pyfmt::g`):
+/// a share that needs an exponent prints the Python's way, not `f64`'s plain
+/// decimal.
+#[test]
+fn launch_formats_the_shares_like_python_g() {
+    let spec = LaunchSpec::new("A", "/packs/A.basalt")
+        .with_cards(vec![0, 1])
+        .with_gpu_mode(Some("peer".to_string()))
+        .with_shares(vec![3.0, 0.00001]);
+    let opts = all_switches_off();
+    let got = argv::launch(&spec, "/usr/bin/basalt", None, &opts);
+    let argv = &got[0].argv;
+    let at = argv::flag_index(argv, "--gpu-share").expect("the shares are named");
+    assert_eq!(argv[at + 1], "3,1e-05");
+}
+
+/// modelfile.py:101: the model path reaches the engine through
+/// `os.path.abspath` — no filesystem access; an already absolute path is
+/// unchanged.
+#[test]
+fn launch_sends_the_model_path_absolute() {
+    let opts = all_switches_off();
+    let got = argv::launch(&LaunchSpec::new("A", "packs/A.basalt"), "/usr/bin/basalt", None, &opts);
+    let argv = &got[0].argv;
+    let at = argv::flag_index(argv, "--model").expect("the model is named");
+    assert!(
+        Path::new(&argv[at + 1]).is_absolute(),
+        "{} is not absolute",
+        argv[at + 1]
+    );
+    assert!(argv[at + 1].ends_with("packs/A.basalt"));
+    let same = argv::launch(&LaunchSpec::new("A", "/packs/A.basalt"), "/usr/bin/basalt", None, &opts);
+    let same = &same[0].argv;
+    let at = argv::flag_index(same, "--model").expect("the model is named");
+    assert_eq!(same[at + 1], "/packs/A.basalt");
 }

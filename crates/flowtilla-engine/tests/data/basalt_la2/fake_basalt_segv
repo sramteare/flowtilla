@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# fake_basalt_segv: --gpu-plan kills the process with SIGSEGV. Python's
+# subprocess reports a signal death as the negative signal number
+# (returncode -11), and serve/engine/vision.py:68 prints it as
+# `(exit code -11)`; the Rust probe reports the same minus-signal code.
+case " $* " in
+  *" --gpu-plan "*)
+    kill -SEGV $$
+    ;;
+  *)
+    echo "basalt: error: unknown argument: ${1-}" >&2
+    exit 2
+    ;;
+esac

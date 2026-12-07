@@ -294,6 +294,23 @@ fn engine_flags_of_answers_a_timeout_with_none() {
     );
 }
 
+/// config.py:41-43 with a grandchild: the child exits at once but leaves
+/// `sleep 30` holding the inherited stdout, so the pipe never closes. The
+/// deadline still decides — Python's `TimeoutExpired` path answers `None`,
+/// long before the grandchild ends (the test does not wait for the sleep).
+#[test]
+fn engine_flags_of_answers_a_held_pipe_with_none() {
+    let bin = fake("fake_basalt_grandchild");
+    let started = Instant::now();
+    let got = probe::engine_flags_of(&bin, Duration::from_secs(1)).expect("a held pipe reads unchecked");
+    assert!(got.is_none());
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "the read outlived the deadline: {:?}",
+        started.elapsed()
+    );
+}
+
 /// serve/tests/test_server.py:1300-1303: `model_plan` answers with the plan
 /// and runs `[bin, --model, path, <words>, --gpu-plan, --gpu, <gpu>]`.
 #[test]
@@ -380,6 +397,41 @@ fn model_plan_raises_the_error_the_plan_carries() {
         ),
         Err("no room on card 0".to_string())
     );
+}
+
+/// vision.py:65-66 with Python's truthiness: a plan whose `error` is `0.0`
+/// carries no error (`fake_basalt_zero_error`), so the plan stands.
+#[test]
+fn model_plan_takes_a_zero_error_for_no_error() {
+    let plan = probe::model_plan(
+        &fake("fake_basalt_zero_error"),
+        "/m.basalt",
+        "",
+        &[],
+        "",
+        "",
+        probe::GPU_PLAN_TIMEOUT,
+    )
+    .expect("a 0.0 error is no error");
+    assert_eq!(plan["devices"], Value::from("0"));
+}
+
+/// vision.py:68 with a signal death: Python's `returncode` is minus the
+/// signal number, and `fake_basalt_segv` dies of `SIGSEGV`, so the exit-code
+/// text names `(exit code -11)`.
+#[test]
+fn model_plan_names_a_signal_death_as_its_negative_number() {
+    let err = probe::model_plan(
+        &fake("fake_basalt_segv"),
+        "/m.basalt",
+        "",
+        &[],
+        "",
+        "",
+        probe::GPU_PLAN_TIMEOUT,
+    )
+    .expect_err("a run killed by a signal plans nothing");
+    assert!(err.contains("(exit code -11)"), "{err}");
 }
 
 /// serve/tests/test_server.py:1317-1318 (and vision.py:60, 67-68): no plan

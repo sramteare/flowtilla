@@ -57,6 +57,16 @@ PLANTS = [
         ".is_some_and(|first| run.stderr.contains(&format!(\"unknown argument: {first}\")))",
         ".is_some_and(|_first| run.stderr.contains(\"unknown argument\"))",
     ),
+    # f. the post-exit wait has no deadline: recv() waits for the reader
+    # thread itself, which the fake's grandchild holds for its whole life.
+    # It must fail by the grandchild test's elapsed-time assert (the fake's
+    # sleep lasts 30 s, the assert says < 3 s), not by hanging the run.
+    (
+        "post-exit-read-without-deadline",
+        PROBE,
+        "pipe.recv_timeout(deadline.saturating_duration_since(Instant::now()))",
+        "pipe.recv()",
+    ),
 ]
 
 

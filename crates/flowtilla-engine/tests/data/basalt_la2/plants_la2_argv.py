@@ -64,6 +64,27 @@ PLANTS = [
         '        ("CUDA_DEVICE_ORDER".to_string(), "PCI_BUS_ID".to_string()),\n',
         "",
     ),
+    # f. pool mode passes --gpu-mode pool through as one engine, no per-card
+    # split (server.py:168-185 replica_configs, :300-304 skip the plan words).
+    (
+        "pool-mode-passthrough",
+        'if mode_text == "pool" {',
+        'if false && mode_text == "pool" {',
+    ),
+    # g. shares use f64 Display again; Python's %g (pyfmt::g) shortens a
+    # share that needs an exponent.
+    (
+        "shares-use-to-string",
+        ".map(|share| pyfmt::g(*share))",
+        ".map(ToString::to_string)",
+    ),
+    # h. launch reads the router's entry words instead of the engine's own
+    # (backend.rs: LaunchSpec::flags never reach the engine).
+    (
+        "launch-reads-the-router-flags",
+        "with_conversation_dir(&spec.engine_words, &opts.cache_dir)",
+        "with_conversation_dir(&spec.flags, &opts.cache_dir)",
+    ),
 ]
 
 

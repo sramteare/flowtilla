@@ -17,8 +17,10 @@ use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fmt::{self, Display, Formatter};
 use std::io::Read;
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
@@ -172,7 +174,7 @@ fn json_truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,
         Value::Bool(truth) => *truth,
-        Value::Number(number) => number.to_string() != "0",
+        Value::Number(number) => number.as_f64() != Some(0.0),
         Value::String(text) => !text.is_empty(),
         Value::Array(items) => !items.is_empty(),
         Value::Object(fields) => !fields.is_empty(),
@@ -225,12 +227,51 @@ fn read_all(mut pipe: impl Read) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+/// The one run that never happened: the Python's `except (OSError,
+/// subprocess.SubprocessError)` (`config.py:42-43`, `vision.py:58-59`,
+/// `vision.py:77-78`) — the binary could not be started, was killed at its
+/// timeout, or was killed by a signal.
+fn not_run() -> Run {
+    Run {
+        ran: false,
+        code: -1,
+        stdout: String::new(),
+        stderr: String::new(),
+    }
+}
+
+/// The exit code as the Python's `returncode` names it (`vision.py:68`): the
+/// number the child exited with, or minus the signal that killed it — a
+/// child died of `SIGSEGV` reports `(exit code -11)`, not `-1`.
+fn exit_code(done: std::process::ExitStatus) -> i32 {
+    done.code()
+        .unwrap_or_else(|| done.signal().map_or(-1, |signal| -signal))
+}
+
+/// One reader thread's answer, waited for only until the run's own deadline:
+/// a `join` would wait for the thread itself, which a grandchild that
+/// inherited the pipe can hold open (and the thread blocked) for as long as
+/// it lives. `None` when the deadline passes first — that run reads as the
+/// Python's `TimeoutExpired`.
+fn recv_pipe(pipe: &mpsc::Receiver<String>, deadline: Instant) -> Option<String> {
+    pipe.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .ok()
+}
+
 /// One synchronous run of the engine binary, the shared body of all three
 /// probes: stdin null, stdout and stderr read on their own threads so a full
 /// pipe cannot deadlock, and on a timeout the child killed and reaped — its
 /// output then discarded, as the Python discards its pipes on a
-/// `TimeoutExpired` (an output left open by a killed process's own child must
-/// not hold the probe past its deadline).
+/// `TimeoutExpired`.
+///
+/// The two readers report over channels, and after the child exits their
+/// answers are waited for only until the same deadline the child had: an
+/// output left open by a child's own grandchild must not hold the probe past
+/// its deadline, and such a run reads as timed out (`ran: false`). A
+/// timed-out run leaves its reader threads blocked until the grandchild that
+/// holds the pipe exits; Python closes its ends of the pipes on the timeout
+/// instead, and std cannot close the ends the grandchild inherited — a known
+/// difference. No thread is ever `join`ed while it may still be blocked.
 fn run_engine(argv: &[&OsStr], timeout: Duration) -> Run {
     let spawned = Command::new(argv[0])
         .args(&argv[1..])
@@ -239,17 +280,18 @@ fn run_engine(argv: &[&OsStr], timeout: Duration) -> Run {
         .stderr(Stdio::piped())
         .spawn();
     let Ok(mut child) = spawned else {
-        return Run {
-            ran: false,
-            code: -1,
-            stdout: String::new(),
-            stderr: String::new(),
-        };
+        return not_run();
     };
     let out = child.stdout.take();
     let err = child.stderr.take();
-    let out_thread = std::thread::spawn(move || out.map_or_else(String::new, read_all));
-    let err_thread = std::thread::spawn(move || err.map_or_else(String::new, read_all));
+    let (out_send, out_got) = mpsc::channel();
+    let (err_send, err_got) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = out_send.send(out.map_or_else(String::new, read_all));
+    });
+    std::thread::spawn(move || {
+        let _ = err_send.send(err.map_or_else(String::new, read_all));
+    });
     let deadline = Instant::now() + timeout;
     let done = loop {
         match child.try_wait() {
@@ -258,32 +300,26 @@ fn run_engine(argv: &[&OsStr], timeout: Duration) -> Run {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Run {
-                        ran: false,
-                        code: -1,
-                        stdout: String::new(),
-                        stderr: String::new(),
-                    };
+                    return not_run();
                 }
                 std::thread::sleep(Duration::from_millis(2));
             }
             Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Run {
-                    ran: false,
-                    code: -1,
-                    stdout: String::new(),
-                    stderr: String::new(),
-                };
+                return not_run();
             }
         }
     };
-    let stdout = out_thread.join().unwrap_or_default();
-    let stderr = err_thread.join().unwrap_or_default();
+    let Some(stdout) = recv_pipe(&out_got, deadline) else {
+        return not_run();
+    };
+    let Some(stderr) = recv_pipe(&err_got, deadline) else {
+        return not_run();
+    };
     Run {
         ran: true,
-        code: done.code().unwrap_or(-1),
+        code: exit_code(done),
         stdout,
         stderr,
     }

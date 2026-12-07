@@ -14,6 +14,8 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use flowtilla_models::pyfmt;
+
 use crate::backend::LaunchSpec;
 
 /// modelfile.py:38 — the flag whose value decides whether a conversation
@@ -194,25 +196,23 @@ pub struct EngineArgv {
 
 /// server.py:455-480 and process.py:353: the whole argv, `margs + gwords +
 /// gwarn_words` behind `[engine_bin, "--serve"]`, and the warnings the same
-/// code prints (`warnings`, in the Python's own order).
+/// code prints (`warnings`, in the Python's own order). The server's four
+/// switches come from `opts`; its other fields are this function's not.
 #[must_use]
 pub fn engine_argv(
     engine_bin: &str,
     margs: &[String],
     known: Option<&BTreeSet<String>>,
-    grammar: bool,
-    more_samplers: bool,
-    gbnf_grammar: bool,
-    debug: bool,
+    opts: &BasaltOptions,
 ) -> EngineArgv {
     let has_grammar = known.is_some_and(|flags| flags.contains("--grammar"));
     let mut warnings = Vec::new();
-    if grammar && !has_grammar {
+    if opts.grammar && !has_grammar {
         warnings.push("grammar is on but this engine has no --grammar; requests go without one".to_string());
     }
     let mut gwords = grammar_words(known);
-    let mut samplers_on = more_samplers;
-    if more_samplers && known.is_none_or(|flags| !flags.contains("--more-samplers")) {
+    let mut samplers_on = opts.more_samplers;
+    if opts.more_samplers && known.is_none_or(|flags| !flags.contains("--more-samplers")) {
         warnings.push(
             "--more-samplers is on but this engine has no --more-samplers; a request that sets \
              one is refused"
@@ -224,12 +224,12 @@ pub fn engine_argv(
         gwords.push("--more-samplers".to_string());
         gwords.push("on".to_string());
     }
-    if gbnf_grammar && !has_grammar {
+    if opts.gbnf_grammar && !has_grammar {
         warnings
             .push("--gbnf-grammar is on but this engine has no --grammar; a grammar request gets a 400".to_string());
     }
-    let mut gwarn_words = debug_gap_words(debug, known, margs);
-    gwarn_words.extend(debug_trace_words(debug, known, margs));
+    let mut gwarn_words = debug_gap_words(opts.debug, known, margs);
+    gwarn_words.extend(debug_trace_words(opts.debug, known, margs));
     let mut argv = vec![engine_bin.to_string(), "--serve".to_string()];
     argv.extend_from_slice(margs);
     argv.extend(gwords);
@@ -252,6 +252,7 @@ pub fn child_env(cards: &[String]) -> Vec<(String, String)> {
 
 /// What a Basalt launch needs beyond the [`LaunchSpec`]: the server's own
 /// switches, the vision kind and the model's cache folder.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone)]
 pub struct BasaltOptions {
     /// The server's `--grammar` (server.py:457).
@@ -282,50 +283,66 @@ pub struct BasaltLaunch {
 
 /// The whole build for one [`LaunchSpec`], in the Python's own order: the
 /// model's words, its conversation directory and vision word, then the plan's
-/// gpu words, then the grammar and debug words.
+/// gpu words, then the grammar and debug words — one [`BasaltLaunch`] per
+/// engine the Python would start, and one per card in pool mode.
+///
+/// The engine's words are the spec's `engine_words` (shared, then own,
+/// `config.py:350-390`); its `flags` are the router's own entry words and
+/// never reach the engine. The model path reaches the engine absolute, the
+/// Python's `os.path.abspath` (`modelfile.py:101`, no filesystem access).
 ///
 /// The spec's cards are already the engine's CUDA view
 /// (`CUDA_DEVICE_ORDER=PCI_BUS_ID`, `docs/design.md` §5.6), so the engine sees
 /// them renumbered from 0.
 ///
-/// The share text is `f64::to_string` per card: this branch has no Python `%g`
-/// formatter (`flowtilla_models::pyfmt::g` is not here and no new dependency
-/// is allowed), so a share big or small enough to need an exponent prints in
-/// plain decimal where Python's `str` would shorten it.
+/// Pool mode is the Python's `replica_configs` (`server.py:168-185`): the
+/// plan's gpu words are skipped (`server.py:300-304` — `--gpu-mode pool`
+/// never reaches the engine) and each card gets its own engine with `--gpu 0`
+/// in its own one-card CUDA view and, when the words name one, its own
+/// `<dir>/gpu-<card>` conversation folder. The warnings are the same for
+/// every entry.
+///
+/// The share text is Python's `%g` per card (`flowtilla_models::pyfmt::g`).
 #[must_use]
 pub fn launch(
     spec: &LaunchSpec,
     engine_bin: &str,
     known: Option<&BTreeSet<String>>,
     opts: &BasaltOptions,
-) -> BasaltLaunch {
-    let words = with_conversation_dir(&spec.flags, &opts.cache_dir);
-    let margs = model_args(&spec.model_path, &words, opts.vision);
+) -> Vec<BasaltLaunch> {
+    let words = with_conversation_dir(&spec.engine_words, &opts.cache_dir);
+    let model_path = std::path::absolute(&spec.model_path)
+        .map_or_else(|_| spec.model_path.clone(), |path| path.display().to_string());
+    let margs = model_args(&model_path, &words, opts.vision);
+    let mode_text = spec.gpu_mode.as_deref().unwrap_or("").trim().to_string();
     let gpu_share = spec
         .shares
         .iter()
-        .map(ToString::to_string)
+        .map(|share| pyfmt::g(*share))
         .collect::<Vec<String>>()
         .join(",");
-    let planned = plan_args(
-        &margs,
-        spec.cards.len(),
-        spec.gpu_mode.as_deref().unwrap_or(""),
-        &gpu_share,
-    );
-    let EngineArgv { argv, warnings } = engine_argv(
-        engine_bin,
-        &planned,
-        known,
-        opts.grammar,
-        opts.more_samplers,
-        opts.gbnf_grammar,
-        opts.debug,
-    );
-    let cards: Vec<String> = spec.cards.iter().map(ToString::to_string).collect();
-    BasaltLaunch {
-        argv,
-        env: child_env(&cards),
-        warnings,
-    }
+    let plans: Vec<(Vec<String>, Vec<String>)> = if mode_text == "pool" {
+        spec.cards
+            .iter()
+            .map(|card| {
+                let own = replica_args(&margs, &format!("gpu-{card}"));
+                (own, vec![card.to_string()])
+            })
+            .collect()
+    } else {
+        let cards: Vec<String> = spec.cards.iter().map(ToString::to_string).collect();
+        let planned = plan_args(&margs, spec.cards.len(), &mode_text, &gpu_share);
+        vec![(planned, cards)]
+    };
+    plans
+        .into_iter()
+        .map(|(planned, cards)| {
+            let EngineArgv { argv, warnings } = engine_argv(engine_bin, &planned, known, opts);
+            BasaltLaunch {
+                argv,
+                env: child_env(&cards),
+                warnings,
+            }
+        })
+        .collect()
 }
