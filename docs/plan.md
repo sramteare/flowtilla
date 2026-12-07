@@ -74,9 +74,9 @@ has since taken that work in, which is why it is the pin above.
 
 | Abstraction | What it is | Owner crate |
 | --- | --- | --- |
-| `Backend` (trait) | one replica's engine. As built (`backend.rs`): `start` (a `LaunchSpec` of model, path, cards and flags, plus the router's `Generation`; reports the pid tree through a spawn callback, then waits for readiness; `Ready` carries the slot count, context size and INFO map), `unload`, `park` and `sleep` with a RAM check (`ParkCheck`; a park reports held RAM and the per-card VRAM it gave back), `wake` (given free MiB per card; `WakeBlocked` leaves it parked), `wake_from_sleep`, `evict`, `exited` (pid, generation, death note), `generate` (default `Unsupported`; streams with cancel on drop), `capabilities`, `death_note`, `weights_bytes`, `launch_fingerprint`. Not yet there: running health, slot rows, metrics, tokenize, soft stop and the engine-side kill-requested path (phase 2 P0a, §6) | flowtilla-engine |
-| `Capabilities` | per backend. As built: can unload, can park, can sleep, vision, memory model (anonymous RSS vs mmap'd weights), multi-card modes. Phase 2 P0a adds tools, logprobs, grammar/structured output, prompt cache, text or token prompts, and makes the struct `#[non_exhaustive]`; capabilities an engine reports at start (Basalt's `--list-flags` and INFO) come in `Ready` | flowtilla-engine |
-| `ModelSpec` | a configured model: name, backend kind, engine profile, files, launch options, placements. Not built yet: config has `ModelEntry` (`schema.rs`), Basalt's argv words with no backend kind or profile; phase 2 P0b | flowtilla-config |
+| `Backend` (trait) | one replica's engine. As built (`backend.rs`): `start` (a `LaunchSpec` of model, path, cards and flags, plus the router's `Generation`; reports the pid tree through a spawn callback, then waits for readiness; `Ready` carries the slot count, context size and INFO map), `unload`, `park` and `sleep` with a RAM check (`ParkCheck`; a park reports held RAM and the per-card VRAM it gave back), `wake` (given free MiB per card; `WakeBlocked` leaves it parked), `wake_from_sleep`, `evict`, `exited` (pid, generation, death note), `generate` (default `Unsupported`; streams with cancel on drop), `capabilities`, `death_note`, `weights_bytes`, `launch_fingerprint`; with P0a (§6) also `vram`, running `health`, `slots`, `metrics`, `tokenize`, `detokenize` and the soft stops `answer_now` and `wrap_up`, each defaulting to `Unsupported`. There is no engine-side kill request: an engine that ends reports it through `exited`, whose `Exit` carries the death note (the Python has no such class either) | flowtilla-engine |
+| `Capabilities` | per backend. As built: can unload, can park, can sleep, vision, memory model (anonymous RSS vs mmap'd weights), multi-card modes. P0a added VRAM resize, tools, logprobs, grammar/structured output, prompt cache and token prompts, and made the struct `#[non_exhaustive]`; capabilities an engine reports at start (Basalt's `--list-flags` and INFO) come in `Ready` | flowtilla-engine |
+| `ModelSpec` | a configured model: name, backend kind, engine profile, files, launch options, placements. As built (P0b, `schema.rs`): `ModelSpec` wraps the parsed `ModelEntry` with its backend kind, its profile (none for Basalt), its name, launch options and card index space | flowtilla-config |
 | `Placement` | cards (or a shape `any`/`all`), mode and shares, in preference groups | flowtilla-config (parsed), flowtilla-router (chosen) |
 | `Card` | a GPU at run time: NVML index, the CUDA index it maps to, free VRAM, processes | flowtilla-hw |
 | `Replica` | one running engine instance on its cards, with a generation and a state | flowtilla-router |
@@ -99,8 +99,9 @@ from disk, so its RSS and "file minus VRAM" mislead the RAM guard; such a backen
 Only the router actor kills processes. An engine session that sees a fatal line, a silence timeout or a drain timeout
 sends `KillRequested {replica, generation, why}` to the actor; for HTTP backends, `RequestEnded` is the end of the
 upstream stream (or its error), and an HTTP error that arrives before the process exit waits a bounded moment for the
-death note. As built, the router core has `Event::KillRequested { pid }`; the engine side that sends it lands with
-P0a.
+death note. As built, the router core has `Event::KillRequested { pid }`, handled by the load path; no engine-side
+kill request was added with P0a: an engine that ends reports it through `Backend::exited`, and the `Exit` carries the
+death note.
 
 Dispatch as built: `Backend` methods return `impl Future`, so the trait is not object-safe. The router's actor holds
 each replica's backend as `Arc<dyn ReplicaBackend>`, an object-safe wrapper with boxed futures and a blanket
@@ -115,10 +116,10 @@ One concern per crate. Dependencies only point down this list; anything else is 
 | --- | --- | --- |
 | flowtilla-config | CLI and config file parsing, validation, the one config schema | (none of ours) |
 | flowtilla-hw | reading the machine: cards, NVML-to-CUDA index map, free VRAM, GPU processes, available RAM, per-pid memory, pid liveness (with start time, against pid reuse); trait + NVML/procfs impl + fake | (none of ours) |
-| flowtilla-engine | the `Backend` trait, capabilities, outcome types, `FakeBackend` and its test API (built); process launch/health/readiness and two adapters (`basalt`, and the config-driven `openai_child` for every OpenAI-compatible engine), phase 2; model-family encodings live in the adapter that needs them, or in flowtilla-models if several share them | config, models (allowed; only config is used today) |
-| flowtilla-models (only if shared) | chat templates, tokenizers, dialect output parsers shared by several adapters; the crate exists and is empty until phase 2 | (none of ours) |
-| flowtilla-router | the single-owner state: placements, card choice, holds, RAM guard, scheduling, parking, start-up registry; no HTTP, no engine specifics; talks to engines only through the `Backend` trait. Its modules are all `pub` today; closing task C1 gives it a narrow public API (§7.13) | config, hw (trait), engine (trait) |
-| flowtilla-api | API types and translation, outcome -> HTTP status/body; no router state. Today the OpenAI translation sits in `server/routes/chat.rs`; closing task C3 moves it here | engine (request/response types), router (outcome types) |
+| flowtilla-engine | the `Backend` trait, capabilities, outcome types, `FakeBackend` and its test API (built); process launch/health/readiness and two adapters (`basalt`, and the config-driven `openai_child` for every OpenAI-compatible engine), phase 2; model-family encodings live in the adapter that needs them, or in flowtilla-models if several share them | config, models (both used: the Basalt adapter's sampling takes `flowtilla_models::pyfmt`) |
+| flowtilla-models (only if shared) | chat templates, tokenizers, dialect output parsers shared by several adapters. As built: `pyfmt` (Python float formatting) and `bpe` (the Qwen4-35B-A3B BPE tokenizer, LA5 part 1) | (none of ours) |
+| flowtilla-router | the single-owner state: placements, card choice, holds, RAM guard, scheduling, parking, start-up registry; no HTTP, no engine specifics; talks to engines only through the `Backend` trait. Other crates reach it only through its narrow public API, `flowtilla_router::api`; every other module is `pub` only under the `internals` feature, for the router's own tests (closing task C1, §7.13) | config, hw (trait), engine (trait) |
+| flowtilla-api | API types and translation, outcome -> HTTP status/body; no router state. The OpenAI translation is `openai.rs` and the outcome mapping `errors.rs`; `server/routes/chat.rs` calls them (closing task C3) | engine (request/response types), router (outcome types) |
 | flowtilla-server | wiring, HTTP (axum), the `flowtilla` binary, security, telemetry, web UI, shutdown | all of the above |
 | flowtilla-conformance | tests only: the parity harness against the Python reference. Not created yet; the material is in `prototype/basalt-conformance` (phase 2 task LC4) | (none of ours; talks HTTP) |
 | flowtilla-workspace-checks | tests only: the workspace self-checks (`tests/deps.rs` crate edges against `tools/deps-allowed.toml`, the router module layers, module cycles, crate-name rules for external crates, stale machete ignores; `docs/checks.md`) | (none of ours) |
@@ -138,10 +139,10 @@ Single sources: each rule has exactly one implementation, and every task names t
 | invariants | flowtilla-router `core/invariants.rs` |
 | bounds (every timeout value) | flowtilla-router `bounds.rs`, flowtilla-engine `bounds.rs` |
 | backend capabilities | flowtilla-engine `capabilities.rs` |
-| outcome/error -> HTTP status and body, the error body and Retry-After | flowtilla-api `errors.rs` (closing task C3 removes the copies in server `routes/body.rs` and `routes/chat.rs`) |
-| OpenAI request/response translation and SSE chunks | flowtilla-api (closing task C3, from server `routes/chat.rs`:393-500) |
+| outcome/error -> HTTP status and body, the error body and Retry-After | flowtilla-api `errors.rs` (closing task C3 removed the copies in server `routes/body.rs` and `routes/chat.rs`) |
+| OpenAI request/response translation and SSE chunks | flowtilla-api `openai.rs` (closing task C3 moved it from server `routes/chat.rs`) |
 | session key and prompt prefix (pool affinity inputs) | flowtilla-api `affinity.rs` |
-| Python float formatting (Basalt protocol, templates) | flowtilla-engine `basalt/pyfmt.rs` |
+| Python float formatting (Basalt protocol, templates) | flowtilla-models `pyfmt.rs` |
 
 Port behaviour, not structure.
 
@@ -172,7 +173,7 @@ multi-card words (split, peer, tensor, pool) to its own options or a refusal.
 | MVP cutover (milestone) | the cutover target (§10): phases 1-2; tools and grammar; Anthropic messages and count_tokens; the Responses API (Codex traffic is live); vision for the 3 vision models of the live config; the Qwen3.8 and DeepSeek chat formats; the conversation cache; security; the tool gate (§10.2). Vision and the two chat formats come forward from phase 4 for it | the shadow and the real-GPU window of §10 pass on this set; the user decides the switch |
 | 4. The rest | vision beyond the MVP set, the other model families (Basalt adapter), disk parking, telemetry, Prometheus, monitor, totals/pricing, logs, web UI; `/v1/vram`, `/v1/trace`, `/v1/answer_now`; more engine profiles for the generic adapter. After the MVP cutover | scenarios match; real-model dialect checks via the queue |
 | 5. Shadow and cutover | §10, run against the MVP cutover milestone, not after phase 4 | the user decides the switch |
-| 6. Beyond parity | the old router plan's steps 6-8, which no phase held until now: the cold-start split; grow/shrink a loaded model without a reload (with the cache rule: the KV of the conversations on a card moves or is dropped in a stated order); a job kind for non-LLM GPU work placed by the same card choice. Designs: the router plan doc, https://claude.ai/artifact/EZcByhz9iFDc77gk7NJecZ. Plus the measured engine handoff optimizations of §1 (non-goals), with their upstream Basalt PRs. Does not block the MVP cutover; low-risk pieces behind flags may start earlier without delaying it | each piece ships behind a capability flag with the plain path as fallback, a benchmark records its gain, and for an engine change its upstream PR is merged |
+| 6. Beyond parity | the old router plan's steps 6-8, which no phase held until now: the cold-start split; grow/shrink a loaded model without a reload (with the cache rule: the KV of the conversations on a card moves or is dropped in a stated order); a job kind for non-LLM GPU work placed by the same card choice. This row summarizes the router plan's steps 6-8: step 6 splits a cold start across free cards, step 7 adds or drops cards of a loaded model in place under the cache rule, step 8 places non-LLM GPU work with the same card choice. Plus the measured engine handoff optimizations of §1 (non-goals), with their upstream Basalt PRs. Does not block the MVP cutover; low-risk pieces behind flags may start earlier without delaying it | each piece ships behind a capability flag with the plain path as fallback, a benchmark records its gain, and for an engine change its upstream PR is merged |
 
 Feature inventory with each item's scope (core / basalt / ui-ops): [inventory.md](inventory.md). Mapping: core router
 items -> 1; core OpenAI chat (with tools and grammar), the live per-request defaults, JSON `/metrics`, health, models,
@@ -183,7 +184,7 @@ caches and encodings, and ui/ops -> 4. Logging is `tracing` with OpenTelemetry (
 What of the prototype is kept (the material is in `prototype/`; the commit f19690b named here before does not
 resolve):
 - the conformance harness -> flowtilla-conformance, after its open fix round (12 items from two reviews);
-- `basalt-pyfmt` -> `flowtilla-engine::basalt::pyfmt`;
+- `basalt-pyfmt` -> `flowtilla_models::pyfmt`;
 - the wire codec and `sampling_keys` port -> `flowtilla-engine::basalt::wire` (phase 2);
 - `fake_batch.py` (extracted verbatim) -> the Basalt adapter's test fake;
 - `basalt-models` (byte tokenizer, unfinished template) and the unfinished session core -> phase 2 material,
@@ -204,7 +205,7 @@ Shared interface files have one owner each: `core/state.rs` (the `Core` fields),
 API. Only the interface task of the current batch edits them, as small reviewed patches; a task that needs a new
 field, event or bound asks for it before the batch starts. After each batch an integration task merges the worktrees,
 runs the whole suite and the invariant checker, and fixes conflicts. From the plan review on, ownership is written
-down in `tools/owners.toml`; the gate that checks it is planned (§8a).
+down in `tools/owners.toml`; the `owners` step of `tools/check.sh` checks it (closing task C6, §8a).
 
 ### Batch A (foundations, parallel)
 
@@ -300,7 +301,7 @@ anything and then down as the dependencies are complete"): see "Ready queue" bel
 | C5 | REQUIRED GATE before phase 2 (user, 2026-12-07). Layer tables for flowtilla-api and flowtilla-server, like `tools/router-layers.toml`: routes reach the actor only through the router's public API; api holds translation, server holds HTTP; checked by the same test, acyclic | Qwen3.8 (after C1) | `tools/api-layers.toml` and `tools/server-layers.toml` exist and are checked; the gate fails on a planted route that reaches router internals and on a planted cycle DONE (cffd6b9: tools/{api,server}-layers.toml, one parameterized layers test for router/api/server, 3 plants) |
 | C6 | REQUIRED GATE before phase 2 (user, 2026-12-07). The file-ownership gate: a `tools/check.sh` step reads `tools/owners.toml` and fails when a branch's diff against its merge base touches files its task does not own; only the integrator may touch the shared files (`Cargo.lock`, `tools/deps-allowed.toml`, the layer tables). Phase-2 workers depend on it | Qwen3.8 | the step fails on a planted out-of-ownership edit and on a worker edit to `Cargo.lock`; passes on the integrator's branch  DONE (p1/c6 29c9abd; step wired) |
 
-The miri, loom and fuzz wiring of §7.11 (B3) may ride with C4 or come early in phase 2.
+The miri, loom and fuzz wiring of §7.11 (B3) did not ride with C4: it is planned for phase 2 (decision 2026-12-07).
 
 ### Ready queue (user, 2026-12-07)
 
@@ -315,12 +316,12 @@ Closing tasks that block phase-2 tasks (the closing tasks not listed block nothi
 | closing task | blocks | why |
 | --- | --- | --- |
 | A10 | P0a | file overlap: A10 adds `Backend::vram` to `engine/backend.rs`, which P0a freezes; P0a starts when A10 merges  DONE (p1/a10, two rounds) |
-| C1 (narrow router API) | LC1, LC2, LC5 | they reach the router from server and api; they build on the public API, not internals |
+| C1 (narrow router API) | LC1, LC2, LC5 | they reach the router from server and api; they build on the public API, not internals  DONE (880c1d8) |
 | C3 (done) | LC1 | LC1 grows the translation C3 moved into flowtilla-api |
-| C5 (api and server layer tables) | LC1, LC2, LC5 | the routes they add are checked against the server and api layer tables |
+| C5 (api and server layer tables) | LC1, LC2, LC5 | the routes they add are checked against the server and api layer tables  DONE (cffd6b9) |
 | C6 (ownership gate) | the first merge of any lane branch (not its start) | workers branch freely; a lane branch merges only through the ownership gate  DONE (p1/c6 29c9abd; step wired) |
 
-Not blocked by any closing task, so ready now: P0b; lane-a's test-data prep (wire goldens, DONE/BDONE transcripts,
+Not blocked by any closing task (P0b, the first of these, is DONE): lane-a's test-data prep (wire goldens, DONE/BDONE transcripts,
 the Qwen4-35B-A3B tokenizer and encoding corpora); lane-bc's LC3 and its generic-adapter fixtures (scripted HTTP fake,
 recorded payloads marked "unverified" until a GPU window records real ones). P0a follows A10; P1, LA1, LA5, LA6, LB3
 follow P0a; LA2 and LB1 follow P0b.
@@ -340,24 +341,24 @@ as soon as the tasks in its `depends` column are merged, so most lane tasks do n
 
 | id | task | owned files | depends | tests |
 | --- | --- | --- | --- | --- |
-| P0a | engine interface freeze (D1): a normalized `ChatRequest` going down (messages, tools, sampling, stop, logprobs, session, max_new); a neutral `Delta` coming back (content, reasoning, tool calls, logprobs) and `Done` with usage (cached included) and timings; `Backend` gains health, slot rows, metrics, tokenize, soft stop (`answer_now` and the thinking-budget wrap-up) and the kill-requested path, with `Unsupported` defaults; `Capabilities` becomes `#[non_exhaustive]` and gains tools, logprobs, grammar, prompt cache and token prompts; Basalt's capabilities come in `Ready` (from `--list-flags` and INFO). It also names the home of Service.py's generation logic (D4, LA7). The `LaunchSpec` fields P0b specifies land here (one owner per file) | engine/{backend,generate,capabilities,outcome,fake}.rs, router/actor/backend.rs | - | the whole suite green  DONE: round 1 c528db7 (request/delta/usage types, Backend methods, Capabilities, shaping home), round 2 1567082 (LaunchSpec fields, from_model_spec); f64 Sampling follow-up queued |
+| P0a | engine interface freeze (D1): a normalized `ChatRequest` going down (messages, tools, sampling, stop, logprobs, session, max_new); a neutral `Delta` coming back (content, reasoning, tool calls, logprobs) and `Done` with usage (cached included) and timings; `Backend` gains health, slot rows, metrics, tokenize, soft stop (`answer_now` and the thinking-budget wrap-up), with `Unsupported` defaults (no engine-side kill request was added: the death note on `Exit` carries an engine's end, and the Python has no such class); `Capabilities` becomes `#[non_exhaustive]` and gains tools, logprobs, grammar, prompt cache and token prompts; Basalt's capabilities come in `Ready` (from `--list-flags` and INFO). It also names the home of Service.py's generation logic (D4, LA7). The `LaunchSpec` fields P0b specifies land here (one owner per file) | engine/{backend,generate,capabilities,outcome,fake}.rs, router/actor/backend.rs | - | the whole suite green  DONE: round 1 c528db7 (request/delta/usage types, Backend methods, Capabilities, shaping home), round 2 1567082 (LaunchSpec fields, from_model_spec), round 3 5cb148b (f64 Sampling), round 4 884eafd (Sampling carries what Python forwards: i64 top_k/seed, penalty_last_n, extra samplers), round 5 bb280f2 (LaunchSpec.engine_words, profile cwd); 19a07d9 adds `SamplingValue::Flag` |
 | P0b | config profile schema freeze (D2): a real `ModelSpec` with backend kind and profile; the profile as data only; the `LaunchSpec` contents: path, flags, GPU mode, shares, vision, and which index space card numbers use (NVML or CUDA); free VRAM passed in by the router, since engine cannot depend on hw | config/{schema,profile}.rs | - | parse and refusal tests; Basalt v2 config files unchanged  DONE (54287b5) |
 | P1 | shared process supervisor (D3): spawn, process group and parent-death signal, env (`CUDA_VISIBLE_DEVICES`), log rotation, death note from the log tail, stop ladder (QUIT optional, TERM, KILL), the pid tree including forked workers (vLLM and SGLang fork VRAM-holding workers; missing them, the router sees its own children as outside processes and refuses its own cards), child port choice (never 8000/8013, retry on EADDRINUSE) | engine/process/*.rs | P0a | scripted shell children: one that ignores TERM, one that forks, one that exits early  DONE (76e5d01) |
-| LA1 | Basalt: pyfmt, wire codec and sampling keys, from `prototype/` (D7) | engine/basalt/{pyfmt,wire,sampling}.rs | P0a | GEN-line golden table; captured DONE/BDONE lines, full and short; a cargo-fuzz target for the wire codec (§7.11) |
+| LA1 | Basalt: pyfmt, wire codec and sampling keys, from `prototype/` (D7) | engine/basalt/{wire,sampling}.rs, models/pyfmt.rs | P0a | GEN-line golden table; captured DONE/BDONE lines, full and short; a cargo-fuzz target for the wire codec (§7.11)  DONE (98e07e5; pyfmt in flowtilla-models; the fuzz target waits for morning question 15) |
 | LA2 | Basalt: engine flag probes and argv | engine/basalt/{probe,argv}.rs | P0b | fake engine-bin scripts for `--list-flags`, `--gpu-plan`, a refused placement |
 | LA3 | Basalt: SessionCore (pure), solo then batch (PROMPT/PMATCH/BGEN/BWAIT/BYIELD/BSTOP) | engine/basalt/session/*.rs | LA1 | 5 invariants; a property test with planted bugs; split in two above 400 lines; note (lane-a LA1 review): on BGEN continuations the session core appends ` gprompt=N` AFTER the whole key string, only when tokens already came out, a grammar is present and no gprompt is in the keys (Python process.py:1464-1465 gen_keys) - not through WireSampling.gprompt, whose solo-path place is before reply/logprobs |
 | LA4 | Basalt: `BasaltBackend` glue (reader and session task, checkpoint sleep) and the conversation-cache wiring (per-replica `gpu-N` dirs, the clash check, spill at QUIT) | engine/basalt/{backend,suspend}.rs | LA2, LA3, P1 | end to end against `fake_batch.py`; then a byte diff of the engine's stdin against the Python's |
-| LA5 | Qwen4-35B-A3B (D6): BPE tokenizer (pack vocab, merges, types, pre-tokenizer), encoding with the plain/cut spans, dialect and output parser. It has no Jinja template: parity is with `qwen4_encoding.py` | models/{bpe,qwen4_encoding,qwen4_dialect,parse}.rs | P0a | corpora generated from `tools/tokenizer.py` and `qwen4_encoding.py`, byte-equal, never hand-edited |
+| LA5 | Qwen4-35B-A3B (D6): BPE tokenizer (pack vocab, merges, types, pre-tokenizer), encoding with the plain/cut spans, dialect and output parser. It has no Jinja template: parity is with `qwen4_encoding.py` | models/{bpe,qwen4_encoding,qwen4_dialect,parse}.rs | P0a | corpora generated from `tools/tokenizer.py` and `qwen4_encoding.py`, byte-equal, never hand-edited  DONE part 1 (4658c88: the BPE tokenizer) |
 | LA6 | Rust mock engine for mock-mode conformance (D5), the Jinja subset it needs and the byte tokenizer | engine/mock.rs, models/{jinja,byte_tok}.rs | P0a | mock token streams equal the Python `MockEngine`'s |
 | LA7 | Service.py's generation logic (D4, about 2.7k lines): stop strings, answer room, thinking budget and its wrap-up, the thinking-loop guard; the output parser (frontend.py:846-1405) goes with LA5 | the home P0a names | P0a, LA5 | the Python behaviours as Rust tests, each citing its Python lines |
-| LB0 | generic adapter test fixtures, built early by worker lane-bc (ready queue): the scripted HTTP fake and recorded-payload fixtures, from engine docs and code (~/dev/ref/sglang), marked "unverified" until a GPU window records real ones | engine/tests/fake_openai/**, engine/tests/data/openai_child/** | - | the fake answers the scripted stall, mid-stream error and disconnect cases its own tests pin |
-| LB1 | generic adapter: profiles as pure data, their rendering and the built-in profiles (argv template, env, readiness, slots, metrics, stop, sleep, tokenizer, memory model, multi-card words). An `if` in a profile means a code adapter; LB1 and LB2 together about 600 lines at most | engine/openai_child/profile.rs, engine/profiles/*.json | P0b | argv and env goldens per engine |
+| LB0 | generic adapter test fixtures, built early by worker lane-bc (ready queue): the scripted HTTP fake and recorded-payload fixtures, from engine docs and code (SGLang's source), marked "unverified" until a GPU window records real ones | engine/tests/fake_openai/**, engine/tests/data/openai_child/** | - | the fake answers the scripted stall, mid-stream error and disconnect cases its own tests pin  DONE (caa96e1) |
+| LB1 | generic adapter: profiles as pure data, their rendering and the built-in profiles (argv template, env, readiness, slots, metrics, stop, sleep, tokenizer, memory model, multi-card words). An `if` in a profile means a code adapter; LB1 and LB2 together about 600 lines at most | engine/openai_child/profile.rs, engine/profiles/*.json | P0b | argv and env goldens per engine  DONE (1e65551) |
 | LB2 | generic adapter: health and readiness poll, slots and metrics parsers, sleep calls | engine/openai_child/{probe,metrics}.rs | LB1 | real engine payloads recorded once per engine |
-| LB3 | generic adapter: forwarding and SSE to `Delta`, cancel by dropping the connection, error map | engine/openai_child/stream.rs | P0a | a scripted HTTP fake: mid-stream error, stall, disconnect |
+| LB3 | generic adapter: forwarding and SSE to `Delta`, cancel by dropping the connection, error map | engine/openai_child/stream.rs | P0a | a scripted HTTP fake: mid-stream error, stall, disconnect  DONE (89f9ee8) |
 | LB4 | generic adapter: the backend | engine/openai_child/backend.rs, tests/fake_openai/* | LB2, LB3, P1 | the full lifecycle on a scripted fake replaying the recorded payloads |
 | LC1 | OpenAI chat request, response and SSE in flowtilla-api, with tool calls and grammar (F1) and the live per-request defaults (F2); chat.rs calls it | api/openai/*.rs, server/routes/chat.rs | P0a, closing C3 | Python mock-mode goldens 010-015 |
 | LC2 | completions, tokenize/detokenize/apply-template, `/props`, `/v1/status`, JSON `/metrics` and `?model=` (F2), the 501 list | server/routes/{util,status}.rs | LC1 | scenarios 030-040 |
-| LC3 | security: keys, key file, Host, Origin/CORS, payload cap, chunked bodies | server/{security.rs,routes/gates.rs} | - | the inventory's security rows as tests |
+| LC3 | security: keys, key file, Host, Origin/CORS, payload cap, chunked bodies | server/{security.rs,routes/gates.rs} | - | the inventory's security rows as tests  DONE (7ed32d1) |
 | LC4 | the conformance crate: the prototype harness and its 12 open fixes | crates/flowtilla-conformance/* | LA6, LC1 | its self-test fails on a planted golden |
 | LC5 | last: wiring (`main.rs`, backend dispatch, OTel init) and one real-GPU smoke test per adapter via GPU-QUEUE (Basalt with Qwen4-35B-A3B; llama-server through the generic adapter) | server/{main,lib}.rs | LA4, LB4 | `flowtilla` boots on the mock, the Basalt fake and the HTTP fake; smoke checklist: load, stream, cancel, unload, VRAM back |
 
@@ -390,23 +391,25 @@ that replays them (there is no Python reference for it); the API, the Python moc
       never depends on the API; the API never reaches router internals); `cargo deny` for licenses, advisories, sources
       and wildcard versions (crate direction is the deps test's job: cargo-deny's bans do not express it for path
       crates); `cargo modules` for module cycles inside a crate; `cargo machete` for unused
-      dependencies; items `pub(crate)` by default. The deps test checks crate edges only; "the API never reaches
-      router internals" is not enforced yet (closing task C1, item 13);
+      dependencies; items `pub(crate)` by default. The deps test checks crate edges; "the API never reaches
+      router internals" is enforced by `tests/router_api.rs` (closing task C1, item 13);
     - duplication: `jscpd` over `crates/` failing on new duplicated blocks above a threshold. jscpd 4 skips files over
-      1000 lines by default, so the 19 largest files go unchecked until closing task C4 raises or removes the limit;
-    - features: the gates compile and test the `nvml` feature of flowtilla-hw (closing task C4; today clippy runs
-      without it, so the first FFI module is never linted);
+      1000 lines by default; closing task C4 raised the limit (`.jscpd.json` `maxLines: 20000`), so the largest files
+      are checked;
+    - features: the gates compile and test the `nvml` feature of flowtilla-hw (closing task C4, done: the clippy and
+      test steps each run `-p flowtilla-hw --features nvml`);
     - lints: clippy pedantic (and selected nursery lints) with `-D warnings`, the deny list of item 12; rustfmt check;
     - concurrency and states: `loom` tests for the router actor's channel code and any lock or atomic, `shuttle` for
       randomized interleavings (the Rust twin of test_router_fuzz.py), `proptest` properties for the invariants (no
       card held twice, every state has an exit), exhaustive enums (and typestate where it fits) so illegal hold moves
       do not compile;
     - parsers: `cargo fuzz` and `miri` for the config and engine-protocol parsers;
-    - status of loom, shuttle, miri and cargo-fuzz (plan review 2026-12-07): none runs yet. `tools/loom-crates.txt`
-      and `tools/miri-crates.txt` are empty and no crate has a `fuzz/` directory, while the id counters
-      (`Arc<AtomicU64>`, `core/types.rs`) are shared between the handlers and the core. Wire miri and loom on the id
-      counters and actor channels and a fuzz target for the wire codec, in phase-1 closing C4 or early phase 2; until
-      then the claim reads 'planned'. The proptest fuzz of the router core (`tests/fuzz.rs`) does run;
+    - status of loom, shuttle, miri and cargo-fuzz: planned, not run. Phase 1 closed (tag `phase1-close`) without
+      them (decision 2026-12-07, pre-PR review): `tools/loom-crates.txt` and `tools/miri-crates.txt` are empty and no
+      crate has a `fuzz/` directory, so `check.sh slow` reports SKIP for all three. Still to wire in phase 2: miri and
+      loom on the id counters (`Arc<AtomicU64>`, `core/types.rs`, shared between the handlers and the core) and the
+      actor channels, and a cargo-fuzz target for the Basalt wire codec, which waits for the first fetch of
+      `libfuzzer-sys` (morning question 15). The proptest fuzz of the router core (`tests/fuzz.rs`) does run;
     - mutation: `cargo mutants`, time-boxed, on changed functions.
     Tool judgement for agent-written Rust (installed 2026-12-07, user-level; exact versions in `tools/versions.txt`;
     `tools/check.sh fast|slow`, described in `docs/checks.md`):
@@ -438,18 +441,19 @@ that replays them (there is no Python reference for it); the API, the Python moc
     written directly in Rust (no generated heredocs); expected and golden values never edited to make a test pass;
     stop after each part and report rather than run on. The guards learned in phase 1 (write first, list every
     changed branch and caller, fresh sessions, plant scripts in the repo) are in the brief template of §8a.
-13. Router public API (closing task C1): the router's 15 modules are all `pub` today; `server/src/testing.rs`:23
-    builds `core::state::Core` and `api/src/errors.rs` imports `core::types`. The router gets a narrow public API,
-    its internals `pub(crate)`, and the module-layer gate checks other crates' use of it, not only the router's own
-    modules.
+13. Router public API (closing task C1, done 880c1d8): other crates use only `flowtilla_router::api`; the other
+    modules are `pub(crate)`, or `pub` under the `internals` feature for the router's own tests. `server/src/testing.rs`
+    and `api/src/errors.rs` import `flowtilla_router::api`, and `tests/router_api.rs` fails on a reach into an
+    internal module from any other crate.
 14. Lint suppressions are gated (closing task C2): every `allow`/`expect` and every `unsafe` is checked against a
     list, and an unlisted one fails. Every crate has `#![forbid(unsafe_code)]` (the workspace lint is `deny`, which a
     local `allow` overrides), except future low-level modules, which carry their own documented allow (below). Today
     the engine fakes bring in a `Mutex` through `#![allow(clippy::disallowed_types)]` (`fake.rs`:17,
     `fake_api.rs`:16).
-15. The API layer owns the API (closing task C3): the OpenAI translation in `server/routes/chat.rs`:393-500
-    (`max_new_of`, `py_repr`, `prompt_of`, `openai_finish`, `chunk`, `completion_body`) moves to flowtilla-api
-    before phases 2 and 3 grow it; the error body and the Retry-After header each have one source (§3).
+15. The API layer owns the API (closing task C3, done 022e52c): the OpenAI translation (`max_new_of`, `py_repr`,
+    `prompt_of`, `openai_finish`, `chunk`, `completion_body`) moved from `server/routes/chat.rs` to flowtilla-api
+    `openai.rs` before phases 2 and 3 grow it; the error body and the Retry-After header each have one source,
+    `errors.rs` (§3).
 16. Separation of concerns is gated before phase 2 (user decision 2026-12-07, "make them required before phase 2"): C1 (narrow router API, cross-crate layer check), C5 (layer tables for api and server, acyclic, same test) and C6 (file-ownership gate over `tools/owners.toml`) are required gates, and each is proven to fail on a planted violation before phase 2 starts.
 
 Low-level code is a normal tool (the user: "you should be able to freely write bare metal when needed"). Components
@@ -514,8 +518,9 @@ review.
 
 **Machine-wide limits (G2).** At most 2 heavy cargo jobs (test, mutants, fuzz soak) at once, machine-wide, through
 one lock in `tools/check.sh`. Every test run at `choom -n 1000` and under a memory cap derived from MemAvailable at
-run time (§7). Three RAM kills of the live engines (01:26, 01:53, 08:08) came from test work. The lock and the cap
-for every test run are planned (`docs/checks.md`).
+run time (§7). Three RAM kills of the live engines (01:26, 01:53, 08:08) came from test work. The cap is wired:
+the test, doctest and fuzz steps run under it (`cargo_run CAPPED`, A3 and C4). The heavy-job lock is planned
+(`docs/checks.md`).
 
 **DeepSeek windows (G3).** DeepSeek runs only in announced windows. Each window is announced 10 min ahead; it needs
 GPU-QUEUE clear of jobs on the card it takes and 150 GB or more free RAM; it runs at most 4 reviews in 45 min; it
@@ -530,8 +535,8 @@ plans for a Qwen3.8 cold reload.
 and restarted fresh from its brief, writing first. A stall counts as a round; two rounds on one item and Claude
 writes it (§7, "Who writes code").
 
-**Ownership and merges (G5).** File ownership is data in `tools/owners.toml` (glob -> task); a gate that fails when a
-task's diff touches a file it does not own is planned (`docs/checks.md`). A worker that needs a change to a core type
+**Ownership and merges (G5).** File ownership is data in `tools/owners.toml` (glob -> task); the `owners` step of
+`tools/check.sh` fails when a task's diff touches a file it does not own (closing task C6, wired; `docs/checks.md`). A worker that needs a change to a core type
 stops and files a request (a followups row with the proposed signature and its callers); the batch's interface task
 lands it, reviewed, before dependent tasks branch. Only the integrator merges, one worktree at a time, interface
 patches first; after each merge the fast tier, the parity table and 2,000 fuzz seeds. Only the integrator edits
