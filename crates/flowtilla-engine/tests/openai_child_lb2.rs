@@ -684,7 +684,8 @@ async fn sleep_and_wake_post_their_paths() {
     assert_eq!((seen[1].method.as_str(), seen[1].path.as_str()), ("POST", "/wake_up"));
     // Plain targets with no query, the address as HOST, and an empty body:
     // the checkpoint calls carry no payload.
-    assert_eq!(seen[0].query, "");
+    // The sleep path carries its level/mode query: vllm/entrypoints/serve/dev/sleep/api_router.py:29-30.
+    assert_eq!(seen[0].query, "level=1&mode=wait");
     assert_eq!(seen[1].query, "");
     assert!(seen[0].headers.iter().any(|(n, v)| n == "host" && v == &a.to_string()));
     assert_eq!(seen[0].body, Vec::<u8>::new());
