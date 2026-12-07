@@ -40,19 +40,15 @@ pub enum EngineError {
         /// The pid of the process that will not end.
         pid: u32,
     },
-    /// A parked engine cannot wake yet: the VRAM its state needs is not free.
-    /// Nothing changed and the replica stays parked.
+    /// A parked engine cannot wake yet: the VRAM its state needs is not free
+    /// on one or more cards. Nothing changed and the replica stays parked.
     ///
     /// Python: `serve/engine/errors.py::WakeBlocked` raised by
-    /// `ProcessEngine.wake` (message "the cards are held by another program"
-    /// in `serve/tests/test_router.py::ParkedEngine`).
+    /// `ProcessEngine.wake` on the text of `Service._wake_vram_check`
+    /// (`serve/service.py` L814-832), which names every short card.
     WakeBlocked {
-        /// The card whose free VRAM fell short.
-        card: u32,
-        /// The MiB the parked state needs back on that card.
-        need_mib: u64,
-        /// The MiB actually free on that card.
-        free_mib: u64,
+        /// Every card whose free VRAM fell short of the parked state.
+        short: Vec<ShortCard>,
     },
     /// The backend cannot do this at all: no capability for it.
     ///
@@ -76,6 +72,24 @@ pub enum EngineError {
     },
 }
 
+/// One card whose free VRAM fell short of what a parked engine's state needs
+/// back, with who holds the memory.
+///
+/// Python: one entry of the `short` map of `Service._wake_vram_check`
+/// (`serve/service.py` L814-832): `GPU {g} needs {n} MiB and has {f} MiB
+/// free`, and `vram.holders` says who holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShortCard {
+    /// The card, as nvidia-smi numbers it.
+    pub card: u32,
+    /// The MiB the parked state needs back on that card.
+    pub need_mib: u64,
+    /// The MiB actually free on that card.
+    pub free_mib: u64,
+    /// The programs holding the memory (Python `vram.holders`).
+    pub holders: Vec<String>,
+}
+
 impl fmt::Display for EngineError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -89,15 +103,33 @@ impl fmt::Display for EngineError {
                 f,
                 "the engine (pid {pid}) is still releasing GPU/RAM; retry unloading after it exits"
             ),
-            // Python: WakeBlocked("the cards are held by another program").
-            Self::WakeBlocked {
-                card,
-                need_mib,
-                free_mib,
-            } => write!(
-                f,
-                "the cards are held by another program: card {card} needs {need_mib} MiB free, {free_mib} MiB free"
-            ),
+            // Python: Service._wake_vram_check: "GPU {g} needs {n} MiB and
+            // has {f} MiB free; ... held by {holders} - the model stays
+            // asleep until that is free" (serve/service.py L814-832).
+            EngineError::WakeBlocked { short } => {
+                let what = short
+                    .iter()
+                    .map(|s| {
+                        format!(
+                            "GPU {} needs {} MiB and has {} MiB free",
+                            s.card, s.need_mib, s.free_mib
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                let holders = short
+                    .iter()
+                    .flat_map(|s| s.holders.iter())
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let held = if holders.is_empty() {
+                    String::new()
+                } else {
+                    format!("; held by {holders}")
+                };
+                write!(f, "{what}{held} - the model stays asleep until that is free")
+            }
             // Python: Service.sleep answers "unsupported".
             Self::Unsupported(op) => write!(f, "{op} is unsupported by this engine"),
             // Python: ModelBusy/GpuBusy: the engine cannot take the control now.

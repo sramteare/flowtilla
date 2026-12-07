@@ -10,9 +10,10 @@
 //! documented on [`FakeBackendBuilder`] and the test API of
 //! [`crate::fake_api`].
 
-// plan §7.4 puts the shared-lock ban on the router; this fixture reproduces
-// the Python fakes' shared, mutable machinery, which is shared by its nature
-// (see the same note in `crate::fake_api`).
+// The fake's whole job is state shared between a test's tasks (a router test
+// reads the counters while an operation is in flight), so it needs locks the
+// shipped code may not use. The workspace-wide ban of `clippy.toml` targets
+// the router's state ownership (plan §7.4); the fake is test support.
 #![allow(clippy::disallowed_types)]
 
 use std::collections::BTreeMap;
@@ -21,12 +22,20 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use crate::backend::{Backend, LaunchSpec, Parked, Ready, SpawnReport, Spawned};
+use tokio::sync::Notify;
+
+use crate::backend::{
+    Backend, Exit, Generation, LaunchSpec, ParkCheck, ParkOutcome, Parked, Ready, SpawnReport, Spawned,
+};
 use crate::capabilities::Capabilities;
 use crate::fake_api::{FakeLog, FaultInjector, FaultOp, Gate, LogEvent, GATE_WAIT_S};
-use crate::outcome::{EngineError, EngineResult};
+use crate::outcome::{EngineError, EngineResult, ShortCard};
 
 /// The configured behaviours of one [`FakeBackend`].
+// The bools are the switches that select a Python fake engine (`up` flags of
+// `SwapEngine`, `NoUnload`, `ParkEngine`, `ParkedEngine`); they do not form
+// states.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug)]
 struct Config {
     model: String,
@@ -41,23 +50,30 @@ struct Config {
     fail_start_after_spawn: Option<String>,
     unload_stuck: bool,
     wake_blocked: bool,
+    wake_holders: Vec<String>,
     ram: Option<u64>,
     footprint: Vec<(u32, u64)>,
     evict_ends: bool,
+    sidecar: Option<u32>,
+    die_after_ready: bool,
+    vram_used: Vec<(u32, u64)>,
+    load_status: BTreeMap<String, String>,
 }
 
-// The four bools are the Python fake engine's own flags (`up`, `asleep`,
-// `wake_ok`) plus the cache bookkeeping; they do not form states.
-#[allow(clippy::struct_excessive_bools)]
 /// The lifecycle state of one [`FakeBackend`].
+// The bools are the Python fake engine's own flags (`up`, `asleep`, `wake_ok`,
+// `ended`) plus the cache bookkeeping; they do not form states.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Default)]
 struct State {
     up: bool,
     parked: bool,
     asleep: bool,
     wake_blocked: bool,
+    dead: bool,
     pid: Option<u32>,
-    generation: u64,
+    generation: Generation,
+    load_status: BTreeMap<String, String>,
 }
 
 /// The operation counters and live-request count, visible to tests.
@@ -86,6 +102,7 @@ struct Shared {
     state: Mutex<State>,
     counters: Mutex<Counters>,
     generating: AtomicUsize,
+    death: Notify,
 }
 
 /// A test backend: one replica, every behaviour of the Python fake engines
@@ -133,9 +150,14 @@ impl FakeBackend {
                 fail_start_after_spawn: None,
                 unload_stuck: false,
                 wake_blocked: false,
+                wake_holders: vec!["another program".to_string()],
                 ram: None,
                 footprint: Vec::new(),
                 evict_ends: true,
+                sidecar: None,
+                die_after_ready: false,
+                vram_used: Vec::new(),
+                load_status: BTreeMap::new(),
             },
             log: None,
             faults: None,
@@ -174,9 +196,9 @@ impl FakeBackend {
         self.lock_state().pid
     }
 
-    /// The generation of the last spawn.
+    /// The generation of the last start, as the router gave it.
     #[must_use]
-    pub fn generation(&self) -> u64 {
+    pub fn generation(&self) -> Generation {
         self.lock_state().generation
     }
 
@@ -240,6 +262,37 @@ impl FakeBackend {
         });
     }
 
+    /// The VRAM this engine's process uses per card while it is loaded —
+    /// what the router's card checks see (Python `vram.process_mib(pid)`).
+    /// Empty while the engine is down.
+    #[must_use]
+    pub fn vram_used(&self) -> Vec<(u32, u64)> {
+        if self.is_up() {
+            self.cfg.vram_used.clone()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The load's progress figures (`{"percent": "42", "gib": "12.3"}`,
+    /// Python `Service.load_status`, `SwapEngine.load_status`).
+    #[must_use]
+    pub fn load_status(&self) -> BTreeMap<String, String> {
+        self.lock_state().load_status.clone()
+    }
+
+    /// Set the load's progress figures mid-load (a test drives the load's
+    /// steps between its checks).
+    pub fn set_load_status(&self, status: BTreeMap<String, String>) {
+        self.lock_state().load_status = status;
+    }
+
+    /// End the process now, as a kill would: `exited` resolves and the death
+    /// note applies (Python killing a stuck or retired engine).
+    pub fn kill_now(&self) {
+        die_now(&self.shared, &self.cfg, &self.log);
+    }
+
     /// Set `wake_ok`: a `ParkedEngine` whose wake is blocked wakes now
     /// (`serve/tests/test_router.py::ParkedEngine.wake_ok`).
     pub fn release_wake(&self) {
@@ -266,8 +319,15 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Backend for FakeBackend {
     /// Python: `SwapEngine.restart` — records `("start", name)`, waits for
     /// `gate` when `hold_start`, then raises `fail` as `EngineStartError`;
-    /// `UpThenFail`/`StuckEngine` stay up while raising.
-    fn start(&self, spec: &LaunchSpec, on_spawn: SpawnReport) -> impl Future<Output = EngineResult<Ready>> + Send {
+    /// `UpThenFail`/`StuckEngine` stay up while raising. The generation is
+    /// the router's and is echoed; the pid tree lists the sidecar like
+    /// `Router._own_pids` (`serve/router.py` L277-287).
+    fn start(
+        &self,
+        spec: &LaunchSpec,
+        generation: Generation,
+        on_spawn: SpawnReport,
+    ) -> impl Future<Output = EngineResult<Ready>> + Send {
         let cfg = Arc::clone(&self.cfg);
         let log = Arc::clone(&self.log);
         let faults = self.faults.as_ref().map(Arc::clone);
@@ -277,7 +337,12 @@ impl Backend for FakeBackend {
         let cards = spec.cards.clone();
         async move {
             if let Some(gate) = &gates.start {
-                gate.wait_within(gate_wait).await;
+                if gate.wait_within(gate_wait).await.is_err() {
+                    return Err(EngineError::TimedOut {
+                        op: "start",
+                        after_s: gate_wait.as_secs(),
+                    });
+                }
             }
             log.push(LogEvent::Start {
                 model: cfg.model.clone(),
@@ -286,13 +351,14 @@ impl Backend for FakeBackend {
             lock(&shared.counters).starts += 1;
             let spawned = {
                 let mut state = lock(&shared.state);
-                state.generation += 1;
-                let pid = log.next_pid();
-                state.pid = Some(pid);
-                Spawned {
-                    pid,
-                    generation: state.generation,
+                state.generation = generation;
+                let main = log.next_pid();
+                let mut pids = vec![main];
+                if let Some(side) = cfg.sidecar {
+                    pids.push(side);
                 }
+                state.pid = Some(main);
+                Spawned { pids, generation }
             };
             on_spawn(spawned);
             if let Some(err) = faults.as_ref().and_then(|f| f.take(FaultOp::Start)) {
@@ -306,6 +372,14 @@ impl Backend for FakeBackend {
                 return Err(EngineError::Start(msg.clone()));
             }
             lock(&shared.state).up = true;
+            if cfg.die_after_ready {
+                die_now(&shared, &cfg, &log);
+                return Ok(Ready {
+                    slots: cfg.slots,
+                    max_context: cfg.max_context,
+                    info: cfg.info.clone(),
+                });
+            }
             Ok(Ready {
                 slots: cfg.slots,
                 max_context: cfg.max_context,
@@ -326,7 +400,12 @@ impl Backend for FakeBackend {
         let gate_wait = self.gate_wait;
         async move {
             if let Some(gate) = &gates.unload {
-                gate.wait_within(gate_wait).await;
+                if gate.wait_within(gate_wait).await.is_err() {
+                    return Err(EngineError::TimedOut {
+                        op: "unload",
+                        after_s: gate_wait.as_secs(),
+                    });
+                }
             }
             if let Some(err) = faults.as_ref().and_then(|f| f.take(FaultOp::Unload)) {
                 return Err(err);
@@ -343,7 +422,9 @@ impl Backend for FakeBackend {
                 state.up = false;
                 state.parked = false;
                 state.asleep = false;
+                state.dead = true;
             }
+            shared.death.notify_waiters();
             lock(&shared.counters).unloads += 1;
             log.push(LogEvent::End {
                 model: cfg.model.clone(),
@@ -352,10 +433,12 @@ impl Backend for FakeBackend {
         }
     }
 
-    /// Python: `ParkEngine.sleep` — records `("sleep", name)`; the figures
-    /// here are what `Service.park_need_mib`/`held_mib` would read
-    /// (`serve/tests/test_parking.py`). A `SwapEngine` cannot: "unsupported".
-    fn park(&self) -> impl Future<Output = EngineResult<Parked>> + Send {
+    /// Python: `ParkEngine.sleep` (`serve/tests/test_parking.py`) records the
+    /// sleep; the RAM check between the cache coming down and the checkpoint
+    /// can refuse, and then the VRAM goes back and the engine is as it was
+    /// (`serve/engine/process.py` L793-800). A `SwapEngine` cannot park at
+    /// all: "unsupported".
+    fn park(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
         let cfg = Arc::clone(&self.cfg);
         let log = Arc::clone(&self.log);
         let faults = self.faults.as_ref().map(Arc::clone);
@@ -364,7 +447,12 @@ impl Backend for FakeBackend {
         let gate_wait = self.gate_wait;
         async move {
             if let Some(gate) = &gates.park {
-                gate.wait_within(gate_wait).await;
+                if gate.wait_within(gate_wait).await.is_err() {
+                    return Err(EngineError::TimedOut {
+                        op: "park",
+                        after_s: gate_wait.as_secs(),
+                    });
+                }
             }
             if !cfg.capabilities.can_park {
                 return Err(EngineError::Unsupported("park"));
@@ -373,10 +461,23 @@ impl Backend for FakeBackend {
                 return Err(err);
             }
             {
-                let mut state = lock(&shared.state);
+                let state = lock(&shared.state);
                 if !state.up {
-                    return Err(EngineError::Died { note: note(&cfg) });
+                    return Err(EngineError::Died { note: exit_note(&cfg) });
                 }
+            }
+            let parked = Parked {
+                ram_mib: cfg.ram,
+                footprint_mib: cfg.footprint.clone(),
+            };
+            if !fits(parked.clone()) {
+                log.push(LogEvent::ParkRefused {
+                    model: cfg.model.clone(),
+                });
+                return Ok(ParkOutcome::Refused);
+            }
+            {
+                let mut state = lock(&shared.state);
                 state.parked = true;
                 state.asleep = true;
             }
@@ -384,15 +485,14 @@ impl Backend for FakeBackend {
             log.push(LogEvent::Park {
                 model: cfg.model.clone(),
             });
-            Ok(Parked {
-                ram_mib: cfg.ram,
-                footprint_mib: cfg.footprint.clone(),
-            })
+            Ok(ParkOutcome::Parked(parked))
         }
     }
 
-    /// Python: `ParkedEngine.wake` — raises `WakeBlocked` until `wake_ok`,
-    /// the engine untouched and still asleep; then records `("wake", name)`.
+    /// Python: `ParkedEngine.wake` — raises `WakeBlocked` naming every short
+    /// card until `wake_ok` (`Service._wake_vram_check`,
+    /// `serve/service.py` L814-832), the engine untouched and still asleep;
+    /// then records `("wake", name)`.
     fn wake(&self, free_mib: &[(u32, u64)]) -> impl Future<Output = EngineResult<()>> + Send {
         let cfg = Arc::clone(&self.cfg);
         let log = Arc::clone(&self.log);
@@ -403,7 +503,12 @@ impl Backend for FakeBackend {
         let free = free_mib.to_vec();
         async move {
             if let Some(gate) = &gates.wake {
-                gate.wait_within(gate_wait).await;
+                if gate.wait_within(gate_wait).await.is_err() {
+                    return Err(EngineError::TimedOut {
+                        op: "wake",
+                        after_s: gate_wait.as_secs(),
+                    });
+                }
             }
             if !cfg.capabilities.can_park {
                 return Err(EngineError::Unsupported("wake"));
@@ -419,17 +524,8 @@ impl Backend for FakeBackend {
                 return Err(EngineError::Unsupported("wake"));
             }
             if blocked {
-                let card = cfg.footprint.first().map_or(0, |(card, _)| *card);
-                let need = cfg
-                    .footprint
-                    .iter()
-                    .find(|(c, _)| *c == card)
-                    .map_or(cfg.ram.unwrap_or(0), |(_, m)| *m);
-                let free_on = free.iter().find(|(c, _)| *c == card).map_or(0, |(_, m)| *m);
                 return Err(EngineError::WakeBlocked {
-                    card,
-                    need_mib: need,
-                    free_mib: free_on,
+                    short: short_cards(&cfg, &cfg.wake_holders.clone(), &free),
                 });
             }
             {
@@ -462,7 +558,11 @@ impl Backend for FakeBackend {
                 state.asleep = false;
                 if cfg.evict_ends {
                     state.up = false;
+                    state.dead = true;
                 }
+            }
+            if cfg.evict_ends {
+                shared.death.notify_waiters();
             }
             lock(&shared.counters).evicts += 1;
             log.push(LogEvent::Evict {
@@ -478,8 +578,9 @@ impl Backend for FakeBackend {
     }
 
     /// Python: `SleepyEngine.sleep` (`serve/tests/test_sleep.py`) counts and
-    /// sleeps; `SwapEngine.can_sleep()` is False: "unsupported".
-    fn sleep(&self) -> impl Future<Output = EngineResult<()>> + Send {
+    /// sleeps, its `fits` able to answer "no RAM" (`serve/service.py`);
+    /// `SwapEngine.can_sleep()` is False: "unsupported".
+    fn sleep(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
         let cfg = Arc::clone(&self.cfg);
         let log = Arc::clone(&self.log);
         let faults = self.faults.as_ref().map(Arc::clone);
@@ -492,17 +593,30 @@ impl Backend for FakeBackend {
                 return Err(err);
             }
             {
-                let mut state = lock(&shared.state);
+                let state = lock(&shared.state);
                 if !state.up {
-                    return Err(EngineError::Died { note: note(&cfg) });
+                    return Err(EngineError::Died { note: exit_note(&cfg) });
                 }
+            }
+            let measured = Parked {
+                ram_mib: cfg.ram,
+                footprint_mib: cfg.footprint.clone(),
+            };
+            if !fits(measured) {
+                log.push(LogEvent::ParkRefused {
+                    model: cfg.model.clone(),
+                });
+                return Ok(ParkOutcome::Refused);
+            }
+            {
+                let mut state = lock(&shared.state);
                 state.asleep = true;
             }
             lock(&shared.counters).sleeps += 1;
             log.push(LogEvent::Sleep {
                 model: cfg.model.clone(),
             });
-            Ok(())
+            Ok(ParkOutcome::Slept)
         }
     }
 
@@ -516,7 +630,12 @@ impl Backend for FakeBackend {
         let gate_wait = self.gate_wait;
         async move {
             if let Some(gate) = &gates.wake {
-                gate.wait_within(gate_wait).await;
+                if gate.wait_within(gate_wait).await.is_err() {
+                    return Err(EngineError::TimedOut {
+                        op: "wake",
+                        after_s: gate_wait.as_secs(),
+                    });
+                }
             }
             if let Some(err) = faults.as_ref().and_then(|f| f.take(FaultOp::Wake)) {
                 return Err(err);
@@ -530,9 +649,7 @@ impl Backend for FakeBackend {
             }
             if blocked {
                 return Err(EngineError::WakeBlocked {
-                    card: cfg.footprint.first().map_or(0, |(c, _)| *c),
-                    need_mib: cfg.ram.unwrap_or(0),
-                    free_mib: 0,
+                    short: short_cards(&cfg, &cfg.wake_holders.clone(), &[]),
                 });
             }
             lock(&shared.state).asleep = false;
@@ -541,6 +658,30 @@ impl Backend for FakeBackend {
                 model: cfg.model.clone(),
             });
             Ok(())
+        }
+    }
+
+    /// Python: the worker's wait for its child: the fake's `exited` resolves
+    /// as soon as the process is gone (died by itself, killed, or ended),
+    /// once per process; a new start makes the next call wait again.
+    fn exited(&self) -> impl Future<Output = Exit> + Send {
+        let cfg = Arc::clone(&self.cfg);
+        let shared = Arc::clone(&self.shared);
+        async move {
+            loop {
+                let gone = {
+                    let state = lock(&shared.state);
+                    state.dead.then(|| Exit {
+                        pid: state.pid.unwrap_or(0),
+                        generation: state.generation,
+                        note: exit_note(&cfg),
+                    })
+                };
+                if let Some(exit) = gone {
+                    return exit;
+                }
+                let _ = tokio::time::timeout(Duration::from_millis(10), shared.death.notified()).await;
+            }
         }
     }
 
@@ -561,11 +702,55 @@ impl Backend for FakeBackend {
     }
 }
 
+/// End the process once, record it and wake any `exited` waiter (the `die`
+/// half, usable from an associated future that owns its access).
+fn die_now(shared: &Arc<Shared>, cfg: &Arc<Config>, log: &Arc<FakeLog>) {
+    let first = {
+        let mut state = lock(&shared.state);
+        if state.dead {
+            false
+        } else {
+            state.dead = true;
+            state.up = false;
+            state.parked = false;
+            state.asleep = false;
+            true
+        }
+    };
+    if first {
+        log.push(LogEvent::Died {
+            model: cfg.model.clone(),
+        });
+        shared.death.notify_waiters();
+    }
+}
+
 /// The death note of an engine found down (Python's `death_note()` fallback).
-fn note(cfg: &Config) -> String {
+fn exit_note(cfg: &Config) -> String {
     cfg.death
         .clone()
         .unwrap_or_else(|| "the engine is not running".to_string())
+}
+
+/// The cards of `cfg.footprint` with less free than the parked state needs
+/// (Python's `short` map, `serve/service.py` L814-832).
+fn short_cards(cfg: &Config, holders: &[String], free_mib: &[(u32, u64)]) -> Vec<ShortCard> {
+    cfg.footprint
+        .iter()
+        .filter_map(|(card, need)| {
+            let free = free_mib.iter().find(|(c, _)| c == card).map_or(0, |(_, f)| *f);
+            if free < *need {
+                Some(ShortCard {
+                    card: *card,
+                    need_mib: *need,
+                    free_mib: free,
+                    holders: holders.to_vec(),
+                })
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 /// Builder switches of a [`FakeBackend`]; each is the switch that turns the
@@ -759,6 +944,47 @@ impl FakeBackendBuilder {
         self
     }
 
+    /// Who holds the short cards of a blocked wake (Python `vram.holders`;
+    /// default: "another program").
+    #[must_use]
+    pub fn wake_holders(mut self, holders: Vec<String>) -> Self {
+        self.cfg.wake_holders = holders;
+        self
+    }
+
+    /// The engine has a vision sidecar process: `Spawned.pids` reports it
+    /// after the main pid, as `Router._own_pids` counts it
+    /// (`serve/router.py` L277-287, `serve/engine/vision.py`).
+    #[must_use]
+    pub fn sidecar_pid(mut self, pid: u32) -> Self {
+        self.cfg.sidecar = Some(pid);
+        self
+    }
+
+    /// The engine ends by itself right after READY: `exited` resolves and the
+    /// log records the death (an engine that crashes once loaded).
+    #[must_use]
+    pub fn die_after_ready(mut self) -> Self {
+        self.cfg.die_after_ready = true;
+        self
+    }
+
+    /// The VRAM the process uses per card while loaded — what the router's
+    /// card checks read (Python `vram.process_mib(pid)`).
+    #[must_use]
+    pub fn vram_used(mut self, used: Vec<(u32, u64)>) -> Self {
+        self.cfg.vram_used = used;
+        self
+    }
+
+    /// The load's progress figures (`Service.load_status`,
+    /// `SwapEngine.load_status = {"percent": 42, "gib": 12.3}`).
+    #[must_use]
+    pub fn load_status(mut self, status: BTreeMap<String, String>) -> Self {
+        self.cfg.load_status = status;
+        self
+    }
+
     /// Replace the whole capability set.
     #[must_use]
     pub fn capabilities(mut self, caps: Capabilities) -> Self {
@@ -770,6 +996,7 @@ impl FakeBackendBuilder {
     #[must_use]
     pub fn build(self) -> FakeBackend {
         let wake_blocked = self.cfg.wake_blocked;
+        let load_status = self.cfg.load_status.clone();
         FakeBackend {
             cfg: Arc::new(self.cfg),
             log: self.log.unwrap_or_else(FakeLog::new),
@@ -779,10 +1006,12 @@ impl FakeBackendBuilder {
             shared: Arc::new(Shared {
                 state: Mutex::new(State {
                     wake_blocked,
+                    load_status,
                     ..State::default()
                 }),
                 counters: Mutex::new(Counters::default()),
                 generating: AtomicUsize::new(0),
+                death: Notify::new(),
             }),
         }
     }

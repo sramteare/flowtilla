@@ -28,19 +28,24 @@ fn died_text_is_the_note() {
     assert_eq!(err.to_string(), "the engine was killed by SIGKILL");
 }
 
-/// Python: adapted: `ParkedEngine` of `serve/tests/test_router.py` raises
-/// `WakeBlocked("the cards are held by another program")`.
+/// Python: `Service._wake_vram_check` (`serve/service.py` L814-832): the
+/// message lists every short card with its figures and who holds them, and
+/// ends that the model stays asleep until that is free.
 #[test]
 fn wake_blocked_text_names_the_cards_and_figures() {
     let err = EngineError::WakeBlocked {
-        card: 1,
-        need_mib: 8000,
-        free_mib: 120,
+        short: vec![flowtilla_engine::outcome::ShortCard {
+            card: 1,
+            need_mib: 8000,
+            free_mib: 120,
+            holders: vec!["another program".to_string()],
+        }],
     };
     let text = err.to_string();
     assert!(text.contains("held by another program"), "{text}");
     assert!(text.contains("8000"), "{text}");
     assert!(text.contains("120"), "{text}");
+    assert!(text.contains("the model stays asleep until that is free"), "{text}");
 }
 
 /// Python: adapted: the "unsupported" answer of `Service.sleep` in

@@ -5,6 +5,8 @@
 //! (`can_sleep()`, `hasattr(engine, "unload")`, `vision`, the `gpu_mode`
 //! words of `serve/service.py` and `serve/router.py`).
 
+pub use flowtilla_config::placements::GpuMode;
+
 /// What an engine's weights live in, for the RAM books of a parked replica.
 ///
 /// Python: the difference between an engine whose held RAM is only its
@@ -17,23 +19,6 @@ pub enum MemoryModel {
     Anonymous,
     /// The weights are mmap'd from the file: they can be dropped and re-read.
     MappedWeights,
-}
-
-/// A multi-card arrangement the backend can run one model across.
-///
-/// Python: the multi-card words the config translates to engine options
-/// ("split, peer, tensor, pool", `docs/plan.md` §"engine profiles"); the tag
-/// `serve/router.py` reports for a resident in `/slots`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum GpuModeSupport {
-    /// Layers split across the cards (llama.cpp's over-tensor split flags).
-    Split,
-    /// One card computes, the others hold state the first reads.
-    Peer,
-    /// Tensors cut across the cards.
-    Tensor,
-    /// One process pool spanning the cards.
-    Pool,
 }
 
 /// What one backend can do; asked once per replica through
@@ -64,20 +49,9 @@ pub struct Capabilities {
     /// How the parked engine's weights show up in the RAM books.
     pub memory_model: MemoryModel,
     /// The multi-card modes the backend can launch one model across; empty
-    /// means single-card only.
-    pub multi_card: Vec<GpuModeSupport>,
-}
-
-impl std::fmt::Display for GpuModeSupport {
-    /// The word `/slots` and the config name of this mode (`gpu_mode` of
-    /// `serve/router.py::_slots`).
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let word = match self {
-            GpuModeSupport::Split => "split",
-            GpuModeSupport::Peer => "peer",
-            GpuModeSupport::Tensor => "tensor",
-            GpuModeSupport::Pool => "pool",
-        };
-        f.write_str(word)
-    }
+    /// means single-card only. `Pool` is Python's pool: not one process
+    /// spanning the cards, but a full replica of the model per GPU behind one
+    /// front (`serve/router.py`, `gpu_mode` "pool" of
+    /// `docs/design-rules-cards-ram.md`).
+    pub multi_card: Vec<GpuMode>,
 }

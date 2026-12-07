@@ -72,6 +72,17 @@ pub enum LogEvent {
         /// The model.
         model: String,
     },
+    /// A park the RAM check refused (Python: `sleep` raising `ValueError`
+    /// after sending WAKE back, `serve/engine/process.py` L793-800).
+    ParkRefused {
+        /// The model.
+        model: String,
+    },
+    /// The process ended on its own (the death an `exited` report carries).
+    Died {
+        /// The model.
+        model: String,
+    },
     /// A request reached the engine (Python `("gen", name)`).
     Gen {
         /// The model.
@@ -95,6 +106,8 @@ impl LogEvent {
             LogEvent::Wake { .. } => "wake",
             LogEvent::Evict { .. } => "evict",
             LogEvent::Sleep { .. } => "sleep",
+            LogEvent::ParkRefused { .. } => "park-refused",
+            LogEvent::Died { .. } => "died",
             LogEvent::Gen { .. } => "gen",
             LogEvent::Done { .. } => "done",
         }
@@ -110,6 +123,8 @@ impl LogEvent {
             | LogEvent::Wake { model }
             | LogEvent::Evict { model }
             | LogEvent::Sleep { model }
+            | LogEvent::ParkRefused { model }
+            | LogEvent::Died { model }
             | LogEvent::Gen { model }
             | LogEvent::Done { model } => model,
         }
@@ -163,6 +178,8 @@ impl FakeLog {
                 | LogEvent::Wake { .. }
                 | LogEvent::Evict { .. }
                 | LogEvent::Sleep { .. }
+                | LogEvent::ParkRefused { .. }
+                | LogEvent::Died { .. }
                 | LogEvent::Gen { .. }
                 | LogEvent::Done { .. } => None,
             })
@@ -190,7 +207,7 @@ impl FakeLog {
 }
 
 /// A one-shot hold: an operation gated on it waits until a test releases it,
-/// and panics after [`GATE_WAIT_S`] if nobody does.
+/// and times out after [`GATE_WAIT_S`] — on the real clock — if nobody does.
 ///
 /// Python: the `threading.Event` gates — `SwapEngine.gate` + `hold_start` and
 /// `SwapEngine.release`, `GatedEngine.go` (`serve/tests/test_loading.py`).
@@ -222,34 +239,64 @@ impl Gate {
         self.released.load(Ordering::SeqCst)
     }
 
-    /// Wait for the release, bounded by [`GATE_WAIT_S`] whole seconds.
-    pub async fn wait(&self) {
-        self.wait_within(Duration::from_secs(GATE_WAIT_S)).await;
+    /// Wait for the release, bounded by [`GATE_WAIT_S`] whole real seconds.
+    ///
+    /// # Errors
+    ///
+    /// [`GateTimeout`] when nobody released the gate within the bound.
+    pub async fn wait(&self) -> Result<(), GateTimeout> {
+        self.wait_within(Duration::from_secs(GATE_WAIT_S)).await
     }
 
-    /// Wait for the release, bounded by `limit`: past it the fake panics with
-    /// a message naming the forgotten release (a test may not hang).
+    /// Wait for the release, bounded by `limit` of real time: past it the
+    /// operation answers [`GateTimeout`] (a test may not hang, and an op may
+    /// not panic the runner).
     ///
     /// Python: `while not self.release.wait(0.02)` loops that a test could
     /// otherwise sit in forever.
     ///
-    /// # Panics
+    /// The bound is measured with `std::time::Instant`, not tokio's clock:
+    /// under a paused test clock a tokio timeout would resolve "instantly"
+    /// with the fake clock's jumps and say nothing about real waiting.
     ///
-    /// After `limit` without a [`Gate::release`]: a test forgot to release
-    /// the gate it held.
-    pub async fn wait_within(&self, limit: Duration) {
-        let notified = self.notify.notified();
-        tokio::pin!(notified);
-        if self.is_released() {
-            return;
+    /// # Errors
+    ///
+    /// [`GateTimeout`] when nobody released the gate within `limit`.
+    pub async fn wait_within(&self, limit: Duration) -> Result<(), GateTimeout> {
+        let deadline = std::time::Instant::now() + limit;
+        loop {
+            if self.is_released() {
+                return Ok(());
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(GateTimeout { after: limit });
+            }
+            let _ = tokio::time::timeout(Duration::from_millis(10), self.notify.notified()).await;
         }
-        assert!(
-            tokio::time::timeout(limit, notified).await.is_ok(),
-            "a fake's gate was not released within {} s: a test forgot to call Gate::release",
-            limit.as_secs_f64()
-        );
     }
 }
+
+/// A gate nobody released within its bound.
+///
+/// Python: a `go.wait(10)` that returned `False`; the fake reports it as the
+/// operation's own timeout instead of hanging the test.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateTimeout {
+    /// How long it waited.
+    pub after: Duration,
+}
+
+impl std::fmt::Display for GateTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "a fake's gate was not released within {} s: a test forgot to call Gate::release",
+            self.after.as_secs_f64()
+        )
+    }
+}
+
+impl std::error::Error for GateTimeout {}
 
 /// Which operation a one-shot fault strikes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
