@@ -500,7 +500,7 @@ fn a_pool_whose_load_gives_up_for_vram_releases_every_replica() {
     let failures = failed_turns(d.effects());
     assert!(
         failures.iter().any(|(turn, error)| *turn == t
-            && matches!(error, Outcome::GpuBusy { message } if message.contains("min_free_vram_mib"))),
+            && matches!(error, Outcome::GpuBusy { message, .. } if message.contains("min_free_vram_mib"))),
         "the batch is failed with the refusal: {failures:?}"
     );
     assert_eq!(

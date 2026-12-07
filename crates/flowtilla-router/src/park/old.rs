@@ -16,8 +16,10 @@ use std::time::Instant;
 
 use crate::bounds::{PARK_BUSY_RETRY_S, PARK_BUSY_WAIT_S};
 use crate::core::state::Core;
-use crate::core::types::{Effect, Generation, OpId, OpKind, OpResult, Outcome, PlacementId, ReplicaId, ReplicaState};
-use crate::park::{arm, book, budget, evict, gib, name};
+use crate::core::types::{
+    Effect, Generation, ModelId, OpId, OpKind, OpResult, Outcome, PlacementId, ReplicaId, ReplicaState,
+};
+use crate::park::{answered_record, arm, book, budget, evict, gib, name};
 
 /// Open the park on one old's first engine (rule S7, R3.2): the op joins the
 /// core's table with `PARK_BUSY_WAIT_S` as its bound - the busy retry is bounded
@@ -72,16 +74,34 @@ pub(crate) fn answered(
     effects: &mut Vec<Effect>,
 ) {
     budget(core);
-    let Some(record) = core.ops.get(&op).cloned() else {
+    let Some((record, replica)) = answered_record(core, op) else {
         return;
     };
-    let replica = record.target;
     let Some(ReplicaState::Parking {
         placement, generation, ..
     }) = core.replicas.get(&replica).map(|entry| entry.state.clone())
     else {
         return;
     };
+    // An error that arrived at or after the op's bound is the deadline sweep's,
+    // not this handler's (the review's A-M1, and A-H3's overrun half):
+    // `crate::core::dispatch`'s sweep reports the overrun as the failed
+    // `OpDone` this handler is folding, and then owns the replica it leaves
+    // behind - it takes the op out of the table, puts the replica in the state
+    // that names the process that survived and asks the actor for the kill. A
+    // fold that took the op out with it left the sweep's `core.ops.remove`
+    // nothing to sweep, so an engine that hung on its park went back to the
+    // `Resident` it is, was parked again by the pass that followed, and hung
+    // again - and no kill went out at any point. The schedule owners keep the
+    // same bound guard (`crate::schedule::on_op_done`'s and
+    // `crate::schedule::fail::unending_olds`'s `record.deadline > now`); this is
+    // the park's copy of it, so the rule is one for every answer handler.
+    //
+    // A `Busy` answer at the bound is not this: S7's retry loop breaks there and
+    // R3.2 ends the model ("not parked: ..., ended"), which the arm below folds.
+    if result.is_err() && record.deadline <= now {
+        return;
+    }
     let model_name = name(core, replica);
     core.ops.remove(&op);
     match result {
@@ -109,10 +129,39 @@ pub(crate) fn answered(
             not_parked(core, replica, None, now, effects);
         }
         // A park the engine never answered: `Service.sleep`'s exception reaches
-        // `_swap`'s handler, which fails the swap (S1's exception path). The
-        // engine is still loaded, so it stays where it was and the swap's own
-        // deadline is the bound on it.
-        Err(_) => {
+        // `_swap`'s handler, which fails the swap (S1's exception path,
+        // `serve/router.py` L1481-1484 into L1497-1523). The engine is still
+        // loaded, so it goes back to the `Resident` it is - the Python leaves the
+        // model resident on the card it was on (L1502-1505) - and the swap under
+        // way goes the way that handler takes it, through its one owner
+        // ([`crate::schedule::fail::fail_end`]): every op the swap opened leaves
+        // the table, the target's claimed loads go back where they were, the
+        // placement the load tried ends (F7), the target's batch is failed once
+        // with F2's text and the swap goes - only if it is that swap.
+        //
+        // The review's A-H3: putting the old back with nothing failed left the
+        // pass that runs after this event with an old that is `Resident` and
+        // carries no op, so `swap::hand_back` -> `open_next_ending` (or a hold's
+        // drain -> `next_ending`) opened another park on the same engine, which
+        // answered the same way, for ever. `Swap` carries no deadline of its own
+        // (`core::types::Swap`: `op`, `target`, `from`, `olds`, `phase`, `since`,
+        // `waiting`, `waking`), so the comment this arm used to carry - "the
+        // swap's own deadline is the bound on it" - had no bound to point at.
+        //
+        // The hold's drain is the other caller, and a drain is not a `Core::swap`
+        // (`holds::drain`'s own doc, and the invariant `SwapTargetUnknown`
+        // refuses a target that is neither resident nor loading), so
+        // `swapped_from` answers `None` for an old of one. That old is failed the
+        // way R2.4 step 2 fails it - `EngineStuck("{old} could not be ended:
+        // {e}")` on the hold, which is what the reserve's POST answers 409 with -
+        // through the failure owner's [`crate::schedule::fail::fail_drain_old`],
+        // the reach this module has to `holds` (`tools/router-layers.toml`:
+        // `park::old` carries `schedule::fail`, and `fail` carries `holds`).
+        // Leaving it with nothing failed is what looped: the pass that follows
+        // this event found the old `Resident` with no op and
+        // `holds::drain`'s `next_ending` opened another park on it, for ever,
+        // while the reserve waited.
+        Err(error) => {
             if let Some(entry) = core.replicas.get_mut(&replica) {
                 entry.state = ReplicaState::Resident {
                     placement,
@@ -122,6 +171,11 @@ pub(crate) fn answered(
                     drain_deadline: None,
                 };
             }
+            if let Some(target) = swapped_from(core, replica) {
+                crate::schedule::fail::fail_end(core, target, &error, now, effects);
+            } else {
+                crate::schedule::fail::fail_drain_old(core, replica, &error, effects);
+            }
         }
         // The other answers are the other owners': a `Load` measures RAM and a
         // sleep folds its own state, and a park that ends the engine instead of
@@ -129,6 +183,26 @@ pub(crate) fn answered(
         Ok(OpResult::Done | OpResult::Already | OpResult::Loaded { .. }) => {}
     }
     let _ = model_name;
+}
+
+/// The target of the swap under way this replica's model is an old of (S5's
+/// `olds`), or `None` where no swap stands over it.
+///
+/// The park is opened by `crate::schedule::swap` on an old of the swap under way
+/// (`open_parking`, from `open_ending` and `start_swap`), so the swap that is
+/// failed when the park fails is the one whose record names the old - and a
+/// `Core::swap` is state this module may read (`tools/router-layers.toml`:
+/// `park::old` reaches `core` and `schedule::fail`, and never `schedule`'s root),
+/// which is how the failure reaches its one owner without a `park -> schedule`
+/// edge. A hold's drain is not a `Core::swap` (`holds::drain`'s own doc: the
+/// invariant `SwapTargetUnknown` refuses a target that is neither resident nor
+/// loading), so an old of one answers `None` here.
+fn swapped_from(core: &Core, replica: ReplicaId) -> Option<ModelId> {
+    let model = core.replicas.get(&replica)?.model;
+    core.swap
+        .as_ref()
+        .filter(|swap| swap.olds.contains(&model))
+        .map(|swap| swap.target)
 }
 
 /// The core's deadline (rules S7, R3.2): a park whose busy bound has run out is

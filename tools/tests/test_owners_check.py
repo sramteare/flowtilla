@@ -12,6 +12,14 @@ file fails; the most specific glob wins. The rest cover the table validation
 (--self-test: duplicate globs, unknown keys, unknown owners), the two
 documented exceptions (the gate table for C6, the request log for every task),
 the base handling and the file list (committed, worktree, untracked).
+
+Four more scenarios close the pre-PR gate review findings (each was verified
+to slip on the previous code): a committed `git mv` shows both sides (D-H1),
+`**` is a whole-segment wildcard (D-H2), the check.sh `owners` step resolves
+a task from a branch suffix with a `-tail` and SKIPs (never PASSes) when no
+task id exists (D-M3), and the diff check decides with the table at the merge
+base, not the branch's own edited copy; `--task integrator` requires
+FLOWTILLA_INTEGRATOR=1 (D-M4).
 """
 
 from __future__ import annotations
@@ -26,7 +34,14 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CHECKER = REPO_ROOT / "tools" / "owners_check.py"
+CHECK_SH = REPO_ROOT / "tools" / "check.sh"
 TMP_BASE = REPO_ROOT / "logs" / "tmp"
+
+# The D-H2 test unit-tests owners_check.compile_glob directly. Writing no
+# __pycache__ into the real repo keeps the ownership gate's own diff clean.
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(REPO_ROOT / "tools"))
+import owners_check  # noqa: E402
 
 DEFAULT_OWNERS = """\
 version = 1
@@ -102,12 +117,59 @@ def run_git(repo, *args):
     return proc.stdout
 
 
-def run_checker(repo, *args):
+def run_checker(repo, *args, env=None):
+    child_env = dict(os.environ)
+    child_env.pop("FLOWTILLA_INTEGRATOR", None)
+    child_env.update(env or {})
     return subprocess.run(
         [sys.executable, str(CHECKER), "--repo", str(repo), *args],
         capture_output=True,
         text=True,
+        env=child_env,
     )
+
+
+def run_check_sh_owners_step(repo):
+    """Run the check.sh `owners` step inside a throwaway repo (check.sh roots
+    itself at its own location, so the copy in the scratch repo is the one
+    under test). FLOWTILLA_TASK/FLOWTILLA_INTEGRATOR are never inherited."""
+    child_env = dict(os.environ)
+    child_env.pop("FLOWTILLA_TASK", None)
+    child_env.pop("FLOWTILLA_INTEGRATOR", None)
+    return subprocess.run(
+        ["bash", str(repo / "tools" / "check.sh"), "--only", "owners"],
+        capture_output=True,
+        text=True,
+        cwd=repo,
+        env=child_env,
+    )
+
+
+def build_harness_repo(prefix):
+    """A throwaway repo holding tools/check.sh, tools/owners_check.py and the
+    DEFAULT_OWNERS table, committed on main - enough for the `owners` step."""
+    repo = Path(tempfile.mkdtemp(prefix=prefix, dir=TMP_BASE))
+    run_git(repo, "init", "-b", "main")
+    run_git(repo, "config", "user.name", "owners-test")
+    run_git(repo, "config", "user.email", "owners-test@example.invalid")
+    (repo / "tools").mkdir()
+    shutil.copy(CHECK_SH, repo / "tools" / "check.sh")
+    shutil.copy(CHECKER, repo / "tools" / "owners_check.py")
+    for rel, content in (
+        # the real repo ignores logs/; without this the step's own
+        # logs/check/owners.log would land in the diff as an unowned file.
+        (".gitignore", "logs/\n"),
+        ("tools/owners.toml", DEFAULT_OWNERS),
+        ("docs/plan.md", PLAN_MD),
+        ("src/mine.rs", "// mine\n"),
+        ("src/other.rs", "// other\n"),
+    ):
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+    run_git(repo, "add", "-A")
+    run_git(repo, "commit", "-m", "base")
+    return repo
 
 
 class OwnersCheckTest(unittest.TestCase):
@@ -183,7 +245,9 @@ class OwnersCheckTest(unittest.TestCase):
         self.write("src/other.rs", "// touched\n")
         self.write("src/mine.rs", "// touched\n")
         self.commit_all()
-        rc = run_checker(self.repo, "--task", "integrator")
+        rc = run_checker(
+            self.repo, "--task", "integrator", env={"FLOWTILLA_INTEGRATOR": "1"}
+        )
         self.assertEqual(rc.returncode, 0, rc.stdout + rc.stderr)
 
     # (e) an unowned file fails ---------------------------------------------
@@ -258,12 +322,18 @@ class OwnersCheckTest(unittest.TestCase):
         self.assertIn("duplicate", rc.stdout)
 
     def test_ambiguous_equal_specificity_is_an_error(self):
+        # the table that decides ownership is the one at the base (D-M4), so
+        # the ambiguous table is landed on main first; the branch then adds a
+        # file whose ownership the ambiguous entries cannot decide.
         self.write(
             "tools/owners.toml",
             'version = 1\n\n'
             '[[own]]\nglob = "a/*"\nowner = "T1"\nwhy = "test: ties with a/?"\n\n'
             '[[own]]\nglob = "a/?"\nowner = "T2"\nwhy = "test: ties with a/*"\n',
         )
+        run_git(self.repo, "checkout", "-q", "main")
+        self.commit_all("ambiguous table on main")
+        run_git(self.repo, "checkout", "-q", "-b", "p1/T1-amb")
         self.write("a/x", "tie\n")
         self.commit_all()
         rc = run_checker(self.repo, "--task", "T1")
@@ -301,7 +371,12 @@ class OwnersCheckTest(unittest.TestCase):
         self.assertIn("tools/owners.toml", rc.stdout)
         self.assertIn("integrator", rc.stdout)
         self.assertEqual(run_checker(self.repo, "--task", "C6").returncode, 0)
-        self.assertEqual(run_checker(self.repo, "--task", "integrator").returncode, 0)
+        self.assertEqual(
+            run_checker(
+                self.repo, "--task", "integrator", env={"FLOWTILLA_INTEGRATOR": "1"}
+            ).returncode,
+            0,
+        )
 
     def test_followups_is_open_to_every_task(self):
         self.write("docs/followups.md", "- a request from T1\n")
@@ -350,6 +425,122 @@ class OwnersCheckTest(unittest.TestCase):
             self.assertIn("--base", rc.stdout)
         finally:
             shutil.rmtree(repo2, ignore_errors=True)
+
+    # D-H1: a committed rename shows BOTH sides ------------------------------
+    def test_committed_rename_checks_both_sides(self):
+        # `git mv` another task's file into T1's own area and commit: with
+        # rename detection (git's default) `git diff --name-only <base>`
+        # lists only the destination, which T1 owns, so the deletion of T2's
+        # file slips through. The gate must list changes with --no-renames.
+        run_git(self.repo, "mv", "src/other.rs", "src/stolen.rs")
+        self.commit_all("git mv T2's file into T1's area")
+        rc = run_checker(self.repo, "--task", "T1")
+        self.assertEqual(rc.returncode, 1, rc.stdout + rc.stderr)
+        self.assertIn("src/other.rs", rc.stdout)
+        self.assertIn("T2", rc.stdout)
+
+    # D-H2: '**' is a whole-segment wildcard ---------------------------------
+    def test_double_star_is_a_whole_segment_wildcard(self):
+        # a trailing `x/**` must not match the sibling `x_extra.rs` or the
+        # file `x.rs`, and a middle `a/**/b` must match `a/b` and `a/x/b` but
+        # never `ax/b`.
+        trailing = owners_check.compile_glob("crates/flowtilla-api/src/openai/**")
+        self.assertTrue(trailing.match("crates/flowtilla-api/src/openai/chat.rs"))
+        self.assertTrue(trailing.match("crates/flowtilla-api/src/openai/deep/chat.rs"))
+        self.assertFalse(trailing.match("crates/flowtilla-api/src/openai_extra.rs"))
+        self.assertFalse(trailing.match("crates/flowtilla-api/src/openai.rs"))
+        middle = owners_check.compile_glob("a/**/b")
+        self.assertTrue(middle.match("a/b"))
+        self.assertTrue(middle.match("a/x/b"))
+        self.assertTrue(middle.match("a/x/y/b"))
+        self.assertFalse(middle.match("ax/b"))
+        self.assertFalse(middle.match("a/b/c"))
+        leading = owners_check.compile_glob("**/tests/x.rs")
+        self.assertTrue(leading.match("tests/x.rs"))
+        self.assertTrue(leading.match("crates/c/tests/x.rs"))
+        self.assertFalse(leading.match("tests/y.rs"))
+        self.assertTrue(owners_check.compile_glob("**").match("any/thing.rs"))
+
+    # D-M3: the check.sh step resolves a task from the branch suffix ----------
+    def test_check_sh_owners_step_suffix_and_skip_reporting(self):
+        repo = build_harness_repo("owners-checksh-")
+        try:
+            # p1/T1-fix: the suffix is not exactly an owner but its first '-'
+            # segment is (D-M3: `p1/a2-fix` used to skip the diff check).
+            # Stolen file -> the step must FAIL.
+            run_git(repo, "checkout", "-q", "-b", "p1/T1-fix")
+            (repo / "src" / "other.rs").write_text("// stolen by T1-fix\n")
+            run_git(repo, "add", "-A")
+            run_git(repo, "commit", "-m", "steal T2's file on a -fix branch")
+            rc = run_check_sh_owners_step(repo)
+            self.assertEqual(rc.returncode, 1, rc.stdout + rc.stderr)
+            self.assertIn("FAIL owners", rc.stdout)
+            self.assertIn("src/other.rs", rc.stdout)
+            # the same suffix shape editing its OWN file must PASS (the diff
+            # check ran - a skip would print SKIP, not PASS).
+            run_git(repo, "checkout", "-q", "-b", "p1/T1-r2", "main")
+            (repo / "src" / "mine.rs").write_text("// T1-r2 work\n")
+            run_git(repo, "add", "-A")
+            run_git(repo, "commit", "-m", "own work on a -r2 branch")
+            rc = run_check_sh_owners_step(repo)
+            self.assertEqual(rc.returncode, 0, rc.stdout + rc.stderr)
+            self.assertIn("PASS owners", rc.stdout)
+            # a branch suffix that IS a table role must not hand out the
+            # integrator role (D-M4): no derivable task -> SKIP, never PASS.
+            run_git(repo, "checkout", "-q", "-b", "p1/integrator", "main")
+            (repo / "src" / "other.rs").write_text("// hidden behind a role name\n")
+            run_git(repo, "add", "-A")
+            run_git(repo, "commit", "-m", "branch named integrator")
+            rc = run_check_sh_owners_step(repo)
+            self.assertIn("SKIP owners", rc.stdout)
+            self.assertNotIn("PASS owners", rc.stdout)
+            # detached HEAD and a branch outside p1/ p2/ lane-*/ still SKIP,
+            # and the summary shows SKIP (not PASS).
+            run_git(repo, "checkout", "-q", "--detach", "main")
+            rc = run_check_sh_owners_step(repo)
+            self.assertEqual(rc.returncode, 0, rc.stdout + rc.stderr)
+            self.assertIn("SKIP owners", rc.stdout)
+            self.assertNotIn("PASS owners", rc.stdout)
+            run_git(repo, "checkout", "-q", "-b", "trunk", "main")
+            rc = run_check_sh_owners_step(repo)
+            self.assertEqual(rc.returncode, 0, rc.stdout + rc.stderr)
+            self.assertIn("SKIP owners", rc.stdout)
+            self.assertNotIn("PASS owners", rc.stdout)
+        finally:
+            shutil.rmtree(repo, ignore_errors=True)
+
+    # D-M4: the table that decides is the one at the merge base ----------------
+    def test_diff_check_decides_with_the_base_table(self):
+        # A worker rewrites the branch's own tools/owners.toml to grant itself
+        # T2's file and the table itself, and commits. The decision table is
+        # `git show <base>:tools/owners.toml`, so both files still FAIL.
+        self.write(
+            "tools/owners.toml",
+            DEFAULT_OWNERS.replace(
+                'glob = "src/other.rs"\nowner = "T2"',
+                'glob = "src/other.rs"\nowner = "T1"',
+            ).replace(
+                'glob = "tools/owners.toml"\nowner = "integrator"',
+                'glob = "tools/owners.toml"\nowner = "T1"',
+            ),
+        )
+        self.write("src/other.rs", "// self-granted\n")
+        self.commit_all("worker grants itself T2's file and the table")
+        rc = run_checker(self.repo, "--task", "T1")
+        self.assertEqual(rc.returncode, 1, rc.stdout + rc.stderr)
+        self.assertIn("src/other.rs", rc.stdout)
+        self.assertIn("tools/owners.toml", rc.stdout)
+        # the task id is trusted only from an explicit human decision:
+        # --task integrator needs FLOWTILLA_INTEGRATOR=1.
+        rc = run_checker(self.repo, "--task", "integrator")
+        self.assertEqual(rc.returncode, 1)
+        self.assertIn("FLOWTILLA_INTEGRATOR", rc.stdout + rc.stderr)
+        self.assertEqual(
+            run_checker(
+                self.repo, "--task", "integrator", env={"FLOWTILLA_INTEGRATOR": "1"}
+            ).returncode,
+            0,
+        )
 
 
 if __name__ == "__main__":

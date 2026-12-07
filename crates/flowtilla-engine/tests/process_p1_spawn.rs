@@ -15,11 +15,13 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use flowtilla_engine::process::spawn::{
-    pdeathsig_argv, setpriv_available, spawn, start_argv, SpawnRequest, NO_PDEATHSIG_WARNING,
+    pdeathsig_argv, pdeathsig_argv_with, setpriv_available, setpriv_path, spawn, start_argv, start_argv_with,
+    SpawnRequest, NO_PDEATHSIG_WARNING,
 };
+use flowtilla_engine::process::stop::{stop, StopBounds, StopOutcome};
 use flowtilla_engine::process::tree::read_tree;
 
 /// The scratch root: `logs/tmp/process_p1` (the task rule: no /tmp, no
@@ -252,6 +254,298 @@ fn an_empty_argv_fails_the_start() {
     let req = SpawnRequest::new(Vec::new(), dir.join("logs"), "replica-0");
     let err = spawn(&req).expect_err("an empty argv runs nothing");
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+}
+
+/// True when the process `pid` is gone: /proc has no entry for it.
+fn gone(pid: u32) -> bool {
+    !Path::new(&format!("/proc/{pid}")).exists()
+}
+
+/// Polls `cond` every 20 ms up to `bound`: every wait has a bound (plan
+/// §7.5), and a test's waits are no exception.
+fn wait_until(cond: impl Fn() -> bool, bound: Duration) -> bool {
+    let deadline = Instant::now() + bound;
+    loop {
+        if cond() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The spawn anchor (review B2): `PR_SET_PDEATHSIG` is armed per *thread* and
+/// fires when the thread that forked exits, not when the process does (`man
+/// prctl`, `PR_SET_PDEATHSIG`). `spawn()` blocks, so an adapter reaches it
+/// through `tokio::task::spawn_blocking`, whose pool threads retire after
+/// about 10 s idle - the engine would get SIGTERM mid-load or mid-service,
+/// apparently at random. The Python pins every start to one anchor thread
+/// (`serve/engine/lifeline.py` L37-57); `docs/design.md` §5.1 "Process guard"
+/// says the same of the Rust. This spawns from a thread that exits at once
+/// and shows the child outlives it.
+///
+/// The thread waits for the child's ready marker before it exits: `setpriv`
+/// arms the signal *before* it execs the program, so a marker written by the
+/// program proves the signal is armed - a thread that exits straight after
+/// `spawn()` can leave before `setpriv` has armed it, and the test would then
+/// pass for the wrong reason.
+#[test]
+fn the_child_outlives_the_thread_that_spawned_it() {
+    // Without `setpriv` no parent-death signal is armed at all and the test
+    // would prove nothing; this machine has util-linux (the repo's own checks
+    // run its `choom`), as `the_pdeathsig_argv_is_built_and_its_missing_warning_is_one_line`
+    // already asserts.
+    assert!(setpriv_available(), "setpriv is on the PATH: the anchor test needs it");
+
+    let dir = scratch_dir("spawn_anchor");
+    let ready = dir.join("ready");
+    let req = SpawnRequest::new(
+        vec![
+            script("anchor_ready.sh").to_string_lossy().into_owned(),
+            ready.to_string_lossy().into_owned(),
+        ],
+        dir.join("logs"),
+        "replica-0",
+    );
+    let (sent, received) = std::sync::mpsc::channel();
+    let spawner = std::thread::spawn(move || {
+        let child = spawn(&req).expect("the scripted child spawns from a short-lived thread");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ready.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "the child never became ready, so the anchor test cannot tell"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        sent.send(child).expect("the handle reaches the test");
+    });
+    let mut child = received.recv().expect("the spawning thread answered");
+    let pid = child.pid();
+    // The thread that asked is gone: `join` answers once it has exited, and
+    // with it the thread `PR_SET_PDEATHSIG` was armed on.
+    spawner.join().expect("the spawning thread ran to the end");
+
+    // The handle's own poll is the answer, not `/proc`: a child the
+    // parent-death signal ended is a zombie until somebody reaps it, and a
+    // zombie still has a /proc entry.
+    let mut ended = false;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if child.reap().expect("the poll is bounded").is_some() {
+            ended = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        !ended,
+        "the engine must outlive the thread that spawned it: PR_SET_PDEATHSIG \
+         follows the forking thread (man prctl), so a spawn off a short-lived \
+         thread ends the engine with it - the spawn belongs on one thread that \
+         lives as long as the process (review B2)"
+    );
+
+    let bounds = StopBounds {
+        quit: None,
+        term: Duration::from_secs(5),
+        kill: Duration::from_secs(5),
+    };
+    let outcome = stop(&mut child, &bounds).expect("the stop ladder runs");
+    assert!(
+        matches!(outcome, StopOutcome::Exited { .. }),
+        "TERM ends the child: {outcome:?}"
+    );
+    assert!(wait_until(|| gone(pid), Duration::from_secs(10)), "the child is gone");
+
+    // Every child a test starts is ended by the test: the final pid-tree
+    // read holds the root and nothing else.
+    let tree = read_tree(pid).expect("the tree reads");
+    assert_eq!(tree, vec![pid], "the child left no descendants: {tree:?}");
+}
+
+/// A handle that is dropped without being stopped (review B7): an adapter's
+/// `?` early return, a start that fails after the spawn such as a READY
+/// timeout, a panic. Left alone, the child and its whole group keep the cards
+/// while the router believes the replica is gone, and once it exits it is
+/// unreaped. The Python's lifeline plus `close()` in a `finally` cover the
+/// same paths; the handle's `Drop` ends the group and reaps.
+#[test]
+fn a_dropped_handle_ends_the_child_it_owns() {
+    let dir = scratch_dir("spawn_drop");
+    let req = SpawnRequest::new(
+        vec![script("sleeper.sh").to_string_lossy().into_owned()],
+        dir.join("logs"),
+        "replica-0",
+    );
+    let child = spawn(&req).expect("the scripted child spawns");
+    let pid = child.pid();
+    assert!(
+        wait_until(|| !gone(pid), Duration::from_secs(10)),
+        "the child is up before it is dropped"
+    );
+
+    // Dropped, never stopped: no `stop`, no `reap`.
+    drop(child);
+
+    assert!(
+        wait_until(|| gone(pid), Duration::from_secs(10)),
+        "the handle's Drop ends the engine and reaps it, or the card stays held \
+         and the pid stays a zombie (review B7)"
+    );
+
+    let tree = read_tree(pid).expect("the tree reads");
+    assert_eq!(tree, vec![pid], "the child left no descendants: {tree:?}");
+}
+
+/// Review R4, the VRAM leak: a handle whose leader is already reaped is not
+/// done with. `fork_crash.sh` leaves a worker running behind its leader, and
+/// once the leader is reaped the worker reparents - the tree cannot be read
+/// again - so the snapshot is the only record of it. `Drop` used to answer
+/// nothing once the leader was reaped, and the worker kept the card while the
+/// router believed the replica was gone.
+#[test]
+fn a_dropped_handle_ends_the_workers_of_a_reaped_leader() {
+    let dir = scratch_dir("spawn_dropped_worker");
+    let pid_file = dir.join("worker.pid");
+    let ready = dir.join("worker.ready");
+    let req = SpawnRequest::new(
+        vec![
+            script("fork_crash.sh").to_string_lossy().into_owned(),
+            pid_file.to_string_lossy().into_owned(),
+            ready.to_string_lossy().into_owned(),
+            "3".to_string(),
+        ],
+        dir.join("logs"),
+        "replica-0",
+    );
+    let mut child = spawn(&req).expect("the forking child spawns");
+    let pid = child.pid();
+
+    assert!(
+        wait_until(|| ready.exists(), Duration::from_secs(10)),
+        "the worker is up"
+    );
+    let worker = read_pid(&pid_file);
+
+    // The snapshot is taken while the leader is still the worker's parent:
+    // once the leader is reaped the worker reparents and the tree is gone.
+    assert!(
+        child.reap().expect("the poll is bounded").is_none(),
+        "the leader is still holding"
+    );
+    assert!(
+        child
+            .wait_bounded(Duration::from_secs(20))
+            .expect("the wait is bounded")
+            .is_some(),
+        "the leader ends while the worker lives"
+    );
+    assert!(
+        !gone(worker),
+        "the worker outlives its leader: that is the leak this test is about"
+    );
+
+    // The handle goes away with no stop ladder and no caller left to end it.
+    drop(child);
+
+    assert!(
+        wait_until(|| gone(worker), Duration::from_secs(10)),
+        "the handle's Drop ends the worker of a reaped leader, or the VRAM is \
+         held by a process the router no longer knows about (review R4)"
+    );
+    assert!(wait_until(|| gone(pid), Duration::from_secs(10)), "the child is gone");
+
+    let tree = read_tree(pid).expect("the tree reads");
+    assert_eq!(tree, vec![pid], "no descendant survived: {tree:?}");
+}
+
+/// The pid file a forking child writes: the worker's pid, trimmed.
+fn read_pid(path: &Path) -> u32 {
+    fs::read_to_string(path)
+        .unwrap_or_else(|e| panic!("the pid file {} reads: {e}", path.display()))
+        .trim()
+        .parse()
+        .unwrap_or_else(|e| panic!("the pid file holds a pid: {e}"))
+}
+
+/// `setpriv` is resolved once, against the PATH the child is spawned with, and
+/// to an absolute path (review B13): the check and the exec read one PATH, so
+/// a request whose `env` sets a PATH without `setpriv` falls back to the bare
+/// argv with the one warning instead of failing the start with "setpriv: not
+/// found", and neither a relative PATH entry nor a cwd the child does not have
+/// can break the exec.
+#[test]
+fn setpriv_is_resolved_against_the_child_s_path() {
+    // The parent's PATH has it on this machine (util-linux ships it beside
+    // choom, which the repo's own checks run).
+    let resolved = setpriv_path(&[]).expect("setpriv is on the parent's PATH");
+    assert!(resolved.is_absolute(), "the answer is absolute: {}", resolved.display());
+    assert!(resolved.is_file(), "the answer is a file: {}", resolved.display());
+
+    // A request whose env sets a PATH without setpriv: the lookup follows the
+    // child's PATH and answers None, so the start runs the bare argv.
+    let without = vec![("PATH".to_string(), String::new())];
+    assert!(
+        setpriv_path(&without).is_none(),
+        "the child's PATH decides, not the router's"
+    );
+    let (argv, warnings) = start_argv_with(&["bin/basalt".to_string()], setpriv_path(&without).as_deref());
+    assert_eq!(argv, vec!["bin/basalt".to_string()], "the bare argv runs");
+    assert_eq!(warnings, vec![NO_PDEATHSIG_WARNING.to_string()], "and the one warning");
+
+    // The resolved program goes in front of it, absolutely.
+    let (argv, warnings) = start_argv_with(&["bin/basalt".to_string()], Some(resolved.as_path()));
+    assert_eq!(argv.len(), 5, "the prefix is four words: {argv:?}");
+    assert_eq!(
+        argv[0].as_str(),
+        resolved.to_string_lossy().as_ref(),
+        "argv[0] is the resolved path, not the bare name"
+    );
+    assert_eq!(
+        &argv[1..4],
+        ["--pdeathsig".to_string(), "TERM".to_string(), "--".to_string()],
+        "the prefix is unchanged"
+    );
+    assert_eq!(argv[4], "bin/basalt");
+    assert!(warnings.is_empty(), "a present setpriv warns nothing");
+
+    // The two spellings of the prefix build the same argv, and the bare name
+    // stays the documented one.
+    assert_eq!(pdeathsig_argv_with(&resolved, &["bin/basalt".to_string()]), argv);
+    assert_eq!(pdeathsig_argv(&["bin/basalt".to_string()])[0], "setpriv");
+}
+
+/// One question, one answer (review B13): `cuda_order` and the request's own
+/// `CUDA_VISIBLE_DEVICES` are two answers to the same question, and the spawn
+/// let `cuda_order` win silently - a profile-rendered `CUDA_VISIBLE_DEVICES`
+/// from `{cards}` was overridden with no notice. The pair is refused at the
+/// start instead, before anything is written or run.
+#[test]
+fn a_request_that_answers_cuda_visible_devices_twice_is_refused() {
+    let dir = scratch_dir("spawn_cuda_clash");
+    let mut req = SpawnRequest::new(
+        vec![script("echo_env.sh").to_string_lossy().into_owned()],
+        dir.join("logs"),
+        "replica-0",
+    );
+    req.cuda_order = vec![0];
+    req.env = vec![("CUDA_VISIBLE_DEVICES".to_string(), "7".to_string())];
+    let err = spawn(&req).expect_err("one question, one answer");
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(
+        err.to_string().contains("CUDA_VISIBLE_DEVICES"),
+        "the refusal names the variable: {err}"
+    );
+    // Nothing was started and nothing was written: the refusal is before the
+    // log and the fork, so there is no child for the test to end.
+    assert!(
+        !dir.join("logs").exists(),
+        "a refused start writes no log: {:?}",
+        dir.join("logs")
+    );
 }
 
 /// The child starts in the requested working directory (LB4 H1:

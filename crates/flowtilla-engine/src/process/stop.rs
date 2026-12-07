@@ -1,6 +1,7 @@
 //! The stop ladder: QUIT (optional - Basalt reads it on stdin, the generic
 //! HTTP child has none), then TERM to the process GROUP, then KILL to the
-//! group, each bounded; the engine's forked workers die with the group.
+//! group and to the members of the pid tree, each bounded; the engine's
+//! forked workers die with the engine.
 //!
 //! Python: `ProcessEngine.close` (`serve/engine/process.py` L2185-2233:
 //! QUIT on stdin and EOF on it (L2201-2203), wait `quit_s` (L2204),
@@ -17,16 +18,55 @@
 //! The Python signals the child process; this signals the child's whole
 //! process group, because `vLLM` and `SGLang` fork VRAM-holding workers that
 //! must end with the engine (plan §6 P1), and the spawn puts every child in
-//! a group of its own ([`spawn`](crate::process::spawn)). Signals go through
-//! rustix's safe wrappers: the crate forbids unsafe code.
+//! a group of its own ([`spawn`](crate::process::spawn)). The group alone is
+//! not enough, and the ladder does not treat the group leader's death as the
+//! engine's (review B1):
+//!
+//! - the pid tree is read **before the first signal**, because once the
+//!   leader is reaped its workers reparent and the ppid link is lost, so a
+//!   tree read afterwards misses exactly the workers the ladder exists to
+//!   end ([`tree::read_members`]);
+//! - the leader's exit is not the answer: the group and the tree get the
+//!   rest of the rung's bound, and only when both are empty does the ladder
+//!   answer [`StopOutcome::Exited`] or [`StopOutcome::Killed`];
+//! - the KILL rung signals the group **and** every tree member, because a
+//!   worker that called `setsid` left the group and a group signal cannot
+//!   reach it;
+//! - a group or pid that is already gone answers ESRCH, which
+//!   [`signal`](crate::process::signal) treats as "gone" rather than as an
+//!   error (review B5).
+//!
+//! Review R3, the wrong kill: a pid and a group id are numbers the kernel
+//! hands out again, and [`Supervised::reap`] - the liveness poll - reaps the
+//! leader early. So the ladder never signals a number taken from a reaped
+//! leader: the leader goes through its pidfd, the group only while the group
+//! is still the engine's, and every tree member only while the start time
+//! recorded in the snapshot still matches. [`crate::process::signal::rung`]
+//! is where that is decided, so the ladder and the handle's `Drop` cannot
+//! drift apart.
+//!
+//! Review R7: a member that refuses a signal is recorded and the ladder goes
+//! on with the rest - one worker the kernel will not signal is no reason to
+//! leave the others holding the cards - and a recorded refusal answers
+//! [`StopOutcome::Stuck`], because the ladder could not end what it was asked
+//! to end.
+//!
+//! Signals go through [`signal`](crate::process::signal), rustix's safe
+//! wrappers: the crate forbids unsafe code.
 
 use std::io;
-use std::time::Duration;
+use std::process::ExitStatus;
+use std::time::{Duration, Instant};
 
-use rustix::process::{kill_process_group, Pid, Signal};
+use rustix::process::Signal;
 
 use crate::process::exit::ExitSummary;
-use crate::process::spawn::Supervised;
+use crate::process::{deadline, spawn::Supervised, tree};
+
+/// How long a wait checks the group and the tree between polls: every wait
+/// has a bound (plan §7.5), and a poll every 25 ms keeps them without a
+/// thread.
+const POLL: Duration = Duration::from_millis(25);
 
 /// The bounds of one stop ladder run: how long each rung waits before the
 /// next. `quit` is `None` for an engine without a QUIT word - the generic
@@ -88,8 +128,9 @@ pub enum StopOutcome {
 }
 
 /// The stop ladder (plan §6 P1): optional QUIT, then TERM to the process
-/// group, then KILL to the group, each bounded by [`StopBounds`]; answers
-/// how the engine ended - exited, killed, or still running (`EngineStuck`).
+/// group, then KILL to the group and to the pid tree, each bounded by
+/// [`StopBounds`]; answers how the engine ended - exited, killed, or still
+/// running (`EngineStuck`).
 ///
 /// Python: `ProcessEngine.close` (`process.py` L2185-2233). The QUIT rung
 /// writes `QUIT\n` to the child's stdin and closes it - "the engine must see
@@ -97,60 +138,151 @@ pub enum StopOutcome {
 /// skipped and falls to TERM, as the Python's write failure falls to
 /// `terminate()` (L2205-2206).
 ///
+/// The answer describes the leader, the replica the router tracks: `Exited`
+/// when it ended on QUIT, TERM or before the ladder started, `Killed` when
+/// only KILL ended it. A forked worker that outlived the leader is ended by
+/// the same ladder and is gone before the ladder answers (review B1); the
+/// worker's own status is not the replica's.
+///
+/// This blocks the calling thread for up to `bounds.quit + bounds.term +
+/// bounds.kill`. An async caller runs it through [`stop_async`].
+///
 /// # Errors
-/// A signal to the group is refused for a reason other than "no such
-/// process" (the wait that follows answers a process that is already gone),
-/// or the child's waitpid fails.
+/// The child's waitpid fails. A signal that is refused is not an error: it is
+/// recorded, the ladder goes on with the rest, and the refusal answers
+/// [`StopOutcome::Stuck`] (review R7).
 pub fn stop(child: &mut Supervised, bounds: &StopBounds) -> io::Result<StopOutcome> {
-    // Already gone: nothing to signal, the status is the answer.
-    if let Some(status) = child.reap()? {
-        return Ok(StopOutcome::Exited {
-            status: ExitSummary::of(&status),
-        });
-    }
+    // The tree BEFORE the first signal (review B1): once the leader is reaped
+    // its workers reparent and the ppid link is lost. Each member carries the
+    // start time that proves its pid before a signal goes to it (review R3).
+    child.refresh_tree();
+    let members = child.members().to_vec();
+    let mut leader = child.reap()?;
+    let mut by_kill = false;
+    // Review R7: a pid that refuses a signal is recorded, not fatal.
+    let mut refused: Vec<u32> = Vec::new();
+
     // QUIT: Basalt reads it on stdin and closes with EOF (process.py
     // L2201-2204); the HTTP child has none and the rung is skipped.
-    if let Some(quit_s) = bounds.quit {
-        if child.write_quit() {
-            if let Some(status) = child.wait_bounded(quit_s)? {
-                return Ok(StopOutcome::Exited {
-                    status: ExitSummary::of(&status),
-                });
+    if leader.is_none() {
+        if let Some(quit_s) = bounds.quit {
+            if child.write_quit() {
+                leader = child.wait_bounded(quit_s)?;
             }
         }
     }
-    // TERM to the group: the forked workers end with the engine.
-    signal_group(child.pid(), Signal::TERM)?;
-    if let Some(status) = child.wait_bounded(bounds.term)? {
-        return Ok(StopOutcome::Exited {
-            status: ExitSummary::of(&status),
-        });
+
+    // TERM to the group: the forked workers end with the engine. The rung
+    // runs while the engine is not gone, so a leader that ended on QUIT
+    // still leaves its workers a TERM of their own (review B1).
+    if !gone(leader.is_some(), &members) {
+        refused.extend(child.rung(Signal::TERM));
+        let until = deadline(Instant::now(), bounds.term);
+        if leader.is_none() {
+            leader = child.wait_bounded(bounds.term)?;
+        }
+        // The leader's death is not the engine's: a worker stuck in CUDA
+        // teardown ignores TERM, and it gets the rest of the rung's bound
+        // before the KILL (review B1).
+        wait_gone(leader.is_some(), &members, until);
     }
-    // KILL to the group: the last rung.
-    signal_group(child.pid(), Signal::KILL)?;
-    if let Some(status) = child.wait_bounded(bounds.kill)? {
-        return Ok(StopOutcome::Killed {
-            status: ExitSummary::of(&status),
-        });
+
+    // KILL to the group and to every member that left it: the last rung. The
+    // group is signalled only while it is still the engine's, and every
+    // member only while the start time recorded in the snapshot still matches
+    // (review R3).
+    if !gone(leader.is_some(), &members) {
+        refused.extend(child.rung(Signal::KILL));
+        if leader.is_none() {
+            by_kill = true;
+        }
+        let until = deadline(Instant::now(), bounds.kill);
+        if leader.is_none() {
+            leader = child.wait_bounded(bounds.kill)?;
+        }
+        wait_gone(leader.is_some(), &members, until);
     }
-    Ok(StopOutcome::Stuck { pid: child.pid() })
+
+    if !gone(leader.is_some(), &members) || !refused.is_empty() {
+        return Ok(StopOutcome::Stuck { pid: child.pid() });
+    }
+    // A leader that ended while the group was being waited for still
+    // answers its status.
+    if leader.is_none() {
+        leader = child.reap()?;
+    }
+    Ok(outcome(leader, by_kill))
 }
 
-/// TERM or KILL to the process group. A group that is already gone
-/// (no such process) is not an error: the bounded wait that follows reaps
-/// the child and answers its status, as the Python's `except OSError`
-/// around the signal steps does (`process.py` L2205, L2214).
-fn signal_group(pid: u32, signal: Signal) -> io::Result<()> {
-    let Ok(raw) = i32::try_from(pid) else {
-        // A pid that does not fit an i32 cannot name a process group here.
-        return Ok(());
-    };
-    let Some(group) = Pid::from_raw(raw) else {
-        return Ok(());
-    };
-    match kill_process_group(group, signal) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e.into()),
+/// The stop ladder for an async caller (review B8).
+///
+/// One ladder run blocks its thread for up to `bounds.quit + bounds.term +
+/// bounds.kill` - 60 s at [`StopBounds::from_bounds`], 340 s with
+/// [`bounds::QUIT_DISK_S`](crate::bounds::QUIT_DISK_S) - and `Backend::unload`
+/// is a future, so calling [`stop`] from it holds a tokio worker for that
+/// long: two replicas unloading at once on a two-worker runtime stall every
+/// request and every health probe. This runs the same ladder on a
+/// blocking-pool thread and hands the handle back with the answer, which the
+/// caller still owes the death note (`process.py` L2176-2183's `reap`).
+///
+/// The Python's `close` blocks its caller too; this keeps the blocking off
+/// the runtime's workers rather than removing it.
+///
+/// # Errors
+/// As [`stop`], or the ladder task could not be run or joined. A ladder that
+/// panics drops its handle, and [`Drop`](Supervised::drop) ends the engine
+/// rather than leaving it holding the cards.
+pub async fn stop_async(mut child: Supervised, bounds: StopBounds) -> io::Result<(Supervised, StopOutcome)> {
+    tokio::task::spawn_blocking(move || stop(&mut child, &bounds).map(|outcome| (child, outcome)))
+        .await
+        .map_err(|e| io::Error::other(format!("the stop ladder could not run: {e}")))?
+}
+
+/// How the ladder answered: the leader's status, and whether only KILL ended
+/// it.
+fn outcome(leader: Option<ExitStatus>, by_kill: bool) -> StopOutcome {
+    match leader {
+        Some(status) if by_kill => StopOutcome::Killed {
+            status: ExitSummary::of(&status),
+        },
+        Some(status) => StopOutcome::Exited {
+            status: ExitSummary::of(&status),
+        },
+        // Gone, but never polled to a status here: the engine ended and no
+        // exit code or signal is known - the death note's "no exit status".
+        None => StopOutcome::Exited {
+            status: ExitSummary {
+                code: None,
+                signal: None,
+            },
+        },
+    }
+}
+
+/// True when the engine is gone: its leader has been reaped and no member of
+/// the snapshot - verified by the start time recorded for it, so a pid the
+/// kernel recycled does not count (review R3) - is still running.
+///
+/// The group is not asked here. Its id is the leader's pid, and once the
+/// leader is reaped that number may belong to a stranger's group; the
+/// members the snapshot holds are the engine's, verified, and a worker forked
+/// after the last read cannot exist because the leader that would have forked
+/// it is gone.
+fn gone(reaped: bool, members: &[tree::Member]) -> bool {
+    reaped && !members.iter().any(tree::Member::still_there)
+}
+
+/// Waits for [`gone`] up to `until`: the leader's death is not the engine's,
+/// so the snapshot's members get the rest of the rung's bound (review B1).
+fn wait_gone(reaped: bool, members: &[tree::Member], until: Instant) {
+    loop {
+        if gone(reaped, members) {
+            return;
+        }
+        let now = Instant::now();
+        if now >= until {
+            return;
+        }
+        std::thread::sleep(POLL.min(until - now));
     }
 }

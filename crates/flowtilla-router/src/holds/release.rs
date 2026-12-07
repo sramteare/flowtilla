@@ -32,6 +32,7 @@ pub(crate) fn release(core: &mut Core, release: &Release, _now: Instant) -> Vec<
             return vec![Effect::Reply(Reply::Error {
                 error: Outcome::GpuBusy {
                     message: BAD_HOLDER.to_string(),
+                    engine_refused: false,
                 },
             })];
         }

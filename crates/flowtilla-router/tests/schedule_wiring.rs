@@ -132,6 +132,7 @@ fn a_head_with_nowhere_to_load_is_refused_at_once() {
     let effects = driver.effects_since(mark);
     let expected = Outcome::GpuBusy {
         message: "G has no card: card 1 held by an outside process (pid 4242, 10240 MiB)".to_string(),
+        engine_refused: false,
     };
     assert!(
         effects.iter().any(|effect| matches!(

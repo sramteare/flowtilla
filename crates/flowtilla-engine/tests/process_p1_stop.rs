@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use flowtilla_engine::bounds;
 use flowtilla_engine::process::spawn::{spawn, SpawnRequest, Stdin};
-use flowtilla_engine::process::stop::{stop, StopBounds, StopOutcome};
+use flowtilla_engine::process::stop::{stop, stop_async, StopBounds, StopOutcome};
 use flowtilla_engine::process::tree::read_tree;
 
 /// The scratch root: `logs/tmp/process_p1` (the task rule: no /tmp, no
@@ -240,6 +240,247 @@ fn the_http_child_ladder_skips_the_quit_rung_at_once() {
         "the QUIT step was skipped, not waited out: {elapsed:?}"
     );
     assert!(wait_until(|| gone(pid), Duration::from_secs(10)), "the child is gone");
+    let tree = read_tree(pid).expect("the tree reads");
+    assert_eq!(tree, vec![pid], "the child left no descendants: {tree:?}");
+}
+
+/// The leader's death is not the engine's (review B1): a forked worker that
+/// ignores TERM - the `vLLM`/`SGLang` tensor-parallel worker stuck in CUDA
+/// teardown the module exists for (plan §6 P1) - keeps the VRAM, and the
+/// ladder must KILL the group before it answers. The Python signals the
+/// child alone (`process.py` L2206-2211), so this is the Rust's own half.
+///
+/// The worker's trap is installed before the ready marker is written, so
+/// TERM never races it.
+#[test]
+fn a_worker_that_ignores_term_is_killed_before_the_ladder_answers() {
+    let dir = scratch_dir("stop_worker");
+    let pid_file = dir.join("worker.pid");
+    let ready = dir.join("worker.ready");
+    let req = SpawnRequest::new(
+        vec![
+            script("fork_ignore_term.sh").to_string_lossy().into_owned(),
+            pid_file.to_string_lossy().into_owned(),
+            ready.to_string_lossy().into_owned(),
+        ],
+        dir.join("logs"),
+        "replica-0",
+    );
+    let mut child = spawn(&req).expect("the forking child spawns");
+    let pid = child.pid();
+
+    assert!(
+        wait_until(|| ready.exists(), Duration::from_secs(10)),
+        "the worker installs its TERM trap"
+    );
+    let worker = read_pid(&pid_file);
+
+    // The tree holds the worker while the leader is still its parent: once
+    // the leader is reaped the worker reparents and the ppid link is lost,
+    // which is why the ladder reads the tree before its first signal.
+    let tree = read_tree(pid).expect("the tree reads");
+    assert!(tree.contains(&pid), "the leader is in its own tree: {tree:?}");
+    assert!(
+        tree.contains(&worker),
+        "the forked worker is in the tree, or the router sees it as an outside process: {tree:?}"
+    );
+
+    let bounds = StopBounds {
+        quit: None,
+        term: Duration::from_secs(2),
+        kill: Duration::from_secs(5),
+    };
+    let outcome = stop(&mut child, &bounds).expect("the stop ladder runs");
+    assert!(
+        matches!(outcome, StopOutcome::Exited { status } if status.signal == Some(15)),
+        "the leader ended on TERM, and that is the replica's status: {outcome:?}"
+    );
+    assert!(
+        wait_until(|| gone(worker), Duration::from_secs(10)),
+        "the TERM-ignoring worker is gone before the ladder answers: answering \
+         Exited while it holds the VRAM lets the router reuse the card (review B1)"
+    );
+    assert!(wait_until(|| gone(pid), Duration::from_secs(10)), "the child is gone");
+
+    let tree = read_tree(pid).expect("the tree reads");
+    assert_eq!(tree, vec![pid], "no descendant survived: {tree:?}");
+}
+
+/// A worker that left the process group (review B1's tree half, review
+/// B5's ESRCH): `setsid` takes it out of the group, so a signal to the group
+/// cannot reach it and only the tree - read before the first signal - finds
+/// it. And once the leader is reaped the group is empty, so the KILL rung's
+/// signal to the group answers ESRCH, which is "gone" and not an error:
+/// `kill(2)` answers ESRCH where `std` maps only ENOENT to
+/// `ErrorKind::NotFound` (`man 2 kill`, `man 3 errno`).
+#[test]
+fn a_worker_outside_the_group_is_ended_and_an_empty_group_is_not_an_error() {
+    let dir = scratch_dir("stop_setsid");
+    let pid_file = dir.join("worker.pid");
+    let ready = dir.join("worker.ready");
+    let req = SpawnRequest::new(
+        vec![
+            script("fork_setsid.sh").to_string_lossy().into_owned(),
+            pid_file.to_string_lossy().into_owned(),
+            ready.to_string_lossy().into_owned(),
+        ],
+        dir.join("logs"),
+        "replica-0",
+    );
+    let mut child = spawn(&req).expect("the forking child spawns");
+    let pid = child.pid();
+
+    assert!(
+        wait_until(|| ready.exists(), Duration::from_secs(10)),
+        "the worker is up"
+    );
+    let worker = read_pid(&pid_file);
+    let tree = read_tree(pid).expect("the tree reads");
+    assert!(
+        tree.contains(&worker),
+        "the worker that left the group is still in the tree: {tree:?}"
+    );
+
+    let bounds = StopBounds {
+        quit: None,
+        term: Duration::from_secs(2),
+        kill: Duration::from_secs(5),
+    };
+    let outcome = stop(&mut child, &bounds)
+        .expect("the stop ladder runs: a group that is already gone answers ESRCH, which is gone");
+    assert!(
+        matches!(outcome, StopOutcome::Exited { status } if status.signal == Some(15)),
+        "the leader ended on TERM: {outcome:?}"
+    );
+    assert!(
+        wait_until(|| gone(worker), Duration::from_secs(10)),
+        "the worker outside the group is ended by the tree's KILL, or it keeps \
+         the card forever (review B1)"
+    );
+    assert!(wait_until(|| gone(pid), Duration::from_secs(10)), "the child is gone");
+
+    let tree = read_tree(pid).expect("the tree reads");
+    assert_eq!(tree, vec![pid], "no descendant survived: {tree:?}");
+}
+
+/// Review R3, the wrong kill: a pid and a process group id are numbers the
+/// kernel hands out again, and `reap()` - the liveness poll - reaps the
+/// leader early. Here the leader is reaped *before* the ladder runs and a
+/// worker of the old group is still alive. The ladder must end that worker
+/// through the pid its recorded start time verifies, answer the leader's own
+/// status, and treat the group as the engine's only because a verified member
+/// still carries it.
+///
+/// The other half - a member whose start time no longer matches is never
+/// signalled - is `a_member_whose_start_time_no_longer_matches_is_never_signalled`
+/// in `process_p1_tree.rs`: real pid reuse cannot be forced from a test, so
+/// the mismatch is recorded there instead.
+#[test]
+fn a_leader_reaped_before_the_ladder_still_loses_its_worker() {
+    let dir = scratch_dir("stop_reaped_leader");
+    let pid_file = dir.join("worker.pid");
+    let ready = dir.join("worker.ready");
+    let req = SpawnRequest::new(
+        vec![
+            script("fork_crash.sh").to_string_lossy().into_owned(),
+            pid_file.to_string_lossy().into_owned(),
+            ready.to_string_lossy().into_owned(),
+            "3".to_string(),
+        ],
+        dir.join("logs"),
+        "replica-0",
+    );
+    let mut child = spawn(&req).expect("the forking child spawns");
+    let pid = child.pid();
+
+    assert!(
+        wait_until(|| ready.exists(), Duration::from_secs(10)),
+        "the worker is up"
+    );
+    let worker = read_pid(&pid_file);
+    let tree = read_tree(pid).expect("the tree reads");
+    assert!(
+        tree.contains(&worker),
+        "the worker is in the tree while the leader is its parent: {tree:?}"
+    );
+
+    // The leader is reaped before the ladder runs: from here on its pid and
+    // its group id are numbers the kernel may hand to a stranger, and the
+    // worker has reparented so the tree cannot be read again.
+    assert!(
+        child.reap().expect("the poll is bounded").is_none(),
+        "the leader is still holding, so the tree was read while it was the \
+         worker's parent"
+    );
+    assert!(
+        child
+            .wait_bounded(Duration::from_secs(20))
+            .expect("the wait is bounded")
+            .is_some(),
+        "the leader ends while the worker lives"
+    );
+
+    let bounds = StopBounds {
+        quit: None,
+        term: Duration::from_secs(2),
+        kill: Duration::from_secs(5),
+    };
+    let outcome = stop(&mut child, &bounds).expect("the stop ladder runs");
+    assert!(
+        matches!(outcome, StopOutcome::Exited { .. }),
+        "the leader's own status is the replica's: {outcome:?}"
+    );
+    assert!(
+        wait_until(|| gone(worker), Duration::from_secs(10)),
+        "the worker of the old group is ended through its verified pid, or it \
+         keeps the card forever (review R3)"
+    );
+    assert!(wait_until(|| gone(pid), Duration::from_secs(10)), "the child is gone");
+
+    let tree = read_tree(pid).expect("the tree reads");
+    assert_eq!(tree, vec![pid], "no descendant survived: {tree:?}");
+}
+
+/// The pid file a forking child writes: the worker's pid, trimmed.
+fn read_pid(path: &Path) -> u32 {
+    fs::read_to_string(path)
+        .unwrap_or_else(|e| panic!("the pid file {} reads: {e}", path.display()))
+        .trim()
+        .parse()
+        .unwrap_or_else(|e| panic!("the pid file holds a pid: {e}"))
+}
+
+/// The async entry (review B8): `Backend::unload` is a future and one ladder
+/// run blocks for up to `quit + term + kill` - 60 s at the engine's bounds,
+/// 340 s with `QUIT_DISK_S` - so calling [`stop`] from it holds a tokio worker
+/// for that long. [`stop_async`] runs the same ladder on a blocking-pool
+/// thread and hands the handle back with the answer, which the caller still
+/// owes the death note (`process.py` L2176-2183's `reap`).
+#[tokio::test]
+async fn the_async_ladder_answers_and_hands_the_handle_back() {
+    let dir = scratch_dir("stop_async");
+    let req = SpawnRequest::new(
+        vec![script("sleeper.sh").to_string_lossy().into_owned()],
+        dir.join("logs"),
+        "replica-0",
+    );
+    let child = spawn(&req).expect("the child spawns");
+    let pid = child.pid();
+    let bounds = StopBounds {
+        quit: None,
+        term: Duration::from_secs(5),
+        kill: Duration::from_secs(5),
+    };
+
+    let (child, outcome) = stop_async(child, bounds).await.expect("the async ladder runs");
+
+    assert!(
+        matches!(outcome, StopOutcome::Exited { .. }),
+        "TERM ends the child: {outcome:?}"
+    );
+    assert!(wait_until(|| gone(pid), Duration::from_secs(10)), "the child is gone");
+    assert_eq!(child.pid(), pid, "the same engine came back");
+
     let tree = read_tree(pid).expect("the tree reads");
     assert_eq!(tree, vec![pid], "the child left no descendants: {tree:?}");
 }

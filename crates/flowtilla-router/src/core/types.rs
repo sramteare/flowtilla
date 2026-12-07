@@ -597,6 +597,15 @@ pub enum Outcome {
     GpuBusy {
         /// The message the Python raises with it.
         message: String,
+        /// Whether a **live engine** refused the op (`EngineError::Failed`), as
+        /// against the cards refusing a wake (`EngineError::WakeBlocked`) or a
+        /// refusal that never reached an engine at all. The API maps both to the
+        /// same status and the same text, so this changes nothing a client sees;
+        /// it is for the router's own folds, which read it where Python's
+        /// `_wake` does: `sleep::fold`'s wake fold ends an engine that refused
+        /// and reloads it from weights on the pass that follows, while a wake the
+        /// cards blocked leaves the engine asleep and fails its turns.
+        engine_refused: bool,
     },
     /// The RAM the weights need does not fit, even with every parked model
     /// ended (R4.6 step 5).
@@ -664,7 +673,7 @@ impl fmt::Display for Outcome {
     #[allow(clippy::match_same_arms)]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::GpuBusy { message } => f.write_str(message),
+            Self::GpuBusy { message, .. } => f.write_str(message),
             // Python: `RamShort("{m} needs {need} MiB of RAM, {avail} MiB
             // available (floor {floor} MiB): not loaded")`
             // (`basalt-ram-room` `serve/router.py`), and F2's

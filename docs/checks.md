@@ -33,7 +33,7 @@ the `doctest` step covers them.
 | fuzz | slow | `cargo +nightly fuzz run TARGET -- -max_total_time=30` | Panics/UB found by fuzzing crates with a `fuzz/` subdir (none = skip) | Fix the crash the fuzzer found |
 | loom | slow | `RUSTFLAGS="--cfg loom" cargo test` | Concurrency bugs in crates listed in `tools/loom-crates.txt` (empty file = skip) | Fix the interleaving loom found |
 | coverage | slow | `cargo llvm-cov nextest --workspace --summary-only` | Untested code (summary only) | Add tests for uncovered critical paths |
-| owners | fast | `python3 tools/owners_check.py --task <id>` — **wired: `tools/check.sh` fast step `owners` (the table self-test always; the diff check on p1/, p2/ and lane-*/ branches, task id from the branch suffix or FLOWTILLA_TASK)** | A branch's diff against its merge base (`tools/owners.toml`, plan §8a G5): a file the task does not own, an `integrator` file a worker touched, a file no entry names, an ambiguous or duplicate table entry | Move the edit to the file's owner, run as `--task integrator`, or add the missing `tools/owners.toml` entry (the integrator lands table changes) |
+| owners | fast | `python3 tools/owners_check.py --task <id>` — **wired: `tools/check.sh` fast step `owners` (the table self-test always; the diff check on p1/, p2/ and lane-*/ branches, task id from the first path segment of the branch suffix — an exact owner or an owner plus a `-tail` like `p1/a2-fix` — or FLOWTILLA_TASK; never `integrator`; detached HEAD / other branches / a suffix naming no owner SKIP with a reason)** | A branch's diff against its merge base, judged with the table **at the merge base** (`git show <base>:tools/owners.toml`, plan §8a G5) so editing the table on the branch grants nothing; changes are listed with `--no-renames` so both sides of a `git mv` are checked; a file the task does not own, an `integrator` file a worker touched, a file no entry names, an ambiguous or duplicate table entry | Move the edit to the file's owner, run as `--task integrator` (requires `FLOWTILLA_INTEGRATOR=1`), or add the missing `tools/owners.toml` entry (the integrator lands table changes) |
 
 Skips always state their reason. Scratch output lives under `logs/tmp/`.
 
@@ -93,11 +93,17 @@ Nothing in this section is wired yet unless it says so. Each line names the plan
    The intra-crate layer gate (`tests/layers.rs`, one test over three crates) now covers the router, `flowtilla-api`
    and `flowtilla-server` (C5: `tools/api-layers.toml`, `tools/server-layers.toml`); the cross-crate check that other
    crates reach the router only through `flowtilla_router::api` is `tests/router_api.rs` (C1).
-- **File ownership (G5), gate built by C6; the `check.sh` step is wired: `tools/check.sh` fast step `owners` (the table self-test always; the diff check on p1/, p2/ and lane-*/ branches, task id from the branch suffix or FLOWTILLA_TASK).**
-  `tools/owners_check.py` reads `tools/owners.toml` and fails when a branch's diff against its
-  merge base touches a file the task does not own (`--task <id>`; `--self-test` validates the
-  table: duplicate globs, unknown keys, owners that are neither the `integrator` role nor a task
-  id in the plan §6 tables). The base is `git merge-base main HEAD`, falling back to
+- **File ownership (G5), gate built by C6; the `check.sh` step is wired: `tools/check.sh` fast step `owners` (the table self-test always; the diff check on p1/, p2/ and lane-*/ branches, task id from the first path segment of the branch suffix — exact owner or owner plus a `-tail`, `p1/a2-fix` → A2 — or FLOWTILLA_TASK; a detached HEAD, a branch outside those lanes and a suffix naming no owner SKIP with a reason, printed as SKIP).**
+  `tools/owners_check.py` fails when a branch's diff against its merge base touches a file the
+  task does not own (`--task <id>`; `--self-test` validates the working-tree table: duplicate
+  globs, unknown keys, owners that are neither the `integrator` role nor a task id in the plan
+  §6 tables). The table that DECIDES the diff check is the base's own
+  `git show <base>:tools/owners.toml`, so a branch cannot grant itself files by editing the
+  table; the diff and status listings run with `--no-renames`, so both sides of a committed
+  `git mv` are checked; `**` is a whole-segment wildcard (`openai/**` never matches
+  `openai_extra.rs`, `a/**/b` always matches `a/b`); `--task integrator` is a human decision
+  and requires `FLOWTILLA_INTEGRATOR=1` — never derived from a branch name.
+  The base is `git merge-base main HEAD`, falling back to
   `git merge-base phase1 HEAD` while `main` is older than `phase1` (phase 1 integrates through
   `phase1` until it merges to `main`, plan §7.10); the run prints which base it chose and why.
   Tests: `python3 -m unittest discover -s tools/tests`; the plant script
