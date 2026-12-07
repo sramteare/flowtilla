@@ -21,6 +21,7 @@ const TRACKED_HEADERS: [&str; 5] = [
     "x-accel-buffering",
 ];
 const RESERVED_PORTS: [u16; 2] = [8000, 8013];
+/// Default health-wait budget; see [`health_wait`] for the test seam.
 const HEALTH_WAIT: Duration = Duration::from_secs(60);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const HEALTH_POLL: Duration = Duration::from_millis(100);
@@ -355,6 +356,18 @@ fn spawn_with(
     Ok(server)
 }
 
+/// How long `wait_health` polls for a 200 from `/health` before giving up:
+/// [`HEALTH_WAIT`] by default. `FLOWTILLA_CONFORMANCE_HEALTH_WAIT_MS` is a
+/// test seam only: it sets the wait in milliseconds so an integration test can
+/// watch a never-healthy server time out without waiting a minute. A value
+/// that is not a plain number leaves the default in place.
+fn health_wait() -> Duration {
+    std::env::var("FLOWTILLA_CONFORMANCE_HEALTH_WAIT_MS")
+        .ok()
+        .and_then(|text| text.parse::<u64>().ok())
+        .map_or(HEALTH_WAIT, Duration::from_millis)
+}
+
 fn wait_health(
     agent: &Agent,
     port: u16,
@@ -362,7 +375,8 @@ fn wait_health(
     log_path: &Path,
 ) -> Result<(), (Value, String)> {
     let url = format!("http://127.0.0.1:{port}/health");
-    let deadline = Instant::now() + HEALTH_WAIT;
+    let wait = health_wait();
+    let deadline = Instant::now() + wait;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
@@ -391,8 +405,8 @@ fn wait_health(
             return Err((
                 json!({"kind": "did_not_start", "exit": null}),
                 format!(
-                    "server did not start: no 200 from {url} within {}s{}",
-                    HEALTH_WAIT.as_secs(),
+                    "server did not start: no 200 from {url} within {}ms{}",
+                    wait.as_millis(),
                     log_tail(log_path)
                 ),
             ));

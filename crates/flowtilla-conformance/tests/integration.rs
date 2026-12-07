@@ -44,19 +44,41 @@ fn read_json(path: &Path) -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
-fn start_fake_server(port: u16) -> JoinHandle<()> {
+/// One fake "server build". The self-test records its goldens from variant A
+/// and runs variant B, whose answers carry exactly three planted changes:
+/// one JSON field value, one SSE event's text and one tracked header value.
+#[derive(Clone, Copy)]
+enum Variant {
+    A,
+    B,
+}
+
+const SELF_JSON_A: &str = r#"{"note":"self-test","count":1}"#;
+const SELF_JSON_B: &str = r#"{"note":"self-test","count":2}"#;
+const SELF_SSE_A: &str = "data: one\n\ndata: hello A\n\n";
+const SELF_SSE_B: &str = "data: one\n\ndata: hello B\n\n";
+const SELF_HDR_BODY: &str = r#"{"ok":true}"#;
+
+fn variant_pick(variant: Variant, a: &str, b: &str) -> String {
+    match variant {
+        Variant::A => a.to_string(),
+        Variant::B => b.to_string(),
+    }
+}
+
+fn start_fake_server(port: u16, variant: Variant) -> JoinHandle<()> {
     std::thread::spawn(move || {
         let listener = TcpListener::bind(("127.0.0.1", port)).unwrap_or_else(|e| {
             panic!("cannot bind the fake server on {port}: {e}");
         });
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
-            let _ = serve(&mut stream);
+            let _ = serve(&mut stream, variant);
         }
     })
 }
 
-fn serve(stream: &mut TcpStream) -> std::io::Result<()> {
+fn serve(stream: &mut TcpStream, variant: Variant) -> std::io::Result<()> {
     let mut head = Vec::new();
     let mut byte = [0u8; 1];
     while !head.ends_with(b"\r\n\r\n") {
@@ -69,17 +91,53 @@ fn serve(stream: &mut TcpStream) -> std::io::Result<()> {
         }
     }
     let text = String::from_utf8_lossy(&head).to_string();
+    let content_length = text
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            if name.trim().eq_ignore_ascii_case("content-length") {
+                value.trim().parse::<usize>().ok()
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0);
+    if content_length > 0 {
+        let mut body_in = vec![0u8; content_length];
+        stream.read_exact(&mut body_in)?;
+    }
     let mut words = text.lines().next().unwrap_or_default().split_whitespace();
     let method = words.next().unwrap_or_default().to_string();
     let path = words.next().unwrap_or_default().to_string();
-    let (status, body) = match (method.as_str(), path.as_str()) {
-        ("GET", "/health") => ("200 OK", HEALTH_BODY.to_string()),
-        ("GET", "/v1/models") => ("200 OK", MODELS_BODY.to_string()),
-        _ => ("404 Not Found", NOT_FOUND_BODY.to_string()),
+    let (status, content_type, extra_header, body) = match (method.as_str(), path.as_str()) {
+        ("GET", "/health") => ("200 OK", "application/json", "", HEALTH_BODY.to_string()),
+        ("GET", "/v1/models") => ("200 OK", "application/json", "", MODELS_BODY.to_string()),
+        ("GET", "/self/models") => (
+            "200 OK",
+            "application/json",
+            "",
+            variant_pick(variant, SELF_JSON_A, SELF_JSON_B),
+        ),
+        ("POST", "/self/chat") => (
+            "200 OK",
+            "text/event-stream",
+            "",
+            variant_pick(variant, SELF_SSE_A, SELF_SSE_B),
+        ),
+        ("GET", "/self/header") => (
+            "200 OK",
+            "application/json",
+            match variant {
+                Variant::A => "retry-after: 7A\r\n",
+                Variant::B => "retry-after: 7B\r\n",
+            },
+            SELF_HDR_BODY.to_string(),
+        ),
+        _ => ("404 Not Found", "application/json", "", NOT_FOUND_BODY.to_string()),
     };
     write!(
         stream,
-        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\n{extra_header}content-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()
     )?;
     stream.flush()?;
@@ -93,22 +151,34 @@ struct Run {
 }
 
 fn run_harness(args: &[&str], scratch_dir: &Path, tag: &str) -> Run {
-    run_harness_served(args, scratch_dir, tag, true)
+    run_harness_served(args, scratch_dir, tag, true, Variant::A, &[])
 }
 
 /// When `fake_ports` is false the announced ports stay unanswered, so targets
 /// that exit are recorded as `did_not_start` instead of racing a fake server.
-fn run_harness_served(args: &[&str], scratch_dir: &Path, tag: &str, fake_ports: bool) -> Run {
+/// Every fake server started for this run serves `variant`; `extra_env` is
+/// added to the harness environment (e.g. the health-wait test seam).
+fn run_harness_served(
+    args: &[&str],
+    scratch_dir: &Path,
+    tag: &str,
+    fake_ports: bool,
+    variant: Variant,
+    extra_env: &[(&str, &str)],
+) -> Run {
     let stderr_path = scratch_dir.join(format!("{tag}.stderr"));
     let stderr = std::fs::File::create(&stderr_path).unwrap();
-    let mut child = Command::new(harness())
+    let mut command = Command::new(harness());
+    command
         .args(args)
         .current_dir(repo_root())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::from(stderr))
-        .spawn()
-        .expect("cannot start flowtilla-conformance");
+        .stderr(Stdio::from(stderr));
+    for (key, value) in extra_env {
+        command.env(key, value);
+    }
+    let mut child = command.spawn().expect("cannot start flowtilla-conformance");
     let stdout = child.stdout.take().expect("piped stdout");
     let mut reader = BufReader::new(stdout);
     let mut collected = String::new();
@@ -121,7 +191,7 @@ fn run_harness_served(args: &[&str], scratch_dir: &Path, tag: &str, fake_ports: 
         collected.push_str(&line);
         if fake_ports {
             if let Some(port) = announced_port(&line) {
-                start_fake_server(port);
+                start_fake_server(port, variant);
             }
         }
     }
@@ -380,6 +450,10 @@ fn wait_gone_from_proc(pids: &[i32]) {
     }
 }
 
+/// No live process may keep a cwd at or below `dir` once the test's last
+/// harness run has exited: an orphaned target server would leak out of the
+/// test. Reads every `/proc/<pid>/cwd` link; unreadable ones belong to other
+/// users and can never name this scratch dir.
 fn assert_no_process_cwds_in(dir: &Path) {
     for entry in std::fs::read_dir("/proc").unwrap() {
         let Ok(entry) = entry else { continue };
@@ -392,7 +466,11 @@ fn assert_no_process_cwds_in(dir: &Path) {
         let Ok(cwd) = std::fs::read_link(format!("/proc/{name}/cwd")) else {
             continue;
         };
-        assert!(cwd != dir, "process {name} still has its cwd in {}", dir.display());
+        assert!(
+            !cwd.starts_with(dir),
+            "process {name} still has its cwd under {}",
+            dir.display()
+        );
     }
 }
 
@@ -522,7 +600,7 @@ fn a_failing_record_leaves_the_previous_goldens_untouched() {
     let crasher_cmd = record_args("crasher", &golden, "basalt-test @ 0db0a4fa");
     let mut record_line = as_args(&crasher_cmd);
     record_line.extend(shared.iter().copied());
-    let record = run_harness_served(&record_line, &root, "record-fail", false);
+    let record = run_harness_served(&record_line, &root, "record-fail", false, Variant::A, &[]);
     assert_eq!(record.status.code(), Some(1), "{}", record.stdout);
     assert!(
         record.stdout.contains("at least one scenario failed"),
@@ -601,11 +679,219 @@ fn record_refuses_path_like_references() {
         let bad_cmd = record_args("fake", &golden, bad);
         let mut record_line = as_args(&bad_cmd);
         record_line.extend(shared.iter().copied());
-        let record = run_harness_served(&record_line, &root, &tag, false);
+        let record = run_harness_served(&record_line, &root, &tag, false, Variant::A, &[]);
         assert_eq!(record.status.code(), Some(2), "{bad}: {}", record.stdout);
         let stderr = std::fs::read_to_string(root.join(format!("{tag}.stderr"))).unwrap();
         assert!(stderr.contains("--reference"), "{bad}: {stderr}");
     }
     assert!(!golden.join("fake").exists());
     assert!(!golden.join("fake.new").exists());
+}
+
+/// Copy a whole directory tree (the recorded goldens) to a fresh path.
+fn copy_dir_all(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let path = entry.unwrap().path();
+        let dest = to.join(path.file_name().unwrap());
+        if path.is_dir() {
+            copy_dir_all(&path, &dest);
+        } else {
+            std::fs::copy(&path, &dest).unwrap();
+        }
+    }
+}
+
+/// The self-test's three scenarios: one JSON GET, one SSE POST and one that
+/// checks a (tracked) header value. `fake-a` and `fake-b` are the same
+/// `/bin/sleep` placeholder — the test's fake servers answer on the ports the
+/// harness announces, serving the variant chosen for that run.
+fn self_test_setup(tag: &str) -> (PathBuf, PathBuf, Vec<String>) {
+    setup(
+        tag,
+        &[
+            (
+                "01-json.json",
+                r#"{"name": "01-json", "steps": [{"method": "GET", "path": "/self/models"}]}"#,
+            ),
+            (
+                "02-sse.json",
+                r#"{"name": "02-sse", "steps": [{"method": "POST", "path": "/self/chat", "headers": {"content-type": "application/json"}, "body": {"prompt": "self-test"}}]}"#,
+            ),
+            (
+                "03-header.json",
+                r#"{"name": "03-header", "steps": [{"method": "GET", "path": "/self/header", "headers": {"x-self-test": "on"}}]}"#,
+            ),
+        ],
+        &json!({
+            "fake-a": {"cmd": ["/bin/sleep", "120"], "cwd": ".", "env": {}},
+            "fake-b": {"cmd": ["/bin/sleep", "120"], "cwd": ".", "env": {}},
+        }),
+    )
+}
+
+#[test]
+fn self_test_records_variant_a_and_finds_three_planted_changes_in_b() {
+    let (root, scenarios, shared) = self_test_setup("self-test");
+    let shared: Vec<&str> = shared.iter().map(String::as_str).collect();
+
+    let golden = root.join("golden");
+    let record_cmd = record_args("fake-a", &golden, "self-test @ A");
+    let mut record_line = as_args(&record_cmd);
+    record_line.extend(shared.iter().copied());
+    let recorded = run_harness(&record_line, &root, "record-a");
+    assert!(recorded.status.success(), "{}", recorded.stdout);
+    for file in ["01-json.json", "02-sse.json", "03-header.json"] {
+        assert!(golden.join("fake-a").join(file).is_file(), "no golden {file}");
+    }
+
+    let out_b = root.join("out-b");
+    let run_b = run_harness_served(
+        &["run", "--target", "fake-b", "--out", out_b.to_str().unwrap()]
+            .into_iter()
+            .chain(shared.iter().copied())
+            .collect::<Vec<_>>(),
+        &root,
+        "run-b",
+        true,
+        Variant::B,
+        &[],
+    );
+    assert!(run_b.status.success(), "{}", run_b.stdout);
+    let diffs = compare(&golden.join("fake-a"), &out_b, &scenarios);
+    assert_eq!(diffs.status.code(), Some(1), "{}", diffs.stdout);
+    for pointer in [
+        "01-json /steps/0/body/count",
+        "02-sse /steps/0/body/1/data",
+        "03-header /steps/0/headers/retry-after",
+    ] {
+        assert!(
+            diffs.stdout.contains(pointer),
+            "{pointer} not named in:\n{}",
+            diffs.stdout
+        );
+    }
+    assert!(
+        diffs.stdout.ends_with("3 scenarios, 3 differ\n"),
+        "{}",
+        diffs.stdout
+    );
+
+    let out_a = root.join("out-a");
+    let run_a = run_harness(
+        &["run", "--target", "fake-a", "--out", out_a.to_str().unwrap()]
+            .into_iter()
+            .chain(shared.iter().copied())
+            .collect::<Vec<_>>(),
+        &root,
+        "run-a",
+    );
+    assert!(run_a.status.success(), "{}", run_a.stdout);
+    let same = compare(&golden.join("fake-a"), &out_a, &scenarios);
+    assert!(same.status.success(), "{}", same.stdout);
+    assert!(
+        same.stdout.ends_with("3 scenarios, 0 differ\n"),
+        "{}",
+        same.stdout
+    );
+    assert_no_process_cwds_in(&root.canonicalize().unwrap());
+}
+
+#[test]
+fn self_test_fails_on_a_planted_golden() {
+    let (root, scenarios, shared) = self_test_setup("planted-golden");
+    let shared: Vec<&str> = shared.iter().map(String::as_str).collect();
+
+    let golden = root.join("golden");
+    let record_cmd = record_args("fake-a", &golden, "self-test @ A");
+    let mut record_line = as_args(&record_cmd);
+    record_line.extend(shared.iter().copied());
+    let recorded = run_harness(&record_line, &root, "record-a");
+    assert!(recorded.status.success(), "{}", recorded.stdout);
+
+    let out = root.join("out");
+    let run = run_harness(
+        &["run", "--target", "fake-a", "--out", out.to_str().unwrap()]
+            .into_iter()
+            .chain(shared.iter().copied())
+            .collect::<Vec<_>>(),
+        &root,
+        "run-a",
+    );
+    assert!(run.status.success(), "{}", run.stdout);
+
+    let planted = root.join("golden-copy");
+    copy_dir_all(&golden.join("fake-a"), &planted);
+    let edited = planted.join("01-json.json");
+    let mut value = read_json(&edited);
+    value["steps"][0]["body"]["count"] = json!(99);
+    write_json(&edited, &serde_json::to_string_pretty(&value).unwrap());
+
+    let diffs = compare(&planted, &out, &scenarios);
+    assert_eq!(diffs.status.code(), Some(1), "{}", diffs.stdout);
+    assert!(
+        diffs.stdout.contains("01-json /steps/0/body/count: 99 != 1"),
+        "{}",
+        diffs.stdout
+    );
+    assert!(
+        diffs.stdout.ends_with("3 scenarios, 1 differ\n"),
+        "{}",
+        diffs.stdout
+    );
+    println!("planted golden: {}", diffs.stdout.trim_end());
+    assert_no_process_cwds_in(&root.canonicalize().unwrap());
+}
+
+#[test]
+fn a_server_that_never_answers_health_is_recorded_as_did_not_start() {
+    let (root, scenarios, shared) = setup(
+        "no-health",
+        &[(
+            "01-json.json",
+            r#"{"name": "01-json", "steps": [{"method": "GET", "path": "/self/models"}]}"#,
+        )],
+        &json!({"sleepy": {"cmd": ["/bin/sleep", "120"], "cwd": ".", "env": {}}}),
+    );
+    let shared: Vec<&str> = shared.iter().map(String::as_str).collect();
+    let out = root.join("out");
+    let run = run_harness_served(
+        &["run", "--target", "sleepy", "--out", out.to_str().unwrap()]
+            .into_iter()
+            .chain(shared.iter().copied())
+            .collect::<Vec<_>>(),
+        &root,
+        "run-nohealth",
+        false,
+        Variant::A,
+        &[("FLOWTILLA_CONFORMANCE_HEALTH_WAIT_MS", "1500")],
+    );
+    assert_eq!(
+        run.status.code(),
+        Some(1),
+        "a failed scenario must exit 1: {}",
+        run.stdout
+    );
+    let expected = json!({"error": {"kind": "did_not_start", "exit": null}});
+    assert_eq!(read_json(&out.join("01-json.json")), expected);
+    assert_eq!(read_json(&out.join("01-json.raw.json")), expected);
+
+    let diffs = compare(&out, &out, &scenarios);
+    assert_eq!(diffs.status.code(), Some(1), "{}", diffs.stdout);
+    assert!(
+        diffs.stdout.contains("01-json: harness error on A: did_not_start"),
+        "{}",
+        diffs.stdout
+    );
+    assert!(
+        diffs.stdout.contains("01-json: harness error on B: did_not_start"),
+        "{}",
+        diffs.stdout
+    );
+    assert!(
+        diffs.stdout.ends_with("1 scenarios, 1 differ\n"),
+        "{}",
+        diffs.stdout
+    );
+    assert_no_process_cwds_in(&root.canonicalize().unwrap());
 }
