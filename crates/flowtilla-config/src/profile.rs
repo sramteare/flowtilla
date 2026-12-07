@@ -17,13 +17,26 @@ use serde_json::{Map, Value};
 use crate::placements;
 
 /// The placeholders a profile's `argv` and `env` words may carry, written
-/// `{model_path}`, `{port}`, `{alias}`, `{cards}` and `{free_vram_mib}`.
+/// `{model_path}`, `{port}`, `{alias}`, `{cards}`, `{free_vram_mib}`,
+/// `{n_cards}` and `{shares}`.
 ///
 /// `{cards}` is the comma-separated card list and `{free_vram_mib}` the free
 /// VRAM of each launch card as a comma-separated list, which the router reads
-/// from its hardware snapshot and hands in at launch. Any other `{...}` in an
-/// argv or env word is a refusal.
-pub const PLACEHOLDERS: &[&str] = &["model_path", "port", "alias", "cards", "free_vram_mib"];
+/// from its hardware snapshot and hands in at launch. `{n_cards}` is the number
+/// of cards in the launch, decimal, and `{shares}` the per-card shares as a
+/// comma-separated list in the order of `{cards}`, each the shortest decimal of
+/// its `f64` — what a multi-card launch word needs (`--tensor-parallel-size
+/// {n_cards}`, `--tp {n_cards}`, `--tensor-split {shares}`). Any other `{...}`
+/// in an argv or env word is a refusal.
+pub const PLACEHOLDERS: &[&str] = &[
+    "model_path",
+    "port",
+    "alias",
+    "cards",
+    "free_vram_mib",
+    "n_cards",
+    "shares",
+];
 
 /// The keys a profile object may carry, in the order a refusal names them.
 const PROFILE_KEYS: [&str; 10] = [
