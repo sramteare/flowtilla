@@ -5,13 +5,14 @@ mod common;
 use flowtilla_hw::hardware::PidIdentity;
 use flowtilla_router::core::state::Config;
 use flowtilla_router::core::types::{
-    Effect, Event, Generation, Join, OpKind, OpResult, Preload, ReplicaState, ReserveAnswer, TurnState,
+    Effect, Event, Generation, Join, ModelId, OpKind, OpResult, Preload, ReplicaId, ReplicaState, ReserveAnswer,
+    TurnState,
 };
 use flowtilla_router::driver::Driver;
 
 use common::{
-    cards, driver_cache, driver_co, end_turn, hold_on_card, placed, reserve, reserved, reserved_by, resident,
-    started_op_of, started_ops, WINDOW,
+    cards, cold_model, driver_cache, driver_co, end_turn, hold_on_card, placed, reserve, reserved, reserved_by,
+    resident, started_op_of, started_ops, WINDOW,
 };
 
 /// A pid liveness reading (R2.2 step 6): the actor's `PidProbe` answer.
@@ -261,4 +262,111 @@ fn a_swap_does_not_open_on_a_head_whose_only_engine_cannot_load() {
         prefix: String::new(),
     }));
     assert!(driver.core().swap.is_none(), "the head had no loadable engine");
+}
+
+/// The fuzz found this (seed 8839): the resident model had a granted preload turn
+/// running on its engine, and the request that held the engine released it. The
+/// pass saw `running == 0` (T13 step 7 - a granted preload turn holds nothing, T1,
+/// so it counts in no running total) and started the swap: with the cache on it
+/// opened the park on the old's engine, the replica left `Resident` under the
+/// running preload, and the checker fired `RunningTurnNotResident`.
+///
+/// Rules S5 / T13 step 7 (`docs/design-rules-scheduling.md` §1-§2): "the swap
+/// starts only when none of them has a running turn" - the counter is not the
+/// rule, the running turn is, exactly as R2.4 step 2 learned for the hold drain
+/// (`holds::drain::ending`, seed 2824: "a preload or a `/v1/load` turn holds
+/// nothing (T1) so it is counted nowhere, yet it runs on its engine").
+///
+/// Python: `Router._run` (L1367) gates the swap on `self.running == 0`, but the
+/// ending the swap then runs on an old never touches an engine a request still
+/// holds: `swap_out` and `evict` take the model's fifo and wait on it
+/// (`Service._take_turn`, `serve/service.py` L710-716, taken at L738 and L784) and
+/// `park` answers busy while the fifo is held (`Service.sleep` L846-847). At Core
+/// level the running turn is the fifo, so the swap waits, and the turn's own end
+/// runs the pass that opens the park.
+#[test]
+fn a_swap_waits_for_a_running_preload_on_the_old() {
+    let mut driver = Driver::new(Config {
+        cache_mib: 40 * 1024,
+        ..Config::default()
+    });
+    let (old, replica) = resident(driver.core_mut(), "m0", cards(&[0]));
+    let head = cold_model(&mut driver, "m1");
+    swap_waits_for_a_running_preload(&mut driver, old, head, replica, OpKind::Park);
+}
+
+/// The same rule on the `co-resident` gate (T13 step 5d, `running_by` of the
+/// olds): a resident with a running preload on its engine must not be swapped
+/// out by a conflicting head - and with no model to load beside, the head waits.
+/// Python: `Router._run` L1351 (`not any(self.running_by[r] for r in olds)`)
+/// picks the head's swap up only over idle olds, and the ending it runs waits on
+/// the old's fifo (`Service._take_turn`, `serve/service.py` L710-716) - the same
+/// fifo the Core reads as a running turn (S5, R2.4 step 2).
+#[test]
+fn a_co_resident_swap_waits_for_a_running_preload_on_the_old() {
+    let mut driver = driver_co();
+    let (old, replica) = resident(driver.core_mut(), "m0", cards(&[0]));
+    let (head, _, _) = placed(&mut driver, "m1", &[&[0]]);
+    swap_waits_for_a_running_preload(&mut driver, old, head, replica, OpKind::Unload);
+}
+
+/// The body both swap-waiting tests run: a preload of the resident is granted on
+/// its engine (F8, T8) - it runs on it and holds nothing, so no running total
+/// counts it (T1) - the head conflicting with the old waits with that turn, and
+/// the turn's end runs the pass that opens the owed ending (`ending`).
+fn swap_waits_for_a_running_preload(
+    driver: &mut Driver,
+    old: ModelId,
+    head: ModelId,
+    replica: ReplicaId,
+    ending: OpKind,
+) {
+    let turn = driver.core().next_turn();
+    driver.step(Event::Preload(Preload { turn, model: old }));
+    assert!(
+        matches!(
+            driver.core().turns.get(&turn),
+            Some(entry) if matches!(entry.state, TurnState::Running { .. })
+        ),
+        "the resident's engine is up: the preload is granted on it"
+    );
+    assert_eq!(
+        driver.core().running_by.get(&old).copied().unwrap_or(0),
+        0,
+        "a preload turn holds nothing, so no running total counts it"
+    );
+    // The head that conflicts with the old must not swap it out from under the
+    // turn running on its engine.
+    let effects = driver.step(Event::Join(Join {
+        turn: driver.core().next_turn(),
+        model: head,
+        holds: true,
+        own_generation: false,
+        session: None,
+        prefix: String::new(),
+    }));
+    assert!(
+        started_ops(&effects).is_empty(),
+        "the swap ended the old's engine under a turn still running on it"
+    );
+    assert!(
+        driver.core().swap.is_none(),
+        "the swap waits with the turn: it does not open"
+    );
+    assert!(
+        matches!(
+            driver.core().replicas.get(&replica).map(|entry| &entry.state),
+            Some(ReplicaState::Resident { .. })
+        ),
+        "the old's engine stays resident under its running turn"
+    );
+    // The preload's end runs the pass again, and the swap opens the ending it owes.
+    let mark = driver.mark();
+    end_turn(driver, turn);
+    let started = driver.effects_since(mark);
+    assert_eq!(
+        started_ops(started),
+        vec![(replica, ending)],
+        "with the turn gone the swap opens the ending it owes"
+    );
 }
