@@ -53,3 +53,23 @@ errors = []
 # out of server `routes/chat.rs` by task C3); it needs `errors`' JSON text
 # rendering and reaches nothing else. Direction: translation -> shared helper.
 openai = ["errors"]
+# LC1: `openai::request` is the chat body going down - the messages, sampling,
+# stop, cap, tools, response format, grammar, logprobs and reasoning words of
+# `GenRequest`, every refusal in the Python's own words. Its one intra-crate
+# edge is to `errors` for the Python-compatible JSON string writer
+# (`py_string`) its 404 body is built with. Direction: translation -> shared
+# helper, the same as `openai` and `affinity`. It reaches no sibling: the
+# request translation does not read the answer or the stream.
+"openai::request" = ["errors"]
+# LC1: `openai::response` is the answer coming back - the collected
+# `chat.completion` body and the finish-reason map. Its one intra-crate edge is
+# to `errors` for `py_string`, the one JSON string writer the body is built
+# with. Direction: translation -> shared helper. It reaches no sibling: the
+# collected body does not read the request or the stream frames.
+"openai::response" = ["errors"]
+# LC1: `openai::sse` is the streamed answer - the chunk writer and the frames.
+# Its one intra-crate edge is to `errors` for `py_string`, the one JSON string
+# writer each chunk is built with. Direction: translation -> shared helper. It
+# reaches no sibling: a streamed frame does not read the request or the
+# collected body.
+"openai::sse" = ["errors"]
