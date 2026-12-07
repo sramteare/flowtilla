@@ -563,3 +563,13 @@ why = "P1's supervisor tests (spawn, logs, tree, stop, port)"
 glob = "crates/flowtilla-engine/tests/process_p1/**"
 owner = "P1"
 why = "P1's scripted shell children and plant scripts (never a real engine)"
+
+[[own]]
+glob = "crates/flowtilla-models/src/pyfmt.rs"
+owner = "LA1"
+why = "Python float/str repr (pyfmt), moved down from engine::basalt so the Qwen4 encoder (LA5, models) and the Basalt wire (LA1, engine) share one writer"
+
+[[own]]
+glob = "crates/flowtilla-models/tests/basalt_pyfmt.rs"
+owner = "LA1"
+why = "pyfmt's golden tests (data in engine/tests/data/basalt/pyfmt.json), moved with it"
