@@ -1,5 +1,5 @@
 //! Port of `serve/tests/test_config.py` classes `SamplingOptions` and
-//! `ThinkingBudget` (`~/dev/basalt-builds/basalt-card-choice/serve`): the
+//! `ThinkingBudget` (Basalt's `serve/`, tree basalt-card-choice): the
 //! sampling keys are server options, consumed here, never passed to the
 //! engine; `reasoning-budget-tokens` is the launch default of the request
 //! field of the same name.
@@ -36,6 +36,12 @@ fn d(v: f64) -> SamplingValue {
 
 fn w(v: i128) -> SamplingValue {
     SamplingValue::Whole(v)
+}
+
+/// A JSON request's bool: `_num` and `_whole` both refuse it
+/// (`serve/config.py:511-524`).
+fn flag(on: bool) -> SamplingValue {
+    SamplingValue::Flag(on)
 }
 
 /// The Python test's `v2`: an entry key goes into the one model entry, the
@@ -295,6 +301,184 @@ fn test_top_k_zero_in_the_model_file_means_no_cut() {
         sampling::sampling_defaults_from_config(&json!({"sampling": {"top_k": 0, "temperature": 1.0}}))
             .expect("top_k 0 is no cut"),
         vec![("temperature".to_string(), ModelDefault::Sampled(d(1.0)))]
+    );
+}
+
+/// Python `serve/config.py:530-551` (the pinned tree basalt-live-main
+/// `0db0a4faa`): every `float` key's test is `_num(v) and <range>`, and
+/// `_num` (`serve/config.py:511-516`) is true for an `int` too, so a JSON
+/// integer out of range is refused exactly like the float beside it. Each
+/// refused value with the Python's `checked_sampling` text
+/// (`serve/config.py:556-565`).
+#[test]
+fn test_an_integer_out_of_a_float_range_is_refused() {
+    for (key, value, expected) in [
+        ("temperature", -1, "a number >= 0 (0 = greedy)"),
+        ("top_p", 0, "0 < top_p <= 1"),
+        ("top_p", 2, "0 < top_p <= 1"),
+        ("min_p", 2, "0 <= min_p <= 1"),
+        ("repetition_penalty", 0, "a number > 0 (1 = off)"),
+        ("repetition_penalty", -1, "a number > 0 (1 = off)"),
+        ("tfs", 2, "a number 0..1 (0 or 1 = off)"),
+        ("typical", 2, "a number 0..1 (0 or 1 = off)"),
+        ("top_a", 2, "a number 0..1 (0 = off)"),
+        ("xtc_threshold", 1, "a number 0..0.5"),
+        ("xtc_probability", 2, "a number 0..1 (0 = off)"),
+        ("dynatemp_min", -1, "a number >= 0"),
+        ("dynatemp_max", -1, "a number >= 0"),
+        ("dynatemp_exponent", -1, "a number >= 0"),
+        ("smoothing_factor", -1, "a number >= 0 (0 = off)"),
+    ] {
+        let err = sampling::checked_sampling(&[(key, w(value))]).expect_err(&format!("{key}={value} is out of range"));
+        assert_eq!(err, format!("{key}: expected {expected}, not {value}"));
+    }
+}
+
+/// The same key's accepted boundaries, as the Python's `checked_sampling`
+/// leaves them: the `0` and the `1` of the `0..=1` keys, `top_p` 1,
+/// `xtc_threshold` 0, and a negative integer for the `_num` keys, which only
+/// ask for a finite number (`serve/config.py:531-551`).
+#[test]
+fn test_an_integer_on_a_float_ranges_boundary_is_accepted() {
+    for (key, value) in [
+        ("temperature", 0),
+        ("top_p", 1),
+        ("min_p", 0),
+        ("min_p", 1),
+        ("repetition_penalty", 1),
+        ("tfs", 0),
+        ("tfs", 1),
+        ("typical", 0),
+        ("typical", 1),
+        ("top_a", 0),
+        ("xtc_threshold", 0),
+        ("xtc_probability", 0),
+        ("dynatemp_min", 0),
+        ("dynatemp_max", 0),
+        ("dynatemp_exponent", 0),
+        ("smoothing_factor", 0),
+        ("presence_penalty", -5),
+        ("frequency_penalty", -5),
+        ("smoothing_curve", -5),
+    ] {
+        sampling::checked_sampling(&[(key, w(value))])
+            .unwrap_or_else(|e| panic!("{key}={value} is in range, refused: {e}"));
+    }
+}
+
+/// The same ranges on the model file's `sampling` block
+/// (`sampling_defaults_from_config`, `serve/config.py:568-587`): a JSON
+/// integer out of range refuses the start with the Python's `[server] error:`
+/// text, naming the value as Python's `repr` of the int prints it.
+#[test]
+fn test_the_model_file_refuses_an_integer_out_of_a_float_range() {
+    for (key, value, expected) in [
+        ("temperature", -1, "a number >= 0 (0 = greedy)"),
+        ("top_p", 0, "0 < top_p <= 1"),
+        ("min_p", 2, "0 <= min_p <= 1"),
+        ("repetition_penalty", 0, "a number > 0 (1 = off)"),
+        ("tfs", 2, "a number 0..1 (0 or 1 = off)"),
+        ("xtc_threshold", 1, "a number 0..0.5"),
+        ("smoothing_factor", -1, "a number >= 0 (0 = off)"),
+    ] {
+        let err = sampling::sampling_defaults_from_config(&json!({"sampling": {key: value}}))
+            .expect_err(&format!("a model file's {key}={value} is out of range"));
+        assert_eq!(
+            err,
+            format!("[server] error: sampling.{key}={value}: expected {expected}")
+        );
+    }
+}
+
+/// The model file's accepted integer boundaries, kept as the Python's
+/// `convert(value)`: the `float` keys store them as floats
+/// (`serve/config.py:579`).
+#[test]
+fn test_the_model_file_keeps_an_in_range_integer_as_a_float() {
+    let got: BTreeMap<String, ModelDefault> =
+        sampling::sampling_defaults_from_config(&json!({"sampling": {"top_p": 1, "min_p": 0, "xtc_threshold": 0}}))
+            .expect("in range")
+            .into_iter()
+            .collect();
+    let want: BTreeMap<String, ModelDefault> = [
+        ("top_p".to_string(), ModelDefault::Sampled(d(1.0))),
+        ("min_p".to_string(), ModelDefault::Sampled(d(0.0))),
+        ("xtc_threshold".to_string(), ModelDefault::Sampled(d(0.0))),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(got, want);
+}
+
+/// The distinction the Python does make: the `int` keys take `_whole`
+/// (`serve/config.py:519-524`), so their boundaries are whole numbers and a
+/// value with a fraction is refused where the same fraction is a plain number
+/// for a `float` key (`serve/config.py:534, 538-540`).
+#[test]
+fn test_the_int_keys_keep_the_whole_number_check() {
+    for (key, value) in [
+        ("top_k", -1),
+        ("top_k", 0),
+        ("penalty_last_n", 0),
+        ("penalty_last_n", 4096),
+        ("seed", 0),
+    ] {
+        sampling::checked_sampling(&[(key, w(value))])
+            .unwrap_or_else(|e| panic!("{key}={value} is in range, refused: {e}"));
+    }
+    for (key, value, expected) in [
+        ("top_k", -2, "an integer >= 0 (0 or -1 = off: every token)"),
+        ("penalty_last_n", -1, "an integer 0..4096 (the engine's penalty window)"),
+        (
+            "penalty_last_n",
+            4097,
+            "an integer 0..4096 (the engine's penalty window)",
+        ),
+    ] {
+        let err = sampling::checked_sampling(&[(key, w(value))]).expect_err(&format!("{key}={value} is out of range"));
+        assert_eq!(err, format!("{key}: expected {expected}, not {value}"));
+    }
+    for (key, expected) in [
+        ("top_k", "an integer >= 0 (0 or -1 = off: every token)"),
+        ("penalty_last_n", "an integer 0..4096 (the engine's penalty window)"),
+        ("seed", "an integer"),
+    ] {
+        let err = sampling::checked_sampling(&[(key, d(2.5))]).expect_err("a fraction is not a whole number");
+        assert_eq!(err, format!("{key}: expected {expected}, not 2.5"));
+    }
+}
+
+/// A bool is neither `_num` nor `_whole` (`serve/config.py:511-524`): every
+/// sampling key refuses it, the range keys and the `_num` keys alike, printing
+/// it Python's way (`True`/`False`).
+#[test]
+fn test_a_bool_is_refused_by_every_sampling_key() {
+    for (key, value, expected) in [
+        ("presence_penalty", flag(false), "a number"),
+        ("frequency_penalty", flag(false), "a number"),
+        ("smoothing_curve", flag(true), "a number"),
+        ("temperature", flag(true), "a number >= 0 (0 = greedy)"),
+        ("top_p", flag(true), "0 < top_p <= 1"),
+        ("min_p", flag(false), "0 <= min_p <= 1"),
+        ("repetition_penalty", flag(true), "a number > 0 (1 = off)"),
+        ("xtc_threshold", flag(true), "a number 0..0.5"),
+        ("top_k", flag(true), "an integer >= 0 (0 or -1 = off: every token)"),
+        (
+            "penalty_last_n",
+            flag(true),
+            "an integer 0..4096 (the engine's penalty window)",
+        ),
+        ("seed", flag(true), "an integer"),
+    ] {
+        let shown = if value == flag(true) { "True" } else { "False" };
+        let err = sampling::checked_sampling(&[(key, value)]).expect_err(&format!("{key} is a bool"));
+        assert_eq!(err, format!("{key}: expected {expected}, not {shown}"));
+    }
+    let err = sampling::sampling_defaults_from_config(&json!({"sampling": {"presence_penalty": false}}))
+        .expect_err("a model file's bool is not a number");
+    assert_eq!(
+        err,
+        "[server] error: sampling.presence_penalty=False: expected a number"
     );
 }
 

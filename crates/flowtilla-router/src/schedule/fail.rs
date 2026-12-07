@@ -671,6 +671,57 @@ pub(crate) fn end_gone(core: &mut Core, model: ModelId, effects: &mut Vec<Effect
     });
 }
 
+/// The ending a corpse owes (rule F7's dead-engine step, on the states that name
+/// a process and no longer serve): the replica leaves the state that names the
+/// pid for `Cold` - the state every opening reads - and the registry's entry for
+/// it goes with it, so nothing reads the corpse as an engine any more.
+///
+/// No kill: the process this is the exit *of* is already gone, and the registry
+/// retired its tree before the placement's handler ran (R1.2's dispatch order).
+/// No unload either - there is no engine to end, which is what [`end_gone`] says
+/// of the drain's dead old. No log line either: the death report the registry
+/// already answered is the record of this.
+///
+/// The model keeps its place in `residents` and `current`, and so does the
+/// placement: a dead engine is not an ended model, and F7 keeps the place the
+/// engine stood on so `Service.load` restarts on it
+/// (`Routing::test_a_resident_whose_engine_died_restarts_for_its_request`,
+/// `Placements::test_use_ends_the_previous_placements_encoder_when_its_engine_died`).
+/// [`end_gone`] ends its placement and leaves `residents` because a hold has to
+/// land over the card - the drain's business and not this ending's.
+pub(crate) fn end_corpse(core: &mut Core, replica: ReplicaId) {
+    if !core.replicas.contains_key(&replica) {
+        return;
+    }
+    if let Some(entry) = core.replicas.get_mut(&replica) {
+        entry.state = ReplicaState::Cold;
+    }
+    // The "exited, not yet ended" entry [`crate::registry::on_process_exited`]
+    // leaves when the engine dies under a running turn goes with it: `Cold` says
+    // the engine is gone itself, and an entry left here would read as "no process"
+    // on the engine the next load brings up (`schedule::grant::engine_lives`). It
+    // is not there for the states this also ends, and removing what is not is no
+    // harm.
+    core.pids.remove(&replica);
+}
+
+/// Whether any turn still runs on `replica` (T11's lease names it).
+///
+/// [`Core::running_by`] counts the *model*, and a pool's engines are counted per
+/// engine by the grant (P2), so neither answers "nothing runs here": the turns
+/// themselves carry the replica their lease names, and reading them is the one
+/// count that cannot drift from the state it describes. It lives with the owner of
+/// ends because the two callers are both deciding whether an ending may run -
+/// [`crate::placements::on_process_exited`] on the death report and
+/// [`super::is_corpse`] on a leave - and `schedule`'s root reaches this module
+/// while `placements` may reach only this much of it
+/// (`tools/router-layers.toml`).
+pub(crate) fn running_on(core: &Core, replica: ReplicaId) -> bool {
+    core.turns
+        .values()
+        .any(|entry| matches!(&entry.state, TurnState::Running { replica: at, .. } if *at == replica))
+}
+
 /// S1's exception path's graceful ends (P1, `serve/router.py` L1515-1519): every
 /// replica of the failed target whose weights did load gets an `Unload` op of its
 /// own - bounded by its deadline - and the swap goes [`SwapPhase::Failing`], which

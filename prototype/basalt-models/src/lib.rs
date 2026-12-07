@@ -1,5 +1,5 @@
 //! `basalt-models`: the byte tokenizer and the chat template renderer, byte-identical to the
-//! Python reference in `~/dev/basalt-builds/basalt-slots-live`.
+//! Python reference in Basalt, tree basalt-slots-live.
 
 pub mod byte_tokenizer;
 pub mod chat_template;

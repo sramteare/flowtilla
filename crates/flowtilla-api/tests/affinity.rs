@@ -1,5 +1,5 @@
 //! Port of the session-header half of `serve/tests/test_parallel.py` class
-//! `ParallelService` (`~/dev/basalt-builds/basalt-card-choice/serve`): which
+//! `ParallelService` (Basalt's `serve/`, tree basalt-card-choice): which
 //! session a request belongs to, as the pure `session_key` (the header reading
 //! of `serve/handler.py::_session_id`, L166-L182). The slot a session lands in
 //! is the engine's choice, not the API's, so the tests ask only for the key.

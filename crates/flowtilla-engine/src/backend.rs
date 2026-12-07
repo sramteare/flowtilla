@@ -349,7 +349,7 @@ pub struct SlotRow {
 /// `None` where the engine reports none.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Metrics {
-    /// The prompt tokens served since the engine came up.
+    /// The prompt tokens read since the engine came up, cache hits excluded.
     pub prompt_tokens_total: u64,
     /// The reply tokens generated since the engine came up.
     pub generated_tokens_total: u64,
@@ -599,6 +599,12 @@ pub trait Backend: Send + Sync + 'static {
     /// Resolves once, when the engine's process is gone: the pid, the
     /// generation it was started under, and the death note. A restart makes a
     /// later call wait for the next process.
+    ///
+    /// It resolves with the next process exit not yet reported: an `Exit` this
+    /// backend already returned is never returned again. The router arms this
+    /// watcher when it opens a `Load`, before `start` runs, so a watcher armed
+    /// before a start waits for that start's process. Returning the previous
+    /// process's `Exit` at once would hide the new process's crash.
     ///
     /// Python: the worker's wait on the child and `death_note()`
     /// (`serve/engine/process.py`): a process that ended on its own is

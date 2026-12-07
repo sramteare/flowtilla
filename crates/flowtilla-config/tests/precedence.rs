@@ -1,5 +1,5 @@
 //! Port of `serve/tests/test_config.py` class `Precedence`
-//! (`~/dev/basalt-builds/basalt-card-choice/serve`): the command line wins
+//! (Basalt's `serve/`, tree basalt-card-choice): the command line wins
 //! over the config file, for every model.
 
 #![allow(clippy::doc_markdown, clippy::expect_used, clippy::unwrap_used)]

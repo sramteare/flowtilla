@@ -1,5 +1,5 @@
 //! Port of `serve/tests/test_config.py` classes `ConfigFile` and `ApiKey`
-//! (`~/dev/basalt-builds/basalt-card-choice/serve`).
+//! (Basalt's `serve/`, tree basalt-card-choice).
 
 // The Python doc tags below name Python identifiers (doc_markdown), and the
 // JSON fixtures are passed by value into the helpers.

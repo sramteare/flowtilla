@@ -81,7 +81,7 @@
 #                        [--self-test]
 #
 #   --builds DIR   reference builds root (default $PARITY_BUILDS or
-#                  ~/dev/basalt-builds; holds basalt-<tree>/serve/tests)
+#                  a directory of Basalt checkouts; holds basalt-<tree>/serve/tests)
 #   --repo DIR     the Rust workspace root (default the repo of this script)
 #   --out DIR      where router.csv and summary.md go (default <repo>/docs/parity)
 #   --trees "a b"  tree names under basalt-<name> (default the three §1a trees)

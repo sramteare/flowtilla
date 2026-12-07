@@ -1,5 +1,5 @@
 //! Port of the HTTP refusals `serve/handler.py` answers with
-//! (`~/dev/basalt-builds/basalt-card-choice/serve`): every variant of the
+//! (Basalt's `serve/`, tree basalt-card-choice): every variant of the
 //! router's `Outcome` and of the engine's `EngineError` mapped to the status
 //! and the body text the Python sends. One table row per variant.
 
