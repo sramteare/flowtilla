@@ -1,8 +1,11 @@
 //! The grant half of the worker pass, split out of `schedule` (task M-B2 item
 //! 5): the turn a `Join` takes (T1), the refusal at join (T2 steps 1-2), the
-//! admission that decides a turn goes now or waits (T3), and the grant itself -
+//! admission that decides a turn goes now or waits (T3, and T4 with
+//! `co-resident` on, which [`super::coresident`] reads), and the grant itself -
 //! a turn runs on its model's first resident engine and the running totals take
-//! it (T7), a whole batch of a current model's queued turns going at once (T8).
+//! it (T7), a whole batch of a current model's queued turns going at once (T8),
+//! and with `co-resident` on the batch of the residents' turns a pass serves
+//! (T9).
 //!
 //! The swap the queue head opens when its model is not current (S2) and the
 //! failure of a batch (F4) are [`super::swap`] and [`super::fail`]; the worker
@@ -15,6 +18,7 @@ use crate::core::transitions::replica_generation;
 use crate::core::types::{
     Effect, Generation, Join, ModelId, Outcome, ReplicaId, ReplicaState, Reply, Turn, TurnId, TurnKind, TurnState,
 };
+use crate::schedule::coresident;
 
 /// The turn a `Join` takes (T1): its model, what it is for and whether it
 /// counts, in the state the rule puts it.
@@ -40,15 +44,17 @@ pub(crate) fn refused(core: &mut Core, join: &Join, error: Outcome) -> Vec<Effec
     vec![Effect::Reply(Reply::Failed { turn: join.turn, error })]
 }
 
-/// Whether a new turn for `model` goes now instead of waiting (T3).
+/// Whether a new turn for `model` goes now instead of waiting (T3, T4).
 ///
-/// Rule T3: granted at once iff its model is current, no swap is under way,
-/// nothing is being unloaded and the queue is empty - any queued turn of any
-/// model makes every arrival queue behind it. Rule T4 (co-resident on) is task
-/// 5c's; until then a co-resident core queues every arrival, the safe side.
+/// Rule T3 (co-resident off): granted at once iff its model is current, no swap
+/// is under way, nothing is being unloaded and the queue is empty - any queued
+/// turn of any model makes every arrival queue behind it. Rule T4 (co-resident
+/// on) is [`super::coresident::admit_co`]'s: the model's own older turns go
+/// first, and then [`super::coresident::may_grant`] decides against the models
+/// queued before it.
 pub(crate) fn admit(core: &Core, model: ModelId) -> bool {
     if core.config.co_resident {
-        return false;
+        return coresident::admit_co(core, model);
     }
     core.current == Some(model) && core.swap.is_none() && core.unloading.is_none() && core.queue.is_empty()
 }
@@ -124,4 +130,45 @@ pub(crate) fn grant_batch(core: &mut Core, model: ModelId, now: Instant, effects
         granted += 1;
     }
     granted
+}
+
+/// Every queued turn of a resident that [`super::coresident::may_grant`] lets
+/// through goes, in queue order (T9): a turn of a model that is not loaded waits
+/// behind the models queued before it, and a resident's turn waits behind a model
+/// queued before it whose cards it shares.
+///
+/// Rule T9, `docs/design-rules-scheduling.md` §1. Used with `co-resident` on at
+/// the top of every worker pass (T13 step 2) and after a successful load (T13
+/// step 9, which the pass runs once the swap's record is gone), so the turns that
+/// made a model load and the residents' own turns both go on that wake.
+///
+/// Tests: `CoResident::test_a_turn_held_behind_a_waiting_model_is_not_granted_by_a_load_beside`,
+/// `CoResident::test_a_held_turn_goes_once_the_model_blocking_it_leaves_the_queue`,
+/// `CoResident::test_a_new_turn_does_not_pass_the_one_already_queued_for_its_model`.
+pub(crate) fn admit_residents(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) {
+    // A copy of the queue: a grant takes its turn out of it while the walk goes
+    // on, and the walk is over models queued before it, not over the queue itself.
+    let queued: Vec<TurnId> = core.queue.iter().copied().collect();
+    let mut waiting: Vec<ModelId> = Vec::new();
+    for turn in queued {
+        let Some(model) = core.turns.get(&turn).map(|entry| entry.model) else {
+            continue;
+        };
+        if !core.residents.contains(&model) {
+            if !waiting.contains(&model) {
+                waiting.push(model);
+            }
+            continue;
+        }
+        if !coresident::may_grant(core, model, &waiting) {
+            continue;
+        }
+        // A turn whose model has no resident engine stays queued and is passed
+        // over, as in `grant_batch`: the pass ends in a wait instead of spinning.
+        let Some(effect) = grant(core, turn, now) else {
+            continue;
+        };
+        core.queue.retain(|kept| *kept != turn);
+        effects.push(effect);
+    }
 }

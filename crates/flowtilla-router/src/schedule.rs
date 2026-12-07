@@ -16,18 +16,24 @@
 //! idle sleep), but the wake is the sleep module's (task 11b): the worker's beat
 //! finds the asleep head and starts `OpKind::WakeFromSleep` (`crate::sleep`),
 //! so the pass here makes no decision for an asleep head beyond waiting for it.
-//! The co-resident admission (T4, T5), the pool's replica choice (P2) and the
-//! failed-load batch (F4) belong to tasks 5c–5e and are stubbed below.
+//! Task 5c owns the co-resident half of the pass: the admission rule with the
+//! option on (T4, T5), the batch of the residents' turns a pass serves (T9), the
+//! worker pass's own co-resident steps (T13 steps 5-6) and the model that loads
+//! beside the residents (T14) - all of which [`coresident`] reads and this root
+//! decides with. The pool's replica choice (P2) and the failed-load batch (F4)
+//! belong to tasks 5d-5e and are stubbed below.
 //!
 //! The file grew past the 400-line mark, so it is split by concern (task M-B2
 //! item 5, a move only - no behaviour changed): this root keeps the entry points
 //! `crate::core::dispatch` calls and the worker pass that decides between them;
-//! [`grant`] holds the turn and the grant rule (T1-T8), [`swap`] the swap's
-//! phases (S1, S2) and the state an op carries, and [`fail`] the failure of a
-//! swap op and of a batch (S1's exception path, F4). A submodule reaches the
-//! core, the bounds and its siblings, and never back up into this root, so the
-//! module graph stays acyclic.
+//! [`grant`] holds the turn and the grant rule (T1-T9), [`coresident`] the
+//! co-resident reads - the admission (T4-T6), the olds (S5) and the load beside
+//! (T14) - [`swap`] the swap's phases (S1, S2) and the state an op carries, and
+//! [`fail`] the failure of a swap op and of a batch (S1's exception path, F4). A
+//! submodule reaches the core, the bounds and its siblings, and never back up
+//! into this root, so the module graph stays acyclic.
 
+mod coresident;
 mod fail;
 mod grant;
 mod swap;
@@ -42,8 +48,9 @@ use crate::core::types::{
     TurnState, Unload,
 };
 
+use coresident::{load_beside, olds, waiting_before};
 use fail::{fail_batch, fail_swap};
-use grant::{admit, grant, grant_batch, refused, turn_of};
+use grant::{admit, admit_residents, grant, grant_batch, refused, turn_of};
 use swap::{ended_old, load_answered, start_swap};
 
 /// The message the Python raises for a turn refused during a stop (T2 step 1,
@@ -374,23 +381,45 @@ pub fn pass(core: &mut Core, now: Instant) -> Vec<Effect> {
     schedule(core, now)
 }
 
-/// One worker pass (rule T13), the co-resident OFF half: the head of the queue
-/// alone decides (S4), the current model's turns go as a batch (T8), and with
-/// nothing running the swap to the head starts (T13 steps 7 and 8).
+/// One worker pass (rule T13): the head of the queue alone decides (S4), and
+/// with `co-resident` off the current model's turns go as a batch (T8) and with
+/// nothing running the swap to the head starts (T13 steps 7 and 8). With
+/// `co-resident` on the residents' turns go first (T13 step 2, T9) and a head
+/// that is not a resident decides between a swap, a load beside (T14) and the
+/// wait (T13 steps 5-6, [`coresident`]).
 ///
-/// A pass makes no decision while a swap is in flight or a model is being
-/// unloaded (the rules' preamble: only `join`'s admit and `leave` act until the
-/// `OpDone`), and it leaves the core armed so a non-empty queue always has a
-/// worker to decide it (invariant I7).
+/// A pass makes no decision while a swap is in flight, and none at all about a
+/// new head while a model is being unloaded (the rules' preamble: only `join`'s
+/// admit and `leave` act until the `OpDone`) - with `co-resident` on the one
+/// exception is T13 step 2, whose `may_grant` (T5) holds back only the model
+/// being unloaded itself. The pass leaves the core armed so a non-empty queue
+/// always has a worker to decide it (invariant I7).
 fn schedule(core: &mut Core, now: Instant) -> Vec<Effect> {
     let mut effects = Vec::new();
     loop {
-        if core.stopping || core.swap.is_some() || core.unloading.is_some() {
+        if core.stopping || core.swap.is_some() {
+            break;
+        }
+        if core.config.co_resident {
+            // T13 step 2: whatever the residents can be granted goes before the
+            // pass decides to wait or to load, and before the unload check, which
+            // holds only the model being unloaded back (T5).
+            admit_residents(core, now, &mut effects);
+        }
+        if core.unloading.is_some() {
+            // T13 step 4: a model being unloaded holds the pass until its op ends.
             break;
         }
         let Some(head) = head_model(core) else {
+            // T13 step 4: nothing is queued, so there is nothing to decide.
             break;
         };
+        if core.config.co_resident {
+            if !co_resident(core, head, now, &mut effects) {
+                break;
+            }
+            continue;
+        }
         if core.current == Some(head) {
             if grant_batch(core, head, now, &mut effects) == 0 {
                 break;
@@ -412,6 +441,51 @@ fn schedule(core: &mut Core, now: Instant) -> Vec<Effect> {
     }
     beat(core, now);
     effects
+}
+
+/// The co-resident half of the worker pass (T13 steps 5 and 6) for a head that
+/// is not a resident: `true` is "decide again", because a batch was refused and
+/// the next head decides, and `false` is the wait.
+///
+/// Rule T13 steps 5-6, `docs/design-rules-scheduling.md` §1. Step 5b - a head
+/// parked on a card the router may not use, whose parked copy ends outside the
+/// core - is task 11a's: `_end_held_parked` takes the park lock and there is no
+/// event or effect for it yet, so a parked head is placed and swapped like any
+/// other until then.
+fn co_resident(core: &mut Core, head: ModelId, now: Instant, effects: &mut Vec<Effect>) -> bool {
+    // T13 step 6: a resident head's turns were just considered by step 2, so the
+    // pass waits for one of them to end.
+    if core.residents.contains(&head) {
+        return false;
+    }
+    // T13 step 5a (R1.10 / F6): every card the head could use is one the router
+    // may not use, so its batch is refused at once with GpuBusy instead of
+    // starting a swap that cannot load.
+    if let Some(message) = choice::nowhere(core, head) {
+        effects.extend(fail_batch(core, head, &Outcome::GpuBusy { message }));
+        return true;
+    }
+    // T13 step 5c: the head is placed before anything reads its cards (R1.8), and
+    // the olds are S5's list - every non-hold resident that conflicts with it.
+    effects.extend(choice::place(core, head, &waiting_before(core, head)));
+    let olds = olds(core, head);
+    // T13 step 5d: with no old running the swap starts, and the olds may be
+    // empty, which is a load beside the residents (T14).
+    if !olds
+        .iter()
+        .any(|old| core.running_by.get(old).copied().unwrap_or(0) > 0)
+    {
+        start_swap(core, head, now, effects);
+        return false;
+    }
+    // T13 step 5e: an old has a running turn, so the pass looks for a model that
+    // can load beside the residents instead and the head keeps its place in the
+    // queue; with none, it waits for the reply that ends the old.
+    let Some(beside) = load_beside(core) else {
+        return false;
+    };
+    start_swap(core, beside, now, effects);
+    false
 }
 
 /// The model of the queue's head, which alone decides the next move (T13 step

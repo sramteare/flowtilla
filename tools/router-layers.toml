@@ -45,15 +45,19 @@ driver = ["core"]
 # feature modules reach the core and the bounds, and not each other yet.
 # `schedule` split into submodules (task M-B2 item 5, the file grew past 400
 # lines): the root keeps the entry points `crate::core::dispatch` calls and the
-# worker pass, `grant` the turn and the grant rule (T1-T8), `swap` the swap's
-# phases (S1, S2) and the state an op carries, `fail` the failure of a swap op
-# and of a batch. A submodule reaches the core, the bounds and the guard it needs
-# and never back up into the root, so the graph stays acyclic. Task M-B1 item 4's
-# choice/RAM edges into the swap now sit in `schedule::swap` (`choice::place`,
-# `ram::on_load_measured`); the root keeps `choice::nowhere` and `end_choice`.
+# worker pass, `grant` the turn and the grant rule (T1-T9), `coresident` the
+# co-resident reads (T4-T6, T14, S5), `swap` the swap's phases (S1, S2) and the
+# state an op carries, `fail` the failure of a swap op and of a batch. A submodule
+# reaches the core, the bounds and the guard it needs and never back up into the
+# root, so the graph stays acyclic. `coresident` is a leaf over `core` and
+# `choice`, which is what lets `grant` and `swap` read it without a cycle. Task
+# M-B1 item 4's choice/RAM edges into the swap now sit in `schedule::swap`
+# (`choice::place`, `ram::on_load_measured`); the root keeps `choice::nowhere`
+# and `end_choice`.
 schedule = ["core", "bounds", "choice", "schedule"]
-"schedule::grant" = ["core"]
-"schedule::swap" = ["core", "bounds", "choice", "ram"]
+"schedule::grant" = ["core", "schedule::coresident"]
+"schedule::coresident" = ["core", "choice"]
+"schedule::swap" = ["core", "bounds", "choice", "ram", "schedule::coresident"]
 "schedule::fail" = ["core", "choice"]
 choice = ["core", "bounds"]
 placements = ["core", "bounds"]
