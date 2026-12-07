@@ -37,21 +37,23 @@ mod coresident;
 mod fail;
 mod grant;
 mod swap;
+mod vram;
 
 use std::time::Instant;
 
 use crate::bounds::{HOLD_BEAT_S, QUEUE_DEADLINE, TOMBSTONE_TTL};
 use crate::choice;
 use crate::core::state::{Core, Tombstone};
+use crate::core::transitions::replica_pid;
 use crate::core::types::{
-    Effect, Generation, Join, ModelId, OpId, OpKind, OpResult, Outcome, Preload, ReplicaId, Reply, TurnId, TurnKind,
-    TurnState, Unload,
+    Effect, Generation, HoldId, HoldState, Join, ModelId, OpId, OpKind, OpResult, Outcome, Preload, ReplicaId, Reply,
+    TurnId, TurnKind, TurnState, Unload,
 };
 
 use coresident::{load_beside, olds, waiting_before};
-use fail::{fail_batch, fail_swap};
+use fail::{fail_batch, fail_head, fail_swap, worker_error};
 use grant::{admit, admit_residents, grant, grant_batch, refused, turn_of};
-use swap::{ended_old, load_answered, start_swap};
+use swap::{ended_old, load_answered, open_unload, restart_load, start_swap};
 
 /// The message the Python raises for a turn refused during a stop (T2 step 1,
 /// F11): `EngineDied("the server is stopping")`, `serve/router.py` L709-710.
@@ -256,30 +258,175 @@ pub fn on_preload(core: &mut Core, _preload: Preload, _now: Instant) -> Vec<Effe
 /// An unload, idle or not (rules F10, P3): the busy checks, then one op per
 /// replica.
 ///
-/// Owned by task 5d for a pool and task 5a for a single model (`docs/plan.md`
-/// §6).
-pub fn on_unload(_core: &mut Core, _unload: Unload, _now: Instant) -> Vec<Effect> {
-    // R1.9: end_choice here (task 5e) - an unload of a claimed resident drops its
-    // pick in its finally (`serve/router.py` L867), and the idle unload of a pool
-    // replica the same.
-    // owned by tasks 5a and 5d (plan §6)
-    Vec::new()
+/// Rule F10, `docs/design-rules-scheduling.md` §4 (`Router.unload`,
+/// `serve/router.py` L837-884). Under the Python's lock the resident's engine is
+/// ended inline and the answer is the string it returns; the Core is pure, so the
+/// claim goes out with the `OpDone` that answers it
+/// ([`swap::ended_old`], which clears the claim, ends the pick and answers the
+/// command). A model that is not resident and is parked is evicted without waking
+/// (`crate::park::evict::unload_parked`, R3.4), and the idle bound is measured from
+/// the last request the grant stamped or the start the command carries (F10's
+/// `last_request_at or started_at`).
+///
+/// A pool's replicas one at a time (P3) are task 5d's: this answers the one
+/// replica the command names, or the model's primary.
+pub fn on_unload(core: &mut Core, unload: Unload, now: Instant) -> Vec<Effect> {
+    let model = unload.model;
+    let busy = || {
+        vec![Effect::Reply(Reply::Unloaded {
+            model,
+            result: OpResult::Busy,
+        })]
+    };
+    // F10's busy checks, in the Python's order: a swap under way that claims it -
+    // its target, one of its olds, or the model `current` names while one is under
+    // way, all three inside `self.swap is not None` (`serve/router.py` L849-851) -
+    // another model being unloaded, a turn of it queued, or a request running on it.
+    if let Some(swap) = core.swap.as_ref() {
+        if swap.target == model || swap.olds.contains(&model) || core.current == Some(model) {
+            return busy();
+        }
+    }
+    if core.unloading.is_some() {
+        return busy();
+    }
+    if core
+        .queue
+        .iter()
+        .any(|turn| core.turns.get(turn).is_some_and(|entry| entry.model == model))
+    {
+        return busy();
+    }
+    // The idle bound: `last_request_at or started_at`, and a model that served
+    // inside it is busy (F10, `Service.unload` L956-989).
+    let last = core
+        .models
+        .get(&model)
+        .and_then(|entry| entry.last_request_at)
+        .or(unload.started_at);
+    if let (Some(bound), Some(last)) = (unload.idle_for, last) {
+        if now.saturating_duration_since(last) < bound {
+            return busy();
+        }
+    }
+    if core.residents.contains(&model) {
+        if core.running_by.get(&model).copied().unwrap_or(0) > 0 {
+            return busy();
+        }
+        // F10: the model is claimed, and its pick ends with the claim - the next
+        // load picks a placement again (R1.9's `finally`, `serve/router.py` L867).
+        core.unloading = Some(model);
+        choice::end_choice(core, model);
+        let replica = match unload.replica {
+            Some(replica) => Some(replica),
+            None => core
+                .models
+                .get(&model)
+                .and_then(|entry| entry.replicas.first().copied()),
+        };
+        let Some(replica) = replica else {
+            // Nothing to end: the model is claimed with no engine, which is the
+            // Python's "not loaded".
+            core.unloading = None;
+            return vec![Effect::Reply(Reply::Unloaded {
+                model,
+                result: OpResult::NotLoaded,
+            })];
+        };
+        return open_unload(core, replica, model, now);
+    }
+    // Not resident: the parked half (R3.4, F10), which evicts without waking.
+    let mut effects = Vec::new();
+    let answer = crate::park::evict::unload_parked(core, model, unload.idle_for, now, &mut effects);
+    match answer {
+        Some(crate::park::evict::Unload::Unloaded) => {
+            effects.push(Effect::Reply(Reply::Unloaded {
+                model,
+                result: OpResult::Done,
+            }));
+        }
+        Some(crate::park::evict::Unload::Busy) => effects.push(Effect::Reply(Reply::Unloaded {
+            model,
+            result: OpResult::Busy,
+        })),
+        // Not parked either, and nothing claimed it: "not loaded" (F10's last arm).
+        None | Some(crate::park::evict::Unload::NotLoaded) => {
+            effects.push(Effect::Reply(Reply::Unloaded {
+                model,
+                result: OpResult::NotLoaded,
+            }));
+        }
+    }
+    effects
 }
 
 /// The server is stopping (rule F11): every hold is released, every queued turn
 /// fails with the stopping error and every pick goes.
 ///
-/// Owned by task 5e (`docs/plan.md` §6).
-pub fn on_stop(core: &mut Core, _now: Instant) -> Vec<Effect> {
+/// Rule F11, `docs/design-rules-scheduling.md` §4 (`Router.stop`,
+/// `serve/router.py` L756-786). The engines are the actor's to end, so the last
+/// step is one [`Effect::Kill`] per replica in [`crate::park::evict::stop_order`]:
+/// the loaded models first, so a parked copy gets its VRAM back to exit. Running
+/// requests are not failed here - the engine's end answers them (task 12b), and a
+/// reply that already reached its cap keeps `finish_reason: length` (task 6).
+pub fn on_stop(core: &mut Core, now: Instant) -> Vec<Effect> {
+    let mut effects = Vec::new();
+    core.stopping = true;
+    // F11: a hold still booked or draining leaves with the server, so the books do
+    // not disagree once the shutdown is done (R2.1: the terminal move takes the
+    // turn, `residents` and the cards with it).
+    let holds: Vec<HoldId> = core.holds.keys().copied().collect();
+    for hold in holds {
+        let _ = crate::holds::hold_to(core, hold, HoldState::Released, None, &mut effects);
+    }
+    // F11: every queued turn fails with the stopping error and the queue is cleared.
+    let stopping = Outcome::EngineDied {
+        message: STOPPING.to_string(),
+    };
+    let queued: Vec<TurnId> = core.queue.iter().copied().collect();
+    core.queue.clear();
+    for turn in queued {
+        if let Some(entry) = core.turns.get_mut(&turn) {
+            entry.state = TurnState::Failed;
+            entry.error = Some(stopping.clone());
+        }
+        effects.push(Effect::Reply(Reply::Failed {
+            turn,
+            error: stopping.clone(),
+        }));
+    }
     // F11 / R1.9: a stop drops every pick - the queued turns are over, so no
     // choice may outlive them (`serve/router.py` L767-768).
     let picks: Vec<ModelId> = core.choice.keys().copied().collect();
     for model in picks {
         choice::end_choice(core, model);
     }
-    // owned by task 5e (plan §6): the holds released, the queued turns failed, the
-    // queue cleared and the engines stopped
-    Vec::new()
+    // F11: the engines stop, the loaded ones first (`serve/router.py` L775-783).
+    for replica in crate::park::evict::stop_order(core) {
+        // A parked engine's process is not in its state (R1.2 keeps the tree while
+        // the process is alive, `Parked` included), so the books are read after the
+        // state: the stop ends every engine it can name, parked ones last.
+        let pid = core
+            .replicas
+            .get(&replica)
+            .and_then(|entry| replica_pid(&entry.state))
+            .or_else(|| core.pids.get(&replica).and_then(|tree| tree.first().copied()));
+        if let Some(pid) = pid {
+            effects.push(Effect::Kill { pid });
+        }
+    }
+    let _ = now;
+    effects
+}
+
+/// The worker's error guard (rule F5): see [`fail::worker_error`].
+///
+/// Rule F5, `docs/design-rules-scheduling.md` §4. The Core is total, so no pass of
+/// its own raises; this is the decision the actor runs when an effect task reports
+/// a panic (`docs/design.md` §3.3), and it is what keeps one bad pass from taking
+/// the router down with it.
+pub fn on_worker_error(core: &mut Core, head: Option<ModelId>, error: &Outcome, now: Instant) -> Vec<Effect> {
+    worker_error(core, head, error, now)
 }
 
 /// An effect task finished (design.md §4.1). The op table's kind picks the
@@ -302,34 +449,75 @@ pub fn on_op_done(core: &mut Core, op: OpId, result: &Result<OpResult, Outcome>,
     };
     // S1's exception path: an op of the swap under way that failed takes the
     // swap with it, and the swap keeps the error so F1 can fail the batch with
-    // it once the cleanup is done (task 5e). An op that ran out its deadline
-    // arrives here the same way - `crate::core::dispatch`'s sweep delivers it as
-    // a failed `OpDone` - which is what keeps a swap from being left pointing at
-    // a target that is no longer standing (the invariant `SwapTargetUnknown`).
+    // it once the cleanup is done. An op that ran out its deadline arrives here
+    // the same way - `crate::core::dispatch`'s sweep delivers it as a failed
+    // `OpDone` - which is what keeps a swap from being left pointing at a target
+    // that is no longer standing (the invariant `SwapTargetUnknown`).
     if let Err(error) = result {
-        fail_swap(core, record.target, error);
-        // R1.9 (the worker's exception guard, `serve/router.py` L1431): a swap
-        // that failed ends the *target's* pick - it did not load, so the next try
-        // picks again. An old keeps its own: one whose engine ended has no turns
-        // left to answer and `leave` took its pick, and one still standing is
-        // still a resident.
-        if let Some(target) = core.swap.as_ref().map(|swap| swap.target) {
-            choice::end_choice(core, target);
+        // The load path's restart (task 12d's, landed by 5e;
+        // `ProcessEngine.restart`, `serve/engine/process.py` L713-740): a start
+        // that exited before its READY line is tried again inside `RESTART_TRIES`
+        // and `RESTART_WINDOW_S`, and only once the tries are used up is the
+        // failure F1's.
+        // Only a start that ended with the engine gone is retried:
+        // `ProcessEngine.restart` retries `EngineStartError` and re-raises every
+        // other error (`serve/engine/process.py` L726-733), and the actor reports a
+        // start failure as [`Outcome::EngineDied`] while a stuck or overran engine
+        // is an [`Outcome::EngineStuck`].
+        if record.kind == OpKind::Load && matches!(error, Outcome::EngineDied { .. }) {
+            if let Some(effects) = restart_load(core, op, record.target, error, now) {
+                return effects;
+            }
         }
+        let theirs = fail_swap(core, record.target, error);
+        let mut effects = Vec::new();
+        answered(core, op, record.target, result, now, &mut effects);
+        if theirs {
+            // F1: the swap failed, so its transaction runs and the record goes -
+            // the head's pick ends, the error stands on it and its batch is failed
+            // once. The old that could not end stays `current` and resident, which
+            // is what `ended_old` left it as. The op goes with the swap: nothing is
+            // waiting on it any more, and leaving it would let the deadline sweep
+            // deliver a second failure to a swap that is gone.
+            if record.kind == OpKind::Load {
+                // The load that failed never came up: nothing runs on it and
+                // nothing is in flight (design.md §4.1). Its op goes with the swap,
+                // and leaving the state carrying it would be the invariant
+                // `OpDeadlineMissing`.
+                core.ops.remove(&op);
+                if let Some(entry) = core.replicas.get_mut(&record.target) {
+                    entry.state = crate::core::types::ReplicaState::Cold;
+                }
+            }
+            if let Some(target) = core.swap.as_ref().map(|swap| swap.target) {
+                fail_head(core, target, error, &mut effects);
+            }
+            core.swap = None;
+        }
+        return effects;
     }
     let mut effects = Vec::new();
-    match record.kind {
-        // S1 step 5: an old's engine ending moves the swap on to its next old,
-        // or to the load.
-        OpKind::Unload => ended_old(core, op, record.target, result, now, &mut effects),
-        // S1 step 7 and T13 step 9: the new model's load.
-        OpKind::Load => load_answered(core, op, record.target, result, now, &mut effects),
-        // A park, an evict, a wake, a sleep and a wake from sleep belong to
-        // `park` and `sleep`; `crate::core::dispatch` routes those kinds there
-        // and never here.
-        OpKind::Park | OpKind::Evict | OpKind::Wake | OpKind::Sleep | OpKind::WakeFromSleep => {}
-    }
+    answered(core, op, record.target, result, now, &mut effects);
     effects
+}
+
+/// An op of the swap under way answered, well or not: the op's kind picks its
+/// owner, as [`Core::handle`] does for the whole event. A `Load` is S1 step 7 and
+/// T13 step 9, an `Unload` is S1 step 5, and the kinds `park` and `sleep` own never
+/// reach here (`crate::core::dispatch` routes them there).
+fn answered(
+    core: &mut Core,
+    op: OpId,
+    replica: ReplicaId,
+    result: &Result<OpResult, Outcome>,
+    now: Instant,
+    effects: &mut Vec<Effect>,
+) {
+    match core.ops.get(&op).map(|record| record.kind) {
+        Some(OpKind::Unload) => ended_old(core, op, replica, result, now, effects),
+        Some(OpKind::Load) => load_answered(core, op, replica, result, now, effects),
+        Some(OpKind::Park | OpKind::Evict | OpKind::Wake | OpKind::Sleep | OpKind::WakeFromSleep) | None => {}
+    }
 }
 
 /// A request ended and the engine released it (rule T11): the turn leaves, but
@@ -396,6 +584,13 @@ pub fn pass(core: &mut Core, now: Instant) -> Vec<Effect> {
 /// always has a worker to decide it (invariant I7).
 fn schedule(core: &mut Core, now: Instant) -> Vec<Effect> {
     let mut effects = Vec::new();
+    // S1 steps 5-7's end, run once per event and on either path (rule S1): an old
+    // of the swap under way is out - its engine ended and it left `residents`
+    // ([`swap::ended_old`]), or it is parked in the books
+    // (`crate::park::old::books`) - and the swap moves on. One function owns it
+    // ([`swap::hand_back`]) so the park path needs no copy of it and no
+    // `park -> schedule` edge (`tools/router-layers.toml`).
+    swap::hand_back(core, now, &mut effects);
     loop {
         if core.stopping || core.swap.is_some() {
             break;
@@ -506,6 +701,11 @@ fn head_model(core: &Core) -> Option<ModelId> {
 /// ([`QUEUE_GAVE_UP`]). A turn that gave up is spent: it leaves the queue and is
 /// recorded failed once, as a refusal of a batch that cannot start is (F4).
 pub fn on_tick(core: &mut Core, now: Instant) -> Vec<Effect> {
+    let mut effects = Vec::new();
+    // The load path's bounded wait for free VRAM (`--min-free-vram-mib`,
+    // `serve/service.py` L485-496): the `Tick` is what re-reads the machine and
+    // what passes the time between the restart tries.
+    vram::on_tick(core, now, &mut effects);
     let expired: Vec<TurnId> = core
         .queue
         .iter()
@@ -515,7 +715,6 @@ pub fn on_tick(core: &mut Core, now: Instant) -> Vec<Effect> {
             None => false,
         })
         .collect();
-    let mut effects = Vec::new();
     for turn in expired {
         core.queue.retain(|kept| *kept != turn);
         let error = Outcome::GpuBusy {

@@ -54,7 +54,12 @@ driver = ["core"]
 # M-B1 item 4's choice/RAM edges into the swap now sit in `schedule::swap`
 # (`choice::place`, `ram::on_load_measured`); the root keeps `choice::nowhere`
 # and `end_choice`.
-schedule = ["core", "bounds", "choice", "schedule"]
+# Task 5e added two edges to the root: `park` for the unload's parked half
+# (`park::evict::unload_parked`, `park::evict::stop_order`) and `holds` for the one
+# setter of a hold's state (`holds::hold_to`), which F1's failed hold, F5's failed
+# head and F11's shutdown all go through. Neither reaches back into `schedule`, so
+# the graph stays a tree.
+schedule = ["core", "bounds", "choice", "holds", "park", "schedule"]
 "schedule::grant" = ["core", "schedule::coresident"]
 "schedule::coresident" = ["core", "choice"]
 "schedule::swap" = [
@@ -64,8 +69,15 @@ schedule = ["core", "bounds", "choice", "schedule"]
   "park",
   "ram",
   "schedule::coresident",
+  "schedule::vram",
 ]
-"schedule::fail" = ["core", "choice"]
+# `fail` reaches `holds` for R2.1's one setter: a failed hold (F1), a failed head
+# (F5) and a shutdown's release (F11) all move a hold through it.
+"schedule::fail" = ["core", "bounds", "choice", "holds"]
+# Task 5e's load path: the bounded wait for `min_free_vram_mib` and the restart
+# tries, which end in `fail`'s F1 transaction. It reaches the core, the bounds and
+# `choice` (`choice::free_vram`) and never `schedule`'s root.
+"schedule::vram" = ["core", "bounds", "choice", "schedule::fail"]
 choice = ["core", "bounds"]
 placements = ["core", "bounds"]
 holds = ["core", "bounds", "holds"]

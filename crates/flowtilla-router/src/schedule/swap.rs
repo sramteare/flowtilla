@@ -12,16 +12,17 @@
 
 use std::time::Instant;
 
-use crate::bounds::OP_DEADLINE;
+use crate::bounds::{OP_DEADLINE, RESTART_TRIES};
 use crate::choice;
 use crate::core::state::Core;
 use crate::core::transitions::{replica_carries_op, replica_generation, replica_op};
 use crate::core::types::{
     Effect, Generation, LoadKind, ModelId, Op, OpId, OpKind, OpResult, Outcome, PlacementId, ReplicaId, ReplicaState,
-    Swap, SwapPhase,
+    Reply, Swap, SwapPhase,
 };
 use crate::ram;
 use crate::schedule::coresident;
+use crate::schedule::vram;
 
 /// An old's `Unload` answered (S1 step 5, `serve/router.py` L1485-1488): the
 /// engine is down, the op leaves the table, the old leaves `residents` and
@@ -48,11 +49,13 @@ pub(crate) fn ended_old(
         // L1512-1518): a swap that failed before the target's wake returns the
         // target's parked replicas to the books, asleep, so the next turn wakes
         // them again.
-        if let Err(error) = result {
-            if let Some(target) = core.swap.as_ref().map(|swap| swap.target) {
-                crate::park::wake::return_claimed(core, target, now, effects);
-                let _ = error;
-            }
+        if let Some(target) = core.swap.as_ref().map(|swap| swap.target) {
+            crate::park::wake::return_claimed(core, target, now, effects);
+        }
+        // F10's finally runs whatever the engine said: a claimed unload is
+        // answered, so a handler waiting on the command is never left hanging.
+        if let Some(model) = core.replicas.get(&replica).map(|entry| entry.model) {
+            answer_unload(core, op, model, result, effects);
         }
         return;
     }
@@ -67,12 +70,131 @@ pub(crate) fn ended_old(
         return;
     };
     // T12 / S1 step 5: it is out now, and `current` is the last resident left.
-    let theirs = core.swap.as_ref().is_some_and(|swap| swap.olds.contains(&model));
     core.residents.retain(|kept| *kept != model);
     core.current = core.residents.last().copied();
-    if theirs {
-        advance_swap(core, now, effects);
+    // F10's finally: an unload the core claimed is answered here, and its claim is
+    // cleared whatever the engine said (`serve/router.py` L860-869). A swap's own
+    // move-on is [`hand_back`]'s, which the worker pass runs once per event on
+    // either path - the ending this function folds and the park in
+    // `crate::park::old`.
+    answer_unload(core, op, model, result, effects);
+}
+
+/// F10's end of an unload the core claimed (rule F10, `serve/router.py`
+/// L860-869's `finally`): the claim goes, the pick ends - the next load picks a
+/// placement again (R1.9) - and the command is answered with what the engine said.
+/// An ending that failed leaves the model where it was and answers the failure, so
+/// a handler waiting on the command is never left hanging.
+fn answer_unload(
+    core: &mut Core,
+    op: OpId,
+    model: ModelId,
+    result: &Result<OpResult, Outcome>,
+    effects: &mut Vec<Effect>,
+) {
+    if core.unloading != Some(model) {
+        return;
     }
+    core.unloading = None;
+    choice::end_choice(core, model);
+    match result {
+        Ok(OpResult::NotLoaded) => effects.push(Effect::Reply(Reply::Unloaded {
+            model,
+            result: OpResult::NotLoaded,
+        })),
+        Ok(OpResult::Done | OpResult::Already) => {
+            effects.push(Effect::Reply(Reply::Unloaded {
+                model,
+                result: OpResult::Done,
+            }));
+        }
+        Ok(
+            OpResult::Parked { .. }
+            | OpResult::Loaded { .. }
+            | OpResult::Busy
+            | OpResult::Unsupported
+            | OpResult::EndedAsleep { .. }
+            | OpResult::Refused(_),
+        ) => {}
+        Err(error) => {
+            core.ops.remove(&op);
+            effects.push(Effect::Reply(Reply::Error { error: error.clone() }));
+        }
+    }
+}
+
+/// Open the ending of a resident the core is unloading (rule F10): the op joins
+/// the table with its deadline, the replica moves to the state that carries it and
+/// the `StartOp` goes out with it. A replica whose state cannot carry an ending is
+/// answered "not loaded" at once and the claim is cleared.
+///
+/// The command's answer goes out in **this** event, ahead of the `StartOp`: the
+/// actor closes a turn-less command's channel when the event ends
+/// (`actor::core_task`'s `ReplyOwner::None` arm), and the Python's `svc.unload()`
+/// is synchronous where the Core's ending is an op. So the command is answered with
+/// the outcome it was accepted for and the engine's own answer folds into the books
+/// when it lands ([`answer_unload`]) - the way E1's sleep control answers `Asleep`
+/// before its transition runs (`crate::sleep::control`).
+pub(crate) fn open_unload(core: &mut Core, replica: ReplicaId, model: ModelId, now: Instant) -> Vec<Effect> {
+    let op = core.next_op();
+    open_op(core, replica, op, OpKind::Unload, now);
+    if !core.ops.contains_key(&op) {
+        core.unloading = None;
+        return vec![Effect::Reply(Reply::Unloaded {
+            model,
+            result: OpResult::NotLoaded,
+        })];
+    }
+    vec![
+        Effect::Reply(Reply::Unloaded {
+            model,
+            result: OpResult::Done,
+        }),
+        Effect::StartOp {
+            op,
+            replica,
+            kind: OpKind::Unload,
+            credit_mib: 0,
+        },
+    ]
+}
+
+/// S1 steps 5-7's end, the one owner of it (rule S1, `serve/router.py`
+/// L1485-1496): an old of the swap under way is out - its engine ended and it left
+/// `residents`, or it is parked - so it leaves `residents`, `current` becomes the
+/// last resident left, and the swap moves on to its next old, or with every old out
+/// the record's olds go clear, the phase flips to loading and the load the swap
+/// claimed at its opening starts.
+///
+/// The worker pass runs it once per event, which is what lets one function own it
+/// on both paths: [`ended_old`] leaves an old out of `residents` and
+/// `crate::park::old::books` leaves one `Parked`, and neither reaches into the
+/// other (`tools/router-layers.toml`: no `park -> schedule` edge).
+pub(crate) fn hand_back(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) {
+    let Some(old) = out_old(core) else {
+        return;
+    };
+    core.residents.retain(|kept| *kept != old);
+    core.current = core.residents.last().copied();
+    advance_swap(core, now, effects);
+}
+
+/// The swap's old that is out: one that is no longer a resident - its engine ended
+/// - or one whose engine is parked in the books (S1 step 5's end on the park path).
+fn out_old(core: &Core) -> Option<ModelId> {
+    core.swap.as_ref()?.olds.iter().copied().find(|old| {
+        !core.residents.contains(old)
+            || core
+                .models
+                .get(old)
+                .and_then(|entry| entry.replicas.first().copied())
+                .is_some_and(|replica| {
+                    matches!(
+                        core.replicas.get(&replica).map(|entry| &entry.state),
+                        Some(ReplicaState::Parked { .. })
+                    )
+                })
+    })
 }
 
 /// The swap moves on once an old is out (S1 steps 5-7): the next old still
@@ -94,7 +216,7 @@ fn advance_swap(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) {
         swap.olds = Vec::new();
         swap.phase = SwapPhase::Loading;
     }
-    start_loading(core, effects);
+    start_loading(core, now, effects);
 }
 
 /// The next old of the swap under way that is still resident and has an engine,
@@ -169,7 +291,7 @@ fn open_parking(core: &mut Core, replica: ReplicaId, now: Instant, effects: &mut
 /// `CacheEntryNotParked` will not have it both ways), so the figure the credit
 /// reads is gone by the time the effect goes out. Carrying it across the olds'
 /// phase needs a field on [`Swap`], which task 5b may not add.
-fn start_loading(core: &mut Core, effects: &mut Vec<Effect>) {
+fn start_loading(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) {
     let Some(target) = core.swap.as_ref().map(|swap| swap.target) else {
         return;
     };
@@ -187,12 +309,98 @@ fn start_loading(core: &mut Core, effects: &mut Vec<Effect>) {
     if let Some(swap) = core.swap.as_mut() {
         swap.op = Some(op);
     }
+    if kind == OpKind::Load && !vram::gate(core, target, replica, op, credit_mib, now, effects) {
+        return;
+    }
     effects.push(Effect::StartOp {
         op,
         replica,
         kind,
         credit_mib,
     });
+}
+
+/// The restart of a start that exited before its READY line (task 12d's, landed
+/// by 5e; `ProcessEngine.restart`, `serve/engine/process.py` L713-740, reached from
+/// `Service.ensure_loaded` L510-527): a try inside `RESTART_TRIES` and
+/// `RESTART_WINDOW_S` is taken again on a fresh op, the VRAM reserve the replica
+/// keeps is re-applied with it (`serve/service.py` L523-527), and once the tries are
+/// used up the failure is F1's and the batch goes with it.
+///
+/// `None` where there is no try left, or where the engine never had a process to
+/// retry on: `ProcessEngine.restart` re-raises when `self.proc is None` ("the
+/// program could not be started: a retry cannot help",
+/// `serve/engine/process.py` L723-725), and at Core level the tree a replica owns
+/// is `Core::pids` (rule R1.2: it is kept while the process is alive), so a replica
+/// no `Event::Spawned` ever named has nothing to retry.
+///
+/// `None` is the caller's to fail.
+pub(crate) fn restart_load(
+    core: &mut Core,
+    op: OpId,
+    replica: ReplicaId,
+    error: &Outcome,
+    now: Instant,
+) -> Option<Vec<Effect>> {
+    let model = core.replicas.get(&replica).map(|entry| entry.model)?;
+    if !core.pids.contains_key(&replica) {
+        return None;
+    }
+    let (tries, at) = vram::next_try(core, replica, now)?;
+    core.ops.remove(&op);
+    let state = core.replicas.get(&replica).map(|entry| entry.state.clone())?;
+    let generation = crate::core::transitions::replica_generation(&state).unwrap_or_else(|| core.next_generation());
+    let next = core.next_op();
+    if let Some(entry) = core.replicas.get_mut(&replica) {
+        entry.state = ReplicaState::Loading {
+            op: next,
+            placement: carried_placement(&state),
+            generation,
+            pid: None,
+            kind: LoadKind::Weights,
+        };
+    }
+    core.restarts.insert(replica, crate::core::state::Restart { tries, at });
+    let deadline = now + OP_DEADLINE;
+    core.ops.insert(
+        next,
+        Op {
+            target: replica,
+            kind: OpKind::Load,
+            deadline,
+        },
+    );
+    core.next_deadline = Some(core.next_deadline.map_or(deadline, |before| before.min(deadline)));
+    let name = core
+        .models
+        .get(&model)
+        .map_or_else(|| model.0.to_string(), |entry| entry.name.clone());
+    let mut effects = vec![
+        Effect::Log {
+            line: format!(
+                "{name} did not start ({error}); the engine did not start (try {tries} of                  {RESTART_TRIES}), retrying"
+            ),
+        },
+        Effect::StartOp {
+            op: next,
+            replica,
+            kind: OpKind::Load,
+            credit_mib: 0,
+        },
+    ];
+    // The reserve the replica keeps free is re-applied after the restart
+    // (`serve/service.py` L523-527); the engine's own `vram()` call is the actor's
+    // (`docs/design.md` §4.1: only the actor touches an engine), so the core keeps
+    // the figure and says it is being applied again.
+    if let Some(reserve) = core.vram_reserve.get(&replica) {
+        effects.push(Effect::Log {
+            line: format!("re-applying the {reserve} MiB VRAM reserve of {name}"),
+        });
+    }
+    if let Some(swap) = core.swap.as_mut() {
+        swap.op = Some(next);
+    }
+    Some(effects)
 }
 
 /// A `Load` op's answer (S1 step 7's end).
@@ -232,6 +440,13 @@ pub(crate) fn load_answered(
             }
             choice::round_up(core, model);
             choice::end_choice(core, model);
+            // F3 (`serve/router.py` L1410): the load succeeded, so the failure it
+            // carried is gone - the row says "loaded" again - and so is the boot
+            // error kept for the requests that waited for that start, and the
+            // replica's restart tries (task 12d's, landed by 5e).
+            core.errors.remove(&model);
+            core.boot_error.remove(&model);
+            core.restarts.remove(&replica);
             finish_swap(core, op, replica, model);
             effects.extend(measured);
         }
@@ -383,6 +598,16 @@ pub(crate) fn start_swap(core: &mut Core, head: ModelId, now: Instant, effects: 
         let op = core.next_op();
         let credit_mib = wake_credit(core, replica, kind);
         open_op(core, replica, op, kind, now);
+        // The load path's gate (`--min-free-vram-mib`): a start the free VRAM does
+        // not allow yet waits for it instead of going out (`serve/service.py`
+        // L485-496).
+        if kind == OpKind::Load && !vram::gate(core, head, replica, op, credit_mib, now, effects) {
+            if let Some(swap) = core.swap.as_mut() {
+                swap.op = Some(op);
+            }
+            effects.extend(parked);
+            return;
+        }
         effects.push(Effect::StartOp {
             op,
             replica,

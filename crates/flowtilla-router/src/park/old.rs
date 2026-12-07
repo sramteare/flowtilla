@@ -6,18 +6,17 @@
 //! Python: `_park` (`serve/router.py` L1530-1570) and S1 steps 5-7's end
 //! (L1485-1496), rules S7 and R3.2.
 //!
-//! [`crate::schedule::swap`] opens the park on an old (S1 step 5) and runs the
-//! same steps for the ending path; the park path's hand-back is here because
-//! `schedule`'s submodules are private to it and this module may not reach into
-//! them (`tools/router-layers.toml`, and the cycles gate).
+//! [`crate::schedule::swap`] opens the park on an old (S1 step 5) and owns the
+//! hand-back the swap under way is owed once an old is out: `schedule::pass` runs
+//! it once per event on either path, so this module books the park and leaves the
+//! old `Parked`, and no `park -> schedule` edge is needed
+//! (`tools/router-layers.toml`).
 
 use std::time::Instant;
 
 use crate::bounds::{OP_DEADLINE, PARK_BUSY_RETRY_S, PARK_BUSY_WAIT_S};
 use crate::core::state::Core;
-use crate::core::types::{
-    Effect, Generation, ModelId, OpId, OpKind, OpResult, Outcome, PlacementId, ReplicaId, ReplicaState, SwapPhase,
-};
+use crate::core::types::{Effect, Generation, OpId, OpKind, OpResult, Outcome, PlacementId, ReplicaId, ReplicaState};
 use crate::park::{arm, book, budget, evict, gib, name};
 
 /// Open the park on one old's first engine (rule S7, R3.2): the op joins the
@@ -252,7 +251,10 @@ fn books(
     for other in core.cache.over_budget() {
         evict::evict(core, other, "over the budget", now, effects);
     }
-    hand_back(core, replica, now, effects);
+    // S1 steps 5-7's end is `crate::schedule::swap`'s alone: the worker pass runs
+    // it once per event on either path, and this module may not reach into
+    // `schedule` (`tools/router-layers.toml`). The old is out of the swap's way
+    // from here - `Parked` and booked - and the pass hands it back.
 }
 
 /// R3.2's "not parked" (L1564-1568): the model is logged with the first reason
@@ -319,81 +321,4 @@ fn end_engine(core: &mut Core, replica: ReplicaId, now: Instant, effects: &mut V
             pid,
         };
     }
-}
-
-/// S1 steps 5-7's end for the park path (L1485-1496): the old is out, so it
-/// leaves `residents`, `current` becomes the last resident left, and the swap
-/// moves on - the next old still resident gets its own park, and with every old
-/// out the record's olds go clear, the phase flips to loading and the load the
-/// swap claimed at its opening starts.
-///
-/// `crate::schedule::swap` runs the same steps for the ending path
-/// (`ended_old` and `advance_swap`); the park path needs them here because that
-/// module is private to `schedule` and this one may not reach into it.
-fn hand_back(core: &mut Core, replica: ReplicaId, now: Instant, effects: &mut Vec<Effect>) {
-    let Some(model) = core.replicas.get(&replica).map(|entry| entry.model) else {
-        return;
-    };
-    let theirs = core.swap.as_ref().is_some_and(|swap| swap.olds.contains(&model));
-    core.residents.retain(|kept| *kept != model);
-    core.current = core.residents.last().copied();
-    if !theirs {
-        return;
-    }
-    // S1 steps 6-7: the next old still resident, in the record's order (S5), gets
-    // its own park; with every old out the record's olds go clear, the phase flips
-    // to loading and the load the swap claimed at its opening starts.
-    let olds = core.swap.as_ref().map_or_else(Vec::new, |swap| swap.olds.clone());
-    for old in olds {
-        if !core.residents.contains(&old) {
-            continue;
-        }
-        let Some(next) = first_replica(core, old) else {
-            continue;
-        };
-        if let Some(op) = open(core, next, now, effects) {
-            if let Some(swap) = core.swap.as_mut() {
-                swap.op = Some(op);
-            }
-        }
-        return;
-    }
-    if let Some(swap) = core.swap.as_mut() {
-        swap.olds = Vec::new();
-        swap.phase = SwapPhase::Loading;
-    }
-    start_the_load(core, effects);
-}
-
-/// S1 step 7: with every old out, the load the swap claimed at its opening
-/// starts on the target's first engine (T13 step 9's end is its answer).
-fn start_the_load(core: &mut Core, effects: &mut Vec<Effect>) {
-    let Some(target) = core.swap.as_ref().map(|swap| swap.target) else {
-        return;
-    };
-    let Some(replica) = first_replica(core, target) else {
-        return;
-    };
-    let Some(op) = core
-        .replicas
-        .get(&replica)
-        .and_then(|entry| crate::core::transitions::replica_op(&entry.state))
-    else {
-        return;
-    };
-    let kind = core.ops.get(&op).map_or(OpKind::Load, |record| record.kind);
-    if let Some(swap) = core.swap.as_mut() {
-        swap.op = Some(op);
-    }
-    effects.push(Effect::StartOp {
-        op,
-        replica,
-        kind,
-        credit_mib: 0,
-    });
-}
-
-/// A model's first engine, the primary (P1), or `None` where it has none.
-fn first_replica(core: &Core, model: ModelId) -> Option<ReplicaId> {
-    core.models.get(&model)?.replicas.first().copied()
 }

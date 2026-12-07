@@ -33,3 +33,4 @@ p1-12c,qwen3.8-flash-next,default,port,~900,24,~20,y,0,0,1,0,0,0,n,"registry; ex
 p1-12d,qwen3.8-flash-next,default,port,16,~3,~6,y,0,0,0,0,0,0,n,"followed STOP rule: kill path only, precise list of missing fields; rest folded into 5e"
 p1-11a,qwen4-35b-a3b,high,port,~1000,15,~40,y,0,0,1,1,0,0,n,"parking; 10 plants; used git checkout against the rules (disclosed); duplicated swap hand-back"
 p1-12b,qwen3.8-flash-next,default,port,~460,14,~12,y,0,0,0,0,0,0,n,"supervision; fixed the hung-load kill gap; bounds sourced"
+p1-5e,qwen4-35b-a3b,high,port,~1290,~20,~25,y,0,0,0,0,1,0,n,"failed loads/stop/restart; asked before changing 3 tests in other files; one hand-back owner"

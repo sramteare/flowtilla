@@ -551,13 +551,30 @@ fn failed_sleep_does_not_report_release() {
 /// clears the recorded sleep.
 ///
 /// Python: tests/test_sleep_control.py::SleepControlTests::test_unload_and_shutdown_never_restore_external_gpu_state
-/// adapted: the `/wake` after the unload starts the engine again, which is
-/// task 5b's load path (the report); what is checked here is that stopping
-/// neither wakes the model nor drops the external sleep.
+/// The Python's order is the one ported here: the `/wake` (L141) comes **before**
+/// `router.stop()` (L144), and after the stop a control answers `busy`
+/// (`Router.sleep_control`, `serve/router.py` L791: `if self.stopping … return
+/// "busy"`). What is checked is that neither the wake nor the shutdown restores the
+/// external GPU state: the engine is discarded, never woken, and the recorded sleep
+/// outlives the stop request.
 #[test]
 fn unload_and_shutdown_never_restore_external_gpu_state() {
     let mut d = driver();
     let m = loaded(&mut d, "m");
+    let e = control(&mut d, false);
+    let sleep_op = ops_of(&e, OpKind::Sleep).pop().expect("the sleep starts");
+    d.complete_op(sleep_op, Ok(OpResult::Done));
+    assert!(externally_asleep(&d, m));
+
+    // The explicit wake before the stop: it answers and wakes the engine
+    // (`serve/service.py`'s `wake_from_sleep`), which is the Python's L141.
+    let e = control(&mut d, true);
+    assert_eq!(slept(&e), vec![SleepResult::Awake]);
+    let wake_op = ops_of(&e, OpKind::WakeFromSleep).pop().expect("the wake starts");
+    d.complete_op(wake_op, Ok(OpResult::Done));
+    assert!(!externally_asleep(&d, m), "the wake gave the GPU back");
+
+    // Put it back to sleep, the way the Python does before it stops (L143).
     let e = control(&mut d, false);
     let sleep_op = ops_of(&e, OpKind::Sleep).pop().expect("the sleep starts");
     d.complete_op(sleep_op, Ok(OpResult::Done));
@@ -575,12 +592,13 @@ fn unload_and_shutdown_never_restore_external_gpu_state() {
     assert_eq!(ops_of(d.effects_since(mark), OpKind::Wake), Vec::new());
     assert!(externally_asleep(&d, m), "the sleep outlives the stop request");
 
-    // Requests stay refused, and the explicit wake still answers.
+    // After the stop a request is refused and a control answers busy: no swap or
+    // external owner may overlap a shutdown (`serve/router.py` L791).
     let (_, e) = join(&mut d, m);
     assert_eq!(failed(&e).len(), 1);
     let e = control(&mut d, true);
-    assert_eq!(slept(&e), vec![SleepResult::Awake]);
-    assert_eq!(ops_of(&e, OpKind::WakeFromSleep).len(), 1);
+    assert_eq!(slept(&e), vec![SleepResult::Busy], "the stop holds the control");
+    assert!(ops_of(&e, OpKind::WakeFromSleep).is_empty(), "and wakes nothing");
 }
 
 /// The Python's `test_new_turn_during_checkpoint_is_refused_and_cannot_wake`:
