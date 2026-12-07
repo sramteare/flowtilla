@@ -31,3 +31,8 @@ Derived parts (behaviour ported from Basalt's Python serve/; no Python code is c
 - the HTTP API behaviour (OpenAI, Anthropic, Responses, tool calls, structured output) and its error shapes;
 - copied verbatim: conformance/fake-engine/fake_batch.py (from serve/tests/test_parallel.py) and, where
   present, the bundled chat template (serve/chat_template.jinja).
+
+Third-party file: the chat template (prototype/basalt-models/templates/chat_template.jinja, and its test copy
+crates/flowtilla-models/tests/data/jinja_la6/chat_template.jinja) is Qwen's chat template with Unsloth's
+fixes, as bundled by Basalt (serve/chat_template.jinja). Qwen publishes its model templates under the
+Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0); the file is copied unmodified.
