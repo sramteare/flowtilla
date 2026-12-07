@@ -284,3 +284,367 @@ fn a_kill_requested_sets_no_deadline() {
     );
     driver.assert_invariants();
 }
+
+// --------------------------------------------------------------------------------
+// Task 5e lands the four load-path items task 12d could not do, with the Core
+// fields and bounds they need (`core::state`, `core::types`, `bounds`): the
+// restart tries of a start that exited before its READY line, the bounded wait for
+// `min_free_vram_mib`, the boot error kept and replayed to the requests that
+// waited for that start, and the per-replica VRAM reserve re-applied after a
+// restart. The Python names below are the ones the acceptance list names.
+// --------------------------------------------------------------------------------
+
+use std::time::Duration;
+
+use flowtilla_hw::hardware::{CardReading, Snapshot};
+use flowtilla_router::core::types::{Card, OpKind, OpResult, Outcome};
+
+/// The total MiB a fake reading carries (R1.3 reads the free of it).
+const TOTAL_MIB: u64 = 40 * 1024;
+
+/// A machine reading: one card at `free`, `None` where NVML cannot read it.
+fn sample(driver: &mut Driver, cards: &[(Card, Option<u64>)]) {
+    let snapshot = Snapshot {
+        taken_at: driver.now(),
+        cards: cards
+            .iter()
+            .map(|(card, mib)| CardReading {
+                nvml_index: *card,
+                cuda_index: Some(*card),
+                total_mib: Some(TOTAL_MIB),
+                free_mib: *mib,
+                processes: Some(Vec::new()),
+            })
+            .collect(),
+        available_ram_mib: Some(64 * 1024),
+    };
+    driver.step(Event::Hw(snapshot));
+}
+
+/// A driver with `--min-free-vram-mib` at `mib` (R1.3's sibling).
+fn driver_with_min_free_vram(mib: u64) -> Driver {
+    Driver::new(Config {
+        min_free_vram_mib: mib,
+        ..Config::default()
+    })
+}
+
+/// A model with one engine pinned to `cards` and no placements (P1, S6).
+fn pinned(driver: &mut Driver, name: &str, cards: Card) -> ModelId {
+    let model = driver.core_mut().next_model();
+    let replica = cold_replica(
+        driver.core_mut(),
+        model,
+        Some(std::collections::BTreeSet::from([cards])),
+    );
+    registered_model(driver.core_mut(), name, model, vec![replica], Vec::new())
+}
+
+/// The ids of the `Load` ops the core started in `effects`, in order
+/// (design.md §4.1): the load path's own events, which is all these tests read.
+fn loads(effects: &[Effect]) -> Vec<flowtilla_router::core::types::OpId> {
+    let mut found = Vec::new();
+    for effect in effects {
+        if let Effect::StartOp {
+            op, kind: OpKind::Load, ..
+        } = effect
+        {
+            found.push(*op);
+        }
+    }
+    found
+}
+
+/// The last `Load` op the core started in `effects`, or `None`.
+fn last_load(effects: &[Effect]) -> Option<flowtilla_router::core::types::OpId> {
+    loads(effects).pop()
+}
+
+/// The turns a step failed, as (turn, error), in order (T10, F4).
+fn fails(effects: &[Effect]) -> Vec<(TurnId, Outcome)> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Reply(Reply::Failed { turn, error }) => Some((*turn, error.clone())),
+            Effect::Reply(_)
+            | Effect::StartOp { .. }
+            | Effect::Kill { .. }
+            | Effect::PersistRamNeeds
+            | Effect::ReadRam
+            | Effect::Log { .. } => None,
+        })
+        .collect()
+}
+
+/// A start that exited before its READY line, which the actor reports as
+/// [`Outcome::EngineDied`] (`crate::actor::backend`).
+fn exited_before_ready() -> Outcome {
+    Outcome::EngineDied {
+        message: "the engine exited before it was ready".to_string(),
+    }
+}
+
+/// Bring `model` up to a `Loading` engine on a process, so a start that exits has
+/// a process to retry on (rule R1.2: the tree is kept while it is alive).
+fn starting(driver: &mut Driver, model: ModelId, pid: u32) -> flowtilla_router::core::types::OpId {
+    let replica = engine(driver, model);
+    let mark = driver.mark();
+    let _turn = driver.join(model);
+    let op = last_load(driver.effects_since(mark)).expect("the swap opened a load");
+    let generation = driver.core_mut().next_generation();
+    driver.step(Event::Spawned {
+        replica,
+        generation,
+        pids: vec![pid],
+    });
+    op
+}
+
+/// Python: tests/test_server.py::SharingTheGpu::test_min_free_vram_refuses_to_load
+#[test]
+fn min_free_vram_refuses_to_load() {
+    let mut driver = driver_with_min_free_vram(8000);
+    let a = pinned(&mut driver, "A", 0);
+    let replica = engine(&driver, a);
+    sample(&mut driver, &[(0, Some(2000))]);
+
+    // The load waits instead of starting: no engine is started and the wait is
+    // bounded (`serve/service.py` L487-490).
+    let mark = driver.mark();
+    let turn = driver.join(a);
+    assert!(
+        loads(driver.effects_since(mark)).is_empty(),
+        "the engine is not started while the VRAM is short"
+    );
+    assert!(driver.core().vram_wait.contains_key(&replica), "the wait is bounded");
+
+    // Once the bound has run out the load is refused with the Python's text.
+    driver.advance(Duration::from_secs(16));
+    let refused = fails(driver.effects());
+    assert!(
+        refused.iter().any(|(at, error)| *at == turn
+            && error.to_string().contains(
+                "the GPU is in use by another program: 2000 MiB of VRAM free, the model needs 8000 (min_free_vram_mib)"
+            )),
+        "{refused:?}"
+    );
+    assert!(
+        !matches!(
+            driver.core().replicas.get(&replica).map(|entry| &entry.state),
+            Some(ReplicaState::Loading { .. })
+        ),
+        "the engine was never started"
+    );
+
+    // And the next try works once the memory is free.
+    sample(&mut driver, &[(0, Some(9000))]);
+    let mark = driver.mark();
+    let again = driver.join(a);
+    let op = last_load(driver.effects_since(mark)).expect("the load starts");
+    let served = driver.complete_op(op, Ok(OpResult::Loaded { measured_mib: None }));
+    assert!(
+        served.iter().any(|effect| matches!(
+            effect,
+            Effect::Reply(Reply::Granted { turn: at, .. }) if *at == again
+        )),
+        "{served:?}"
+    );
+    driver.assert_invariants();
+}
+
+/// Python: tests/test_server.py::SharingTheGpu::test_min_free_vram_unreadable_loads
+#[test]
+fn min_free_vram_unreadable_loads() {
+    let mut driver = driver_with_min_free_vram(8000);
+    let a = pinned(&mut driver, "A", 0);
+    // No NVML: never refuse (`serve/service.py` L486, L491).
+    sample(&mut driver, &[(0, None)]);
+
+    let mark = driver.mark();
+    let _turn = driver.join(a);
+    assert!(
+        !loads(driver.effects_since(mark)).is_empty(),
+        "an unreadable card is never a refusal"
+    );
+    assert!(driver.core().vram_wait.is_empty());
+    driver.assert_invariants();
+}
+
+/// Python: tests/test_server.py::SharingTheGpu::test_min_free_vram_waits_for_memory_being_given_back
+///
+/// adapted: the Python's third min-free-VRAM assertion is the wait itself
+/// (`assertGreater(time.time() - t0, 10)` - it waited for memory being given back
+/// first); at Core level the wait is the bounded poll, and this pins that the load
+/// starts on the reading that comes up inside the bound instead of being refused.
+#[test]
+fn min_free_vram_waits_for_memory_being_given_back() {
+    let mut driver = driver_with_min_free_vram(8000);
+    let a = pinned(&mut driver, "A", 0);
+    let replica = engine(&driver, a);
+    sample(&mut driver, &[(0, Some(2000))]);
+    let _turn = driver.join(a);
+    assert!(driver.core().vram_wait.contains_key(&replica));
+
+    // The memory comes back inside the bound: the held `StartOp` goes out.
+    driver.advance(Duration::from_millis(600));
+    sample(&mut driver, &[(0, Some(9000))]);
+    driver.advance(Duration::from_secs(1));
+    assert!(
+        !driver.core().vram_wait.contains_key(&replica),
+        "the wait ended on the reading that came up"
+    );
+    assert!(!loads(driver.effects()).is_empty(), "and the load started");
+    driver.assert_invariants();
+}
+
+/// Python: tests/test_server.py::RestartWindow::test_restart_retries_a_start_that_fails
+#[test]
+fn restart_retries_a_start_that_fails() {
+    let mut driver = driver();
+    let a = cold(&mut driver, "A");
+    let replica = engine(&driver, a);
+    let op = starting(&mut driver, a, 77);
+
+    // A start that exited before READY is retried (`RESTART_TRIES`, inside
+    // `RESTART_WINDOW_S`).
+    let retry = driver.complete_op(op, Err(exited_before_ready()));
+    assert!(!loads(&retry).is_empty(), "the try is taken again: {retry:?}");
+    assert_eq!(driver.core().restarts.get(&replica).map(|r| r.tries), Some(1));
+    assert!(
+        logged(&retry, "did not start")
+            .iter()
+            .any(|line| line.contains("try 1 of")),
+        "{retry:?}"
+    );
+
+    // Once the tries are used up the failure is F1's and the batch goes with it.
+    let second = last_load(&retry).expect("the retry opened");
+    let failed = driver.complete_op(second, Err(exited_before_ready()));
+    assert!(loads(&failed).is_empty(), "no try is left: {failed:?}");
+    assert_eq!(
+        fails(&failed).len(),
+        1,
+        "the request that waited for that start is answered: {failed:?}"
+    );
+    driver.assert_invariants();
+}
+
+/// Python: tests/test_restart_waiters.py::RestartWaiters::test_a_restart_that_fails_wakes_the_waiters
+#[test]
+fn a_restart_that_fails_wakes_the_waiters() {
+    let mut driver = driver();
+    let a = cold(&mut driver, "A");
+    let replica = engine(&driver, a);
+    let op = starting(&mut driver, a, 88);
+
+    // Two requests wait for the engine's control lines; the restart fails and both
+    // are woken with a 503 carrying the error.
+    let waiting = driver.join(a);
+    let first = driver.complete_op(op, Err(exited_before_ready()));
+    let second_op = last_load(&first).expect("the retry opened");
+    let failed = driver.complete_op(second_op, Err(exited_before_ready()));
+
+    let woken = fails(&failed);
+    assert_eq!(
+        woken.iter().filter(|(turn, _)| *turn == waiting).count(),
+        1,
+        "the waiter is woken once: {woken:?}"
+    );
+    assert!(
+        woken.iter().any(|(_, error)| error
+            .to_string()
+            .contains("A did not load: the engine exited before it was ready")),
+        "{woken:?}"
+    );
+    assert!(
+        driver.core().vram_wait.is_empty() && driver.core().swap.is_none(),
+        "nothing is left waiting on an engine that is gone"
+    );
+    let _ = replica;
+    driver.assert_invariants();
+}
+
+/// Python: tests/test_restart_waiters.py::RestartWaiters::test_waiters_get_a_clean_503_when_the_engine_stays_down_2_slots
+///
+/// adapted: the Python's 503 body carries no `list.remove` traceback; at Core level
+/// the boot error is what is kept and replayed - `Service.boot_error`
+/// (`serve/service.py` L108, L445-446) - and it names the model and the cause, and
+/// is popped when a start of that model ends well.
+#[test]
+fn the_boot_error_is_kept_and_replayed() {
+    let mut driver = driver();
+    let a = cold(&mut driver, "A");
+    let op = starting(&mut driver, a, 99);
+    let first = driver.complete_op(op, Err(exited_before_ready()));
+    let second = last_load(&first).expect("the retry opened");
+    driver.complete_op(second, Err(exited_before_ready()));
+
+    assert_eq!(
+        driver.core().boot_error.get(&a).map(Outcome::to_string),
+        Some("A did not load: the engine exited before it was ready".to_string()),
+        "the start-up failure is kept for the requests that waited for it"
+    );
+    assert_eq!(
+        driver.core().errors.get(&a).map(String::as_str),
+        Some("the engine exited before it was ready"),
+        "F3: the raw failure stands on the model"
+    );
+
+    // A start that ends well pops both.
+    let mark = driver.mark();
+    let turn = driver.join(a);
+    let load = last_load(driver.effects_since(mark)).expect("the next try loads");
+    driver.complete_op(load, Ok(OpResult::Loaded { measured_mib: None }));
+    assert!(driver.core().boot_error.is_empty(), "the boot error is gone");
+    assert!(driver.core().errors.is_empty(), "and so is the row's error");
+    assert!(
+        driver
+            .core()
+            .turns
+            .get(&turn)
+            .is_some_and(|entry| matches!(entry.state, TurnState::Running { .. })),
+        "and the request is served"
+    );
+    driver.assert_invariants();
+}
+
+/// Python: adapted: rule S1's exception path's neighbour - `Service.ensure_loaded`
+/// re-applies the last `POST /v1/vram` reserve after a restart
+/// (`serve/service.py` L523-527, "reapply the last reserve"). The engine's own
+/// `vram()` call is the actor's (`docs/design.md` §4.1: only the actor touches an
+/// engine), so what the Core owes is the figure kept per replica and said to be
+/// applied again on the retry.
+#[test]
+fn the_vram_reserve_is_re_applied_after_a_restart() {
+    let mut driver = driver();
+    let a = cold(&mut driver, "A");
+    let replica = engine(&driver, a);
+    driver.core_mut().vram_reserve.insert(replica, 4096);
+    let op = starting(&mut driver, a, 121);
+
+    let retry = driver.complete_op(op, Err(exited_before_ready()));
+    assert!(
+        logged(&retry, "VRAM reserve")
+            .iter()
+            .any(|line| line.contains("4096 MiB")),
+        "the reserve is re-applied on the retry: {retry:?}"
+    );
+    assert_eq!(driver.core().vram_reserve.get(&replica), Some(&4096));
+    driver.assert_invariants();
+}
+
+/// The log lines a step produced that carry `needle`.
+fn logged(effects: &[Effect], needle: &str) -> Vec<String> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Log { line } if line.contains(needle) => Some(line.clone()),
+            Effect::Reply(_)
+            | Effect::StartOp { .. }
+            | Effect::Kill { .. }
+            | Effect::PersistRamNeeds
+            | Effect::ReadRam
+            | Effect::Log { .. } => None,
+        })
+        .collect()
+}

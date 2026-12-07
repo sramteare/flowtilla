@@ -782,22 +782,25 @@ fn the_swaps_opening_op_is_registered_with_its_deadline() {
 }
 
 /// N1: an op that ran out its bound is delivered to its owner as a failed
-/// `OpDone`, so the swap it belongs to moves to `Failing` and its books move
-/// with it, instead of the sweep leaving the swap pointing at a target that is
-/// no longer standing (design.md §3.3: an overrun is `OpDone { Err(TimedOut) }`
-/// and "the model goes to a state whose exit is a hard kill"; rule S2's
-/// invariant `SwapTargetUnknown`).
+/// `OpDone`, so the swap's failure transaction runs and the swap is gone with it,
+/// instead of the sweep leaving the swap pointing at a target that is no longer
+/// standing (design.md §3.3: an overrun is `OpDone { Err(TimedOut) }` and "the
+/// model goes to a state whose exit is a hard kill"; rule S2's invariant
+/// `SwapTargetUnknown`).
 ///
 /// Python: adapted: the swap's exception path (`serve/router.py` L1497-1523),
-/// which at Core level is reached by the op's deadline running out rather than
-/// by an error the engine raised.
+/// which at Core level is reached by the op's deadline running out rather than by
+/// an error the engine raised. F1 (`docs/design-rules-scheduling.md` §4,
+/// `serve/router.py` L1391-1397) ends that path with `swap = None`, so what the
+/// sweep leaves behind is no record at all - and the batch that was waiting for
+/// the load is failed once with the outcome the op was swept with.
 #[test]
 fn an_op_that_ran_out_its_deadline_fails_the_swap_it_belongs_to() {
     let mut driver = driver();
     let a = loaded(&mut driver, "A");
     let b = cold(&mut driver, "B");
     let first = driver.join(a);
-    let _waiting = driver.join(b);
+    let waiting = driver.join(b);
     ended(&mut driver, first);
     let swap = driver.core().swap.as_ref().expect("the swap");
     assert_eq!(swap.target, b, "the swap is to B");
@@ -808,16 +811,33 @@ fn an_op_that_ran_out_its_deadline_fails_the_swap_it_belongs_to() {
     for record in driver.core_mut().ops.values_mut() {
         record.deadline = passed;
     }
+    let mark = driver.mark();
     driver.advance_to_next_deadline();
     assert!(
-        matches!(
-            driver.core().swap.as_ref().map(|swap| &swap.phase),
-            Some(SwapPhase::Failing { .. })
-        ),
-        "the swap is failing and keeps its error, not gone: {:?}",
+        driver.core().swap.is_none(),
+        "F1: the failed swap's record is gone, not left failing: {:?}",
         driver.core().swap
     );
     assert_eq!(driver.core().ops.len(), 0, "the ops ran out and were swept");
+    // The batch that waited for the load is failed once, with the outcome the sweep
+    // delivered (F2 keeps an `EngineStuck`'s type and names the model).
+    let refused = fails(driver.effects_since(mark));
+    assert_eq!(
+        refused,
+        vec![(
+            waiting,
+            Outcome::EngineStuck {
+                message: "B did not load: the engine did not answer before its operation ran out its deadline"
+                    .to_string()
+            }
+        )],
+        "{refused:?}"
+    );
+    assert_eq!(
+        driver.core().errors.get(&b).map(String::as_str),
+        Some("the engine did not answer before its operation ran out its deadline"),
+        "F3: the swept outcome stands on the model"
+    );
     driver.assert_invariants();
 }
 

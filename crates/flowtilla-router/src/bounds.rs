@@ -214,3 +214,34 @@ pub const CACHE_MIN_MIB: u64 = 1;
 /// Python: `SLEEP_RAM_MARGIN_MIB = 8192`, a `Service` class attribute before
 /// `sleep`, `serve/service.py` L823 (rule R3.2).
 pub const SLEEP_RAM_MARGIN_MIB: u64 = 8192;
+
+/// How long a load waits for the free VRAM it needs to be given back.
+///
+/// Python: the 15 s deadline of `Service._ensure_loaded`'s free-VRAM wait,
+/// `serve/service.py` L487 ("memory just released elsewhere may take a moment").
+#[allow(clippy::duration_suboptimal_units)] // the Python's wait is 15 s
+pub const MIN_FREE_VRAM_WAIT_S: Duration = Duration::from_secs(15);
+
+/// How often a load that is waiting for free VRAM looks at it again.
+///
+/// Python: the 0.5 s poll of the same wait, `serve/service.py` L489.
+pub const MIN_FREE_VRAM_POLL_S: Duration = Duration::from_millis(500);
+
+/// How many times a start that exited before its READY line is retried.
+///
+/// Python: `SWAP_START_TRIES = 2`, `serve/server.py` L62 ("a swap's load: a second
+/// try for VRAM still being released, not a third for clients to wait on"), which
+/// `Service.ensure_loaded` passes to `ProcessEngine.restart(tries=..)`
+/// (`serve/service.py` L515; the engine's own default is 3,
+/// `serve/engine/process.py` L714).
+pub const RESTART_TRIES: u32 = 2;
+
+/// How long a replica's restart tries are counted in.
+///
+/// Python: adapted: `ProcessEngine.restart(tries)` bounds the tries of one call and
+/// waits `RESTART_RETRY_S` (15.0 s, `serve/engine/process.py` L713) between them,
+/// so one restart spans at most `RESTART_TRIES * RESTART_RETRY_S`; the Core counts
+/// the tries per window because it has no call to bound them on and owns no clock
+/// (`docs/design.md` §4.1). 30 s is that product.
+#[allow(clippy::duration_suboptimal_units)] // the tries of one restart span 30 s
+pub const RESTART_WINDOW_S: Duration = Duration::from_secs(30);

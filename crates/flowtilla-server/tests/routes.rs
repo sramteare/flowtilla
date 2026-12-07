@@ -242,12 +242,19 @@ fn row_fields(rows: &Value, keys: &[&str]) -> Vec<Vec<Value>> {
 /// `{"status": "loaded"}` then 200 `{"status": "unloaded"}`; a model nothing
 /// has is the 404 `{"error": {"message": "model not found"}}`.
 ///
-/// On this branch the core's `Load`/`Unload` entry points are stubs (tasks
-/// 5d and 8b own them): the actor takes the command and drops the answer
-/// without a reply, so the HTTP answer is the bounded 503 `server_error` -
-/// asserted here as the round trip's second state, with the 404 and the
-/// `/load`-only `_control_body` checks (Python 628, 963-991) fully asserted.
-/// When 5d/8b land, the 503 legs become the 200 status round trip.
+/// `Unload` landed with task 5e (rule F10, `docs/design-rules-scheduling.md` §4),
+/// and the fake backend's start-up load leaves A resident and idle, which is the
+/// Python's shape for `router.unload` (L837-884): an idle resident is unloaded, so
+/// both unload routes answer 200 `{"status": "unloaded"}`. A model with a turn of
+/// it queued, a swap under way over it or a request running on it is `busy`
+/// (L849-855), which `/v1/unload` answers 409 `model_busy` and the bare `/unload`
+/// 409 `{"status": "busy"}`.
+///
+/// The `/v1/load` leg is still task 8b's stub (`placements::on_load` answers
+/// nothing), so it is the bounded 503 `server_error` asserted here; when task 8's
+/// `on_load` lands that leg becomes the 200 `{"status": "loaded"}` and the round
+/// trip is Python's in full. The 404 and the `/load`-only `_control_body` checks
+/// (Python 628, 963-991) are fully asserted.
 #[tokio::test]
 async fn v1_load_unload_round_trip_on_the_fake() {
     let server = TestServer::start(&["A"], vec![fake_backend("A")])
@@ -265,11 +272,16 @@ async fn v1_load_unload_round_trip_on_the_fake() {
         let (status, body) = server.post(path, json!({})).await;
         assert_eq!(status, 503, "{path} (the shown model): {body}");
     }
-    for path in ["/v1/unload", "/models/unload"] {
-        let (status, body) = server.post(path, json!({"model": "A"})).await;
-        assert_eq!(status, 503, "{path}: {body}");
-        assert_eq!(body["error"]["type"], "server_error", "{path}");
-    }
+    // F10: A is resident and idle, so the unload ends its engine and answers
+    // `{"status": "unloaded"}` - the Python's 200 for `router.unload` of an idle
+    // resident (`serve/router.py` L837-884).
+    let (status, body) = server.post("/v1/unload", json!({"model": "A"})).await;
+    assert_eq!(status, 200, "/v1/unload: {body}");
+    assert_eq!(body, json!({"status": "unloaded"}), "/v1/unload: {body}");
+    // A is out now, so the same unload on the other route is F10's "not loaded".
+    let (status, body) = server.post("/models/unload", json!({"model": "A"})).await;
+    assert_eq!(status, 200, "/models/unload: {body}");
+    assert_eq!(body, json!({"status": "not loaded"}), "/models/unload: {body}");
     // `/load` and `/unload` take the `_control_body` path Python runs before
     // any body parsing (serve/handler.py 628): its own 413 sentence and its
     // own 400, both without an error type.

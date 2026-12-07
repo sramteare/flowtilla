@@ -13,8 +13,8 @@ use flowtilla_hw::hardware::Snapshot;
 
 use crate::bounds::{OUTSIDE_MIB, RAM_FLOOR_DEFAULT_MIB};
 use crate::core::types::{
-    Card, Cards, Generation, Hold, HoldId, IdSource, ModelId, Need, Op, OpId, PlacementId, RamNeeds, ReplicaId,
-    ReplicaState, RoundKey, SessionKey, Swap, Turn, TurnId, TurnKind,
+    Card, Cards, Generation, Hold, HoldId, IdSource, ModelId, Need, Op, OpId, Outcome, PlacementId, RamNeeds,
+    ReplicaId, ReplicaState, RoundKey, SessionKey, Swap, Turn, TurnId, TurnKind,
 };
 
 /// The configuration values the rules read (R1.1, R3.1, R4.7).
@@ -39,6 +39,12 @@ pub struct Config {
     /// `Service.idle_unload_s`, `serve/service.py` L245). `None` is the
     /// Python's 0: no idle unload (rule F10).
     pub idle_unload: Option<Duration>,
+    /// The free VRAM a card must have before a model loads on it (`--min-free-vram-
+    /// mib`; Python's `Service.min_free_vram_mib`, `serve/service.py` L247, wired
+    /// at `serve/server.py` L506). 0 is the Python's default: no wait and no
+    /// refusal. A load that is waiting for it is bounded by `MIN_FREE_VRAM_WAIT_S`
+    /// and re-read every `MIN_FREE_VRAM_POLL_S`.
+    pub min_free_vram_mib: u64,
 }
 
 impl Default for Config {
@@ -50,8 +56,47 @@ impl Default for Config {
             cache_mib: 0,
             idle_sleep: None,
             idle_unload: None,
+            min_free_vram_mib: 0,
         }
     }
+}
+
+/// One replica's restart tries (`docs/plan.md` §6, task 12d's half task 5e lands).
+///
+/// Python: `ProcessEngine.restart(tries=..)`'s counter and its `RESTART_RETRY_S`
+/// spacing, `serve/engine/process.py` L713-740, reached from
+/// `Service.ensure_loaded` (`serve/service.py` L515). The Core owns no clock, so
+/// the tries are counted per replica and per [`RESTART_WINDOW_S`][crate::bounds]
+/// rather than per call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Restart {
+    /// How many starts of this replica have failed since the last one that ended
+    /// well, or since the window opened.
+    pub tries: u32,
+    /// When the first of those failures came, which the window is measured from.
+    pub at: Instant,
+}
+
+/// A load waiting for the free VRAM it needs (`--min-free-vram-mib`; rule R1.3's
+/// sibling in `serve/service.py` L485-496).
+///
+/// Python: adapted: `Service._ensure_loaded` polls `free_vram_mib()` every
+/// `0.5 s` inside a 15 s deadline and then raises `GpuBusy`; the Core has no
+/// thread to poll on, so the wait is a deadline the actor's `Tick` re-reads at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VramWait {
+    /// When the wait began, which the bound is measured from.
+    pub since: Instant,
+    /// When it gives up: `MIN_FREE_VRAM_WAIT_S` after `since`.
+    pub deadline: Instant,
+    /// When it looks at the reading again: `MIN_FREE_VRAM_POLL_S` after the last
+    /// look, and never past `deadline`.
+    pub next: Instant,
+    /// The op the swap claimed for the load, which the held `StartOp` names.
+    pub op: OpId,
+    /// The RAM a wake of this replica will free, credited against the need the load
+    /// checks (`docs/design.md` §4.2 #6, R4.6 step 3).
+    pub credit_mib: u64,
 }
 
 /// One written placement, or one a shape stood for (R1.7, S6).
@@ -309,6 +354,25 @@ pub struct Core {
     pub swaps: u64,
     /// What the worker's error guard remembers (F5).
     pub worker_error: WorkerError,
+    /// The failed starts of a replica, counted per window (rule S1's exception
+    /// path's neighbour: a start that exited before its READY line is retried,
+    /// `RESTART_TRIES` times inside `RESTART_WINDOW_S`; task 12d's, landed by 5e).
+    /// Cleared when a start of that replica ends well.
+    pub restarts: BTreeMap<ReplicaId, Restart>,
+    /// The VRAM reserve each replica keeps free (`POST /v1/vram`; Python's
+    /// `Service.vram_reserve`, `serve/service.py` L249), re-applied after a restart
+    /// (`serve/service.py` L523-527). Keyed by replica because a pool's replicas
+    /// reserve one at a time.
+    pub vram_reserve: BTreeMap<ReplicaId, u64>,
+    /// The loads waiting for free VRAM they may not have yet
+    /// (`Config::min_free_vram_mib`), keyed by replica: the bounded wait of
+    /// `serve/service.py` L485-496.
+    pub vram_wait: BTreeMap<ReplicaId, VramWait>,
+    /// The failure of the start of a model that had never been resident, kept for
+    /// the requests that waited for that start (Python's `Service.boot_error`,
+    /// `serve/service.py` L108, L445-446, L456-457). Popped when a start of that
+    /// model ends well, as `errors` is (F3).
+    pub boot_error: BTreeMap<ModelId, Outcome>,
     /// The core's next deadline: when the actor sends the next [`Event::Tick`]
     /// (design.md §4.1). A hold with a pid bounds the wait at `HOLD_BEAT_S`
     /// (R2.3), a busy park retries every `PARK_BUSY_RETRY_S` until
@@ -367,6 +431,10 @@ impl Core {
             swaps: 0,
             next_deadline: None,
             worker_error: WorkerError::default(),
+            restarts: BTreeMap::new(),
+            vram_reserve: BTreeMap::new(),
+            vram_wait: BTreeMap::new(),
+            boot_error: BTreeMap::new(),
             ids,
         }
     }
