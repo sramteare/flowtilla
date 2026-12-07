@@ -77,6 +77,7 @@ fn register_model(
             active,
             external_sleep: false,
             last_request_at: None,
+            sleep_refused_at: None,
         },
     );
 }

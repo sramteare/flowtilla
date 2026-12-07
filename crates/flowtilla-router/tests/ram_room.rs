@@ -111,6 +111,7 @@ impl Rig {
                 active: None,
                 external_sleep: false,
                 last_request_at: None,
+                sleep_refused_at: None,
             },
         );
         self.by_name.insert(name, (model, replica));
