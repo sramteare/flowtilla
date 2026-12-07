@@ -18,3 +18,5 @@ p1-10a,qwen3.8-flash-next,default,port,548,~17,~25,y,0,0,1,0,1,0,n,"RAM needs + 
 p1-7a,qwen4-35b-a3b,high,port,602,24,~45 (2 runs),y,0,0,0,0,0,0,y,"first run read for its whole budget and wrote nothing; continued with write-first nudge, then clean"
 p1-7b,qwen3.8-flash-next,default,port,~400,17,~15,y,0,0,0,0,0,0,n,"outside cards + nowhere; 13 plants; base predates hw fix (integration)"
 p1-9a,qwen3.8-flash-next,default,port,~900,24,~25,y,0,0,0,0,0,0,n,"holds booking/release; 14 plants; found a schedule bug (bogus swap on hold head) and reported it"
+p1-MB1,qwen4-35b-a3b,high,integration,395,8 new,~30,y,0,0,0,1,1,0,n,"merged 4 tasks; all plant scripts re-run; refused to game jscpd; cycle-safe deviation justified"
+p1-MA,qwen4-35b-a3b,high,integration,~600,5 new,~12 (after a hung -s resume),y,0,0,3,0,1,0,n,"integration; short check found 3 new MEDIUM (expired op / late Tick panic the checker; queue deadline unenforced)"
