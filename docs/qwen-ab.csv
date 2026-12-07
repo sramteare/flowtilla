@@ -7,3 +7,4 @@ p1-4,qwen3.8-flash-next,default,port,1547,37,~14,y,0,0,0,0,0,0,n,"Backend trait 
 p1-2ab,qwen4-35b-a3b,high,port,560,33,~17,y,0,0,0,0,0,0,n,"placements/shapes; refusal texts byte-identical; 19 plants caught; its key-order note resolved on merge by 2c preserve_order"
 p1-3,qwen4-35b-a3b,high,port,745,18,~19,y,0,0,0,0,0,0,n,"hw trait/Snapshot/CachedReader/procfs/nvml; 7 plants caught; 2 deviations (failed read not cached, unknown-memory pids dropped) under batch review"
 p1-2d,qwen3.8-flash-next,default,port,1112,19,~8,y,0,0,0,0,0,0,n,"precedence + every-option; found a missing option (frequency-penalty) via its ported test; brief scope missed SamplingOptions/ThinkingBudget/SlotContext (brief-caused, now task 2e)"
+p1-IA,qwen4-35b-a3b,high,interface,2317,0 (17 invariant + 44 unit),~14,y,0,pending,pending,pending,0,0,n,"core types/state/dispatch/invariants/driver; 8 plants caught; flagged cross-owner ProcessExited routing itself"
