@@ -109,8 +109,11 @@ enum Check {
 impl Check {
     /// Python `ok(v)` (`serve.config`'s lambdas).
     fn passes(self, value: SamplingValue) -> bool {
+        // `_num`: a number the range applies to, `int` and `float` alike and
+        // never a `bool` — the range is not skipped by a whole value.
         let number = |limit: f64, below: fn(f64, f64) -> bool| {
-            matches!(value, SamplingValue::Whole(_)) || value.as_f64().is_finite() && below(value.as_f64(), limit)
+            let v = value.as_f64();
+            !matches!(value, SamplingValue::Flag(_)) && v.is_finite() && below(v, limit)
         };
         match self {
             Self::Num => number(0.0, |_, _| true),
