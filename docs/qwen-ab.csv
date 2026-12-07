@@ -73,3 +73,4 @@ p1-s8839,qwen4-35b-a3b,high,fix,~140,4,~25,y,0,0,0,0,0,0,n,"swap gate waits for 
 p1-orphan,qwen3.8-flash-next,default,fix,~45,0,~8,y,0,0,0,0,0,0,n,"fixtures made reachable, exemption dropped, mutation-checked; noted the followup line it could not edit"
 p1-acyclic,qwen3.8-flash-next,default,test,~200,0,~8,y,0,0,0,0,0,0,n,"acyclic allowed-edge graph with waiver; 3 proofs; hook cannot weaken the gate"
 p1-slows,qwen4-35b-a3b,high,fix,~330,5,~30,y,0,0,0,0,0,0,n,"4 items one at a time, Python lines cited, plants per item incl. the sweep guard; found 4 pre-existing 50k-seed REF findings and checked they predate it"
+p1-ds-core,qwen4-35b-a3b,high,fix,~200,4,~20,y,0,0,0,0,0,0,y (2 items by rule),"DeepSeek findings verified test-first: 4 real + fixed, 2 stopped on pinned tests with exact reasons and Python lines"
