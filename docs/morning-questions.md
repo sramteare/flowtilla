@@ -16,3 +16,9 @@ Parked overnight (2026-12-07). Each has the default I took so work could go on; 
 5. **Start-up RamShort.** In ram-room a RamShort during the start-up load ends the server (exit 1), against its own
    docs ("a later request loads"). Default taken: Flowtilla answers 503 and lets a later request load.
 6. **Wake credit.** ram-room can credit a finished wake twice; Flowtilla credits per replica, once. Default: keep.
+7. **Hashes and other small algorithms.** Task briefs forbid new dependencies by default, so one run hand-wrote
+   SHA-256 for the ram-needs key. Default taken: well-known crates (sha2 here) are allowed when a brief names them,
+   and hand-rolled crypto is replaced. Tell me if you want a standing allow-list of such crates.
+8. **Python-compatible ram-needs.json.** The Rust ledger keys use the Python's `sha256(repr(words))[:12]`, so a
+   ram-needs.json written by the Python router is read by Flowtilla at cutover. Default: keep compatibility.
+   Alternative: a Flowtilla-own format (simpler key, no `repr` emulation).
