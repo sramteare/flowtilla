@@ -35,6 +35,45 @@ require() {
   fi
 }
 
+# mem_cap_gib -- derives the run-time cgroup memory cap used by the capped
+# steps (test, doctest, fuzz, mutants): MemAvailable from /proc/meminfo in GiB
+# divided by 4, clamped to 4..64. Sets MEM_CAP_GIB and MEM_AVAILABLE_GIB.
+# Returns 1 when MemAvailable cannot be read: the cap is never guessed, and
+# capped steps must not run then.
+MEM_CAP_GIB=""
+MEM_AVAILABLE_GIB=""
+mem_cap_gib() {
+  local avail_kb
+  if ! avail_kb="$(awk '/^MemAvailable:/{print $2; exit}' /proc/meminfo 2>&1)" || [ -z "$avail_kb" ]; then
+    return 1
+  fi
+  MEM_AVAILABLE_GIB=$((avail_kb / 1048576))
+  MEM_CAP_GIB=$((MEM_AVAILABLE_GIB / 4))
+  if [ "$MEM_CAP_GIB" -lt 4 ]; then MEM_CAP_GIB=4; fi
+  if [ "$MEM_CAP_GIB" -gt 64 ]; then MEM_CAP_GIB=64; fi
+}
+
+# cap_prefix -- sets CAP_PREFIX to the systemd-run guard shared by every capped
+# step, so a runaway dies inside its own cgroup (CONSTRAINT_MEMCG) instead of
+# being picked by the kernel's global OOM killer: choom only ever selects the
+# victim, the cap contains the runaway (a runaway test binary reached 221 GB
+# and the global OOM killed the live LLM router; under a 4 GB cap it was killed
+# in its cgroup with the router untouched). Prints the cap it chose. Fails when
+# the guard is unavailable: capped steps are NEVER run uncapped.
+CAP_PREFIX=()
+cap_prefix() {
+  require systemd-run "systemd provides systemd-run (a running user manager is needed for --user)" || {
+    echo "capped steps are never run uncapped: refusing to run without the systemd-run --scope MemoryMax guard"
+    return 1
+  }
+  if ! mem_cap_gib; then
+    echo "cannot read MemAvailable from /proc/meminfo; capped steps are never run uncapped: refusing to run"
+    return 1
+  fi
+  echo "memory cap: ${MEM_CAP_GIB}G (MemAvailable ${MEM_AVAILABLE_GIB} GiB / 4, clamped to 4..64)"
+  CAP_PREFIX=(systemd-run --user --scope --quiet -p "MemoryMax=${MEM_CAP_GIB}G" -p MemorySwapMax=0 --)
+}
+
 # cargo_run ARGS -- the single entry point for every cargo invocation in this
 # script. choom (util-linux) runs the child with oom_score_adj=1000, the score
 # the live LLM router already gives its engines, so a runaway build or test is
@@ -45,8 +84,19 @@ require() {
 # timeout in front of choom. timeout execs a binary, so it cannot call this
 # function; the timeout args (flags and duration) are kept verbatim and in
 # front: timeout ... choom -n 1000 -- cargo ...
+#
+# cargo_run CAPPED ... -- same, but the whole timeout/choom/cargo tree runs
+# inside the cgroup memory cap built by cap_prefix (MemoryMax, MemorySwapMax=0):
+# this is how test, doctest and fuzz run. Never uncapped: a missing
+# systemd-run or unreadable MemAvailable fails the step without executing
+# anything. Combinable, CAPPED first: cargo_run CAPPED TIMEOUT 600 -- ...
 cargo_run() {
   require choom "util-linux: https://github.com/util-linux/util-linux (apt/dnf install util-linux)" || return 1
+  CAP_PREFIX=()
+  if [ "${1:-}" = "CAPPED" ]; then
+    shift
+    cap_prefix || return 1
+  fi
   if [ "${1:-}" = "TIMEOUT" ]; then
     shift
     local -a tmo=()
@@ -55,9 +105,9 @@ cargo_run() {
       shift
     done
     [ $# -gt 0 ] && shift
-    timeout "${tmo[@]}" choom -n 1000 -- cargo "$@"
+    "${CAP_PREFIX[@]}" timeout "${tmo[@]}" choom -n 1000 -- cargo "$@"
   else
-    choom -n 1000 -- cargo "$@"
+    "${CAP_PREFIX[@]}" choom -n 1000 -- cargo "$@"
   fi
 }
 
@@ -224,15 +274,17 @@ step_dup() {
   return $rc
 }
 
+# test/doctest run capped: a runaway test binary must die in its cgroup, not
+# take the box (and the live router) down with the global OOM killer.
 step_test() {
   require cargo-nextest "cargo install cargo-nextest --locked" || return 1
-  cargo_run nextest run --workspace
+  cargo_run CAPPED nextest run --workspace
 }
 
 step_doctest() {
   require cargo "rustup: https://rustup.rs" || return 1
   local rc=0
-  cargo_run TIMEOUT 600 -- test --doc --workspace || rc=$?
+  cargo_run CAPPED TIMEOUT 600 -- test --doc --workspace || rc=$?
   if is_timeout_rc "$rc"; then
     echo "cargo test --doc --workspace exceeded the 600s timeout"
     return 1
@@ -293,11 +345,9 @@ step_mutants() {
   require git "install git (https://git-scm.com)" || return 1
   require choom "util-linux: https://github.com/util-linux/util-linux (apt/dnf install util-linux)" || return 1
   # Mutants must NEVER run uncapped: the runaway-mutant bound is the cgroup
-  # MemoryMax set below, so a missing systemd-run fails the step outright.
-  require systemd-run "systemd provides systemd-run (a running user manager is needed for --user)" || {
-    echo "mutants are never run uncapped: refusing to run without the systemd-run --scope MemoryMax guard"
-    return 1
-  }
+  # cap built by cap_prefix (which prints the cap it chose), so a missing
+  # systemd-run or unreadable MemAvailable fails the step before anything runs.
+  cap_prefix || return 1
   local base
   if ! base="$(git merge-base main HEAD 2>&1)"; then
     echo "git merge-base main HEAD failed (is the branch 'main' present?):"
@@ -320,21 +370,9 @@ step_mutants() {
     return 1
   fi
   echo "total budget: ${budget}s (override with MUTANTS_BUDGET_S)"
-  # Memory cap derived at run time: MemAvailable in GiB divided by 4, clamped
-  # to 4..64. A runaway mutant dies in its cgroup instead of eating the box.
-  local avail_kb gib cap
-  if ! avail_kb="$(awk '/^MemAvailable:/{print $2; exit}' /proc/meminfo 2>&1)" || [ -z "$avail_kb" ]; then
-    echo "cannot read MemAvailable from /proc/meminfo; mutants are never run uncapped: refusing to run"
-    return 1
-  fi
-  gib=$((avail_kb / 1048576))
-  cap=$((gib / 4))
-  if [ "$cap" -lt 4 ]; then cap=4; fi
-  if [ "$cap" -gt 64 ]; then cap=64; fi
-  echo "memory cap: ${cap}G (MemAvailable ${gib} GiB / 4, clamped to 4..64)"
+  # A runaway mutant dies in its capped cgroup instead of eating the box.
   local rc=0
-  systemd-run --user --scope --quiet -p "MemoryMax=${cap}G" -p MemorySwapMax=0 \
-    timeout -s INT --kill-after=30 "$budget" \
+  "${CAP_PREFIX[@]}" timeout -s INT --kill-after=30 "$budget" \
     choom -n 1000 -- cargo mutants --in-diff "$diff_file" --timeout 120 -o "$TMP_DIR/mutants" -j 2 || rc=$?
   if is_timeout_rc "$rc"; then
     echo "cargo mutants exceeded the total budget of ${budget}s (MUTANTS_BUDGET_S)"
@@ -353,8 +391,15 @@ step_fuzz() {
     return 0
   fi
   require cargo-fuzz "cargo install cargo-fuzz" || return 1
+  # Fuzz runs are cargo runs, so they are capped like test and mutants; the
+  # cap_prefix inside cargo_run CAPPED is what refuses to run uncapped, this
+  # require only names the step up front.
+  require systemd-run "systemd provides systemd-run (a running user manager is needed for --user)" || {
+    echo "fuzz is never run uncapped: refusing to run without the systemd-run --scope MemoryMax guard"
+    return 1
+  }
   local out
-  if ! out="$(cargo_run +nightly fuzz --version 2>&1)"; then
+  if ! out="$(cargo_run CAPPED +nightly fuzz --version 2>&1)"; then
     echo "cargo +nightly fuzz is not usable:"
     echo "$out"
     echo "install with: rustup toolchain install nightly && cargo install cargo-fuzz"
@@ -374,7 +419,7 @@ step_fuzz() {
     for t in "${targets[@]}"; do
       target="$(basename "$t" .rs)"
       echo "--- fuzz run $target (crate $crate)"
-      (cd "$(dirname "$dir")" && cargo_run +nightly fuzz run "$target" -- -max_total_time=30) || rc=1
+      (cd "$(dirname "$dir")" && cargo_run CAPPED +nightly fuzz run "$target" -- -max_total_time=30) || rc=1
     done
   done
   return $rc
