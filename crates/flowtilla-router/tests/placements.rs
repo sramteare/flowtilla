@@ -11,12 +11,6 @@
 //! with is private to `choice.rs` - rule S6's single source - so the port pins
 //! the same reading through the one public place every landed consumer reads).
 //!
-//! ## Deferred, with the reason
-//!
-//! - `Placements::test_the_sampler_watches_the_cards_a_plain_model_always_used`:
-//!   the watched-card list is the sampler's and the `/slots` row's (task 13,
-//!   `views` and the actor's reading); no rule of `placements` reads it.
-//!
 //! ## Adapted where the Core has no counterpart yet
 //!
 //! - The unload transaction (F10) is `schedule::on_unload` and is driven for real
@@ -62,6 +56,7 @@ use flowtilla_router::core::types::{
 };
 use flowtilla_router::driver::Driver;
 use flowtilla_router::placements;
+use flowtilla_router::views;
 
 /// A GiB in MiB, as the Python's `10 * 1024` figures read.
 const GIB: u64 = 1024;
@@ -1022,6 +1017,25 @@ fn use_ends_the_previous_placements_encoder_when_its_engine_died() {
     assert_eq!(effects, Vec::new()); // nothing is running: nothing left to end
     assert_eq!(driver.core().models[&t.d].active, Some(t.d_placements[1]));
     assert!(!cards_cover(&mut driver, t.d, 3)); // the encoder went with the placement
+    driver.assert_invariants();
+}
+
+/// Python: tests/test_router.py::Placements::test_the_sampler_watches_the_cards_a_plain_model_always_used
+/// adapted: the sampler is the actor's machine-reading task (design.md §3.4)
+/// and it narrows to this one list - `views::watched_cards`, the public face
+/// of `Router.start_telemetry`'s `_watched_cards` union (`serve/router.py`
+/// L1223). The Python's `a.vision_gpu = 1` has no separate figure at the
+/// Core: a plain model's encoder card is folded into its replica's own cards
+/// (S6), so the plain reading is the model's cards and nothing else, and a
+/// placed model's is every placement's, each sorted.
+#[test]
+fn the_sampler_watches_the_cards_a_plain_model_always_used() {
+    let (driver, t) = table();
+    // A plain model on card 0: its gpu_indices alone, as before placements.
+    assert_eq!(views::watched_cards(driver.core(), t.a), vec![0]);
+    // C: every placement's cards - [0, 1] then [1] - the list the sampler
+    // watches while the router picks between them.
+    assert_eq!(views::watched_cards(driver.core(), t.c), vec![0, 1, 1]);
     driver.assert_invariants();
 }
 

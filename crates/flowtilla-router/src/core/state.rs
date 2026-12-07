@@ -14,7 +14,7 @@ use flowtilla_hw::hardware::Snapshot;
 use crate::bounds::{OUTSIDE_MIB, RAM_FLOOR_DEFAULT_MIB};
 use crate::core::types::{
     Card, Cards, Generation, Hold, HoldId, IdSource, ModelId, Need, Op, OpId, Outcome, PlacementId, RamNeeds,
-    ReplicaId, ReplicaState, RoomHold, RoundKey, SessionKey, Swap, Turn, TurnId, TurnKind,
+    ReplicaId, ReplicaState, RequestRecord, RoomHold, RoundKey, SessionKey, Swap, Turn, TurnId, TurnKind,
 };
 
 /// The configuration values the rules read (R1.1, R3.1, R4.7).
@@ -351,6 +351,12 @@ pub struct Core {
     pub sleep: SleepControl,
     /// The last load failure per model, until one succeeds (F3).
     pub errors: BTreeMap<ModelId, String>,
+    /// The finished requests per model, newest last, bounded by
+    /// `HISTORY_LIMIT` (F3's `requests` row; Python's `Service.history`,
+    /// `serve/service.py` L226). Written when a request's turn leaves
+    /// (`schedule::on_leave`, T11) and read by the history view (`views`):
+    /// the record stays with its model across a swap's ends.
+    pub history: BTreeMap<ModelId, VecDeque<RequestRecord>>,
     /// The turns that have ended, so a late report is stale (design.md §4.1).
     pub tombstones: BTreeMap<TurnId, Tombstone>,
     /// The ops running, keyed by their never-reused ids (design.md §4.1).
@@ -459,6 +465,7 @@ impl Core {
             snapshot: None,
             sleep: SleepControl::default(),
             errors: BTreeMap::new(),
+            history: BTreeMap::new(),
             tombstones: BTreeMap::new(),
             ops: BTreeMap::new(),
             pending: BTreeMap::new(),

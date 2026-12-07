@@ -10,12 +10,12 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use flowtilla_config::placements::GpuMode;
-use flowtilla_router::core::types::{ModelStatus, ModelValue, Reply, Views};
+use flowtilla_router::core::types::{ModelId, ModelStatus, ModelValue, Reply, RequestRecord, Views};
 use serde_json::{Map, Value};
 
 use super::body::{await_reply, confused_reply, err_body, json_response, q, router_error_response};
 use super::gates::check_auth;
-use super::{alias_of, await_name, query_model, shown_alias, shown_or_answer, starting_gate, Shared};
+use super::{alias_of, await_name, query_model, shown_alias, shown_model, shown_or_answer, starting_gate, Shared};
 
 /// GET /health, /api/health. Python: `serve/handler.py` 560-568; the figures
 /// that need a live engine and the start-up registry (`max_context`,
@@ -109,6 +109,7 @@ pub(crate) async fn slots(State(shared): State<Shared>, req: Request) -> Respons
         | Reply::Slept { .. }
         | Reply::Cards(_)
         | Reply::Metrics(_)
+        | Reply::History(_)
         | Reply::Stopped
         | Reply::Error { .. } => return confused_reply("slots read", &reply),
     };
@@ -163,14 +164,17 @@ pub(crate) async fn metrics(State(shared): State<Shared>, req: Request) -> Respo
     // `?model=` narrows the read to one model - `router.metrics(shown)` of
     // that one Service (`serve/handler.py` 539-541) - and a name nothing
     // answers to is the caller's 404. The engine figures of the row
-    // (`engine.model`, the `requests` log) are the adapter's and stay phase 2.
-    let wanted = match query_model(&req) {
+    // (`engine.model`, and a record's engine figures - the path, the tokens,
+    // the timings) are the adapter's and stay phase 2; the `requests` log
+    // itself is the core's per-model history (F3).
+    let named = match query_model(&req) {
         None => None,
         Some(given) => match await_name(&shared, given).await {
-            Ok(id) => Some(alias_of(&shared, id)),
+            Ok(id) => Some(id),
             Err(answer) => return answer,
         },
     };
+    let wanted = named.map(|id| alias_of(&shared, id));
     let statuses = match metrics_rows(&shared, "metrics read").await {
         Ok(statuses) => statuses,
         Err(answer) => return answer,
@@ -197,12 +201,35 @@ pub(crate) async fn metrics(State(shared): State<Shared>, req: Request) -> Respo
             Value::Object(row)
         })
         .collect();
+    // F3's `requests` row: the named model's finished requests - or the shown
+    // model's with no `?model=`, as `router.metrics(shown)` reads them - the
+    // core's per-model history (`Service.history`, `serve/service.py` L226),
+    // newest last. A record's engine figures are the adapter's (phase 2), so
+    // the row is the two ids the core keeps of the request.
+    let requests: Vec<Value> = match named.or_else(|| shown_model(&shared)) {
+        Some(model) => match history_rows(&shared, model, "metrics read").await {
+            Ok(records) => records
+                .iter()
+                .map(|record| {
+                    let mut row = Map::new();
+                    row.insert("turn".to_string(), Value::from(record.turn.0));
+                    row.insert("replica".to_string(), Value::from(record.replica.0));
+                    Value::Object(row)
+                })
+                .collect(),
+            Err(answer) => return answer,
+        },
+        None => Vec::new(),
+    };
     let body = serde_json::to_string(&Value::Object(
-        [("models".to_string(), Value::Array(rows))]
-            .into_iter()
-            .collect::<Map<_, _>>(),
+        [
+            ("models".to_string(), Value::Array(rows)),
+            ("requests".to_string(), Value::Array(requests)),
+        ]
+        .into_iter()
+        .collect::<Map<_, _>>(),
     ))
-    .unwrap_or_else(|_| "{\"models\": []}".to_string());
+    .unwrap_or_else(|_| "{\"models\": [], \"requests\": []}".to_string());
     json_response(StatusCode::OK, &body)
 }
 
@@ -349,10 +376,44 @@ async fn metrics_rows(shared: &Shared, route: &str) -> Result<Vec<ModelStatus>, 
         | Reply::Slept { .. }
         | Reply::Cards(_)
         | Reply::Slots(_)
+        | Reply::History(_)
         | Reply::Stopped
         | Reply::Error { .. } => return Err(confused_reply(route, &reply)),
     };
     Ok(statuses)
+}
+
+/// One read of the core's per-model request history: the command, its bounded
+/// await, and the answer a reply no read asked for owes - as [`metrics_rows`]
+/// is for the status rows. The records are the core's own (F3's `requests`
+/// row); the engine figures a record's full Python form carries are the
+/// adapter's and stay phase 2.
+async fn history_rows(shared: &Shared, model: ModelId, route: &str) -> Result<Vec<RequestRecord>, Response> {
+    let waiter = match shared.handle.views(Views::History(model)) {
+        Ok(waiter) => waiter,
+        Err(err) => return Err(router_error_response(err)),
+    };
+    let reply = match await_reply(shared, waiter).await {
+        Ok(reply) => reply,
+        Err(answer) => return Err(answer),
+    };
+    let records = match &reply {
+        Reply::History(records) => records.clone(),
+        Reply::Granted { .. }
+        | Reply::Failed { .. }
+        | Reply::Turn { .. }
+        | Reply::Preloaded { .. }
+        | Reply::Unloaded { .. }
+        | Reply::Reserved { .. }
+        | Reply::Released { .. }
+        | Reply::Slept { .. }
+        | Reply::Cards(_)
+        | Reply::Slots(_)
+        | Reply::Metrics(_)
+        | Reply::Stopped
+        | Reply::Error { .. } => return Err(confused_reply(route, &reply)),
+    };
+    Ok(records)
 }
 
 /// R5.4: every row gets `resident` (the alias), `cards` (sorted; `null`

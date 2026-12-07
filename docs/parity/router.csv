@@ -343,7 +343,7 @@ ram-room|card-choice|slots-live,test_router.py,Placements,test_a_single_placed_m
 ram-room|card-choice|slots-live,test_router.py,Placements,test_pick_never_asks_for_the_cards_of_the_model_it_picks,ported,crates/flowtilla-router/tests/placements.rs::pick_never_asks_for_the_cards_of_the_model_it_picks,trees differ
 slots-live,test_router.py,Placements,test_slots_reports_the_active_placements_gpu_mode,ported,crates/flowtilla-router/tests/views.rs::slots_reports_the_active_placements_gpu_mode,-
 ram-room|card-choice|slots-live,test_router.py,Placements,test_stop_closes_the_active_placement,adapted,crates/flowtilla-router/tests/placements.rs::stop_closes_the_active_placement,adapted
-ram-room|card-choice|slots-live,test_router.py,Placements,test_the_sampler_watches_the_cards_a_plain_model_always_used,deferred,-,task 13
+ram-room|card-choice|slots-live,test_router.py,Placements,test_the_sampler_watches_the_cards_a_plain_model_always_used,adapted,crates/flowtilla-router/tests/placements.rs::the_sampler_watches_the_cards_a_plain_model_always_used,adapted
 ram-room|card-choice|slots-live,test_router.py,Placements,test_unload_ends_the_active_placement,ported,crates/flowtilla-router/tests/placements.rs::unload_ends_the_active_placement,-
 ram-room|card-choice|slots-live,test_router.py,Placements,test_unload_of_a_dead_placement_ends_its_encoder,ported,crates/flowtilla-router/tests/placements.rs::unload_of_a_dead_placement_ends_its_encoder,-
 ram-room|card-choice|slots-live,test_router.py,Placements,test_use_ends_a_model_still_running_on_another_placement,ported,crates/flowtilla-router/tests/placements.rs::use_ends_a_model_still_running_on_another_placement,-
@@ -366,7 +366,7 @@ ram-room|card-choice|slots-live,test_router.py,Routing,test_a_refused_request_ca
 ram-room|card-choice|slots-live,test_router.py,Routing,test_a_wrong_name_is_the_normal_error_with_no_swap,adapted,crates/flowtilla-router/tests/grant.rs::a_join_for_an_unknown_model_takes_no_turn_and_starts_no_engine +1,adapted
 ram-room|card-choice|slots-live,test_router.py,Routing,test_count_tokens_needs_no_load,deferred,-,phase 3
 ram-room|card-choice|slots-live,test_router.py,Routing,test_every_api_routes_by_name,adapted,crates/flowtilla-router/tests/grant.rs::a_join_is_answered_on_the_model_it_names +1,adapted
-ram-room|card-choice|slots-live,test_router.py,Routing,test_history_stays_with_its_model,deferred,-,phase 2
+ram-room|card-choice|slots-live,test_router.py,Routing,test_history_stays_with_its_model,adapted,crates/flowtilla-server/tests/parity_sweep.rs::history_stays_with_its_model,adapted
 ram-room|card-choice|slots-live,test_router.py,Routing,test_models_lists_every_one_loaded_or_not,adapted,crates/flowtilla-server/tests/parity_sweep.rs::models_lists_every_one_loaded_or_not,adapted
 ram-room|card-choice|slots-live,test_router.py,Routing,test_status_routes_answer_for_the_loaded_model,adapted,crates/flowtilla-server/tests/http_parity.rs::status_routes_answer_for_the_loaded_model,adapted
 ram-room|card-choice|slots-live,test_router.py,Routing,test_the_file_name_picks_too,adapted,crates/flowtilla-router/tests/registry.rs::the_file_name_picks_too,adapted

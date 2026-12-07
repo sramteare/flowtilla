@@ -702,6 +702,22 @@ pub struct SlotTarget {
     pub gpu_mode: Option<GpuMode>,
 }
 
+/// One finished request's record in its model's history (rule F3's `requests`
+/// row: `Service.history`, `serve/service.py` L226 - "finished requests, newest
+/// last"). The record stays with its model across a swap's ends
+/// (`Routing::test_history_stays_with_its_model`): it names the turn the
+/// request ran on and the replica that served it, and the record's engine
+/// figures - the path, the tokens, the timings - are the Basalt adapter's
+/// (phase 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RequestRecord {
+    /// The turn the request ran on (T1): never reused, so the record names it
+    /// for life.
+    pub turn: TurnId,
+    /// The replica that served it (T7).
+    pub replica: ReplicaId,
+}
+
 /// What a read-only view asks for (design.md §4.1, R2.9, R5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Views {
@@ -711,6 +727,10 @@ pub enum Views {
     Slots,
     /// The metrics and the page's values (R2.9, F3).
     Metrics,
+    /// One model's finished-request history (F3's `requests` row,
+    /// `Service.history`): what `GET /metrics?model=` reads beside the status
+    /// rows.
+    History(ModelId),
 }
 
 /// Where one model's engine stands, as the `/metrics` page reads it (F3 and
@@ -839,6 +859,9 @@ pub enum Reply {
     /// A metrics or page read answered (F3): one [`ModelStatus`] per
     /// registered model, in the books' order.
     Metrics(Vec<ModelStatus>),
+    /// A model's finished-request history (F3's `requests` row): the records
+    /// the core kept for it, newest last, bounded by `HISTORY_LIMIT`.
+    History(Vec<RequestRecord>),
     /// A stop answered (F11).
     Stopped,
     /// A command with no turn of its own was refused: a preload's `GpuBusy`
@@ -867,6 +890,7 @@ impl fmt::Display for Reply {
             Self::Cards(rows) => write!(f, "{} cards", rows.len()),
             Self::Slots(rows) => write!(f, "{} slots", rows.len()),
             Self::Metrics(rows) => write!(f, "{} model statuses", rows.len()),
+            Self::History(rows) => write!(f, "{} request records", rows.len()),
             Self::Stopped => f.write_str("stopped"),
         }
     }
