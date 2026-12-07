@@ -306,3 +306,18 @@ fn a_missing_working_directory_fails_the_start_naming_the_path() {
         "the error names the path: {err}"
     );
 }
+
+/// A cwd that IS there but is no directory (a file where Maya's checkout was
+/// meant to be) says so and still names the path — a missing directory and a
+/// plain file are two different mistakes for whoever writes the profile.
+#[test]
+fn a_working_directory_that_is_a_file_says_it_is_not_a_directory() {
+    let dir = scratch_dir("spawn_cwd_file");
+    let file = dir.join("not-a-workdir");
+    fs::write(&file, b"no directory here").expect("the file creates under logs/tmp");
+    let mut req = SpawnRequest::new(vec!["true".to_string()], dir.join("logs"), "replica-0");
+    req.cwd = Some(file);
+    let err = spawn(&req).expect_err("a file is no working directory");
+    assert_eq!(err.kind(), std::io::ErrorKind::NotADirectory, "the kind: {err}");
+    assert!(err.to_string().contains("is not a directory"), "the words: {err}");
+}

@@ -180,11 +180,18 @@ pub fn spawn(req: &SpawnRequest) -> io::Result<Supervised> {
         // Checked BEFORE the fork: a missing directory is this spawn's own io
         // error naming the path (a `Command::current_dir` that fails surfaces
         // as an error from `spawn()` too, but with the failing syscall's
-        // words, not the path the caller should have fixed).
+        // words, not the path the caller should have fixed). A path that IS
+        // there but is no directory (a file passed for Maya's checkout) is
+        // refused as `NotADirectory`, so the two mistakes read differently.
         if !cwd.is_dir() {
+            let (kind, note) = if cwd.exists() {
+                (io::ErrorKind::NotADirectory, "is not a directory")
+            } else {
+                (io::ErrorKind::NotFound, "does not exist")
+            };
             return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("the child's working directory {} does not exist", cwd.display()),
+                kind,
+                format!("the child's working directory {} {note}", cwd.display()),
             ));
         }
     }
