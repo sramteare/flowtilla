@@ -148,7 +148,18 @@ pub fn parse_server_cli(cli: &[String]) -> Result<Parsed, ConfigError> {
     let mut all: Vec<String> = Vec::new();
     let mut extras: Vec<String> = Vec::new();
     let mut i = 0;
+    // Every pass advances `i` by at least one, so a well-formed scan needs at
+    // most `cli.len()` passes. The budget makes the loop unable to run away: if
+    // the index ever stops advancing, it stops with an error after one pass per
+    // word instead of spinning while `words`/`all`/`extras` grow without bound
+    // (a stalled index here once grew this binary to 221 GB and OOM-killed the
+    // router).
+    let mut passes = cli.len();
     while i < cli.len() {
+        if passes == 0 {
+            return Err(error("internal: the command-line scan did not advance"));
+        }
+        passes -= 1;
         let word = &cli[i];
         let Some(name) = flag_name(word) else {
             all.push(word.clone());
@@ -207,7 +218,15 @@ pub fn parse_server_cli(cli: &[String]) -> Result<Parsed, ConfigError> {
 fn keep_known(words: &[String], known: &[(String, bool)]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut i = 0;
+    // A correct pass advances `i` by at least one (see `parse_server_cli`), so
+    // this runs at most `words.len()` times; a stalled index stops the scan
+    // instead of growing `out` forever.
+    let mut passes = words.len();
     while i < words.len() {
+        if passes == 0 {
+            break;
+        }
+        passes -= 1;
         let Some(name) = flag_name(&words[i]) else {
             i += 1;
             continue;
@@ -244,7 +263,14 @@ fn last_wins(words: &[String], known: &[(String, bool)]) -> Vec<String> {
     let mut order: Vec<String> = Vec::new();
     let mut values: Vec<(String, Option<String>)> = Vec::new();
     let mut i = 0;
+    // A correct pass advances `i` by at least one (see `parse_server_cli`); a
+    // stalled index stops the scan instead of growing `order`.
+    let mut passes = words.len();
     while i < words.len() {
+        if passes == 0 {
+            break;
+        }
+        passes -= 1;
         let Some(name) = flag_name(&words[i]) else {
             i += 1;
             continue;
@@ -467,10 +493,24 @@ impl ModelSettings {
     pub fn values(&self, flag: &str) -> Vec<&str> {
         let mut out: Vec<&str> = Vec::new();
         let mut i = 0;
-        while i < self.argv.len() {
+        let len = self.argv.len();
+        // Both scans advance their index by at least one, so neither can take
+        // more than `len` passes (see `parse_server_cli`); a stalled index stops
+        // the scan instead of growing `out`.
+        let mut outer = len;
+        while i < len {
+            if outer == 0 {
+                break;
+            }
+            outer -= 1;
             if self.argv[i] == flag {
                 let mut j = i + 1;
-                while j < self.argv.len() && !self.argv[j].starts_with("--") {
+                let mut inner = len;
+                while j < len && !self.argv[j].starts_with("--") {
+                    if inner == 0 {
+                        break;
+                    }
+                    inner -= 1;
                     out.push(self.argv[j].as_str());
                     j += 1;
                 }
@@ -728,12 +768,26 @@ fn merge_once(
 ) -> Result<ModelSettings, ConfigError> {
     let mut merged: Vec<String> = Vec::new();
     let mut i = 0;
-    while i < model_words.len() {
+    // Both scans advance `i` by at least one, so each takes at most
+    // `model_words.len()` passes (see `parse_server_cli`); a stalled index stops
+    // with an error rather than spinning or growing `merged`.
+    let len = model_words.len();
+    let mut outer = len;
+    while i < len {
+        if outer == 0 {
+            return Err(error("internal: the model-word scan did not advance"));
+        }
+        outer -= 1;
         let replaced = flag_name(&model_words[i])
             .is_some_and(|name| schema::is_repeatable_option(name) && cli_gave_flag(&cli.words, name));
         if replaced {
             i += 1;
-            while i < model_words.len() && !model_words[i].starts_with("--") {
+            let mut inner = len;
+            while i < len && !model_words[i].starts_with("--") {
+                if inner == 0 {
+                    return Err(error("internal: the model-word skip did not advance"));
+                }
+                inner -= 1;
                 i += 1;
             }
             continue;
