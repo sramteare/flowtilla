@@ -171,6 +171,7 @@ dependencies = [
 name = "flowtilla-engine"
 version = "0.1.0"
 dependencies = [
+ "flowtilla-config",
  "tokio",
 ]
 
