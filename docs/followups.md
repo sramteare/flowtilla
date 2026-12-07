@@ -38,3 +38,4 @@ LOW review findings that did not block a commit. Newest first.
 - sched r1 review LOW 5: F9 /v1/load failure + its RAM refusal (schedule.rs ~740-765, placements.rs refuse_load_engine) still clean up by hand outside fail_end; the F9 overrun arm skips on_failed_load (placement stays active). Pre-existing.
 - sched r1 review LOW 6: a restart through the no-olds swap counts core.swaps += 1; Python's ensure_loaded restart counts no swap.
 - config cli.rs:156 mutant `i += 1 -> i *= 1` loops with unbounded Vec growth: a full-file mutants run aborts under the memory cap (safe now). Consider a bound in the loop or an `--exclude-re` for that line (LOW).
+- clippy.toml (router, api): `tokio::process::Command::new` is not a reachable path (warning on every clippy run); fix the path or add allow-invalid (LOW, pre-existing)

@@ -978,6 +978,7 @@ impl Run {
                 | Effect::Kill { .. }
                 | Effect::PersistRamNeeds
                 | Effect::ReadRam
+                | Effect::PidProbe { .. }
                 | Effect::Log { .. } => None,
             })
             .expect("the read answers its rows");
