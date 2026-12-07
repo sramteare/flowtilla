@@ -9,7 +9,9 @@ usage:
   tools/owners_check.py --self-test [--repo <path>]
 
 --task <TASK_ID>   check the working tree against the table for that task.
-                   `integrator` may touch everything (the integrator merges).
+                   `integrator` may touch everything (the integrator merges)
+                   but must be an explicit human decision: it requires
+                   FLOWTILLA_INTEGRATOR=1 in the environment.
 --base <rev>       the base revision to diff against. Default: the merge base
                    of HEAD with the integration branch (see "The base" below).
 --repo <path>      the repository to check (default: the working directory).
@@ -19,10 +21,22 @@ usage:
                    keys, owners that are neither the `integrator` role nor a
                    task id in the docs/plan.md §6 tables. Exits 0/1.
 
+The table that DECIDES ownership is the committed tools/owners.toml of the
+BASE revision, read with the read-only `git show <base>:tools/owners.toml` -
+never the branch's own working-tree copy, which a worker could edit to grant
+itself any file. The working-tree copy is still validated (a broken or
+duplicated table fails closed), and the integrator's landing flow validates
+it with --self-test. So a change to tools/owners.toml is only ever judged by
+the table as it stood at the base.
+
 The files checked are the ones the branch changes against the base:
-`git diff --name-only <base>` (committed, staged and unstaged tracked changes)
-plus everything `git status --porcelain` adds (untracked, non-ignored files and
-worktree edits; renames contribute both the old and the new path). Python
+`git diff --name-only --no-renames <base>` (committed, staged and unstaged
+tracked changes) plus everything `git status --porcelain --no-renames` adds
+(untracked, non-ignored files and worktree edits). Both listings disable
+rename detection (git enables it by default): a committed `git mv` of another
+task's file otherwise lists only its destination, hiding the deletion of the
+source, so a rename is treated as a delete plus an add and both paths are
+checked. Python
 bytecode caches are the one exception: a path under a `__pycache__` directory
 or ending in `.pyc` is a compiled artifact, never hand-edited source, and the
 gate skips it (the durable fix is a `.gitignore` entry, which the integrator
@@ -35,8 +49,10 @@ Ownership rules
     two documented exceptions below;
   - a file owned by another task: FAIL, naming the file, the owner and its why;
   - --task integrator passes everything (the integrator merges), unowned files
-    included. An ambiguous table is a bug in the table and fails every task,
-    the integrator included, until the entries are fixed.
+    included, but only when FLOWTILLA_INTEGRATOR=1 says a human chose that
+    role: a branch named p1/integrator or a stale FLOWTILLA_TASK must not
+    hand it out. An ambiguous table is a bug in the table and fails every
+    task, the integrator included, until the entries are fixed.
 
 Two entries with the identical glob are an error (the table is rejected, fail
 closed, in every mode). Two entries that match a file with equal specificity
@@ -59,9 +75,10 @@ The specificity rule ("most specific glob wins"), precisely
 Glob semantics (matching is against the whole repo-relative path, anchored)
   - '*'  matches any run of characters within one path segment (never '/');
   - '?'  matches exactly one character within one segment;
-  - '**' as a whole segment matches zero or more whole segments: `a/**` is
-    everything under a/, `a/**/b` is b at any depth under a/, `**/x` is x
-    anywhere, and a lone `**` matches every path;
+  - '**' as a whole segment matches zero or more whole segments, bounded by
+    '/': `a/**` is a itself plus everything under a/ (never a sibling named
+    a_x or a file a_x.rs), `a/**/b` is b at any depth under a/, a/b included
+    (never ax/b), `**/x` is x anywhere, and a lone `**` matches every path;
   - a pattern without wildcards matches its literal path.
 
 The base
@@ -172,22 +189,32 @@ def specificity_key(pat: str):
 
 
 def compile_glob(pat: str) -> re.Pattern:
-    """Translate an owners.toml glob to an anchored regex (docstring above)."""
+    """Translate an owners.toml glob to an anchored regex (docstring above).
+
+    '**' is a whole-segment wildcard bounded by '/': a trailing 'a/**' is
+    'a' plus everything under a/ - never a sibling named 'a_x' or 'a_x.rs'
+    (the old '^a.*$' matched both); a middle 'a/**/b' is 'b' at any depth
+    under a/, 'a/b' included (the old '^a(?:[^/]+/)*b$' skipped the '/' and
+    matched 'ax/b' instead of 'a/b'); a leading '**/x' is 'x' anywhere.
+    """
     parts = [p for p in pat.split("/") if p != ""]
     rx: list[str] = ["^"]
-    first = True
-    after_star_star = False
+    prev: str | None = None  # what came before: None | "lit" | "star"
     for i, part in enumerate(parts):
         last = i == len(parts) - 1
         if part == "**":
             if last:
-                rx.append(".*")  # trailing **: everything below the prefix
-            else:
-                rx.append("(?:[^/]+/)*")  # zero or more whole segments
-            first = False
-            after_star_star = True
+                # 'a/**' = 'a' itself plus anything below it; a lone '**'
+                # matches every path.
+                rx.append("(?:/.*)?" if prev == "lit" else ".*")
+            elif prev == "lit":
+                # the '/' the ** stands on, then zero or more whole segments
+                rx.append("/(?:[^/]+/)*")
+            else:  # '**' at the start or right after another '**'
+                rx.append("(?:[^/]+/)*")
+            prev = "star"
             continue
-        if not first and not after_star_star:
+        if prev == "lit":
             rx.append("/")
         rx.append(
             "".join(
@@ -195,8 +222,7 @@ def compile_glob(pat: str) -> re.Pattern:
                 for ch in part
             )
         )
-        first = False
-        after_star_star = False
+        prev = "lit"
     rx.append("$")
     return re.compile("".join(rx))
 
@@ -204,14 +230,13 @@ def compile_glob(pat: str) -> re.Pattern:
 # ---------------------------------------------------------------- table ----
 
 
-def load_owners(table_path: str) -> list[dict]:
-    """Parse and validate tools/owners.toml. Raises OwnersError when the table
-    is malformed or has duplicate globs (fail closed in every mode)."""
+def parse_owners(raw: str, table_path: str) -> list[dict]:
+    """Validate one tools/owners.toml text (from a file or from `git show`)
+    and compile its entries. Raises OwnersError when the table is malformed
+    or has duplicate globs (fail closed in every mode). table_path only
+    labels the messages."""
     try:
-        with open(table_path, "rb") as fh:
-            data = tomllib.load(fh)
-    except OSError as exc:
-        raise OwnersError([f"cannot read {table_path}: {exc}"]) from exc
+        data = tomllib.loads(raw)
     except tomllib.TOMLDecodeError as exc:
         raise OwnersError([f"{table_path} is not valid TOML: {exc}"]) from exc
 
@@ -265,6 +290,27 @@ def load_owners(table_path: str) -> list[dict]:
         entry["rx"] = compile_glob(entry["glob"])
         entry["key"] = specificity_key(entry["glob"])
     return entries
+
+
+def load_owners(table_path: str) -> list[dict]:
+    """Parse and validate the tools/owners.toml that exists at table_path."""
+    try:
+        with open(table_path, encoding="utf-8") as fh:
+            raw = fh.read()
+    except OSError as exc:
+        raise OwnersError([f"cannot read {table_path}: {exc}"]) from exc
+    return parse_owners(raw, table_path)
+
+
+def load_owners_at_base(repo: str, base_rev: str) -> list[dict]:
+    """The tools/owners.toml of the base commit, via the read-only
+    `git show <base>:tools/owners.toml`. The diff check decides with THIS
+    table, not with the branch's own (editable) copy - a worker must not be
+    able to grant itself files by editing the table on its own branch."""
+    return parse_owners(
+        git(repo, "show", f"{base_rev}:{OWNERS_TABLE}"),
+        f"{base_rev[:12]}:{OWNERS_TABLE}",
+    )
 
 
 def resolve(path: str, entries: list[dict]):
@@ -388,14 +434,17 @@ def is_bytecode_cache(path: str) -> bool:
 def changed_files(repo: str, base: str) -> list[str]:
     """Files the branch changes against base: tracked changes (committed,
     staged, unstaged) vs base, plus untracked non-ignored files and worktree
-    edits from git status; renames contribute both paths. Bytecode caches are
-    skipped (is_bytecode_cache)."""
+    edits from git status. Both listings run with --no-renames: git's default
+    rename detection collapses a committed `git mv` into its destination
+    alone, so the deleted source - possibly another task's file - would never
+    be checked; disabled, a rename is a delete plus an add and both sides get
+    an ownership check. Bytecode caches are skipped (is_bytecode_cache)."""
     files: set[str] = set()
-    for chunk in git(repo, "diff", "--name-only", "-z", base).split("\0"):
+    for chunk in git(repo, "diff", "--name-only", "--no-renames", "-z", base).split("\0"):
         if chunk:
             files.add(chunk)
     # -uall: untracked directories are listed file by file, not collapsed.
-    records = git(repo, "status", "--porcelain", "-z", "-uall").split("\0")
+    records = git(repo, "status", "--porcelain", "-z", "-uall", "--no-renames").split("\0")
     i = 0
     while i < len(records):
         record = records[i]
@@ -410,9 +459,10 @@ def changed_files(repo: str, base: str) -> list[str]:
             continue
         files.add(path)
         if "R" in status or "C" in status:
-            # rename/copy with -z: this record holds the destination path, the
-            # NEXT NUL record holds the source. A rename deletes and adds, so
-            # both paths get an ownership check.
+            # Belt and braces: with --no-renames git reports a rename as a
+            # separate delete plus add, so this normally does not trigger. If
+            # some git version still emits R/C, -z puts the source in the
+            # NEXT NUL record, and both sides get an ownership check.
             if i < len(records) and records[i]:
                 files.add(records[i])
                 i += 1
@@ -423,13 +473,12 @@ def changed_files(repo: str, base: str) -> list[str]:
 
 
 def run_check(repo: str, task: str, base: str | None) -> int:
-    table = os.path.join(repo, OWNERS_TABLE)
-    try:
-        entries = load_owners(table)
-    except OwnersError as exc:
-        for line in exc.lines:
-            print(f"ERROR {line}")
-        print(f"FAIL: {table} is rejected; fix it before checking a branch")
+    if task == INTEGRATOR and os.environ.get("FLOWTILLA_INTEGRATOR") != "1":
+        print(
+            f"ERROR refusing --task {INTEGRATOR}: the integrator role must be an "
+            "explicit human decision, set FLOWTILLA_INTEGRATOR=1 to run it; it is "
+            "never a branch name or a task id picked up from the environment"
+        )
         return 1
 
     try:
@@ -437,6 +486,32 @@ def run_check(repo: str, task: str, base: str | None) -> int:
     except OwnersError as exc:
         for line in exc.lines:
             print(f"ERROR {line}")
+        return 1
+
+    # The working-tree table is validated too (the check.sh step also runs
+    # --self-test on it): a broken or duplicated copy must fail closed even
+    # though the decision table is the one at the base.
+    worktree_table = os.path.join(repo, OWNERS_TABLE)
+    try:
+        load_owners(worktree_table)
+    except OwnersError as exc:
+        for line in exc.lines:
+            print(f"ERROR {line}")
+        print(f"FAIL: {worktree_table} is rejected; fix it before checking a branch")
+        return 1
+
+    # Ownership is decided with the table of the BASE commit: a branch cannot
+    # grant itself files by editing tools/owners.toml (its edit is itself a
+    # file the base table checks).
+    try:
+        entries = load_owners_at_base(repo, base_rev)
+    except OwnersError as exc:
+        for line in exc.lines:
+            print(f"ERROR {line}")
+        print(
+            f"FAIL: cannot read {OWNERS_TABLE} at the base commit; the ownership "
+            "table must exist there before a branch can be checked"
+        )
         return 1
 
     try:
