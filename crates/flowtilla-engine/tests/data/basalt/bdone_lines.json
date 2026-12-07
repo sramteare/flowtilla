@@ -1,0 +1,841 @@
+{
+ "header": {
+  "generated_by": "crates/flowtilla-engine/tests/data/basalt/gen_wire_goldens.py",
+  "command": "BASALT/.venv/bin/python -I crates/flowtilla-engine/tests/data/basalt/gen_wire_goldens.py --basalt BASALT [--check]",
+  "basalt_commit": "0db0a4faae74abd09a8315aa6b7727118fe24b50",
+  "sources": [
+   "serve/engine/process.py:1267-1286",
+   "prototype/basalt-engine/tests/lines.rs:55-125",
+   "conformance/fake-engine/fake_batch.py:100-130"
+  ]
+ },
+ "cases": [
+  {
+   "name": "fields-5",
+   "source": "serve/engine/process.py:1270-1285",
+   "line": "BDONE 2 12 length 300.0",
+   "prior_last": {
+    "generated": 7,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 9.0,
+    "finish": "length",
+    "drafts_accepted": 1,
+    "drafts_offered": 2,
+    "windows": 3,
+    "hits": 4,
+    "lookups": 5,
+    "offloaded": 6,
+    "reused": 8
+   },
+   "slot": 2,
+   "note_bdone": [
+    null,
+    null
+   ],
+   "last": {
+    "generated": 12,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 300.0,
+    "finish": "length",
+    "reused": 8
+   }
+  },
+  {
+   "name": "fields-5-zeros",
+   "source": "serve/engine/process.py:1270-1285",
+   "line": "BDONE 2 12 length 300.0",
+   "prior_last": {
+    "generated": 7,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 9.0,
+    "finish": "length",
+    "drafts_accepted": 1,
+    "drafts_offered": 2,
+    "windows": 3,
+    "hits": 4,
+    "lookups": 5,
+    "offloaded": 6,
+    "reused": 8
+   },
+   "slot": 2,
+   "note_bdone": [
+    null,
+    null
+   ],
+   "last": {
+    "generated": 12,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 300.0,
+    "finish": "length",
+    "reused": 8
+   }
+  },
+  {
+   "name": "fields-6",
+   "source": "serve/engine/process.py:1270-1285",
+   "line": "BDONE 2 12 length 300.0 31",
+   "prior_last": {
+    "generated": 7,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 9.0,
+    "finish": "length",
+    "drafts_accepted": 1,
+    "drafts_offered": 2,
+    "windows": 3,
+    "hits": 4,
+    "lookups": 5,
+    "offloaded": 6,
+    "reused": 8
+   },
+   "slot": 2,
+   "note_bdone": [
+    null,
+    null
+   ],
+   "last": {
+    "generated": 12,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 300.0,
+    "finish": "length",
+    "reused": 8
+   }
+  },
+  {
+   "name": "fields-6-zeros",
+   "source": "serve/engine/process.py:1270-1285",
+   "line": "BDONE 2 12 length 300.0 0",
+   "prior_last": {
+    "generated": 7,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 9.0,
+    "finish": "length",
+    "drafts_accepted": 1,
+    "drafts_offered": 2,
+    "windows": 3,
+    "hits": 4,
+    "lookups": 5,
+    "offloaded": 6,
+    "reused": 8
+   },
+   "slot": 2,
+   "note_bdone": [
+    null,
+    null
+   ],
+   "last": {
+    "generated": 12,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 300.0,
+    "finish": "length",
+    "reused": 8
+   }
+  },
+  {
+   "name": "fields-7",
+   "source": "serve/engine/process.py:1270-1285",
+   "line": "BDONE 2 12 length 300.0 31 32",
+   "prior_last": {
+    "generated": 7,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 9.0,
+    "finish": "length",
+    "drafts_accepted": 1,
+    "drafts_offered": 2,
+    "windows": 3,
+    "hits": 4,
+    "lookups": 5,
+    "offloaded": 6,
+    "reused": 8
+   },
+   "slot": 2,
+   "note_bdone": [
+    31,
+    32
+   ],
+   "last": {
+    "generated": 12,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 300.0,
+    "finish": "length",
+    "reused": 8,
+    "drafts_accepted": 31,
+    "drafts_offered": 32
+   }
+  },
+  {
+   "name": "fields-7-zeros",
+   "source": "serve/engine/process.py:1270-1285",
+   "line": "BDONE 2 12 length 300.0 0 0",
+   "prior_last": {
+    "generated": 7,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 9.0,
+    "finish": "length",
+    "drafts_accepted": 1,
+    "drafts_offered": 2,
+    "windows": 3,
+    "hits": 4,
+    "lookups": 5,
+    "offloaded": 6,
+    "reused": 8
+   },
+   "slot": 2,
+   "note_bdone": [
+    0,
+    0
+   ],
+   "last": {
+    "generated": 12,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 300.0,
+    "finish": "length",
+    "reused": 8,
+    "drafts_accepted": 0,
+    "drafts_offered": 0
+   }
+  },
+  {
+   "name": "fields-8",
+   "source": "serve/engine/process.py:1270-1285",
+   "line": "BDONE 2 12 length 300.0 31 32 33",
+   "prior_last": {
+    "generated": 7,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 9.0,
+    "finish": "length",
+    "drafts_accepted": 1,
+    "drafts_offered": 2,
+    "windows": 3,
+    "hits": 4,
+    "lookups": 5,
+    "offloaded": 6,
+    "reused": 8
+   },
+   "slot": 2,
+   "note_bdone": [
+    31,
+    32
+   ],
+   "last": {
+    "generated": 12,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 300.0,
+    "finish": "length",
+    "reused": 8,
+    "drafts_accepted": 31,
+    "drafts_offered": 32,
+    "windows": 33
+   }
+  },
+  {
+   "name": "fields-8-zeros",
+   "source": "serve/engine/process.py:1270-1285",
+   "line": "BDONE 2 12 length 300.0 0 0 0",
+   "prior_last": {
+    "generated": 7,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 9.0,
+    "finish": "length",
+    "drafts_accepted": 1,
+    "drafts_offered": 2,
+    "windows": 3,
+    "hits": 4,
+    "lookups": 5,
+    "offloaded": 6,
+    "reused": 8
+   },
+   "slot": 2,
+   "note_bdone": [
+    0,
+    0
+   ],
+   "last": {
+    "generated": 12,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 300.0,
+    "finish": "length",
+    "reused": 8,
+    "drafts_accepted": 0,
+    "drafts_offered": 0,
+    "windows": 0
+   }
+  },
+  {
+   "name": "fields-9",
+   "source": "serve/engine/process.py:1270-1285",
+   "line": "BDONE 2 12 length 300.0 31 32 33 34",
+   "prior_last": {
+    "generated": 7,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 9.0,
+    "finish": "length",
+    "drafts_accepted": 1,
+    "drafts_offered": 2,
+    "windows": 3,
+    "hits": 4,
+    "lookups": 5,
+    "offloaded": 6,
+    "reused": 8
+   },
+   "slot": 2,
+   "note_bdone": [
+    31,
+    32
+   ],
+   "last": {
+    "generated": 12,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 300.0,
+    "finish": "length",
+    "reused": 8,
+    "drafts_accepted": 31,
+    "drafts_offered": 32,
+    "windows": 33
+   }
+  },
+  {
+   "name": "fields-9-zeros",
+   "source": "serve/engine/process.py:1270-1285",
+   "line": "BDONE 2 12 length 300.0 0 0 0 0",
+   "prior_last": {
+    "generated": 7,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 9.0,
+    "finish": "length",
+    "drafts_accepted": 1,
+    "drafts_offered": 2,
+    "windows": 3,
+    "hits": 4,
+    "lookups": 5,
+    "offloaded": 6,
+    "reused": 8
+   },
+   "slot": 2,
+   "note_bdone": [
+    0,
+    0
+   ],
+   "last": {
+    "generated": 12,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 300.0,
+    "finish": "length",
+    "reused": 8,
+    "drafts_accepted": 0,
+    "drafts_offered": 0,
+    "windows": 0
+   }
+  },
+  {
+   "name": "fields-10",
+   "source": "serve/engine/process.py:1270-1285",
+   "line": "BDONE 2 12 length 300.0 31 32 33 34 35",
+   "prior_last": {
+    "generated": 7,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 9.0,
+    "finish": "length",
+    "drafts_accepted": 1,
+    "drafts_offered": 2,
+    "windows": 3,
+    "hits": 4,
+    "lookups": 5,
+    "offloaded": 6,
+    "reused": 8
+   },
+   "slot": 2,
+   "note_bdone": [
+    31,
+    32
+   ],
+   "last": {
+    "generated": 12,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 300.0,
+    "finish": "length",
+    "reused": 8,
+    "drafts_accepted": 31,
+    "drafts_offered": 32,
+    "windows": 33
+   }
+  },
+  {
+   "name": "fields-10-zeros",
+   "source": "serve/engine/process.py:1270-1285",
+   "line": "BDONE 2 12 length 300.0 0 0 0 0 0",
+   "prior_last": {
+    "generated": 7,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 9.0,
+    "finish": "length",
+    "drafts_accepted": 1,
+    "drafts_offered": 2,
+    "windows": 3,
+    "hits": 4,
+    "lookups": 5,
+    "offloaded": 6,
+    "reused": 8
+   },
+   "slot": 2,
+   "note_bdone": [
+    0,
+    0
+   ],
+   "last": {
+    "generated": 12,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 300.0,
+    "finish": "length",
+    "reused": 8,
+    "drafts_accepted": 0,
+    "drafts_offered": 0,
+    "windows": 0
+   }
+  },
+  {
+   "name": "fields-11",
+   "source": "serve/engine/process.py:1270-1285",
+   "line": "BDONE 2 12 length 300.0 31 32 33 34 35 36",
+   "prior_last": {
+    "generated": 7,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 9.0,
+    "finish": "length",
+    "drafts_accepted": 1,
+    "drafts_offered": 2,
+    "windows": 3,
+    "hits": 4,
+    "lookups": 5,
+    "offloaded": 6,
+    "reused": 8
+   },
+   "slot": 2,
+   "note_bdone": [
+    31,
+    32
+   ],
+   "last": {
+    "generated": 12,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 300.0,
+    "finish": "length",
+    "reused": 8,
+    "drafts_accepted": 31,
+    "drafts_offered": 32,
+    "windows": 33,
+    "hits": 34,
+    "lookups": 35,
+    "offloaded": 36
+   }
+  },
+  {
+   "name": "fields-11-zeros",
+   "source": "serve/engine/process.py:1270-1285",
+   "line": "BDONE 2 12 length 300.0 0 0 0 0 0 0",
+   "prior_last": {
+    "generated": 7,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 9.0,
+    "finish": "length",
+    "drafts_accepted": 1,
+    "drafts_offered": 2,
+    "windows": 3,
+    "hits": 4,
+    "lookups": 5,
+    "offloaded": 6,
+    "reused": 8
+   },
+   "slot": 2,
+   "note_bdone": [
+    0,
+    0
+   ],
+   "last": {
+    "generated": 12,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 300.0,
+    "finish": "length",
+    "reused": 8,
+    "drafts_accepted": 0,
+    "drafts_offered": 0,
+    "windows": 0,
+    "hits": 0,
+    "lookups": 0,
+    "offloaded": 0
+   }
+  },
+  {
+   "name": "lines-rs-bdone-102",
+   "source": "prototype/basalt-engine/tests/lines.rs:102",
+   "line": "BDONE 2 12 length 300.0 4 6 2 0 0 0",
+   "prior_last": {
+    "generated": 7,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 9.0,
+    "finish": "length",
+    "drafts_accepted": 1,
+    "drafts_offered": 2,
+    "windows": 3,
+    "hits": 4,
+    "lookups": 5,
+    "offloaded": 6,
+    "reused": 8
+   },
+   "slot": 2,
+   "note_bdone": [
+    4,
+    6
+   ],
+   "last": {
+    "generated": 12,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 300.0,
+    "finish": "length",
+    "reused": 8,
+    "drafts_accepted": 4,
+    "drafts_offered": 6,
+    "windows": 2,
+    "hits": 0,
+    "lookups": 0,
+    "offloaded": 0
+   }
+  },
+  {
+   "name": "lines-rs-bdone-117",
+   "source": "prototype/basalt-engine/tests/lines.rs:117",
+   "line": "BDONE 1 3 stop 12.5",
+   "prior_last": {
+    "generated": 7,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 9.0,
+    "finish": "length",
+    "drafts_accepted": 1,
+    "drafts_offered": 2,
+    "windows": 3,
+    "hits": 4,
+    "lookups": 5,
+    "offloaded": 6,
+    "reused": 8
+   },
+   "slot": 1,
+   "note_bdone": [
+    null,
+    null
+   ],
+   "last": {
+    "generated": 3,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 12.5,
+    "finish": "stop",
+    "reused": 8
+   }
+  },
+  {
+   "name": "fake-129",
+   "source": "conformance/fake-engine/fake_batch.py:129",
+   "line": "BDONE 0 5 length 1.0",
+   "prior_last": {
+    "generated": 7,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 9.0,
+    "finish": "length",
+    "drafts_accepted": 1,
+    "drafts_offered": 2,
+    "windows": 3,
+    "hits": 4,
+    "lookups": 5,
+    "offloaded": 6,
+    "reused": 8
+   },
+   "slot": 0,
+   "note_bdone": [
+    null,
+    null
+   ],
+   "last": {
+    "generated": 5,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 1.0,
+    "finish": "length",
+    "reused": 8
+   }
+  },
+  {
+   "name": "fake-129-bdone-drafts",
+   "source": "conformance/fake-engine/fake_batch.py:129",
+   "line": "BDONE 0 5 length 1.0 3 10",
+   "prior_last": {
+    "generated": 7,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 9.0,
+    "finish": "length",
+    "drafts_accepted": 1,
+    "drafts_offered": 2,
+    "windows": 3,
+    "hits": 4,
+    "lookups": 5,
+    "offloaded": 6,
+    "reused": 8
+   },
+   "slot": 0,
+   "note_bdone": [
+    3,
+    10
+   ],
+   "last": {
+    "generated": 5,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 1.0,
+    "finish": "length",
+    "reused": 8,
+    "drafts_accepted": 3,
+    "drafts_offered": 10
+   }
+  },
+  {
+   "name": "fake-129-draft-counts",
+   "source": "conformance/fake-engine/fake_batch.py:129",
+   "line": "BDONE 0 5 length 1.0 4 8",
+   "prior_last": {
+    "generated": 7,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 9.0,
+    "finish": "length",
+    "drafts_accepted": 1,
+    "drafts_offered": 2,
+    "windows": 3,
+    "hits": 4,
+    "lookups": 5,
+    "offloaded": 6,
+    "reused": 8
+   },
+   "slot": 0,
+   "note_bdone": [
+    4,
+    8
+   ],
+   "last": {
+    "generated": 5,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 1.0,
+    "finish": "length",
+    "reused": 8,
+    "drafts_accepted": 4,
+    "drafts_offered": 8
+   }
+  },
+  {
+   "name": "fake-129-windows",
+   "source": "conformance/fake-engine/fake_batch.py:129",
+   "line": "BDONE 0 5 length 1.0 0 0 7",
+   "prior_last": {
+    "generated": 7,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 9.0,
+    "finish": "length",
+    "drafts_accepted": 1,
+    "drafts_offered": 2,
+    "windows": 3,
+    "hits": 4,
+    "lookups": 5,
+    "offloaded": 6,
+    "reused": 8
+   },
+   "slot": 0,
+   "note_bdone": [
+    0,
+    0
+   ],
+   "last": {
+    "generated": 5,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 1.0,
+    "finish": "length",
+    "reused": 8,
+    "drafts_accepted": 0,
+    "drafts_offered": 0,
+    "windows": 7
+   }
+  },
+  {
+   "name": "fake-129-windows-drafts",
+   "source": "conformance/fake-engine/fake_batch.py:129",
+   "line": "BDONE 0 5 length 1.0 3 10 7",
+   "prior_last": {
+    "generated": 7,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 9.0,
+    "finish": "length",
+    "drafts_accepted": 1,
+    "drafts_offered": 2,
+    "windows": 3,
+    "hits": 4,
+    "lookups": 5,
+    "offloaded": 6,
+    "reused": 8
+   },
+   "slot": 0,
+   "note_bdone": [
+    3,
+    10
+   ],
+   "last": {
+    "generated": 5,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 1.0,
+    "finish": "length",
+    "reused": 8,
+    "drafts_accepted": 3,
+    "drafts_offered": 10,
+    "windows": 7
+   }
+  },
+  {
+   "name": "count-not-a-number",
+   "source": "serve/engine/process.py:1285",
+   "line": "BDONE 2 ? length 300.0 4 6",
+   "prior_last": {
+    "generated": 7,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 9.0,
+    "finish": "length",
+    "drafts_accepted": 1,
+    "drafts_offered": 2,
+    "windows": 3,
+    "hits": 4,
+    "lookups": 5,
+    "offloaded": 6,
+    "reused": 8
+   },
+   "slot": 2,
+   "note_bdone": [
+    4,
+    6
+   ],
+   "last": {
+    "generated": 7,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 300.0,
+    "finish": "length",
+    "reused": 8,
+    "drafts_accepted": 4,
+    "drafts_offered": 6
+   }
+  },
+  {
+   "name": "drafts-not-numbers",
+   "source": "serve/engine/process.py:1279-1280",
+   "line": "BDONE 2 12 length 300.0 x 6 2",
+   "prior_last": {
+    "generated": 7,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 9.0,
+    "finish": "length",
+    "drafts_accepted": 1,
+    "drafts_offered": 2,
+    "windows": 3,
+    "hits": 4,
+    "lookups": 5,
+    "offloaded": 6,
+    "reused": 8
+   },
+   "slot": 2,
+   "note_bdone": [
+    null,
+    null
+   ],
+   "last": {
+    "generated": 12,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 300.0,
+    "finish": "length",
+    "reused": 8,
+    "windows": 2
+   }
+  },
+  {
+   "name": "fields-4",
+   "source": "serve/engine/process.py:1275-1276",
+   "line": "BDONE 2 12 length",
+   "prior_last": {
+    "generated": 7,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 9.0,
+    "finish": "length",
+    "drafts_accepted": 1,
+    "drafts_offered": 2,
+    "windows": 3,
+    "hits": 4,
+    "lookups": 5,
+    "offloaded": 6,
+    "reused": 8
+   },
+   "slot": 2,
+   "note_bdone": [
+    null,
+    null
+   ],
+   "last": {
+    "generated": 7,
+    "prompt_tokens": 30,
+    "prompt_ms": 5.0,
+    "decode_ms": 9.0,
+    "finish": "length",
+    "drafts_accepted": 1,
+    "drafts_offered": 2,
+    "windows": 3,
+    "hits": 4,
+    "lookups": 5,
+    "offloaded": 6,
+    "reused": 8
+   }
+  }
+ ]
+}

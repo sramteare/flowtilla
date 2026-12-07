@@ -1,0 +1,19 @@
+# generated_by: BASALT/.venv/bin/python -I crates/flowtilla-engine/tests/data/basalt/gen_wire_transcripts.py --basalt BASALT
+# basalt_commit: 0db0a4faae74abd09a8315aa6b7727118fe24b50
+# fake_flags: --windows --draft-counts
+# drives: one generate(list(b'hello'), 8, {}, cancel) on an engine with --windows --draft-counts
+# source: serve/engine/process.py:2017-2060 (generate: the GEN head), 2060-2146 (STOP and the drain), 686-700 (unload)
+< INFO engine=0.0.1
+< READY 4096 stop
+> STATS
+> GEN 8 104,101,108,108,111
+< T 107
+< T 44
+< T 32
+< T 100
+< T 111
+< T 110
+< T 101
+< T 46
+< DONE 8 5 5.0 160.0 length 8 16 0 0 0 0 0 0.0 5 0 3
+> QUIT
