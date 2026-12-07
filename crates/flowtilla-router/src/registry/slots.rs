@@ -317,24 +317,7 @@ impl Registry {
     /// Where the registration stands (rule 12c, `Registry.status`).
     #[must_use]
     pub fn status(&self) -> StartupStatus {
-        StartupStatus {
-            done: self.done,
-            total: self.slots.len(),
-            checked: self
-                .slots
-                .iter()
-                .filter(|slot| slot.state != SlotState::Starting)
-                .count(),
-            failed: self
-                .slots
-                .iter()
-                .filter(|slot| slot.state == SlotState::Failed)
-                .map(|slot| FailedModel {
-                    model: slot.name.clone(),
-                    error: slot.error.clone(),
-                })
-                .collect(),
-        }
+        status_of(&self.slots, self.done)
     }
 
     /// Whether the start is still registering (rule 12c, `Router.registering`:
@@ -678,6 +661,26 @@ impl Registry {
     }
 }
 
+/// Where the registration stands from its slots and its done word (rule 12c,
+/// `Registry.status`, `serve/startup.py` L106-111): the one computation both
+/// the registry and the published [`StartupView`] read, so the two can never
+/// drift.
+fn status_of(slots: &[Slot], done: bool) -> StartupStatus {
+    StartupStatus {
+        done,
+        total: slots.len(),
+        checked: slots.iter().filter(|slot| slot.state != SlotState::Starting).count(),
+        failed: slots
+            .iter()
+            .filter(|slot| slot.state == SlotState::Failed)
+            .map(|slot| FailedModel {
+                model: slot.name.clone(),
+                error: slot.error.clone(),
+            })
+            .collect(),
+    }
+}
+
 /// The registry's state as one publishable value: what the routes read while
 /// the server starts - the slots and their names (name resolution, rule 12c's
 /// `Slot::answers_to`), the finish, the fatal, the front (`Router._front`)
@@ -729,6 +732,15 @@ impl StartupView {
     #[must_use]
     pub fn done(&self) -> bool {
         self.done
+    }
+
+    /// Where the registration stands (`Registry.status`, `serve/startup.py`
+    /// L106-111): the figures `/health`'s start-up 503 carries under its
+    /// `startup` field (`serve/handler.py` 561-562), read off the published
+    /// state.
+    #[must_use]
+    pub fn status(&self) -> StartupStatus {
+        status_of(&self.slots, self.done)
     }
 
     /// The failure of the whole start, if there was one (`Registry.fatal`).

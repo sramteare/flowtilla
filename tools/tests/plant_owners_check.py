@@ -38,8 +38,39 @@ PLANTS = [
     ),
     (
         "ignore-untracked-files",
-        '    records = git(repo, "status", "--porcelain", "-z", "-uall").split("\\0")',
+        '    records = git(repo, "status", "--porcelain", "-z", "-uall", "--no-renames").split("\\0")',
         "    records = []",
+    ),
+    (
+        # D-H1: git's default rename detection collapses a committed `git mv`
+        # to its destination, hiding the deleted source.
+        "diff-detects-renames",
+        '    for chunk in git(repo, "diff", "--name-only", "--no-renames", "-z", base).split("\\0"):',
+        '    for chunk in git(repo, "diff", "--name-only", "-z", base).split("\\0"):',
+    ),
+    (
+        # D-H2: a trailing `**` without the '/' boundary matches siblings.
+        "trailing-double-star-matches-siblings",
+        '                rx.append("(?:/.*)?" if prev == "lit" else ".*")',
+        '                rx.append(".*")',
+    ),
+    (
+        # D-H2: a middle `**` without the '/' boundary skips a/b, matches ax/b.
+        "middle-double-star-loses-slash-boundary",
+        '                rx.append("/(?:[^/]+/)*")',
+        '                rx.append("(?:[^/]+/)*")',
+    ),
+    (
+        # D-M4: --task integrator must need FLOWTILLA_INTEGRATOR=1.
+        "integrator-needs-no-env",
+        '    if task == INTEGRATOR and os.environ.get("FLOWTILLA_INTEGRATOR") != "1":',
+        "    if False:",
+    ),
+    (
+        # D-M4: the decision table is the one at the base, not the worktree.
+        "table-decided-from-worktree",
+        "        entries = load_owners_at_base(repo, base_rev)",
+        "        entries = load_owners(worktree_table)",
     ),
     (
         "integrator-files-pass-any-task",

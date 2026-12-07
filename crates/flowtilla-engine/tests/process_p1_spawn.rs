@@ -547,3 +547,71 @@ fn a_request_that_answers_cuda_visible_devices_twice_is_refused() {
         dir.join("logs")
     );
 }
+
+/// The child starts in the requested working directory (LB4 H1:
+/// `SpawnRequest::cwd`, applied with `Command::current_dir`): the scripted
+/// child runs `pwd` and its log holds that directory, not the router's own
+/// cwd (Maya runs `python maya.py` from its checkout, `docs/design.md` §5.6
+/// — the profile's `cwd` is what carries it down here).
+#[test]
+fn the_child_starts_in_the_requested_working_directory() {
+    let dir = scratch_dir("spawn_cwd");
+    let work = dir.join("workdir");
+    fs::create_dir_all(&work).expect("the working dir creates under logs/tmp");
+    let mut req = SpawnRequest::new(
+        vec!["sh".to_string(), "-c".to_string(), "pwd".to_string()],
+        dir.join("logs"),
+        "replica-0",
+    );
+    req.cwd = Some(work.clone());
+    let mut child = spawn(&req).expect("the scripted child spawns");
+    let status = child
+        .wait_bounded(Duration::from_secs(10))
+        .expect("the wait is bounded")
+        .expect("the scripted child exits on its own");
+    assert!(status.success(), "the scripted child exits 0");
+    let log = fs::read_to_string(child.log_path()).expect("the log is readable");
+    // `pwd` prints the fully resolved directory; the scratch dir itself is
+    // what the request handed the spawn, resolved the same way.
+    let want = fs::canonicalize(&work).expect("the working dir canonicalizes");
+    assert_eq!(
+        log.trim(),
+        want.to_string_lossy(),
+        "the child's pwd is the requested cwd, and never the router's cwd"
+    );
+}
+
+/// A working directory that does not exist is spawn's own io error naming
+/// the path, checked before the fork — no child, no panic (LB4 H1).
+#[test]
+fn a_missing_working_directory_fails_the_start_naming_the_path() {
+    let dir = scratch_dir("spawn_cwd_missing");
+    let missing = dir.join("no-such-workdir");
+    let mut req = SpawnRequest::new(
+        vec![script("echo_env.sh").to_string_lossy().into_owned()],
+        dir.join("logs"),
+        "replica-0",
+    );
+    req.cwd = Some(missing.clone());
+    let err = spawn(&req).expect_err("a missing cwd refuses the spawn");
+    assert_eq!(err.kind(), std::io::ErrorKind::NotFound, "the kind: {err}");
+    assert!(
+        err.to_string().contains("no-such-workdir"),
+        "the error names the path: {err}"
+    );
+}
+
+/// A cwd that IS there but is no directory (a file where Maya's checkout was
+/// meant to be) says so and still names the path — a missing directory and a
+/// plain file are two different mistakes for whoever writes the profile.
+#[test]
+fn a_working_directory_that_is_a_file_says_it_is_not_a_directory() {
+    let dir = scratch_dir("spawn_cwd_file");
+    let file = dir.join("not-a-workdir");
+    fs::write(&file, b"no directory here").expect("the file creates under logs/tmp");
+    let mut req = SpawnRequest::new(vec!["true".to_string()], dir.join("logs"), "replica-0");
+    req.cwd = Some(file);
+    let err = spawn(&req).expect_err("a file is no working directory");
+    assert_eq!(err.kind(), std::io::ErrorKind::NotADirectory, "the kind: {err}");
+    assert!(err.to_string().contains("is not a directory"), "the words: {err}");
+}

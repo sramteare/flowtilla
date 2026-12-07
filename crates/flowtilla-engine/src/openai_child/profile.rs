@@ -179,6 +179,14 @@
 //!   (`maya.py:1463-1467`: "--gpus takes GPU numbers as nvidia-smi numbers
 //!   them"), the NVML numbering — so `{cards}` renders in directly and
 //!   `card_index` stays `"nvml"`; Maya needs no `CUDA_DEVICE_ORDER` word.
+//!   **Known (not changed now, integrator followup):** Maya's profile sets no
+//!   `CUDA_VISIBLE_DEVICES`, so the child inherits the ROUTER's own — and
+//!   because Maya's `--gpus` counts in NVML numbers while an inherited
+//!   `CUDA_VISIBLE_DEVICES` would renumber the visible set, a
+//!   `CUDA_VISIBLE_DEVICES` set on the router narrows Maya's view under its
+//!   `--gpus`. The other profiles are immune: they write
+//!   `CUDA_VISIBLE_DEVICES` themselves (the CUDA numbering), which overrides
+//!   the inherited one.
 //! - `/health` `serve/server.py:6178-6187`: **answers 200 also while
 //!   reloading and while unloaded** — `"status": "reloading"` and
 //!   `"unloaded": true` ride inside the 200 body (`:6178-6180`, `:6186`) —

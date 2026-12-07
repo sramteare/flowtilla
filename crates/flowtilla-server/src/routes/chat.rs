@@ -52,7 +52,7 @@ use super::body::{
     await_reply, confused_reply, err_body, json_response, outcome_response, q, refusal_answer, router_error_response,
 };
 use super::gates::api_gates;
-use super::{await_name, Shared};
+use super::{await_generation_name, Shared};
 use crate::security;
 
 /// The default body cap of a chat request and the bound of an answer body
@@ -61,10 +61,28 @@ use crate::security;
 /// `ServerConfig::max_payload`, which starts at this figure; not the control
 /// cap - a chat body carries the whole conversation.
 const CHAT_BODY_MAX: usize = 256 << 20;
-/// How long a stream may go without progress before the request is taken as
-/// gone: the Python's 60 s socket timeout (`serve/server.py`), which cuts a
-/// client whose connection died without a close.
+/// How long a write to the client may go without progress before the request
+/// is taken as gone: the Python's 60 s socket timeout (`serve/server.py`),
+/// which cuts a client whose connection died without a close. It bounds the
+/// route's own writes - [`send_frame`], [`send_comment`] and the refusal body
+/// read - and nothing else (review C2): the engine's silence is the engine's
+/// to bound, and the stream's keep-alive comments ([`KEEPALIVE_S`]) ride
+/// while it is quiet.
 const WRITE_STALL: Duration = Duration::from_secs(60);
+/// How long an engine may go quiet before the stream writes its keep-alive
+/// comment: the Python's `KEEPALIVE_S` (`serve/service.py` 73, "a stream
+/// quiet this long (a held-back tool argument) gets a keep-alive"), which its
+/// engine stream answers with a `("ping", None)` heartbeat
+/// (`serve/service.py` 1993-1995), `flowtilla-api` passes through as a null
+/// chunk (`serve/api/openai.py` 112-118) and the handler writes as
+/// `: keep-alive` (`serve/handler.py` 1068-1070). The driver's own timer
+/// stands in for the engine's heartbeat - `GenEvent` has no heartbeat variant
+/// (`flowtilla-engine`'s `generate.rs`) - and a truly stalled reply is the
+/// engine's own deadline that ends it: `STREAM_STALL_S`, the per-frame bound
+/// of the child backend's stream forward (`flowtilla-engine`'s `bounds.rs`
+/// 72, applied at `openai_child/backend.rs` 190 and 787). The collect path
+/// has nothing to write and just waits (review C2).
+const KEEPALIVE_S: Duration = Duration::from_secs(10);
 /// The Python's `HTTP_BODY_S` (`serve/handler.py` 96): `timeout = HTTP_BODY_S`
 /// (`serve/handler.py` 158) is put on the connection by `setup`, so every
 /// header and body read carries it, and `_read` (`serve/handler.py` 226-231)
@@ -159,7 +177,10 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool), Response> {
     // non-empty list a request for SSE.
     let streamed = fields.get("stream").is_some_and(truthy);
     let model = match fields.get("model").and_then(Value::as_str) {
-        Some(name) => await_name(shared, name)
+        // The generation routes resolve through the single-model fallback
+        // (`serve/handler.py` 806-810): a one-model server serves an unknown
+        // name with its one model, and the reply names the served model.
+        Some(name) => await_generation_name(shared, name)
             .await
             .map_err(|answer| unknown_model_404(name, answer))?,
         // Python: `_unknown_model` with `name is None` -> "model is required"
@@ -251,9 +272,18 @@ async fn generate(shared: &Shared, ask: Ask) -> Result<(Answer, TurnGuard), Resp
         Ok(waiter) => waiter,
         Err(err) => return Err(router_error_response(err)),
     };
+    // The turn of a request that never reaches its grant is left on every
+    // exit without one - a client that left, a wait that ran out (review C1,
+    // `serve/handler.py` 352-357, 878-884).
+    let mut pending = PreGrantGuard::new(&shared.handle, &waiter);
     let reply = await_reply(shared, waiter).await?;
     let (turn, replica) = match &reply {
-        Reply::Granted { turn, replica } => (*turn, *replica),
+        Reply::Granted { turn, replica } => {
+            // The grant is taken: from here the turn's end is the request's
+            // own ([`TurnGuard`]), and the guard owes it no leave.
+            pending.granted();
+            (*turn, *replica)
+        }
         Reply::Failed { error, .. } | Reply::Error { error } => return Err(outcome_response(error)),
         Reply::Turn { .. }
         | Reply::Preloaded { .. }
@@ -631,13 +661,6 @@ impl TurnGuard {
         }
     }
 
-    /// Ask the engine to stop decoding this request.
-    fn cancel_stream(&mut self) {
-        if let Some(sub) = self.submitted.as_ref() {
-            sub.stream.cancel();
-        }
-    }
-
     /// The end a path does itself: stop the decoding when asked to, wait the
     /// `RELEASE_WAIT` for the engine's release, end the turn, and disarm so
     /// the `Drop` owes nothing more. Nothing stands between the end and the
@@ -693,12 +716,64 @@ impl Drop for TurnGuard {
     }
 }
 
+/// The guard of a turn that has not been granted yet: while a request waits
+/// for its grant, every exit that never reaches one owes the turn its
+/// `leave` - Python's `_take_turn` polls its `cancel` and raises `ClientGone`
+/// (`serve/handler.py` 352-357), and the request `finally` leaves the turn
+/// whatever ended it (878-884). Without it, the queued turn of a client that
+/// left (or of a wait that ran out) stays queued: the router only notices
+/// when it later grants the turn and the reply send fails, and `/v1/unload`
+/// answers 409 `model_busy` until then. The grant taken disarms the guard -
+/// from there the [`TurnGuard`] owes the turn's end, and the turn is never
+/// left twice. The leave rides the unbounded channel, and the tombstone
+/// absorbs a leave that overtakes its join (`handles.rs`).
+struct PreGrantGuard {
+    /// The router the leave travels to.
+    handle: RouterHandle,
+    /// The turn the join command took, where the command took one.
+    turn: Option<TurnId>,
+    /// Whether the `Drop` still owes the turn its leave.
+    armed: bool,
+}
+
+impl PreGrantGuard {
+    /// A guard over the turn a join command took, before its grant.
+    fn new(handle: &RouterHandle, waiter: &ReplyWaiter) -> Self {
+        Self {
+            handle: handle.clone(),
+            turn: waiter.turn(),
+            armed: true,
+        }
+    }
+
+    /// The grant came: the turn is the request's own from here - the
+    /// [`TurnGuard`] owes its end, and this guard owes nothing more.
+    fn granted(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for PreGrantGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            if let Some(turn) = self.turn {
+                let _ = self.handle.leave(turn);
+            }
+        }
+    }
+}
+
 /// Read the whole generation, then answer it as one JSON object.
 ///
-/// The turn ends only after the engine has released the request: the loop runs
-/// to the engine's own end (or the write stall), then waits for that release
-/// and only then sends `RequestEnded` - and a handler future that is dropped
-/// on the way (the client leaving) leaves the ending to the guard.
+/// The loop runs to the engine's own end and waits for the engine's silence:
+/// a prefill longer than any handler bound is legitimate (review C2 - the
+/// Python's collect reads its whole stream, `serve/handler.py` 1064-1065),
+/// and a truly stalled reply is the engine's own per-frame deadline that ends
+/// it (`STREAM_STALL_S`, the `KEEPALIVE_S` doc above). The turn ends only
+/// after the engine has released the request: the loop runs to that end, then
+/// waits for the release and only then sends `RequestEnded` - and a handler
+/// future that is dropped on the way (the client leaving) leaves the ending
+/// to the guard.
 async fn collect_response(answer: Answer, mut guard: TurnGuard) -> Response {
     let Answer { id, model, created, .. } = answer;
     let mut content = String::new();
@@ -706,27 +781,19 @@ async fn collect_response(answer: Answer, mut guard: TurnGuard) -> Response {
     let mut usage = Usage::default();
     let mut timings = Timings::default();
     let mut finish = FinishReason::Stop;
-    let mut stalled = false;
     let mut lost = false;
     let mut failure: Option<EngineError> = None;
     loop {
-        match tokio::time::timeout(WRITE_STALL, guard.next_event()).await {
-            Err(_) => {
-                // The engine went silent for the whole bound: the request is
-                // taken as gone, as a dead socket is in Python.
-                guard.cancel_stream();
-                stalled = true;
-                break;
-            }
+        match guard.next_event().await {
             // The engine side went away without ever reporting an end: the
             // reply is cut and this must not be answered as a whole one
             // (review item 2 - a collect never trades a cut reply for a 200
             // "stop").
-            Ok(None) => {
+            None => {
                 lost = true;
                 break;
             }
-            Ok(Some(GenEvent::Delta(delta))) => {
+            Some(GenEvent::Delta(delta)) => {
                 content.push_str(&delta.content);
                 reasoning.push_str(&delta.reasoning);
                 // Tool calls are merged by index in the LA phase; no golden
@@ -734,32 +801,26 @@ async fn collect_response(answer: Answer, mut guard: TurnGuard) -> Response {
                 // (`serve/api/openai.py` 195-197), so the collected fragment
                 // stays empty here.
             }
-            Ok(Some(GenEvent::Done {
+            Some(GenEvent::Done {
                 finish_reason,
                 usage: done_usage,
                 timings: done_timings,
-            })) => {
+            }) => {
                 finish = finish_reason;
                 usage = done_usage;
                 timings = done_timings;
                 break;
             }
-            Ok(Some(GenEvent::Error(err))) => {
+            Some(GenEvent::Error(err)) => {
                 failure = Some(err);
                 break;
             }
         }
     }
-    // The engine has reported (or the bound ran out): wait for its release,
-    // then end the turn. Dropping the handler is not the end - this is, and
-    // when the drop comes first it is the guard's.
+    // The engine has reported (or gone away): wait for its release, then end
+    // the turn. Dropping the handler is not the end - this is, and when the
+    // drop comes first it is the guard's.
     guard.end_now(false).await;
-    if stalled {
-        return json_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            &err_body("server_error", "the engine stopped answering mid-request"),
-        );
-    }
     if let Some(err) = failure {
         return engine_response(&err);
     }
@@ -919,23 +980,32 @@ async fn stream_driver(
         let opening = chunk(&id, &model, created, r#"{"role": "assistant", "content": ""}"#, "null");
         let mut writing = send_frame(&tx, &opening).await;
         while writing {
-            // The engine's next event and the client's leaving are waited on
-            // together: a driver parked on a held reply still notices a client
-            // that went away, as Python's poll loop notices its `cancel`
-            // (`serve/handler.py` 353-357).
+            // The engine's next event, the client's leaving and the quiet
+            // beat are waited on together: a driver parked on a held reply
+            // still notices a client that went away, as Python's poll loop
+            // notices its `cancel` (`serve/handler.py` 353-357). The engine's
+            // silence is not bounded here (review C2): the engine's own
+            // per-frame deadline ends a truly stalled reply (`STREAM_STALL_S`,
+            // the `KEEPALIVE_S` doc above), and while the engine is quiet the
+            // comment goes out every `KEEPALIVE_S`, as Python's handler writes
+            // `: keep-alive` for the engine's pings (`serve/handler.py`
+            // 1068-1070).
             let next = tokio::select! {
-                next = tokio::time::timeout(WRITE_STALL, guard.next_event()) => next,
+                next = guard.next_event() => next,
+                () = tokio::time::sleep(KEEPALIVE_S) => {
+                    if !send_comment(&tx, KEEP_ALIVE).await {
+                        break;
+                    }
+                    continue;
+                }
                 () = tx.closed() => break,
             };
             writing = match next {
-                // The engine went silent for the whole bound: the request is
-                // taken as gone, as a dead socket is in Python.
-                Err(_) => false,
                 // The engine side went away without ever reporting an end: the
                 // Python's stream ends with `[DONE]` whatever ran before it
                 // (`serve/handler.py` 1070-1083), so a cut reply says so on the
                 // stream instead of just stopping at a token (review item 2).
-                Ok(None) => {
+                None => {
                     let (_, body) = engine_status_and_body(&EngineError::Died {
                         note: "the engine ended the reply without reporting its end".to_string(),
                     });
@@ -943,7 +1013,7 @@ async fn stream_driver(
                     let _ = send_frame(&tx, DONE_FRAME).await;
                     false
                 }
-                Ok(Some(GenEvent::Delta(delta))) => {
+                Some(GenEvent::Delta(delta)) => {
                     // The thinking rides its own chunks, then the answer's
                     // (`serve/api/openai.py` 120-127): a delta holds one or the
                     // other, and either is a chunk of its own.
@@ -970,15 +1040,15 @@ async fn stream_driver(
                     }
                     ok
                 }
-                Ok(Some(GenEvent::Done {
+                Some(GenEvent::Done {
                     finish_reason,
                     usage: done_usage,
                     ..
-                })) => {
+                }) => {
                     write_finish(&id, &model, created, finish_reason, done_usage, include_usage, &tx).await;
                     false
                 }
-                Ok(Some(GenEvent::Error(err))) => {
+                Some(GenEvent::Error(err)) => {
                     // Mid-stream there is no status code left to answer with:
                     // the error rides the stream, then `[DONE]`
                     // (`serve/handler.py` 1078-1083).
@@ -1134,6 +1204,11 @@ async fn grant_stream(
 /// The grant of a streamed request and the generation under it, in the one
 /// future the beats run beside.
 async fn grant_and_start(shared: &Shared, ask: &Ask, waiter: ReplyWaiter) -> Box<Grant> {
+    // The turn of a streamed request that never reaches its grant is left on
+    // every exit without one: the client leaving mid-beat drops this future
+    // (and the guard with it), and a wait that ran out answers the refusal
+    // below (review C1, `serve/handler.py` 352-357, 878-884).
+    let mut pending = PreGrantGuard::new(&shared.handle, &waiter);
     let grant = match await_reply(shared, waiter).await {
         Err(answer) => {
             // Every answer [`await_reply`] refuses with is a 503; a
@@ -1151,6 +1226,10 @@ async fn grant_and_start(shared: &Shared, ask: &Ask, waiter: ReplyWaiter) -> Box
         }
         Ok(reply) => match &reply {
             Reply::Granted { turn, replica } => {
+                // The grant is taken: from here the turn's end is the
+                // request's own ([`TurnGuard`]), and the guard owes it no
+                // leave.
+                pending.granted();
                 let (turn, replica) = (*turn, *replica);
                 match start_generation(shared, turn, replica, ask.model, ask.gen_request.clone()).await {
                     Ok((answer, guard)) => Grant::Running {

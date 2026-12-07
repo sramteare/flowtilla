@@ -5,7 +5,7 @@
 
 #![allow(clippy::doc_markdown, clippy::expect_used, clippy::unwrap_used)]
 
-use flowtilla_api::errors::{engine_status_and_body, retry_after_secs, status_and_body};
+use flowtilla_api::errors::{engine_status_and_body, msg_body, retry_after_secs, status_and_body};
 use flowtilla_engine::outcome::{EngineError, ShortCard};
 use flowtilla_router::api::{Outcome, RETRY_AFTER_S};
 
@@ -450,4 +450,30 @@ fn a_failed_request_keeps_its_4xx_and_never_a_restart_hint() {
     assert_eq!(status, 503);
     assert_eq!(body, server_error("the stream ended mid-answer"));
     assert!(!body.contains("restarts it"), "{body}");
+}
+
+/// Python: the other error body of the request paths is the bare
+/// `{"error": {"message": ...}}` with no type - `handler.py:612` (the 404
+/// `not found`), `handler.py:678` and the `model not found` 404s - written by
+/// `_json` (`handler.py:434-444`, `json.dumps(obj, ensure_ascii=False)`).
+/// `msg_body` is that writer's text byte for byte, so a client reads the same
+/// bytes from either server, including what a message the client wrote must be
+/// escaped out of.
+#[test]
+fn the_bare_message_body_is_the_python_s() {
+    assert_eq!(msg_body("not found"), "{\"error\": {\"message\": \"not found\"}}");
+    assert_eq!(
+        msg_body("model not found"),
+        "{\"error\": {\"message\": \"model not found\"}}"
+    );
+    // The escaping is the same writer `err_body` uses (the `handler.py:439`
+    // `json.dumps`), only without the `"type"` key.
+    assert_eq!(
+        msg_body("he said \"no\" \\ (x), y\nand 日本語"),
+        "{\"error\": {\"message\": \"he said \\\"no\\\" \\\\ (x), y\\nand 日本語\"}}"
+    );
+    assert_eq!(
+        msg_body("a\u{d}b\u{c}c\u{8}d\u{1}e\u{1f}"),
+        "{\"error\": {\"message\": \"a\\rb\\fc\\bd\\u0001e\\u001f\"}}"
+    );
 }
