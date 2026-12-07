@@ -999,6 +999,7 @@ fn a_cleanup_answering_busy_kills_nothing() {
             | Effect::StartOp { .. }
             | Effect::PersistRamNeeds
             | Effect::ReadRam
+            | Effect::PidProbe { .. }
             | Effect::Log { .. } => None,
         })
         .collect();

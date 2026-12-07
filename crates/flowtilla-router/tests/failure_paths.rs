@@ -319,7 +319,7 @@ fn a_resident_whose_engine_died_restarts_for_its_request() {
 #[test]
 fn a_hold_whose_turn_expires_fails_the_hold() {
     let mut d = driver_co();
-    let (a, _ra) = resident(&mut d, "a", cards(&[0]));
+    let (a, _ra) = resident(d.core_mut(), "a", cards(&[0]));
     let ta = d.join(a);
     assert!(matches!(d.core().turns[&ta].state, TurnState::Running { .. }));
 
@@ -370,7 +370,7 @@ fn a_hold_whose_turn_expires_fails_the_hold() {
 #[test]
 fn an_expired_turn_takes_its_pick_with_it() {
     let mut d = driver_co();
-    let (a, _ra) = resident(&mut d, "a", cards(&[0]));
+    let (a, _ra) = resident(d.core_mut(), "a", cards(&[0]));
     let ta = d.join(a);
     assert!(matches!(d.core().turns[&ta].state, TurnState::Running { .. }));
     let (b, _rb, _p) = placed(&mut d, "b", &[&[0]]);
@@ -403,7 +403,7 @@ fn an_expired_turn_takes_its_pick_with_it() {
 #[test]
 fn a_placed_model_swaps_in_on_its_first_placement_when_coresident_is_off() {
     let mut d = Driver::new(Config::default());
-    let (a, ra) = resident(&mut d, "a", cards(&[0]));
+    let (a, ra) = resident(d.core_mut(), "a", cards(&[0]));
     let (b, _rb, p) = placed(&mut d, "b", &[&[0], &[1]]);
 
     let mark = d.mark();
@@ -685,7 +685,7 @@ fn a_worker_error_releases_the_ops_of_the_swap_under_way() {
 #[test]
 fn a_model_loading_beside_ends_its_parked_copy_on_a_held_card() {
     let mut d = driver_cache();
-    let (a, _ra) = resident(&mut d, "a", cards(&[0]));
+    let (a, _ra) = resident(d.core_mut(), "a", cards(&[0]));
     let ta = d.join(a);
     assert!(matches!(d.core().turns[&ta].state, TurnState::Running { .. }));
 
@@ -770,7 +770,7 @@ fn a_model_loading_beside_ends_its_parked_copy_on_a_held_card() {
 #[test]
 fn the_queue_deadline_still_answers_a_turn_nothing_can_serve() {
     let mut d = Driver::new(Config::default());
-    let (a, _ra) = resident(&mut d, "a", cards(&[0]));
+    let (a, _ra) = resident(d.core_mut(), "a", cards(&[0]));
     let ta = d.join(a);
     assert!(matches!(d.core().turns[&ta].state, TurnState::Running { .. }));
     let (b, _rb, _p) = placed(&mut d, "b", &[&[0]]);
@@ -939,7 +939,7 @@ fn a_hold_expiring_mid_drain_leaves_no_unload_behind() {
         }),
     ] {
         let mut d = driver_co();
-        let (a, ra) = resident(&mut d, "a", cards(&[0]));
+        let (a, ra) = resident(d.core_mut(), "a", cards(&[0]));
         let standing = d.core().replicas[&ra].state.clone();
 
         let mark = d.mark();
@@ -1004,7 +1004,7 @@ fn a_hold_expiring_mid_drain_leaves_no_unload_behind() {
 #[test]
 fn a_drain_that_ended_after_its_hold_expired_books_nothing_for_it() {
     let mut d = driver_co();
-    let (a, ra) = resident(&mut d, "a", cards(&[0]));
+    let (a, ra) = resident(d.core_mut(), "a", cards(&[0]));
 
     let mark = d.mark();
     reserve(&mut d, &[0], "h", None);
@@ -1064,7 +1064,7 @@ fn a_drain_that_ended_after_its_hold_expired_books_nothing_for_it() {
 #[test]
 fn a_drain_overrun_is_left_to_the_deadline_sweep_to_stuck_and_kill() {
     let mut d = driver_co();
-    let (_a, ra) = resident(&mut d, "a", cards(&[0]));
+    let (_a, ra) = resident(d.core_mut(), "a", cards(&[0]));
     if let Some(e) = d.core_mut().replicas.get_mut(&ra) {
         if let ReplicaState::Resident { pid, .. } = &mut e.state {
             *pid = Some(5555);
