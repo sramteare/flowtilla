@@ -378,7 +378,7 @@ LB1). Its `argv` and `env` words are templates carrying exactly seven placeholde
 `{free_vram_mib}` is handed in by the router from its hardware snapshot, because the engine crate may not read the
 hardware (plan §3). `{n_cards}` is the number of cards in the launch, decimal, and `{shares}` the per-card shares
 as a comma list in the order of `{cards}`, each the shortest decimal of its `f64`; the two are what a multi-card
-launch word needs as data (`--tensor-parallel-size {n_cards}` on vLLM, `--tp {n_cards}` on SGLang,
+launch word needs as data (`--tensor-parallel-size {n_cards}` on vLLM, `--tp-size {n_cards}` on SGLang (`--tp-size`, SGLang fields/parallel.py:49-55),
 `--tensor-split {shares}` on `llama-server`), and rendering them is the adapter's (LB1), not the schema's.
 
 ```json
@@ -424,8 +424,18 @@ The refusals, each naming the location first as `serve/config.py` does:
 carries `model`, `model_path`, `cards` and `flags`. The fields below are what a profile-driven launch needs and
 what `ModelSpec`/`LaunchOptions` in `flowtilla-config` already resolve, so P0a only has to carry them through:
 
-- `card_index: CardIndexSpace` — which numbering `cards` uses, the profile's `"nvml"` or `"cuda"`; the adapter
-  maps to CUDA order when it launches.
+- `card_index: CardIndexSpace` — which numbering `cards` uses, the profile's `"nvml"` or `"cuda"`. Decision
+  2026-12-07 (LB1 review): there is no mapping step. Every profile of a CUDA engine sets
+  `CUDA_DEVICE_ORDER=PCI_BUS_ID` in its `env`, so CUDA numbers the cards in PCI bus order, which is NVML's order:
+  the router's (NVML) card numbers are the child's CUDA numbers as they are. An engine that takes NVML numbers
+  itself (Maya's `--gpus`) gets them unchanged. `card_index` records which one a profile's words mean.
+- `engine_words: Vec<String>` (P0a round 4) — the entry's own engine words (`own_words` + `shared_words`:
+  ctx-size, mmproj, ...), which a profile-driven launch appends to the child's argv. `flags` holds the ROUTER's
+  entry words (`--alias`, `--gpu`, `--gpu-share`, `--max-running`, sampling defaults) and never reaches a child
+  engine's command line: vLLM and llama-server exit on words they do not know (LB1 review, HIGH).
+- `cwd: Option<String>` in the profile (P0b addition) — the working directory a child starts in (Maya runs
+  `python maya.py` from its checkout). The built-in Maya profile has none and names a launcher on PATH; a
+  config profile names the checkout.
 - `gpu_mode: Option<String>` and `shares: Vec<f64>` — the entry's `--gpu-mode` and per-card `--gpu-share`, which
   the profile's `{cards}`, `{n_cards}` and `{shares}` expansions and the engine's own multi-card words all need
   (`{n_cards}` is `cards.len()`, `{shares}` is `shares` in the order of `cards`).
