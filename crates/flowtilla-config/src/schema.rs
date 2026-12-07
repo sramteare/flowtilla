@@ -276,13 +276,13 @@ fn vision_mode(value: &Value) -> Result<String, String> {
 }
 
 /// The `answer_room` argparse type: `auto`, or a whole number of tokens >= 0.
-fn answer_room(text: &str) -> Result<String, String> {
+pub(crate) fn answer_room(text: &str) -> Result<String, String> {
     if text == "auto" {
         return Ok(text.to_string());
     }
     match text.parse::<i64>() {
         Ok(n) if n >= 0 => Ok(n.to_string()),
-        _ => Err(format!("expected auto or a whole number of tokens >= 0, not {text:?}")),
+        _ => Err(format!("expected auto or a whole number of tokens >= 0, not '{text}'")),
     }
 }
 
