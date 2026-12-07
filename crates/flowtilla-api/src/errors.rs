@@ -12,8 +12,7 @@
 use std::fmt::Write;
 
 use flowtilla_engine::outcome::EngineError;
-use flowtilla_router::bounds::RETRY_AFTER_S;
-use flowtilla_router::core::types::Outcome;
+use flowtilla_router::api::{Outcome, RETRY_AFTER_S};
 use serde_json::Value;
 
 /// Python: `serve/handler.py:449-451` `_died` - while the server runs, an error
@@ -165,7 +164,7 @@ pub fn status_and_body(outcome: &Outcome) -> (u16, String) {
 ///
 /// A route turns this into the header beside [`status_and_body`]'s body; the
 /// start-up 503 of rule R5.1 carries the same figure from
-/// [`RETRY_AFTER_S`][flowtilla_router::bounds::RETRY_AFTER_S] directly.
+/// [`RETRY_AFTER_S`][flowtilla_router::api::RETRY_AFTER_S] directly.
 #[must_use]
 pub fn retry_after_secs(outcome: &Outcome) -> Option<u64> {
     match outcome {

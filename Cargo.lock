@@ -351,6 +351,7 @@ dependencies = [
  "flowtilla-config",
  "flowtilla-engine",
  "flowtilla-hw",
+ "flowtilla-router",
  "serde_json",
  "sha2",
  "tokio",

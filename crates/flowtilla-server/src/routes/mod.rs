@@ -24,10 +24,7 @@ use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::Router;
-use flowtilla_router::actor::RouterHandle;
-use flowtilla_router::bounds::{QUEUE_BEAT_S, REGISTER_WAIT_S, RETRY_AFTER_S};
-use flowtilla_router::core::types::ModelId;
-use flowtilla_router::registry::{Await, StartupView};
+use flowtilla_router::api::{Await, ModelId, RouterHandle, StartupView, QUEUE_BEAT_S, REGISTER_WAIT_S, RETRY_AFTER_S};
 use tokio::sync::watch;
 
 mod body;
@@ -43,7 +40,7 @@ mod status;
 /// `Backend` trait has no row query yet (task 12d's engine HTTP session), so
 /// the seam is this closure: production answers empty rows until it lands, a
 /// test hands a fixed fake row.
-pub type SlotRows = Arc<dyn Fn(flowtilla_router::core::types::ReplicaId) -> Vec<serde_json::Value> + Send + Sync>;
+pub type SlotRows = Arc<dyn Fn(flowtilla_router::api::ReplicaId) -> Vec<serde_json::Value> + Send + Sync>;
 
 /// What the routes need beyond the router handle: the configured models and
 /// their never-reused ids (assigned with the `Core` by the start-up wiring),

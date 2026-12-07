@@ -10,7 +10,7 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use flowtilla_config::placements::GpuMode;
-use flowtilla_router::core::types::{ModelId, ModelStatus, ModelValue, Reply, RequestRecord, Views};
+use flowtilla_router::api::{ModelId, ModelStatus, ModelValue, Reply, RequestRecord, Views};
 use serde_json::{Map, Value};
 
 use super::body::{await_reply, confused_reply, err_body, json_response, q, router_error_response};
@@ -422,7 +422,7 @@ async fn history_rows(shared: &Shared, model: ModelId, route: &str) -> Result<Ve
 fn tag_row(
     fields: &mut Map<String, Value>,
     resident: &str,
-    cards: &flowtilla_router::core::types::Cards,
+    cards: &flowtilla_router::api::Cards,
     gpu_mode: Option<GpuMode>,
 ) {
     fields.insert("resident".to_string(), Value::String(resident.to_string()));

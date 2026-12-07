@@ -215,6 +215,20 @@ registry = ["core", "registry"]
 load_path = ["core", "bounds", "schedule::fail"]
 views = ["core", "bounds"]
 
+# Task C1 (plan §6 C1, §7.13): `api` is the crate's one public surface - the
+# module every other crate goes through (the gate that checks the other side,
+# the cross-crate one, is flowtilla-workspace-checks/tests/router_api.rs). It
+# re-exports the actor's command surface, the bounds the HTTP layer answers
+# with, the core's state and types, the RAM measurement a load remembers and
+# the start-up registry, and its `Setup` builder assembles a `Core` from
+# outside; nothing reaches into it, so in the real graph it is a leaf over the
+# modules it re-exports. It carries "*" like the actor does, and for the same
+# shape of reason: a concrete entry would be a node the actor's own "*"
+# expansion reaches (actors reach everything) while reaching back into the
+# actor, and the "*" entry keeps both of them hubs the expansion never
+# expands onto (tests/layers.rs, `allowed_edges`).
+api = ["*"]
+
 # the actor owns the crate and may use everything in it.
 actor = ["*"]
 # Task 12a split the actor into submodules once `actor.rs` outgrew ~400 lines:

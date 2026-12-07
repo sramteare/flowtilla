@@ -30,11 +30,9 @@ use axum::extract::Request;
 use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::Router;
 use flowtilla_hw::hardware::{CardReading, GpuProcess, Snapshot};
-use flowtilla_router::actor::{Hooks, ReplicaBackend, Router as RouterActor, RouterHandle};
-use flowtilla_router::bounds::RAM_FLOOR_DEFAULT_MIB;
-use flowtilla_router::core::state::{Config, Core, Model, Placement, Replica};
-use flowtilla_router::core::types::{ModelId, Need, PlacementId, ReplicaId, ReplicaState};
-use flowtilla_router::ram;
+use flowtilla_router::api::{
+    Config, Hooks, ModelId, ReplicaBackend, ReplicaId, RouterHandle, Setup, RAM_FLOOR_DEFAULT_MIB,
+};
 use flowtilla_server::routes::{app, ServerConfig};
 use flowtilla_server::testing::fake_backend;
 use serde_json::{json, Value};
@@ -83,58 +81,32 @@ fn reading() -> Snapshot {
     }
 }
 
-/// A cold model on `card`, the state a load starts from: its engine down,
-/// nothing measured, its placements as given (the start-up registry's own shape,
-/// `Model::new`).
-fn cold_model(core: &mut Core, name: &str, card: u32, placements: Vec<PlacementId>) -> (ModelId, ReplicaId) {
-    let model = core.next_model();
-    let replica = core.next_replica();
-    core.replicas.insert(
-        replica,
-        Replica {
-            model,
-            state: ReplicaState::Cold,
-            ram_need: Need::Unmeasured,
-            size_bytes: None,
-            cards: Some(BTreeSet::from([card])),
-        },
-    );
-    core.models
-        .insert(model, Model::new(name.to_string(), vec![replica], placements));
-    (model, replica)
-}
-
-/// The refusal server: the `TestServer` rig over a `Core` of two cold models -
-/// A on the free card carrying the need a previous start measured, C the placed
-/// model whose only card the outside process holds - and the reading of
-/// [`reading`] sent before the first request, as the `TestServer` sends its own.
+/// The refusal server: the `TestServer` rig over a router state of two cold
+/// models - A on the free card carrying the need a previous start measured, C
+/// the placed model whose only card the outside process holds - and the
+/// reading of [`reading`] sent before the first request, as the `TestServer`
+/// sends its own. The state is built through the router's public API (closing
+/// task C1): the `Setup` builder books the two cold models and the placement
+/// on the held card, and the measured need is the builder's `measured_need`.
 /// Returns the handle (kept so the actor lives as long as the test) and the app.
 fn refusal_server() -> (RouterHandle, Router) {
-    let mut core = Core::new(Config::default());
+    let mut setup = Setup::new(Config::default());
     let mut backends: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>> = BTreeMap::new();
     let mut models: Vec<(ModelId, String)> = Vec::new();
     // A: the load the room check refuses - the need a previous start measured
     // (R4.3's remembering through the core's own door), which is what makes it
     // refuse instead of proceeding on an unmeasured model.
-    let (a_model, a_replica) = cold_model(&mut core, "A", 0, Vec::new());
-    ram::on_load_measured(&mut core, a_replica, Some(NEED_MIB));
+    let (a_model, a_replica) = setup.model("A", 0, Vec::new());
+    setup.measured_need(a_replica, NEED_MIB);
     backends.insert(a_replica, fake_backend("A"));
     models.push((a_model, "A".to_string()));
     // C: one placement on the held card - the outside reading judges placed
     // models only (R1.10, FIX-12 G), so C is the model `_nowhere` refuses.
-    let placement = core.next_placement();
-    core.placements.insert(
-        placement,
-        Placement {
-            group: 0,
-            cards: Some(BTreeSet::from([1_u32])),
-            gpu_mode: None,
-        },
-    );
-    let (c_model, c_replica) = cold_model(&mut core, "C", 1, vec![placement]);
+    let placement = setup.placement(0, Some(BTreeSet::from([1_u32])), None);
+    let (c_model, c_replica) = setup.model("C", 1, vec![placement]);
     backends.insert(c_replica, fake_backend("C"));
     models.push((c_model, "C".to_string()));
-    let handle = RouterActor::spawn(core, backends, None, Hooks::logging());
+    let handle = setup.spawn(backends, None, Hooks::logging());
     handle.hw(reading()).expect("the reading reaches the actor");
     let cfg = ServerConfig {
         models,

@@ -19,7 +19,7 @@
 
 use std::time::Duration;
 
-use flowtilla_router::registry::Checked;
+use flowtilla_router::api::Checked;
 use flowtilla_server::testing::{fake_backend, TestServer};
 use serde_json::json;
 
