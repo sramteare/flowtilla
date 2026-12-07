@@ -1032,21 +1032,12 @@ fn cleanup_answered(
         if still_up {
             let (placement, generation, pid) = core.replicas.get(&replica).map_or((None, None, None), |entry| {
                 (
-                    fail::carried_placement_of(&entry.state),
+                    crate::core::transitions::carried_placement(&entry.state),
                     crate::core::transitions::replica_generation(&entry.state),
                     crate::core::transitions::replica_pid(&entry.state),
                 )
             });
-            let generation = generation.unwrap_or_else(|| core.next_generation());
-            if let Some(entry) = core.replicas.get_mut(&replica) {
-                entry.state = ReplicaState::Resident {
-                    placement,
-                    generation,
-                    pid,
-                    draining: None,
-                    drain_deadline: None,
-                };
-            }
+            swap::mark_resident(core, replica, placement, generation, pid);
             core.residents.retain(|kept| *kept != model);
             core.residents.push(model);
             core.current = Some(model);
