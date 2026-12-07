@@ -476,6 +476,19 @@ pub struct RoomHold {
     /// The reading's stamp (`Snapshot::taken_at`, which is what `Core::snapshot`
     /// pairs it with) the check decided on.
     pub at: Option<Instant>,
+    /// When the reading the hold asked for has to arrive: the bound of that wait
+    /// (M6, `docs/design.md` §3.1: every wait is bounded), armed at the core's next
+    /// `Tick` and checked there. A reading the actor loses never arrives - the read
+    /// overruns its bound or its task dies, and neither reports - so the hold asks
+    /// for it again up to `ROOM_READ_RETRIES` times and then decides on the figure
+    /// it has, instead of holding the load for ever. `None` where the hold waits on
+    /// its evict (which carries its own deadline in the op table) or where the wait
+    /// has ended and the check decides.
+    pub read_deadline: Option<Instant>,
+    /// How many times the hold has asked for the reading again after
+    /// [`RoomHold::read_deadline`] ran out without one arriving: the count that
+    /// bounds the asks (`ROOM_READ_RETRIES`).
+    pub reads: u32,
 }
 
 /// The one swap under way (S2).

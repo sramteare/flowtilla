@@ -45,7 +45,7 @@ use flowtilla_router::core::types::{
     ReplicaId, ReplicaState, TurnId, TurnState,
 };
 use flowtilla_router::driver::Driver;
-use flowtilla_router::{ram, ram_store};
+use flowtilla_router::{park, ram, ram_store};
 
 /// `Parking::setUp`'s `HELD` (`serve/tests/test_parking.py` L112-116): what an
 /// engine holds parked when the swap parks it, and what the rig's `chat` answers a
@@ -511,8 +511,11 @@ impl Rig {
             .collect()
     }
 
-    /// The parked models, least recently used first (the Python's `parked()`); an
-    /// evicted one leaves the books when its op answers, which is task 11a's.
+    /// The parked models, least recently used first (the Python's `parked()`). An
+    /// evicted one leaves the books when its ending is *booked*, not when its op
+    /// answers: R3.4's `_evict` takes the book first and only then ends the engine
+    /// (`serve/router.py` L1572-1580), so a copy whose ending is under way is not
+    /// parked any more and no other loop names it.
     fn parked(&self) -> Vec<&'static str> {
         let books = self.driver.core().cache.keys();
         books.into_iter().map(|r| self.name_of[r]).collect()
@@ -626,7 +629,11 @@ fn a_load_ends_parked_models_least_recently_first_to_make_room() {
     );
 
     // Ending A freed its RAM, and more: still short on the reading that came back,
-    // so B goes next.
+    // so B goes next. A's ending answers first, which is the order the Python's loop
+    // is in - it re-reads only after its `_evict` returned (`serve/router.py`
+    // L1112-1125) - and a reading that landed before the answer would be the
+    // pre-evict figure.
+    rig.answer_kind(OpKind::Evict);
     rig.reading(Some(55_000));
     assert_eq!(rig.evicted(), vec!["A", "B"]);
     assert!(
@@ -637,11 +644,11 @@ fn a_load_ends_parked_models_least_recently_first_to_make_room() {
     );
 
     // A and B freed enough: the loop stops and C is left alone, and D loads on the
-    // reading that says so.
-    rig.answer("A");
+    // reading that says so. B's ending answers before that reading, as A's did: the
+    // loop reads only after the ending it booked answered.
+    rig.answer("B");
     rig.reading(Some(70_000));
     rig.answer_kind(OpKind::Load);
-    rig.answer("B");
     rig.release(turn);
 
     assert_eq!(
@@ -699,6 +706,124 @@ fn a_load_stops_ending_parked_models_once_the_ram_fits() {
         "{}",
         rig.log()
     );
+}
+
+/// Python: adapted: rule R4.6 step 4's loop re-reads only after its evict answered -
+/// `_make_room`'s `while True` reads `available_ram_mib()` at the top of the turn and
+/// ends the victim at the bottom (`serve/router.py` L1112-1125) - so a reading that
+/// lands while the engine is ending is a pre-evict figure: the RAM the ending frees is
+/// not in it. A check that ran on one ends a second parked copy the first would have
+/// freed, or refuses the load on a figure the evict has moved (R4.10's `RamShort`).
+#[test]
+fn a_reading_that_lands_before_the_evict_answers_decides_nothing() {
+    let mut rig = Rig::new(100_000, 3072, &["A", "B", "D"]);
+    rig.hold(30_000);
+    for name in ["A", "B"] {
+        rig.chat(name);
+    }
+    rig.measured("D", 60_000);
+    rig.reading(Some(40_000));
+
+    // The request for D: the swap opens, the old B is parked and answers, and step 7
+    // ends the least recently used parked model, A.
+    let turn = rig.driver.join(rig.model("D"));
+    rig.answer_kind(OpKind::Park);
+    assert_eq!(rig.evicted(), vec!["A"], "the least recently used goes");
+
+    // A's engine is still ending and a reading lands before its answer. It is the
+    // pre-evict figure, so the loop decides on nothing and B is not ended for it.
+    rig.reading(Some(41_000));
+    assert_eq!(rig.evicted(), vec!["A"], "a pre-evict reading ends no second copy");
+
+    // A's ending answers and the reading its `ReadRam` asked for comes back: 70000
+    // over the 60000 the load needs is above the floor, so the loop stops, D loads and
+    // B stays parked.
+    rig.answer("A");
+    rig.reading(Some(70_000));
+    rig.answer_kind(OpKind::Load);
+    rig.release(turn);
+
+    assert_eq!(rig.evicted(), vec!["A"], "only as many as needed");
+    assert_eq!(rig.parked(), vec!["B"], "B stays parked");
+}
+
+/// Python: adapted: rule R4.6 step 4's loop re-reads after its evict answered, and
+/// the Rust hold waits for that reading - but every wait is bounded (`docs/design.md`
+/// §3.1, M6), and a reading the actor loses never arrives: its `MACHINE_READ_WAIT`
+/// overruns or the read task dies (`actor/core_task.rs`), and neither reports to the
+/// core. So the hold's wait is bounded: when the reading has not arrived within the
+/// bound the hold asks for it again, a bounded number of times, and then decides on
+/// the last figure it has - the pre-retry behaviour, which R4.9 lets a check that
+/// cannot read the machine take - and logs that it did, instead of holding the load
+/// for ever.
+///
+/// The figures here are the refusal ones: D needs 70000, the last figure the core
+/// holds is 40000 with B still parked holding 30000 - under the floor once A's book
+/// is gone - so "decided on the last figure" is a `RamShort` refusal. A figure that
+/// fits would load instead; what both share is that the hold ends instead of waiting.
+#[test]
+fn a_room_hold_whose_reading_never_comes_is_bounded() {
+    let mut rig = Rig::new(100_000, 3072, &["A", "B", "D"]);
+    rig.hold(30_000);
+    for name in ["A", "B"] {
+        rig.chat(name);
+    }
+    rig.measured("D", 70_000);
+    rig.reading(Some(40_000));
+
+    // The request for D: the swap opens, the old B is parked and answers, and step 7
+    // ends the least recently used parked model, A.
+    let turn = rig.driver.join(rig.model("D"));
+    rig.answer_kind(OpKind::Park);
+    assert_eq!(rig.evicted(), vec!["A"], "the least recently used goes");
+
+    // A's ending answers and the hold asks for the reading to decide on. The reading
+    // never comes - the rig hands no more - so the wait is what is under test.
+    rig.answer("A");
+    assert!(
+        rig.driver.core().room.is_some(),
+        "the hold stands on the reading it asked for"
+    );
+
+    // Well past every bound the hold can arm (`ROOM_READ_WAIT` per ask plus the
+    // retries, and the guard's beat on top): the clock walks, the reading never
+    // comes, and the hold's asks run out.
+    let mark = rig.driver.mark();
+    let effects = rig.advance(Duration::from_secs(60));
+
+    // The hold asked for the reading again after the bound ran out, instead of
+    // waiting on it for ever ...
+    let reads = effects.iter().filter(|effect| **effect == Effect::ReadRam).count();
+    assert!(
+        reads >= 1,
+        "the reading is asked for again after the bound: {effects:?}"
+    );
+    // ... said so when the asks ran out, ...
+    assert!(
+        rig.log().contains("decides on the last figure it has"),
+        "the give-up is logged: {}",
+        rig.log()
+    );
+    // ... and the load was decided on the last figure: refused with `RamShort`
+    // (40000 plus B's 30000 cannot carry 70000 above the floor), never held.
+    let failures = failed(rig.driver.effects_since(mark));
+    assert_eq!(
+        failures
+            .iter()
+            .map(|(at, error)| (*at, error.to_string()))
+            .collect::<Vec<_>>(),
+        vec![(
+            turn,
+            "D did not load: D needs 70000 MiB of RAM, 40000 MiB available (floor 3072 MiB): not loaded".to_string()
+        )],
+        "the load is answered on the figure it has"
+    );
+    assert!(
+        rig.driver.core().room.is_none(),
+        "the hold is gone: the load was decided, never held for ever"
+    );
+    assert_eq!(rig.evicted(), vec!["A"], "the give-up ended nothing more");
+    rig.driver.assert_invariants();
 }
 
 /// Python: `tests/test_parking.py::MakeRoom::test_a_load_with_enough_ram_ends_nothing_parked`
@@ -1262,7 +1387,16 @@ fn a_guard_beat_around_a_swap_never_ends_the_target_and_loads_it_cold() {
         1
     );
     assert!(matches!(rig.state_of(rig.replica("E")), ReplicaState::Waking { .. }));
-    assert_eq!(rig.parked(), vec!["A"], "the woken copy was never in the books");
+    // The message's real claim, and the books as R3.4 leaves them: the woken copy E
+    // was never in them (the swap's claim took it out at S1 step 2), and neither is
+    // A - the guard's ending took its book when it was booked, which is the Python's
+    // `_evict` order (`serve/router.py` L1572-1580: `held = self.cache.take(svc)`
+    // then `svc.evict()`).
+    let books = rig.parked();
+    assert!(
+        !books.contains(&"E") && !books.contains(&"A"),
+        "the woken copy was never in the books, and A's ending took its book: {books:?}"
+    );
 
     // E's wake is never refused, so the swap finishes on it.
     assert_eq!(rig.make_room("E", &[], 3_000, Some(1_000)), ram::Room::Go);
@@ -1291,6 +1425,53 @@ fn the_guard_beats_only_while_the_cache_is_on() {
     assert_eq!(on.evicted(), vec!["A"]);
     let armed = on.driver.core().next_deadline.expect("the guard armed its next beat");
     assert_eq!(armed, on.driver.now() + GUARD_BEAT_S, "the next beat is one beat ahead");
+}
+
+/// Python: adapted: R3.4's `_evict` takes the book first and only then ends the
+/// engine (`serve/router.py` L1572-1580: `held = self.cache.take(svc)` then
+/// `svc.evict()`), and R3.1's books are what every victim loop reads - so a copy
+/// whose ending is under way is not room any more and no loop names it again. The
+/// room check and the floor guard book their ending through `ram::room`'s
+/// `book_evict`, which is the same door: a hold drain's `_end_parked_on`
+/// (L1582-1595), which walks the books and ends what stands on the holder's cards,
+/// must not find the copy a second time and book a second `Evict` on it (design.md
+/// §4.1: one live op per replica, and the invariant `TwoLiveOps`).
+#[test]
+fn an_ending_the_guard_booked_takes_the_book_so_no_drain_ends_the_copy_again() {
+    let mut rig = Rig::new(10_000, 3072, &["A", "D"]);
+    rig.resident("A");
+    rig.park("A", 3_000);
+    // A stands on card 0, which a reservation is about to hold (R3.6).
+    let standing = rig.replica("A");
+    rig.driver
+        .core_mut()
+        .replicas
+        .get_mut(&standing)
+        .expect("the replica")
+        .cards = Some(BTreeSet::from([0]));
+
+    // The floor guard ends A under the floor.
+    let effects = rig.guard_once(Some(1_000));
+    assert_eq!(rig.evicted(), vec!["A"], "the guard ended it");
+    assert_eq!(
+        effects.iter().filter(|e| matches!(e, Effect::StartOp { .. })).count(),
+        1,
+        "and only once: {effects:?}"
+    );
+    // The book left when the ending was booked, so A is not parked any more.
+    assert!(rig.parked().is_empty(), "the ending took the book: {:?}", rig.parked());
+
+    // The drain of the cards A stood on ends nothing: A is out of the books, so no
+    // second `Evict` is booked on it and the core still holds one live op per
+    // replica.
+    let now = rig.driver.now();
+    let mut drained = Vec::new();
+    park::evict::end_parked_on(rig.driver.core_mut(), &BTreeSet::from([0]), now, &mut drained);
+    assert!(
+        !drained.iter().any(|e| matches!(e, Effect::StartOp { .. })),
+        "the drain ended nothing: {drained:?}"
+    );
+    rig.driver.assert_invariants();
 }
 
 // ------------------------------------------------------------ the floor (R4.7) ----
