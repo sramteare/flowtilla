@@ -31,8 +31,16 @@ Goals
 6. Replace the live Python router on :8000 only after a shadow phase and the user's decision.
 
 Non-goals
-- Writing an inference engine. Flowtilla launches and drives engines; it does not run kernels.
-- Changing the Basalt engine binary or the `.basalt` pack format.
+- Flowtilla contains no inference kernels; it launches and drives engines.
+- Engine-side changes are allowed when a measurement shows the gain. Examples: streaming handoff without
+  re-encoding, shared-memory or zero-copy prompt and result transfer, a versioned wire handshake,
+  conversation-cache export/import for moving a model, engine-reported fit and slot state.
+- Each engine change lands in the engine's own repository; for Basalt, as small upstream PRs through the fork (the
+  PR-ladder rule).
+- Flowtilla uses an engine change only behind a capability flag, with the plain path kept as the fallback, so stock
+  engines and other engines keep working.
+- Hot paths on Flowtilla's side (handoff buffers, wire codecs) may be low-level modules under the existing rule
+  (§7): a safe API, a fallback, tests and fuzzing, and a benchmark recording the gain.
 - Mirroring the Python's file structure (handler.py mixes HTTP and routing; Flowtilla separates them).
 - Multi-host clusters. Windows (Linux first; nothing Linux-only leaks out of the hw and engine-process modules).
 - New API features beyond what the Python serves, until parity is reached.
@@ -45,7 +53,7 @@ upstream main plus our router work: card choice and shapes (7d6646663) and the R
 953669712) on top of ccf8e80fb; `server.py`:686-687 wires `outside_mib` and `ram-needs.json`. Its router tests:
 test_router.py 230, test_parking.py 46, test_router_fuzz.py 2, test_shape_drop.py 4. So one live Python tree now has
 card choice, holds, the RAM guard and `/slots` together, and the decision shadow (§10) can cover holds, parking and
-the RAM guard. The parity table is re-synced to this pin (§11); decision 12.1 below stands as recorded.
+the RAM guard. The parity table is re-synced to this pin (§11); decision 12.1 below keeps its text with a dated note that it is superseded.
 
 History: phase 1 was ported from the union of the three trees below, before the live tree had them all.
 
@@ -163,6 +171,7 @@ multi-card words (split, peer, tensor, pool) to its own options or a refusal.
 | MVP cutover (milestone) | the cutover target (§10): phases 1-2; tools and grammar; Anthropic messages and count_tokens; the Responses API (Codex traffic is live); vision for the 3 vision models of the live config; the Qwen3.8 and DeepSeek chat formats; the conversation cache; security; the tool gate (§10.2). Vision and the two chat formats come forward from phase 4 for it | the shadow and the real-GPU window of §10 pass on this set; the user decides the switch |
 | 4. The rest | vision beyond the MVP set, the other model families (Basalt adapter), disk parking, telemetry, Prometheus, monitor, totals/pricing, logs, web UI; `/v1/vram`, `/v1/trace`, `/v1/answer_now`; more engine profiles for the generic adapter. After the MVP cutover | scenarios match; real-model dialect checks via the queue |
 | 5. Shadow and cutover | §10, run against the MVP cutover milestone, not after phase 4 | the user decides the switch |
+| 6. Beyond parity | the old router plan's steps 6-8, which no phase held until now: the cold-start split; grow/shrink a loaded model without a reload (with the cache rule: the KV of the conversations on a card moves or is dropped in a stated order); a job kind for non-LLM GPU work placed by the same card choice. Designs: the router plan doc, https://claude.ai/artifact/EZcByhz9iFDc77gk7NJecZ. Plus the measured engine handoff optimizations of §1 (non-goals), with their upstream Basalt PRs. Does not block the MVP cutover; low-risk pieces behind flags may start earlier without delaying it | each piece ships behind a capability flag with the plain path as fallback, a benchmark records its gain, and for an engine change its upstream PR is merged |
 
 Feature inventory with each item's scope (core / basalt / ui-ops): [inventory.md](inventory.md). Mapping: core router
 items -> 1; core OpenAI chat (with tools and grammar), the live per-request defaults, JSON `/metrics`, health, models,
@@ -596,7 +605,7 @@ The cutover target is the MVP cutover milestone (§5), not the end of phase 4.
 
 ## 12. Decisions (the user, 2026-12-07)
 
-1. No merged Python reference: the Rust port is where the three trees meet; their tests' union is the oracle.
+1. No merged Python reference: the Rust port is where the three trees meet; their tests' union is the oracle. (2026-12-07: superseded. Since the rebase the live tree basalt-live-main already combines step 5, step 2 and the RAM guard on upstream main; §1a pins the reference to it, and the three-tree union is history.)
 2. Phase 2 backends: Basalt first, then one generic OpenAI-HTTP-child adapter; no dedicated llama-server adapter.
 3. Logging: `tracing` with OpenTelemetry (OTLP); no copy of Basalt's `[server]` lines.
 4. Engines: generic wrappers driven by engine profiles; Maya through the generic adapter.

@@ -15,11 +15,13 @@ tree on :8000, which has card choice and shapes and the RAM room and guard on to
 redone against it. Drift known so far: `--max-running` defaults to 1 there (43d6991cc), and `/health` answers a
 `service` field (row below). Re-check the rows a task uses against the pin.
 
-Scope is exactly one of:
+Scope is exactly one of (the two `beyond` tags only in §11):
 
 - **core**: needed for any engine (routing, API, config, scheduling).
 - **basalt**: only meaningful for the Basalt engine (its stdin protocol, pack format, CUDA checkpoint sleep, expert caches, DSpark, engine flags).
 - **ui/ops**: web UI, monitor, logs, telemetry, console lines.
+- **beyond** / **beyond/engine**: not in the Python; plan §5 phase 6 (beyond parity). `beyond/engine` needs an engine
+  change that lands in the engine's own repository first (plan §1).
 
 ---
 
@@ -435,6 +437,22 @@ All rows are basalt scope. The Flowtilla equivalent is chat templates and parser
 | media limits | engine/image_source.py:30, api/documents.py:30 | image 32 MiB, video 1 GiB, 60 s read; document 64 MiB, 600 pages, Office zip-bomb limits | core |
 | exposure warnings | server.py:612-639 | bind beyond loopback without a key, `cors *` without a key, Host check off | ui/ops |
 | log hygiene | handler.py:136 | untrusted ids stripped and length-capped before printing | core |
+
+## 11. Beyond parity (plan §5 phase 6)
+
+Not in the Python; carried so the phase has a list. Designs for the router steps: the router plan doc
+(https://claude.ai/artifact/EZcByhz9iFDc77gk7NJecZ), steps 6-8.
+
+| item | where | what it does | scope |
+| --- | --- | --- | --- |
+| cold-start split | router plan step 6 | a cold start split across free cards, as the plan doc designs it | beyond |
+| grow/shrink without reload | router plan step 7 | add or drop cards of a loaded model in place; the KV of the conversations on a card moves or is dropped in a stated order (the cache rule) | beyond |
+| non-LLM GPU job kind | router plan step 8 | GPU work that is not an LLM, placed by the same card choice | beyond |
+| streaming handoff without re-encoding | engine change (Basalt PR) | hand a stream between engines without re-encoding the prompt | beyond/engine |
+| zero-copy prompt and result transfer | engine change + low-level module | shared-memory or zero-copy transfer on the wire | beyond/engine |
+| versioned wire handshake | engine change (Basalt PR) | engine and router agree on a wire version before use | beyond/engine |
+| conversation-cache export/import | engine change (Basalt PR) | move a model's conversations with it | beyond/engine |
+| engine-reported fit and slot state | engine change (Basalt PR) | the engine says what fits and its slot state instead of the router estimating | beyond/engine |
 
 ## Router-related tests (`def test_` counts)
 

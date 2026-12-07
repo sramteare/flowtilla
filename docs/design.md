@@ -14,7 +14,8 @@ Flowtilla began as a Rust rewrite of Basalt's Python front end (`serve/`, ~23k l
 (`basalt-slots-live/serve/`, commit ccf8e80fb), plus two router branches that are not merged
 there yet: card choice (`basalt-card-choice`, feat/router-card-choice 9cf54085b, `docs/cards.md`) and the RAM guard
 (`basalt-ram-room`, wip/router-ram-guard 359c85091). The C++/CUDA engine (`bin/basalt`) and the `.basalt` pack format
-stay Basalt's: this server starts the engine as a child process and drives it over stdin/stdout.
+stay Basalt's: this server starts the engine as a child process and drives it over stdin/stdout. Engine changes are
+allowed only as measured upstream PRs to Basalt, used behind a capability flag (plan §1, non-goals).
 
 Why a rewrite: the Python router took twelve review/fix rounds on card choice and card holds alone, and a host OOM on
 2026-12-06. The design reviews (`basalt-card-choice/logs/design/review-*.md`, `logs/restructure.md`) traced the bugs to
