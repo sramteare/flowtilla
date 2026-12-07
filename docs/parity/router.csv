@@ -78,9 +78,9 @@ ram-room|card-choice|slots-live,test_config.py,SlotContext,test_max_running_take
 ram-room|card-choice|slots-live,test_config.py,SlotContext,test_parallel_is_not_a_setting,ported,crates/flowtilla-config/tests/slot_context.rs::test_parallel_is_not_a_setting,-
 ram-room|card-choice|slots-live,test_config.py,SlotContext,test_slot_full_context_is_gone,ported,crates/flowtilla-config/tests/slot_context.rs::test_slot_full_context_is_gone,-
 ram-room|card-choice|slots-live,test_config.py,SlotContext,test_the_slot_line_shows_each_slots_reach,ported,crates/flowtilla-config/tests/slot_context.rs::test_the_slot_line_shows_each_slots_reach,-
-ram-room|card-choice|slots-live,test_config.py,Startup,test_model_file_of_the_command_line,missing,-,-
-ram-room|card-choice|slots-live,test_config.py,Startup,test_model_files_are_checked_before_anything_loads,missing,-,-
-ram-room|card-choice|slots-live,test_config.py,Startup,test_requirements_apply_to_the_file,missing,-,-
+ram-room|card-choice|slots-live,test_config.py,Startup,test_model_file_of_the_command_line,deferred,-,phase 2
+ram-room|card-choice|slots-live,test_config.py,Startup,test_model_files_are_checked_before_anything_loads,deferred,-,phase 2
+ram-room|card-choice|slots-live,test_config.py,Startup,test_requirements_apply_to_the_file,adapted,crates/flowtilla-config/tests/parity_sweep.rs::test_requirements_apply_to_the_file,adapted
 ram-room|card-choice|slots-live,test_config.py,ThinkingBudget,test_a_bad_budget_is_refused,ported,crates/flowtilla-config/tests/sampling.rs::test_a_bad_budget_is_refused,-
 ram-room|card-choice|slots-live,test_config.py,ThinkingBudget,test_left_out_the_request_decides,ported,crates/flowtilla-config/tests/sampling.rs::test_left_out_the_request_decides,-
 ram-room|card-choice|slots-live,test_fatal_recovery.py,FatalRecovery,test_an_earlier_window_never_finished_is_fatal,missing,-,-
@@ -155,10 +155,10 @@ ram-room|card-choice|slots-live,test_parking.py,Parking,test_swap_failure_before
 ram-room|card-choice|slots-live,test_parking.py,Parking,test_the_least_recently_used_is_ended_when_the_budget_is_full,ported,crates/flowtilla-router/tests/parking.rs::the_least_recently_used_is_ended_when_the_budget_is_full,-
 ram-room|card-choice|slots-live,test_parking.py,Parking,test_unloading_a_parked_model_evicts_it_without_waking_and_keeps_current,ported,crates/flowtilla-router/tests/failed_loads.rs::unloading_a_parked_model_evicts_it_without_waking_and_keeps_current +1,-
 ram-room|card-choice|slots-live,test_parking.py,Parking,test_unloading_the_active_model_clears_current,adapted,crates/flowtilla-router/tests/parking.rs::unloading_the_active_model_clears_current,adapted
-ram-room|card-choice|slots-live,test_parking.py,Setting,test_a_setting_that_cannot_work_stops_the_start,missing,-,-
+ram-room|card-choice|slots-live,test_parking.py,Setting,test_a_setting_that_cannot_work_stops_the_start,deferred,-,phase 2
 ram-room,test_parking.py,Setting,test_the_floor_is_computed_with_the_cache_off_too,adapted,crates/flowtilla-router/tests/ram_room.rs::the_floor_is_computed_with_the_cache_off_too,adapted
 ram-room|card-choice|slots-live,test_parking.py,Setting,test_the_floor_is_the_highest_reserve_and_a_margin_and_the_start_line_says_so,adapted,crates/flowtilla-router/tests/ram_room.rs::the_floor_is_the_highest_reserve_plus_a_margin,adapted
-ram-room|card-choice|slots-live,test_parking.py,Setting,test_unset_is_off_and_prints_nothing,missing,-,-
+ram-room|card-choice|slots-live,test_parking.py,Setting,test_unset_is_off_and_prints_nothing,deferred,-,phase 2
 ram-room|card-choice|slots-live,test_restart_waiters.py,RestartWaiters,test_a_restart_that_fails_wakes_the_waiters,ported,crates/flowtilla-router/tests/load_path.rs::a_restart_that_fails_wakes_the_waiters,-
 ram-room|card-choice|slots-live,test_restart_waiters.py,RestartWaiters,test_an_engine_err_answers_at_once_not_batched,missing,-,-
 ram-room|card-choice|slots-live,test_restart_waiters.py,RestartWaiters,test_an_engine_err_answers_at_once_solo_loop,missing,-,-
@@ -194,25 +194,25 @@ card-choice|slots-live,test_router.py,CardChoice,test_with_nothing_free_it_takes
 card-choice|slots-live,test_router.py,CardHoldParked,test_a_parked_model_on_a_held_card_is_placed_again_without_a_deadlock,deferred,-,task 11a
 card-choice|slots-live,test_router.py,CardHoldParked,test_a_parked_model_whose_card_is_reserved_is_dropped_and_re_placed,adapted,crates/flowtilla-router/tests/holds_review.rs::a_parked_model_whose_card_is_reserved_is_dropped_and_re_placed,adapted
 card-choice,test_router.py,CardHoldReview,test_a_failed_hold_records_no_error_of_its_own,adapted,crates/flowtilla-router/tests/failed_loads.rs::a_failed_hold_records_no_error_of_its_own,adapted
-card-choice,test_router.py,CardHoldReview,test_a_failing_hold_ends_no_parked_copy,missing,-,-
-card-choice,test_router.py,CardHoldReview,test_a_hold_is_released_when_an_old_it_should_end_has_no_unload,deferred,-,task 9b
-card-choice,test_router.py,CardHoldReview,test_a_hold_whose_drain_cannot_end_its_model_is_released_and_shows_why,deferred,-,task 9b
+card-choice,test_router.py,CardHoldReview,test_a_failing_hold_ends_no_parked_copy,adapted,crates/flowtilla-router/tests/holds_drain.rs::a_failing_hold_ends_no_parked_copy,adapted
+card-choice,test_router.py,CardHoldReview,test_a_hold_is_released_when_an_old_it_should_end_has_no_unload,adapted,crates/flowtilla-router/tests/holds_drain.rs::a_hold_is_released_when_an_old_it_should_end_has_no_unload,adapted
+card-choice,test_router.py,CardHoldReview,test_a_hold_whose_drain_cannot_end_its_model_is_released_and_shows_why,adapted,crates/flowtilla-router/tests/holds_drain.rs::a_hold_whose_drain_cannot_end_its_model_is_released_and_shows_why,adapted
 card-choice|slots-live,test_router.py,CardHoldReview,test_a_holder_exiting_during_load_beside_leaves_the_worker_alive,adapted,crates/flowtilla-router/tests/holds_review.rs::a_holder_exiting_during_load_beside_leaves_the_worker_alive,adapted
 card-choice|slots-live,test_router.py,CardHoldReview,test_a_loading_model_keeps_its_active_placement_when_its_card_is_held,adapted,crates/flowtilla-router/tests/holds_review.rs::a_loading_model_keeps_its_active_placement_when_its_card_is_held,adapted; trees differ
-card-choice,test_router.py,CardHoldReview,test_a_pool_replica_that_cannot_be_ended_after_the_reserve_fails_the_hold,missing,-,-
-card-choice,test_router.py,CardHoldReview,test_a_release_and_a_reap_racing_leave_one_terminal_state,missing,-,-
-card-choice,test_router.py,CardHoldReview,test_a_release_during_the_holds_drain_leaves_it_released_and_never_resident,missing,-,-
-card-choice|slots-live,test_router.py,CardHoldReview,test_a_release_during_the_holds_load_leaves_the_router_serving,deferred,-,task 9b
+card-choice,test_router.py,CardHoldReview,test_a_pool_replica_that_cannot_be_ended_after_the_reserve_fails_the_hold,adapted,crates/flowtilla-router/tests/holds_drain.rs::a_pool_replica_that_cannot_be_ended_after_the_reserve_fails_the_hold,adapted
+card-choice,test_router.py,CardHoldReview,test_a_release_and_a_reap_racing_leave_one_terminal_state,adapted,crates/flowtilla-router/tests/parity_sweep.rs::a_release_and_a_reap_racing_leave_one_terminal_state,adapted
+card-choice,test_router.py,CardHoldReview,test_a_release_during_the_holds_drain_leaves_it_released_and_never_resident,adapted,crates/flowtilla-router/tests/holds_drain.rs::a_release_during_the_holds_drain_leaves_it_released_and_never_resident,adapted
+card-choice|slots-live,test_router.py,CardHoldReview,test_a_release_during_the_holds_load_leaves_the_router_serving,adapted,crates/flowtilla-router/tests/holds_drain.rs::a_release_during_the_holds_load_leaves_the_router_serving,adapted
 card-choice|slots-live,test_router.py,CardHoldReview,test_a_reserve_answers_while_an_unrelated_model_runs,adapted,crates/flowtilla-router/tests/holds_review.rs::a_reserve_answers_while_an_unrelated_model_runs,adapted
 card-choice|slots-live,test_router.py,CardHoldReview,test_a_reserve_answers_within_a_second_behind_a_queued_model,adapted,crates/flowtilla-router/tests/holds_review.rs::a_reserve_answers_within_a_second_behind_a_queued_model,adapted
-card-choice|slots-live,test_router.py,CardHoldReview,test_a_reserve_behind_a_running_turn_answers_202,adapted,crates/flowtilla-router/tests/holds_review.rs::a_reserve_behind_a_running_turn_answers_pending,adapted
-card-choice,test_router.py,CardHoldReview,test_a_reserve_behind_a_turn_that_will_not_end_fails_the_hold,missing,-,-
+card-choice|slots-live,test_router.py,CardHoldReview,test_a_reserve_behind_a_running_turn_answers_202,adapted,crates/flowtilla-router/tests/holds_drain.rs::a_release_during_the_holds_load_leaves_the_router_serving +1,adapted
+card-choice,test_router.py,CardHoldReview,test_a_reserve_behind_a_turn_that_will_not_end_fails_the_hold,adapted,crates/flowtilla-router/tests/holds_drain.rs::a_reserve_behind_a_turn_that_will_not_end_fails_the_hold,adapted
 card-choice|slots-live,test_router.py,CardHoldReview,test_a_reserve_during_an_idle_unload_does_not_deadlock,adapted,crates/flowtilla-router/tests/holds_review.rs::a_reserve_during_an_idle_unload_does_not_deadlock,adapted
-card-choice|slots-live,test_router.py,CardHoldReview,test_a_reserve_ends_only_the_parked_pool_replica_on_its_card,deferred,-,task 9b
-card-choice,test_router.py,CardHoldReview,test_a_reserve_over_one_card_leaves_the_pools_other_replica_parked,deferred,-,task 9b
+card-choice|slots-live,test_router.py,CardHoldReview,test_a_reserve_ends_only_the_parked_pool_replica_on_its_card,adapted,crates/flowtilla-router/tests/holds_drain.rs::a_reserve_ends_only_the_parked_pool_replica_on_its_card,adapted
+card-choice,test_router.py,CardHoldReview,test_a_reserve_over_one_card_leaves_the_pools_other_replica_parked,adapted,crates/flowtilla-router/tests/holds_drain.rs::a_reserve_over_one_card_leaves_the_pools_other_replica_parked,adapted
 card-choice|slots-live,test_router.py,CardHoldReview,test_a_reserve_that_cannot_end_its_model_keeps_answering_409,adapted,crates/flowtilla-router/tests/holds_review.rs::a_reserve_that_cannot_end_its_model_keeps_answering_409,adapted; rust class CardReserve; trees differ
-card-choice,test_router.py,CardHoldReview,test_a_reserve_whose_drain_fails_at_once_answers_409_with_the_reason,deferred,-,task 9b
-card-choice,test_router.py,CardHoldReview,test_a_reserve_whose_swap_meets_a_no_unload_model_answers_409,missing,-,-
+card-choice,test_router.py,CardHoldReview,test_a_reserve_whose_drain_fails_at_once_answers_409_with_the_reason,adapted,crates/flowtilla-router/tests/holds_drain.rs::a_reserve_whose_drain_fails_at_once_answers_409_with_the_reason,adapted
+card-choice,test_router.py,CardHoldReview,test_a_reserve_whose_swap_meets_a_no_unload_model_answers_409,adapted,crates/flowtilla-router/tests/holds_drain.rs::a_reserve_whose_swap_meets_a_no_unload_model_answers_409,adapted
 card-choice,test_router.py,CardHoldReview,test_a_shutdown_drops_a_pick_whose_turn_is_over,ported,crates/flowtilla-router/tests/holds_review.rs::a_shutdown_drops_a_pick_whose_turn_is_over,-
 card-choice,test_router.py,CardHoldReview,test_a_shutdown_releases_the_hold_a_running_turn_left_booked,ported,crates/flowtilla-router/tests/failed_loads.rs::a_shutdown_releases_the_hold_a_running_turn_left_booked +1,-
 card-choice,test_router.py,CardHoldReview,test_a_worker_error_after_a_hold_became_resident_leaves_it_resident,adapted,crates/flowtilla-router/tests/failed_loads.rs::a_worker_error_after_a_model_became_resident_leaves_it_resident,adapted
@@ -221,47 +221,47 @@ card-choice,test_router.py,CardHoldReview,test_a_worker_error_on_a_pass_that_cho
 card-choice,test_router.py,CardHoldReview,test_a_worker_error_that_repeats_backs_off_instead_of_spinning,adapted,crates/flowtilla-router/tests/failed_loads.rs::a_worker_error_that_repeats_backs_off_instead_of_spinning,adapted
 card-choice,test_router.py,CardHoldReview,test_an_illegal_hold_move_asserts,adapted,crates/flowtilla-router/tests/holds_booking.rs::an_illegal_hold_move_is_refused_and_the_first_terminal_wins,adapted
 card-choice|slots-live,test_router.py,CardHoldReview,test_an_overlapping_reserve_is_refused_and_a_repeat_returns_its_status,ported,crates/flowtilla-router/tests/holds_review.rs::an_overlapping_reserve_is_refused_and_a_repeat_returns_its_status,trees differ
-card-choice,test_router.py,CardHoldReview,test_start_worker_restarts_a_dead_thread,missing,-,-
+card-choice,test_router.py,CardHoldReview,test_start_worker_restarts_a_dead_thread,adapted,crates/flowtilla-router/tests/parity_sweep.rs::start_worker_restarts_a_dead_thread,adapted
 card-choice|slots-live,test_router.py,CardReserve,test_a_bad_body_is_400,ported,crates/flowtilla-server/tests/routes.rs::a_bad_body_is_400,-
 card-choice|slots-live,test_router.py,CardReserve,test_a_bad_pid_is_400,ported,crates/flowtilla-router/tests/holds_booking.rs::a_reserve_with_a_zero_pid_is_refused +1,-
 card-choice|slots-live,test_router.py,CardReserve,test_a_chosen_placement_does_not_outlive_the_card_it_was_chosen_on,adapted,crates/flowtilla-router/tests/holds_booking.rs::a_reserve_ends_the_picks_touching_its_cards,adapted
 card-choice|slots-live,test_router.py,CardReserve,test_a_dead_holder_lets_its_card_go_before_the_next_request,adapted,crates/flowtilla-router/tests/holds_review.rs::a_dead_holder_lets_its_card_go_before_the_next_request,adapted
 card-choice|slots-live,test_router.py,CardReserve,test_a_dead_holder_lets_its_hold_go,ported,crates/flowtilla-router/tests/holds_review.rs::a_dead_holder_lets_its_hold_go,-
-card-choice|slots-live,test_router.py,CardReserve,test_a_failed_load_lets_the_next_choice_avoid_a_reserved_card,missing,-,-
+card-choice|slots-live,test_router.py,CardReserve,test_a_failed_load_lets_the_next_choice_avoid_a_reserved_card,adapted,crates/flowtilla-router/tests/parity_sweep.rs::a_failed_load_lets_the_next_choice_avoid_a_reserved_card,adapted
 card-choice,test_router.py,CardReserve,test_a_hold_that_failed_after_its_release_leaves_a_newer_hold_alone,adapted,crates/flowtilla-router/tests/holds_review.rs::a_hold_that_failed_after_its_release_leaves_a_newer_hold_alone,adapted
 card-choice|slots-live,test_router.py,CardReserve,test_a_hold_waits_for_a_turn_that_never_ends_until_it_is_released,adapted,crates/flowtilla-router/tests/holds_review.rs::a_hold_waits_for_a_turn_that_never_ends_until_it_is_released,adapted
-card-choice|slots-live,test_router.py,CardReserve,test_a_model_pinned_to_a_reserved_card_is_refused_at_once,missing,-,-
-card-choice|slots-live,test_router.py,CardReserve,test_a_parked_any_model_wakes_on_the_card_that_is_left,missing,-,-
+card-choice|slots-live,test_router.py,CardReserve,test_a_model_pinned_to_a_reserved_card_is_refused_at_once,adapted,crates/flowtilla-router/tests/parity_sweep.rs::a_model_pinned_to_a_reserved_card_is_refused_at_once,adapted
+card-choice|slots-live,test_router.py,CardReserve,test_a_parked_any_model_wakes_on_the_card_that_is_left,adapted,crates/flowtilla-router/tests/parity_sweep.rs::a_parked_any_model_wakes_on_the_card_that_is_left,adapted
 card-choice|slots-live,test_router.py,CardReserve,test_a_partial_release_keeps_the_other_card_held_and_drains_nothing,adapted,crates/flowtilla-router/tests/holds_booking.rs::a_partial_release_keeps_the_other_card_held,adapted
 card-choice,test_router.py,CardReserve,test_a_pid_goes_only_on_the_hold_it_belongs_to,adapted,crates/flowtilla-router/tests/holds_booking.rs::a_pid_goes_only_on_the_hold_it_belongs_to,adapted
-card-choice|slots-live,test_router.py,CardReserve,test_a_plain_model_on_a_reserved_card_is_refused_at_once,missing,-,-
-card-choice|slots-live,test_router.py,CardReserve,test_a_pool_on_a_reserved_card_is_refused_at_once,missing,-,-
+card-choice|slots-live,test_router.py,CardReserve,test_a_plain_model_on_a_reserved_card_is_refused_at_once,adapted,crates/flowtilla-router/tests/parity_sweep.rs::a_plain_model_on_a_reserved_card_is_refused_at_once,adapted
+card-choice|slots-live,test_router.py,CardReserve,test_a_pool_on_a_reserved_card_is_refused_at_once,adapted,crates/flowtilla-router/tests/parity_sweep.rs::a_pool_on_a_reserved_card_is_refused_at_once,adapted
 card-choice|slots-live,test_router.py,CardReserve,test_a_release_cancels_a_pending_reservation,ported,crates/flowtilla-router/tests/holds_booking.rs::a_release_cancels_a_pending_reservation,-
 card-choice,test_router.py,CardReserve,test_a_release_naming_a_holder_refuses_a_card_of_another,adapted,crates/flowtilla-router/tests/holds_booking.rs::a_release_naming_a_holder_refuses_another_holder_s_card,adapted
 card-choice,test_router.py,CardReserve,test_a_release_without_a_holder_frees_any_hold,adapted,crates/flowtilla-router/tests/holds_booking.rs::a_release_without_a_holder_frees_any_hold,adapted
 card-choice,test_router.py,CardReserve,test_a_repeat_reserve_with_a_pid_wakes_the_idle_worker,adapted,crates/flowtilla-router/tests/holds_booking.rs::a_repeat_reserve_takes_the_pid_and_answers_ok,adapted
 card-choice,test_router.py,CardReserve,test_a_repeat_with_a_different_pid_answers_409,adapted,crates/flowtilla-router/tests/holds_booking.rs::a_repeat_with_a_different_pid_names_the_pid_that_holds_it,adapted
 card-choice|slots-live,test_router.py,CardReserve,test_a_reservation_ends_with_its_holder,adapted,crates/flowtilla-router/tests/holds_review.rs::a_reservation_ends_with_its_holder,adapted
-card-choice|slots-live,test_router.py,CardReserve,test_a_reserve_during_a_load_is_pending_until_the_model_is_off_the_card,missing,-,-
+card-choice|slots-live,test_router.py,CardReserve,test_a_reserve_during_a_load_is_pending_until_the_model_is_off_the_card,adapted,crates/flowtilla-router/tests/parity_sweep.rs::a_reserve_during_a_load_is_pending_until_the_model_is_off_the_card,adapted
 card-choice,test_router.py,CardReserve,test_a_reserve_during_the_server_s_sleep_control_answers_409,ported,crates/flowtilla-router/tests/holds_booking.rs::a_reserve_during_the_sleep_control_answers_model_busy,-
 card-choice,test_router.py,CardReserve,test_a_reserve_over_a_pool_replica_without_unload_answers_stuck,adapted,crates/flowtilla-router/tests/holds_booking.rs::a_stuck_pool_replica_that_is_not_the_primary_answers_stuck,adapted
 card-choice,test_router.py,CardReserve,test_a_reserve_over_another_holder_s_card_books_nothing,adapted,crates/flowtilla-router/tests/holds_booking.rs::an_overlapping_reserve_of_another_holder_books_nothing,adapted
 card-choice,test_router.py,CardReserve,test_a_reserve_racing_a_sleep_control_transition_books_nothing,ported,crates/flowtilla-router/tests/holds_booking.rs::a_reserve_racing_a_sleep_control_transition_books_nothing,-
 card-choice|slots-live,test_router.py,CardReserve,test_a_reserve_that_cannot_end_a_model_answers_409_naming_it,adapted,crates/flowtilla-router/tests/holds_booking.rs::a_reserve_over_a_model_that_cannot_be_ended_answers_stuck,adapted; trees differ
 card-choice,test_router.py,CardReserve,test_a_reserve_that_extends_its_own_cards_takes_the_pid_to_all_of_them,adapted,crates/flowtilla-router/tests/holds_booking.rs::an_extending_reserve_takes_the_pid_to_all_its_holds,adapted
-card-choice,test_router.py,CardReserve,test_a_reserve_whose_card_was_given_back_while_it_waited_answers_released,deferred,-,task 9b
+card-choice,test_router.py,CardReserve,test_a_reserve_whose_card_was_given_back_while_it_waited_answers_released,adapted,crates/flowtilla-router/tests/holds_drain.rs::a_reserve_whose_card_was_given_back_while_it_waited_answers_released,adapted
 card-choice,test_router.py,CardReserve,test_a_reserve_whose_hold_is_released_while_it_waits_answers_409,ported,crates/flowtilla-router/tests/holds_booking.rs::a_reserve_released_while_it_waits_answers_released,-
 card-choice,test_router.py,CardReserve,test_a_reserve_whose_holder_exits_while_it_waits_answers_409,adapted,crates/flowtilla-router/tests/holds_review.rs::a_reserve_whose_holder_exits_while_it_waits_answers_released,adapted
 card-choice,test_router.py,CardReserve,test_a_reserve_with_a_pid_psutil_says_is_not_running_is_400,adapted,crates/flowtilla-router/tests/holds_booking.rs::a_reserve_with_a_pid_the_probe_cannot_see_answers_invalid,adapted
 card-choice,test_router.py,CardReserve,test_a_reserve_with_a_pid_that_has_exited_is_400,ported,crates/flowtilla-router/tests/holds_booking.rs::a_reserve_with_a_pid_that_has_exited_answers_invalid_and_books_nothing,-
-card-choice|slots-live,test_router.py,CardReserve,test_a_running_turn_holds_the_reserve_back,missing,-,-
-card-choice|slots-live,test_router.py,CardReserve,test_an_any_model_goes_to_the_card_that_is_left,missing,-,-
+card-choice|slots-live,test_router.py,CardReserve,test_a_running_turn_holds_the_reserve_back,adapted,crates/flowtilla-router/tests/holds_drain.rs::a_running_turn_holds_the_reserve_back,adapted
+card-choice|slots-live,test_router.py,CardReserve,test_an_any_model_goes_to_the_card_that_is_left,adapted,crates/flowtilla-router/tests/parity_sweep.rs::an_any_model_goes_to_the_card_that_is_left,adapted
 card-choice,test_router.py,CardReserve,test_an_extending_reserve_that_answers_409_books_nothing,ported,crates/flowtilla-router/tests/holds_review.rs::an_extending_reserve_that_answers_409_books_nothing,-
-slots-live,test_router.py,CardReserve,test_overlapping_reserves_each_keep_their_cards,missing,-,-
+slots-live,test_router.py,CardReserve,test_overlapping_reserves_each_keep_their_cards,adapted,crates/flowtilla-router/tests/parity_sweep.rs::overlapping_reserves_each_keep_their_cards,adapted
 card-choice|slots-live,test_router.py,CardReserve,test_release_gives_the_card_back,adapted,crates/flowtilla-router/tests/holds_booking.rs::a_release_gives_the_card_back,adapted
-card-choice|slots-live,test_router.py,CardReserve,test_release_wakes_queued_turns_at_once,missing,-,-
-card-choice|slots-live,test_router.py,CardReserve,test_reserve_during_a_load_is_pending_until_the_holder_takes_the_card,missing,-,-
-card-choice|slots-live,test_router.py,CardReserve,test_reserve_unloads_the_model_on_the_card,adapted,crates/flowtilla-router/tests/holds_booking.rs::a_reserve_on_a_clear_card_books_a_hold_and_answers_pending,adapted
+card-choice|slots-live,test_router.py,CardReserve,test_release_wakes_queued_turns_at_once,adapted,crates/flowtilla-router/tests/parity_sweep.rs::release_wakes_queued_turns_at_once,adapted
+card-choice|slots-live,test_router.py,CardReserve,test_reserve_during_a_load_is_pending_until_the_holder_takes_the_card,adapted,crates/flowtilla-router/tests/parity_sweep.rs::a_reserve_during_a_load_is_pending_until_the_holder_takes_the_card,adapted
+card-choice|slots-live,test_router.py,CardReserve,test_reserve_unloads_the_model_on_the_card,adapted,crates/flowtilla-router/tests/holds_booking.rs::a_reserve_unloads_the_model_on_the_card,adapted
 slots-live,test_router.py,CardReserve,test_slots_leave_a_resident_hold_out_of_the_rows,adapted,crates/flowtilla-router/tests/views.rs::slots_leave_a_resident_hold_out_of_the_rows,adapted
 card-choice|slots-live,test_router.py,CardReserve,test_the_get_shows_every_card_with_its_residents_and_free_vram,adapted,crates/flowtilla-router/tests/views.rs::the_get_shows_every_card_with_its_residents_and_free_vram,adapted
 ram-room|card-choice|slots-live,test_router.py,Cards,test_a_pool_unions_its_replicas,ported,crates/flowtilla-router/tests/placements.rs::a_pool_unions_its_replicas,-
@@ -301,8 +301,8 @@ ram-room|card-choice|slots-live,test_router.py,CoResidentPool,test_an_idle_resid
 ram-room|card-choice|slots-live,test_router.py,CoResidentPool,test_unload_of_a_pool_with_a_running_request_is_busy,ported,crates/flowtilla-router/tests/pools.rs::unload_of_a_pool_with_a_running_request_is_busy,-
 slots-live,test_router.py,CoResidentPoolSlots,test_a_pool_stays_in_slots_while_its_primary_was_idle_unloaded,adapted,crates/flowtilla-router/tests/pools.rs::slots_of_a_pool_list_the_replicas_that_are_still_up +1,adapted
 slots-live,test_router.py,CoResidentPoolSlots,test_slots_lists_every_replica_of_a_pool_with_its_own_cards,adapted,crates/flowtilla-router/tests/views.rs::slots_lists_every_replica_of_a_pool_with_its_own_cards,adapted
-ram-room|card-choice|slots-live,test_router.py,CoResidentRoutes,test_sleep_control_is_busy_with_two_residents,missing,-,-
-ram-room|card-choice|slots-live,test_router.py,CoResidentRoutes,test_stop_closes_every_resident,missing,-,-
+ram-room|card-choice|slots-live,test_router.py,CoResidentRoutes,test_sleep_control_is_busy_with_two_residents,ported,crates/flowtilla-router/tests/parity_sweep.rs::sleep_control_is_busy_with_two_residents,-
+ram-room|card-choice|slots-live,test_router.py,CoResidentRoutes,test_stop_closes_every_resident,adapted,crates/flowtilla-router/tests/parity_sweep.rs::stop_closes_every_resident,adapted
 ram-room|card-choice|slots-live,test_router.py,CoResidentRoutes,test_unload_of_an_idle_resident_is_not_busy_while_another_one_runs,ported,crates/flowtilla-router/tests/failed_loads.rs::unload_of_an_idle_resident_is_not_busy_while_another_one_runs,-
 ram-room|card-choice|slots-live,test_router.py,CoResidentRoutes,test_unloading_one_resident_leaves_the_other_answering,ported,crates/flowtilla-router/tests/failed_loads.rs::unloading_one_resident_leaves_the_other_answering,-
 ram-room|card-choice|slots-live,test_router.py,FailedLoad,test_a_failed_load_fails_its_batch_once_and_the_queue_goes_on,ported,crates/flowtilla-router/tests/failed_loads.rs::a_failed_load_fails_its_batch_once_and_the_queue_goes_on,-
@@ -361,14 +361,14 @@ card-choice|slots-live,test_router.py,ReserveNonCoResident,test_a_refused_reserv
 card-choice|slots-live,test_router.py,ReserveNonCoResident,test_a_reserve_on_the_card_a_model_runs_on_is_400_and_changes_nothing,ported,crates/flowtilla-router/tests/holds_booking.rs::a_reserve_on_a_non_co_resident_server_changes_nothing,-
 card-choice|slots-live,test_router.py,ReserveNonCoResident,test_a_reserve_with_co_resident_off_is_400,ported,crates/flowtilla-router/tests/holds_booking.rs::a_reserve_with_co_resident_off_is_refused,-
 ram-room|card-choice|slots-live,test_router.py,Residents,test_residents_follow_current_and_running_by_follows_running,adapted,crates/flowtilla-router/tests/grant.rs::running_by_follows_the_turns,adapted
-ram-room|card-choice|slots-live,test_router.py,Routing,test_a_get_on_a_post_only_route_names_the_method,missing,-,-
+ram-room|card-choice|slots-live,test_router.py,Routing,test_a_get_on_a_post_only_route_names_the_method,adapted,crates/flowtilla-server/tests/parity_sweep.rs::a_get_on_a_post_only_route_names_the_method,adapted
 ram-room|card-choice|slots-live,test_router.py,Routing,test_a_refused_request_causes_no_swap,adapted,crates/flowtilla-router/tests/grant.rs::a_refused_request_starts_no_engine,adapted
 ram-room|card-choice|slots-live,test_router.py,Routing,test_a_wrong_name_is_the_normal_error_with_no_swap,adapted,crates/flowtilla-router/tests/grant.rs::a_join_for_an_unknown_model_takes_no_turn_and_starts_no_engine +1,adapted
-ram-room|card-choice|slots-live,test_router.py,Routing,test_count_tokens_needs_no_load,missing,-,-
+ram-room|card-choice|slots-live,test_router.py,Routing,test_count_tokens_needs_no_load,deferred,-,phase 3
 ram-room|card-choice|slots-live,test_router.py,Routing,test_every_api_routes_by_name,adapted,crates/flowtilla-router/tests/grant.rs::a_join_is_answered_on_the_model_it_names +1,adapted
-ram-room|card-choice|slots-live,test_router.py,Routing,test_history_stays_with_its_model,missing,-,-
-ram-room|card-choice|slots-live,test_router.py,Routing,test_models_lists_every_one_loaded_or_not,missing,-,-
-ram-room|card-choice|slots-live,test_router.py,Routing,test_status_routes_answer_for_the_loaded_model,missing,-,-
+ram-room|card-choice|slots-live,test_router.py,Routing,test_history_stays_with_its_model,deferred,-,phase 2
+ram-room|card-choice|slots-live,test_router.py,Routing,test_models_lists_every_one_loaded_or_not,adapted,crates/flowtilla-server/tests/parity_sweep.rs::models_lists_every_one_loaded_or_not,adapted
+ram-room|card-choice|slots-live,test_router.py,Routing,test_status_routes_answer_for_the_loaded_model,deferred,-,phase 2
 ram-room|card-choice|slots-live,test_router.py,Routing,test_the_file_name_picks_too,adapted,crates/flowtilla-router/tests/registry.rs::the_file_name_picks_too,adapted
 ram-room|card-choice|slots-live,test_router.py,Startup,test_a_context_past_the_maximum_stops_the_start,adapted,crates/flowtilla-router/tests/registry.rs::a_context_past_the_maximum_stops_the_start,adapted
 ram-room|card-choice|slots-live,test_router.py,Startup,test_a_flag_an_entry_refuses_leaves_that_model_out_and_the_others_serve,adapted,crates/flowtilla-router/tests/registry.rs::a_flag_an_entry_refuses_leaves_that_model_out_and_the_others_serve,adapted
@@ -377,12 +377,12 @@ ram-room|card-choice|slots-live,test_router.py,Startup,test_a_kv_the_entry_canno
 ram-room|card-choice|slots-live,test_router.py,Startup,test_a_top_level_flag_a_model_refuses_is_left_out,deferred,-,phase 2
 ram-room|card-choice|slots-live,test_router.py,Startup,test_every_entry_is_checked_with_its_own_words,adapted,crates/flowtilla-router/tests/registry.rs::every_entry_is_checked_with_its_own_words,adapted
 ram-room|card-choice|slots-live,test_router.py,Startup,test_every_model_failing_stops_the_start,adapted,crates/flowtilla-router/tests/registry.rs::every_model_failing_stops_the_start,adapted
-ram-room,test_router.py,Startup,test_the_floor_reaches_the_router_with_the_cache_off,missing,-,-
+ram-room,test_router.py,Startup,test_the_floor_reaches_the_router_with_the_cache_off,adapted,crates/flowtilla-router/tests/parity_sweep.rs::the_floor_reaches_the_router_with_the_cache_off,adapted
 ram-room|card-choice|slots-live,test_router.py,Startup,test_the_models_are_checked_after_the_server_listens,adapted,crates/flowtilla-router/tests/registry.rs::the_models_are_checked_after_the_server_listens,adapted
 card-choice,test_router.py,Swap,test_a_fixed_card_model_loads_on_a_taken_card,adapted,crates/flowtilla-router/tests/swap.rs::a_fixed_card_model_loads_on_a_taken_card,adapted
 ram-room|card-choice|slots-live,test_router.py,Swap,test_a_request_for_a_sleeping_engine_wakes_it_with_no_swap,adapted,crates/flowtilla-router/tests/swap.rs::a_request_for_a_sleeping_engine_wakes_it_with_no_swap,adapted
-ram-room|card-choice|slots-live,test_router.py,Swap,test_a_reserve_applies_to_the_models_loaded_later,missing,-,trees differ
-ram-room|card-choice|slots-live,test_router.py,Swap,test_a_sidecar_runs_only_with_its_model,missing,-,-
+ram-room|card-choice|slots-live,test_router.py,Swap,test_a_reserve_applies_to_the_models_loaded_later,deferred,-,phase 2; trees differ
+ram-room|card-choice|slots-live,test_router.py,Swap,test_a_sidecar_runs_only_with_its_model,deferred,-,phase 2
 ram-room|card-choice|slots-live,test_router.py,Swap,test_a_sleeping_engine_is_ended_without_a_wake,ported,crates/flowtilla-router/tests/swap.rs::a_sleeping_engine_is_ended_without_a_wake,-
 ram-room|card-choice|slots-live,test_router.py,Swap,test_a_swap_does_not_show_the_last_load_percent,adapted,crates/flowtilla-router/tests/swap.rs::a_swap_does_not_show_the_last_load_percent,adapted
 ram-room|card-choice|slots-live,test_router.py,Swap,test_a_swap_ends_one_engine_before_it_starts_the_next,ported,crates/flowtilla-router/tests/swap.rs::a_swap_ends_one_engine_before_it_starts_the_next,-
@@ -394,7 +394,7 @@ ram-room|card-choice|slots-live,test_router.py,Turns,test_a_client_that_leaves_g
 ram-room|card-choice|slots-live,test_router.py,Turns,test_a_reply_that_reaches_its_cap_during_a_stop_keeps_length,adapted,crates/flowtilla-router/tests/failed_loads.rs::a_reply_that_reaches_its_cap_during_a_stop_keeps_length,adapted
 ram-room|card-choice|slots-live,test_router.py,Turns,test_a_stop_ends_a_running_stream_with_the_stopping_error,adapted,crates/flowtilla-router/tests/failed_loads.rs::a_stop_ends_a_running_stream_with_the_stopping_error,adapted
 ram-room|card-choice|slots-live,test_router.py,Turns,test_a_stop_ends_the_running_request_with_the_stopping_error,adapted,crates/flowtilla-router/tests/failed_loads.rs::a_stop_ends_the_running_request_with_the_stopping_error,adapted
-ram-room|card-choice|slots-live,test_router.py,Turns,test_a_stream_gets_keep_alives_and_then_its_reply,missing,-,-
+ram-room|card-choice|slots-live,test_router.py,Turns,test_a_stream_gets_keep_alives_and_then_its_reply,deferred,-,task 6b
 ram-room|card-choice|slots-live,test_router.py,Turns,test_a_stream_of_one_model_cannot_starve_another,adapted,crates/flowtilla-router/tests/grant.rs::a_stream_of_one_model_cannot_starve_another +1,adapted
 ram-room|card-choice|slots-live,test_router.py,Turns,test_arrivals_for_the_loaded_model_do_not_overtake_a_waiting_swap,adapted,crates/flowtilla-router/tests/grant.rs::arrivals_do_not_overtake_a_waiting_swap +1,adapted
 ram-room|card-choice|slots-live,test_router.py,Turns,test_mixed_traffic_is_served_in_batches_without_ping_pong,adapted,crates/flowtilla-router/tests/grant.rs::a_batch_goes_in_one_pass +1,adapted
@@ -416,10 +416,10 @@ ram-room|card-choice|slots-live,test_server.py,SharingTheGpu,test_off_by_default
 ram-room|card-choice|slots-live,test_server.py,SharingTheGpu,test_unload_refused_while_a_request_runs,missing,-,-
 ram-room|card-choice|slots-live,test_server.py,SharingTheGpu,test_unload_then_the_next_request_loads,missing,-,-
 ram-room|card-choice|slots-live,test_server.py,SharingTheGpu,test_vision_encoder_unloads_and_starts_first,missing,-,-
-card-choice,test_shape_drop.py,ShapeDrop,test_a_shape_card_the_engine_refuses_is_dropped_and_the_model_stays,missing,-,-
-card-choice,test_shape_drop.py,ShapeDrop,test_a_shape_whose_every_card_is_refused_puts_the_model_out,missing,-,-
-card-choice,test_shape_drop.py,ShapeDrop,test_an_all_shape_the_engine_refuses_is_dropped_and_the_model_stays,missing,-,-
-card-choice,test_shape_drop.py,ShapeDrop,test_cards_the_config_named_take_the_model_out_at_the_first_refusal,missing,-,-
+card-choice,test_shape_drop.py,ShapeDrop,test_a_shape_card_the_engine_refuses_is_dropped_and_the_model_stays,adapted,crates/flowtilla-config/tests/parity_sweep.rs::test_a_shape_card_the_engine_refuses_is_dropped_and_the_model_stays,adapted
+card-choice,test_shape_drop.py,ShapeDrop,test_a_shape_whose_every_card_is_refused_puts_the_model_out,adapted,crates/flowtilla-config/tests/parity_sweep.rs::test_a_shape_whose_every_card_is_refused_puts_the_model_out,adapted
+card-choice,test_shape_drop.py,ShapeDrop,test_an_all_shape_the_engine_refuses_is_dropped_and_the_model_stays,adapted,crates/flowtilla-config/tests/parity_sweep.rs::test_an_all_shape_the_engine_refuses_is_dropped_and_the_model_stays,adapted
+card-choice,test_shape_drop.py,ShapeDrop,test_cards_the_config_named_take_the_model_out_at_the_first_refusal,adapted,crates/flowtilla-config/tests/parity_sweep.rs::test_cards_the_config_named_take_the_model_out_at_the_first_refusal,adapted
 ram-room|card-choice|slots-live,test_sleep.py,IdleSleep,test_a_wake_into_a_card_someone_else_filled_names_the_holder_and_leaves_it_asleep,adapted,crates/flowtilla-router/tests/idle_sleep.rs::a_wake_into_a_full_card_names_the_holder_and_leaves_it_asleep,adapted
 ram-room|card-choice|slots-live,test_sleep.py,IdleSleep,test_an_unlisted_engine_falls_back_to_the_cards_used_memory,adapted,crates/flowtilla-router/tests/idle_sleep.rs::a_sleep_refused_with_a_reason_leaves_the_engine_untouched,adapted
 ram-room|card-choice|slots-live,test_sleep.py,IdleSleep,test_no_sleep_once_the_server_is_stopping,ported,crates/flowtilla-router/tests/idle_sleep.rs::no_sleep_once_the_server_is_stopping,-
@@ -432,14 +432,14 @@ ram-room|card-choice|slots-live,test_sleep.py,IdleSleep,test_unsupported_without
 ram-room|card-choice|slots-live,test_sleep_control.py,SleepControl,test_a_disconnected_controller_does_not_abandon_the_transition,adapted,crates/flowtilla-router/tests/sleep_control.rs::disconnected_controller_does_not_abandon_the_transition,adapted; rust class SleepControlTests
 ram-room|card-choice|slots-live,test_sleep_control.py,SleepControl,test_busy_does_not_sleep_or_hold_ownership,ported,crates/flowtilla-router/tests/sleep_control.rs::busy_does_not_sleep_or_hold_ownership,rust class SleepControlTests
 ram-room|card-choice|slots-live,test_sleep_control.py,SleepControl,test_controls_require_auth_and_safe_json_origin,ported,crates/flowtilla-server/tests/routes.rs::controls_require_auth_and_safe_json_origin,-
-ram-room|card-choice|slots-live,test_sleep_control.py,SleepControl,test_failed_restore_and_reload_leave_the_hold_in_place,missing,-,-
+ram-room|card-choice|slots-live,test_sleep_control.py,SleepControl,test_failed_restore_and_reload_leave_the_hold_in_place,adapted,crates/flowtilla-router/tests/parity_sweep.rs::failed_restore_and_reload_leave_the_hold_in_place,adapted
 ram-room|card-choice|slots-live,test_sleep_control.py,SleepControl,test_failed_sleep_does_not_report_release,adapted,crates/flowtilla-router/tests/sleep_control.rs::failed_sleep_does_not_report_release,adapted; rust class SleepControlTests
 ram-room|card-choice|slots-live,test_sleep_control.py,SleepControl,test_failed_wake_keeps_automatic_admission_blocked,ported,crates/flowtilla-router/tests/sleep_control.rs::failed_wake_keeps_automatic_admission_blocked,rust class SleepControlTests
 ram-room|card-choice|slots-live,test_sleep_control.py,SleepControl,test_idempotence_and_explicit_wake,adapted,crates/flowtilla-router/tests/sleep_control.rs::idempotence_and_explicit_wake,adapted; rust class SleepControlTests
 ram-room|card-choice|slots-live,test_sleep_control.py,SleepControl,test_new_turn_during_checkpoint_is_refused_and_cannot_wake,ported,crates/flowtilla-router/tests/sleep_control.rs::new_turn_during_checkpoint_is_refused_and_cannot_wake,rust class SleepControlTests
 ram-room|card-choice|slots-live,test_sleep_control.py,SleepControl,test_other_models_cannot_swap_while_external_owner_holds_gpu,adapted,crates/flowtilla-router/tests/sleep_control.rs::a_preload_is_refused_while_the_external_owner_holds_the_gpu,adapted; rust class SleepControlTests
 ram-room|card-choice|slots-live,test_sleep_control.py,SleepControl,test_ram_unsupported_and_dead_engine_are_not_success,ported,crates/flowtilla-api/tests/errors.rs::an_unsupported_control_answers_a_status_object +1,rust class SleepControlTests
-ram-room|card-choice|slots-live,test_sleep_control.py,SleepControl,test_sidecar_is_released_and_failure_stays_latched,missing,-,-
+ram-room|card-choice|slots-live,test_sleep_control.py,SleepControl,test_sidecar_is_released_and_failure_stays_latched,deferred,-,phase 2
 ram-room|card-choice|slots-live,test_sleep_control.py,SleepControl,test_sleep_checks_service_queue_and_control_lock,adapted,crates/flowtilla-router/tests/sleep_control.rs::sleep_checks_service_queue_and_control_lock,adapted; rust class SleepControlTests
 ram-room|card-choice|slots-live,test_sleep_control.py,SleepControl,test_unload_and_shutdown_never_restore_external_gpu_state,ported,crates/flowtilla-router/tests/sleep_control.rs::unload_and_shutdown_never_restore_external_gpu_state,rust class SleepControlTests
 ram-room|card-choice|slots-live,test_startup.py,BackgroundChecks,test_a_failed_engine_plan_is_a_model_error_not_an_exit,adapted,crates/flowtilla-router/tests/registry.rs::a_failed_engine_plan_is_a_model_error_not_an_exit,adapted

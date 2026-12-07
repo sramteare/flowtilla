@@ -16,28 +16,28 @@ identical:
 
 | status | tests |
 | --- | --- |
-| ported | 209 |
-| adapted | 152 |
-| deferred | 26 |
-| missing | 85 |
+| ported | 210 |
+| adapted | 187 |
+| deferred | 30 |
+| missing | 45 |
 | **total** | **472** |
 
 ## Per file
 
 | file | ported | adapted | deferred | missing | total |
 | --- | --- | --- | --- | --- | --- |
-| test_config.py | 59 | 22 | 0 | 3 | 84 |
+| test_config.py | 59 | 23 | 2 | 0 | 84 |
 | test_fatal_recovery.py | 0 | 3 | 0 | 5 | 8 |
 | test_loading.py | 3 | 2 | 9 | 0 | 14 |
 | test_parallel.py | 1 | 2 | 0 | 5 | 8 |
-| test_parking.py | 21 | 23 | 0 | 2 | 46 |
+| test_parking.py | 21 | 23 | 2 | 0 | 46 |
 | test_restart_waiters.py | 1 | 2 | 0 | 8 | 11 |
-| test_router.py | 104 | 80 | 17 | 29 | 230 |
+| test_router.py | 105 | 109 | 16 | 0 | 230 |
 | test_router_fuzz.py | 0 | 0 | 0 | 2 | 2 |
 | test_server.py | 3 | 1 | 0 | 10 | 14 |
-| test_shape_drop.py | 0 | 0 | 0 | 4 | 4 |
+| test_shape_drop.py | 0 | 4 | 0 | 0 | 4 |
 | test_sleep.py | 3 | 6 | 0 | 0 | 9 |
-| test_sleep_control.py | 6 | 5 | 0 | 2 | 13 |
+| test_sleep_control.py | 6 | 6 | 1 | 0 | 13 |
 | test_startup.py | 7 | 6 | 0 | 11 | 24 |
 | test_vram.py | 1 | 0 | 0 | 4 | 5 |
 
@@ -46,13 +46,14 @@ identical:
 | waits for | tests |
 | --- | --- |
 | (no task named) | 1 |
-| phase 2 | 7 |
+| phase 2 | 16 |
+| phase 3 | 1 |
 | task 11a | 1 |
 | task 12b | 1 |
 | task 13 | 1 |
 | task 5e | 6 |
+| task 6b | 1 |
 | task 8b | 1 |
-| task 9b | 7 |
 | tasks 5a | 1 |
 
 ## Rust references naming no Python test

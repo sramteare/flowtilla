@@ -24,10 +24,17 @@ use super::check::start_op;
 /// one transition per engine of the current model, and the recorded external
 /// sleep (rule E2: while it stands, automatic turns are rejected).
 pub fn on_sleep_control(core: &mut Core, control: SleepControl, now: Instant) -> Vec<Effect> {
-    // E1's busy answer: a stop, a swap, an unload or a turn in flight owns
-    // the control (Python: `_stopping`, `_swap`, `live_reqs or queued`, the
-    // engine's `ctl` lock).
-    if core.stopping || core.swap.is_some() || core.unloading.is_some() || turn_in_flight(core) {
+    // E1's busy answer: a stop, a swap, an unload, a turn in flight or more
+    // than one resident owns the control (Python: `_stopping`, `_swap`,
+    // `live_reqs or queued`, `len(self.residents) > 1`, the engine's `ctl`
+    // lock): the control walks one model's engines, so a machine with two
+    // residents is not its case.
+    if core.stopping
+        || core.swap.is_some()
+        || core.unloading.is_some()
+        || core.residents.len() > 1
+        || turn_in_flight(core)
+    {
         return vec![slept(SleepResult::Busy)];
     }
     if control.wake {
