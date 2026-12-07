@@ -17,5 +17,5 @@ disallowed-methods = [
   { path = "std::process::Command::new", reason = "flowtilla-api never spawns processes; see plan §7" },
   { path = "std::process::Command::spawn", reason = "flowtilla-api never spawns processes; see plan §7" },
   { path = "std::process::Command::output", reason = "flowtilla-api never spawns processes; see plan §7" },
-  { path = "tokio::process::Command::new", reason = "flowtilla-api never spawns processes; see plan §7" },
+  { path = "tokio::process::Command::new", reason = "flowtilla-api never spawns processes; see plan §7", allow-invalid = true },
 ]

@@ -101,8 +101,8 @@ pub(crate) fn reserve(core: &mut Core, reserve: &Reserve, now: Instant) -> Vec<E
             // the reservation's standing record) and answer nothing yet. The
             // reading step 6 waits for is the actor's to take (R2.2's Rust
             // shape: "`PidProbe` is an input"), so the park ends with the ask.
-            let id = book(core, &fresh, name, Some(unverified(pid)), &covering, now);
-            wait(core, reserve, id, &covering, name, now);
+            let (id, stamped) = book(core, &fresh, name, Some(unverified(pid)), &covering, now);
+            wait(core, reserve, id, stamped, &covering, name, now);
             return vec![probe(pid, now)];
         }
         // A repeat books nothing and cannot park: it answers now, and its
@@ -147,8 +147,8 @@ pub(crate) fn reserve(core: &mut Core, reserve: &Reserve, now: Instant) -> Vec<E
         // Step 10: the hold, its preload turn, and the side effects; step 11
         // then awaits (R2.5), answered here no earlier than a hold lands or
         // the window runs out.
-        let id = book(core, &fresh, name, None, &covering, now);
-        wait(core, reserve, id, &covering, name, now);
+        let (id, stamped) = book(core, &fresh, name, None, &covering, now);
+        wait(core, reserve, id, stamped, &covering, name, now);
         return Vec::new();
     }
     // Step 11's repeat branch: every covering hold takes the pid, and the
@@ -209,7 +209,7 @@ pub(crate) fn pid_liveness(core: &mut Core, identity: PidIdentity, alive: bool, 
             // stamps go back first, so the reap below follows only the pids
             // of bookings that stood (the fuzz's FIX-14 finding).
             core.pending.remove(&turn);
-            unstamp(core, &pending, &waiting);
+            unstamp(core, &pending);
             let booked = pending.holds.first().copied();
             effects.push(Effect::Reply(Reply::Reserved {
                 hold: booked.unwrap_or(NO_HOLD),
@@ -254,21 +254,21 @@ pub(crate) fn pid_liveness(core: &mut Core, identity: PidIdentity, alive: bool, 
                 },
             ));
             unbook(core, &pending, &mut effects);
-            unstamp(core, &pending, &waiting);
+            unstamp(core, &pending);
             continue;
         }
         if let Some(other) = covering_other(core, &pending) {
             core.pending.remove(&turn);
             effects.push(answer_of(&pending, ReserveAnswer::Held(other)));
             unbook(core, &pending, &mut effects);
-            unstamp(core, &pending, &waiting);
+            unstamp(core, &pending);
             continue;
         }
         if let Some(clash) = covering_clash(core, &pending, identity.pid) {
             core.pending.remove(&turn);
             effects.push(answer_of(&pending, ReserveAnswer::HeldPid(clash)));
             unbook(core, &pending, &mut effects);
-            unstamp(core, &pending, &waiting);
+            unstamp(core, &pending);
             continue;
         }
         let wanted: BTreeSet<Card> = pending.cards.iter().copied().collect();
@@ -277,7 +277,7 @@ pub(crate) fn pid_liveness(core: &mut Core, identity: PidIdentity, alive: bool, 
             core.pending.remove(&turn);
             effects.push(answer_of(&pending, ReserveAnswer::Stuck(stuck)));
             unbook(core, &pending, &mut effects);
-            unstamp(core, &pending, &waiting);
+            unstamp(core, &pending);
             continue;
         }
         // The booking stands: its step 10 side effects belong to the moment
@@ -346,19 +346,20 @@ fn unbook(core: &mut Core, pending: &PendingReply, effects: &mut Vec<Effect>) {
     }
 }
 
-/// A refusal takes the booking's stamps back: the covering holds in `waiting`
-/// are the ones the booking stamped with its unverified pid at `book` time (an
-/// alive reading has just confirmed them); they go back to carrying no pid, so
-/// a death reading of the refused reserve's pid follows only the processes a
-/// booking actually stood for (R2.2: all or nothing, the fuzz's FIX-14
-/// finding - a refused reserve that left its pid on another booking's hold
-/// handed that hold to the wrong process's reap).
-fn unstamp(core: &mut Core, pending: &PendingReply, waiting: &[HoldId]) {
-    for id in pending.holds.iter().skip(1) {
-        if waiting.contains(id) {
-            if let Some(hold) = core.holds.get_mut(id) {
-                hold.pid = None;
-            }
+/// A refusal takes the booking's stamps back: `pending.stamped` names the
+/// covering holds the booking stamped at `book` time - the ones its stamp
+/// changed from carrying no pid (an alive reading has just confirmed them) -
+/// and they go back to carrying no pid, so a death reading of the refused
+/// reserve's pid follows only the processes a booking actually stood for (R2.2:
+/// all or nothing, the fuzz's FIX-14 finding - a refused reserve that left its
+/// pid on another booking's hold handed that hold to the wrong process's reap).
+/// A covering hold that already carried the same unverified pid before the
+/// booking, or another holder's, is not in the record: the booking changed
+/// nothing there, and the refusal leaves that stamp alone (followups "14fix").
+fn unstamp(core: &mut Core, pending: &PendingReply) {
+    for id in &pending.stamped {
+        if let Some(hold) = core.holds.get_mut(id) {
+            hold.pid = None;
         }
     }
 }
@@ -387,7 +388,10 @@ fn probe(pid: u32, now: Instant) -> Effect {
 /// Step 10 (R2.2): the hold for the fresh cards, its preload turn queued like
 /// any model's (R2.3), the `card_errors` of the fresh cards cleared, the
 /// covering holds of the reserve's own holder taking the pid, and the picks on
-/// the fresh cards ended (R1.9).
+/// the fresh cards ended (R1.9). The second half of the return is the covering
+/// holds the stamp changed from carrying no pid - the ones a refusal takes back
+/// ([`unstamp`]); a cover that already carried the same unverified pid is not
+/// in it, because the booking changed nothing there (followups "14fix").
 fn book(
     core: &mut Core,
     fresh: &[Card],
@@ -395,7 +399,7 @@ fn book(
     pid: Option<PidIdentity>,
     covering: &[HoldId],
     now: Instant,
-) -> HoldId {
+) -> (HoldId, Vec<HoldId>) {
     let id = core.next_hold();
     let model = core.next_model();
     let turn = core.next_turn();
@@ -431,6 +435,7 @@ fn book(
             turn,
         },
     );
+    let mut stamped: Vec<HoldId> = Vec::new();
     if let Some(identity) = pid {
         // The covering holds of the reserve's own holder that carry no
         // identity yet take the pid - never a hold of a card the reserve
@@ -438,18 +443,24 @@ fn book(
         // holder's hold and never one with a pid of its own: a reserve that
         // a deferred check refuses must write nothing on a hold it never
         // booked - not even a pid, which a death reading would follow
-        // (R2.2: all or nothing, the fuzz's FIX-14 finding). `unstamp`
+        // (R2.2: all or nothing, the fuzz's FIX-14 finding). A cover that
+        // already carries the same unverified pid takes the stamp as a no-op
+        // and is not recorded: the booking changed nothing there, so a
+        // refusal leaves that stamp alone (followups "14fix"). `unstamp`
         // takes back what a booking here stamps.
         for hold_id in covering {
             if let Some(hold) = core.holds.get_mut(hold_id) {
                 if hold.holder == name && hold.pid.is_none_or(|recorded| recorded == unverified(identity.pid)) {
+                    if hold.pid.is_none() {
+                        stamped.push(*hold_id);
+                    }
                     hold.pid = Some(identity);
                 }
             }
         }
     }
     end_picks(core, &fresh.iter().copied().collect());
-    id
+    (id, stamped)
 }
 
 /// A card of its pick is held: the model picks again (rule R1.9, R2.2 step 10;
@@ -520,8 +531,18 @@ pub(crate) fn replica_cannot_end(replica: &Replica) -> bool {
 }
 
 /// Register the awaited answer (R2.5): the booked hold first, then the
-/// covering ones, and arm the actor's `Tick` for the end of the window.
-fn wait(core: &mut Core, reserve: &Reserve, booked: HoldId, covering: &[HoldId], name: &str, now: Instant) {
+/// covering ones, and arm the actor's `Tick` for the end of the window. The
+/// covering holds the booking stamped ride along, so a refusal takes exactly
+/// those back ([`unstamp`]).
+fn wait(
+    core: &mut Core,
+    reserve: &Reserve,
+    booked: HoldId,
+    stamped: Vec<HoldId>,
+    covering: &[HoldId],
+    name: &str,
+    now: Instant,
+) {
     let deadline = now + reply::answer_window();
     let mut holds = vec![booked];
     holds.extend(covering.iter().copied());
@@ -532,6 +553,7 @@ fn wait(core: &mut Core, reserve: &Reserve, booked: HoldId, covering: &[HoldId],
             cards: reserve.cards.clone(), // the cards the reserve asked for (R2.5)
             holder: name.to_string(),
             deadline,
+            stamped,
         },
     );
     reply::arm(core, now, deadline);
