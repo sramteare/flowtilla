@@ -1,0 +1,710 @@
+//! The grant rule at Core level (task 5a): a request takes a turn and is
+//! granted when its model is current and nothing holds it back, queued in
+//! arrival order otherwise; a leave frees its place and grants the next queued
+//! request of the current model; when the current model has nothing running or
+//! queued and another model waits, the swap to the first waiting model starts;
+//! a turn the client never submitted loses its place; and a report for a turn
+//! that no longer exists hits a tombstone instead of panicking.
+//!
+//! Python: `serve/tests/test_router.py` classes `Routing`, `Turns`,
+//! `OneModel`, `ThirdModel` and `Residents`, ported without HTTP. A request is
+//! an `Event::Join`, its answer the `Reply` effect, "the engine finished
+//! loading" an `Event::OpDone` the test sends, and time passes by the driver's
+//! clock jump. The swap's own phases (rule S1) are task 5b's, so a test that
+//! needs one past "the swap starts" stops there.
+
+#![allow(
+    clippy::doc_markdown,
+    clippy::expect_used,
+    clippy::too_many_lines,
+    clippy::unwrap_used
+)]
+
+use std::time::Duration;
+
+use flowtilla_router::core::state::{Config, Model, Replica};
+use flowtilla_router::core::types::{
+    Effect, Event, Join, ModelId, Need, OpKind, Outcome, ReplicaId, ReplicaState, Reply, SwapPhase, TurnId, TurnState,
+};
+use flowtilla_router::driver::Driver;
+
+/// A driver over a new core: the router's own defaults, co-resident off (T3).
+fn driver() -> Driver {
+    Driver::new(Config::default())
+}
+
+/// A model with one engine, registered and cold (T12, P1): what the start-up
+/// registry leaves a model that has not loaded.
+fn cold(driver: &mut Driver, name: &str) -> ModelId {
+    let model = driver.core_mut().next_model();
+    let replica = driver.core_mut().next_replica();
+    driver.core_mut().replicas.insert(
+        replica,
+        Replica {
+            model,
+            state: ReplicaState::Cold,
+            ram_need: Need::Unmeasured,
+            size_bytes: None,
+        },
+    );
+    driver.core_mut().models.insert(
+        model,
+        Model {
+            name: name.to_string(),
+            replicas: vec![replica],
+            pool: false,
+            placements: Vec::new(),
+            active: None,
+            external_sleep: false,
+            last_request_at: None,
+        },
+    );
+    model
+}
+
+/// A model whose engine is loaded and that is `current` and resident (T12):
+/// what a finished load leaves behind, rule T13 step 9 and task 5b's.
+fn loaded(driver: &mut Driver, name: &str) -> ModelId {
+    let model = cold(driver, name);
+    let replica = engine(driver, model);
+    let generation = driver.core_mut().next_generation();
+    let entry = driver.core_mut().replicas.get_mut(&replica).expect("the engine");
+    entry.state = ReplicaState::Resident {
+        placement: None,
+        generation,
+        pid: Some(4242),
+        draining: None,
+    };
+    driver.core_mut().residents.push(model);
+    driver.core_mut().current = Some(model);
+    model
+}
+
+/// The model's first engine, the primary (P1).
+fn engine(driver: &Driver, model: ModelId) -> ReplicaId {
+    driver
+        .core()
+        .models
+        .get(&model)
+        .and_then(|entry| entry.replicas.first().copied())
+        .expect("the model has an engine")
+}
+
+/// The models of the queued turns, in queue order (T1).
+fn queued(driver: &Driver) -> Vec<ModelId> {
+    driver
+        .core()
+        .queue
+        .iter()
+        .filter_map(|id| driver.core().turns.get(id).map(|turn| turn.model))
+        .collect()
+}
+
+/// A request the engine has released: the event that takes its turn out of the
+/// running set, naming the replica and the generation the request ran on
+/// (design.md §3.2, rule T11).
+fn ended(driver: &mut Driver, turn: TurnId) -> Vec<Effect> {
+    let state = driver
+        .core()
+        .turns
+        .get(&turn)
+        .map(|entry| entry.state.clone())
+        .expect("the turn exists");
+    let (replica, generation) = match &state {
+        TurnState::Running { replica, generation } => (*replica, *generation),
+        TurnState::Queued { .. } | TurnState::Failed | TurnState::Left => {
+            panic!("turn {turn:?} is not running: {state:?}")
+        }
+    };
+    driver.step(Event::RequestEnded {
+        turn,
+        replica,
+        generation,
+    })
+}
+
+/// The ops the core asked the actor to start, as (replica, kind).
+fn ops(effects: &[Effect]) -> Vec<(ReplicaId, OpKind)> {
+    effects.iter().filter_map(op_of).collect()
+}
+
+/// One `Effect::StartOp`, or `None` for any other effect.
+fn op_of(effect: &Effect) -> Option<(ReplicaId, OpKind)> {
+    match effect {
+        Effect::StartOp { replica, kind, .. } => Some((*replica, *kind)),
+        Effect::Reply(_) | Effect::Kill { .. } | Effect::PersistRamNeeds | Effect::Log { .. } => None,
+    }
+}
+
+/// The grants, as (turn, replica), in the order the core emitted them (T7).
+fn grants(effects: &[Effect]) -> Vec<(TurnId, ReplicaId)> {
+    effects.iter().filter_map(grant_of).collect()
+}
+
+/// One `Reply::Granted`, or `None` for any other effect.
+fn grant_of(effect: &Effect) -> Option<(TurnId, ReplicaId)> {
+    match effect {
+        Effect::Reply(Reply::Granted { turn, replica }) => Some((*turn, *replica)),
+        Effect::Reply(_)
+        | Effect::StartOp { .. }
+        | Effect::Kill { .. }
+        | Effect::PersistRamNeeds
+        | Effect::Log { .. } => None,
+    }
+}
+
+/// The refusals, as (turn, outcome) (T2, T10).
+fn fails(effects: &[Effect]) -> Vec<(TurnId, Outcome)> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Reply(Reply::Failed { turn, error }) => Some((*turn, error.clone())),
+            Effect::Reply(_)
+            | Effect::StartOp { .. }
+            | Effect::Kill { .. }
+            | Effect::PersistRamNeeds
+            | Effect::Log { .. } => None,
+        })
+        .collect()
+}
+
+/// The log lines, in order.
+fn logs(effects: &[Effect]) -> Vec<String> {
+    effects.iter().filter_map(log_of).collect()
+}
+
+/// One `Effect::Log`'s line, or `None` for any other effect.
+fn log_of(effect: &Effect) -> Option<String> {
+    match effect {
+        Effect::Log { line } => Some(line.clone()),
+        Effect::Reply(_) | Effect::StartOp { .. } | Effect::Kill { .. } | Effect::PersistRamNeeds => None,
+    }
+}
+
+/// Python: tests/test_router.py::Routing::test_every_api_routes_by_name
+///
+/// adapted: the route table is the HTTP layer's (task 6), and by the time a
+/// turn exists the handler has resolved the name; what is ported is that a turn
+/// is taken for the model it names and answered on that model's engine.
+#[test]
+fn a_join_is_answered_on_the_model_it_names() {
+    let mut driver = driver();
+    let a = loaded(&mut driver, "A");
+    let b = cold(&mut driver, "B");
+
+    let mark = driver.mark();
+    let first = driver.join(a);
+    let second = driver.join(b);
+    let effects = driver.effects_since(mark);
+
+    assert_eq!(driver.core().turns.get(&first).map(|t| t.model), Some(a));
+    assert_eq!(driver.core().turns.get(&second).map(|t| t.model), Some(b));
+    assert_eq!(
+        grants(effects),
+        vec![(first, engine(&driver, a))],
+        "the served name must be the model the request named"
+    );
+    assert_eq!(queued(&driver), vec![b], "B is not current, so it waits");
+    driver.assert_invariants();
+}
+
+/// Python: tests/test_router.py::Routing::test_a_refused_request_causes_no_swap
+///
+/// adapted: Python's refusals are body validations the handler answers before
+/// any turn exists; the Core-level refusal is T2's sleep gate, and the rule the
+/// two share is that a refused request starts no engine.
+#[test]
+fn a_refused_request_starts_no_engine() {
+    let mut driver = driver();
+    let a = loaded(&mut driver, "A");
+    let b = cold(&mut driver, "B");
+    driver.core_mut().sleep.external_sleep = Some(b);
+
+    let held = Outcome::GpuBusy {
+        message: "GPU control is held; POST /wake before using the model".to_string(),
+    };
+    let mark = driver.mark();
+    let first = driver.join(a);
+    let second = driver.join(b);
+    let effects = driver.effects_since(mark);
+
+    assert_eq!(fails(effects), vec![(first, held.clone()), (second, held)]);
+    assert!(ops(effects).is_empty(), "a refused request started an engine");
+    assert!(driver.core().queue.is_empty());
+    assert!(driver.core().swap.is_none());
+    assert_eq!(driver.core().running, 0);
+    driver.assert_invariants();
+}
+
+/// Python: tests/test_router.py::Routing::test_a_wrong_name_is_the_normal_error_with_no_swap
+///
+/// adapted: the 404 is the handler's (task 6) and the name is resolved before
+/// this event exists; what the core owes is the other half - a join for a model
+/// it does not know takes no turn and starts no engine, so the queue stays
+/// empty and invariant I1 holds.
+#[test]
+fn a_join_for_an_unknown_model_takes_no_turn_and_starts_no_engine() {
+    let mut driver = driver();
+    let a = loaded(&mut driver, "A");
+    let stranger = driver.core_mut().next_model();
+
+    let mark = driver.mark();
+    let turn = driver.join(stranger);
+    let effects = driver.effects_since(mark);
+
+    assert_eq!(effects.len(), 0, "{effects:?}");
+    assert!(!driver.core().turns.contains_key(&turn));
+    assert!(driver.core().queue.is_empty());
+    assert!(driver.core().swap.is_none());
+    assert_eq!(driver.core().current, Some(a), "the swap was started for it");
+    driver.assert_invariants();
+}
+
+/// Python: tests/test_router.py::Turns::test_running_requests_finish_before_a_swap
+///
+/// adapted: the held reply is a turn still `Running` and the engine events the
+/// Python orders (`done`, `end`, `start`) are task 5b's swap phases; what is
+/// ported is the order the core decides them in - nothing starts while a
+/// request runs, and the swap to B begins when it ends.
+#[test]
+fn a_swap_waits_for_the_running_requests() {
+    let mut driver = driver();
+    let a = loaded(&mut driver, "A");
+    let b = cold(&mut driver, "B");
+
+    let first = driver.join(a);
+    assert_eq!(grants(driver.effects()), vec![(first, engine(&driver, a))]);
+    let waiting = driver.join(b);
+    assert_eq!(queued(&driver), vec![b]);
+
+    let mark = driver.mark();
+    driver.advance(Duration::from_millis(150));
+    assert!(
+        ops(driver.effects_since(mark)).is_empty(),
+        "a swap started while a request was running"
+    );
+    assert!(driver.core().swap.is_none());
+
+    ended(&mut driver, first);
+    let swap = driver
+        .core()
+        .swap
+        .as_ref()
+        .expect("the swap to B did not start when the request ended");
+    assert_eq!(swap.target, b);
+    assert_eq!(swap.olds, vec![a]);
+    assert_eq!(swap.from, Some(a));
+    assert_eq!(swap.phase, SwapPhase::Unloading);
+    assert_eq!(swap.waiting, 1);
+    assert_eq!(
+        ops(driver.effects()),
+        vec![(engine(&driver, a), OpKind::Unload)],
+        "the swap's opening effect"
+    );
+    assert!(driver.core().queue.contains(&waiting));
+    driver.assert_invariants();
+}
+
+/// Python: tests/test_router.py::Turns::test_arrivals_for_the_loaded_model_do_not_overtake_a_waiting_swap
+///
+/// adapted: the queue order and the swap's target are the core's; the engine
+/// order the Python asserts (`end A, start B, end B, start A` and the four
+/// `gen`s) is task 5b's swap, so it is left there.
+#[test]
+fn arrivals_do_not_overtake_a_waiting_swap() {
+    let mut driver = driver();
+    let a = loaded(&mut driver, "A");
+    let b = cold(&mut driver, "B");
+
+    let first = driver.join(a);
+    let _b1 = driver.join(b);
+    let a2 = driver.join(a);
+    let _b2 = driver.join(b);
+
+    assert_eq!(queued(&driver), vec![b, a, b], "every arrival queues behind");
+    assert!(driver.core().swap.is_none(), "the running request holds the swap");
+    assert!(
+        !matches!(
+            driver.core().turns.get(&a2).map(|t| &t.state),
+            Some(TurnState::Running { .. })
+        ),
+        "an arrival for the loaded model overtook the waiting swap"
+    );
+
+    ended(&mut driver, first);
+    assert_eq!(
+        driver.core().swap.as_ref().map(|swap| swap.target),
+        Some(b),
+        "the swap goes to the head, which is B"
+    );
+    assert_eq!(queued(&driver), vec![b, a, b], "the queue waits for the swap");
+    assert_eq!(driver.core().running, 0);
+    driver.assert_invariants();
+}
+
+/// Python: tests/test_router.py::Turns::test_a_stream_of_one_model_cannot_starve_another
+///
+/// adapted: the Python runs two threads for five seconds and times B's answer;
+/// the same rule (S4) at Core level is the queue's head deciding, so with A's
+/// requests running the swap goes to B and not back to A.
+#[test]
+fn a_stream_of_one_model_cannot_starve_another() {
+    let mut driver = driver();
+    let a = loaded(&mut driver, "A");
+    let b = cold(&mut driver, "B");
+
+    let first = driver.join(a);
+    let wanted = driver.join(b);
+    for _ in 0..6 {
+        driver.join(a);
+    }
+    assert_eq!(queued(&driver).first(), Some(&b), "B is the head, ahead of A's stream");
+    assert_eq!(queued(&driver).len(), 7);
+
+    ended(&mut driver, first);
+    assert_eq!(
+        driver.core().swap.as_ref().map(|swap| swap.target),
+        Some(b),
+        "B was starved by A's stream"
+    );
+    assert!(driver.core().queue.contains(&wanted));
+    assert_eq!(driver.core().running, 0);
+    driver.assert_invariants();
+}
+
+/// Python: tests/test_router.py::Turns::test_mixed_traffic_is_served_in_batches_without_ping_pong
+///
+/// adapted: thirty-six threaded requests, "each engine runs alone" and
+/// `swaps < 36` need the swap phases (task 5b); what is ported is T8's
+/// batching - when the head is the current model every queued turn of it goes
+/// at once, the ones queued behind another model included.
+#[test]
+fn a_batch_goes_in_one_pass() {
+    let mut driver = driver();
+    let a = loaded(&mut driver, "A");
+    let b = cold(&mut driver, "B");
+
+    let _running = driver.join(a);
+    let b_turn = driver.join(b);
+    let a1 = driver.join(a);
+    let a2 = driver.join(a);
+    assert_eq!(queued(&driver), vec![b, a, a]);
+
+    let effects = driver.step(Event::Unsubmitted(b_turn));
+    assert_eq!(
+        grants(&effects),
+        vec![(a1, engine(&driver, a)), (a2, engine(&driver, a))],
+        "the batch goes in one pass, in queue order"
+    );
+    assert!(ops(&effects).is_empty(), "a batch must not swap");
+    assert!(driver.core().queue.is_empty());
+    assert_eq!(driver.core().running, 3, "the held request plus the batch");
+    driver.assert_invariants();
+}
+
+/// Python: tests/test_router.py::Turns::test_a_client_that_leaves_gives_its_place_up
+///
+/// adapted: the Python closes the socket and waits for the queue to empty, then
+/// chats again; at Core level the client going away is `Event::Unsubmitted`,
+/// and "no swap happened on its behalf" is "no `StartOp` was emitted".
+#[test]
+fn a_client_that_leaves_gives_its_place_up() {
+    let mut driver = driver();
+    let a = loaded(&mut driver, "A");
+    let b = cold(&mut driver, "B");
+
+    let running = driver.join(a);
+    let b_turn = driver.join(b);
+    assert_eq!(queued(&driver), vec![b]);
+
+    let mark = driver.mark();
+    driver.step(Event::Unsubmitted(b_turn));
+    assert!(driver.core().queue.is_empty(), "the place went");
+    assert!(
+        ops(driver.effects_since(mark)).is_empty(),
+        "a swap happened for a turn that left"
+    );
+    assert!(driver.core().swap.is_none());
+    assert_eq!(driver.core().running, 1, "a queued turn counts in nothing");
+
+    let again = driver.join(a);
+    assert!(
+        grants(driver.effects_since(mark)).contains(&(again, engine(&driver, a))),
+        "the model still serves its own requests"
+    );
+
+    ended(&mut driver, running);
+    assert!(driver.core().queue.is_empty());
+    assert!(driver.core().swap.is_none());
+    driver.assert_invariants();
+}
+
+/// Python: tests/test_router.py::Turns::test_stopping_answers_the_waiting
+///
+/// adapted: the queued turns are failed by `stop()` (rule F11, task 5e); what
+/// task 5a owns is T2 step 1 - a join that arrives during a stop is refused at
+/// once with the stopping error, which task 6 maps to a 503.
+#[test]
+fn a_join_during_a_stop_is_refused_at_once() {
+    let mut driver = driver();
+    let a = loaded(&mut driver, "A");
+    driver.core_mut().stopping = true;
+
+    let stopping = Outcome::EngineDied {
+        message: "the server is stopping".to_string(),
+    };
+    let mark = driver.mark();
+    let turn = driver.join(a);
+    let effects = driver.effects_since(mark);
+
+    assert_eq!(fails(effects), vec![(turn, stopping)]);
+    assert_eq!(
+        driver.core().turns.get(&turn).map(|t| &t.state),
+        Some(&TurnState::Failed)
+    );
+    assert!(driver.core().queue.is_empty());
+    assert!(ops(effects).is_empty(), "a refused request started an engine");
+    driver.assert_invariants();
+}
+
+/// Python: tests/test_router.py::OneModel::test_a_lone_service_never_queues
+///
+/// adapted: the Python builds a `Router` with one `Service` and asserts
+/// `wait(turn, 0)`, `worker is None` and `not multi`; at Core level the lone
+/// service is the one resident model T12's init makes current, "never queues"
+/// is the grant at once, and "no worker" is no op started and an empty queue.
+#[test]
+fn a_lone_service_never_queues() {
+    let mut driver = driver();
+    let only = loaded(&mut driver, "M");
+
+    let mark = driver.mark();
+    let turn = driver.join(only);
+    let effects = driver.effects_since(mark);
+
+    assert_eq!(grants(effects), vec![(turn, engine(&driver, only))]);
+    assert!(driver.core().queue.is_empty(), "a lone service never queues");
+    assert!(ops(effects).is_empty(), "a lone service started a worker");
+    assert!(driver.core().swap.is_none());
+    assert_eq!(driver.core().running, 1);
+
+    driver.step(Event::Leave(turn));
+    assert_eq!(driver.core().running, 0);
+    assert!(driver.core().queue.is_empty());
+    driver.assert_invariants();
+}
+
+/// Python: tests/test_router.py::ThirdModel::test_a_third_entry_needs_nothing_more
+///
+/// adapted: the Python chats C, A, B, C over HTTP and reads `/v1/models`; at
+/// Core level the same four joins take turns by the one rule, in arrival order,
+/// and the swap goes to the head. The `/v1/models` row is task 13's.
+#[test]
+fn a_third_entry_needs_nothing_more() {
+    let mut driver = driver();
+    let a = loaded(&mut driver, "A");
+    let b = cold(&mut driver, "B");
+    let c = cold(&mut driver, "C");
+
+    let turns: Vec<TurnId> = [c, a, b, c].iter().map(|model| driver.join(*model)).collect();
+    assert_eq!(turns.len(), 4);
+    assert_eq!(queued(&driver), vec![c, a, b, c], "arrival order, three models");
+
+    let swap = driver.core().swap.as_ref().expect("the swap to the head did not start");
+    assert_eq!(swap.target, c);
+    assert_eq!(swap.olds, vec![a]);
+    assert_eq!(swap.waiting, 1, "the queue held one turn when the swap started");
+    assert_eq!(ops(driver.effects()), vec![(engine(&driver, a), OpKind::Unload)]);
+    assert_eq!(driver.core().running, 0);
+    driver.assert_invariants();
+}
+
+/// Python: tests/test_router.py::Residents::test_residents_follow_current_and_running_by_follows_running
+///
+/// adapted: `running` and `running_by` follow the grants and the leaves, which
+/// is task 5a's; `residents` moves when a swap finishes (rule T13 step 9), so
+/// the test hands B over the way 5b will and ports the counters either side.
+#[test]
+fn running_by_follows_the_turns() {
+    let mut driver = driver();
+    let a = loaded(&mut driver, "A");
+    let b = cold(&mut driver, "B");
+
+    assert_eq!(driver.core().running, 0);
+    assert!(driver.core().running_by.is_empty());
+
+    let first = driver.join(a);
+    assert_eq!(driver.core().running, 1);
+    assert_eq!(driver.core().running_by.get(&a), Some(&1));
+
+    ended(&mut driver, first);
+    assert_eq!(driver.core().running, 0);
+    assert_eq!(driver.core().running_by.get(&a), Some(&0), "the counter keeps its key");
+
+    // B takes over the way a finished swap leaves it (T13 step 9, task 5b's).
+    let replica = engine(&driver, b);
+    let generation = driver.core_mut().next_generation();
+    driver.core_mut().residents.retain(|model| *model != a);
+    driver.core_mut().residents.push(b);
+    driver.core_mut().current = Some(b);
+    let entry = driver.core_mut().replicas.get_mut(&replica).expect("the engine");
+    entry.state = ReplicaState::Resident {
+        placement: None,
+        generation,
+        pid: Some(4343),
+        draining: None,
+    };
+
+    let held = driver.join(b);
+    assert_eq!(driver.core().running, 1);
+    assert_eq!(driver.core().running_by.get(&b), Some(&1));
+    assert_eq!(driver.core().running_by.get(&a), Some(&0));
+
+    ended(&mut driver, held);
+    assert_eq!(driver.core().running, 0);
+    assert_eq!(driver.core().running_by.get(&b), Some(&0));
+    assert_eq!(driver.core().residents, vec![b]);
+    assert_eq!(driver.core().current, Some(b));
+    driver.assert_invariants();
+}
+
+/// Python: adapted: `docs/design.md` §3.2 - `Leave` travels on the unbounded
+/// channel and `Join` on the bounded one, so a leave can overtake its join; the
+/// id is spent, and the join that arrives later consumes the tombstone instead
+/// of taking a turn for a request that is gone.
+#[test]
+fn a_leave_that_overtakes_its_join_leaves_a_tombstone() {
+    let mut driver = driver();
+    let a = loaded(&mut driver, "A");
+    let turn = driver.core_mut().next_turn();
+
+    let effects = driver.step(Event::Leave(turn));
+    assert_eq!(logs(&effects).len(), 1, "{effects:?}");
+    assert!(driver.core().tombstones.contains_key(&turn));
+    assert!(!driver.core().turns.contains_key(&turn));
+
+    let mark = driver.mark();
+    driver.step(Event::Join(Join {
+        turn,
+        model: a,
+        holds: true,
+        own_generation: false,
+        session: None,
+        prefix: String::new(),
+    }));
+    let effects = driver.effects_since(mark);
+    assert!(grants(effects).is_empty(), "{effects:?}");
+    assert!(!driver.core().turns.contains_key(&turn), "the turn was taken anyway");
+    assert!(
+        !driver.core().tombstones.contains_key(&turn),
+        "the join did not consume the tombstone"
+    );
+    assert!(driver.core().queue.is_empty());
+    driver.assert_invariants();
+}
+
+/// Python: adapted: `docs/design.md` §4.1 - a report for a request that no
+/// longer exists hits a tombstone and is logged and ignored, never a panic; the
+/// Python's equivalent is the handler's `finally` leaving a turn the router
+/// already spent.
+#[test]
+fn a_late_report_hits_its_tombstone_and_is_logged() {
+    let mut driver = driver();
+    let a = loaded(&mut driver, "A");
+    let turn = driver.join(a);
+
+    ended(&mut driver, turn);
+    assert!(driver.core().tombstones.contains_key(&turn));
+
+    let mark = driver.mark();
+    let first = driver.step(Event::Leave(turn));
+    let second = driver.step(Event::Unsubmitted(turn));
+    assert_eq!(logs(&first).len(), 1, "{first:?}");
+    assert_eq!(logs(&second).len(), 1, "{second:?}");
+    assert_eq!(driver.core().running, 0);
+    assert_eq!(driver.core().turns.get(&turn).map(|t| &t.state), Some(&TurnState::Left));
+    assert!(
+        ops(driver.effects_since(mark)).is_empty(),
+        "{:?}",
+        driver.effects_since(mark)
+    );
+    driver.assert_invariants();
+}
+
+/// Python: adapted: the handler sends `Unsubmitted` when the client went away
+/// before its grant; a turn that was granted anyway is spent like a `Leave`
+/// (rule T11), so the running totals drop and the worker re-decides.
+#[test]
+fn an_unsubmitted_granted_turn_acts_as_a_leave() {
+    let mut driver = driver();
+    let a = loaded(&mut driver, "A");
+    let b = cold(&mut driver, "B");
+
+    let granted = driver.join(a);
+    let waiting = driver.join(b);
+    assert_eq!(driver.core().running, 1);
+    assert_eq!(queued(&driver), vec![b]);
+
+    let effects = driver.step(Event::Unsubmitted(granted));
+    assert_eq!(driver.core().running, 0, "the slot was freed");
+    assert_eq!(driver.core().running_by.get(&a), Some(&0));
+    assert_eq!(
+        driver.core().turns.get(&granted).map(|t| &t.state),
+        Some(&TurnState::Left)
+    );
+    assert!(matches!(
+        driver.core().turns.get(&waiting).map(|t| &t.state),
+        Some(TurnState::Queued { .. })
+    ));
+
+    assert_eq!(
+        driver.core().swap.as_ref().map(|swap| swap.target),
+        Some(b),
+        "the freed slot let the waiting model's swap start"
+    );
+    assert_eq!(ops(&effects), vec![(engine(&driver, a), OpKind::Unload)]);
+    driver.assert_invariants();
+}
+
+/// Python: adapted: `now` is the core's only time (`docs/design.md` §4.1), so a
+/// queued turn's `at` is the `now` its `Join` was handled at and the queue's
+/// order is arrival order, never a clock reading of its own.
+#[test]
+fn a_queued_turn_is_stamped_with_the_now_it_took_its_place_at() {
+    let mut driver = driver();
+    let a = loaded(&mut driver, "A");
+    let b = cold(&mut driver, "B");
+
+    driver.join(a);
+    driver.advance(Duration::from_secs(3));
+    let before = driver.now();
+    let turn = driver.join(b);
+    assert_eq!(
+        driver.core().turns.get(&turn).map(|t| t.state.clone()),
+        Some(TurnState::Queued { at: before })
+    );
+    driver.assert_invariants();
+}
+
+/// Python: adapted: `Router.running` and `Router.running_by` (`serve/router.py`
+/// L220-221) are the two counters T7 raises and T11 lowers; this pins that a
+/// grant and its leave are exact inverses, however many go at once.
+#[test]
+fn a_grant_and_its_leave_are_exact_inverses() {
+    let mut driver = driver();
+    let a = loaded(&mut driver, "A");
+
+    let first = driver.join(a);
+    let second = driver.join(a);
+    assert_eq!(driver.core().running, 2, "the current model serves both at once");
+    assert_eq!(driver.core().running_by.get(&a), Some(&2));
+
+    ended(&mut driver, first);
+    assert_eq!(driver.core().running, 1);
+
+    driver.step(Event::Leave(second));
+    assert_eq!(driver.core().running, 0);
+    assert_eq!(driver.core().running_by.get(&a), Some(&0));
+    assert!(driver.core().queue.is_empty());
+    driver.assert_invariants();
+}
