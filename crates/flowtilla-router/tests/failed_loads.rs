@@ -526,9 +526,23 @@ fn a_failure_keeps_its_type_and_names_the_model() {
         (
             Outcome::GpuBusy {
                 message: "no card".to_string(),
+                engine_refused: false,
             },
             Outcome::GpuBusy {
                 message: "B did not load: no card".to_string(),
+                engine_refused: false,
+            },
+        ),
+        // The flag survives the wrap: `load_failure` keeps the kind (R4.10), and
+        // the router's wake fold reads it after the text is built.
+        (
+            Outcome::GpuBusy {
+                message: "no card".to_string(),
+                engine_refused: true,
+            },
+            Outcome::GpuBusy {
+                message: "B did not load: no card".to_string(),
+                engine_refused: true,
             },
         ),
         (

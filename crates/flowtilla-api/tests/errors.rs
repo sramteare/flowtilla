@@ -65,6 +65,7 @@ fn router_rows() -> Vec<Row> {
             name: "GpuBusy",
             outcome: Outcome::GpuBusy {
                 message: "GPU control is held; POST /wake before loading a model".to_string(),
+                engine_refused: false,
             },
             status: 503,
             body: "{\"error\": {\"type\": \"server_error\", \"message\": \
@@ -405,6 +406,7 @@ fn the_body_is_the_python_s_json_text() {
     // characters go as `\u00XX`.
     let (_, body) = status_and_body(&Outcome::GpuBusy {
         message: "a\u{d}b\u{c}c\u{8}d\u{1}e\u{1f}".to_string(),
+        engine_refused: false,
     });
     assert_eq!(
         body,

@@ -131,8 +131,15 @@ fn died(message: &str) -> String {
 pub fn status_and_body(outcome: &Outcome) -> (u16, String) {
     match outcome {
         // Python: `handler.py:872-873` (`except (GpuBusy, EngineStarting,
-        // ModelUnavailable)`) -> 503 `server_error`.
-        Outcome::GpuBusy { message } => (503, err_body("server_error", message)),
+        // ModelUnavailable)`) -> 503 `server_error`. `engine_refused` is the
+        // router's own reading of *which* refusal this is - a live engine's
+        // `EngineError::Failed`, or the cards blocking a wake - and Python's
+        // `GpuBusy` carries neither: both answer the same status with the same
+        // body, so the field is named here and not mapped.
+        Outcome::GpuBusy {
+            message,
+            engine_refused: _,
+        } => (503, err_body("server_error", message)),
         // Python: `handler.py:845-846` catches `RamShort` BEFORE `GpuBusy` and
         // answers `_starting` - 503 `server_error` with `Retry-After` (rule
         // R4.10). The body is the text F2's `load_failure` built and the variant

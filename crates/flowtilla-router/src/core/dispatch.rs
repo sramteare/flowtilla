@@ -46,7 +46,7 @@ use std::time::Instant;
 
 use crate::core::state::Core;
 use crate::core::transitions::{replica_generation, replica_pid};
-use crate::core::types::{Effect, Event, Generation, OpId, OpKind, Outcome, ReplicaState};
+use crate::core::types::{Effect, Event, Generation, OpId, OpKind, Outcome, ReplicaId, ReplicaState};
 
 /// Why an op that ran out its deadline is reported as failed.
 ///
@@ -203,6 +203,16 @@ impl Core {
 /// later `Tick` find a swap pointing at a target that is no longer standing
 /// (the invariant `SwapTargetUnknown`, rule S2).
 ///
+/// The sweep is the one owner of the *replica* an op it sweeps leaves behind, and
+/// it can only own it while the op is still in the table: `core.ops.remove` below
+/// is what names the record, and an owner that took the op out with its answer
+/// leaves the sweep nothing to sweep. The schedule owners keep that rule with a
+/// bound guard of their own - `record.deadline > now`, the one
+/// `crate::schedule::on_op_done` and `crate::schedule::fail`'s `unending_olds`
+/// read - and the sleep, wake, evict and park answer handlers keep it too (the
+/// review's A-M1: without it a hung sleep went back to `Resident` and served the
+/// next request, and a hung evict went `Cold` with its process still up).
+///
 /// 12b owns supervision; this is the core's own bound on its op table, and it
 /// moves to the actor when 12b lands.
 fn sweep_op_deadlines(core: &mut Core, now: Instant) -> Vec<Effect> {
@@ -215,20 +225,15 @@ fn sweep_op_deadlines(core: &mut Core, now: Instant) -> Vec<Effect> {
     let mut effects = Vec::new();
     for op in expired {
         // While the record is still in the table, so the owner can read it.
-        if let Some(kind) = core.ops.get(&op).map(|record| record.kind) {
-            effects.extend(deliver_overrun(core, op, kind, now));
-        }
+        let Some(kind) = core.ops.get(&op).map(|record| record.kind) else {
+            continue;
+        };
+        effects.extend(deliver_overrun(core, op, kind, now));
         let Some(record) = core.ops.remove(&op) else {
             continue;
         };
         let target = record.target;
-        let (pid, generation) = match core.replicas.get(&target) {
-            None => (None, Generation(0)),
-            Some(replica) => (
-                replica_pid(&replica.state),
-                replica_generation(&replica.state).unwrap_or_default(),
-            ),
-        };
+        let (pid, generation) = survived(core, target, kind);
         if let Some(replica) = core.replicas.get_mut(&target) {
             replica.state = match pid {
                 // It had a process and the bound ran out: it survived.
@@ -245,6 +250,41 @@ fn sweep_op_deadlines(core: &mut Core, now: Instant) -> Vec<Effect> {
         });
     }
     effects
+}
+
+/// The process an overran op's replica is left naming, and the generation the op
+/// ran under: the state's own where it carries one, and the actor's tree where it
+/// does not.
+///
+/// The three states whose op runs on an engine the state names no process for -
+/// `Sleeping`, `Waking` and `Parking` carry no pid slot, so [`replica_pid`] reads
+/// `None` for all three - are exactly the engines an op hangs on while the
+/// process is very much alive, and [`Core::pids`](crate::core::state::Core::pids)
+/// is the actor's book of it: rule R1.2 keeps the tree "while the replica's
+/// process is alive - a Parked or Asleep engine included", and it leaves with the
+/// `ProcessExited` that names the process gone. Reading it here is the reading
+/// `crate::sleep::fold`'s "stays awake" branch and `crate::park::old`'s
+/// `Resident` restore already make, and it is what keeps a hung engine from going
+/// `Cold` with its memory still held - the leak the review's A-M1 names for the
+/// evict, and the same one for a sleep.
+///
+/// `Load` and `Unload` keep reading their own state alone: `registry::on_spawned`
+/// books the pid on the `Loading` state that carries it for exactly this sweep
+/// ("Without it a load that hangs after its spawn reads as a replica with no
+/// process, and the op's deadline sweep sends it to `Cold` with no
+/// `Effect::Kill`"), and a spawn of a generation the replica has left books the
+/// tree and nothing on the state - a process that start owns, and not this one's.
+fn survived(core: &Core, target: ReplicaId, kind: OpKind) -> (Option<u32>, Generation) {
+    let Some(replica) = core.replicas.get(&target) else {
+        return (None, Generation(0));
+    };
+    let pid = replica_pid(&replica.state).or_else(|| match kind {
+        OpKind::Sleep | OpKind::WakeFromSleep | OpKind::Park => {
+            core.pids.get(&target).and_then(|tree| tree.first().copied())
+        }
+        OpKind::Load | OpKind::Unload | OpKind::Evict => None,
+    });
+    (pid, replica_generation(&replica.state).unwrap_or_default())
 }
 
 /// The failed `OpDone` an overran op is delivered as, to the owner its kind

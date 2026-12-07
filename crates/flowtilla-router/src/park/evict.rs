@@ -17,7 +17,7 @@ use crate::bounds::OP_DEADLINE;
 use crate::choice;
 use crate::core::state::Core;
 use crate::core::types::{Card, Effect, Generation, ModelId, OpId, OpKind, OpResult, Outcome, ReplicaId, ReplicaState};
-use crate::park::{book, budget, gib, name};
+use crate::park::{answered_record, book, budget, gib, name};
 
 /// R3.4's `_evict(svc, why)`: the books first, then the engine. The book leaves
 /// in this step - the loops that name victims (`eviction_for`, `over_budget`,
@@ -81,19 +81,38 @@ pub(crate) fn answered(
     core: &mut Core,
     op: OpId,
     result: Result<OpResult, Outcome>,
-    _now: Instant,
+    now: Instant,
     effects: &mut Vec<Effect>,
 ) {
     budget(core);
-    let Some(record) = core.ops.get(&op).cloned() else {
+    let Some((record, replica)) = answered_record(core, op) else {
         return;
     };
-    let replica = record.target;
     let model = core.replicas.get(&replica).map(|entry| entry.model);
-    core.ops.remove(&op);
+    // An error that arrived at or after the op's bound is the deadline sweep's,
+    // not this handler's (the review's A-M1): `crate::core::dispatch`'s sweep
+    // reports the overrun as the failed `OpDone` this handler is folding and then
+    // owns the replica - it takes the op out of the table, puts the replica in the
+    // state that names the process that survived and asks for the kill. Taking
+    // the op out here and folding the state to `Cold` with it left the sweep's
+    // `core.ops.remove` nothing to sweep, so a parked copy whose engine would not
+    // end went `Cold` and its process kept the RAM it held for the life of the
+    // server. The schedule owners keep the same bound guard
+    // (`crate::schedule::on_op_done`'s and `crate::schedule::fail::unending_olds`'s
+    // `record.deadline > now`).
+    //
+    // The books are this handler's either way: a copy the engine would not end is
+    // out of the cache and off the pick, and `Unloading` carries the process, so
+    // the sweep names it and kills it from the state left standing.
+    let overran = result.is_err() && record.deadline <= now;
+    if !overran {
+        core.ops.remove(&op);
+    }
     core.cache.take(&replica);
-    if let Some(entry) = core.replicas.get_mut(&replica) {
-        entry.state = ReplicaState::Cold;
+    if !overran {
+        if let Some(entry) = core.replicas.get_mut(&replica) {
+            entry.state = ReplicaState::Cold;
+        }
     }
     if let Some(model) = model {
         choice::end_choice(core, model);

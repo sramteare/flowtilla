@@ -328,3 +328,27 @@ fn arm(core: &mut Core, at: Instant, now: Instant) {
         _ => at,
     });
 }
+
+/// End an engine that was **alive** and refused the wake that found it (the
+/// review's A-M3, the refusal half): the `Unload` joins the core's table through
+/// the one door for an unload ([`crate::schedule::fail::open_unload`]) and the
+/// `StartOp` goes out with it, so the pass that follows this event ends the
+/// engine and the one after that starts it again with weights.
+///
+/// Python: `Service._wake` catching a failed start, printing "waking the model
+/// failed ({e}); loading it again" and **returning**
+/// (`serve/service.py` L801-803), and `_ensure_loaded` then finding the engine
+/// not loaded and starting it with weights (L462-466).
+///
+/// The helper lives here and not in the fold that calls it (`sleep::fold`)
+/// because the fold has no `schedule::fail` edge and this module does (the idle
+/// unload, rule F10, opens through the same door above). The caller puts the
+/// replica back to `Asleep` first: `open_unload`'s gate is `opening_state`, and
+/// an engine asleep is one an ending runs on without a wake (S1 step 5), so the
+/// state that carries the op is the same one a resident's is.
+///
+/// `true` when the ending opened; `false` where the state could not carry one,
+/// which is the caller's "nothing to end" and leaves the engine as it is.
+pub(super) fn end_refused_engine(core: &mut Core, replica: ReplicaId, now: Instant, effects: &mut Vec<Effect>) -> bool {
+    crate::schedule::fail::open_unload(core, replica, now, effects).is_some()
+}

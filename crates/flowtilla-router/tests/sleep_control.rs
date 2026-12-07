@@ -290,6 +290,7 @@ fn a_preload_is_refused_while_the_external_owner_holds_the_gpu() {
         vec![Reply::Error {
             error: Outcome::GpuBusy {
                 message: "GPU control is held; POST /wake before loading a model".to_string(),
+                engine_refused: false,
             },
         }],
         "the preload must be refused with the GPU-control message"
@@ -488,6 +489,7 @@ fn failed_wake_keeps_automatic_admission_blocked() {
         wake_op,
         Err(Outcome::GpuBusy {
             message: "another process".to_string(),
+            engine_refused: false,
         }),
     );
     assert!(
@@ -594,7 +596,7 @@ fn sidecar_release_failure_keeps_the_latch() {
     let refusals = failed(&e);
     assert_eq!(refusals.len(), 1, "the latched sleep blocks the turn (E2)");
     assert!(
-        matches!(&refusals[0].1, Outcome::GpuBusy { message } if message.contains("GPU control is held")),
+        matches!(&refusals[0].1, Outcome::GpuBusy { message, .. } if message.contains("GPU control is held")),
         "{:?}",
         refusals[0].1
     );
