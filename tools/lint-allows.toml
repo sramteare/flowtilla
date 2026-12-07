@@ -52,6 +52,11 @@ lints = ["clippy::struct_excessive_bools"]
 reason = "the four bools are the Python's four separate capability questions (unload, park, sleep, vision); they do not form states"
 
 [[allow]]
+path = "crates/flowtilla-engine/src/mock.rs"
+lints = ["clippy::disallowed_types"]
+reason = "test support / conformance mock only, not router state: the MockEngine's request log, turn counter and peak are shared by concurrent requests, as the Python MockEngine's threading.Condition state; no guard is held across an await"
+
+[[allow]]
 path = "crates/flowtilla-engine/src/fake.rs"
 lints = ["clippy::disallowed_types"]
 reason = "the fakes share state across tasks with a std Mutex; not router code"
