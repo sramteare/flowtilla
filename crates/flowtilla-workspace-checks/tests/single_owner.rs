@@ -522,7 +522,7 @@ fn construction_label(
     if in_macro {
         return Some(variant.label());
     }
-    if arm_pattern_side(chars, end) || arm_pattern_continues(chars, end) {
+    if arm_pattern_side(chars, end) || arm_pattern_continues(chars, end, variant) {
         return None;
     }
     if pattern_list_member(chars, start, end) {
@@ -694,8 +694,20 @@ fn in_let_pattern(chars: &[char], s: usize) -> bool {
 /// `}` or anything else. A guard (`if ..`) counts when its `=>` comes before
 /// the next `;`. A construction in an arm's body is followed by `,`, `;`, `)`
 /// then `;`, or the block's `}`, so it never reaches a `=>`.
-fn arm_pattern_continues(chars: &[char], end: usize) -> bool {
+fn arm_pattern_continues(chars: &[char], end: usize, variant: Variant) -> bool {
     let mut i = end;
+    // What the last token was: the occurrence itself, a path word after a `|`
+    // of the alternative chain, or anything else. A `{..}` is a struct
+    // pattern's field list only right after a path: `Kill {` (the occurrence;
+    // `Unload` has no fields, so `Unload {` opens a block), or an alternative's
+    // path (`| Effect::Other {`). After a `)`/`]` closer or anywhere else a `{`
+    // opens a BLOCK - the body of an unbraced `if`/`match`/`for` arm
+    // (`Gone => if let Some(op) = open(OpKind::Unload) { .. }`, re-check of
+    // 618bed4's fix) - and the scan stops: a later arm's `=>` must not exempt
+    // a construction in a body.
+    let mut at_occurrence = true;
+    let mut seen_bar = false;
+    let mut after_path_word = false;
     while i < chars.len() {
         let c = chars[i];
         if c.is_whitespace() {
@@ -705,10 +717,23 @@ fn arm_pattern_continues(chars: &[char], end: usize) -> bool {
         if c == '=' && chars.get(i + 1) == Some(&'>') {
             return true;
         }
+        let struct_fields_here = (at_occurrence && variant == Variant::Kill) || (seen_bar && after_path_word);
+        at_occurrence = false;
+        let was_path_word = after_path_word;
+        after_path_word = false;
         match c {
-            '{' | '(' | '[' => i = matching_close(chars, i) + 1,
+            '{' if struct_fields_here => i = matching_close(chars, i) + 1,
+            '{' => return false,
+            '(' | '[' => i = matching_close(chars, i) + 1,
             ')' | ']' | '@' | '&' => i += 1,
-            '|' if chars.get(i + 1) != Some(&'|') => i += 1,
+            '|' if chars.get(i + 1) != Some(&'|') => {
+                seen_bar = true;
+                i += 1;
+            }
+            ':' if chars.get(i + 1) == Some(&':') => {
+                after_path_word = was_path_word;
+                i += 2;
+            }
             ':' if chars.get(i + 1) == Some(&':') => i += 2,
             '.' if chars.get(i + 1) == Some(&'.') => i += 2,
             c if is_ident_char(c) => {
@@ -723,6 +748,7 @@ fn arm_pattern_continues(chars: &[char], end: usize) -> bool {
                     }
                     return false;
                 }
+                after_path_word = true;
                 i += word.chars().count().max(1);
             }
             _ => return false,
@@ -966,4 +992,22 @@ fn fixture_a_let_else_pattern_is_not_a_construction() {
         v.iter().any(|v| v.line == 3),
         "a push after `let x;` must be caught (got {v:?})"
     );
+}
+
+/// Re-check of the R6 fix: a construction in an unbraced block-like arm body
+/// (`if`, `match`, `for`) is not exempted by the next arm's `=>`.
+#[test]
+fn fixture_a_construction_before_a_block_body_is_caught() {
+    for body in [
+        "if let Some(op) = open(OpKind::Unload) {\n            go(op);\n        }",
+        "match open(OpKind::Unload) {\n            _ => {}\n        }",
+        "for x in [OpKind::Unload] {\n            go(x);\n        }",
+    ] {
+        let src = format!("fn f(ev: Ev) {{\n    match ev {{\n        Gone => {body}\n        _ => {{}}\n    }}\n}}\n");
+        let v = scan_source("x.rs", &src);
+        assert!(
+            !v.is_empty(),
+            "a construction before a block body must be caught:\n{src}(got {v:?})"
+        );
+    }
 }
