@@ -8,6 +8,7 @@
 use clap::{CommandFactory, Parser};
 use serde_json::Value;
 
+use crate::sampling::{self, SamplingValue};
 use crate::schema::{self, error, ConfigError, ConfigFile};
 
 /// The server's own command-line options; a `--config` file names the same
@@ -66,6 +67,30 @@ pub type Parsed = Cli;
 /// The addresses that mean "this PC only" (`serve.security.LOOPBACK_NAMES`).
 const LOOPBACK_NAMES: &[&str] = &["localhost", "127.0.0.1", "::1"];
 
+/// `argparse`'s `_negative_number_matcher` (`^-\d+$|^-\d*\.\d+$`): a word it
+/// takes as a value although it starts with a dash.
+fn negative_number(word: &str) -> bool {
+    let Some(rest) = word.strip_prefix('-') else {
+        return false;
+    };
+    if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
+        return true;
+    }
+    match rest.split_once('.') {
+        Some((head, tail)) => {
+            head.bytes().all(|b| b.is_ascii_digit()) && !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit())
+        }
+        None => false,
+    }
+}
+
+/// True when the word starts an option rather than carrying a value: a dash
+/// opens one, except for the bare `-` and a negative number, which no server
+/// option's name can be.
+fn looks_like_option(word: &str) -> bool {
+    word.starts_with('-') && word != "-" && !negative_number(word)
+}
+
 /// The server's own long options with whether each takes a value.
 fn long_options() -> Vec<(String, bool)> {
     ServerArgs::command()
@@ -103,7 +128,7 @@ pub fn parse_server_cli(cli: &[String]) -> Result<Parsed, ConfigError> {
         };
         if let Some(takes) = known.iter().find(|(opt, _)| opt == name).map(|(_, takes)| *takes) {
             words.push(word.clone());
-            if takes && !word.contains('=') && cli.get(i + 1).is_some_and(|next| !next.starts_with('-')) {
+            if takes && !word.contains('=') && cli.get(i + 1).is_some_and(|next| !looks_like_option(next)) {
                 i += 1;
                 words.push(cli[i].clone());
             }
@@ -112,7 +137,7 @@ pub fn parse_server_cli(cli: &[String]) -> Result<Parsed, ConfigError> {
             // join the file's in `model_settings`
             if schema::server_option_takes_value(name)
                 && !word.contains('=')
-                && cli.get(i + 1).is_some_and(|next| !next.starts_with('-'))
+                && cli.get(i + 1).is_some_and(|next| !looks_like_option(next))
             {
                 i += 1;
             }
@@ -248,6 +273,9 @@ pub struct ModelSettings {
     pub file_words: Vec<String>,
     /// the engine words the command line gave it
     pub cli_words: Vec<String>,
+    /// the words the command line itself typed: which `--flags` it gave
+    /// (Python `a.sampling_cli` reads the keys off this parse)
+    pub cli_source: Vec<String>,
     /// the shared engine flags the model's engine refused (the probe filter
     /// lands with the engine probes)
     pub skipped: Vec<String>,
@@ -322,6 +350,80 @@ impl ModelSettings {
     pub fn cors_origin(&self) -> Vec<&str> {
         self.values("--cors-origin")
     }
+
+    /// The sampling values the merged words give, in `serve.config.
+    /// SAMPLING_KEYS` order (Python `a.sampling_launch`).
+    #[must_use]
+    pub fn sampling_launch(&self) -> Vec<(&'static str, SamplingValue)> {
+        sampling::launch_values(&self.argv)
+    }
+
+    /// The sampling keys the command line itself gave (Python
+    /// `a.sampling_cli`): the command line's value wins over the file's for
+    /// every one of them.
+    #[must_use]
+    pub fn sampling_cli(&self) -> Vec<&'static str> {
+        sampling::launch_values(&self.cli_source)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect()
+    }
+
+    /// The default temperature for requests that leave it out (Python
+    /// `a.temperature`).
+    #[must_use]
+    pub fn temperature(&self) -> Option<f64> {
+        sampling::launch_value_of(&self.argv, "temperature").map(SamplingValue::as_f64)
+    }
+
+    /// The default seed, its full 64-bit range kept (Python `a.seed`).
+    #[must_use]
+    pub fn seed(&self) -> Option<sampling::Seed> {
+        sampling::launch_value_of(&self.argv, "seed").and_then(SamplingValue::as_whole)
+    }
+
+    /// The most requests that run at once (Python `a.max_running`), `None`
+    /// when neither side set it: the model's most.
+    #[must_use]
+    pub fn max_running(&self) -> Option<u32> {
+        sampling::given(&self.argv, "--max-running").and_then(|text| sampling::running_count(text).ok())
+    }
+
+    /// The launch default of the request's `reasoning_budget_tokens` (Python
+    /// `a.reasoning_budget_tokens`): `None` leaves the request to decide.
+    #[must_use]
+    pub fn reasoning_budget_tokens(&self) -> Option<sampling::Seed> {
+        sampling::given(&self.argv, "--reasoning-budget-tokens").and_then(|text| sampling::budget_count(text).ok())
+    }
+
+    /// True when every slot's KV comes from the pool (Python `a.kv_pool`):
+    /// on by default, `--no-kv-pool` gives each slot its own.
+    #[must_use]
+    pub fn kv_pool(&self) -> bool {
+        last_switch(&self.argv, "kv-pool").unwrap_or(true)
+    }
+
+    /// The output room kept for closing the thinking and the answer (Python
+    /// `a.answer_room`): `auto` when neither side set it.
+    #[must_use]
+    pub fn answer_room(&self) -> AnswerRoom {
+        match sampling::given(&self.argv, "--answer-room") {
+            None | Some("auto") => AnswerRoom::Auto,
+            Some(text) => text
+                .parse::<sampling::Seed>()
+                .map_or(AnswerRoom::Auto, AnswerRoom::Tokens),
+        }
+    }
+}
+
+/// The `--answer-room` setting (`serve.config.answer_room`): the engine's
+/// own choice, or a fixed number of answer tokens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnswerRoom {
+    /// `auto` (the default): a quarter of the cap, at least 512, at most half
+    Auto,
+    /// a whole number of tokens (0: none)
+    Tokens(sampling::Seed),
 }
 
 /// `parse_settings` for each model the server runs (`serve.config.
@@ -331,8 +433,9 @@ impl ModelSettings {
 ///
 /// # Errors
 /// The Python `ValueError` text for `--model` or `--alias` given with a
-/// config file, and for a `placements` entry without the `co-resident`
-/// server option or with the command line's own cards.
+/// config file, for a `placements` entry without the `co-resident` server
+/// option or with the command line's own cards, and for a sampling value, a
+/// slot count, a budget or an answer room the merged words give badly.
 pub fn model_settings(file: &ConfigFile, cli: &Cli) -> Result<Vec<ModelSettings>, ConfigError> {
     if cli.args.config.is_none() && file.models.is_empty() {
         return Ok(vec![merged_settings(
@@ -343,7 +446,7 @@ pub fn model_settings(file: &ConfigFile, cli: &Cli) -> Result<Vec<ModelSettings>
             &[],
             &[],
             cli,
-        )]);
+        )?]);
     }
     reject_model_cli_with_config(
         cli_flag(&cli.words, "--model").as_deref(),
@@ -373,8 +476,7 @@ pub fn model_settings(file: &ConfigFile, cli: &Cli) -> Result<Vec<ModelSettings>
             )));
         }
     }
-    Ok(file
-        .models
+    file.models
         .iter()
         .map(|entry| {
             let mut model_words: Vec<String> = Vec::new();
@@ -393,14 +495,18 @@ pub fn model_settings(file: &ConfigFile, cli: &Cli) -> Result<Vec<ModelSettings>
                 cli,
             )
         })
-        .collect())
+        .collect()
 }
 
 /// One model's merged words and engine words: the file's words first (a
 /// repeatable option the command line gave drops its file groups), the
 /// command line's words last so they win; then the engine words each side
 /// adds, `--max-running` and `--kv-pool off` going to the side that gave
-/// them (`serve.config.parse_settings`).
+/// them (`serve.config.parse_settings`, its `argparse` re-parse included).
+///
+/// # Errors
+/// The Python's `argparse` text for a sampling value, a slot count, a
+/// budget or an answer room the merged words give badly.
 #[allow(clippy::too_many_arguments)] // the merge's own parts, read once each
 fn merged_settings(
     args: &ServerArgs,
@@ -410,7 +516,7 @@ fn merged_settings(
     model_words: &[String],
     engine_words: &[String],
     cli: &Cli,
-) -> ModelSettings {
+) -> Result<ModelSettings, ConfigError> {
     let mut merged: Vec<String> = Vec::new();
     let mut i = 0;
     while i < model_words.len() {
@@ -448,14 +554,16 @@ fn merged_settings(
             file_words.extend(words);
         }
     }
-    ModelSettings {
+    sampling::check_launch_values(&merged)?;
+    Ok(ModelSettings {
         args: args.clone(),
         path,
         argv: merged,
         file_words,
         cli_words,
+        cli_source: cli.words.clone(),
         skipped: Vec::new(),
         gpu_raw,
         placements_raw,
-    }
+    })
 }
