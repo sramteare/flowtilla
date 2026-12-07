@@ -242,30 +242,21 @@ fn row_fields(rows: &Value, keys: &[&str]) -> Vec<Vec<Value>> {
 /// `{"status": "loaded"}` then 200 `{"status": "unloaded"}`; a model nothing
 /// has is the 404 `{"error": {"message": "model not found"}}`.
 ///
-/// `Unload` landed with task 5e (rule F10, `docs/design-rules-scheduling.md` §4),
-/// and the fake backend's start-up load leaves A resident and idle, which is the
-/// Python's shape for `router.unload` (L837-884): an idle resident is unloaded, so
-/// both unload routes answer 200 `{"status": "unloaded"}`. A model with a turn of
-/// it queued, a swap under way over it or a request running on it is `busy`
-/// (L849-855), which `/v1/unload` answers 409 `model_busy` and the bare `/unload`
-/// 409 `{"status": "busy"}`.
+/// `Unload` landed with task 5e (rule F10, `docs/design-rules-scheduling.md` §4)
+/// and F9's load turn with the load's answer (rule F9, §4): the handler's
+/// `/v1/load` takes a normal turn (T1), the fake backend's start-up load leaves
+/// A resident and idle - the Python's shape for `router.load` of a loaded model
+/// (L686-699): `ensure_loaded` is a no-op, so the turn is granted at once and
+/// answered with the 200 `{"status": "loaded"}` (the `v1_status` figures wait
+/// for the metrics view, task 6b-2). A is resident and idle, so the unload ends
+/// its engine and answers 200 `{"status": "unloaded"}` - the Python's 200 for
+/// `router.unload` of an idle resident (`serve/router.py` L837-884). A model
+/// with a turn of it queued, a swap under way over it or a request running on
+/// it is `busy` (L849-855), which `/v1/unload` answers 409 `model_busy` and the
+/// bare `/unload` 409 `{"status": "busy"}`.
 ///
-/// The `/v1/load` leg is still the bounded 503 `server_error`, and task 8's
-/// `on_load` landing did not turn it into the 200 (M-C2 item 2, found and not
-/// forced). Why: `placements::on_load` places the model and starts its load op
-/// and answers **nothing** on the success path, and F9's Rust shape -
-/// "`Cmd(LoadModel{m})` = `Join` then on `Grant`: `place` + `Effect::Load` per
-/// replica, then `Leave`" (`docs/design-rules-scheduling.md` §4) - is not landed
-/// there, so the turn the handler drew is never booked in `Core::turns`. The
-/// actor's `Router::load` waits under `ReplyOwner::TurnBased(turn)`, its
-/// `end_event` finds no turn for it and closes the channel
-/// (`actor/core_task.rs`), and `await_reply` answers `RouterError::Closed` as
-/// the 503 `server_error` "the router ended the command without an answer" -
-/// which is what is asserted here, on both `/v1/load` and `/models/load`. The
-/// 200 `{"status": "loaded"}` needs that `Join`/`Grant`/`Leave` half (the load
-/// waiting for the models' turns and swaps, as the Python's `_take_turn` does)
-/// and the answer the load's own `OpDone` would carry. The 404 and the
-/// `/load`-only `_control_body` checks (Python 628, 963-991) are fully asserted.
+/// The 404 and the `/load`-only `_control_body` checks (Python 628, 963-991)
+/// are fully asserted.
 #[tokio::test]
 async fn v1_load_unload_round_trip_on_the_fake() {
     let server = TestServer::start(&["A"], vec![fake_backend("A")])
@@ -278,10 +269,11 @@ async fn v1_load_unload_round_trip_on_the_fake() {
     }
     for path in ["/v1/load", "/models/load"] {
         let (status, body) = server.post(path, json!({"model": "A"})).await;
-        assert_eq!(status, 503, "{path}: {body}");
-        assert_eq!(body["error"]["type"], "server_error", "{path}");
+        assert_eq!(status, 200, "{path}: {body}");
+        assert_eq!(body, json!({"status": "loaded"}), "{path}");
         let (status, body) = server.post(path, json!({})).await;
-        assert_eq!(status, 503, "{path} (the shown model): {body}");
+        assert_eq!(status, 200, "{path} (the shown model): {body}");
+        assert_eq!(body, json!({"status": "loaded"}), "{path}");
     }
     // F10: A is resident and idle, so the unload ends its engine and answers
     // `{"status": "unloaded"}` - the Python's 200 for `router.unload` of an idle

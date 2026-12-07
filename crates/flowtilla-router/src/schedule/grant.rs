@@ -75,6 +75,10 @@ pub(crate) enum Grant {
     /// A preload's grant (F8): the turn runs, holds nothing, and is answered
     /// nothing more.
     Preloaded,
+    /// A load's grant (F9) over an engine that is loading: the turn runs, holds
+    /// nothing, and carries no answer of its own - the load's own end answers
+    /// the command (`super`'s load-turn hooks) and the turn leaves with it.
+    Load,
 }
 
 /// Grant one turn (rule T7): it runs on its model's first resident engine, at
@@ -92,7 +96,7 @@ pub(crate) enum Grant {
 /// where the model has no resident engine, which is a model that has not
 /// loaded (T12).
 pub(crate) fn grant(core: &mut Core, turn: TurnId, now: Instant) -> Option<Grant> {
-    let (model, holds, own_generation, session, prefix, preload) = {
+    let (model, holds, own_generation, session, prefix, preload, load) = {
         let entry = core.turns.get(&turn)?;
         (
             entry.model,
@@ -101,6 +105,7 @@ pub(crate) fn grant(core: &mut Core, turn: TurnId, now: Instant) -> Option<Grant
             entry.session,
             entry.prefix.clone(),
             matches!(entry.kind, TurnKind::Preload),
+            matches!(entry.kind, TurnKind::Load),
         )
     };
     let (replica, generation) = grantable_replica(core, model, own_generation, session, &prefix)?;
@@ -128,7 +133,39 @@ pub(crate) fn grant(core: &mut Core, turn: TurnId, now: Instant) -> Option<Grant
         // with its command.
         return Some(Grant::Preloaded);
     }
+    if load {
+        // F9: the load's grant. The place ran with the command
+        // (`crate::placements::on_load`) and the weights load is the worker's
+        // from there, so what stands at the grant is the answer: a load still
+        // running on the model answers nothing here - the load's own end does,
+        // and the turn leaves with it - and a model that needed no load (its
+        // engine was up) answers now with the turn it took, and the turn leaves
+        // with the answer: the handler sends no `Leave` for it, so the core
+        // leaves it here, in T11's own books.
+        if load_running(core, model) {
+            return Some(Grant::Load);
+        }
+        core.queue.retain(|kept| *kept != turn);
+        if let Some(entry) = core.turns.get_mut(&turn) {
+            entry.state = TurnState::Left;
+        }
+        return Some(Grant::Requested(Effect::Reply(Reply::Turn { turn })));
+    }
     Some(Grant::Requested(Effect::Reply(Reply::Granted { turn, replica })))
+}
+
+/// True where a load is running on `model` (F9): one of its engines is loading.
+/// A grant over a running load carries no answer of its own - the load's end
+/// does (`super`'s load-turn hooks).
+fn load_running(core: &Core, model: ModelId) -> bool {
+    core.models.get(&model).is_some_and(|entry| {
+        entry.replicas.iter().any(|replica| {
+            matches!(
+                core.replicas.get(replica).map(|one| &one.state),
+                Some(ReplicaState::Loading { .. })
+            )
+        })
+    })
 }
 
 /// The engine a grant goes to (T7, P1): the model's first one that is resident,

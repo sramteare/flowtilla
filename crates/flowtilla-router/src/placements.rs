@@ -14,12 +14,13 @@
 
 use std::time::Instant;
 
-use crate::bounds::OP_DEADLINE;
+use crate::bounds::{OP_DEADLINE, QUEUE_DEADLINE};
 use crate::choice;
 use crate::core::state::Core;
 use crate::core::transitions::{replica_generation, replica_op, replica_pid};
 use crate::core::types::{
     Effect, Generation, Load, LoadKind, ModelId, Op, OpKind, Outcome, PlacementId, ReplicaId, ReplicaState, Reply,
+    Turn, TurnKind, TurnState,
 };
 
 /// The message the Python answers a model control with while requests of the
@@ -33,16 +34,29 @@ const LOAD_BUSY: &str = "a request is running or queued";
 /// refusal, since the load runs under that control (rule F9, E2).
 const GPU_CONTROL_HELD: &str = "GPU control is held; POST /wake before using the model";
 
-/// `/v1/load` of a model (rule F9): the handler has taken the request's turn,
-/// so this places the model - nowhere is refused before anything is placed
-/// (R1.10) - and starts the weights on its engine without touching `residents`.
+/// `/v1/load` of a model (rule F9): the handler's load takes a normal turn -
+/// booked here, in the queue's order behind the work ahead of it, as a
+/// request's is (T1) - after the refusals that come before any turn: the sleep
+/// gate, the nowhere (R1.10), and the busy check the Python raises `ModelBusy`
+/// with (`serve/handler.py` L691-697). The turn is the command's: the actor
+/// keys its answer channel by it (`docs/design.md` §3.2), and the answer is the
+/// load's end's - `schedule`'s load-turn hooks answer it when the load ends,
+/// and the grant answers it at once where the model needed no load - and the
+/// turn leaves with the answer, as the handler's finally leaves it
+/// (`serve/handler.py` L880-881).
+///
+/// The place ([`place`]) runs with the command: R3.7's held-parked eviction
+/// happens here, at the one call site the reserve test drives, and an engine
+/// must not run unplaced. The weights load itself is the worker pass's from
+/// here (`schedule::schedule`'s load hook, or the swap to a head that is not
+/// current), on the placement this placed.
 ///
 /// Python: the handler's `/v1/load` body (`serve/handler.py` L674-700) after
-/// `_take_turn`: `router.place(target)` - which raises `GpuBusy` where the
-/// model has no card (R1.10) - then, busy-checked, `target.ensure_loaded()`.
-/// A model the core does not know is not registered yet: the handler holds the
-/// request for it and sends this `Load` only once it is (task 12c, as in
-/// `schedule::on_join`), so nothing is answered here.
+/// `_take_turn`: the refusals and the place before the load waits, and
+/// `ensure_loaded`'s 200 is the answer the load's end carries. A model the core
+/// does not know is not registered yet: the handler holds the request for it
+/// and sends this `Load` only once it is (task 12c, as in `schedule::on_join`),
+/// so nothing is booked or answered here.
 pub fn on_load(core: &mut Core, load: &Load, now: Instant) -> Vec<Effect> {
     if !core.models.contains_key(&load.model) {
         return Vec::new();
@@ -65,12 +79,15 @@ pub fn on_load(core: &mut Core, load: &Load, now: Instant) -> Vec<Effect> {
     }
     let mut effects = place(core, load.model, now);
     // F9: busy - a request of the model running or queued - refuses the load
-    // with `ModelBusy` once the placement stands (`serve/handler.py` L691-697).
+    // with `ModelBusy` once the placement stands (`serve/handler.py`
+    // L691-697). Another `/v1/load` turn of the model is no request: it queues
+    // behind this one, as the Python's second load does.
     if core.running_by.get(&load.model).copied().unwrap_or(0) > 0
-        || core
-            .queue
-            .iter()
-            .any(|turn| core.turns.get(turn).is_some_and(|entry| entry.model == load.model))
+        || core.queue.iter().any(|turn| {
+            core.turns
+                .get(turn)
+                .is_some_and(|entry| entry.model == load.model && entry.kind != TurnKind::Load)
+        })
     {
         effects.push(Effect::Reply(Reply::Error {
             error: Outcome::ModelBusy {
@@ -79,7 +96,29 @@ pub fn on_load(core: &mut Core, load: &Load, now: Instant) -> Vec<Effect> {
         }));
         return effects;
     }
-    effects.extend(load_engine(core, load.model, now));
+    // F9: the handler's load takes a normal turn (T1), booked here so the
+    // actor's reply channel is keyed by it, and queued behind the work ahead
+    // of it, as a request's is. The load holds nothing: it is no request, as a
+    // preload's is not (F8), and the running totals never count it.
+    core.turns.insert(
+        load.turn,
+        Turn {
+            model: load.model,
+            kind: TurnKind::Load,
+            holds: false,
+            own_generation: false,
+            state: TurnState::Queued {
+                at: now,
+                // The queue deadline the Python does not have (design.md §8,
+                // M6), as every queued turn's.
+                deadline: now + QUEUE_DEADLINE,
+            },
+            error: None,
+            session: None,
+            prefix: String::new(),
+        },
+    );
+    core.queue.push_back(load.turn);
     // The handler stamps `last_request_at` on the load that ran (F10 reads it
     // for the idle bound, `serve/handler.py` L699).
     if let Some(entry) = core.models.get_mut(&load.model) {
@@ -272,6 +311,12 @@ pub fn on_failed_load(core: &mut Core, model: ModelId, _now: Instant) -> Vec<Eff
 /// (design.md §4.1), on the placement the model now stands on (R1.8's `use`
 /// already moved it).
 ///
+/// The worker pass runs it where the head of the queue is a [`TurnKind::Load`]
+/// turn of the current model (`schedule::schedule`'s load hook): the load
+/// command's own engine, which no other pass starts - the swap would only open
+/// for a head that is not current, and the grant needs an engine the load has
+/// not started yet. The load's end answers the turn (`schedule::on_op_done`).
+///
 /// - `Cold`: nothing runs - load.
 /// - `Resident { pid: None, .. }` with no drain: the engine died unobserved
 ///   (`types.rs`: "None where it died without being observed"), and
@@ -282,7 +327,7 @@ pub fn on_failed_load(core: &mut Core, model: ModelId, _now: Instant) -> Vec<Eff
 ///   owner; a parked or asleep copy wakes through the sleep module's ops
 ///   (R3.3, E1), never through this one, and a blocked wake touches no
 ///   placement (F7).
-fn load_engine(core: &mut Core, model: ModelId, now: Instant) -> Vec<Effect> {
+pub(crate) fn load_engine(core: &mut Core, model: ModelId, now: Instant) -> Vec<Effect> {
     let Some(replica) = core
         .models
         .get(&model)

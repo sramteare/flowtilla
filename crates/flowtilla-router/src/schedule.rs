@@ -142,9 +142,9 @@ pub fn on_join(core: &mut Core, join: &Join, now: Instant) -> Vec<Effect> {
     );
     if admit(core, join.model) {
         // A join is a request (`turn_of` gives its turn `TurnKind::Request`), so
-        // its grant answers with `Reply::Granted`; the `Preloaded` arm is
-        // unreachable here and falls through to the queue exactly as a `None`
-        // (no resident engine) does.
+        // its grant answers with `Reply::Granted`; the `Preloaded` and `Load`
+        // arms (F8, F9) are unreachable here and fall through to the queue
+        // exactly as a `None` (no resident engine) does.
         if let Some(Grant::Requested(effect)) = grant(core, join.turn, now) {
             return vec![effect];
         }
@@ -633,6 +633,16 @@ pub fn on_op_done(core: &mut Core, op: OpId, result: &Result<OpResult, Outcome>,
                 // leaves behind.
                 if let Some(model) = core.replicas.get(&record.target).map(|entry| entry.model) {
                     effects.extend(crate::placements::on_failed_load(core, model, now));
+                    // F9: a failed load whose model has a waiting `/v1/load` turn
+                    // keeps the boot error (F2's text) for it, as the F9 arm's own
+                    // start does: the command's start is `ensure_loaded`'s even
+                    // where the worker's swap ran it, and `fail_batch` below fails
+                    // the turn with the same text. A worker head with no such turn -
+                    // a request's swap, a preload's (F8) - keeps none.
+                    if !live_load_turns(core, model).is_empty() {
+                        let name = name_of(core, model);
+                        core.boot_error.insert(model, load_failure(&name, error));
+                    }
                 }
             }
             // S1's exception path with a pool (P1, its `loaded` list): the
@@ -653,7 +663,7 @@ pub fn on_op_done(core: &mut Core, op: OpId, result: &Result<OpResult, Outcome>,
                 fail_head(core, target, error, &mut effects);
             }
             core.swap = None;
-        } else if record.kind == OpKind::Load && core.swap.is_none() && record.deadline > now {
+        } else if record.kind == OpKind::Load && core.swap.is_none() {
             // A failed `Load` with no swap under way is F9's `ensure_loaded`
             // (`/v1/load`), and it is not F1's: the queue keeps its turns and the
             // worker retries them, so no batch is failed here. What the Python
@@ -667,22 +677,42 @@ pub fn on_op_done(core: &mut Core, op: OpId, result: &Result<OpResult, Outcome>,
             // worker head carries one: a swap's target (F1) and a preload (F8)
             // both go through [`fail::fail_head`], which records none.
             //
-            // The last guard is the core's own bound: an op that ran out its
-            // deadline is reported by `crate::core::dispatch`'s sweep, which owns
-            // its books - it takes the op, moves the replica and says the line -
-            // and a start it sweeps is not a start the actor failed inside its
-            // bound.
+            // The books below are the in-bound start's alone: an op that ran out
+            // its deadline is reported by `crate::core::dispatch`'s sweep, which
+            // owns its books - it takes the op, moves the replica and says the
+            // line - and a start it sweeps is not a start the actor failed inside
+            // its bound. The load's turn is answered whatever the bound: the
+            // sweep's report is the load's end too, and the command is never
+            // left hanging on a start no engine will answer.
             if let Some(model) = core.replicas.get(&record.target).map(|entry| entry.model) {
-                effects.extend(crate::placements::on_failed_load(core, model, now));
-                core.errors.insert(model, error.to_string());
                 let name = name_of(core, model);
-                core.boot_error.insert(model, load_failure(&name, error));
+                let failure = load_failure(&name, error);
+                if record.deadline > now {
+                    effects.extend(crate::placements::on_failed_load(core, model, now));
+                    core.errors.insert(model, error.to_string());
+                    core.boot_error.insert(model, failure.clone());
+                }
+                // F9: the failed load answers the command's turn with F2's text,
+                // and the turn fails with it - the one turn of the model this arm
+                // answers: the queue keeps its other turns, and the worker retries
+                // them.
+                fail_load_turns(core, model, &failure, &mut effects);
             }
         }
         return effects;
     }
     let mut effects = Vec::new();
     answered(core, op, record.target, result, now, &mut effects);
+    // F9: the load's end is the command's answer - a `/v1/load` turn still
+    // waiting for this load, queued behind the work or granted over the engine's
+    // restart, is answered here with the turn it took, and leaves with the
+    // answer. A load with no turn of its own answers nothing: the worker's loads
+    // are the batch's, and their turns are served by the grant (T8).
+    if record.kind == OpKind::Load && matches!(result, Ok(OpResult::Loaded { .. })) {
+        if let Some(model) = core.replicas.get(&record.target).map(|entry| entry.model) {
+            answer_load_turns(core, model, now, &mut effects);
+        }
+    }
     effects
 }
 
@@ -933,6 +963,15 @@ fn schedule(core: &mut Core, now: Instant) -> Vec<Effect> {
             // T13 step 4: nothing is queued, so there is nothing to decide.
             break;
         };
+        // F9: the head is a `/v1/load` turn of the current model - the load
+        // command's own engine, `ensure_loaded`, which no other pass starts:
+        // the swap would only open for a head that is not current, and the
+        // grant needs an engine the load has not started yet. The load op joins
+        // the table here and the load's end answers the turn
+        // ([`on_op_done`]'s load-turn hooks).
+        if core.current == Some(head) && head_is_load(core) {
+            effects.extend(crate::placements::load_engine(core, head, now));
+        }
         if core.config.co_resident {
             if !co_resident(core, head, now, &mut effects) {
                 break;
@@ -1102,6 +1141,60 @@ fn beat(core: &mut Core, now: Instant) {
 /// worker is alive").
 pub fn rearm(core: &mut Core, now: Instant) {
     beat(core, now);
+}
+
+/// True where the queue's head is a `/v1/load` turn (F9): the load command's
+/// turn, booked by [`crate::placements::on_load`].
+fn head_is_load(core: &Core) -> bool {
+    core.queue
+        .front()
+        .and_then(|turn| core.turns.get(turn))
+        .is_some_and(|entry| entry.kind == TurnKind::Load)
+}
+
+/// The `/v1/load` turns of `model` still waiting for a load (F9): queued behind
+/// the work they waited for, or granted over the engine's restart. The load's
+/// end answers them, and they are the one turns the failed-load arms answer.
+fn live_load_turns(core: &Core, model: ModelId) -> Vec<TurnId> {
+    core.turns
+        .iter()
+        .filter(|(_, entry)| {
+            entry.model == model
+                && entry.kind == TurnKind::Load
+                && matches!(entry.state, TurnState::Queued { .. } | TurnState::Running { .. })
+        })
+        .map(|(turn, _)| *turn)
+        .collect()
+}
+
+/// F9's answer at a load that ended well: every `/v1/load` turn of `model`
+/// still waiting is answered with the turn it took - the 200 the handler's
+/// `/v1/load` carries (`serve/handler.py` L699) - and leaves with the answer
+/// ([`on_leave`], T11).
+fn answer_load_turns(core: &mut Core, model: ModelId, now: Instant, effects: &mut Vec<Effect>) {
+    for turn in live_load_turns(core, model) {
+        effects.push(Effect::Reply(Reply::Turn { turn }));
+        effects.extend(on_leave(core, turn, now));
+    }
+}
+
+/// F9's answer at a load that failed: every `/v1/load` turn of `model` still
+/// waiting is failed with the model-naming error (F2's `load_failure`) and
+/// leaves failed with it, as a failed batch's turns are
+/// ([`fail::fail_batch`]); the queue keeps its other turns, and the worker
+/// retries them.
+fn fail_load_turns(core: &mut Core, model: ModelId, failure: &Outcome, effects: &mut Vec<Effect>) {
+    for turn in live_load_turns(core, model) {
+        core.queue.retain(|kept| *kept != turn);
+        if let Some(entry) = core.turns.get_mut(&turn) {
+            entry.state = TurnState::Failed;
+            entry.error = Some(failure.clone());
+        }
+        effects.push(Effect::Reply(Reply::Failed {
+            turn,
+            error: failure.clone(),
+        }));
+    }
 }
 
 /// A spent turn's id: the tombstone that says so, so a report naming it later

@@ -1231,3 +1231,147 @@ fn a_pool_unions_its_replicas() {
     assert!(cards_cover(&mut driver, a, 2)); // one replica's cards unknown: the model's too
     driver.assert_invariants();
 }
+
+// ---------------------------------------------------------------------------
+// F9: /v1/load's turn and its answer
+// ---------------------------------------------------------------------------
+
+/// Python: tests/test_router.py::Swap::test_load_names_the_model_and_takes_its_turn
+///
+/// adapted: the 404 and the two `/v1/unload` legs are HTTP's and ride the
+/// server's round trip; what is ported is the load's own half - the command
+/// names the model and takes its turn (T1), the turn waits for the swap that
+/// loads the model (`[("start", "A"), ("end", "A"), ("start", "B")]`, the
+/// Python's order), and the command is answered with the turn it took when the
+/// load ends - and the turn leaves with the answer, as the handler's finally
+/// leaves it (`serve/handler.py` L880-881).
+#[test]
+fn load_names_the_model_and_takes_its_turn() {
+    let mut driver = Driver::new(Config::default());
+    let a = add(&mut driver, "A", Some(0), &[], None).0;
+    let b = add(&mut driver, "B", Some(1), &[], None).0;
+    chat(&mut driver, a); // A is loaded and current, as the Python's first chat leaves it
+    let turn = driver.core().next_turn();
+    let effects = driver.step(Event::Load(Load { turn, model: b }));
+    // The turn is booked and queued behind the work, like a request's (T1),
+    // and nothing answers the command yet: the load has not ended.
+    assert!(
+        !effects.iter().any(|effect| matches!(effect, Effect::Reply(_))),
+        "{effects:?}"
+    );
+    assert!(matches!(driver.core().turns[&turn].state, TurnState::Queued { .. }));
+    assert!(driver.core().queue.contains(&turn));
+    // The worker swaps to B: A's engine ends ...
+    let (old, _) = started_ops(&driver).first().copied().expect("the swap opens");
+    let swapped = driver.complete_op(old, Ok(OpResult::Done));
+    let load = last_load(&swapped).expect("B's load starts on the last old's end");
+    // ... and the answer is the load's end's: the turn the command took, and
+    // the turn leaves with it.
+    let answered = driver.complete_op(load, Ok(OpResult::Loaded { measured_mib: None }));
+    assert!(
+        answered
+            .iter()
+            .any(|effect| matches!(effect, Effect::Reply(Reply::Turn { turn: at }) if *at == turn)),
+        "{answered:?}"
+    );
+    assert!(matches!(driver.core().turns[&turn].state, TurnState::Left));
+    assert!(!driver.core().queue.contains(&turn));
+    assert_eq!(
+        engine_events(&driver),
+        vec!["start A".to_string(), "end A".to_string(), "start B".to_string(),]
+    );
+    assert!(driver.core().residents.contains(&b));
+    assert_eq!(driver.core().current, Some(b));
+    driver.assert_invariants();
+}
+
+/// F9's "a model already loaded answers at once", adapted from the handler's
+/// `/v1/load` body (`serve/handler.py` L686-699): a model whose engine is up
+/// needs no load (`ensure_loaded` is a no-op), so the command is answered with
+/// the turn it took in the same breath - the grant at the pass that follows
+/// the command - and the turn leaves with the answer. No engine is started for
+/// it.
+#[test]
+fn a_v1_load_of_a_loaded_model_answers_at_once() {
+    let mut driver = Driver::new(Config::default());
+    let a = add(&mut driver, "A", Some(0), &[], None).0;
+    // A is loaded and idle, as a finished load leaves it (T13 step 9).
+    let replica = engine(&driver, a);
+    let generation = driver.core().next_generation();
+    driver.core_mut().replicas.get_mut(&replica).expect("the engine").state = ReplicaState::Resident {
+        placement: None,
+        generation,
+        pid: Some(4242),
+        draining: None,
+        drain_deadline: None,
+    };
+    driver.core_mut().residents.push(a);
+    driver.core_mut().current = Some(a);
+    driver.assert_invariants();
+    let turn = driver.core().next_turn();
+    let effects = driver.step(Event::Load(Load { turn, model: a }));
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Reply(Reply::Turn { turn: at }) if *at == turn)),
+        "{effects:?}"
+    );
+    assert_eq!(started_kinds(&effects), Vec::<OpKind>::new());
+    assert!(matches!(driver.core().turns[&turn].state, TurnState::Left));
+    assert!(!driver.core().queue.contains(&turn));
+    driver.assert_invariants();
+}
+
+/// Python: tests/test_router.py::Page::test_the_page_posts_routes_and_reads_values_the_server_has
+///
+/// adapted: its `/v1/load` of a failing engine answers 503 - at the Core the
+/// answer is the failed load's F2 text, `"<name> did not load: <e>"`, on the
+/// turn the command took, the turn fails with it, and the boot error stands on
+/// the model for the requests that waited for that start (F3's raw failure
+/// stands beside it, as `load_path.rs` pins).
+#[test]
+fn a_failed_v1_load_answers_with_the_models_naming_error() {
+    let mut driver = Driver::new(Config::default());
+    let c = add(&mut driver, "C", None, &[&[0, 1]], None).0;
+    // resident already, so its turn is granted at once, with its engine ended
+    // by itself (the state `v1_load_places_the_model_it_loads` drives).
+    driver.core_mut().residents.push(c);
+    driver.core_mut().current = Some(c);
+    let turn = driver.core().next_turn();
+    let effects = driver.step(Event::Load(Load { turn, model: c }));
+    // Nothing answers the command yet: the load has not ended.
+    assert!(
+        !effects.iter().any(|effect| matches!(effect, Effect::Reply(_))),
+        "{effects:?}"
+    );
+    let (op, _) = started_ops(&driver).first().copied().expect("the load is open");
+    let failed = driver.complete_op(
+        op,
+        Err(Outcome::EngineDied {
+            message: "boom".to_string(),
+        }),
+    );
+    assert!(
+        failed.iter().any(|effect| matches!(
+            effect,
+            Effect::Reply(Reply::Failed {
+                turn: at,
+                error: Outcome::EngineDied { message },
+            }) if *at == turn && message == "C did not load: boom"
+        )),
+        "{failed:?}"
+    );
+    assert!(matches!(driver.core().turns[&turn].state, TurnState::Failed));
+    assert!(!driver.core().queue.contains(&turn));
+    assert_eq!(
+        driver.core().boot_error.get(&c).map(Outcome::to_string),
+        Some("C did not load: boom".to_string()),
+        "the start-up failure is kept for the requests that waited for it"
+    );
+    assert_eq!(
+        driver.core().errors.get(&c).map(String::as_str),
+        Some("boom"),
+        "F3: the raw failure stands on the model"
+    );
+    driver.assert_invariants();
+}
