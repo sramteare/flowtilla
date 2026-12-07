@@ -185,6 +185,383 @@ async fn a_client_that_leaves_gives_its_place_up() {
     );
 }
 
+/// Python: adapted: the rule of
+/// `serve/tests/test_router.py::Turns::test_a_reply_comes_back_as_the_answer`
+/// with a reply longer than the engine's bounded token channel (review item
+/// 2): a collected request reads its whole reply - all 100 tokens, `"stop"`,
+/// and the count of them - not the first 64 answered as if they were all.
+#[tokio::test]
+async fn a_hundred_token_reply_is_whole_when_collected() {
+    let tokens: Vec<String> = (0..100).map(|n| format!("t{n}")).collect();
+    let backend = Arc::new(FakeBackend::builder("A").reply(tokens.clone()).build());
+    let server = raised(&["A"], vec![Arc::clone(&backend) as Arc<dyn ReplicaBackend>]).await;
+    let (status, body) = server.post("/v1/chat/completions", chat("A")).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["usage"]["completion_tokens"], 100,
+        "the whole reply was read: {body}"
+    );
+    assert_eq!(
+        body["choices"][0]["message"]["content"],
+        tokens.concat(),
+        "all 100 tokens arrived"
+    );
+    assert_eq!(body["choices"][0]["finish_reason"], "stop", "{body}");
+}
+
+/// Python: adapted: `serve/handler.py` 1070-1083 - the Python writes
+/// `data: [DONE]` after the chunks of every stream that ran (`docs` review
+/// item 2): a client that lets the reply pile up behind it still gets the
+/// finish chunk and `[DONE]`, never a stream that just stops at a token.
+#[tokio::test]
+async fn a_stream_with_a_slow_reader_ends_with_a_finish_and_done() {
+    // Longer than the two buffers between the engine and a reader that is not
+    // reading: the 64-slot token channel and the 64-slot frame channel. The
+    // producer runs out of room, the request is cancelled as too slow, and
+    // the end it reports is the one event that may not be lost on the way.
+    let tokens: Vec<String> = (0..200).map(|n| format!("t{n}")).collect();
+    let backend = Arc::new(FakeBackend::builder("A").reply(tokens).build());
+    let server = raised(&["A"], vec![Arc::clone(&backend) as Arc<dyn ReplicaBackend>]).await;
+    let mut request = chat("A");
+    request["stream"] = json!(true);
+    let req = server.build_post("/v1/chat/completions", request.to_string().into_bytes(), &[]);
+    // The slow reader: the body is read only after the engine ran to its end,
+    // so the reply piles up past both channels.
+    let response = server.response(req).await;
+    assert!(
+        wait_for(|| backend.generating() == 0).await,
+        "the engine never finished: {:?}",
+        backend.log().tuples()
+    );
+    let bytes = axum::body::to_bytes(response.into_body(), 8 << 20)
+        .await
+        .expect("the body reads");
+    let text = String::from_utf8_lossy(&bytes).to_string();
+    let frames: Vec<&str> = text.split("\n\n").filter(|frame| !frame.is_empty()).collect();
+    assert!(
+        frames.iter().any(|frame| frame.contains(r#""finish_reason": ""#)),
+        "the stream carries its finish chunk: {text}"
+    );
+    assert_eq!(
+        frames.last().copied(),
+        Some("data: [DONE]"),
+        "the stream ends with [DONE]: {text}"
+    );
+}
+
+/// Python: `serve/tests/test_server.py::MaxTokens::test_unset_budget_is_the_rest_of_the_context`
+/// (`basalt-card-choice`) - the OpenAI rows of its table: an absent budget,
+/// a `0`, a `null` and a `-1` all mean the rest of the context, which this
+/// engine answers as the whole reply, uncapped.
+#[tokio::test]
+async fn unset_budget_is_the_rest_of_the_context() {
+    let backend = Arc::new(
+        FakeBackend::builder("A")
+            .reply(vec!["one".into(), "two".into(), "three".into()])
+            .build(),
+    );
+    let server = raised(&["A"], vec![Arc::clone(&backend) as Arc<dyn ReplicaBackend>]).await;
+    for budget in [
+        json!({"max_tokens": -1}),
+        json!({"max_tokens": 0}),
+        json!({}),
+        json!({"max_tokens": null}),
+        json!({"max_completion_tokens": -1}),
+        json!({"max_completion_tokens": null, "max_tokens": null}),
+    ] {
+        let mut request = chat("A");
+        for (key, value) in budget.as_object().expect("a budget object") {
+            request[key] = value.clone();
+        }
+        let (status, body) = server.post("/v1/chat/completions", request).await;
+        assert_eq!(status, 200, "{budget}: {body}");
+        assert_eq!(
+            body["choices"][0]["message"]["content"], "onetwothree",
+            "{budget}: the rest of the context is the whole reply: {body}"
+        );
+        assert_eq!(body["choices"][0]["finish_reason"], "stop", "{budget}: {body}");
+    }
+}
+
+/// Python: `serve/tests/test_server.py::MaxTokens::test_explicit_budget_is_honoured`
+/// (`basalt-card-choice`) - the first named key wins and its number is the
+/// cap. A `0` in the first key is no budget at all, and
+/// `_checked_max_tokens`' `if not picked and v` asks the next key.
+#[tokio::test]
+async fn explicit_budget_is_honoured() {
+    let backend = Arc::new(
+        FakeBackend::builder("A")
+            .reply(vec!["one".into(), "two".into(), "three".into()])
+            .build(),
+    );
+    let server = raised(&["A"], vec![Arc::clone(&backend) as Arc<dyn ReplicaBackend>]).await;
+    for budget in [
+        json!({"max_tokens": 2}),
+        json!({"max_completion_tokens": 2}),
+        json!({"max_completion_tokens": 2, "max_tokens": 3}),
+        json!({"max_completion_tokens": 0, "max_tokens": 2}),
+    ] {
+        let mut request = chat("A");
+        for (key, value) in budget.as_object().expect("a budget object") {
+            request[key] = value.clone();
+        }
+        let (status, body) = server.post("/v1/chat/completions", request).await;
+        assert_eq!(status, 200, "{budget}: {body}");
+        assert_eq!(
+            body["choices"][0]["message"]["content"], "onetwo",
+            "{budget}: two tokens is two tokens: {body}"
+        );
+        assert_eq!(body["choices"][0]["finish_reason"], "length", "{budget}: {body}");
+    }
+}
+
+/// Python: adapted: `serve/handler.py` 120-133 `_checked_max_tokens` raises
+/// before any streaming for a budget that is not a whole integer - a bool
+/// included, whatever Python's `isinstance` thinks of it - or is below -1,
+/// and `serve/handler.py` 845-848 answers the raise as the 400
+/// `invalid_request_error` with the checker's own words.
+#[tokio::test]
+async fn a_budget_that_is_not_a_whole_number_answers_400() {
+    let server = raised(&["A"], vec![fake_backend("A")]).await;
+    for (budget, message) in [
+        (json!({"max_tokens": true}), "max_tokens: expected an integer, not True"),
+        (
+            json!({"max_tokens": false}),
+            "max_tokens: expected an integer, not False",
+        ),
+        (json!({"max_tokens": "5"}), "max_tokens: expected an integer, not '5'"),
+        (json!({"max_tokens": 1.5}), "max_tokens: expected an integer, not 1.5"),
+        (
+            json!({"max_completion_tokens": true, "max_tokens": 5}),
+            "max_completion_tokens: expected an integer, not True",
+        ),
+        (
+            json!({"max_tokens": -2}),
+            "max_tokens: expected an integer >= -1, not -2",
+        ),
+        (
+            json!({"max_completion_tokens": 5, "max_tokens": -2}),
+            "max_tokens: expected an integer >= -1, not -2",
+        ),
+    ] {
+        let mut request = chat("A");
+        for (key, value) in budget.as_object().expect("a budget object") {
+            request[key] = value.clone();
+        }
+        let (status, body) = server.post("/v1/chat/completions", request).await;
+        assert_eq!(status, 400, "{budget}: {body}");
+        assert_eq!(body["error"]["type"], "invalid_request_error", "{body}");
+        assert_eq!(body["error"]["message"], message, "{budget}: {body}");
+    }
+}
+
+/// Python: adapted: `serve/handler.py` 353-363 - `_take_turn` holds its SSE
+/// headers until a full `QUEUE_BEAT_S` of waiting has run, so a stream the
+/// join or the load refuses inside one beat is answered with its **real
+/// status**, not with a 200 stream carrying an error frame (the opposite row
+/// is
+/// `serve/tests/test_router.py::Turns::test_a_stream_that_waited_gets_the_error_in_its_own_form`:
+/// a request that waits past the beat gets its headers and the error on the
+/// stream). The engine here is wired but never started, so the refusal lands
+/// long before the beat.
+#[tokio::test]
+async fn a_stream_refused_at_once_answers_its_real_status() {
+    let server = TestServer::start(&["A"], vec![fake_backend("A")])
+        .await
+        .expect("server");
+    let mut request = chat("A");
+    request["stream"] = json!(true);
+    let req = server.build_post("/v1/chat/completions", request.to_string().into_bytes(), &[]);
+    let answer = server.response(req).await;
+    assert_eq!(
+        answer.status(),
+        503,
+        "the refusal keeps its status: {:?}",
+        answer.status()
+    );
+    assert_ne!(
+        answer.headers()[axum::http::header::CONTENT_TYPE],
+        "text/event-stream",
+        "no SSE headers went out for a refused stream"
+    );
+    let bytes = axum::body::to_bytes(answer.into_body(), 8 << 20)
+        .await
+        .expect("the body reads");
+    let body: Value = serde_json::from_slice(&bytes).expect("the refusal is the error object");
+    assert_eq!(body["error"]["type"], "server_error", "{body}");
+}
+
+/// Python: adapted: rule R4.10 over the streamed door - the load the room
+/// check refuses answers 503 with `Retry-After` (`serve/startup.py` 16, caught
+/// before every other refusal at `serve/handler.py` 845-846), and a streamed
+/// request refused inside its first beat gets exactly that answer: the rig is
+/// the one `tests/refusals.rs` builds for the load route - a cold model
+/// carrying the need a previous start measured, over a machine reading under
+/// the floor.
+#[tokio::test]
+async fn a_stream_refused_by_the_load_answers_503_with_retry_after() {
+    let (_handle, app) = refusal_server();
+    let req = axum::extract::Request::builder()
+        .method(axum::http::Method::POST)
+        .uri("http://127.0.0.1/v1/chat/completions")
+        .header(axum::http::header::HOST, "127.0.0.1")
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from(
+            chat_with("A", &[("stream", json!(true))]).to_string(),
+        ))
+        .expect("the request builds");
+    let answer = tower::ServiceExt::oneshot(app, req).await.expect("the app answers");
+    assert_eq!(answer.status(), 503, "the RAM refusal keeps its status");
+    assert_eq!(
+        answer
+            .headers()
+            .get(axum::http::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok()),
+        Some("5"),
+        "the streamed refusal carries Retry-After too: {:?}",
+        answer.headers()
+    );
+    assert_ne!(
+        answer.headers()[axum::http::header::CONTENT_TYPE],
+        "text/event-stream",
+        "no SSE headers went out for a refused stream"
+    );
+}
+
+/// The same refusal for a request that is **not** streamed answers the same
+/// 503 + `Retry-After` (the rule is the refusal's, not the stream's).
+#[tokio::test]
+async fn a_collect_refused_by_the_load_answers_503_with_retry_after() {
+    let (_handle, app) = refusal_server();
+    let req = axum::extract::Request::builder()
+        .method(axum::http::Method::POST)
+        .uri("http://127.0.0.1/v1/chat/completions")
+        .header(axum::http::header::HOST, "127.0.0.1")
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from(chat("A").to_string()))
+        .expect("the request builds");
+    let answer = tower::ServiceExt::oneshot(app, req).await.expect("the app answers");
+    assert_eq!(answer.status(), 503, "the RAM refusal keeps its status");
+    assert_eq!(
+        answer
+            .headers()
+            .get(axum::http::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok()),
+        Some("5"),
+        "the refusal asks for a retry (rule R4.10)"
+    );
+}
+
+/// Python: `serve/tests/test_router.py::Turns::test_a_stream_gets_keep_alives_and_then_its_reply`
+/// read down to the bytes (review item 4): the beat is the Python's
+/// `b": keep-alive\n\n"` (`serve/handler.py` 360, 1068) - a comment **and** its
+/// blank line, one complete SSE event, not a half-written one whose blank line
+/// the next beat has to supply.
+#[tokio::test]
+async fn the_keep_alive_beat_is_a_whole_comment() {
+    use futures_util::StreamExt;
+    let gate = Gate::new();
+    let log = flowtilla_engine::fake_api::FakeLog::new();
+    let a = Arc::new(
+        FakeBackend::builder("A")
+            .log(Arc::clone(&log))
+            .gate_generate(Arc::clone(&gate))
+            .build(),
+    );
+    let b = Arc::new(FakeBackend::builder("B").log(Arc::clone(&log)).build());
+    let server = TestServer::start_cold_with(
+        &["A", "B"],
+        vec![
+            Arc::clone(&a) as Arc<dyn ReplicaBackend>,
+            Arc::clone(&b) as Arc<dyn ReplicaBackend>,
+        ],
+        |cfg| {
+            cfg.queue_beat = Duration::from_millis(20);
+            cfg.control_wait = Duration::from_secs(10);
+        },
+    )
+    .await
+    .expect("the server listens");
+    // A reply held on A: B's stream waits for the swap behind it.
+    let driver = server.driver();
+    let running = tokio::spawn(async move { driver.post("/v1/chat/completions", chat("A")).await });
+    assert!(
+        wait_for(|| a.generating() == 1).await,
+        "the held reply never reached the engine"
+    );
+    let mut request = chat("B");
+    request["stream"] = json!(true);
+    let req = server.build_post("/v1/chat/completions", request.to_string().into_bytes(), &[]);
+    let answer = tokio::time::timeout(Duration::from_secs(10), server.response(req))
+        .await
+        .expect("the headers come");
+    assert_eq!(answer.status(), 200);
+    let mut frames = answer.into_body().into_data_stream();
+    let mut seen = String::new();
+    let beat = tokio::time::timeout(Duration::from_secs(10), async {
+        while !seen.contains(": keep-alive") {
+            match frames.next().await {
+                Some(Ok(chunk)) => seen.push_str(&String::from_utf8_lossy(&chunk)),
+                Some(Err(_)) | None => break,
+            }
+        }
+    })
+    .await;
+    assert!(beat.is_ok(), "the queue's keep-alive beat never arrived");
+    // The exact bytes: comment line, blank line - `b": keep-alive\n\n"`.
+    assert!(
+        seen.contains(": keep-alive\n\n"),
+        "the beat is a whole comment: {seen:?}"
+    );
+    gate.release();
+    let (status, body) = tokio::time::timeout(Duration::from_secs(10), running)
+        .await
+        .expect("A's reply ends")
+        .expect("no wait");
+    assert_eq!(status, 200, "{body}");
+}
+
+/// Python: adapted: `serve/tests/test_router.py::Turns::test_a_failed_load_fails_its_batch_once_and_the_queue_goes_on`
+/// (`basalt-card-choice`) beside `serve/handler.py` 880-887's `finally`, which
+/// calls `router.leave(self.turn)` whatever happened after the grant: a request
+/// whose generation the engine refused (the engine is not up, a stale lease,
+/// the engine call timed out) still ends its turn, so the replica is free
+/// again - `/v1/unload` answers and does not stay 409 `model_busy`.
+#[tokio::test]
+async fn a_refused_generation_ends_the_turn() {
+    // The engine is wired but never started: the grant stands (the replica is
+    // resident in the core's books) and the generation is refused.
+    let server = TestServer::start(&["A"], vec![fake_backend("A")])
+        .await
+        .expect("server");
+    let (status, body) = server.post("/v1/chat/completions", chat("A")).await;
+    assert_eq!(status, 503, "the refused generation answers the death 503: {body}");
+    let (status, body) = server
+        .post_json("/v1/unload", json!({"model": "A"}).to_string().into_bytes(), &[])
+        .await;
+    assert_eq!(
+        status, 200,
+        "a refused generation leaked its turn and pinned the replica: {body}"
+    );
+}
+
+/// The streamed shape of the same leak (probe `p1_stream_refused`): the refusal
+/// rides the stream instead of a status code, and the turn still ends - the
+/// replica answers `/v1/unload` afterwards.
+#[tokio::test]
+async fn a_stream_refused_generation_ends_the_turn() {
+    let server = TestServer::start(&["A"], vec![fake_backend("A")])
+        .await
+        .expect("server");
+    let mut request = chat("A");
+    request["stream"] = json!(true);
+    let (_status, _body) = server.post("/v1/chat/completions", request).await;
+    let (status, body) = server
+        .post_json("/v1/unload", json!({"model": "A"}).to_string().into_bytes(), &[])
+        .await;
+    assert_eq!(status, 200, "a refused streamed generation leaked its turn: {body}");
+}
+
 /// Python: `serve/tests/test_parallel.py::ParallelService::test_the_session_header_pins_the_replica`
 /// (`basalt-card-choice`) - the session header names the flow, and a pool keeps
 /// that flow on the replica it landed on even when another replica is the less
@@ -257,4 +634,122 @@ fn stream_request(server: &TestServer, session: &str) -> Request {
         request.to_string().into_bytes(),
         &[("x-session-id", session)],
     )
+}
+
+/// A chat body for `model` with extra fields.
+fn chat_with(model: &str, extra: &[(&str, Value)]) -> Value {
+    let mut body = chat(model);
+    for (key, value) in extra {
+        body[key] = value.clone();
+    }
+    body
+}
+
+// The refusal rig of `tests/refusals.rs`, rebuilt here because the streamed
+// door needs it too: a cold model A carrying the need a previous start
+// measured, a cold model C whose only card an outside process holds, and the
+// machine reading under the RAM floor - the load the room check refuses
+// before its engine ever starts.
+
+/// The need a previous start measured for A (R4.1's scalar).
+const NEED_MIB: u64 = 60_000;
+/// The machine's available RAM, under the floor (R4.6 step 5).
+const AVAILABLE_MIB: u64 = 1_000;
+/// The outside process holding C's card (R1.1(b)).
+const OUTSIDE_PID: u32 = 777;
+const OUTSIDE_HELD_MIB: u64 = 8_000;
+
+/// One card of the machine, as NVML reads it.
+fn card(index: u32, processes: Vec<flowtilla_hw::hardware::GpuProcess>) -> flowtilla_hw::hardware::CardReading {
+    flowtilla_hw::hardware::CardReading {
+        nvml_index: index,
+        cuda_index: Some(index),
+        total_mib: Some(16_384),
+        free_mib: Some(12_000),
+        processes: Some(processes),
+    }
+}
+
+/// A two-card machine reading with [`AVAILABLE_MIB`] available: card 0 free,
+/// card 1 held over `Config::outside_mib`.
+fn reading() -> flowtilla_hw::hardware::Snapshot {
+    flowtilla_hw::hardware::Snapshot {
+        taken_at: std::time::Instant::now(),
+        cards: vec![
+            card(0, Vec::new()),
+            card(
+                1,
+                vec![flowtilla_hw::hardware::GpuProcess {
+                    pid: OUTSIDE_PID,
+                    used_mib: Some(OUTSIDE_HELD_MIB),
+                }],
+            ),
+        ],
+        available_ram_mib: Some(AVAILABLE_MIB),
+    }
+}
+
+/// A cold model on `card`: the state a load starts from.
+fn cold_model(
+    core: &mut flowtilla_router::core::state::Core,
+    name: &str,
+    card: u32,
+    placements: Vec<flowtilla_router::core::types::PlacementId>,
+) -> (
+    flowtilla_router::core::types::ModelId,
+    flowtilla_router::core::types::ReplicaId,
+) {
+    let model = core.next_model();
+    let replica = core.next_replica();
+    core.replicas.insert(
+        replica,
+        flowtilla_router::core::state::Replica {
+            model,
+            state: flowtilla_router::core::types::ReplicaState::Cold,
+            ram_need: flowtilla_router::core::types::Need::Unmeasured,
+            size_bytes: None,
+            cards: Some(std::collections::BTreeSet::from([card])),
+        },
+    );
+    core.models.insert(
+        model,
+        flowtilla_router::core::state::Model::new(name.to_string(), vec![replica], placements),
+    );
+    (model, replica)
+}
+
+/// The refusal server: two cold models and the under-floor reading, as
+/// `tests/refusals.rs` builds them for the load route.
+fn refusal_server() -> (flowtilla_router::actor::RouterHandle, axum::Router) {
+    let mut core = flowtilla_router::core::state::Core::new(flowtilla_router::core::state::Config::default());
+    let mut backends: std::collections::BTreeMap<flowtilla_router::core::types::ReplicaId, Arc<dyn ReplicaBackend>> =
+        std::collections::BTreeMap::new();
+    let mut models: Vec<(flowtilla_router::core::types::ModelId, String)> = Vec::new();
+    let (a_model, a_replica) = cold_model(&mut core, "A", 0, Vec::new());
+    flowtilla_router::ram::on_load_measured(&mut core, a_replica, Some(NEED_MIB));
+    backends.insert(a_replica, fake_backend("A"));
+    models.push((a_model, "A".to_string()));
+    let placement = core.next_placement();
+    core.placements.insert(
+        placement,
+        flowtilla_router::core::state::Placement {
+            group: 0,
+            cards: Some(std::collections::BTreeSet::from([1_u32])),
+            gpu_mode: None,
+        },
+    );
+    let (c_model, c_replica) = cold_model(&mut core, "C", 1, vec![placement]);
+    backends.insert(c_replica, fake_backend("C"));
+    models.push((c_model, "C".to_string()));
+    let handle =
+        flowtilla_router::actor::Router::spawn(core, backends, None, flowtilla_router::actor::Hooks::logging());
+    handle.hw(reading()).expect("the reading reaches the actor");
+    let cfg = flowtilla_server::routes::ServerConfig {
+        models,
+        card_count: 2,
+        control_wait: Duration::from_secs(5),
+        ..flowtilla_server::routes::ServerConfig::default()
+    };
+    let app = flowtilla_server::routes::app(handle.clone(), cfg);
+    (handle, app)
 }

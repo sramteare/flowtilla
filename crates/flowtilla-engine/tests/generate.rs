@@ -154,6 +154,96 @@ async fn a_consumer_that_never_reads_is_cancelled_as_too_slow() {
     drop(stream);
 }
 
+/// The terminal event rides outside the bounded token channel (review item 2):
+/// a producer whose channel is full drops its tokens as too slow, but the
+/// `DONE`/`error` it reports must still reach the reader - Python's queue is
+/// unbounded and its stream always ends (`serve/handler.py` 1070-1083 always
+/// writes `[DONE]`), so "ended, and why" may never be the thing that gets lost.
+#[tokio::test]
+async fn the_terminal_event_survives_a_full_channel() {
+    let (mut stream, producer) = flowtilla_engine::generate::channel();
+    for n in 0..200 {
+        // The channel holds 64; the rest are dropped as too slow, as designed.
+        let _ = producer.token(&format!("t{n}"));
+    }
+    producer.done(FinishReason::Cancel);
+    producer.end();
+    drop(producer);
+    let mut seen = 0_usize;
+    let mut finish = None;
+    while let Some(event) = stream.next().await {
+        match event {
+            GenEvent::Token(_) => seen += 1,
+            GenEvent::Done { finish_reason } => {
+                finish = Some(finish_reason);
+                break;
+            }
+            GenEvent::Error(err) => panic!("no error was reported: {err}"),
+        }
+    }
+    assert_eq!(seen, 64, "the full channel kept its 64 tokens");
+    assert_eq!(
+        finish,
+        Some(FinishReason::Cancel),
+        "the end of a too-slow request still reaches its reader"
+    );
+}
+
+/// The error half of the same rule: a failure reported onto a full channel is
+/// read, not dropped.
+#[tokio::test]
+async fn the_error_survives_a_full_channel() {
+    let (mut stream, producer) = flowtilla_engine::generate::channel();
+    for n in 0..200 {
+        let _ = producer.token(&format!("t{n}"));
+    }
+    producer.error(EngineError::Died {
+        note: "the engine died".to_string(),
+    });
+    producer.end();
+    drop(producer);
+    let mut last = None;
+    while let Some(event) = stream.next().await {
+        last = Some(event);
+    }
+    assert!(
+        matches!(last, Some(GenEvent::Error(_))),
+        "the failure reaches its reader, got {last:?}"
+    );
+}
+
+/// A reader that reads - just slower than the engine decodes - must still learn
+/// how its request ended: the producer runs out of channel and reports the end,
+/// and the end waits for the reader at the stream's tail.
+#[tokio::test]
+async fn a_slow_reader_still_gets_the_end() {
+    let reply: Vec<String> = (0..100).map(|n| format!("t{n}")).collect();
+    let be = up(reply).await;
+    let mut stream = be.generate(lease(0, 5), request(0)).await.expect("the engine answers");
+    let mut seen = Vec::new();
+    let mut finish = None;
+    while let Some(event) = stream.next().await {
+        // The reader is slow: it naps between tokens, so the producer outruns
+        // it and the channel fills.
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        match event {
+            GenEvent::Token(text) => seen.push(text),
+            GenEvent::Done { finish_reason } => {
+                finish = Some(finish_reason);
+                break;
+            }
+            GenEvent::Error(err) => panic!("the engine failed the request: {err}"),
+        }
+    }
+    assert!(!seen.is_empty(), "the slow reader read its tokens");
+    assert_eq!(
+        finish,
+        Some(FinishReason::Cancel),
+        "the end the engine reported reaches even a slow reader"
+    );
+    assert!(stream.wait_ended(RELEASE).await);
+}
+
 /// Wait, bounded, for the engine's request count to come back to zero.
 async fn wait_released(be: &FakeBackend) -> bool {
     for _ in 0..500 {

@@ -30,14 +30,14 @@ use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
 use flowtilla_api::affinity::{pool_prefix, session_digest, session_key};
-use flowtilla_api::errors::{engine_status_and_body, status_and_body};
+use flowtilla_api::errors::{engine_status_and_body, retry_after_secs, status_and_body};
 use flowtilla_engine::generate::{FinishReason, GenEvent, GenRequest, GenStream, Lease};
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_router::actor::{ReplyWaiter, RouterError};
 use flowtilla_router::core::types::{Generation, ModelId, ReplicaId, Reply, TurnId};
 use futures_util::Stream;
 use serde_json::Value;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use super::body::{await_reply, confused_reply, err_body, json_response, outcome_response, q, router_error_response};
 use super::gates::api_gates;
@@ -75,12 +75,28 @@ struct Answer {
 }
 
 /// Why a request never reached its engine, in the two shapes a route answers
-/// it with: the status and the body of the answer a request that is not
-/// streamed gets, and the body alone - a streamed answer's headers are out by
-/// then, so its refusal rides the stream instead of a status code.
+/// it with: the status, the body and the `Retry-After` of the answer a request
+/// that is refused before its SSE headers go out gets, and the body alone once
+/// a streamed answer's headers are out - by then its refusal rides the stream
+/// instead of a status code.
+#[derive(Clone)]
 struct Refusal {
     status: StatusCode,
     body: String,
+    retry_after: Option<u64>,
+}
+
+/// The answer of a request refused while it still had no headers on the wire:
+/// the shape a request that is not streamed gets, with [`retry_after_secs`]'s
+/// header where a refusal asks for a retry (rule R4.10).
+fn refusal_response(refusal: &Refusal) -> Response {
+    let mut response = json_response(refusal.status, &refusal.body);
+    if let Some(secs) = refusal.retry_after {
+        if let Ok(value) = HeaderValue::from_str(&secs.to_string()) {
+            response.headers_mut().insert(header::RETRY_AFTER, value);
+        }
+    }
+    response
 }
 
 /// POST /v1/chat/completions. Python: `serve/handler.py` 1036-1083 `_openai`.
@@ -90,11 +106,12 @@ pub(crate) async fn chat_completions(State(shared): State<Shared>, req: Request)
         Err(answer) => return answer,
     };
     if streamed {
-        // A streamed answer starts **before** its grant: the SSE headers go out
-        // at once and the queue's keep-alive beat carries the wait, so a client
-        // that asked for a stream is never left without one while the router
-        // weighs the grant (`serve/handler.py` 353-357).
-        sse_response(shared, ask)
+        // A streamed answer commits its SSE headers after one queue beat at
+        // the latest (`serve/handler.py` 353-363): a request the join or the
+        // load refuses inside that beat gets its real status, and only one
+        // still waiting when the beat runs out gets headers, the queue's
+        // keep-alive beat, and refusals that come after riding the stream.
+        sse_response(shared, ask).await
     } else {
         match generate(&shared, ask).await {
             Ok((answer, stream)) => collect_response(shared, answer, stream).await,
@@ -137,6 +154,18 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool), Response> {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    // The budget is checked before anything streams, as Python checks it in
+    // `_openai` before `_take_turn` (`serve/handler.py` 1046); a bad one is
+    // the `except ValueError` 400 (845-848).
+    let max_new = match max_new_of(&fields) {
+        Ok(max_new) => max_new,
+        Err(message) => {
+            return Err(json_response(
+                StatusCode::BAD_REQUEST,
+                &err_body("invalid_request_error", &message),
+            ))
+        }
+    };
     let session = session_key(
         &headers,
         &shared.cfg.session_headers,
@@ -147,7 +176,7 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool), Response> {
         Ask {
             model,
             messages,
-            max_new: max_new_of(&fields),
+            max_new,
             session,
         },
         streamed,
@@ -213,7 +242,34 @@ async fn generate(shared: &Shared, ask: Ask) -> Result<(Answer, GenStream), Resp
 /// (`docs/design.md` §3.2: "The handler submits the request to that replica's
 /// engine session with the lease"). Both ways a generation is answered go
 /// through it, so a refusal is one shape over the two.
+///
+/// The guard: a grant whose generation never started still ends its turn.
+/// Python's request `finally` (`serve/handler.py` 880-887) calls
+/// `router.leave(self.turn)` whatever happened after the join, and the one
+/// answer every refusal here shares - the turn was granted and nothing was
+/// ever submitted to an engine - is `unsubmitted(turn)`. Without it a refused
+/// generation pins its replica: `/v1/unload` answers 409 `model_busy` forever
+/// (review item 1).
 async fn start_generation(
+    shared: &Shared,
+    turn: TurnId,
+    replica: ReplicaId,
+    model: ModelId,
+    messages: &[Value],
+    max_new: u32,
+) -> Result<(Answer, GenStream), Refusal> {
+    match start_generation_inner(shared, turn, replica, model, messages, max_new).await {
+        Ok(started) => Ok(started),
+        Err(refusal) => {
+            let _ = shared.handle.unsubmitted(turn);
+            Err(refusal)
+        }
+    }
+}
+
+/// The engine call itself; every exit that does not hand the stream to a
+/// caller is met by [`start_generation`]'s turn guard.
+async fn start_generation_inner(
     shared: &Shared,
     turn: TurnId,
     replica: ReplicaId,
@@ -228,6 +284,7 @@ async fn start_generation(
         return Err(Refusal {
             status: StatusCode::SERVICE_UNAVAILABLE,
             body: err_body("server_error", "the router granted a replica it has no engine for"),
+            retry_after: None,
         });
     };
     let generation = engine.generation;
@@ -248,12 +305,15 @@ async fn start_generation(
             return Err(Refusal {
                 status: status_of(code),
                 body,
+                // An engine error is never the RAM refusal, so never a retry ask.
+                retry_after: None,
             });
         }
         Err(_) => {
             return Err(Refusal {
                 status: StatusCode::SERVICE_UNAVAILABLE,
                 body: err_body("server_error", "the engine did not answer within its bound"),
+                retry_after: None,
             });
         }
     };
@@ -320,18 +380,58 @@ fn header_pairs(headers: &HeaderMap) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The token cap: `max_completion_tokens` then `max_tokens`
-/// (`serve/handler.py` 1046 `_checked_max_tokens`). 0, absent or negative is
-/// the rest of the context, which the engine reads as "no cap".
-fn max_new_of(fields: &serde_json::Map<String, Value>) -> u32 {
+/// The token cap: `max_completion_tokens` then `max_tokens`, Python's
+/// `_checked_max_tokens` (`serve/handler.py` 120-133) whole: a `None` is no
+/// budget, `0` is no budget either - `if not picked and v` skips it and asks
+/// the next key - `-1` is the rest of the context, which the engine reads as
+/// "no cap", and a bool, a non-integer or a number below -1 raises: the 400
+/// `serve/handler.py` 845-848 answers, with the checker's own words in
+/// `Err`. The first key with a value that is not `0` names the cap, and the
+/// keys after it are still checked.
+fn max_new_of(fields: &serde_json::Map<String, Value>) -> Result<u32, String> {
+    let mut picked: i64 = 0;
     for key in ["max_completion_tokens", "max_tokens"] {
-        if let Some(Value::Number(n)) = fields.get(key) {
-            if let Some(wanted) = n.as_u64() {
-                return u32::try_from(wanted).unwrap_or(u32::MAX);
-            }
+        let Some(value) = fields.get(key) else { continue };
+        if value.is_null() {
+            continue;
+        }
+        // Python's `isinstance(v, int) and not isinstance(v, bool)`: a whole
+        // JSON number, no float and no bool - whatever `json.loads` made of
+        // `true`. A number over `i64` is a whole positive one for this check.
+        let whole = match value {
+            Value::Number(n) => n
+                .as_i64()
+                .or_else(|| n.as_u64().map(|big| i64::try_from(big).unwrap_or(i64::MAX))),
+            Value::Null | Value::Bool(_) | Value::String(_) | Value::Array(_) | Value::Object(_) => None,
+        };
+        let Some(wanted) = whole else {
+            return Err(format!("{key}: expected an integer, not {}", py_repr(value)));
+        };
+        if wanted < -1 {
+            return Err(format!("{key}: expected an integer >= -1, not {wanted}"));
+        }
+        if picked == 0 && wanted != 0 {
+            picked = wanted;
         }
     }
-    0
+    // `-1` is the rest of the context, and the rest of the context is what 0
+    // says to the engine; a cap over `u32` is the largest one it can carry.
+    Ok(u32::try_from(picked.max(0)).unwrap_or(u32::MAX))
+}
+
+/// A JSON value as the Python's `f"{v!r}"` names it in the checker's message:
+/// `True`/`False`, a quoted string, a number as it stands (the structured
+/// values keep their JSON shape - Python's `repr` would put single quotes in
+/// them, and no budget is ever one).
+fn py_repr(value: &Value) -> String {
+    match value {
+        Value::Null => "None".to_string(),
+        Value::Bool(true) => "True".to_string(),
+        Value::Bool(false) => "False".to_string(),
+        Value::String(text) => format!("'{text}'"),
+        Value::Number(n) => n.to_string(),
+        Value::Array(_) | Value::Object(_) => value.to_string(),
+    }
 }
 
 /// The prompt text.
@@ -433,6 +533,7 @@ async fn collect_response(shared: Shared, answer: Answer, mut stream: GenStream)
     let mut tokens = 0_u64;
     let mut finish = FinishReason::Stop;
     let mut stalled = false;
+    let mut lost = false;
     let mut failure: Option<EngineError> = None;
     loop {
         match tokio::time::timeout(WRITE_STALL, stream.next()).await {
@@ -443,7 +544,14 @@ async fn collect_response(shared: Shared, answer: Answer, mut stream: GenStream)
                 stalled = true;
                 break;
             }
-            Ok(None) => break,
+            // The engine side went away without ever reporting an end: the
+            // reply is cut and this must not be answered as a whole one
+            // (review item 2 - a collect never trades a cut reply for a 200
+            // "stop").
+            Ok(None) => {
+                lost = true;
+                break;
+            }
             Ok(Some(GenEvent::Token(text))) => {
                 content.push_str(&text);
                 tokens += 1;
@@ -471,41 +579,140 @@ async fn collect_response(shared: Shared, answer: Answer, mut stream: GenStream)
     if let Some(err) = failure {
         return engine_response(&err);
     }
+    if lost {
+        return json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &err_body("server_error", "the engine ended the reply without reporting its end"),
+        );
+    }
+    // A cancelled reply is not a whole one: the Python's collect raises where
+    // its stream says so (review item 2), so the cut answer is an error, not
+    // a 200 "stop".
+    if finish == FinishReason::Cancel {
+        return json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &err_body(
+                "server_error",
+                "the engine cancelled the request before the reply ended",
+            ),
+        );
+    }
     json_response(
         StatusCode::OK,
         &completion_body(&id, &model, created, &content, openai_finish(finish), tokens),
     )
 }
 
-/// Answer a streamed generation: the SSE headers now, the frames as the engine
-/// reports them, and `data: [DONE]` at the end.
+/// Answer a streamed generation.
 ///
-/// A task drives everything so the response can be returned before the grant
-/// arrives: it waits for the grant under the queue's keep-alive beat, asks the
-/// engine, owns the [`GenStream`], writes each frame into the channel the body
-/// reads, and on the engine's end - or on the client going away, which closes
-/// the channel - cancels the request, waits for the engine to release it and
-/// only then ends the turn. That wait is what keeps a client that leaves from
-/// freeing the replica while the engine is still decoding, and what makes the
-/// turn end on the engine's word and never on this handler's drop
-/// (`docs/design.md` §3.2).
-fn sse_response(shared: Shared, ask: Ask) -> Response {
+/// The SSE headers do not go out at once: the Python writes them only after
+/// its `wait` has stood a full `QUEUE_BEAT_S` (`serve/handler.py` 353-363),
+/// so a request the join or the load refuses inside one beat gets its real
+/// status - a 409, a 503 with its `Retry-After` - and only a request still
+/// waiting when the beat runs out gets headers and carries the rest of the
+/// wait on the keep-alive comments (review item 3). The handler therefore
+/// stands for the driver's first word, bounded by that beat plus the
+/// scheduling slack of [`COMMIT_SLACK`], and turns it into the answer:
+/// headers for a stream, a real refusal for a refusal.
+async fn sse_response(shared: Shared, ask: Ask) -> Response {
     let beat = shared.cfg.queue_beat;
     let (tx, rx) = mpsc::channel::<Bytes>(FRAME_CHANNEL);
-    tokio::spawn(async move {
-        let (answer, mut stream) = match grant_stream(&shared, &ask, &tx, beat).await {
-            Grant::Running { answer, stream } => (answer, stream),
-            // The client went away before the grant arrived: nothing was ever
-            // asked of the engine, so there is no turn to end.
-            Grant::Gone => return,
-            Grant::Refused(refusal) => {
-                // Mid-stream there is no status code left to answer with: the
-                // refusal rides the stream, then `[DONE]`.
-                let _ = send_frame(&tx, &format!("data: {}\n\n", refusal.body)).await;
-                let _ = send_frame(&tx, DONE_FRAME).await;
+    let (first_tx, first_rx) = oneshot::channel();
+    tokio::spawn(async move { stream_driver(shared, ask, tx, beat, first_tx).await });
+    match tokio::time::timeout(beat + COMMIT_SLACK, first_rx).await {
+        Ok(Ok(First::Commit)) => sse_open(FrameStream { rx }),
+        Ok(Ok(First::Answer(refusal))) => refusal_response(&refusal),
+        // The driver died before it had a word (a panic inside the task):
+        // there is nothing to stream and no status code left to lie with.
+        Ok(Err(_)) | Err(_) => json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &err_body("server_error", "the stream never started"),
+        ),
+    }
+}
+
+/// Scheduling slack on one queue beat: how much longer than the beat the
+/// handler stands for the driver's first word. The driver commits the headers
+/// on the beat itself whatever the grant did, so this only covers the two
+/// timers meeting on a busy runtime; it never delays a real answer.
+const COMMIT_SLACK: Duration = Duration::from_secs(1);
+
+/// The driver's first word to the handler, before any byte of the body.
+enum First {
+    /// SSE headers: the stream is on - the grant came, or the beat ran out.
+    Commit,
+    /// The request was refused while it still had no headers on the wire:
+    /// the answer a request that is not streamed gets (review item 3).
+    Answer(Refusal),
+}
+
+/// The SSE headers of an open stream (`serve/handler.py` 1000-1002).
+fn sse_open(body: FrameStream) -> Response {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    // Proxies pass each event at once (`serve/handler.py` 1002).
+    headers.insert("x-accel-buffering", HeaderValue::from_static("no"));
+    let mut response = Response::new(Body::from_stream(body));
+    *response.headers_mut() = headers;
+    response
+}
+
+/// The task behind a streamed answer: it waits for the grant under the
+/// queue's keep-alive beat and commits the headers on that beat at the
+/// latest, owns the [`GenStream`], writes each frame into the channel the
+/// body reads, and on the engine's end - or on the client going away, which
+/// closes the channel - cancels the request, waits for the engine to release
+/// it and only then ends the turn. That wait is what keeps a client that
+/// leaves from freeing the replica while the engine is still decoding, and
+/// what makes the turn end on the engine's word and never on this handler's
+/// drop (`docs/design.md` §3.2).
+async fn stream_driver(
+    shared: Shared,
+    ask: Ask,
+    tx: mpsc::Sender<Bytes>,
+    beat: Duration,
+    first: oneshot::Sender<First>,
+) {
+    let mut first = Some(first);
+    let (answer, mut stream) = match grant_stream(&shared, &ask, &tx, beat, &mut first).await {
+        Grant::Running { answer, stream } => (answer, stream),
+        Grant::Gone => {
+            if let Some(sender) = first {
+                // Nothing was ever asked of the engine and the body is gone:
+                // the handler still stands for a word.
+                let _ = sender.send(First::Commit);
+            }
+            return;
+        }
+        Grant::Refused(refusal) => {
+            if let Some(sender) = first {
+                // The headers never went out: the refusal is the real answer
+                // the status code carries (review item 3).
+                let _ = sender.send(First::Answer(refusal));
                 return;
             }
-        };
+            // Mid-stream there is no status code left to answer with: the
+            // refusal rides the stream, then `[DONE]`.
+            let _ = send_frame(&tx, &format!("data: {}\n\n", refusal.body)).await;
+            let _ = send_frame(&tx, DONE_FRAME).await;
+            return;
+        }
+    };
+    if let Some(sender) = first {
+        // The grant came inside the beat: the headers go out now. A handler
+        // that gave up cannot be answered; the engine took the request and
+        // must still be let go, turn and all.
+        if sender.send(First::Commit).is_err() {
+            stream.cancel();
+            stream.wait_ended(RELEASE_WAIT).await;
+            let _ = shared
+                .handle
+                .request_ended(answer.turn, answer.replica, answer.generation);
+            return;
+        }
+    }
+    let drive = async move {
         let Answer {
             turn,
             replica,
@@ -530,7 +737,19 @@ fn sse_response(shared: Shared, ask: Ask) -> Response {
             writing = match next {
                 // The engine went silent for the whole bound: the request is
                 // taken as gone, as a dead socket is in Python.
-                Err(_) | Ok(None) => false,
+                Err(_) => false,
+                // The engine side went away without ever reporting an end: the
+                // Python's stream ends with `[DONE]` whatever ran before it
+                // (`serve/handler.py` 1070-1083), so a cut reply says so on the
+                // stream instead of just stopping at a token (review item 2).
+                Ok(None) => {
+                    let (_, body) = engine_status_and_body(&EngineError::Died {
+                        note: "the engine ended the reply without reporting its end".to_string(),
+                    });
+                    let _ = send_frame(&tx, &format!("data: {body}\n\n")).await;
+                    let _ = send_frame(&tx, DONE_FRAME).await;
+                    false
+                }
                 Ok(Some(GenEvent::Token(text))) => {
                     let frame = chunk(&id, &model, created, &format!("{{\"content\": {}}}", q(&text)), "null");
                     send_frame(&tx, &frame).await
@@ -558,15 +777,8 @@ fn sse_response(shared: Shared, ask: Ask) -> Response {
         stream.cancel();
         stream.wait_ended(RELEASE_WAIT).await;
         let _ = shared.handle.request_ended(turn, replica, generation);
-    });
-    let mut headers = HeaderMap::new();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-    // Proxies pass each event at once (`serve/handler.py` 1002).
-    headers.insert("x-accel-buffering", HeaderValue::from_static("no"));
-    let mut response = Response::new(Body::from_stream(FrameStream { rx }));
-    *response.headers_mut() = headers;
-    response
+    };
+    drive.await;
 }
 
 /// `data: [DONE]` (`serve/handler.py` 1074).
@@ -587,10 +799,11 @@ async fn send_frame(tx: &mpsc::Sender<Bytes>, text: &str) -> bool {
     )
 }
 
-/// The queue's keep-alive beat, written verbatim: an SSE **comment**, which
-/// every client ignores and every proxy reads as "still alive"
-/// (`serve/handler.py` 353-357's `QUEUE_BEAT_S`).
-const KEEP_ALIVE: &str = ": keep-alive\n";
+/// The queue's keep-alive beat, written verbatim: an SSE **comment** ended by
+/// its blank line - the Python's `b": keep-alive\n\n"` (`serve/handler.py`
+/// 360, 1068), one complete event, which every client ignores and every proxy
+/// reads as "still alive" (`QUEUE_BEAT_S`).
+const KEEP_ALIVE: &str = ": keep-alive\n\n";
 
 /// One comment into the body's channel, raw - no `data: ` prefix, since a
 /// comment is not an event.
@@ -619,81 +832,122 @@ enum Grant {
     Gone,
 }
 
-/// The join and the grant of a streamed request, under the queue's keep-alive
-/// beat: the Python's handler writes `: keep-alive` every `QUEUE_BEAT_S` while
-/// its request waits in the router's queue (`serve/handler.py` 353-357), and a
-/// streamed answer's headers are already out by then - which is the whole point
-/// of a client behind a held reply reading one.
+/// The join, the grant and the engine call of a streamed request, under the
+/// queue's keep-alive beat.
+///
+/// The headers are the beat's business (`serve/handler.py` 353-363): the
+/// Python sends its first `: keep-alive` - and with it its headers, which it
+/// had held - only once a full `QUEUE_BEAT_S` of waiting has run, so a
+/// refusal that lands inside the beat is still answerable as a real status.
+/// This is the same shape: whatever the grant and the engine call answer
+/// inside the first beat is handed back through `first` for the handler to
+/// answer as HTTP; the first beat that runs commits the headers (also through
+/// `first`) and every beat after it writes a comment, and a refusal that
+/// lands from there on rides the stream.
 ///
 /// Every wait in here is bounded: the beat is the bound of one comment, the
 /// grant's own wait is `ServerConfig::control_wait` (through [`await_reply`])
 /// and the engine call the same.
-async fn grant_stream(shared: &Shared, ask: &Ask, tx: &mpsc::Sender<Bytes>, beat: Duration) -> Grant {
+async fn grant_stream(
+    shared: &Shared,
+    ask: &Ask,
+    tx: &mpsc::Sender<Bytes>,
+    beat: Duration,
+    first: &mut Option<oneshot::Sender<First>>,
+) -> Grant {
     let waiter = match join_command(shared, ask.model, &ask.messages, ask.session) {
         Ok(waiter) => waiter,
         Err(err) => {
             return Grant::Refused(Refusal {
                 status: StatusCode::SERVICE_UNAVAILABLE,
                 body: err_body("server_error", &err.to_string()),
+                retry_after: None,
             })
         }
     };
-    // The grant's own await, held across the beats so a beat never restarts it.
-    let mut waiting = Box::pin(async { await_reply(shared, waiter).await });
-    let reply = loop {
+    // The grant and the engine call as one future, held across the beats so a
+    // beat never restarts either wait.
+    let mut waiting = Box::pin(grant_and_start(shared, ask, waiter));
+    loop {
         tokio::select! {
             biased;
-            reply = &mut waiting => break reply,
+            grant = &mut waiting => return *grant,
             () = tx.closed() => return Grant::Gone,
             () = tokio::time::sleep(beat) => {
+                // A full beat of waiting: the Python's headers and first
+                // comment go out together here.
+                if let Some(sender) = first.take() {
+                    if sender.send(First::Commit).is_err() {
+                        return Grant::Gone;
+                    }
+                }
                 if !send_comment(tx, KEEP_ALIVE).await {
                     return Grant::Gone;
                 }
             }
         }
-    };
-    let reply = match reply {
-        Ok(reply) => reply,
+    }
+}
+
+/// The grant of a streamed request and the generation under it, in the one
+/// future the beats run beside.
+async fn grant_and_start(shared: &Shared, ask: &Ask, waiter: ReplyWaiter) -> Box<Grant> {
+    let grant = match await_reply(shared, waiter).await {
         Err(answer) => {
-            return Grant::Refused(Refusal {
+            // Every answer [`await_reply`] refuses with is a 503; a
+            // `Retry-After` it ever carries rides along (rule R4.10).
+            let retry_after = answer
+                .headers()
+                .get(header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse::<u64>().ok());
+            Grant::Refused(Refusal {
                 status: StatusCode::SERVICE_UNAVAILABLE,
                 body: response_body(answer).await,
+                retry_after,
             })
         }
-    };
-    let (turn, replica) = match &reply {
-        Reply::Granted { turn, replica } => (*turn, *replica),
-        Reply::Failed { error, .. } | Reply::Error { error } => {
-            let (code, body) = status_and_body(error);
-            return Grant::Refused(Refusal {
-                status: status_of(code),
-                body,
-            });
-        }
-        Reply::Turn { .. }
-        | Reply::Preloaded { .. }
-        | Reply::Unloaded { .. }
-        | Reply::Reserved { .. }
-        | Reply::Released { .. }
-        | Reply::Slept { .. }
-        | Reply::Cards(_)
-        | Reply::Slots(_)
-        | Reply::Metrics(_)
-        | Reply::History(_)
-        | Reply::Stopped => {
-            return Grant::Refused(Refusal {
+        Ok(reply) => match &reply {
+            Reply::Granted { turn, replica } => {
+                let (turn, replica) = (*turn, *replica);
+                match start_generation(shared, turn, replica, ask.model, &ask.messages, ask.max_new).await {
+                    Ok((answer, stream)) => Grant::Running { answer, stream },
+                    Err(refusal) => Grant::Refused(refusal),
+                }
+            }
+            Reply::Failed { error, .. } | Reply::Error { error } => {
+                let (code, body) = status_and_body(error);
+                Grant::Refused(Refusal {
+                    status: status_of(code),
+                    body,
+                    // The RAM refusal's 503 asks for a retry (rule R4.10);
+                    // every other answers bare.
+                    retry_after: retry_after_secs(error),
+                })
+            }
+            Reply::Turn { .. }
+            | Reply::Preloaded { .. }
+            | Reply::Unloaded { .. }
+            | Reply::Reserved { .. }
+            | Reply::Released { .. }
+            | Reply::Slept { .. }
+            | Reply::Cards(_)
+            | Reply::Slots(_)
+            | Reply::Metrics(_)
+            | Reply::History(_)
+            | Reply::Stopped => Grant::Refused(Refusal {
                 status: StatusCode::INTERNAL_SERVER_ERROR,
                 body: err_body(
                     "server_error",
                     &format!("the router answered {reply} to a chat completions"),
                 ),
-            })
-        }
+                retry_after: None,
+            }),
+        },
     };
-    match start_generation(shared, turn, replica, ask.model, &ask.messages, ask.max_new).await {
-        Ok((answer, stream)) => Grant::Running { answer, stream },
-        Err(refusal) => Grant::Refused(refusal),
-    }
+    // The held future must stay `Unpin` for the beats' `select!`: a `Box` of
+    // the grant is, the grant's own parts are not.
+    Box::new(grant)
 }
 
 /// The body of an answer that never became one: mid-stream there is no status

@@ -124,13 +124,22 @@ pub enum GenEvent {
     Error(EngineError),
 }
 
-/// The shared half of one request: the cancel the consumer raises and the end
-/// the engine side reports.
+/// The shared half of one request: the cancel the consumer raises, the end
+/// the engine side reports, and the **terminal event carried outside the
+/// bounded token channel**.
+///
+/// The terminal event rides beside the channel and not only through it
+/// (review item 2): a producer whose channel is full drops its tokens as too
+/// slow, as the bound is there to do, but "ended, and why" must never be the
+/// event that gets dropped - Python's per-request queue is unbounded and its
+/// stream always ends (`serve/handler.py` 1070-1083 always writes `[DONE]`).
+/// The [`GenStream`] reads this slot at its tail, after the channel is spent.
 #[derive(Debug, Default)]
 pub struct GenState {
     cancel: AtomicBool,
     ended: AtomicBool,
     notify: Notify,
+    terminal: std::sync::OnceLock<GenEvent>,
 }
 
 impl GenState {
@@ -195,6 +204,10 @@ impl GenState {
 pub struct GenStream {
     events: mpsc::Receiver<GenEvent>,
     state: Arc<GenState>,
+    /// Whether a terminal event has been handed out - through the channel or
+    /// from [`GenState`]'s slot. The slot is read once, after the channel is
+    /// spent, and never twice.
+    terminal_delivered: bool,
 }
 
 impl GenStream {
@@ -207,8 +220,25 @@ impl GenStream {
 
     /// The next event, or `None` once the engine side is gone without reporting
     /// an end (which [`GenState::wait_ended`] then answers).
+    ///
+    /// A terminal event the full channel could not carry is read from
+    /// [`GenState`]'s slot at the tail, so the stream's last event is the
+    /// engine's own end whenever the engine reported one.
     pub async fn next(&mut self) -> Option<GenEvent> {
-        self.events.recv().await
+        if let Some(event) = self.events.recv().await {
+            if matches!(event, GenEvent::Done { .. } | GenEvent::Error(_)) {
+                self.terminal_delivered = true;
+            }
+            return Some(event);
+        }
+        if self.terminal_delivered {
+            return None;
+        }
+        let late = self.state.terminal.get().cloned();
+        if late.is_some() {
+            self.terminal_delivered = true;
+        }
+        late
     }
 
     /// Ask the engine to stop decoding this request.
@@ -272,13 +302,23 @@ impl Producer {
     }
 
     /// Report the end of the request, with why.
+    ///
+    /// The event goes into [`GenState`]'s terminal slot first and into the
+    /// channel as far as it fits: a full channel may drop it there, never
+    /// from the request's end.
     pub fn done(&self, finish_reason: FinishReason) {
-        let _ = self.tx.try_send(GenEvent::Done { finish_reason });
+        let event = GenEvent::Done { finish_reason };
+        let _ = self.state.terminal.set(event.clone());
+        let _ = self.tx.try_send(event);
     }
 
     /// Report that the engine failed the request.
+    ///
+    /// Carried like [`Producer::done`]: the slot first, the channel after.
     pub fn error(&self, error: EngineError) {
-        let _ = self.tx.try_send(GenEvent::Error(error));
+        let event = GenEvent::Error(error);
+        let _ = self.state.terminal.set(event.clone());
+        let _ = self.tx.try_send(event);
     }
 
     /// Whether a cancel was asked for: check between tokens and stop.
@@ -314,6 +354,7 @@ pub fn channel() -> (GenStream, Producer) {
         GenStream {
             events: rx,
             state: Arc::clone(&state),
+            terminal_delivered: false,
         },
         Producer { tx, state },
     )

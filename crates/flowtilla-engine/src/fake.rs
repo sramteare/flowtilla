@@ -747,6 +747,14 @@ impl Backend for FakeBackend {
                         stopped = true;
                         break;
                     }
+                    // The decode step's scheduling point: a producer that never
+                    // awaits hogs the runtime worker and outruns every reader on
+                    // it, so the bounded channel would fill on replies longer
+                    // than its capacity no matter how eager the reader is. The
+                    // real engine decodes between tokens; this yields between
+                    // tokens - which is what lets a test read a reply slower
+                    // than it is produced, and a long reply be read whole.
+                    tokio::task::yield_now().await;
                     let sent = u32::try_from(count).unwrap_or(u32::MAX);
                     if request.max_new > 0 && sent >= request.max_new {
                         capped = true;
