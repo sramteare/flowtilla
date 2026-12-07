@@ -109,3 +109,5 @@ p1-c1,qwen4-35b-a3b,high,gate,~900,21,~45,y,0,0,0,0,0,0,n,"api facade + Setup bu
 p1-c5,qwen3.8-flash-next,high,gate,~400,4,~20,y,0,0,0,0,0,0,n,"tables + generalized test, allow_ancestor flag; 3 plants"
 p2-p0a4,qwen4-35b-a3b,high,interface,~120,5,~15,y,0,0,0,0,0,0,n,"Sampling widened per Python; fake records last_request; plant caught"
 p1-a11,qwen4-35b-a3b,high,bugfix,~120,3,~30,y,0,0,0,0,0,0,n,"refined Claude diagnosis (books vs engines guard), invariant, regression test fails before, 20k clean"
+p2-p0a5,qwen4-35b-a3b,high,interface,~150,6,~20,y,0,0,0,0,0,0,n,"engine_words shared-then-own cited; cwd no placeholders; 2 plants"
+p2-flag,qwen3.8-flash-next,high,interface,~40,3,~10,y,0,0,0,0,0,0,n,"Flag variant; as_whole refuses bool like Python _whole; plant caught"
