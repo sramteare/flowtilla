@@ -615,3 +615,62 @@ fn a_working_directory_that_is_a_file_says_it_is_not_a_directory() {
     assert_eq!(err.kind(), std::io::ErrorKind::NotADirectory, "the kind: {err}");
     assert!(err.to_string().contains("is not a directory"), "the words: {err}");
 }
+
+/// A leader killed from outside must take with it the worker it forked
+/// after the last tree read (the LB4 VRAM leak): the child `sh` forks a
+/// `sleep` and the test kills the leader before any poll has read the tree,
+/// so the worker is in no snapshot and the reparenting at the leader's exit
+/// makes it unreadable; only the group KILL `reap` fires while the zombie
+/// still pins the pgid reaches it.
+#[test]
+fn a_leader_killed_from_outside_takes_its_unrecorded_worker_with_it() {
+    let dir = scratch_dir("reap_group_kill");
+    let member_file = dir.join("member.pid");
+    let req = SpawnRequest::new(
+        vec![
+            "sh".to_string(),
+            "-c".to_string(),
+            format!("sleep 300 & echo $! > {}; wait", member_file.display()),
+        ],
+        dir.join("logs"),
+        "replica-0",
+    );
+    let mut child = spawn(&req).expect("the forking child spawns");
+    let pid = child.pid();
+
+    // No poll and no refresh in between: the member records itself while the
+    // snapshot is still only the (empty) seed `spawn` took at the fork.
+    assert!(
+        wait_until(|| member_file.exists(), Duration::from_secs(10)),
+        "the member records its pid"
+    );
+    let member = read_pid(&member_file);
+    assert!(
+        !child.members().iter().any(|m| m.pid == member),
+        "the member must be in no snapshot - that is the leak case; a seed \
+         read that already caught it would make this test pass even broken: {:?}",
+        child.members()
+    );
+
+    std::process::Command::new("kill")
+        .args(["-9", &pid.to_string()])
+        .status()
+        .expect("kill the leader from outside");
+
+    let mut reaped = false;
+    let poll_deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < poll_deadline {
+        if child.reap().expect("the poll is bounded").is_some() {
+            reaped = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(reaped, "the poll reaps the dead leader");
+    assert!(
+        wait_until(|| gone(member), Duration::from_secs(2)),
+        "the group KILL before the reap ended the worker no snapshot held; \
+         a worker outliving its leader holds the VRAM (the LB4 leak)"
+    );
+    assert!(wait_until(|| gone(pid), Duration::from_secs(5)), "the leader is reaped");
+}

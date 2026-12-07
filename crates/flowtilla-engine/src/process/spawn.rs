@@ -52,7 +52,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use rustix::fd::OwnedFd;
-use rustix::process::Signal;
+use rustix::process::{waitid, Pid, Signal, WaitId, WaitIdOptions};
 
 use crate::process::tree;
 use crate::process::{deadline, logs, signal};
@@ -578,6 +578,20 @@ impl Supervised {
     /// read again, and the workers the ladder and `Drop` signal are the ones
     /// in this snapshot.
     ///
+    /// A leader found dead gets its whole process group `KILL`ed **before**
+    /// the reap: a `waitid` with `EXITED | NOWAIT | NOHANG` reports the exit
+    /// without reaping it, so the zombie leader still pins the pid - and
+    /// with it the group id - and `rung(KILL)` at that moment reaches only
+    /// our group, exactly as while the leader runs. This is wanted because a
+    /// forked worker outliving its leader holds the VRAM, and because the
+    /// kernel reparents a dead leader's children at its exit, not at its
+    /// reap: a worker forked after the last tree read is in no snapshot and
+    /// no later read could find it - only the group signal reaches it. The
+    /// refusals are ignored as `Drop` ignores them; the callers (the stop
+    /// ladder, `Drop`, the `openai_child` owner thread, the liveness poll)
+    /// all get this through the same poll. If the leader has not exited, or
+    /// the `waitid` fails, the poll behaves as the plain `try_wait` it was.
+    ///
     /// # Errors
     /// The waitpid the poll performs fails.
     pub fn reap(&mut self) -> io::Result<Option<ExitStatus>> {
@@ -585,6 +599,21 @@ impl Supervised {
             return Ok(Some(status));
         }
         self.observe();
+        // Has the leader exited without being reaped? `NOWAIT` leaves the
+        // zombie in place so its pid keeps pinning the group id, `NOHANG`
+        // keeps the poll non-blocking.
+        let exited = i32::try_from(self.pid)
+            .ok()
+            .and_then(Pid::from_raw)
+            .is_some_and(|target| {
+                let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
+                matches!(waitid(WaitId::Pid(target), options), Ok(Some(_)))
+            });
+        if exited {
+            // `reaped` is still None, so `rung` treats the group as ours:
+            // the zombie pins the pgid and the KILL reaches only our group.
+            let _ = self.rung(Signal::KILL);
+        }
         let status = self.child.try_wait()?;
         self.reaped = status;
         Ok(status)
