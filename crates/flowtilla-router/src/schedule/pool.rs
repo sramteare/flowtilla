@@ -295,14 +295,15 @@ pub(crate) fn unload_targets(core: &Core, model: ModelId, targeted: Option<Repli
     }
 }
 
-/// The replicas of `model` that a failed load left behind and S1's exception path
-/// ends (P1, S1's `loaded` list): the ones whose engine is up, other than the
-/// replica whose load failed.
+/// The replicas of `model` whose engine is up (P1, S1's exception path's
+/// `loaded` list): the ones a failed load leaves behind and S1's exception
+/// path's graceful ends run on. The replica whose load failed is never among
+/// them: the release that runs ahead of the endings takes its claim back to
+/// Cold or Stuck first.
 #[must_use]
-pub(crate) fn loaded_beside(core: &Core, model: ModelId, failed: ReplicaId) -> Vec<ReplicaId> {
+pub(crate) fn loaded_beside(core: &Core, model: ModelId) -> Vec<ReplicaId> {
     replicas_of(core, model)
         .into_iter()
-        .filter(|replica| *replica != failed)
         .filter(|replica| {
             matches!(
                 core.replicas.get(replica).map(|entry| &entry.state),

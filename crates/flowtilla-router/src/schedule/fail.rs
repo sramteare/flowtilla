@@ -26,6 +26,8 @@ use crate::core::types::{
     Effect, HoldId, HoldState, ModelId, OpId, OpKind, Outcome, PlacementId, ReplicaId, ReplicaState, Reply, SwapPhase,
     TurnId, TurnKind, TurnState,
 };
+use crate::schedule::pool::loaded_beside;
+use crate::schedule::swap::open_unload_of;
 
 /// The swap under way goes to [`SwapPhase::Failing`] when an op of it failed
 /// (S1's exception path, `serve/router.py` L1497-1523). The error is kept so F1
@@ -52,7 +54,10 @@ pub(crate) fn fail_swap(core: &mut Core, target: ReplicaId, error: &Outcome) -> 
     if matches!(swap.phase, SwapPhase::Failing { .. }) {
         return true;
     }
-    swap.phase = SwapPhase::Failing { error: error.clone() };
+    swap.phase = SwapPhase::Failing {
+        error: error.clone(),
+        answered: false,
+    };
     true
 }
 
@@ -248,14 +253,64 @@ pub(crate) fn worker_error(core: &mut Core, head: Option<ModelId>, error: &Outco
     // answers the batch, so the owner's fail half is not run here; a head that is
     // resident and current is left alone (it loaded), and so is its swap's target
     // where it is that same head.
-    if let Some(target) = core.swap.as_ref().map(|swap| swap.target) {
-        let loaded = core.residents.contains(&target) && core.current == Some(target);
-        if !loaded {
-            release(core, target, now, &mut effects);
+    //
+    // The release owes S1's exception path's graceful ends too (round 2's item
+    // (c)): the replicas of the target that loaded are ended, one `Unload` each,
+    // and the swap stays `Failing` until they answer - the fold in
+    // `schedule::cleanup_answered` runs F1's transaction once the last of them
+    // has. Clearing the swap while an ending stands would leave that ending
+    // nobody folds and the loaded replica orphaned.
+    //
+    // A swap `Failing` with an op of its target in flight is a cleanup under
+    // way (a `Failing` swap with nothing in flight is cleared below): its graceful ends stand
+    // and the fold (or, for an ending that overruns, the deadline sweep) owns
+    // it. The error leaves it alone - releasing it again would end the placement
+    // and kill the very replicas those ends are ending, and clearing it would
+    // leave their ops to no fold (the round-2 check's MEDIUM 2) - and the fold
+    // fails the target's batch then, so the head handling below skips a head
+    // that is that target.
+    let mut cleaning = false;
+    let mut folds_later = None;
+    if let Some((target, phase_failing)) = core
+        .swap
+        .as_ref()
+        .map(|swap| (swap.target, matches!(swap.phase, SwapPhase::Failing { .. })))
+    {
+        // A cleanup is under way only while an op of the target stands: a
+        // `Failing` swap with nothing in flight has no fold coming and is
+        // cleared here like any other (the step-in review's HIGH).
+        let failing = phase_failing
+            && core
+                .ops
+                .values()
+                .any(|op| core.replicas.get(&op.target).is_some_and(|entry| entry.model == target));
+        if failing {
+            cleaning = true;
+            folds_later = Some(target);
+        } else {
+            let loaded = core.residents.contains(&target) && core.current == Some(target);
+            if !loaded {
+                release(core, target, now, &mut effects);
+                cleaning = cleanup_opened(core, target, error, now, &mut effects);
+            }
         }
     }
-    core.swap = None;
-    if let Some(head) = head {
+    if !cleaning {
+        core.swap = None;
+    }
+    if let Some(head) = head.filter(|head| folds_later != Some(*head)) {
+        // The head's batch is answered here, once (F5). Where this error just
+        // opened the target's graceful ends, the fold that runs when they answer
+        // must not fail the target's turns again: those are turns that joined
+        // after the error (the round-2 check's MEDIUM 1; the Python's guard,
+        // `serve/router.py` L1416-1440, fails only the batch it handled).
+        if let Some(swap) = core.swap.as_mut() {
+            if swap.target == head {
+                if let SwapPhase::Failing { answered, .. } = &mut swap.phase {
+                    *answered = true;
+                }
+            }
+        }
         choice::end_choice(core, head);
         if let Some(id) = hold_of(core, head) {
             let reason = format!("hold {}: {error}", holder_of(core, head));
@@ -332,14 +387,31 @@ pub(crate) fn fail_load_turns(core: &mut Core, model: ModelId, failure: &Outcome
 ///    `Resident` it is, a claimed target to Cold or - a wake the claim took - to
 ///    Parked with the cache book back and its MiB), and the placement the load
 ///    tried ends (F7);
-/// 2. F1 and F4's tail ([`fail_head`]) - the head's pick ends and its batch is
+/// 2. S1's exception path's graceful ends ([`cleanup_opened`]) - every replica of
+///    the target that is `Resident` gets an `Unload` of its own and the swap goes
+///    `Failing` until they answer. Where any opened, the transaction stops here:
+///    the swap stands `Failing` - the record of the error and the bound on the
+///    cleanup - and `schedule::cleanup_answered`'s fold runs the two steps below
+///    once the last of them has answered, exactly as the S1 exception path does
+///    (`serve/router.py` L1515-1523). This is what the RAM refusal, the VRAM
+///    give-up and the worker error owed too (round 2's items (a)-(c)): without
+///    it a loaded replica was orphaned - `Resident{pid}` while the model stood on
+///    no placement, in no `residents`, with no swap and no op - the engine lived
+///    for ever and the model's next request stayed Queued;
+/// 3. F1 and F4's tail ([`fail_head`]) - the head's pick ends and its batch is
 ///    failed once with the error;
-/// 3. the swap is cleared - only if it is that swap (a stale wait must not clear
+/// 4. the swap is cleared - only if it is that swap (a stale wait must not clear
 ///    another model's swap).
 ///
 /// Rule S1's exception path, `docs/design-rules-scheduling.md` §2; F1 and F4, §4.
 pub(crate) fn fail_end(core: &mut Core, target: ModelId, error: &Outcome, now: Instant, effects: &mut Vec<Effect>) {
     release(core, target, now, effects);
+    if cleanup_opened(core, target, error, now, effects) && core.swap.as_ref().is_some_and(|swap| swap.target == target)
+    {
+        // The graceful ends are under way: the fold runs steps 3 and 4 when the
+        // last of them answers.
+        return;
+    }
     fail_head(core, target, error, effects);
     if core.swap.as_ref().is_some_and(|swap| swap.target == target) {
         core.swap = None;
@@ -450,6 +522,13 @@ fn release_load_claims(core: &mut Core, target: ModelId) {
 /// the processes the failed start brought up - the engine and the encoder that
 /// started before it (R1.2) - are ended.
 ///
+/// A replica whose engine loaded is not among those processes. S1's exception
+/// path ends every replica that loaded with `replica.swap_out()`
+/// (`serve/router.py` L1515-1519) - a graceful ending, which `schedule` opens as
+/// an `Unload` op of its own - and this cleanup kills only what the Python kills:
+/// an engine whose start is stopped where it stands, and one that survived its
+/// ending.
+///
 /// It lives with the failure owner because the owner is the one function every
 /// failure path calls and this module is the one every caller may reach;
 /// [`crate::placements::on_failed_load`] is its face there. An engine that cannot
@@ -481,9 +560,27 @@ pub(crate) fn end_placement(core: &mut Core, model: ModelId) -> Vec<Effect> {
         if let Some(op) = replica_op(&one.state) {
             core.ops.remove(&op);
         }
-        let mut kill: Vec<u32> = replica_pid(&one.state).into_iter().collect();
-        if let Some(tree) = core.pids.get(replica) {
-            kill.extend(tree.iter().copied());
+        // A replica whose engine loaded is not ended here. S1's exception path
+        // ends every replica that loaded with `replica.swap_out()`
+        // (`serve/router.py` L1515-1519) - a graceful ending, never a kill - and
+        // `schedule::cleanup_opened` is that ending's op. Killing it
+        // here would leave the cleanup's own answer, which keeps a replica it
+        // could not end `Resident` and `current` (`serve/router.py`
+        // L1518-1522), standing on a process the router already ended, and the
+        // model's next request would be sent to a dead engine.
+        //
+        // What is killed is what the Python kills: an engine whose start is
+        // stopped where it stands - [`release_load_claims`] above puts one that
+        // was still loading in `Stuck`, as `ProcessEngine` kills a start that
+        // hung so the turn is not held (`serve/engine/process.py` L409-411) -
+        // and one that survived its ending (`ProcessEngine.close`, L2185-2213,
+        // whose `EngineStuck` is the `Stuck` the deadline sweep leaves).
+        let mut kill: Vec<u32> = Vec::new();
+        if !matches!(one.state, ReplicaState::Resident { .. }) {
+            kill.extend(replica_pid(&one.state));
+            if let Some(tree) = core.pids.get(replica) {
+                kill.extend(tree.iter().copied());
+            }
         }
         for pid in kill {
             if !seen.contains(&pid) {
@@ -500,6 +597,65 @@ pub(crate) fn end_placement(core: &mut Core, model: ModelId) -> Vec<Effect> {
     }
     choice::end_choice(core, model);
     effects
+}
+
+/// S1's exception path's graceful ends (P1, `serve/router.py` L1515-1519): every
+/// replica of the failed target whose weights did load gets an `Unload` op of its
+/// own - bounded by its deadline - and the swap goes [`SwapPhase::Failing`], which
+/// is both the record of the error and the bound on the cleanup: the worker makes
+/// no decision while one stands (T13's preamble), and the fold in
+/// `schedule::cleanup_answered` fails the batch once (F1) and clears the swap when
+/// the last of them answers. `true` when at least one ending opened.
+///
+/// A replica whose engine loaded is not among the processes [`end_placement`]
+/// kills: this is the graceful ending S1's exception path opens for it - the
+/// Python's `replica.swap_out()`, never a kill - and the release that ran ahead of
+/// it already took the failed replica's own claim back to where it was.
+///
+/// It lives with the failure owner because the owner is the one function every
+/// failure path calls and this module is the one every caller may reach: the S1
+/// arm of `on_op_done`, the RAM refusal (`swap::refuse_load`), the VRAM give-up
+/// (`vram::give_up`) and the worker error ([`worker_error`]) all owe it.
+/// `schedule::ending_failed` cannot reach the orphan it answers: its target's
+/// replicas there are only the `Loading` loads [`release_load_claims`] releases
+/// back to Cold, or the old's `Unloading` ending [`unending_olds`] puts back to a
+/// model that is resident.
+pub(crate) fn cleanup_opened(
+    core: &mut Core,
+    model: ModelId,
+    error: &Outcome,
+    now: Instant,
+    effects: &mut Vec<Effect>,
+) -> bool {
+    let loaded = loaded_beside(core, model);
+    let mut opened = Vec::new();
+    for replica in &loaded {
+        if let Some(op) = open_unload_of(core, *replica, now) {
+            opened.push((*replica, op));
+        }
+    }
+    let any_opened = !opened.is_empty();
+    for (replica, op) in opened {
+        effects.push(Effect::StartOp {
+            op,
+            replica,
+            kind: OpKind::Unload,
+            credit_mib: 0,
+        });
+    }
+    if any_opened {
+        if let Some(swap) = core.swap.as_mut() {
+            if swap.target == model {
+                // A swap already `Failing` keeps whether its batch was answered.
+                let answered = matches!(swap.phase, SwapPhase::Failing { answered: true, .. });
+                swap.phase = SwapPhase::Failing {
+                    error: error.clone(),
+                    answered,
+                };
+            }
+        }
+    }
+    any_opened
 }
 
 /// R2.4 step 2's answer on a hold's drain and F10's finally on a claimed unload:
