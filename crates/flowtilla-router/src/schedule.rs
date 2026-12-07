@@ -57,8 +57,8 @@ use crate::core::types::{
 use coresident::{load_beside, olds, waiting_before};
 use fail::{fail_batch, fail_head, fail_swap, load_failure, name_of, worker_error};
 use grant::{admit, admit_residents, grant, grant_batch, refused, turn_of, Grant};
-use pool::{is_pool, loaded_beside, unload_targets, unloading as unloading_replicas};
-use swap::{ended_old, load_answered, open_unload_of, restart_load, start_swap};
+use pool::{is_pool, loaded_beside, next_loaded, unload_targets, unloading as unloading_replicas};
+use swap::{ended_old, load_answered, open_ending, open_unload_of, restart_load, start_swap};
 
 /// The message the Python raises for a turn refused during a stop (T2 step 1,
 /// F11): `EngineDied("the server is stopping")`, `serve/router.py` L709-710.
@@ -567,6 +567,28 @@ pub fn on_op_done(core: &mut Core, op: OpId, result: &Result<OpResult, Outcome>,
     // `OpDone` - which is what keeps a swap from being left pointing at a target
     // that is no longer standing (the invariant `SwapTargetUnknown`).
     if let Err(error) = result {
+        // R2.4 steps 2-3: an old of a hold's drain whose ending failed. The old
+        // could not be ended, so it is still on the card it was on - the Python
+        // leaves it resident there - and the hold goes the way a release takes it
+        // with the reason, which is what the reserve's POST answers 409 with.
+        if let Some(id) = drain_failed_by(core, record.target) {
+            let name = core
+                .replicas
+                .get(&record.target)
+                .map_or_else(String::new, |entry| name_of(core, entry.model));
+            let reason = Outcome::EngineStuck {
+                message: format!("{name} could not be ended: {error}"),
+            };
+            // R2.4 step 2: the old could not be ended, so its engine is still up
+            // and goes back to the state that carries nothing, and the op leaves
+            // the table with it - the Python leaves the model resident on the card
+            // it was on (`serve/router.py` L1502-1505), and a second report of an
+            // op the drain has already folded would have nothing to fold.
+            unended(core, op, record.target);
+            let mut effects = Vec::new();
+            crate::holds::drain::fail(core, id, &reason, &mut effects);
+            return effects;
+        }
         // The load path's restart (task 12d's, landed by 5e;
         // `ProcessEngine.restart`, `serve/engine/process.py` L713-740): a start
         // that exited before its READY line is tried again inside `RESTART_TRIES`
@@ -1025,6 +1047,13 @@ fn co_resident(core: &mut Core, head: ModelId, now: Instant, effects: &mut Vec<E
     }
     // T13 step 5c: the head is placed before anything reads its cards (R1.8), and
     // the olds are S5's list - every non-hold resident that conflicts with it.
+    // R2.3: a hold's head is placed by nothing and has nowhere it may not go
+    // (`choice::nowhere` is None for a stand-in that is not in `Core::models`,
+    // and `choice::place` reads the same map), so what decides for it is the
+    // drain (R2.4), which [`crate::holds::drain`] owns.
+    if let Some(id) = crate::holds::drain::hold_of(core, head) {
+        return hold_drain(core, id, now, effects);
+    }
     effects.extend(choice::place(core, head, &waiting_before(core, head)));
     let olds = olds(core, head);
     // T13 step 5d: with no old running the swap starts, and the olds may be
@@ -1052,6 +1081,162 @@ fn head_model(core: &Core) -> Option<ModelId> {
     core.queue
         .front()
         .and_then(|turn| core.turns.get(turn).map(|entry| entry.model))
+}
+
+/// R2.3 / R2.4: the head of the queue is a hold's preload turn, so the drain is
+/// what decides. `true` is "decide again", as [`co_resident`]'s is - a hold that
+/// landed makes the turns behind it admitable (R2.4 step 3).
+///
+/// Rule R2.4, `docs/design-rules-cards-ram.md` §2. The drain is not a
+/// [`Core::swap`]: the invariant `SwapTargetUnknown` refuses a swap whose target
+/// is neither a resident nor loading, and a hold is neither until it lands (R2.1
+/// puts it in `residents` only at `resident`, and it is not in `Core::models` so
+/// it can carry no engine to load). Its olds end through the one owner of an
+/// ending ([`open_ending`], S1 step 5) and its progress is read off the core -
+/// the hold's own state is the record, the olds are recomputed every pass because
+/// an old leaves `residents` as it goes, and an old mid-ending is one whose engine
+/// carries an op.
+fn hold_drain(core: &mut Core, id: HoldId, now: Instant, effects: &mut Vec<Effect>) -> bool {
+    // R2.2 step 6: a reserve that named a pid books and then waits for the
+    // reading, and the reading comes *before* the booking stands - a dead pid
+    // books nothing. A hold whose pid has not been read is therefore not drained
+    // yet: `start_time_ticks` 0 is the "none" of the identity
+    // (`holds::booking`'s unverified stamp), and the reading that confirms it is
+    // what lets the drain start.
+    let parked = core
+        .holds
+        .get(&id)
+        .is_some_and(|hold| hold.pid.is_some_and(|identity| identity.start_time_ticks == 0));
+    if parked {
+        return false;
+    }
+    // R2.3: an engine loading on one of the hold's cards holds the drain back -
+    // landing over it would put a resident on a card that is no longer the
+    // router's (invariant I4), and the Python's worker is one thread, inside
+    // `_swap` while a load runs.
+    let Some(held) = crate::holds::drain::cards(core, id) else {
+        return false;
+    };
+    if crate::holds::drain::loading_on(core, &held) {
+        return false;
+    }
+    // R2.3: `olds` = the residents that conflict with the hold's cards, and no
+    // hold - a hold is not swapped out, it is not an old.
+    let olds = crate::holds::drain::olds(core, id);
+    // R2.3: an old with a running turn holds the drain back, and another queued
+    // model may load beside the residents instead (T13 step 5e); with none, the
+    // pass waits for the reply that ends the old. The worker's inner loop breaks
+    // here, and the commit is below it: a hold behind a running turn is still
+    // `booked` (`test_a_shutdown_releases_the_hold_a_running_turn_left_booked`).
+    if olds
+        .iter()
+        .any(|old| core.running_by.get(old).copied().unwrap_or(0) > 0)
+    {
+        let Some(beside) = load_beside(core) else {
+            return false;
+        };
+        start_swap(core, beside, now, effects);
+        return false;
+    }
+    // R2.3: the worker commits - a `booked` hold becomes `draining`, its turn
+    // taken for the drain (`serve/router.py` L1378-1379, under the lock and
+    // before the drain runs outside it).
+    crate::holds::drain::begin(core, id, effects);
+    // R2.4 step 2's guard, before step 1: an old the hold cannot end fails it at
+    // once, and a hold that will fail ends no parked copy
+    // (`test_a_failing_hold_ends_no_parked_copy`).
+    if let Some(error) = crate::holds::drain::cannot_end(core, id, &olds) {
+        crate::holds::drain::fail(core, id, &error, effects);
+        return true;
+    }
+    // R2.4 step 2: an old whose engine is parked in the books is out without
+    // having ended, and each old leaves `residents` as it goes
+    // (`serve/router.py` L1483-1487). `ended_old` takes the ended ones.
+    for old in &olds {
+        if crate::holds::drain::parked_out(core, *old) {
+            crate::holds::drain::retire(core, *old);
+        }
+    }
+    // R2.4 step 1 (rule R3.6): the parked copies standing on the held cards end
+    // first, each pool replica judged on its OWN cards.
+    crate::holds::drain::end_parked(core, id, now, effects);
+    // R2.4 step 2: the olds end one at a time, each bounded by its op's deadline
+    // - the Core's reading of `DRAIN_FIFO_S`, which `bounds.rs` keeps on the
+    // engine's side - and the pass waits for the answer before the next one. An
+    // old still standing means the drain is not done: either its ending is under
+    // way and the pass waits for it, or it is the next one to open. Landing over
+    // it would make the hold resident while an engine it owes nothing still stands
+    // on its card.
+    let standing = olds
+        .iter()
+        .any(|old| core.residents.contains(old) && next_loaded(core, *old).is_some());
+    if standing {
+        if let Some(old) = next_ending(core, &olds) {
+            open_ending(core, old, now, effects);
+        }
+        return false;
+    }
+    // R2.4 step 3: every old is out, so the hold holds its cards and answers its
+    // reserve; the loop then runs the admission for the turns behind it.
+    crate::holds::drain::land(core, id, effects);
+    true
+}
+
+/// The next old of a hold's drain whose ending is not under way (R2.4 step 2):
+/// still a resident, with an engine up, and none of its engines carrying an op -
+/// S1 step 5 ends one old at a time, so the pass waits for that answer.
+fn next_ending(core: &Core, olds: &[ModelId]) -> Option<ModelId> {
+    olds.iter().copied().find(|old| {
+        core.residents.contains(old) && next_loaded(core, *old).is_some() && !crate::holds::drain::ending(core, *old)
+    })
+}
+
+/// R2.4 step 2's answer on a hold's drain: the old could not be ended, so its
+/// engine is still up and goes back to the state that carries nothing - the
+/// Python leaves the model resident on the card it was on - and the op leaves the
+/// table with it. The shape is S1's exception path's (`cleanup_answered`'s
+/// `still_up` branch): a replica whose ending did not end it is kept counted once,
+/// at the end of `residents`, and made `current`.
+fn unended(core: &mut Core, op: OpId, replica: ReplicaId) {
+    core.ops.remove(&op);
+    let Some(state) = core.replicas.get(&replica).map(|entry| entry.state.clone()) else {
+        return;
+    };
+    let placement = carried_placement_of(&state);
+    let pid = replica_pid(&state).or_else(|| core.pids.get(&replica).and_then(|tree| tree.first().copied()));
+    let generation = replica_generation(&state).unwrap_or_else(|| core.next_generation());
+    if let Some(entry) = core.replicas.get_mut(&replica) {
+        entry.state = ReplicaState::Resident {
+            placement,
+            generation,
+            pid,
+            draining: None,
+            drain_deadline: None,
+        };
+    }
+}
+
+/// R2.4 steps 2-3: the hold whose drain an ending just failed, or `None` where no
+/// drain is under way. The queue's head is the hold's preload turn and the hold is
+/// `draining`, so this drain is the one running (S4: the head alone decides), and
+/// `replica` belongs to one of the residents it is ending.
+///
+/// The Python raises `EngineStuck("{old.model} could not be ended: {e}")` there
+/// (`serve/router.py` L1502-1505) and the failure transaction of step 3 runs on
+/// it; a hold already released or reaped while the drain ran answers `None` here,
+/// because its turn is out of the queue and the olds stay out.
+fn drain_failed_by(core: &Core, replica: ReplicaId) -> Option<HoldId> {
+    let head = head_model(core)?;
+    let id = crate::holds::drain::hold_of(core, head)?;
+    let draining = core
+        .holds
+        .get(&id)
+        .is_some_and(|hold| hold.state == HoldState::Draining);
+    if !draining {
+        return None;
+    }
+    let model = core.replicas.get(&replica).map(|entry| entry.model)?;
+    crate::holds::drain::olds(core, id).contains(&model).then_some(id)
 }
 
 /// The core's `Tick` half of the schedule (design.md §8, M6): a queued turn

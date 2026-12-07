@@ -465,7 +465,11 @@ fn stuck_models(core: &Core, wanted: &BTreeSet<Card>) -> Vec<String> {
 /// True where the engine cannot be ended on a card the hold needs (R2.2 step
 /// 9, `_cannot_end` `serve/router.py` L1182-1190): the state that says the
 /// engine survived every means of ending it.
-fn replica_cannot_end(replica: &Replica) -> bool {
+///
+/// One source for both readers of the question: the reserve's `stuck` scan and
+/// the drain's guard (R2.4 step 2), so a model that cannot be ended is refused
+/// the same way wherever it is met.
+pub(crate) fn replica_cannot_end(replica: &Replica) -> bool {
     matches!(replica.state, ReplicaState::Stuck { .. })
 }
 

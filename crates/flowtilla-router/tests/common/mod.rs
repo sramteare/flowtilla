@@ -1,10 +1,19 @@
 //! Helpers shared by the `flowtilla-router` Core-level tests.
 
 // Each test binary gets its own copy of this module and uses a part of it.
-#![allow(dead_code)]
+// `cards` wraps a `BTreeSet` in the `Cards` option S6 reads, as the hold tests'
+// own copies of it do; the rest of the fixtures are read by one binary each.
+#![allow(dead_code, clippy::unnecessary_wraps)]
 
-use flowtilla_router::core::state::{Core, Model, Replica};
-use flowtilla_router::core::types::{Cards, ModelId, Need, PlacementId, ReplicaId, ReplicaState};
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use flowtilla_router::core::state::{Config, Core, Model, Placement, Replica};
+use flowtilla_router::core::types::{
+    Card, CardRow, Cards, Effect, Event, HoldId, ModelId, Need, OpKind, PlacementId, Release, ReplicaId, ReplicaState,
+    Reply, Reserve, ReserveAnswer, TurnId, TurnState, Views,
+};
+use flowtilla_router::driver::Driver;
 
 /// A replica of `model` with nothing running on it (T12, P1): the state a
 /// registered model that has not loaded starts in, with the cards it may load
@@ -38,3 +47,279 @@ pub fn registered_model(
         .insert(model, Model::new(name.to_string(), replicas, placements));
     model
 }
+
+// ------------------------------------------------- the holds fixtures (R2.x) ----
+//
+// The card-hold tests (9a-9d, 9b) stand the same books up over and over: a
+// co-resident driver, a resident model, a placed model, a parked one, a reserve
+// and a release, and the three readings the effects and the core are asked
+// for. They live here so `holds_booking.rs`, `holds_review.rs` and
+// `holds_drain.rs` do not each carry a copy (the task's rule: shared helpers in
+// `tests/common/mod.rs`).
+
+/// A driver over a co-resident core (R2.2 step 5 needs it on).
+pub fn driver_co() -> Driver {
+    Driver::new(Config {
+        co_resident: true,
+        ..Config::default()
+    })
+}
+
+/// A co-resident driver with the model cache on, as `CardHoldParked`'s
+/// `set_cache(10_000, 0)`.
+pub fn driver_cache() -> Driver {
+    Driver::new(Config {
+        co_resident: true,
+        cache_mib: 10_000,
+        ..Config::default()
+    })
+}
+
+/// The Python's `cards([c, ..])`: the cards of a replica or placement.
+pub fn cards(list: &[Card]) -> Cards {
+    Some(BTreeSet::from_iter(list.iter().copied()))
+}
+
+/// A model resident on `cards` with one engine (T12): what a finished load
+/// leaves behind, so a reserve can be booked beside it.
+pub fn resident(driver: &mut Driver, name: &str, cards: Cards) -> (ModelId, ReplicaId) {
+    let model = driver.core().next_model();
+    let replica = driver.core().next_replica();
+    let generation = driver.core().next_generation();
+    driver.core_mut().replicas.insert(
+        replica,
+        Replica {
+            model,
+            state: ReplicaState::Resident {
+                placement: None,
+                generation,
+                // two engines may not claim one pid (invariant): one per replica.
+                pid: Some(u32::try_from(replica.0).expect("a small pid").saturating_add(1000)),
+                draining: None,
+                drain_deadline: None,
+            },
+            ram_need: Need::Unmeasured,
+            size_bytes: None,
+            cards,
+        },
+    );
+    driver
+        .core_mut()
+        .models
+        .insert(model, Model::new(name.to_string(), vec![replica], Vec::new()));
+    driver.core_mut().residents.push(model);
+    driver.core_mut().current = Some(model);
+    (model, replica)
+}
+
+/// A model registered with one engine and the named placements (R1.7): the
+/// Python's `self.placed(name, cards)`.
+pub fn placed(driver: &mut Driver, name: &str, card_sets: &[&[Card]]) -> (ModelId, ReplicaId, Vec<PlacementId>) {
+    let model = driver.core().next_model();
+    let mut placements = Vec::new();
+    for cards in card_sets {
+        let placement = driver.core().next_placement();
+        driver.core_mut().placements.insert(
+            placement,
+            Placement {
+                group: 0,
+                cards: Some(cards.iter().copied().collect()),
+                gpu_mode: None,
+            },
+        );
+        placements.push(placement);
+    }
+    let replica = cold_replica(
+        driver.core_mut(),
+        model,
+        card_sets.first().map(|cards| cards.iter().copied().collect()),
+    );
+    registered_model(driver.core_mut(), name, model, vec![replica], placements.clone());
+    (model, replica, placements)
+}
+
+/// A model parked on `card` with a second placement free on the other cards (the
+/// Python's parkable `D` after `A` took its card): a `Parked` engine, its book in
+/// the cache, and `card` its active placement.
+pub fn parked_model(
+    driver: &mut Driver,
+    name: &str,
+    card: Card,
+    held_mib: u64,
+    other: &[Card],
+) -> (ModelId, ReplicaId, [PlacementId; 2]) {
+    let model = driver.core().next_model();
+    let held = driver.core().next_placement();
+    let free = driver.core().next_placement();
+    driver.core_mut().placements.insert(
+        held,
+        Placement {
+            group: 0,
+            cards: Some(BTreeSet::from([card])),
+            gpu_mode: None,
+        },
+    );
+    driver.core_mut().placements.insert(
+        free,
+        Placement {
+            group: 0,
+            cards: Some(other.iter().copied().collect()),
+            gpu_mode: None,
+        },
+    );
+    let generation = driver.core().next_generation();
+    let replica = driver.core().next_replica();
+    driver.core_mut().replicas.insert(
+        replica,
+        Replica {
+            model,
+            state: ReplicaState::Parked {
+                placement: Some(held),
+                generation,
+                held_mib,
+            },
+            ram_need: Need::Unmeasured,
+            size_bytes: None,
+            cards: Some(BTreeSet::from([card])),
+        },
+    );
+    let mut entry = Model::new(name.to_string(), vec![replica], vec![held, free]);
+    entry.active = Some(held);
+    driver.core_mut().models.insert(model, entry);
+    driver.core_mut().cache.entries.push((replica, held_mib));
+    (model, replica, [held, free])
+}
+
+/// A pool of one `Service` per card, sharing its state (the Python's
+/// `CardHoldReview::pool`): `primary` on `cards[0]` and one replica per card
+/// The state of `replica`'s engine, set by hand: a `ReplicaState::Stuck` one is
+/// the Core-level engine that cannot be ended (the Python's `NoUnload`).
+pub fn engine_state(driver: &mut Driver, replica: ReplicaId, state: ReplicaState) {
+    driver.core_mut().replicas.get_mut(&replica).expect("the engine").state = state;
+}
+
+/// A POST /v1/cards reserve (R2.2): the event the handler sends, with the turn
+/// id it took from the core's counter.
+pub fn reserve(driver: &mut Driver, cards: &[Card], holder: &str, pid: Option<u32>) -> Vec<Effect> {
+    let turn = driver.core().next_turn();
+    driver.step(Event::Reserve(Reserve {
+        cards: cards.to_vec(),
+        holder: holder.to_string(),
+        pid,
+        turn,
+    }))
+}
+
+/// A POST /v1/cards release (R2.6).
+pub fn release(driver: &mut Driver, cards: &[Card], holder: Option<&str>) -> Vec<Effect> {
+    driver.step(Event::Release(Release {
+        cards: cards.to_vec(),
+        holder: holder.map(str::to_string),
+    }))
+}
+
+/// A `GET /v1/cards` (R2.9).
+pub fn cards_view(driver: &mut Driver) -> Vec<CardRow> {
+    let effects = driver.step(Event::Views(Views::Cards));
+    effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Reply(Reply::Cards(rows)) => Some(rows.clone()),
+            Effect::Reply(_)
+            | Effect::StartOp { .. }
+            | Effect::Kill { .. }
+            | Effect::PersistRamNeeds
+            | Effect::ReadRam
+            | Effect::Log { .. } => None,
+        })
+        .expect("the GET answers its rows")
+}
+
+/// The request ended and the engine released it (T11): the running turn goes.
+pub fn end_turn(driver: &mut Driver, turn: TurnId) {
+    let (replica, generation) = match &driver.core().turns.get(&turn).expect("the turn").state {
+        TurnState::Running { replica, generation } => (*replica, *generation),
+        TurnState::Queued { .. } | TurnState::Failed | TurnState::Left => panic!("turn {turn:?} is not running"),
+    };
+    driver.step(Event::RequestEnded {
+        turn,
+        replica,
+        generation,
+    });
+}
+
+/// The `Reply::Reserved`s an effect list carries, in order (R2.5).
+pub fn reserved(effects: &[Effect]) -> Vec<(HoldId, ReserveAnswer)> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Reply(Reply::Reserved { hold, answer }) => Some((*hold, answer.clone())),
+            Effect::Reply(_)
+            | Effect::StartOp { .. }
+            | Effect::Kill { .. }
+            | Effect::PersistRamNeeds
+            | Effect::ReadRam
+            | Effect::Log { .. } => None,
+        })
+        .collect()
+}
+
+/// The engine operations an effect list starts, in order (nothing was drained
+/// when it is empty): the Python's `("start", name)` / `("end", name)` events,
+/// which is what its `order()` and `events` read.
+pub fn started_ops(effects: &[Effect]) -> Vec<(ReplicaId, OpKind)> {
+    effects.iter().filter_map(started_op).collect()
+}
+
+/// One effect as a started engine operation, or `None` for the other five.
+fn started_op(effect: &Effect) -> Option<(ReplicaId, OpKind)> {
+    match effect {
+        Effect::StartOp { replica, kind, .. } => Some((*replica, *kind)),
+        Effect::Reply(_) | Effect::Kill { .. } | Effect::PersistRamNeeds | Effect::ReadRam | Effect::Log { .. } => None,
+    }
+}
+
+/// Every effect the driver has logged so far, as started engine operations.
+pub fn all_started(driver: &Driver) -> Vec<(ReplicaId, OpKind)> {
+    started_ops(driver.effects())
+}
+
+/// Every log line, joined (the Python's `self.out.getvalue()`).
+pub fn logs(effects: &[Effect]) -> String {
+    effects.iter().filter_map(log_line).collect::<Vec<_>>().join("\n")
+}
+
+/// One effect as a log line, or `None` for the other five.
+fn log_line(effect: &Effect) -> Option<&str> {
+    match effect {
+        Effect::Log { line } => Some(line),
+        Effect::Reply(_) | Effect::StartOp { .. } | Effect::Kill { .. } | Effect::PersistRamNeeds | Effect::ReadRam => {
+            None
+        }
+    }
+}
+
+/// The id of the (one) hold standing for `card`, when one does.
+pub fn hold_on_card(driver: &Driver, card: Card) -> HoldId {
+    *driver
+        .core()
+        .holds
+        .iter()
+        .find(|(_, hold)| hold.cards.contains(&card))
+        .expect("the card is held")
+        .0
+}
+
+/// The holder standing for `card` on the hold records, as the GET would show
+/// it (R2.9's `reserved_by` read from `Core::holds`).
+pub fn reserved_by(driver: &Driver, card: Card) -> Option<String> {
+    driver
+        .core()
+        .holds
+        .values()
+        .find(|hold| hold.cards.contains(&card))
+        .map(|hold| hold.holder.clone())
+}
+
+/// The answer window of R2.5 as a clock jump.
+pub const WINDOW: Duration = flowtilla_router::bounds::HOLD_ANSWER_S;

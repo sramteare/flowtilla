@@ -67,6 +67,16 @@ pub fn evict(core: &mut Core, replica: ReplicaId, why: &str, now: Instant, effec
 /// this one left it - leaves with it and the replica stops claiming its cards. An
 /// ending that failed is logged and never raised (L1575-1577): the copy is out of
 /// the books either way, and the engine is the actor's to kill.
+///
+/// R3.7's seam, and why the pick ends here: `place()` ends a parked copy standing
+/// on a card the router may not use and places the model again (`_pick`, so the
+/// copy never wakes onto the held card), and the drain's step 1 (R2.4, R3.6) ends
+/// the copies on a holder's cards. Either way the model is left with a pick naming
+/// a placement nothing of it stands on and no turn of its own behind it - the
+/// invariant `ChoiceWithoutWork` (I5). Re-running the placement would not help:
+/// the pick it re-makes is the same standing pick. So the pick ends with the copy
+/// that stood on it (R1.9: "the next pick chooses again"), and the model is placed
+/// again by the `_pick` of its next turn, which is what R3.7 asks of it.
 pub(crate) fn answered(
     core: &mut Core,
     op: OpId,
@@ -79,10 +89,14 @@ pub(crate) fn answered(
         return;
     };
     let replica = record.target;
+    let model = core.replicas.get(&replica).map(|entry| entry.model);
     core.ops.remove(&op);
     core.cache.take(&replica);
     if let Some(entry) = core.replicas.get_mut(&replica) {
         entry.state = ReplicaState::Cold;
+    }
+    if let Some(model) = model {
+        choice::end_choice(core, model);
     }
     match result {
         Ok(OpResult::Done | OpResult::NotLoaded | OpResult::Already) => {}

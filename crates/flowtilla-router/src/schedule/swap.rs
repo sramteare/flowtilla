@@ -259,7 +259,13 @@ fn next_old(core: &Core) -> Option<ModelId> {
 /// op table with its deadline and the record's own op follows it. A sleeping
 /// engine is ended without a wake, so the state that carries it is the same one
 /// a resident's is ([`opening_state`]).
-fn open_ending(core: &mut Core, old: ModelId, now: Instant, effects: &mut Vec<Effect>) {
+///
+/// The `pub(crate)` is a hold's drain (R2.4 step 2): a drain is not a
+/// [`Swap`][crate::core::types::Swap] - the invariant `SwapTargetUnknown` refuses
+/// a target that is neither resident nor loading, and a hold is neither until it
+/// lands - so [`super`]'s worker pass opens the olds' endings here, the one owner
+/// of them, and folds the answers itself.
+pub(crate) fn open_ending(core: &mut Core, old: ModelId, now: Instant, effects: &mut Vec<Effect>) {
     // P1 / S1 step 5: a pool's old ends one replica at a time, in pool order, so
     // the next one whose engine is still up is the one this ending runs on.
     let Some(replica) = pool::next_loaded(core, old) else {
