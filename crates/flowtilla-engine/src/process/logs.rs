@@ -115,21 +115,24 @@ pub fn rotate_if_over(path: &Path, max_bytes: u64) -> io::Result<bool> {
 
 /// The running cap of a log a running child holds (plan §6 P1: "capped while
 /// running"): shifts the old copies, copies `path` to `path.1` and truncates
-/// `path`, answering whether it rotated. A missing file is size 0 and never
-/// rotates.
+/// `path` to zero, answering whether it rotated. A missing file is size 0 and
+/// never rotates.
 ///
 /// The spawn hands the child the log's descriptor opened append
 /// (`process.py` L338, L352-354), so this is copy-then-truncate rather than
 /// the rename of [`rotate`]: the descriptor keeps pointing at a file that
-/// still exists, and because it is opened append the child's next write
-/// lands at the end of whatever is left (review B3). The cap therefore caps:
-/// the copy is bounded by `max_bytes` plus whatever the child wrote while the
-/// copy ran, and `name.log` is there for the death note.
+/// still exists, and because it is opened append the child's next write lands
+/// at 0 and the log starts over (review B3). The cap therefore caps: `name.log`
+/// is back under `max_bytes` after the rotation and it is there for the death
+/// note.
 ///
-/// The trade is the one `logrotate`'s `copytruncate` makes: bytes the child
-/// writes between the copy and the truncate are lost. The truncate is to the
-/// length that was copied and not to zero, so anything appended while the
-/// copy was running is kept.
+/// The trade is the one `logrotate`'s `copytruncate` makes, and it is a real
+/// one: the truncate is to **zero**, so a byte the child writes between the
+/// copy and the truncate is lost. Truncating to the length copied instead
+/// would keep exactly the bytes the copy just took, so `name.log` would never
+/// shrink - the cap would free nothing and every rotation would duplicate the
+/// whole file (review R1). Losing a line at the cap is the cheaper of the
+/// two.
 ///
 /// # Errors
 /// The log's size cannot be read, a copy is refused, or the log cannot be
@@ -148,9 +151,12 @@ pub fn rotate_running(path: &Path, max_bytes: u64) -> io::Result<bool> {
             Err(e) => return Err(e),
         }
     }
-    let copied = copy_file(path, &copy_path(path, 1))?;
-    // Truncate to what was copied: a byte appended while the copy ran stays.
-    fs::OpenOptions::new().write(true).open(path)?.set_len(copied)?;
+    copy_file(path, &copy_path(path, 1))?;
+    // Truncate to zero, not to the length copied: those bytes are the ones
+    // just copied, so keeping them leaves `name.log` the size it was and the
+    // cap frees nothing (review R1). The child writes with O_APPEND, so its
+    // next write lands at 0.
+    fs::OpenOptions::new().write(true).open(path)?.set_len(0)?;
     Ok(true)
 }
 

@@ -400,6 +400,77 @@ fn a_dropped_handle_ends_the_child_it_owns() {
     assert_eq!(tree, vec![pid], "the child left no descendants: {tree:?}");
 }
 
+/// Review R4, the VRAM leak: a handle whose leader is already reaped is not
+/// done with. `fork_crash.sh` leaves a worker running behind its leader, and
+/// once the leader is reaped the worker reparents - the tree cannot be read
+/// again - so the snapshot is the only record of it. `Drop` used to answer
+/// nothing once the leader was reaped, and the worker kept the card while the
+/// router believed the replica was gone.
+#[test]
+fn a_dropped_handle_ends_the_workers_of_a_reaped_leader() {
+    let dir = scratch_dir("spawn_dropped_worker");
+    let pid_file = dir.join("worker.pid");
+    let ready = dir.join("worker.ready");
+    let req = SpawnRequest::new(
+        vec![
+            script("fork_crash.sh").to_string_lossy().into_owned(),
+            pid_file.to_string_lossy().into_owned(),
+            ready.to_string_lossy().into_owned(),
+            "3".to_string(),
+        ],
+        dir.join("logs"),
+        "replica-0",
+    );
+    let mut child = spawn(&req).expect("the forking child spawns");
+    let pid = child.pid();
+
+    assert!(
+        wait_until(|| ready.exists(), Duration::from_secs(10)),
+        "the worker is up"
+    );
+    let worker = read_pid(&pid_file);
+
+    // The snapshot is taken while the leader is still the worker's parent:
+    // once the leader is reaped the worker reparents and the tree is gone.
+    assert!(
+        child.reap().expect("the poll is bounded").is_none(),
+        "the leader is still holding"
+    );
+    assert!(
+        child
+            .wait_bounded(Duration::from_secs(20))
+            .expect("the wait is bounded")
+            .is_some(),
+        "the leader ends while the worker lives"
+    );
+    assert!(
+        !gone(worker),
+        "the worker outlives its leader: that is the leak this test is about"
+    );
+
+    // The handle goes away with no stop ladder and no caller left to end it.
+    drop(child);
+
+    assert!(
+        wait_until(|| gone(worker), Duration::from_secs(10)),
+        "the handle's Drop ends the worker of a reaped leader, or the VRAM is \
+         held by a process the router no longer knows about (review R4)"
+    );
+    assert!(wait_until(|| gone(pid), Duration::from_secs(10)), "the child is gone");
+
+    let tree = read_tree(pid).expect("the tree reads");
+    assert_eq!(tree, vec![pid], "no descendant survived: {tree:?}");
+}
+
+/// The pid file a forking child writes: the worker's pid, trimmed.
+fn read_pid(path: &Path) -> u32 {
+    fs::read_to_string(path)
+        .unwrap_or_else(|e| panic!("the pid file {} reads: {e}", path.display()))
+        .trim()
+        .parse()
+        .unwrap_or_else(|e| panic!("the pid file holds a pid: {e}"))
+}
+
 /// `setpriv` is resolved once, against the PATH the child is spawned with, and
 /// to an absolute path (review B13): the check and the exec read one PATH, so
 /// a request whose `env` sets a PATH without `setpriv` falls back to the bare

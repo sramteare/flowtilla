@@ -363,6 +363,84 @@ fn a_worker_outside_the_group_is_ended_and_an_empty_group_is_not_an_error() {
     assert_eq!(tree, vec![pid], "no descendant survived: {tree:?}");
 }
 
+/// Review R3, the wrong kill: a pid and a process group id are numbers the
+/// kernel hands out again, and `reap()` - the liveness poll - reaps the
+/// leader early. Here the leader is reaped *before* the ladder runs and a
+/// worker of the old group is still alive. The ladder must end that worker
+/// through the pid its recorded start time verifies, answer the leader's own
+/// status, and treat the group as the engine's only because a verified member
+/// still carries it.
+///
+/// The other half - a member whose start time no longer matches is never
+/// signalled - is `a_member_whose_start_time_no_longer_matches_is_never_signalled`
+/// in `process_p1_tree.rs`: real pid reuse cannot be forced from a test, so
+/// the mismatch is recorded there instead.
+#[test]
+fn a_leader_reaped_before_the_ladder_still_loses_its_worker() {
+    let dir = scratch_dir("stop_reaped_leader");
+    let pid_file = dir.join("worker.pid");
+    let ready = dir.join("worker.ready");
+    let req = SpawnRequest::new(
+        vec![
+            script("fork_crash.sh").to_string_lossy().into_owned(),
+            pid_file.to_string_lossy().into_owned(),
+            ready.to_string_lossy().into_owned(),
+            "3".to_string(),
+        ],
+        dir.join("logs"),
+        "replica-0",
+    );
+    let mut child = spawn(&req).expect("the forking child spawns");
+    let pid = child.pid();
+
+    assert!(
+        wait_until(|| ready.exists(), Duration::from_secs(10)),
+        "the worker is up"
+    );
+    let worker = read_pid(&pid_file);
+    let tree = read_tree(pid).expect("the tree reads");
+    assert!(
+        tree.contains(&worker),
+        "the worker is in the tree while the leader is its parent: {tree:?}"
+    );
+
+    // The leader is reaped before the ladder runs: from here on its pid and
+    // its group id are numbers the kernel may hand to a stranger, and the
+    // worker has reparented so the tree cannot be read again.
+    assert!(
+        child.reap().expect("the poll is bounded").is_none(),
+        "the leader is still holding, so the tree was read while it was the \
+         worker's parent"
+    );
+    assert!(
+        child
+            .wait_bounded(Duration::from_secs(20))
+            .expect("the wait is bounded")
+            .is_some(),
+        "the leader ends while the worker lives"
+    );
+
+    let bounds = StopBounds {
+        quit: None,
+        term: Duration::from_secs(2),
+        kill: Duration::from_secs(5),
+    };
+    let outcome = stop(&mut child, &bounds).expect("the stop ladder runs");
+    assert!(
+        matches!(outcome, StopOutcome::Exited { .. }),
+        "the leader's own status is the replica's: {outcome:?}"
+    );
+    assert!(
+        wait_until(|| gone(worker), Duration::from_secs(10)),
+        "the worker of the old group is ended through its verified pid, or it \
+         keeps the card forever (review R3)"
+    );
+    assert!(wait_until(|| gone(pid), Duration::from_secs(10)), "the child is gone");
+
+    let tree = read_tree(pid).expect("the tree reads");
+    assert_eq!(tree, vec![pid], "no descendant survived: {tree:?}");
+}
+
 /// The pid file a forking child writes: the worker's pid, trimmed.
 fn read_pid(path: &Path) -> u32 {
     fs::read_to_string(path)

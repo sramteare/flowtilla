@@ -20,7 +20,9 @@ use std::time::Duration;
 
 use flowtilla_engine::process::spawn::{spawn, SpawnRequest};
 use flowtilla_engine::process::stop::{stop, StopBounds, StopOutcome};
-use flowtilla_engine::process::tree::{descendants_in, parse_children, parse_stat, read_tree};
+use flowtilla_engine::process::tree::{
+    descendants_in, identity, parse_children, parse_identity, parse_stat, read_tree, Member,
+};
 
 /// The scratch root: `logs/tmp/process_p1` (the task rule: no /tmp, no
 /// /dev/null; `logs/` is git-ignored).
@@ -160,6 +162,72 @@ fn the_forked_grandchild_is_in_the_tree_and_dies_with_the_group() {
     // read holds the root and nothing else.
     let tree = read_tree(pid).expect("the tree reads");
     assert_eq!(tree, vec![pid], "no descendant survived: {tree:?}");
+}
+
+/// `(starttime, pgid)` from a `/proc/<pid>/stat` line: field 5 is the process
+/// group id and field 22 the start time in clock ticks since boot
+/// (`man 5 proc`). The comm may hold spaces and parentheses, so the last `)`
+/// anchors; after it the state is the first field, so the pgid is the third
+/// and the start time the twentieth. Every number between is distinct, so a
+/// field read from the wrong offset cannot pass.
+#[test]
+fn parse_identity_reads_the_group_and_the_start_time() {
+    let line = "4242 (com with ) parens) S 1 4242 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 987654";
+    assert_eq!(parse_identity(line), Some((987_654, 4242)));
+    // The same line the kernel writes for a live process, read the same way.
+    let pid = std::process::id();
+    let real = fs::read_to_string(format!("/proc/{pid}/stat")).expect("this process has a stat");
+    assert_eq!(parse_identity(&real), identity(pid), "one reader, one answer");
+    assert_eq!(parse_identity("no parens here 1 2"), None);
+}
+
+/// Review R3, the wrong kill: a pid and a process group id are numbers the
+/// kernel hands out again. A member the snapshot recorded with a start time
+/// that no longer matches names a stranger wearing the engine's number, and
+/// the supervisor must neither signal it nor count it as the engine's - and
+/// must not treat its group as the engine's either.
+///
+/// Real pid reuse cannot be forced from a test, so the mismatch is recorded
+/// instead: this process's own live pid, with a start time one tick off.
+#[test]
+fn a_member_whose_start_time_no_longer_matches_is_never_signalled() {
+    let pid = std::process::id();
+    let (starttime, group) = identity(pid).expect("this process has a stat line");
+
+    let mine = Member {
+        pid,
+        starttime,
+        pgid: group,
+    };
+    assert!(mine.still_there(), "the pid is the process the snapshot recorded");
+    assert!(mine.still_in(group), "and it still carries its group");
+
+    // One tick off is a different process wearing the same number.
+    let stranger = Member {
+        pid,
+        starttime: starttime + 1,
+        pgid: group,
+    };
+    assert!(
+        !stranger.still_there(),
+        "a recycled pid is not the engine's, so no signal goes to it (review R3)"
+    );
+    assert!(
+        !stranger.still_in(group),
+        "and a stranger is no reason to signal -pgid either"
+    );
+
+    // A member whose recorded group is not the engine's is not a reason
+    // either.
+    let elsewhere = Member {
+        pid,
+        starttime,
+        pgid: group + 1,
+    };
+    assert!(
+        !elsewhere.still_in(group),
+        "a member that was never in the group does not make it ours"
+    );
 }
 
 /// A process that is gone has no children: the tree of a reaped pid is the

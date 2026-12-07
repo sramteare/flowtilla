@@ -18,6 +18,8 @@ TEST=the_running_cap_caps_a_log_the_child_holds_open
 TMP="$ROOT/logs/tmp/p1"
 BAK="$TMP/plant_log_cap.rs.bak"
 mkdir -p "$TMP"
+MARK="$TMP/plant_log_cap.mark"
+: >"$MARK"
 
 if [ ! -f "$TARGET" ]; then
   echo "PLANT FAILED: $TARGET is missing"
@@ -29,8 +31,8 @@ cp "$TARGET" "$BAK" || exit 2
 
 # The plant: the truncate becomes a rename of the live log over the copy, so
 # the child's descriptor follows `name.log.1` and `name.log` disappears.
-sed -i 's|^    fs::OpenOptions::new().*set_len(copied)?;$|    let _ = (copied, fs::rename(path, \&copy_path(path, 1)));|' "$TARGET"
-if grep -q "set_len(copied)" "$TARGET" || ! grep -q "fs::rename(path, &copy_path(path, 1))" "$TARGET"; then
+sed -i 's|^    fs::OpenOptions::new().*set_len(0)?;$|    let _ = fs::rename(path, \&copy_path(path, 1));|' "$TARGET"
+if grep -q "set_len(0)" "$TARGET" || ! grep -q "fs::rename(path, &copy_path(path, 1))" "$TARGET"; then
   echo "PLANT FAILED: the mutation did not apply to logs.rs"
   cp "$BAK" "$TARGET"
   exit 2
@@ -58,15 +60,11 @@ else
   tail -n 5 "$TMP/plant_log_cap.log"
 fi
 
-# End the orphan the plant leaves: the chatty child, whose test stopped before
-# it could stop it (the handle's Drop ends it, but the machine stays clean).
-pkill -f "tests/process_p1/chatty" 2>/dev/null
-sleep 1
-leftover="$(pgrep -f "tests/process_p1/chatty" 2>/dev/null || true)"
-if [ -n "$leftover" ]; then
-  echo "WARNING: chatty children remain: $leftover"
-  plant_ok=0
-fi
+# End the children the cancelled run orphaned, by recorded pid: a
+# failing test cancels the rest of the run, and a worker the script
+# `exec`'d into leaves no command line to recognise. The sweeper kills
+# by pid and answers 1 when something is left.
+bash "$HERE/sweep_children.sh" "$MARK" || plant_ok=0
 
 # Restore, byte for byte.
 cp "$BAK" "$TARGET" || exit 2

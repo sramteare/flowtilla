@@ -51,13 +51,21 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use rustix::fd::OwnedFd;
 use rustix::process::Signal;
 
-use crate::process::{logs, signal};
+use crate::process::tree;
+use crate::process::{deadline, logs, signal};
 
 /// How long a bounded wait checks the child between polls: every wait has a
 /// bound (plan §7.5), and a poll every 25 ms keeps them without a thread.
 const WAIT_POLL: Duration = Duration::from_millis(25);
+
+/// How often the pid snapshot is refreshed while the leader runs (review
+/// R3, R4). [`Supervised::reap`] is the liveness poll and runs every
+/// [`WAIT_POLL`]; a tree read every poll would be a /proc walk every 25 ms,
+/// and a snapshot that is stale misses a worker forked a moment ago.
+const TREE_REFRESH: Duration = Duration::from_millis(250);
 
 /// How long the QUIT rung's write may block before the ladder gives up on it
 /// and falls to TERM (review B6).
@@ -313,6 +321,17 @@ pub fn spawn(req: &SpawnRequest) -> io::Result<Supervised> {
     let mut child = spawn_on_anchor(command)?;
     let pid = child.id();
     let stdin = child.stdin.take();
+    // The descriptor pinned to the leader, opened while it is certainly alive
+    // (review R3): from here on the ladder can signal the leader without
+    // trusting its number. A kernel that refuses `pidfd_open` leaves it
+    // `None`, and the ladder then signals the leader by pid only while it is
+    // unreaped.
+    let leader = signal::open(pid).ok();
+    // The pid tree as it stands now, the seed of the snapshot the ladder and
+    // [`Drop`](Supervised::drop) signal (review R3, R4). The engine forks its
+    // workers a moment after it starts, so [`Supervised::refresh_tree`] and
+    // the throttled [`Supervised::observe`] fill this in.
+    let members = tree::read_members(pid).unwrap_or_default();
     Ok(Supervised {
         pid,
         child,
@@ -320,6 +339,9 @@ pub fn spawn(req: &SpawnRequest) -> io::Result<Supervised> {
         log_path,
         warnings,
         reaped: None,
+        leader,
+        members,
+        observed: None,
     })
 }
 
@@ -388,6 +410,12 @@ fn spawn_on_anchor(command: Command) -> io::Result<Child> {
 /// running: [`Drop`](Supervised::drop) ends its group and reaps it (review
 /// B7), the Python's lifeline plus `close()` in a `finally` covering the
 /// same paths.
+///
+/// The handle also carries what makes that cleanup safe to run late (review
+/// R3, R4): a pidfd pinned to the leader, and the pid tree as last seen while
+/// the leader was alive, each member with the start time that proves its pid.
+/// Once the leader is reaped its workers reparent, the tree cannot be read
+/// again, and the leader's pid and group id may belong to a stranger.
 #[derive(Debug)]
 pub struct Supervised {
     pid: u32,
@@ -396,11 +424,24 @@ pub struct Supervised {
     log_path: PathBuf,
     warnings: Vec<String>,
     reaped: Option<ExitStatus>,
+    /// The descriptor pinned to the leader at spawn, when the kernel gave one
+    /// (review R3).
+    leader: Option<OwnedFd>,
+    /// The pid tree as last seen, each member with the start time that proves
+    /// its pid (review R3).
+    members: Vec<tree::Member>,
+    /// When the tree was last read, for the throttle of [`Supervised::observe`].
+    observed: Option<Instant>,
 }
 
 impl Supervised {
     /// The child's pid. Its process group id is the same number: the spawn
     /// put the child in a group of its own (`process_group(0)`).
+    ///
+    /// The number is the engine's only while the leader has not been reaped;
+    /// after that the kernel may have handed it to a stranger, and the
+    /// supervisor signals through the pidfd and the verified snapshot instead
+    /// (review R3).
     #[must_use]
     pub fn pid(&self) -> u32 {
         self.pid
@@ -428,10 +469,73 @@ impl Supervised {
         self.stdin.as_mut()
     }
 
+    /// The pid tree as last seen while the leader was alive: the members the
+    /// stop ladder and [`Drop`](Supervised::drop) signal, each verified by
+    /// its start time before a signal goes to it (review R3).
+    #[must_use]
+    pub fn members(&self) -> &[tree::Member] {
+        &self.members
+    }
+
+    /// Read the pid tree into the snapshot now, however recently it was read:
+    /// the stop ladder needs it before its first signal, because once the
+    /// leader is reaped its workers reparent and the tree cannot be read
+    /// again (review B1, R3).
+    pub fn refresh_tree(&mut self) {
+        self.observed = Some(Instant::now());
+        self.merge_tree();
+    }
+
+    /// The same read, throttled to [`TREE_REFRESH`]: [`Supervised::reap`] is
+    /// the liveness poll and runs every [`WAIT_POLL`].
+    fn observe(&mut self) {
+        let now = Instant::now();
+        if self
+            .observed
+            .is_some_and(|then| now.duration_since(then) < TREE_REFRESH)
+        {
+            return;
+        }
+        self.observed = Some(now);
+        self.merge_tree();
+    }
+
+    /// Merge a fresh tree read into the snapshot. Members already recorded
+    /// stay: a pid the kernel recycled is a different [`tree::Member`], and
+    /// the old one is what the ladder verifies against.
+    fn merge_tree(&mut self) {
+        if let Ok(more) = tree::read_members(self.pid) {
+            for member in more {
+                if !self.members.contains(&member) {
+                    self.members.push(member);
+                }
+            }
+        }
+    }
+
+    /// One rung's signal to the engine, through [`signal::rung`]: the leader
+    /// by pidfd, the group only while the group is still the engine's, and
+    /// every snapshot member whose start time still matches (review R3, R7).
+    /// Answers the pids that refused.
+    pub(crate) fn rung(&self, signal: Signal) -> Vec<u32> {
+        signal::rung(
+            self.leader.as_ref(),
+            self.pid,
+            self.reaped.is_some(),
+            &self.members,
+            signal,
+        )
+    }
+
     /// The exit status when the child has ended, `None` while it runs: the
     /// non-blocking poll, cached once answered - the stop ladder and the
     /// adapter's liveness check both read it, and a waited-for child is
     /// never polled again.
+    ///
+    /// The poll is also where the pid snapshot is kept fresh while the leader
+    /// runs (review R3, R4): once the leader is reaped the tree cannot be
+    /// read again, and the workers the ladder and `Drop` signal are the ones
+    /// in this snapshot.
     ///
     /// # Errors
     /// The waitpid the poll performs fails.
@@ -439,6 +543,7 @@ impl Supervised {
         if let Some(status) = self.reaped {
             return Ok(Some(status));
         }
+        self.observe();
         let status = self.child.try_wait()?;
         self.reaped = status;
         Ok(status)
@@ -457,12 +562,12 @@ impl Supervised {
     /// # Errors
     /// As [`Supervised::reap`].
     pub fn wait_bounded(&mut self, bound: Duration) -> io::Result<Option<ExitStatus>> {
-        let deadline = Instant::now() + bound;
+        let until = deadline(Instant::now(), bound);
         loop {
             if let Some(status) = self.reap()? {
                 return Ok(Some(status));
             }
-            if Instant::now() >= deadline {
+            if Instant::now() >= until {
                 return Ok(None);
             }
             std::thread::sleep(WAIT_POLL);
@@ -500,21 +605,25 @@ impl Supervised {
 
 impl Drop for Supervised {
     /// The best-effort end of an engine its caller never stopped (review
-    /// B7): KILL to the group, then a bounded reap. An adapter that returns
-    /// early, a `?` after the spawn or a start that fails on the READY wait
-    /// would otherwise leave the engine and its forked workers holding the
-    /// cards while the router believes the replica is gone - the Python's
-    /// lifeline plus `close()` in a `finally` (`serve/engine/lifeline.py`,
-    /// `process.py`) covers the same paths.
+    /// B7): the same signals the ladder sends - the leader through its pidfd,
+    /// the group only while the group is still the engine's, and every
+    /// snapshot member whose start time still matches ([`Supervised::rung`],
+    /// review R3) - then a bounded reap. An adapter that returns early, a `?`
+    /// after the spawn or a start that fails on the READY wait would otherwise
+    /// leave the engine and its forked workers holding the cards while the
+    /// router believes the replica is gone; the Python's lifeline plus
+    /// `close()` in a `finally` (`serve/engine/lifeline.py`, `process.py`)
+    /// covers the same paths.
     ///
-    /// A handle whose child is already reaped answers nothing: the stop
-    /// ladder ended it and the caller owns what is left.
+    /// A leader that is already reaped is **not** a reason to stop (review
+    /// R4): its forked workers may still hold the VRAM, and once they
+    /// reparent the tree cannot be read again - the snapshot is the only
+    /// record of them. ESRCH is harmless: a member that is already gone is
+    /// the answer the cleanup wants.
     fn drop(&mut self) {
-        if self.reaped.is_some() {
-            return;
-        }
-        let _ = signal::to_group(self.pid, Signal::KILL);
-        let deadline = Instant::now() + DROP_REAP;
+        self.refresh_tree();
+        let _ = self.rung(Signal::KILL);
+        let until = deadline(Instant::now(), DROP_REAP);
         loop {
             match self.child.try_wait() {
                 Ok(Some(status)) => {
@@ -525,7 +634,7 @@ impl Drop for Supervised {
                 Err(_) => return,
                 Ok(None) => {}
             }
-            if Instant::now() >= deadline {
+            if Instant::now() >= until {
                 return;
             }
             std::thread::sleep(WAIT_POLL);

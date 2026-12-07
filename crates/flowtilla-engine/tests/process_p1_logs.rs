@@ -305,13 +305,21 @@ fn wait_until(cond: impl Fn() -> bool, bound: Duration) -> bool {
 /// `name.log` and answers "nothing in its log", losing the crash reason the
 /// router reports.
 ///
+/// And the cap has to actually cap (review R1): after the rotation
+/// `name.log` is smaller than the cap, `.1` holds the bytes that were there,
+/// and the child's later writes land in `name.log`. A truncate to the length
+/// copied keeps exactly the bytes the copy just took, so `name.log` never
+/// shrinks and every rotation duplicates the whole file.
+///
 /// The child here writes blocks of lines with a pause between them and holds
-/// the descriptor the whole time; the cap is checked inside a pause.
+/// the descriptor the whole time; the blocks are smaller than the cap so the
+/// assertions below land inside a pause and not while the child is still
+/// filling the log.
 #[test]
 fn the_running_cap_caps_a_log_the_child_holds_open() {
     let dir = scratch_dir("logs_running_cap");
     let req = SpawnRequest::new(
-        vec![script("chatty.sh").to_string_lossy().into_owned(), "400".to_string()],
+        vec![script("chatty.sh").to_string_lossy().into_owned(), "100".to_string()],
         dir.join("logs"),
         "replica-0",
     );
@@ -333,8 +341,22 @@ fn the_running_cap_caps_a_log_the_child_holds_open() {
         "a log over the cap rotates"
     );
 
+    // `.1` holds the bytes that were there, and `name.log` is back under the
+    // cap: the rotation freed the log instead of keeping the bytes it copied
+    // (review R1).
     let rotated = fs::metadata(&copy).expect("the rotated copy exists").len();
-    assert!(rotated > 0, "the rotated copy holds the log's bytes");
+    assert!(
+        rotated >= cap,
+        "the rotated copy holds the log's bytes: {rotated} < {cap}"
+    );
+    let after = fs::metadata(&log).expect("name.log still exists").len();
+    assert!(
+        after < cap,
+        "name.log is back under the cap after the rotation: {after} >= {cap}. A \
+         truncate to the length copied keeps exactly the bytes just copied, so \
+         the log never shrinks and every rotation duplicates the whole file \
+         (review R1)"
+    );
     assert!(
         log.exists(),
         "name.log is still there under the child's descriptor: a rename left it \

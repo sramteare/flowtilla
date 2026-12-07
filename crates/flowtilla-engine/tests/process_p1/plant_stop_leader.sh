@@ -22,11 +22,9 @@ TESTS=(
 )
 TMP="$ROOT/logs/tmp/p1"
 BAK="$TMP/plant_stop_leader.rs.bak"
-WORKER_PIDS=(
-  "$ROOT/logs/tmp/process_p1/stop_worker/worker.pid"
-  "$ROOT/logs/tmp/process_p1/stop_setsid/worker.pid"
-)
 mkdir -p "$TMP"
+MARK="$TMP/plant_stop_leader.mark"
+: >"$MARK"
 
 if [ ! -f "$TARGET" ]; then
   echo "PLANT FAILED: $TARGET is missing"
@@ -38,9 +36,10 @@ cp "$TARGET" "$BAK" || exit 2
 
 # The plant: the rungs are gated on the leader, and the wait for the rest of
 # the engine (the group and the tree) is dropped.
-sed -i 's/if !gone(child\.pid(), &group_tree) {/if leader.is_none() {/g' "$TARGET"
-sed -i 's/        wait_gone(child\.pid(), &group_tree, deadline);/        let _ = deadline;/' "$TARGET"
-if grep -q "if !gone(child" "$TARGET" || grep -q "wait_gone(child" "$TARGET"; then
+sed -i 's/if !gone(leader\.is_some(), &members) {/if leader.is_none() {/g' "$TARGET"
+sed -i 's/        wait_gone(leader\.is_some(), &members, until);/        let _ = (until, \&members);/' "$TARGET"
+sed -i 's/if !gone(leader\.is_some(), &members) || !refused\.is_empty() {/if leader.is_none() || !refused.is_empty() {/' "$TARGET"
+if grep -q "if !gone(leader" "$TARGET" || grep -q "wait_gone(leader" "$TARGET"; then
   echo "PLANT FAILED: the mutation did not apply to stop.rs"
   cp "$BAK" "$TARGET"
   exit 2
@@ -72,33 +71,11 @@ if [ "$failures" -gt 0 ]; then
   tail -n 5 "$TMP/plant_stop_leader.log"
 fi
 
-# End the orphans the plant leaves: the worker the ladder answered around.
-for pidfile in "${WORKER_PIDS[@]}"; do
-  [ -f "$pidfile" ] || continue
-  worker="$(cat "$pidfile" 2>/dev/null || true)"
-  case "$worker" in
-    '' | *[!0-9]*) ;;
-    *)
-      kill -9 "$worker" 2>/dev/null || true
-      ;;
-  esac
-done
-pkill -f "tests/process_p1/fork_ignore_term" 2>/dev/null
-pkill -f "tests/process_p1/fork_setsid" 2>/dev/null
-sleep 1
-for pidfile in "${WORKER_PIDS[@]}"; do
-  [ -f "$pidfile" ] || continue
-  worker="$(cat "$pidfile" 2>/dev/null || true)"
-  case "$worker" in
-    '' | *[!0-9]*) ;;
-    *)
-      if [ -d "/proc/$worker" ]; then
-        echo "WARNING: worker $worker is still alive"
-        failures=$((failures + 1))
-      fi
-      ;;
-  esac
-done
+# End the children the cancelled run orphaned, by recorded pid: a
+# failing test cancels the rest of the run, and a worker the script
+# `exec`'d into leaves no command line to recognise. The sweeper kills
+# by pid and answers 1 when something is left.
+bash "$HERE/sweep_children.sh" "$MARK" || failures=$((failures + 1))
 
 # Restore, byte for byte.
 cp "$BAK" "$TARGET" || exit 2

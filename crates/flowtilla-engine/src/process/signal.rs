@@ -1,6 +1,7 @@
-//! The signals the supervisor sends and the existence checks it reads: TERM
-//! and KILL to the child's process group and to the members of the pid tree,
-//! and the signal-0 polls that answer whether either is still there.
+//! The signals the supervisor sends: QUIT, TERM and KILL to the child's
+//! process group, to the child itself through the pidfd pinned to it, and to
+//! the members of the pid tree - plus the one place, [`rung`], where a rung's
+//! signals are put together.
 //!
 //! Both halves go through rustix's safe wrappers (`kill_process`,
 //! `kill_process_group`, `test_kill_process`, `test_kill_process_group`): the
@@ -15,11 +16,30 @@
 //! its exit status. rustix's [`Errno`] names the errno itself, so the guard
 //! here compares against [`Errno::SRCH`]; the ladder reaches it whenever the
 //! leader is reaped before the group is signalled (review B1).
+//!
+//! Review R3, the wrong kill: a pid and a process group id are numbers, and
+//! the kernel hands them out again. Once the leader has been reaped - and
+//! [`Supervised::reap`](crate::process::spawn::Supervised::reap) is also the
+//! liveness poll, so "reaped" arrives early - a ladder that signals the
+//! numbers it remembers signals a stranger. Two things keep it honest, and
+//! both live here so the ladder and the handle's `Drop` cannot drift apart:
+//!
+//! - the leader is signalled through a **pidfd** ([`open`], [`to_pidfd`]),
+//!   which names the process and not the number, and through its pid only
+//!   while it has not been reaped;
+//! - the process group is signalled only while the group is still the
+//!   engine's, and every member of the pid snapshot only while its recorded
+//!   start time still matches ([`tree::Member::still_there`]).
+//!
+//! [`rung`] is the one place a rung's signals are sent.
 
 use std::io;
 
+use rustix::fd::OwnedFd;
 use rustix::io::Errno;
-use rustix::process::{kill_process, kill_process_group, test_kill_process, test_kill_process_group, Pid, Signal};
+use rustix::process::{kill_process, kill_process_group, pidfd_open, pidfd_send_signal, Pid, PidfdFlags, Signal};
+
+use crate::process::tree;
 
 /// TERM, QUIT or KILL to `pid`'s process group.
 ///
@@ -60,48 +80,100 @@ pub fn to_process(pid: u32, signal: Signal) -> io::Result<()> {
     }
 }
 
-/// True while `pid`'s process group still has a member: `kill(-pgid, 0)`.
+/// A descriptor pinned to one process: `pidfd_open` (review R3).
 ///
-/// The group is the child's own (the spawn puts it there,
-/// [`process_group(0)`](std::os::unix::process::CommandExt::process_group)),
-/// so this is the ladder's question after the leader ends: a forked worker
-/// that is still in CUDA teardown keeps the group alive even when the
-/// leader is reaped (review B1). A group that cannot be checked for a reason
-/// other than "no such process" counts as alive - the ladder cannot end it
-/// either, and `EngineStuck` is the honest answer.
-#[must_use]
-pub fn group_alive(pid: u32) -> bool {
-    alive(as_pid(pid), test_kill_process_group)
+/// A pidfd names the process and not the number, so a pid the kernel recycled
+/// cannot turn a signal meant for the engine into a signal for a stranger -
+/// which is what a ladder does when it signals the pid of a leader it has
+/// already reaped.
+///
+/// # Errors
+/// The kernel refused: a pid that names no process, or a kernel without
+/// `pidfd_open` (Linux 5.1 and later; the supervisor is Linux-only, plan §1).
+pub fn open(pid: u32) -> io::Result<OwnedFd> {
+    let Some(target) = as_pid(pid) else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the pid cannot name a process",
+        ));
+    };
+    pidfd_open(target, PidfdFlags::empty()).map_err(Into::into)
 }
 
-/// True while `pid` still exists: `kill(pid, 0)`.
+/// A signal to the process a pidfd names: `pidfd_send_signal`. A process that
+/// is already gone is not an error, as [`to_group`].
 ///
-/// The pid-tree check of the ladder, for a member that read the tree before
-/// the first signal and is no longer in the group (review B1). As
-/// [`group_alive`], an unchecked pid counts as alive.
+/// # Errors
+/// As [`to_group`].
+pub fn to_pidfd(pidfd: &OwnedFd, signal: Signal) -> io::Result<()> {
+    match pidfd_send_signal(pidfd, signal) {
+        Ok(()) => Ok(()),
+        Err(errno) if is_gone(errno) => Ok(()),
+        Err(errno) => Err(errno.into()),
+    }
+}
+
+/// One rung's signal to the engine (review R3, R7).
+///
+/// - the **leader** through its pidfd when the supervisor opened one, so a
+///   recycled pid cannot take the signal, and through its pid only while it
+///   has not been reaped - after that the number may belong to a stranger;
+/// - the **process group** only while the group is still the engine's: while
+///   the leader is unreaped its pid, and with it the group id, cannot be
+///   recycled, and after that only when a member of the snapshot that is
+///   still the process it was still carries that group id;
+/// - every **member of the snapshot** whose start time still matches, so a
+///   recycled pid is never signalled.
+///
+/// Answers the pids that refused the signal. A refusal is recorded and not
+/// fatal: one worker the kernel will not signal is no reason to leave the
+/// others holding the cards, and the caller's own liveness check answers
+/// `EngineStuck` for whatever is left (review R7). A process that is already
+/// gone is not a refusal at all - ESRCH is the answer the ladder wants.
 #[must_use]
-pub fn process_alive(pid: u32) -> bool {
-    alive(as_pid(pid), test_kill_process)
+pub fn rung(pidfd: Option<&OwnedFd>, pid: u32, reaped: bool, members: &[tree::Member], signal: Signal) -> Vec<u32> {
+    let mut refused = Vec::new();
+    match pidfd {
+        Some(pidfd) => {
+            if to_pidfd(pidfd, signal).is_err() {
+                refused.push(pid);
+            }
+        }
+        // Reaped and no pidfd: the number may be a stranger's, and the
+        // process is gone anyway.
+        None if reaped => {}
+        None => {
+            if to_process(pid, signal).is_err() {
+                refused.push(pid);
+            }
+        }
+    }
+    // The group, only while it is still the engine's.
+    if group_is_ours(reaped, members, pid) && to_group(pid, signal).is_err() {
+        refused.push(pid);
+    }
+    // Every member the snapshot verified: a worker that left the group with
+    // `setsid` is reached only this way (review B1).
+    for member in members {
+        if member.still_there() && to_process(member.pid, signal).is_err() {
+            refused.push(member.pid);
+        }
+    }
+    refused
+}
+
+/// True while the child's process group is still the engine's (review R3):
+/// while the leader is unreaped its pid, and with it the group id, cannot be
+/// recycled; after that, only when a member of the snapshot that is still the
+/// process it was still carries that group id.
+fn group_is_ours(reaped: bool, members: &[tree::Member], pgid: u32) -> bool {
+    !reaped || members.iter().any(|member| member.still_in(pgid))
 }
 
 /// The pid as rustix's `Pid`, or `None` when it cannot name a process: `0`,
 /// or one that does not fit an `i32`.
 fn as_pid(pid: u32) -> Option<Pid> {
     i32::try_from(pid).ok().and_then(Pid::from_raw)
-}
-
-/// One signal-0 check: gone is `false`, refused or alive is `true`.
-fn alive(pid: Option<Pid>, check: impl FnOnce(Pid) -> rustix::io::Result<()>) -> bool {
-    let Some(pid) = pid else {
-        return false;
-    };
-    match check(pid) {
-        Err(errno) if is_gone(errno) => false,
-        // Alive, or refused for a reason the ladder cannot answer for: the
-        // process is there and the ladder cannot end it either, so `Stuck` is
-        // the honest answer.
-        Ok(()) | Err(_) => true,
-    }
 }
 
 /// True when `errno` is "no such process": the group or the pid is already

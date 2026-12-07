@@ -33,3 +33,21 @@ pub mod signal;
 pub mod spawn;
 pub mod stop;
 pub mod tree;
+
+use std::time::{Duration, Instant};
+
+/// A bound that stands in for one that overflowed: a year, past every bound
+/// the engine has ([`bounds`](crate::bounds)).
+const FAR: Duration = Duration::from_hours(24 * 365);
+
+/// `now + bound`, never panicking (review R12).
+///
+/// `Instant + Duration` panics when the sum overflows, and a caller passing
+/// [`Duration::MAX`] as "no bound" - or a config-derived huge value - would
+/// take the stop ladder or the handle's cleanup down with it. A bound that
+/// overflows becomes [`FAR`], which is past every bound the engine has; a
+/// `now` that cannot take even [`FAR`] is already past its deadline, which
+/// ends the wait at once rather than panicking.
+pub(crate) fn deadline(now: Instant, bound: Duration) -> Instant {
+    now.checked_add(bound).or_else(|| now.checked_add(FAR)).unwrap_or(now)
+}

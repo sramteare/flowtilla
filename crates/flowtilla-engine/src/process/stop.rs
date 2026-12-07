@@ -25,7 +25,7 @@
 //! - the pid tree is read **before the first signal**, because once the
 //!   leader is reaped its workers reparent and the ppid link is lost, so a
 //!   tree read afterwards misses exactly the workers the ladder exists to
-//!   end ([`tree::read_tree`]);
+//!   end ([`tree::read_members`]);
 //! - the leader's exit is not the answer: the group and the tree get the
 //!   rest of the rung's bound, and only when both are empty does the ladder
 //!   answer [`StopOutcome::Exited`] or [`StopOutcome::Killed`];
@@ -33,10 +33,26 @@
 //!   worker that called `setsid` left the group and a group signal cannot
 //!   reach it;
 //! - a group or pid that is already gone answers ESRCH, which
-//!   [`signal`] treats as "gone" rather than as an error (review B5).
+//!   [`signal`](crate::process::signal) treats as "gone" rather than as an
+//!   error (review B5).
 //!
-//! Signals go through [`signal`], rustix's safe wrappers: the crate forbids
-//! unsafe code.
+//! Review R3, the wrong kill: a pid and a group id are numbers the kernel
+//! hands out again, and [`Supervised::reap`] - the liveness poll - reaps the
+//! leader early. So the ladder never signals a number taken from a reaped
+//! leader: the leader goes through its pidfd, the group only while the group
+//! is still the engine's, and every tree member only while the start time
+//! recorded in the snapshot still matches. [`crate::process::signal::rung`]
+//! is where that is decided, so the ladder and the handle's `Drop` cannot
+//! drift apart.
+//!
+//! Review R7: a member that refuses a signal is recorded and the ladder goes
+//! on with the rest - one worker the kernel will not signal is no reason to
+//! leave the others holding the cards - and a recorded refusal answers
+//! [`StopOutcome::Stuck`], because the ladder could not end what it was asked
+//! to end.
+//!
+//! Signals go through [`signal`](crate::process::signal), rustix's safe
+//! wrappers: the crate forbids unsafe code.
 
 use std::io;
 use std::process::ExitStatus;
@@ -45,7 +61,7 @@ use std::time::{Duration, Instant};
 use rustix::process::Signal;
 
 use crate::process::exit::ExitSummary;
-use crate::process::{signal, spawn::Supervised, tree};
+use crate::process::{deadline, spawn::Supervised, tree};
 
 /// How long a wait checks the group and the tree between polls: every wait
 /// has a bound (plan §7.5), and a poll every 25 ms keeps them without a
@@ -132,17 +148,19 @@ pub enum StopOutcome {
 /// bounds.kill`. An async caller runs it through [`stop_async`].
 ///
 /// # Errors
-/// A signal is refused for a reason other than "no such process" (a group
-/// that is already gone is not an error: the wait that follows answers a
-/// process that is gone), or the child's waitpid fails.
+/// The child's waitpid fails. A signal that is refused is not an error: it is
+/// recorded, the ladder goes on with the rest, and the refusal answers
+/// [`StopOutcome::Stuck`] (review R7).
 pub fn stop(child: &mut Supervised, bounds: &StopBounds) -> io::Result<StopOutcome> {
     // The tree BEFORE the first signal (review B1): once the leader is reaped
-    // its workers reparent and the ppid link is lost. A tree that cannot be
-    // read answers the root alone - the group is still signalled and still
-    // checked.
-    let group_tree = tree::read_tree(child.pid()).unwrap_or_else(|_| vec![child.pid()]);
+    // its workers reparent and the ppid link is lost. Each member carries the
+    // start time that proves its pid before a signal goes to it (review R3).
+    child.refresh_tree();
+    let members = child.members().to_vec();
     let mut leader = child.reap()?;
     let mut by_kill = false;
+    // Review R7: a pid that refuses a signal is recorded, not fatal.
+    let mut refused: Vec<u32> = Vec::new();
 
     // QUIT: Basalt reads it on stdin and closes with EOF (process.py
     // L2201-2204); the HTTP child has none and the rung is skipped.
@@ -157,38 +175,35 @@ pub fn stop(child: &mut Supervised, bounds: &StopBounds) -> io::Result<StopOutco
     // TERM to the group: the forked workers end with the engine. The rung
     // runs while the engine is not gone, so a leader that ended on QUIT
     // still leaves its workers a TERM of their own (review B1).
-    if !gone(child.pid(), &group_tree) {
-        signal::to_group(child.pid(), Signal::TERM)?;
-        let deadline = Instant::now() + bounds.term;
+    if !gone(leader.is_some(), &members) {
+        refused.extend(child.rung(Signal::TERM));
+        let until = deadline(Instant::now(), bounds.term);
         if leader.is_none() {
             leader = child.wait_bounded(bounds.term)?;
         }
         // The leader's death is not the engine's: a worker stuck in CUDA
         // teardown ignores TERM, and it gets the rest of the rung's bound
         // before the KILL (review B1).
-        wait_gone(child.pid(), &group_tree, deadline);
+        wait_gone(leader.is_some(), &members, until);
     }
 
-    // KILL to the group and to every tree member that left it: the last
-    // rung. The group is signalled even when its leader is already reaped -
-    // the workers are still in it, and a group that is gone answers ESRCH,
-    // which is not a failure (review B5).
-    if !gone(child.pid(), &group_tree) {
-        signal::to_group(child.pid(), Signal::KILL)?;
-        for pid in &group_tree {
-            signal::to_process(*pid, Signal::KILL)?;
-        }
+    // KILL to the group and to every member that left it: the last rung. The
+    // group is signalled only while it is still the engine's, and every
+    // member only while the start time recorded in the snapshot still matches
+    // (review R3).
+    if !gone(leader.is_some(), &members) {
+        refused.extend(child.rung(Signal::KILL));
         if leader.is_none() {
             by_kill = true;
         }
-        let deadline = Instant::now() + bounds.kill;
+        let until = deadline(Instant::now(), bounds.kill);
         if leader.is_none() {
             leader = child.wait_bounded(bounds.kill)?;
         }
-        wait_gone(child.pid(), &group_tree, deadline);
+        wait_gone(leader.is_some(), &members, until);
     }
 
-    if !gone(child.pid(), &group_tree) {
+    if !gone(leader.is_some(), &members) || !refused.is_empty() {
         return Ok(StopOutcome::Stuck { pid: child.pid() });
     }
     // A leader that ended while the group was being waited for still
@@ -244,24 +259,30 @@ fn outcome(leader: Option<ExitStatus>, by_kill: bool) -> StopOutcome {
     }
 }
 
-/// True when the engine is gone: its group has no member and no pid of the
-/// tree read before the first signal is still there (review B1).
-fn gone(pid: u32, group_tree: &[u32]) -> bool {
-    !signal::group_alive(pid) && !group_tree.iter().copied().any(signal::process_alive)
+/// True when the engine is gone: its leader has been reaped and no member of
+/// the snapshot - verified by the start time recorded for it, so a pid the
+/// kernel recycled does not count (review R3) - is still running.
+///
+/// The group is not asked here. Its id is the leader's pid, and once the
+/// leader is reaped that number may belong to a stranger's group; the
+/// members the snapshot holds are the engine's, verified, and a worker forked
+/// after the last read cannot exist because the leader that would have forked
+/// it is gone.
+fn gone(reaped: bool, members: &[tree::Member]) -> bool {
+    reaped && !members.iter().any(tree::Member::still_there)
 }
 
-/// Waits for [`gone`] up to `deadline`: the leader's death is not the
-/// engine's, so the group and the tree get the rest of the rung's bound
-/// (review B1).
-fn wait_gone(pid: u32, group_tree: &[u32], deadline: Instant) {
+/// Waits for [`gone`] up to `until`: the leader's death is not the engine's,
+/// so the snapshot's members get the rest of the rung's bound (review B1).
+fn wait_gone(reaped: bool, members: &[tree::Member], until: Instant) {
     loop {
-        if gone(pid, group_tree) {
+        if gone(reaped, members) {
             return;
         }
         let now = Instant::now();
-        if now >= deadline {
+        if now >= until {
             return;
         }
-        std::thread::sleep(POLL.min(deadline - now));
+        std::thread::sleep(POLL.min(until - now));
     }
 }
