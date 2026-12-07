@@ -3,3 +3,4 @@
 
 pub mod pyfmt;
 pub mod sampling;
+pub mod wire;
