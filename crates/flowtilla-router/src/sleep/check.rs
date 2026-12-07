@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::bounds::{IDLE_PERIOD_DIVISOR, IDLE_PERIOD_MAX_S, IDLE_PERIOD_MIN_S, OP_DEADLINE};
 use crate::core::state::Core;
+use crate::core::transitions::may_end_model;
 use crate::core::types::{Effect, ModelId, Op, OpId, OpKind, ReplicaId, ReplicaState, TurnState};
 
 /// The idle bounds the server interface gives the core (`--idle-sleep`,
@@ -185,10 +186,11 @@ pub fn idle_check(core: &mut Core, bounds: &IdleBounds, now: Instant) -> Vec<Eff
 /// Sleeping or unloading the engine under such a turn takes the replica out of
 /// `Resident` and leaves the turn unresident - the invariant
 /// `RunningTurnNotResident`. The turn's own end (`RequestEnded` or `Leave`)
-/// runs the pass, and the next idle round sleeps the model then; the same wait
-/// is `holds::drain::running_on` on the drain path, written inline here
-/// because the module layering (`tools/router-layers.toml`) forbids the
-/// `sleep -> holds` edge.
+/// runs the pass, and the next idle round sleeps the model then. The read is
+/// A4's one gate, [`may_end_model`], over the model's replicas - the same gate
+/// the swap gate, `/v1/unload` and the hold drain ask (the drain's is
+/// `holds::drain::ending`); `core` is reachable from `sleep`, so no inline copy
+/// is needed (`tools/router-layers.toml`).
 fn idle_blocked(core: &Core, model: ModelId) -> bool {
     if core.stopping
         || core.swap.is_some()
@@ -205,11 +207,7 @@ fn idle_blocked(core: &Core, model: ModelId) -> bool {
     if core.running_by.get(&model).copied().unwrap_or_default() > 0 {
         return true;
     }
-    if core
-        .turns
-        .values()
-        .any(|entry| entry.model == model && matches!(entry.state, TurnState::Running { .. }))
-    {
+    if !may_end_model(core, model) {
         return true;
     }
     core.queue.iter().any(|turn| {

@@ -42,9 +42,7 @@ use std::time::Instant;
 
 use crate::choice;
 use crate::core::state::Core;
-use crate::core::types::{
-    Card, Cards, Effect, HoldId, HoldState, ModelId, Outcome, ReplicaId, ReplicaState, TurnState,
-};
+use crate::core::types::{Card, Cards, Effect, HoldId, HoldState, ModelId, Outcome, ReplicaState, TurnState};
 use crate::holds::booking::replica_cannot_end;
 use crate::holds::state::hold_to;
 
@@ -291,28 +289,19 @@ pub(crate) fn land(core: &mut Core, id: HoldId, effects: &mut Vec<Effect>) {
 /// the turn unresident, which is the invariant `RunningTurnNotResident`. The
 /// turn's own end (`RequestEnded` or `Leave`) runs the pass again, and the drain
 /// opens the ending then.
+///
+/// The read is A4's one gate, [`crate::core::transitions::may_end`], over the
+/// old's replicas: an engine may not be ended while a turn runs on it (a preload
+/// included) or an op stands on it.
 #[must_use]
 pub(crate) fn ending(core: &Core, old: ModelId) -> bool {
     let Some(entry) = core.models.get(&old) else {
         return false;
     };
-    entry.replicas.iter().any(|replica| {
-        core.replicas
-            .get(replica)
-            .is_some_and(|one| crate::core::transitions::replica_carries_op(&one.state) || running_on(core, *replica))
-    })
-}
-
-/// Whether a turn still runs on `replica` (R2.4 step 2's wait, as
-/// [`ending`] reads it): the Python's fifo of the model, which every drain-path
-/// ending takes before it ends an engine.
-fn running_on(core: &Core, replica: ReplicaId) -> bool {
-    core.turns.values().any(|entry| {
-        matches!(
-            &entry.state,
-            TurnState::Running { replica: at, .. } if *at == replica
-        )
-    })
+    entry
+        .replicas
+        .iter()
+        .any(|replica| !crate::core::transitions::may_end(core, *replica))
 }
 
 /// Whether the old is out without having ended: its engine is parked in the books
