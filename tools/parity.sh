@@ -61,6 +61,14 @@
 #   before it inside the same bullet or paragraph (a "Deferred to task 9b:"
 #   header), else the token of the section intro before the first name.
 #
+#   A dropped note is a doc line that gives the name and its reason itself:
+#     /// Python dropped: `Class::test_x` - the reason it is not ported
+#     /// Python dropped: tests/test_x.py::Class::test_y - the reason
+#   The row's note is the reason after the " - " verbatim (a "," in it is
+#   written ";" so the csv keeps its seven columns), not a task token picked
+#   from a neighbouring bullet; the line is consumed where it stands, so the
+#   REF scan cannot read its reference as a port.
+#
 #   Deliberately NOT treated as naming a test: `/// Python: <file> L12-20`
 #   source-line references, class lists without a test name, prose `Python:`
 #   lines, the "the RAM tests of this file belong to task 10b" pointers that name
@@ -352,8 +360,47 @@ emit_rust() {
         }
       }
     }
+    # the `Python dropped: <name> - <reason>` vocabulary: each such line names
+    # tests (a `Class::test_x`, `Class.test_x` or `tests/x.py::Class::test_x`
+    # reference, in backticks or bare) and carries the reason after the first
+    # " - ". The DEF note is that reason verbatim ("," written ";" to keep the
+    # csv seven-column), and the line is blanked here so the REF scan and the
+    # scope scan cannot read the same name a second time.
+    function drop_scan(a, n,  i, rest, names, reason, s, tok, p) {
+      for (i = 1; i <= n; i++) {
+        if (a[i] !~ /[Pp]ython +[Dd]ropped:/) continue
+        rest = a[i]
+        sub(/.*[Pp]ython +[Dd]ropped: */, "", rest)
+        a[i] = ""
+        names = rest
+        reason = ""
+        if (match(names, / +- +/)) {
+          reason = substr(names, RSTART + RLENGTH)
+          names = substr(names, 1, RSTART - 1)
+          gsub(/,/, ";", reason)
+        }
+        s = names
+        while (match(s, /[A-Za-z0-9_.\/-]*\.py::[A-Za-z_][A-Za-z0-9_]*::test_[A-Za-z0-9_]+|[A-Z][A-Za-z0-9_]*\.test_[A-Za-z0-9_]+|[A-Za-z_][A-Za-z0-9_]*::test_[A-Za-z0-9_]+/)) {
+          tok = substr(s, RSTART, RLENGTH)
+          s = substr(s, RSTART + RLENGTH)
+          if (tok ~ /\.py::/) {
+            sub(/.*\//, "", tok); split(tok, p, "::")
+            print "DEF", p[1], p[2], p[3], "full", reason
+          } else if (tok ~ /\.test_/) {
+            split(tok, p, ".")
+            print "DEF", "-", p[1], p[2], "cls", reason
+          } else {
+            p[1] = tok
+            sub(/::test_.*/, "", p[1])
+            sub(/^[^:]*::/, "", tok)
+            print "DEF", "-", p[1], tok, "cls", reason
+          }
+        }
+      }
+    }
     function flush_block(  st, txt, out, n, i, p) {
       if (bn == 0) { btype = ""; return }
+      drop_scan(bl, bn)
       if (btype == "doc") {
         txt = join_lines(bl, bn)
         if (txt ~ /Python/) {
@@ -503,7 +550,7 @@ join_tables() {
 summarize() {
   local heads="" t h d
   for t in $TREES; do
-    h="$(git -C "$BUILDS/basalt-$t" log -1 --format='%h' -- serve/tests 2>&1)"
+    h="$(git -C "$BUILDS/basalt-$t" rev-parse --short=9 HEAD 2>&1)"
     case "$h" in '' | *[!0-9a-f]*) h="(no git)" ;; esac
     heads="$heads\`basalt-$t\` $h; "
   done
@@ -654,11 +701,17 @@ class SharingTheGpu:
     def test_deferred_elided_again(self):
         pass
 
+    def test_dropped_reason(self):
+        pass
+
     def test_missing(self):
         pass
 
 class RestartWindow:
     def test_deferred_plain_comment(self):
+        pass
+
+    def test_dropped_full_ref(self):
         pass
 
 class NotInScope:
@@ -729,6 +782,14 @@ async fn adapted_inline_one() {}
 #[test]
 fn adapted_following_one() {}
 
+/// Python dropped: `SharingTheGpu::test_dropped_reason` - the HTTP half belongs to the server, phase 2 owns it
+#[test]
+fn dropped_reason_item() {}
+
+/// Python dropped: tests/test_server.py::RestartWindow::test_dropped_full_ref - supervision owns it (task 12b)
+#[test]
+fn dropped_full_ref_item() {}
+
 /// Python: tests/test_server.py::SharingTheGpu::test_no_such_python_test
 #[test]
 fn a_ref_with_no_python_twin() {}
@@ -763,6 +824,7 @@ alpha|beta,test_parallel.py,ParallelService,test_opencode_and_custom_session_hea
 alpha|beta,test_parallel.py,ParallelService,test_the_same_session_lands_in_the_same_slot,ported,crates/faket/src/lib.rs::session_slot,-
 alpha|beta,test_parallel.py,ParallelService,test_x_session_conversations_1_pins_session_to_one_slot,deferred,-,task 13
 alpha|beta,test_server.py,RestartWindow,test_deferred_plain_comment,deferred,-,task 12b
+alpha|beta,test_server.py,RestartWindow,test_dropped_full_ref,deferred,-,supervision owns it (task 12b)
 alpha|beta,test_server.py,SharingTheGpu,test_adapted_following,adapted,crates/faket/tests/alpha.rs::adapted_following_one,adapted
 alpha|beta,test_server.py,SharingTheGpu,test_adapted_inline,adapted,crates/faket/tests/alpha.rs::adapted_inline_one,adapted
 alpha|beta,test_server.py,SharingTheGpu,test_deferred_bullet,deferred,-,task 5e
@@ -770,6 +832,7 @@ alpha|beta,test_server.py,SharingTheGpu,test_deferred_colon_cont,deferred,-,task
 alpha|beta,test_server.py,SharingTheGpu,test_deferred_colon_cont_two,deferred,-,task 9b
 alpha|beta,test_server.py,SharingTheGpu,test_deferred_elided,deferred,-,task 9b
 alpha|beta,test_server.py,SharingTheGpu,test_deferred_elided_again,deferred,-,task 9b
+alpha|beta,test_server.py,SharingTheGpu,test_dropped_reason,deferred,-,the HTTP half belongs to the server; phase 2 owns it
 alpha|beta,test_server.py,SharingTheGpu,test_missing,missing,-,-
 alpha|beta,test_server.py,SharingTheGpu,test_ported_backticked,ported,crates/faket/tests/alpha.rs::backticked_one,-
 alpha|beta,test_server.py,SharingTheGpu,test_ported_plain,ported,crates/faket/tests/alpha.rs::plain_one,trees differ

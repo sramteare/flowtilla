@@ -120,7 +120,7 @@ fn an_unreadable_pid_answers_gone_not_an_error() {
     // A private /proc root: 999999's status is a directory, so reading it
     // fails with an error that is not NotFound; 888888's stat reads empty, as
     // it would when the process exits between the open and the read.
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/procfs-gone-fixture");
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("procfs-gone-fixture");
     std::fs::create_dir_all(root.join("999999").join("status")).expect("fixture: a status that is a directory");
     std::fs::create_dir_all(root.join("888888")).expect("fixture: a pid directory");
     std::fs::write(root.join("888888").join("stat"), "").expect("fixture: an empty stat");

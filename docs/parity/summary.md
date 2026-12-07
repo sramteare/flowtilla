@@ -10,7 +10,7 @@ a row whose `tree(s)` column lists two or three trees is one behaviour the
 trees share, and `trees differ` in its note means their bodies are not
 identical:
 
-`basalt-ram-room` 612bd0dd3; `basalt-card-choice` 9cf54085b; `basalt-slots-live` 1d031074e
+`basalt-ram-room` 612bd0dd3; `basalt-card-choice` 9cf54085b; `basalt-slots-live` ccf8e80fb
 
 ## Status counts
 

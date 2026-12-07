@@ -36,6 +36,8 @@ require() {
 }
 
 # read_crates FILE -- fills the CRATES array with non-comment, non-empty lines.
+# Returns 0 whenever the file was scanned (an `if`, not a trailing `&&`, so a
+# final blank or comment line cannot make the function return non-zero).
 read_crates() {
   local file="$1" line
   CRATES=()
@@ -44,7 +46,9 @@ read_crates() {
     line="${line%%#*}"
     line="${line#"${line%%[![:space:]]*}"}"
     line="${line%"${line##*[![:space:]]}"}"
-    [ -n "$line" ] && CRATES+=("$line")
+    if [ -n "$line" ]; then
+      CRATES+=("$line")
+    fi
   done <"$file"
 }
 
@@ -169,6 +173,16 @@ step_miri() {
 }
 
 step_mutants() {
+  # A budget is a real bound: 0 is not "no bound" (timeout would kill the run
+  # at once), and neither is anything else that is not a positive whole number.
+  local budget="${MUTANTS_BUDGET_S:-1200}"
+  case "$budget" in
+    '' | *[!0-9]* | 0)
+      echo "MUTANTS_BUDGET_S must be a positive whole number of seconds, got '$budget'."
+      echo "0 meant an immediate timeout, not 'no bound'; unset it for the 1200s default."
+      return 1
+      ;;
+  esac
   require cargo-mutants "cargo install cargo-mutants" || return 1
   require git "install git (https://git-scm.com)" || return 1
   local base
@@ -192,7 +206,6 @@ step_mutants() {
     echo "git diff $base failed"
     return 1
   fi
-  local budget="${MUTANTS_BUDGET_S:-1200}"
   echo "total budget: ${budget}s (override with MUTANTS_BUDGET_S)"
   local rc=0
   timeout -s INT --kill-after=30 "$budget" cargo mutants --in-diff "$diff_file" --timeout 120 -o "$TMP_DIR/mutants" || rc=$?
