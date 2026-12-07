@@ -91,6 +91,7 @@ fn model_with_placements(
             active: ids.first().copied(),
             external_sleep: false,
             last_request_at: None,
+            sleep_refused_at: None,
         },
     );
     (model, replica, ids)

@@ -6,7 +6,7 @@
 //! feature modules of `docs/plan.md` §6 read and write these fields.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use flowtilla_config::placements::GpuMode;
 use flowtilla_hw::hardware::Snapshot;
@@ -31,6 +31,14 @@ pub struct Config {
     pub ram_floor_mib: u64,
     /// The model cache's budget in MiB; 0 is off (R3.1).
     pub cache_mib: u64,
+    /// Sleep a model idle this long (`--idle-sleep`; Python's
+    /// `Service.idle_sleep_s`, `serve/service.py` L246). `None` is the Python's
+    /// 0: no idle sleep (rule F10, M4).
+    pub idle_sleep: Option<Duration>,
+    /// Unload a model idle this long (`--idle-unload`; Python's
+    /// `Service.idle_unload_s`, `serve/service.py` L245). `None` is the
+    /// Python's 0: no idle unload (rule F10).
+    pub idle_unload: Option<Duration>,
 }
 
 impl Default for Config {
@@ -40,6 +48,8 @@ impl Default for Config {
             outside_mib: OUTSIDE_MIB,
             ram_floor_mib: RAM_FLOOR_DEFAULT_MIB,
             cache_mib: 0,
+            idle_sleep: None,
+            idle_unload: None,
         }
     }
 }
@@ -78,6 +88,12 @@ pub struct Model {
     pub external_sleep: bool,
     /// When its last request came, which an idle unload waits for (F10).
     pub last_request_at: Option<Instant>,
+    /// When an idle sleep of this model was last refused, which the refusal
+    /// stands until the next request re-bases it (F10: Python's
+    /// `Service.sleep_refused_at`, `serve/service.py` L835, L867-874). The
+    /// idle check does not retry a refused sleep while this is set; the grant
+    /// clears it (a new request re-bases the idle bound).
+    pub sleep_refused_at: Option<Instant>,
 }
 
 /// One engine of a model (P1).

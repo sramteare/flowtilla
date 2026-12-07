@@ -148,6 +148,7 @@ fn add(
             active: None,
             external_sleep: false,
             last_request_at: None,
+            sleep_refused_at: None,
         },
     );
     (model, placements)
@@ -177,6 +178,7 @@ fn add_unknown(driver: &mut Driver, name: &str) -> ModelId {
             active: None,
             external_sleep: false,
             last_request_at: None,
+            sleep_refused_at: None,
         },
     );
     model

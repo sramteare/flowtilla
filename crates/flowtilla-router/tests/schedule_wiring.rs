@@ -79,6 +79,7 @@ fn placed(driver: &mut Driver, name: &str, cards: &[&[u32]]) -> (ModelId, Replic
             active: None,
             external_sleep: false,
             last_request_at: None,
+            sleep_refused_at: None,
         },
     );
     (model, replica, placements)

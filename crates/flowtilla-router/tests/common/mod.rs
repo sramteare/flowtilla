@@ -44,6 +44,7 @@ pub fn registered_model(
             active: None,
             external_sleep: false,
             last_request_at: None,
+            sleep_refused_at: None,
         },
     );
     model

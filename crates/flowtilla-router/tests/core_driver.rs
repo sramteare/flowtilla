@@ -172,6 +172,7 @@ fn resident(driver: &mut Driver) -> (ModelId, ReplicaId) {
             active: Some(placement),
             external_sleep: false,
             last_request_at: None,
+            sleep_refused_at: None,
         },
     );
     core.residents.push(model);

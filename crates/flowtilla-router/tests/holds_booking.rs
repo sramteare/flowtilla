@@ -152,6 +152,7 @@ fn resident(driver: &mut Driver, name: &str, cards: Cards) -> (ModelId, ReplicaI
             active: None,
             external_sleep: false,
             last_request_at: None,
+            sleep_refused_at: None,
         },
     );
     driver.core_mut().residents.push(model);
@@ -906,6 +907,7 @@ fn a_reserve_ends_the_picks_touching_its_cards() {
             active: None,
             external_sleep: false,
             last_request_at: None,
+            sleep_refused_at: None,
         },
     );
     driver.core_mut().choice.insert(c, placement);
