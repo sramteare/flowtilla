@@ -6,17 +6,43 @@
 //! (service.py `meminfo_mib`), `RssAnon` + `RssShmem` from `/proc/<pid>/status`
 //! in MiB (process.py `held_mib`), and the start time from `/proc/<pid>/stat`
 //! field 22, parsed after the last `)` so a comm with spaces and `)` in it
-//! cannot shift the fields. The card methods answer [`HwError::Unsupported`]:
-//! cards are NVML's, not procfs's.
+//! cannot shift the fields. A pid whose entry cannot be read - it does not
+//! exist, or it exits between the open and the read - is gone: Basalt's
+//! `held_mib` answers None for any unreadable entry (process.py:702-711). The
+//! card methods answer [`HwError::Unsupported`]: cards are NVML's, not procfs's.
 
 use std::fs;
-use std::io::ErrorKind;
+use std::path::PathBuf;
 
 use crate::hardware::{CardReading, Hardware, HwError, PidIdentity};
 
-/// The procfs reader: RAM and pid readings from `/proc`, no cards.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct ProcFs;
+/// The procfs reader: RAM and pid readings from a `/proc` tree, no cards.
+/// [`ProcFs::new`] reads the real one; [`ProcFs::with_root`] reads a private
+/// tree, which is how the tests reach the gone and unreadable paths.
+#[derive(Debug, Clone)]
+pub struct ProcFs {
+    root: PathBuf,
+}
+
+impl Default for ProcFs {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ProcFs {
+    /// The reader over the real `/proc`.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_root("/proc")
+    }
+
+    /// The reader over a private `/proc` tree at `root`.
+    #[must_use]
+    pub fn with_root(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+}
 
 /// One field of `/proc/meminfo` in MiB (kB shifted by 10, as Basalt's
 /// `meminfo_mib` does); `None` where the field is absent or its value is not a
@@ -84,29 +110,34 @@ impl Hardware for ProcFs {
     }
 
     fn available_ram_mib(&self) -> Result<u64, HwError> {
-        let text = fs::read_to_string("/proc/meminfo").map_err(|e| HwError::Failed(format!("/proc/meminfo: {e}")))?;
+        let path = self.root.join("meminfo");
+        let text = fs::read_to_string(&path).map_err(|e| HwError::Failed(format!("{}: {e}", path.display())))?;
         parse_meminfo_mib(&text, "MemAvailable")
-            .ok_or_else(|| HwError::Failed("/proc/meminfo: no MemAvailable".to_owned()))
+            .ok_or_else(|| HwError::Failed(format!("{}: no MemAvailable", path.display())))
     }
 
     fn pid_memory_mib(&self, pid: u32) -> Result<Option<u64>, HwError> {
-        let path = format!("/proc/{pid}/status");
+        let path = self.root.join(pid.to_string()).join("status");
         match fs::read_to_string(&path) {
             Ok(text) => Ok(parse_status_held_mib(&text)),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(HwError::Failed(format!("{path}: {e}"))),
+            // A pid that does not exist, or exits between the open and the
+            // read, is gone; Basalt answers None for any unreadable entry, so
+            // no read failure here is an error.
+            Err(_) => Ok(None),
         }
     }
 
     fn pid_identity(&self, pid: u32) -> Result<Option<PidIdentity>, HwError> {
-        let path = format!("/proc/{pid}/stat");
+        let path = self.root.join(pid.to_string()).join("stat");
         match fs::read_to_string(&path) {
+            // Empty text: the process exited between the open and the read.
+            Ok(text) if text.is_empty() => Ok(None),
             Ok(text) => match parse_stat_start_time_ticks(&text) {
                 Some(start_time_ticks) => Ok(Some(PidIdentity { pid, start_time_ticks })),
-                None => Err(HwError::Failed(format!("{path}: no start time"))),
+                None => Err(HwError::Failed(format!("{}: no start time", path.display()))),
             },
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(HwError::Failed(format!("{path}: {e}"))),
+            // The entry cannot be read: gone, as for the memory reading.
+            Err(_) => Ok(None),
         }
     }
 }

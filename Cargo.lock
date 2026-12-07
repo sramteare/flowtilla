@@ -157,6 +157,7 @@ version = "0.1.0"
 dependencies = [
  "flowtilla-engine",
  "flowtilla-router",
+ "serde_json",
 ]
 
 [[package]]
@@ -171,6 +172,7 @@ dependencies = [
 name = "flowtilla-engine"
 version = "0.1.0"
 dependencies = [
+ "flowtilla-config",
  "tokio",
 ]
 

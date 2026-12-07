@@ -1,20 +1,21 @@
 //! `FakeHardware`'s own tests: scripted readings read back, a call counter per
-//! method, one-shot failures that fail once and still count, and the `Snapshot`
-//! shape the router takes readings in.
+//! method, one-shot failures that fail once and still count, per-card failure
+//! and unreadable GPU amounts passed through (fix round 1, items 1 and 3), and
+//! the setters taking `&self` (item 5).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use flowtilla_hw::fake::FakeHardware;
-use flowtilla_hw::hardware::{CardReading, Hardware, HwError, PidIdentity, Snapshot};
+use flowtilla_hw::hardware::{CardReading, GpuProcess, Hardware, HwError, PidIdentity, Snapshot};
 use std::time::Instant;
 
 fn card(nvml_index: u32) -> CardReading {
     CardReading {
         nvml_index,
         cuda_index: Some(nvml_index),
-        total_mib: 40 * 1024,
-        free_mib: 20 * 1024,
-        processes: Vec::new(),
+        total_mib: Some(40 * 1024),
+        free_mib: Some(20 * 1024),
+        processes: Some(Vec::new()),
     }
 }
 
@@ -23,7 +24,7 @@ fn card(nvml_index: u32) -> CardReading {
 /// is pinned here.
 #[test]
 fn setters_are_read_back_and_calls_are_counted() {
-    let mut fake = FakeHardware::new();
+    let fake = FakeHardware::new();
     fake.set_card_count(2);
     fake.set_cards(vec![card(0), card(1)]);
     fake.set_available_ram_mib(1234);
@@ -63,7 +64,7 @@ fn setters_are_read_back_and_calls_are_counted() {
 /// next call of that method and leave the other methods alone (plan §3 task 3).
 #[test]
 fn one_shot_failures_fail_once_and_still_count() {
-    let mut fake = FakeHardware::new();
+    let fake = FakeHardware::new();
     fake.set_card_count(1);
     fake.set_cards(vec![card(0)]);
     fake.set_available_ram_mib(7);
@@ -107,7 +108,7 @@ fn one_shot_failures_fail_once_and_still_count() {
 /// gone from both pid readings (plan §3 task 3).
 #[test]
 fn a_removed_pid_is_gone_from_both_readings() {
-    let mut fake = FakeHardware::new();
+    let fake = FakeHardware::new();
     fake.set_pid_memory_mib(11, 256);
     fake.set_pid_identity(11, 4096);
 
@@ -132,11 +133,68 @@ fn the_default_fake_is_the_empty_machine() {
     assert_eq!(counts.cards, 1);
 }
 
+/// adapted: Basalt reads each card alone - a card NVML cannot read answers
+/// None and is still listed, ranked as the most free by the router (router.py
+/// `_step_of`); no Python test pins the shape, so the fake's pass-through of a
+/// failed card is (fix round 1, item 1).
+#[test]
+fn one_failed_card_does_not_fail_the_others() {
+    let mut unreadable = card(1);
+    unreadable.total_mib = None;
+    unreadable.free_mib = None;
+    unreadable.processes = None;
+    let fake = FakeHardware::new();
+    fake.set_cards(vec![card(0), unreadable]);
+
+    let cards = fake.cards().expect("the card list still reads");
+    assert_eq!(cards.len(), 2, "the failed card is still listed");
+    assert_eq!(cards[0].free_mib, Some(20 * 1024));
+    assert_eq!(cards[1].nvml_index, 1);
+    assert_eq!(cards[1].total_mib, None);
+    assert_eq!(cards[1].free_mib, None);
+    assert_eq!(cards[1].processes, None);
+}
+
+/// Python: tests/test_vram.py::ProcessMemory::test_an_unreadable_amount_is_unknown
+/// (port: an amount NVML cannot read is unknown, never zero - the pid stays
+/// listed with `used_mib: None`, as vram.py `processes`/`holders` keep it).
+#[allow(clippy::doc_markdown)]
+#[test]
+fn a_process_whose_memory_cannot_be_read_is_still_listed() {
+    let mut c = card(0);
+    c.processes = Some(vec![
+        GpuProcess {
+            pid: 7,
+            used_mib: Some(2048),
+        },
+        GpuProcess { pid: 8, used_mib: None },
+    ]);
+    let fake = FakeHardware::new();
+    fake.set_cards(vec![c]);
+
+    let cards = fake.cards().expect("cards");
+    let processes = cards[0].processes.as_ref().expect("the rows are listed");
+    assert_eq!(processes.len(), 2, "the unreadable pid stays listed");
+    assert_eq!(processes[0].used_mib, Some(2048));
+    assert_eq!(processes[1].used_mib, None, "unknown, never zero");
+}
+
+/// adapted: `FakeHardware`'s setters take `&self` (interior mutability), so a
+/// fake can be re-scripted while a reader holds it (fix round 1, item 5).
+#[test]
+fn a_fake_can_be_rescripted_through_a_shared_handle() {
+    let fake = FakeHardware::new();
+    fake.set_available_ram_mib(100);
+    let shared = &fake; // no `&mut` in sight
+    shared.set_available_ram_mib(200);
+    assert_eq!(shared.available_ram_mib().expect("ram"), 200);
+}
+
 /// adapted: `Snapshot` is the paired cards-and-RAM reading taken at one instant
 /// (plan §3); this pins the struct shape against the fake's readings.
 #[test]
 fn a_snapshot_carries_the_readings_it_was_built_from() {
-    let mut fake = FakeHardware::new();
+    let fake = FakeHardware::new();
     fake.set_cards(vec![card(0)]);
     fake.set_available_ram_mib(999);
     let taken_at = Instant::now();

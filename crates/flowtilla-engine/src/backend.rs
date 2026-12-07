@@ -35,18 +35,27 @@ pub struct LaunchSpec {
     pub flags: Vec<String>,
 }
 
+/// The router's never-reused launch counter for one replica: the core owns it
+/// and hands it to [`Backend::start`]; the backend only echoes it in
+/// [`Spawned`] and [`Exit`], so a report of a replaced process is recognised
+/// as stale (`docs/design.md` §4.1: ops carry never-reused ids).
+///
+/// Python: Rust-only; the Python worker compares engine objects.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Generation(pub u64);
+
 /// What exists as soon as the engine process exists, before it says READY.
 ///
-/// Python: `ProcessEngine.restart` reporting the child pid right after spawn;
-/// the generation is Rust-only (`docs/design.md` §4.1: ops carry
-/// never-reused ids, a stale completion is ignored).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Python: `ProcessEngine.restart` reporting the child pid right after spawn,
+/// and `Router._own_pids` (`serve/router.py` L277-287): the vision sidecar's
+/// pid belongs to the router's engine tree too.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Spawned {
-    /// The process id of the spawned engine.
-    pub pid: u32,
-    /// The launch generation: incremented per spawn of this replica, so a
-    /// report of a replaced process is recognised as stale.
-    pub generation: u64,
+    /// The process tree: the engine's own pid first, then its sidecars (the
+    /// vision encoder), as `Router._own_pids` collects them.
+    pub pids: Vec<u32>,
+    /// The launch generation the router gave to this start, echoed back.
+    pub generation: Generation,
 }
 
 /// The callback a backend calls as soon as the process exists, before
@@ -89,18 +98,75 @@ pub struct Parked {
     pub footprint_mib: Vec<(u32, u64)>,
 }
 
+/// Why the process that backed a replica ended.
+///
+/// Python: what the worker learns from `proc.poll()` and
+/// `ProcessEngine.death_note()`: the pid is gone and the note says why
+/// (`serve/engine/process.py`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Exit {
+    /// The pid of the process that ended.
+    pub pid: u32,
+    /// The generation that process was started under (echoed from the start).
+    pub generation: Generation,
+    /// The death note: the exit status and the error lines of its log
+    /// (Python `death_note`).
+    pub note: String,
+}
+
+/// What a park may answer.
+///
+/// Python: `ProcessEngine.sleep` (`serve/engine/process.py` L786-803): it
+/// measures the state, asks the RAM check, and on refusal sends WAKE and
+/// leaves the engine as it was; the router retries a busy park for
+/// [`bounds::PARK_BUSY_WAIT_S`](crate::bounds::PARK_BUSY_WAIT_S)
+/// (`serve/router.py`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParkOutcome {
+    /// Parked: the state is in RAM; these are its measurements.
+    Parked(Parked),
+    /// Slept (idle or external sleep, no cache measurement taken).
+    Slept,
+    /// The RAM check refused after the cache was down: the VRAM went back and
+    /// nothing changed.
+    Refused,
+    /// The engine is busy with something that must finish first.
+    Busy,
+}
+
+/// The RAM room answer the pure core gives the backend mid-park: asked with
+/// what the park measured, says whether the state may be held.
+///
+/// Python: the `ram_check()`/`fits` closure handed to `ProcessEngine.sleep`
+/// and `Service.park` (`serve/engine/process.py`, `serve/service.py`): it is
+/// consulted after the cache is down, and refusal sends the engine WAKE
+/// again. The reason a refusal has lives in the core's own RAM books.
+pub type ParkCheck = Box<dyn FnOnce(Parked) -> bool + Send>;
+
 /// One replica's engine: the only surface the router's actor sees of it
 /// (`docs/design.md` §4.1). Every method maps one Python `ProcessEngine`
 /// operation; each future must be `Send` (the actor runs them on workers).
+///
+/// Dispatch: methods return `impl Future` (no async-trait), so the trait is
+/// not object-safe. The server holds its backends as an enum over the
+/// concrete backends (the Basalt process engine, the generic OpenAI-HTTP
+/// child of plan §"engine profiles", and `FakeBackend`) implementing
+/// `Backend` by matching on the variant; the enum itself lands with the
+/// real backends, not before.
 pub trait Backend: Send + Sync + 'static {
-    /// Start the engine: spawn it, report the pid through `on_spawn` as soon
-    /// as it exists, then wait for readiness up to
-    /// [`bounds::ENGINE_READY_S`](crate::bounds::ENGINE_READY_S).
+    /// Start the engine: spawn it, report the pid tree through `on_spawn` as
+    /// soon as it exists (echoing `generation`), then wait for readiness up
+    /// to [`bounds::ENGINE_READY_S`](crate::bounds::ENGINE_READY_S).
     ///
     /// Python: `ProcessEngine.restart` (`serve/engine/process.py`); a start
     /// that fails after the spawn is `UpThenFail`/`StuckEngine` of
     /// `serve/tests/test_router.py`.
-    fn start(&self, spec: &LaunchSpec, on_spawn: SpawnReport) -> impl Future<Output = EngineResult<Ready>> + Send;
+    fn start(
+        &self,
+        spec: &LaunchSpec,
+        generation: Generation,
+        on_spawn: SpawnReport,
+    ) -> impl Future<Output = EngineResult<Ready>> + Send;
 
     /// End the engine and release its GPU/RAM, keeping the launch config.
     /// Only when [`Capabilities::can_unload`]; an engine without it makes a
@@ -112,13 +178,15 @@ pub trait Backend: Send + Sync + 'static {
     /// `EngineStuck` when it still runs.
     fn unload(&self) -> impl Future<Output = EngineResult<()>> + Send;
 
-    /// Park: give the VRAM back with the engine's state kept in RAM, and
-    /// report what it holds. Only when [`Capabilities::can_park`].
+    /// Park: give the VRAM back with the engine's state kept in RAM, asking
+    /// `fits` with the measurement before the state is held; a refusal
+    /// restores the VRAM and changes nothing. Only when
+    /// [`Capabilities::can_park`].
     ///
-    /// Python: `Service.park` -> `ProcessEngine.sleep`
-    /// (`serve/engine/process.py`, `serve/service.py`); the parkable engines
-    /// are `ParkEngine`/`ParkedEngine` of the Python tests.
-    fn park(&self) -> impl Future<Output = EngineResult<Parked>> + Send;
+    /// Python: `Service.park` -> `ProcessEngine.sleep` and its `ram_check`
+    /// (`serve/engine/process.py` L786-803, `serve/service.py`); the parkable
+    /// engines are `ParkEngine`/`ParkedEngine` of the Python tests.
+    fn park(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send;
 
     /// Wake a parked engine, given the free MiB per card the wake may use.
     /// `free_mib` entries are `(card, mib)`.
@@ -136,18 +204,28 @@ pub trait Backend: Send + Sync + 'static {
     /// `("evict", name)` event of `ParkEngine.discard` in the tests.
     fn evict(&self) -> impl Future<Output = EngineResult<()>> + Send;
 
-    /// Sleep: idle or external sleep, same mechanism as [`Backend::park`] but
+    /// Sleep: idle or external sleep, same mechanism as [`Backend::park`]
+    /// including the RAM check (which can answer no room: `Refused`), but
     /// without the cache measurement. Only when [`Capabilities::can_sleep`].
     ///
-    /// Python: `Service.sleep` -> `ProcessEngine.sleep`; "unsupported" when
-    /// `engine.can_sleep()` is false (`SwapEngine.can_sleep` in
-    /// `serve/tests/test_router.py`).
-    fn sleep(&self) -> impl Future<Output = EngineResult<()>> + Send;
+    /// Python: `Service.sleep` -> `ProcessEngine.sleep` with its `fits`;
+    /// "unsupported" when `engine.can_sleep()` is false (`SwapEngine.can_sleep`
+    /// in `serve/tests/test_router.py`).
+    fn sleep(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send;
 
     /// Wake an engine that was put to sleep by [`Backend::sleep`].
     ///
     /// Python: `Service.wake` -> `ProcessEngine.wake`.
     fn wake_from_sleep(&self) -> impl Future<Output = EngineResult<()>> + Send;
+
+    /// Resolves once, when the engine's process is gone: the pid, the
+    /// generation it was started under, and the death note. A restart makes a
+    /// later call wait for the next process.
+    ///
+    /// Python: the worker's wait on the child and `death_note()`
+    /// (`serve/engine/process.py`): a process that ended on its own is
+    /// reported to the router as its exit.
+    fn exited(&self) -> impl Future<Output = Exit> + Send;
 
     /// What this backend can do; asked once per replica.
     ///

@@ -1,7 +1,7 @@
 //! `ProcFs`: the /proc parsers against fixtures - `/proc/meminfo`'s
 //! `MemAvailable`, `/proc/<pid>/status`'s `RssAnon` + `RssShmem` (Basalt's
 //! `held_mib`, process.py:702) and `/proc/<pid>/stat`'s field 22 - plus the
-//! test process's own live `/proc` entries.
+//! test process's own live `/proc` entries and the gone/unreadable paths.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -57,6 +57,19 @@ fn status_sums_rssanon_and_rssshmem() {
     assert_eq!(parse_status_held_mib(STATUS), Some(3));
 }
 
+/// adapted: the MiB shift follows the sum - Basalt adds the kB first and then
+/// shifts once (process.py:710, `sum(kb.values()) >> 10`); this fixture gives a
+/// different answer when each field is shifted first, pinning the order (fix
+/// round 1, item 6).
+#[test]
+fn the_mib_shift_follows_the_sum() {
+    // 2047 + 1 = 2048 kB -> 2 MiB; shifting each field first would give 1 + 0 = 1.
+    assert_eq!(
+        parse_status_held_mib("RssAnon:\t   2047 kB\nRssShmem:\t   1 kB\n"),
+        Some(2)
+    );
+}
+
 /// adapted: as for `status_sums_rssanon_and_rssshmem` - Basalt requires both
 /// fields (its `len(kb) == 2` check) and treats an unreadable value as None.
 #[test]
@@ -94,12 +107,38 @@ fn stat_start_time_is_field_22_after_the_last_paren() {
     assert_eq!(parse_stat_start_time_ticks(""), None);
 }
 
+/// adapted: Basalt's `held_mib` answers None for any unreadable /proc entry
+/// (process.py:702-711); a pid that does not exist, a status that cannot be
+/// read at all, and a stat that reads empty (the process exited between the
+/// open and the read) must all answer `Ok(None)` - gone - never an error (fix
+/// round 1, item 6).
+#[test]
+fn an_unreadable_pid_answers_gone_not_an_error() {
+    let hw = ProcFs::new();
+    assert_eq!(hw.pid_memory_mib(u32::MAX).expect("a pid that cannot exist"), None);
+
+    // A private /proc root: 999999's status is a directory, so reading it
+    // fails with an error that is not NotFound; 888888's stat reads empty, as
+    // it would when the process exits between the open and the read.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/procfs-gone-fixture");
+    std::fs::create_dir_all(root.join("999999").join("status")).expect("fixture: a status that is a directory");
+    std::fs::create_dir_all(root.join("888888")).expect("fixture: a pid directory");
+    std::fs::write(root.join("888888").join("stat"), "").expect("fixture: an empty stat");
+
+    let private = ProcFs::with_root(&root);
+    assert_eq!(private.pid_memory_mib(999_999).expect("unreadable status"), None);
+    assert_eq!(private.pid_identity(888_888).expect("empty stat"), None);
+    assert_eq!(private.pid_memory_mib(888_888).expect("no status file"), None);
+
+    std::fs::remove_dir_all(&root).expect("fixture cleanup");
+}
+
 /// adapted: Basalt reads the live /proc (`meminfo_mib`, service.py:49); this
 /// reads the test process's own entries so the live path is pinned against the
 /// parsing fixtures above.
 #[test]
 fn the_test_process_own_proc_entries_read() {
-    let hw = ProcFs;
+    let hw = ProcFs::new();
     let pid = std::process::id();
 
     assert!(hw.available_ram_mib().expect("MemAvailable") > 0, "the machine has RAM");
@@ -124,7 +163,7 @@ fn the_test_process_own_proc_entries_read() {
 /// §3 task 3: NVML owns the cards).
 #[test]
 fn the_card_methods_are_unsupported() {
-    let hw = ProcFs;
+    let hw = ProcFs::new();
     assert_eq!(hw.card_count(), Err(HwError::Unsupported));
     assert_eq!(hw.cards(), Err(HwError::Unsupported));
 }

@@ -9,4 +9,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+flowtilla-config = { path = "../flowtilla-config" }
 tokio = { version = "1", features = ["sync", "time", "rt", "macros"] }
+
+[dev-dependencies]
+#  for the gate bound's real-clock test.
+tokio = { version = "1", features = ["test-util"] }
