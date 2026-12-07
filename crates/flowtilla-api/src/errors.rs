@@ -213,5 +213,20 @@ pub fn engine_status_and_body(error: &EngineError) -> (u16, String) {
         // (`serve/engine/process.py:2158-2162` `EngineSilent`, an `EngineDied`
         // subclass) -> `handler.py:874-875` 503 with the restart hint.
         EngineError::TimedOut { .. } => (503, err_body("server_error", &died(&error.to_string()))),
+        // new (LB3): the live engine refused *this* request with a client error.
+        // Its 4xx and its own error `type` and `message` go straight to the
+        // client (the OpenAI error shape the child sent), not a 503: a bad
+        // request stays a 400, and the engine is alive so there is no restart
+        // hint to add.
+        EngineError::Failed {
+            status: Some(s @ 400..=499),
+            kind,
+            message,
+        } => (*s, err_body(kind, message)),
+        // new (LB3): every other `Failed` - a 5xx, no status, or a
+        // malformed/cut-short stream - is a server-side failure of an engine
+        // that is still alive -> 503 `server_error`. Unlike a death there is no
+        // restart hint: the next request goes to the same live engine.
+        EngineError::Failed { message, .. } => (503, err_body("server_error", message)),
     }
 }

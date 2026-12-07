@@ -13,27 +13,222 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 
+use flowtilla_config::profile::CardIndexSpace;
+use flowtilla_config::schema::ModelSpec;
+
 use crate::capabilities::Capabilities;
 use crate::generate::{GenRequest, GenStream, Lease};
 use crate::outcome::{EngineError, EngineResult};
 
 /// What a launch needs: which model, where its weights are, which cards and
-/// the extra engine flags.
+/// the extra engine flags, plus the words a profile-driven launch fills its
+/// `argv` and `env` templates with (`docs/design.md` §5.6 "What P0a must add
+/// to `LaunchSpec`").
+///
+/// `#[non_exhaustive]` since the P0a freeze: every crate builds one with
+/// [`LaunchSpec::new`] and the chained `with_*` setters, or with
+/// [`LaunchSpec::from_model_spec`] for a model the config resolved, never with
+/// a struct literal, so a field can be added without breaking them.
 ///
 /// Python: the spawn config `ProcessEngine` is built with — the model path
 /// (`engine.model_path` of `serve/tests/test_router.py`), the device choice of
-/// the placement (`serve/router.py`) and `serve/engine/flags.py` values.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// the placement (`serve/router.py`) and `serve/engine/flags.py` values. The
+/// profile fields have no Python counterpart as a group: `serve/` drives
+/// Basalt alone and in code, so it reads no `"profiles"` section
+/// (`docs/design.md` §5.6).
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct LaunchSpec {
     /// The model this backend was configured to run (the `name` of the Python
-    /// test engines).
+    /// test engines). The identity [`ModelSpec::name`] carries: its `--alias`,
+    /// else its model file's name, else `"basalt"` (`docs/design.md` §5.6),
+    /// which is what `/v1/models` lists.
     pub model: String,
     /// The pack file to load (Python `engine.model_path`, e.g. `/packs/A.basalt`).
+    /// The `{model_path}` placeholder of a profile's `argv` and `env`
+    /// (`docs/design.md` §5.6).
     pub model_path: String,
-    /// The cards to launch across, empty = let the engine choose one.
+    /// The cards to launch across, empty = let the engine choose one. The
+    /// `{cards}` placeholder, numbered as [`LaunchSpec::card_index`] says.
     pub cards: Vec<u32>,
     /// Extra engine flags (Python `serve/engine/flags.py` values).
     pub flags: Vec<String>,
+    /// Which numbering [`LaunchSpec::cards`] uses, the profile's `"nvml"` or
+    /// `"cuda"`; the adapter maps to CUDA order when it launches
+    /// (`docs/design.md` §5.6). A model with no profile carries the default,
+    /// which is what the router's hardware layer reports.
+    ///
+    /// Python: no counterpart — `serve/` knows one numbering, the NVML order
+    /// its card readings come in (`serve/vram.py:76-87`, `free_mib`;
+    /// `serve/handler.py:604`, `/v1/cards`). The profile's `"card_index"`
+    /// defaults to `"nvml"` (`docs/design.md` §5.6).
+    pub card_index: CardIndexSpace,
+    /// The entry's `--gpu-mode`, `None` when it gave none or when its
+    /// `placements` give the cards themselves; the `{cards}` expansion and the
+    /// engine's own multi-card words both need it (`docs/design.md` §5.6).
+    ///
+    /// Python: `serve/config.py:25` (`MODEL_OPTIONS`: `gpu`, `gpu-mode`,
+    /// `gpu-share`, `vision`), the word a placement carries
+    /// (`docs/design-rules-cards-ram.md`: `"all"` needs `"gpu-mode": "split"`
+    /// over 2+ cards).
+    pub gpu_mode: Option<String>,
+    /// The per-card shares of `--gpu-share`, one per card, empty when the
+    /// entry gave none or when its `placements` give the cards themselves
+    /// (`docs/design.md` §5.6).
+    ///
+    /// Python: `serve/config.py:771` (`--gpu-share 3,1`: relative card shares
+    /// by mode), written as one comma-joined value the config splits.
+    pub shares: Vec<f64>,
+    /// The entry's `--vision`: a MODE, not a path (`docs/design.md` §5.6).
+    ///
+    /// Python: the entry key `vision` is a mode (`serve/config.py:27`,
+    /// `serve/engine/vision.py:819`); the brief's mmproj path has no key in
+    /// the Python — Basalt keeps the projector inside the pack as the
+    /// `vision/mmproj` section (`serve/engine/modelfile.py:73-81`).
+    pub vision: Option<String>,
+    /// The port the engine listens on, `None` until the router assigns one:
+    /// the router owns it (`docs/design.md` §5.6). The `{port}` placeholder of
+    /// a profile's `argv` and `env`.
+    ///
+    /// Python: `serve/config.py:766` (`--port`, the TCP port, 8080 by
+    /// default). The generic adapter's child port choice is P1's
+    /// (`docs/plan.md` §6 P1: "child port choice (never 8000/8013, retry on
+    /// EADDRINUSE)").
+    pub port: Option<u16>,
+    /// The name the API reports this model under, `None` until the router
+    /// assigns one: the router owns it (`docs/design.md` §5.6). The
+    /// `{alias}` placeholder of a profile's `argv` and `env`.
+    ///
+    /// Python: `serve/config.py:730` (`--alias NAME`: the model name the API
+    /// reports, the name in the file).
+    pub alias: Option<String>,
+    /// The free VRAM per card in MiB, one entry per card in
+    /// [`LaunchSpec::cards`] in the same order, handed in by the router since
+    /// the engine crate may not read the hardware (`docs/design.md` §5.6,
+    /// `docs/plan.md` §3). The `{free_vram_mib}` placeholder.
+    ///
+    /// Python: the router's own card readings — `serve/vram.py:76-87`
+    /// (`free_mib`, an unreadable card ranking as the most free) and
+    /// `GET /v1/cards` (`serve/handler.py:604`, per-card `free_mib`).
+    pub free_vram_mib: Vec<u64>,
+}
+
+impl LaunchSpec {
+    /// The spec every launch starts from: the model and where its weights are,
+    /// no cards and no words yet. Build the rest with the `with_*` setters, or
+    /// take [`LaunchSpec::from_model_spec`] for a model the config resolved.
+    ///
+    /// Python: the spawn config `ProcessEngine` is built with
+    /// (`engine.model_path` of `serve/tests/test_router.py`).
+    #[must_use]
+    pub fn new(model: impl Into<String>, model_path: impl Into<String>) -> Self {
+        Self {
+            model: model.into(),
+            model_path: model_path.into(),
+            cards: Vec::new(),
+            flags: Vec::new(),
+            card_index: CardIndexSpace::default(),
+            gpu_mode: None,
+            shares: Vec::new(),
+            vision: None,
+            port: None,
+            alias: None,
+            free_vram_mib: Vec::new(),
+        }
+    }
+
+    /// [`LaunchSpec::cards`].
+    #[must_use]
+    pub fn with_cards(mut self, cards: Vec<u32>) -> Self {
+        self.cards = cards;
+        self
+    }
+
+    /// [`LaunchSpec::flags`].
+    #[must_use]
+    pub fn with_flags(mut self, flags: Vec<String>) -> Self {
+        self.flags = flags;
+        self
+    }
+
+    /// [`LaunchSpec::card_index`].
+    #[must_use]
+    pub fn with_card_index(mut self, card_index: CardIndexSpace) -> Self {
+        self.card_index = card_index;
+        self
+    }
+
+    /// [`LaunchSpec::gpu_mode`].
+    #[must_use]
+    pub fn with_gpu_mode(mut self, gpu_mode: Option<String>) -> Self {
+        self.gpu_mode = gpu_mode;
+        self
+    }
+
+    /// [`LaunchSpec::shares`].
+    #[must_use]
+    pub fn with_shares(mut self, shares: Vec<f64>) -> Self {
+        self.shares = shares;
+        self
+    }
+
+    /// [`LaunchSpec::vision`].
+    #[must_use]
+    pub fn with_vision(mut self, vision: Option<String>) -> Self {
+        self.vision = vision;
+        self
+    }
+
+    /// [`LaunchSpec::port`].
+    #[must_use]
+    pub fn with_port(mut self, port: Option<u16>) -> Self {
+        self.port = port;
+        self
+    }
+
+    /// [`LaunchSpec::alias`].
+    #[must_use]
+    pub fn with_alias(mut self, alias: Option<String>) -> Self {
+        self.alias = alias;
+        self
+    }
+
+    /// [`LaunchSpec::free_vram_mib`].
+    #[must_use]
+    pub fn with_free_vram_mib(mut self, free_vram_mib: Vec<u64>) -> Self {
+        self.free_vram_mib = free_vram_mib;
+        self
+    }
+
+    /// The spec a config-resolved model launches with: its name, its pack, its
+    /// engine words and the card settings its entry gave, and the numbering its
+    /// profile chose (`docs/design.md` §5.6).
+    ///
+    /// [`LaunchSpec::cards`], [`LaunchSpec::port`], [`LaunchSpec::alias`] and
+    /// [`LaunchSpec::free_vram_mib`] stay empty or `None`: the router owns
+    /// them — the placement picks the cards, the router assigns the port and
+    /// the alias, and the free MiB per card comes from its hardware snapshot
+    /// (`docs/design.md` §5.6, `docs/plan.md` §3).
+    ///
+    /// Python: no counterpart — `serve/` drives Basalt alone and in code, so a
+    /// model is just its entry and the words are built at the call
+    /// (`docs/design.md` §5.6).
+    #[must_use]
+    pub fn from_model_spec(spec: &ModelSpec) -> Self {
+        Self {
+            model: spec.name.clone(),
+            model_path: spec.entry.path.clone(),
+            cards: Vec::new(),
+            flags: spec.launch.flags.clone(),
+            card_index: spec.card_index,
+            gpu_mode: spec.launch.gpu_mode.clone(),
+            shares: spec.launch.shares.clone(),
+            vision: spec.launch.vision.clone(),
+            port: None,
+            alias: None,
+            free_vram_mib: Vec::new(),
+        }
+    }
 }
 
 /// The router's never-reused launch counter for one replica: the core owns it

@@ -9,12 +9,7 @@ use flowtilla_engine::backend::{Generation, LaunchSpec, ParkCheck, Parked, Spawn
 /// A launch of `model` across `cards` (Python: the spawn config a fake engine
 /// is built with, `serve/tests/test_router.py`).
 pub fn spec(model: &str, cards: &[u32]) -> LaunchSpec {
-    LaunchSpec {
-        model: model.to_string(),
-        model_path: format!("/packs/{model}.basalt"),
-        cards: cards.to_vec(),
-        flags: Vec::new(),
-    }
+    LaunchSpec::new(model, format!("/packs/{model}.basalt")).with_cards(cards.to_vec())
 }
 
 /// A spawn report that swallows its report (tests that watch it pass their

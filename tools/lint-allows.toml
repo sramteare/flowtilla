@@ -255,3 +255,8 @@ reason = "the prompt recorder is the one lock in the file: a test's bookkeeping,
 path = "crates/flowtilla-config/src/profile.rs"
 lints = ["clippy::struct_excessive_bools"]
 reason = "ProfileCaps: one bool per separate engine capability question (tools, grammar, logprobs, vision, prompt cache), as Capabilities in flowtilla-engine; they do not form states"
+
+[[allow]]
+path = "crates/flowtilla-api/tests/errors.rs"
+lints = ["clippy::too_many_lines"]
+reason = "one row per EngineError variant: the mapping table grows with the enum"
