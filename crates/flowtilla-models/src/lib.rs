@@ -1,2 +1,4 @@
 //! Chat templates, tokenizers and dialect output parsers shared by several
 //! engine adapters, and the encodings they depend on. Phase 2 (`docs/plan.md` §3).
+
+#![forbid(unsafe_code)]

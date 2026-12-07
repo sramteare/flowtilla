@@ -2,6 +2,8 @@
 //! processes, available RAM, per-pid memory and pid liveness — a trait plus the
 //! NVML/procfs implementations and a fake (`docs/plan.md` §3).
 
+#![forbid(unsafe_code)]
+
 pub mod fake;
 pub mod hardware;
 #[cfg(feature = "nvml")]
