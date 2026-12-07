@@ -16,11 +16,12 @@ use axum::extract::Request;
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::Response;
 use axum::Router;
+use flowtilla_engine::backend::{Generation as EngineGeneration, LaunchSpec, SpawnReport, Spawned};
 use flowtilla_engine::fake::FakeBackend;
 use flowtilla_hw::hardware::{CardReading, Snapshot};
 use flowtilla_router::actor::{Hooks, RegistryCtl, ReplicaBackend, Router as RouterActor, RouterHandle};
 use flowtilla_router::core::state::{Config, Core, Model, Replica};
-use flowtilla_router::core::types::{ModelId, Need, ReplicaId, ReplicaState};
+use flowtilla_router::core::types::{Generation, ModelId, Need, ReplicaId, ReplicaState};
 use flowtilla_router::registry::{Registry, SlotEntry};
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -43,6 +44,9 @@ pub struct TestServer {
     /// The app's handle, held so the actor lives as long as the server does
     /// and read by [`TestServer::registry`] and [`TestServer::model`].
     handle: RouterHandle,
+    /// Each engine and the generation the `Core` started it under, for
+    /// [`TestServer::raise`]: `(model name, engine, generation)`.
+    engines: Vec<(String, Arc<dyn ReplicaBackend>, Generation)>,
 }
 
 impl TestServer {
@@ -87,48 +91,21 @@ impl TestServer {
         backends: Vec<Arc<dyn ReplicaBackend>>,
         adjust: impl FnOnce(&mut ServerConfig),
     ) -> Result<Self, String> {
-        let fake_rows: crate::routes::SlotRows = Arc::new(|_replica| {
-            vec![json!({
-                "id": 0, "n_ctx": 4096, "state": "idle", "model": Value::Null, "is_processing": false,
-            })]
-        });
-        let mut cfg = ServerConfig {
-            slot_rows: fake_rows,
-            ..Self::base_config()
-        };
-        adjust(&mut cfg);
-        let mut core = Core::new(Config {
-            co_resident: cfg.co_resident,
-            ..Config::default()
-        });
+        let (mut cfg, mut core) = configured(adjust);
         let mut entries: Vec<(ModelId, String)> = Vec::new();
         let mut map: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>> = BTreeMap::new();
+        let mut raised: Vec<(String, Arc<dyn ReplicaBackend>, Generation)> = Vec::new();
         for (index, name) in models.iter().enumerate() {
             let model = core.next_model();
-            let replica = core.next_replica();
             let generation = core.next_generation();
-            core.replicas.insert(
-                replica,
-                Replica {
-                    model,
-                    state: ReplicaState::Resident {
-                        placement: None,
-                        generation,
-                        pid: Some(10_000 + u32::try_from(index).unwrap_or_default()),
-                        draining: None,
-                        drain_deadline: None,
-                    },
-                    ram_need: Need::Unmeasured,
-                    size_bytes: None,
-                    cards: Some(BTreeSet::from([u32::try_from(index).unwrap_or_default()])),
-                },
-            );
+            let replica = resident(&mut core, model, index, generation);
             core.models
                 .insert(model, Model::new((*name).to_string(), vec![replica], Vec::new()));
             core.residents.push(model);
             core.current = Some(model);
             entries.push((model, (*name).to_string()));
             if let Some(backend) = backends.get(index).map(Arc::clone) {
+                raised.push(((*name).to_string(), Arc::clone(&backend), generation));
                 map.insert(replica, backend);
             }
         }
@@ -137,13 +114,72 @@ impl TestServer {
         handle
             .hw(machine_snapshot(cfg.card_count))
             .map_err(|err| err.to_string())?;
-        Self::serve(handle, cfg).await
+        Self::serve(handle, cfg, raised).await
+    }
+
+    /// A server whose one model is a **pool** of `backends.len()` engines
+    /// (P1): one `ModelId`, every replica resident on its own card, each with
+    /// the engine handed for it.
+    ///
+    /// [`TestServer::start`] gives a model one replica, and a pool of one has
+    /// nothing to choose between - so a session test that has to watch *which*
+    /// replica a flow lands on needs this. `backends` are in pool order.
+    ///
+    /// # Errors
+    ///
+    /// A short `String` when the loopback listener cannot be bound or the
+    /// machine snapshot cannot reach the actor (a gone actor).
+    pub async fn start_pool(name: &str, backends: Vec<Arc<dyn ReplicaBackend>>) -> Result<Self, String> {
+        Self::start_pool_with(name, backends, |_| {}).await
+    }
+
+    /// [`TestServer::start_pool`] with the config in hand before the `Core` is
+    /// built.
+    ///
+    /// # Errors
+    ///
+    /// A short `String` when the loopback listener cannot be bound or the
+    /// machine snapshot cannot reach the actor (a gone actor).
+    pub async fn start_pool_with(
+        name: &str,
+        backends: Vec<Arc<dyn ReplicaBackend>>,
+        adjust: impl FnOnce(&mut ServerConfig),
+    ) -> Result<Self, String> {
+        let (mut cfg, mut core) = configured(adjust);
+        let model = core.next_model();
+        let mut replicas = Vec::new();
+        let mut map: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>> = BTreeMap::new();
+        let mut raised: Vec<(String, Arc<dyn ReplicaBackend>, Generation)> = Vec::new();
+        for (index, backend) in backends.iter().enumerate() {
+            let generation = core.next_generation();
+            let replica = resident(&mut core, model, index, generation);
+            replicas.push(replica);
+            raised.push((name.to_string(), Arc::clone(backend), generation));
+            map.insert(replica, Arc::clone(backend));
+        }
+        let mut entry = Model::new(name.to_string(), replicas, Vec::new());
+        // P1: a model with more than one replica is a pool, and `pool::is_pool`
+        // reads this flag - without it the session books are never consulted.
+        entry.pool = true;
+        core.models.insert(model, entry);
+        core.residents.push(model);
+        core.current = Some(model);
+        cfg.models = vec![(model, name.to_string())];
+        let handle = RouterActor::spawn(core, map, None, Hooks::logging());
+        handle
+            .hw(machine_snapshot(cfg.card_count))
+            .map_err(|err| err.to_string())?;
+        Self::serve(handle, cfg, raised).await
     }
 
     /// Hand the app its cloned handle and bind the loopback listener: what a
     /// test server is once its core and config are built, however the core
     /// was built.
-    async fn serve(handle: RouterHandle, cfg: ServerConfig) -> Result<Self, String> {
+    async fn serve(
+        handle: RouterHandle,
+        cfg: ServerConfig,
+        engines: Vec<(String, Arc<dyn ReplicaBackend>, Generation)>,
+    ) -> Result<Self, String> {
         let router = app(handle.clone(), cfg);
         let app = router.clone();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -153,7 +189,41 @@ impl TestServer {
         tokio::spawn(async move {
             let _ = axum::serve::serve(listener, router).await;
         });
-        Ok(Self { port, app, handle })
+        Ok(Self {
+            port,
+            app,
+            handle,
+            engines,
+        })
+    }
+
+    /// Bring every engine up, under the generation the `Core` gave it.
+    ///
+    /// [`TestServer::start`] marks each replica *resident* in the core's books,
+    /// which is what the read routes serve, but the engine behind it was never
+    /// started - and a generation on an engine that is not up is refused
+    /// (`docs/design.md` §3.2: a session runs on the replica it was granted).
+    /// This is the start a load would have done, with the generation the lease
+    /// will name, so a request reaches the engine.
+    ///
+    /// # Errors
+    ///
+    /// A short `String` when an engine refused its start.
+    pub async fn raise(&self) -> Result<(), String> {
+        for (name, backend, generation) in &self.engines {
+            let spec = LaunchSpec {
+                model: name.clone(),
+                model_path: format!("/packs/{name}.basalt"),
+                cards: Vec::new(),
+                flags: Vec::new(),
+            };
+            let report: SpawnReport = Box::new(|_spawned: Spawned| {});
+            let started = Arc::clone(backend)
+                .start_op(spec, EngineGeneration(generation.0), report)
+                .await;
+            started.map_err(|err| format!("{name}: {err}"))?;
+        }
+        Ok(())
     }
 
     /// A server that listens before any model exists (rule 12c, "the server
@@ -192,7 +262,7 @@ impl TestServer {
         handle
             .hw(machine_snapshot(cfg.card_count))
             .map_err(|err| err.to_string())?;
-        Self::serve(handle, cfg).await
+        Self::serve(handle, cfg, Vec::new()).await
     }
 
     /// The model id the start-up registry reserved for slot `index` (rule 12c:
@@ -229,6 +299,20 @@ impl TestServer {
                 StatusCode::INTERNAL_SERVER_ERROR.as_u16(),
                 json!({"error": {"message": "the app refused the request"}}),
             ),
+        }
+    }
+
+    /// Drive one request and hand the response back **unread**.
+    ///
+    /// [`TestServer::request`] reads the whole body, which is right for an
+    /// answer that ends and wrong for one that streams: dropping a streaming
+    /// response mid-body is exactly what a client that disconnects does, and
+    /// only the response's own lifetime can say when. The returned
+    /// [`Response`] owns the body, so letting it go ends the stream.
+    pub async fn response(&self, req: Request) -> Response {
+        match self.app.clone().oneshot(req).await {
+            Ok(response) => response,
+            Err(_) => Response::new(Body::from("the app refused the request")),
         }
     }
 
@@ -270,6 +354,14 @@ impl TestServer {
         self.post_json(path, body.to_string().into_bytes(), &[]).await
     }
 
+    /// A `POST` built but not sent: a test that drives the answer itself - one
+    /// that drops a streaming body mid-flight, which is what a client that
+    /// disconnects does - needs the request, not the reply.
+    #[must_use]
+    pub fn build_post(&self, path: &str, body: Vec<u8>, headers: &[(&str, &str)]) -> Request {
+        self.build(&Method::POST, path, body, headers)
+    }
+
     fn build(&self, method: &Method, path: &str, body: Vec<u8>, headers: &[(&str, &str)]) -> Request {
         let mut builder = Request::builder()
             .method(method.clone())
@@ -299,6 +391,50 @@ impl TestServer {
             .body(Body::from(body))
             .unwrap_or_else(|_| Request::new(Body::empty()))
     }
+}
+
+/// The config every test server starts from with `adjust`'s changes, and the
+/// `Core` built from it: the fixed `/slots` row the read routes serve, and the
+/// co-residency the config asks for.
+fn configured(adjust: impl FnOnce(&mut ServerConfig)) -> (ServerConfig, Core) {
+    let fake_rows: crate::routes::SlotRows = Arc::new(|_replica| {
+        vec![json!({
+            "id": 0, "n_ctx": 4096, "state": "idle", "model": Value::Null, "is_processing": false,
+        })]
+    });
+    let mut cfg = ServerConfig {
+        slot_rows: fake_rows,
+        ..TestServer::base_config()
+    };
+    adjust(&mut cfg);
+    let core = Core::new(Config {
+        co_resident: cfg.co_resident,
+        ..Config::default()
+    });
+    (cfg, core)
+}
+
+/// One resident replica of `model`: on card `index`, under `generation`, with a
+/// pid of its own. The state a finished load leaves behind (T13 step 9).
+fn resident(core: &mut Core, model: ModelId, index: usize, generation: Generation) -> ReplicaId {
+    let replica = core.next_replica();
+    core.replicas.insert(
+        replica,
+        Replica {
+            model,
+            state: ReplicaState::Resident {
+                placement: None,
+                generation,
+                pid: Some(10_000 + u32::try_from(index).unwrap_or_default()),
+                draining: None,
+                drain_deadline: None,
+            },
+            ram_need: Need::Unmeasured,
+            size_bytes: None,
+            cards: Some(BTreeSet::from([u32::try_from(index).unwrap_or_default()])),
+        },
+    );
+    replica
 }
 
 /// A reading of a `card_count`-card machine: the `/v1/cards` rows and the

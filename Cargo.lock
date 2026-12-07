@@ -313,6 +313,7 @@ dependencies = [
  "flowtilla-hw",
  "flowtilla-models",
  "flowtilla-router",
+ "futures-util",
  "serde_json",
  "tokio",
  "tower",

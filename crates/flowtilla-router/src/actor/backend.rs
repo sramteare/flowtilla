@@ -17,6 +17,7 @@ use std::task::{Context, Poll};
 use flowtilla_engine::backend::{
     Backend, Exit, Generation as EngineGeneration, LaunchSpec, ParkCheck, ParkOutcome, Ready, SpawnReport,
 };
+use flowtilla_engine::generate::{GenRequest, GenStream, Lease as EngineLease};
 use flowtilla_engine::outcome::{EngineError, EngineResult};
 
 use crate::core::types::{OpResult, Outcome, RamNeeds};
@@ -64,6 +65,13 @@ pub trait ReplicaBackend: Send + Sync + 'static {
     /// [`Backend::exited`]: the actor sends its `Exit` as
     /// `Event::ProcessExited` (`docs/design.md` §3.1).
     fn exited_task(self: Arc<Self>) -> BoxedFuture<Exit>;
+
+    /// [`Backend::generate`]: one request's generation on this replica, for the
+    /// handler that was granted a turn on it (`docs/design.md` §3.2: "The
+    /// handler submits the request to that replica's engine session with the
+    /// lease"). Boxed like every other backend future, so a handler can hold a
+    /// replica through the object-safe seam.
+    fn generate_op(self: Arc<Self>, lease: EngineLease, request: GenRequest) -> BoxedFuture<EngineResult<GenStream>>;
 }
 
 impl<B: Backend> ReplicaBackend for B {
@@ -102,6 +110,10 @@ impl<B: Backend> ReplicaBackend for B {
 
     fn exited_task(self: Arc<Self>) -> BoxedFuture<Exit> {
         Box::pin(async move { self.exited().await })
+    }
+
+    fn generate_op(self: Arc<Self>, lease: EngineLease, request: GenRequest) -> BoxedFuture<EngineResult<GenStream>> {
+        Box::pin(async move { self.generate(lease, request).await })
     }
 }
 

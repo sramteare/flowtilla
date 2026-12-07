@@ -14,7 +14,8 @@ use std::collections::BTreeMap;
 use std::future::Future;
 
 use crate::capabilities::Capabilities;
-use crate::outcome::EngineResult;
+use crate::generate::{GenRequest, GenStream, Lease};
+use crate::outcome::{EngineError, EngineResult};
 
 /// What a launch needs: which model, where its weights are, which cards and
 /// the extra engine flags.
@@ -226,6 +227,32 @@ pub trait Backend: Send + Sync + 'static {
     /// (`serve/engine/process.py`): a process that ended on its own is
     /// reported to the router as its exit.
     fn exited(&self) -> impl Future<Output = Exit> + Send;
+
+    /// One request's generation: the handler submits the request to this
+    /// replica's engine with the [`Lease`] the grant named, and reads the
+    /// [`GenEvent`](crate::generate::GenEvent)s until the engine says the
+    /// request ended (`docs/design.md` §3.2, §5.4).
+    ///
+    /// The lease is checked here, not by the caller: a lease whose generation
+    /// is older than the one this engine is running under is refused
+    /// (`docs/design.md` §3.2: "a session refuses a lease of an older
+    /// generation"), as is one naming another replica. Dropping the returned
+    /// [`GenStream`] cancels the request; the engine side still reports its end
+    /// through the stream, so the router learns the request ended when the
+    /// engine released it and not when the handler let go.
+    ///
+    /// The default answers [`EngineError::Unsupported`]: a backend that takes no
+    /// requests keeps it. Every engine that serves requests overrides this —
+    /// [`FakeBackend`](crate::fake::FakeBackend) does, and phase 2's Basalt
+    /// adapter must.
+    ///
+    /// Python: `Service.run`'s `generate` call and the per-request queue it
+    /// answers into (`serve/service.py`), reached from `Handler._openai`
+    /// (`serve/handler.py` 1036-1083).
+    fn generate(&self, lease: Lease, request: GenRequest) -> impl Future<Output = EngineResult<GenStream>> + Send {
+        let _ = (lease, request);
+        std::future::ready(Err(EngineError::Unsupported("generate")))
+    }
 
     /// What this backend can do; asked once per replica.
     ///

@@ -103,8 +103,19 @@ pub(crate) struct Actor {
     /// The actor's clock: tokio's timers, read back as the core's `std` time.
     pub clock: Clock,
     /// One engine per replica (design.md §4.1: one `Backend` instance is one
-    /// replica).
-    pub backends: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>>,
+    /// replica). Shared with the [`crate::actor::handles::RouterHandle`], which
+    /// reads it to reach a granted replica's engine; immutable after the spawn,
+    /// so a handler reads it without a lock (`docs/design.md` §3.1).
+    pub backends: Arc<BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>>>,
+    /// The generation each replica's engine runs under, published for the HTTP
+    /// layer: a last value, never a lock, the `startup` pattern with this task
+    /// as the one writer (`docs/design.md` §3.4). The handler needs it for the
+    /// `Lease` it submits and for the `RequestEnded` it reports
+    /// (`docs/design.md` §3.2).
+    pub generations_tx: watch::Sender<BTreeMap<ReplicaId, Generation>>,
+    /// The map last published, so an event that moved no generation does not
+    /// wake the readers.
+    pub published: BTreeMap<ReplicaId, Generation>,
     /// The machine seam for `Effect::ReadRam` (`docs/design.md` §3.4).
     pub hardware: Option<Arc<dyn Hardware>>,
     /// The kill and persist seams (`Effect::Kill`, `Effect::PersistRamNeeds`).
@@ -338,10 +349,42 @@ impl Actor {
         }
         self.router.begin(waiter, owner.turn());
         let effects = self.core.handle(event, now);
+        self.publish_generations();
         for effect in effects {
             self.run_effect(effect, now);
         }
         self.router.end_event(&self.core, owner);
+    }
+
+    /// Hand the HTTP layer the generation each replica's engine runs under,
+    /// when an event moved one (`docs/design.md` §3.4: a last value, never a
+    /// lock, this task the one writer). The handler reads it to build the
+    /// `Lease` it submits and the `RequestEnded` it reports
+    /// (`docs/design.md` §3.2).
+    fn publish_generations(&mut self) {
+        let mut next: BTreeMap<ReplicaId, Generation> = BTreeMap::new();
+        for (replica, entry) in &self.core.replicas {
+            if let Some(generation) = replica_generation(&entry.state) {
+                next.insert(*replica, generation);
+            }
+        }
+        if next != self.published {
+            self.published = next.clone();
+            let _ = self.generations_tx.send(next);
+        }
+    }
+
+    /// The generation every replica's engine runs under, as the core holds it
+    /// at the spawn: the seed of the map the actor publishes, read by the
+    /// `RouterHandle` before the loop has run once.
+    pub(crate) fn seed_generations(core: &Core) -> BTreeMap<ReplicaId, Generation> {
+        let mut map: BTreeMap<ReplicaId, Generation> = BTreeMap::new();
+        for (replica, entry) in &core.replicas {
+            if let Some(generation) = replica_generation(&entry.state) {
+                map.insert(*replica, generation);
+            }
+        }
+        map
     }
 
     /// The model and turn a command names when the start-up registry gates

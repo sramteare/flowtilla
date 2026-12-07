@@ -32,6 +32,7 @@ use tokio::sync::watch;
 
 mod body;
 mod cards;
+mod chat;
 mod control;
 mod gates;
 mod status;
@@ -63,6 +64,11 @@ pub struct ServerConfig {
     /// Origins a page of may control the server from (Python
     /// `shared.trusted_origins`).
     pub trusted_origins: Vec<String>,
+    /// The headers a load balancer names its flows by, past the built-in ones
+    /// (`--session-headers`, Python `serve/server.py:639`). A chat request's
+    /// session key reads these first (`flowtilla_api::affinity::session_key`);
+    /// empty leaves the built-in list.
+    pub session_headers: Vec<String>,
     /// The bound of every await of a router answer. The start-up wiring arms a
     /// wait long enough for an engine start (task 12b tunes it against the
     /// op deadlines); a test arms a short one so an unanswered command on a
@@ -90,6 +96,7 @@ impl Default for ServerConfig {
             co_resident: false,
             card_count: 1,
             trusted_origins: Vec::new(),
+            session_headers: Vec::new(),
             control_wait: Duration::from_secs(3600),
             register_wait: REGISTER_WAIT_S,
             created: 0,
@@ -138,23 +145,48 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
         .route("/v1/unload", post(control::v1_unload))
         .route("/models/load", post(control::v1_load))
         .route("/models/unload", post(control::v1_unload))
+        .route("/v1/chat/completions", post(chat::chat_completions))
         .fallback(fallback)
         .with_state(shared)
 }
 
-/// Python: `serve/handler.py` 610-612 (`else` of `do_GET`) and 838-843 (the
-/// 404s of `do_POST`): an unknown URL is `{"error": {"message": "not found"}}`
-/// (the OpenAI-family 501s and unknown-url shapes land with the chat routes,
-/// task 6b-2).
+/// Python: `serve/handler.py` 50-54 `POST_ONLY_PATHS` - a GET on one of these is
+/// a client probing the address, so it is told the method with an `Allow: POST`
+/// header, not "not found".
+const POST_ONLY_PATHS: [&str; 10] = [
+    "/v1/chat/completions",
+    "/v1/completions",
+    "/v1/messages",
+    "/v1/messages/count_tokens",
+    "/v1/responses",
+    "/tokenize",
+    "/detokenize",
+    "/api/v1/generate",
+    "/api/extra/generate/stream",
+    "/api/extra/tokencount",
+];
+
+/// Python: `serve/handler.py` 610-618 (the `do_GET` tail) and 838-843 (the
+/// `do_POST` 404s): a GET on a `POST_ONLY_PATHS` route answers 405 with
+/// `Allow: POST`, an unknown `/v1/` POST the `OpenAI` 404, and anything else the
+/// bare `{"error": {"message": "not found"}}`.
 async fn fallback(req: Request) -> Response {
-    if req.method() == axum::http::Method::POST && req.uri().path().starts_with("/v1/") {
+    let path = req.uri().path();
+    if req.method() == axum::http::Method::POST && path.starts_with("/v1/") {
         return body::json_response(
             StatusCode::NOT_FOUND,
-            &body::err_body(
-                "invalid_request_error",
-                &format!("Invalid URL (POST {})", req.uri().path()),
-            ),
+            &body::err_body("invalid_request_error", &format!("Invalid URL (POST {path})")),
         );
+    }
+    if req.method() == axum::http::Method::GET && POST_ONLY_PATHS.contains(&path) {
+        let mut response = body::json_response(
+            StatusCode::METHOD_NOT_ALLOWED,
+            &body::err_body("invalid_request_error", &format!("{path} answers a POST, not a GET")),
+        );
+        if let Ok(value) = HeaderValue::from_str("POST") {
+            response.headers_mut().insert(header::ALLOW, value);
+        }
+        return response;
     }
     body::json_response(StatusCode::NOT_FOUND, &body::msg_body("not found"))
 }

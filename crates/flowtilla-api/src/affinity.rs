@@ -100,6 +100,45 @@ fn body_session_id(body: Option<&Value>) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The pool affinity key a session string turns into: 16 bytes the `Core`
+/// compares and nothing else reads (T1, P2).
+///
+/// Python: `hashlib.blake2b(session.encode("utf-8", "surrogatepass"),
+/// digest_size=16).digest()` (`serve/router.py` L705-706).
+///
+/// Flowtilla choice: the workspace carries no blake2 dependency (plan §7.12: no
+/// new dependency without the brief naming it), and the key's only use is
+/// equality — the router remembers "this session went to that replica" and
+/// never recovers the string. This is four FNV-1a passes with different offsets
+/// filling the 16 bytes, which is stable across runs and processes and spreads
+/// distinct sessions well enough for the affinity book. Swapping in the real
+/// blake2b digest is a one-function change here when a dependency is allowed;
+/// nothing else in the workspace reads the bytes.
+#[must_use]
+pub fn session_digest(session: &str) -> [u8; 16] {
+    const FNV: [u64; 4] = [
+        0xcbf2_9ce4_8422_2325,
+        0x0000_0100_0000_01b3,
+        0x9e37_79b9_7f4a_7c15,
+        0xbf58_476d_1ce4_e5b9,
+    ];
+    let bytes = session.as_bytes();
+    let mut key = [0_u8; 16];
+    for (lane, seed) in FNV.into_iter().enumerate() {
+        let mut hash = seed;
+        for byte in bytes {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        // A session the bytes alone do not separate still gets a different lane.
+        hash ^= u64::try_from(lane).unwrap_or(0);
+        hash = hash.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let start = lane * 4;
+        key[start..start + 4].copy_from_slice(&hash.to_le_bytes()[..4]);
+    }
+    key
+}
+
 /// The number of characters of `text` Python's `text[:limit]` keeps.
 fn head(text: &str, limit: usize) -> String {
     text.chars().take(limit).collect()

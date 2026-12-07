@@ -161,3 +161,20 @@ pub(crate) fn post_gates(shared: &Shared, path: &str, what: &str, headers: &Head
     }
     Ok(())
 }
+
+/// The two gates of a POST that is not a control route (`serve/handler.py`
+/// 620-627): the key, then the `/v1/` page check. `/v1/chat/completions` is
+/// not in `OWN_PAGE_ROUTES` (71-86), so its own-page check does not run - a
+/// client's page is expected to post here, which is what makes it a data route
+/// and not a control one.
+pub(crate) fn api_gates(shared: &Shared, path: &str, headers: &HeaderMap) -> Result<(), Response> {
+    if let Some(deny) = check_auth(shared, headers) {
+        return Err(deny);
+    }
+    if path.starts_with("/v1/") || path == "/tokenize" || path == "/detokenize" {
+        if let Some(deny) = foreign_page(shared, headers) {
+            return Err(deny);
+        }
+    }
+    Ok(())
+}

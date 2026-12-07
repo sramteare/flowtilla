@@ -29,6 +29,7 @@ use crate::backend::{
 };
 use crate::capabilities::Capabilities;
 use crate::fake_api::{FakeLog, FaultInjector, FaultOp, Gate, LogEvent, GATE_WAIT_S};
+use crate::generate::{channel, FinishReason, GenRequest, GenStream, Lease};
 use crate::outcome::{EngineError, EngineResult, ShortCard};
 
 /// The configured behaviours of one [`FakeBackend`].
@@ -58,6 +59,8 @@ struct Config {
     die_after_ready: bool,
     vram_used: Vec<(u32, u64)>,
     load_status: BTreeMap<String, String>,
+    /// The scripted reply a generation answers with, token by token.
+    reply: Vec<String>,
 }
 
 /// The lifecycle state of one [`FakeBackend`].
@@ -94,6 +97,10 @@ struct Gates {
     unload: Option<Arc<Gate>>,
     park: Option<Arc<Gate>>,
     wake: Option<Arc<Gate>>,
+    /// A generation holds here before its first token: the Python's
+    /// `SwapEngine.release` event, which holds every reply until a test sets it
+    /// (`serve/tests/test_router.py` L60-64, L82-88).
+    generate: Option<Arc<Gate>>,
 }
 
 /// The mutable core, shared so the returned futures own their access.
@@ -158,6 +165,7 @@ impl FakeBackend {
                 die_after_ready: false,
                 vram_used: Vec::new(),
                 load_status: BTreeMap::new(),
+                reply: default_reply(model),
             },
             log: None,
             faults: None,
@@ -247,19 +255,13 @@ impl FakeBackend {
     /// A request reaches the engine: counts up and records `("gen", model)`
     /// (Python `SwapEngine.generate`).
     pub fn begin_generate(&self) {
-        self.shared.generating.fetch_add(1, Ordering::SeqCst);
-        self.log.push(LogEvent::Gen {
-            model: self.cfg.model.clone(),
-        });
+        note_gen(&self.shared, &self.cfg, &self.log);
     }
 
     /// A request leaves the engine: counts down and records `("done", model)`
     /// (Python `SwapEngine.generate`'s `finally`).
     pub fn end_generate(&self) {
-        self.shared.generating.fetch_sub(1, Ordering::SeqCst);
-        self.log.push(LogEvent::Done {
-            model: self.cfg.model.clone(),
-        });
+        note_done(&self.shared, &self.cfg, &self.log);
     }
 
     /// The VRAM this engine's process uses per card while it is loaded —
@@ -686,6 +688,92 @@ impl Backend for FakeBackend {
         }
     }
 
+    /// Python: `SwapEngine.generate` (`serve/tests/test_router.py` L74-88) —
+    /// records `("gen", name)`, counts the request, holds on the `release` gate
+    /// and then yields the reply's tokens; the `finally` records
+    /// `("done", name)` and drops the count.
+    ///
+    /// The lease is checked here and not by the caller: a lease of an older
+    /// generation than the one this engine runs under is refused
+    /// (`docs/design.md` §3.2: "a session refuses a lease of an older
+    /// generation"), as is one for an engine that is not up.
+    fn generate(&self, lease: Lease, request: GenRequest) -> impl Future<Output = EngineResult<GenStream>> + Send {
+        let cfg = Arc::clone(&self.cfg);
+        let log = Arc::clone(&self.log);
+        let gates = Arc::clone(&self.gates);
+        let shared = Arc::clone(&self.shared);
+        let gate_wait = self.gate_wait;
+        async move {
+            {
+                let state = lock(&shared.state);
+                if !state.up {
+                    return Err(EngineError::Died { note: exit_note(&cfg) });
+                }
+                if lease.generation < state.generation.0 {
+                    return Err(EngineError::Died {
+                        note: format!(
+                            "the request's lease names generation {}, which this engine has left: it runs {}",
+                            lease.generation, state.generation.0
+                        ),
+                    });
+                }
+            }
+            // Python: `self.events.append(("gen", self.name)); self.generating += 1`
+            // happen before the `release` wait, so a held reply still counts as a
+            // request inside the engine.
+            note_gen(&shared, &cfg, &log);
+            let (stream, producer) = channel();
+            let tokens = cfg.reply.clone();
+            let running = Arc::clone(&shared);
+            let running_cfg = Arc::clone(&cfg);
+            let running_log = Arc::clone(&log);
+            let held = gates.generate.clone();
+            tokio::spawn(async move {
+                if let Some(gate) = &held {
+                    if gate.wait_within(gate_wait).await.is_err() {
+                        producer.error(EngineError::TimedOut {
+                            op: "generate",
+                            after_s: gate_wait.as_secs(),
+                        });
+                        note_done(&running, &running_cfg, &running_log);
+                        producer.end();
+                        return;
+                    }
+                }
+                let mut capped = false;
+                let mut stopped = false;
+                for (count, token) in tokens.iter().enumerate() {
+                    if producer.cancelled() {
+                        stopped = true;
+                        break;
+                    }
+                    let sent = u32::try_from(count).unwrap_or(u32::MAX);
+                    if request.max_new > 0 && sent >= request.max_new {
+                        capped = true;
+                        break;
+                    }
+                    if producer.token(token).is_err() {
+                        stopped = true;
+                        break;
+                    }
+                }
+                let reason = if stopped {
+                    FinishReason::Cancel
+                } else if capped {
+                    FinishReason::Length
+                } else {
+                    FinishReason::Stop
+                };
+                producer.done(reason);
+                // Python: the generator's `finally`, which runs for every way
+                // out — the reply finished, the client went away, a `STOP`.
+                note_done(&running, &running_cfg, &running_log);
+                producer.end();
+            });
+            Ok(stream)
+        }
+    }
+
     fn capabilities(&self) -> Capabilities {
         self.cfg.capabilities.clone()
     }
@@ -701,6 +789,41 @@ impl Backend for FakeBackend {
     fn launch_fingerprint(&self) -> String {
         self.cfg.fingerprint.clone()
     }
+}
+
+/// A request reaches the engine: count it and record `("gen", model)`
+/// (Python `SwapEngine.generate`), from a future that owns its access.
+fn note_gen(shared: &Arc<Shared>, cfg: &Arc<Config>, log: &Arc<FakeLog>) {
+    shared.generating.fetch_add(1, Ordering::SeqCst);
+    log.push(LogEvent::Gen {
+        model: cfg.model.clone(),
+    });
+}
+
+/// A request leaves the engine: uncount it and record `("done", model)`
+/// (Python `SwapEngine.generate`'s `finally`), from a future that owns its
+/// access.
+fn note_done(shared: &Arc<Shared>, cfg: &Arc<Config>, log: &Arc<FakeLog>) {
+    shared.generating.fetch_sub(1, Ordering::SeqCst);
+    log.push(LogEvent::Done {
+        model: cfg.model.clone(),
+    });
+}
+
+/// The reply a [`FakeBackend`] answers a generation with when a test scripts
+/// none: a fixed text in a few tokens, so the router tests can read the answer
+/// back without a real engine.
+///
+/// Python: `SwapEngine`'s `MockEngine(tok, reply or f"Thinking.</think>answer of {name}")`
+/// (`serve/tests/test_router.py` L44) — the fake's own words, in the shape the
+/// router tests assert on (`answer of A`).
+fn default_reply(model: &str) -> Vec<String> {
+    vec![
+        "Thinking.".to_string(),
+        "</think>".to_string(),
+        "answer of ".to_string(),
+        model.to_string(),
+    ]
 }
 
 /// End the process once, record it and wake any `exited` waiter (the `die`
@@ -809,6 +932,25 @@ impl FakeBackendBuilder {
     #[must_use]
     pub fn gate_wake(mut self, gate: Arc<Gate>) -> Self {
         self.gates.wake = Some(gate);
+        self
+    }
+
+    /// A generation holds on this gate before its first token, until released:
+    /// the `SwapEngine.release` event of `serve/tests/test_router.py`, which
+    /// holds every reply open so a router test can watch a turn run
+    /// (`run_with_a_running_request`, L499-507).
+    #[must_use]
+    pub fn gate_generate(mut self, gate: Arc<Gate>) -> Self {
+        self.gates.generate = Some(gate);
+        self
+    }
+
+    /// The tokens a generation answers with, in order; the default is
+    /// [`default_reply`]'s fixed text. A test scripts the reply to assert on
+    /// the answer it reads back over HTTP.
+    #[must_use]
+    pub fn reply(mut self, tokens: Vec<String>) -> Self {
+        self.cfg.reply = tokens;
         self
     }
 

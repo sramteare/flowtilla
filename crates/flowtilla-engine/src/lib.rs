@@ -6,4 +6,5 @@ pub mod bounds;
 pub mod capabilities;
 pub mod fake;
 pub mod fake_api;
+pub mod generate;
 pub mod outcome;

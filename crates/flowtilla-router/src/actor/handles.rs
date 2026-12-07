@@ -76,10 +76,20 @@ impl Router {
         let alive = Arc::new(AliveGuard {
             report_tx: report_tx.clone(),
         });
+        // The engines are shared with the handle, immutable after this point, so
+        // a handler of a granted turn reaches its replica's engine without a
+        // lock (`docs/design.md` §3.1: the handler never holds router state, and
+        // the engine is not router state). The generations ride a `watch` the
+        // actor publishes: a last value, never a lock (§3.4).
+        let backends = Arc::new(backends);
+        let published = Actor::seed_generations(&core);
+        let (generations_tx, generations) = watch::channel(published.clone());
         let actor = Actor {
             core,
             clock: Clock::new(),
-            backends,
+            backends: Arc::clone(&backends),
+            generations_tx: generations_tx.clone(),
+            published,
             hardware,
             hooks,
             cmd_rx,
@@ -106,8 +116,26 @@ impl Router {
             stopped,
             registry_ctl: RegistryCtl { tx: reg_tx },
             startup: startup.map(|(_tx, rx)| rx),
+            backends,
+            generations,
         }
     }
+}
+
+/// What a granted replica offers the handler: its engine, and the generation
+/// the request's lease must name (`docs/design.md` §3.2: "The `Grant` carries an
+/// `EngineLease`: a non-cloneable handle naming the replica *and its
+/// generation*").
+///
+/// Python: adapted: the Python's grant names only the `Service`
+/// (`serve/router.py` L1239-1255); the generation is the Rust port's own guard
+/// against a request running on an engine the replica has left.
+#[derive(Clone)]
+pub struct GrantedEngine {
+    /// The replica's engine.
+    pub backend: Arc<dyn ReplicaBackend>,
+    /// The generation the replica's engine was started under.
+    pub generation: Generation,
 }
 
 /// The registration pass's report seam to the actor (`RouterHandle::registry`):
@@ -198,9 +226,29 @@ pub struct RouterHandle {
     /// without the registry, whose server resolves names through its own
     /// config as before the wiring.
     startup: Option<watch::Receiver<StartupView>>,
+    /// One engine per replica, shared with the actor and immutable after the
+    /// spawn: a handler of a granted turn reaches its replica's engine through
+    /// here (`docs/design.md` §3.2), with no lock because nothing writes it.
+    backends: Arc<BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>>>,
+    /// The generation each replica's engine runs under, published by the actor
+    /// as a last value (`docs/design.md` §3.4): the second half of the lease a
+    /// request is submitted with.
+    generations: watch::Receiver<BTreeMap<ReplicaId, Generation>>,
 }
 
 impl RouterHandle {
+    /// The engine of one replica, with the generation its lease must name, for
+    /// the handler whose turn the router granted on it
+    /// (`docs/design.md` §3.2: "The handler submits the request to that
+    /// replica's engine session with the lease"). `None` for a replica the
+    /// router has no engine for, or one whose generation the core has never
+    /// published (a cold replica).
+    #[must_use]
+    pub fn engine(&self, replica: ReplicaId) -> Option<GrantedEngine> {
+        let backend = self.backends.get(&replica)?.clone();
+        let generation = *self.generations.borrow().get(&replica)?;
+        Some(GrantedEngine { backend, generation })
+    }
     /// The core's never-reused id source (design.md §3.2: "a handler
     /// allocates a `TurnId` (a never-reused u64 from an atomic counter)"): a
     /// handler draws its turn ids here, so they can never collide with the
