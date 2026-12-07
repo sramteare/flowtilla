@@ -17,8 +17,8 @@ identical:
 | status | tests |
 | --- | --- |
 | ported | 217 |
-| adapted | 206 |
-| deferred | 49 |
+| adapted | 211 |
+| deferred | 44 |
 | missing | 0 |
 | **total** | **472** |
 
@@ -28,11 +28,11 @@ identical:
 | --- | --- | --- | --- | --- | --- |
 | test_config.py | 59 | 25 | 0 | 0 | 84 |
 | test_fatal_recovery.py | 0 | 3 | 5 | 0 | 8 |
-| test_loading.py | 3 | 4 | 7 | 0 | 14 |
+| test_loading.py | 3 | 7 | 4 | 0 | 14 |
 | test_parallel.py | 1 | 2 | 5 | 0 | 8 |
 | test_parking.py | 25 | 21 | 0 | 0 | 46 |
 | test_restart_waiters.py | 1 | 4 | 6 | 0 | 11 |
-| test_router.py | 108 | 115 | 7 | 0 | 230 |
+| test_router.py | 108 | 117 | 5 | 0 | 230 |
 | test_router_fuzz.py | 0 | 0 | 2 | 0 | 2 |
 | test_server.py | 3 | 6 | 5 | 0 | 14 |
 | test_shape_drop.py | 0 | 4 | 0 | 0 | 4 |
@@ -45,13 +45,10 @@ identical:
 
 | waits for | tests |
 | --- | --- |
-| phase 2 | 42 |
+| phase 2 | 40 |
 | phase 3 | 1 |
 | task 13 | 1 |
 | task 14 | 2 |
-| task 5e | 1 |
-| task 6b | 1 |
-| task 8b | 1 |
 
 ## Rust references naming no Python test
 
