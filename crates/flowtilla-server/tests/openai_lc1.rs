@@ -563,11 +563,16 @@ async fn golden_014_chat_script() {
 }
 
 /// `015-chat-unknown-model`: the golden asks for a model nothing serves and
-/// Python's single-model fallback answers it with the one model anyway
-/// (`serve/handler.py` 805-809). Flowtilla refuses an unknown model with a 404
-/// instead (`tests/chat.rs`'s `an_unknown_model_is_a_404` pins that), so this
-/// test asks for the model the server does serve - the answer is the golden's,
-/// and the fallback is a documented deviation, not a reproduced one.
+/// Python's single-model fallback answers it with the one model anyway, the
+/// reply naming the served model and never the requested one (`serve/handler.py`
+/// 806-810). Flowtilla reproduces that fallback on the generation routes - a
+/// one-model server serves an unknown name with its one model - and
+/// `a_one_model_server_serves_an_unknown_name` in `tests/chat.rs` pins it
+/// against this very golden. The plain 404 for an unknown name is the
+/// multi-model case: `an_unknown_model_is_a_404` there is a two-model test,
+/// the fallback being the one-model server's alone (`serve/handler.py` 806:
+/// `not router.multi`). This test names the model the server does serve; the
+/// answer is the golden's.
 #[tokio::test]
 async fn golden_015_chat_unknown_model() {
     let backend = GoldenBackend::new(vec![DEFAULT_SCRIPT]);

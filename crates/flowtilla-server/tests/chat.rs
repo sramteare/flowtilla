@@ -885,6 +885,141 @@ async fn a_granted_request_is_left_exactly_once() {
     assert_eq!(status, 200, "the request's turn never ended: {body}");
 }
 
+/// Review C2: the engine's silence is not the handler's bound. A stream whose
+/// engine stays quiet past the old 60 s `WRITE_STALL` survives it - a prefill
+/// longer than any handler bound is legitimate, and the Python's stream has no
+/// handler-side silence bound at all - gets its `: keep-alive` comments every
+/// `KEEPALIVE_S` (`serve/service.py` 73) while the engine is quiet, and ends
+/// with the answer and `[DONE]` (`serve/handler.py` 1068-1070, 1074).
+///
+/// The clock is paused (`start_paused`, the seam `tests/fake_api.rs`'s gate
+/// bound and the router's `actor_pid` tests already use): the 70 s of silence
+/// and the seven beats run as virtual time, ticked by the fake gate's own
+/// 10 ms poll while every task stands parked.
+#[tokio::test(start_paused = true)]
+async fn a_stream_survives_engine_silence_and_gets_keep_alives() {
+    use futures_util::StreamExt;
+    let gate = Gate::new();
+    let backend = Arc::new(
+        FakeBackend::builder("A")
+            .gate_generate(Arc::clone(&gate))
+            .reply(vec!["hello".into()])
+            .build(),
+    );
+    let server = raised(&["A"], vec![Arc::clone(&backend) as Arc<dyn ReplicaBackend>]).await;
+    let req = server.build_post(
+        "/v1/chat/completions",
+        chat_with("A", &[("stream", json!(true))]).to_string().into_bytes(),
+        &[],
+    );
+    let answer = tokio::time::timeout(Duration::from_secs(30), server.response(req))
+        .await
+        .expect("the headers come");
+    assert_eq!(answer.status(), 200);
+    let mut frames = answer.into_body().into_data_stream();
+    // The opening chunk, then seven beats of silence - 70 s of virtual time,
+    // past the old 60 s bound.
+    let mut seen = String::new();
+    let mut beats = 0;
+    while beats < 7 {
+        match tokio::time::timeout(Duration::from_secs(30), frames.next()).await {
+            Ok(Some(Ok(chunk))) => {
+                let text = String::from_utf8_lossy(&chunk).to_string();
+                seen.push_str(&text);
+                if text.contains(": keep-alive") {
+                    beats += 1;
+                }
+            }
+            Ok(Some(Err(_)) | None) | Err(_) => break,
+        }
+    }
+    assert!(
+        beats >= 7,
+        "the quiet engine stopped sending keep-alives after {beats}: {seen}"
+    );
+    // The engine answers now - after the silence.
+    gate.release();
+    while !seen.contains("[DONE]") {
+        match tokio::time::timeout(Duration::from_secs(30), frames.next()).await {
+            Ok(Some(Ok(chunk))) => seen.push_str(&String::from_utf8_lossy(&chunk)),
+            Ok(Some(Err(_)) | None) | Err(_) => break,
+        }
+    }
+    assert!(seen.contains("hello"), "the reply never came through: {seen}");
+    assert!(seen.contains("[DONE]"), "the stream never ended: {seen}");
+}
+
+/// Review C2, the collect shape: a non-stream request whose engine stays quiet
+/// past the old 60 s bound just waits - the Python's collect reads its whole
+/// stream (`serve/handler.py` 1064-1065, `openai_collect` skips the heartbeats,
+/// `serve/api/openai.py` 178) - and answers 200 with the whole answer when the
+/// engine finally speaks. Same paused clock as the stream test.
+#[tokio::test(start_paused = true)]
+async fn a_collect_waits_out_engine_silence_and_answers() {
+    let gate = Gate::new();
+    let backend = Arc::new(
+        FakeBackend::builder("A")
+            .gate_generate(Arc::clone(&gate))
+            .reply(vec!["hello".into()])
+            .build(),
+    );
+    let server = raised(&["A"], vec![Arc::clone(&backend) as Arc<dyn ReplicaBackend>]).await;
+    let driver = server.driver();
+    let pending = tokio::spawn(async move { driver.post("/v1/chat/completions", chat("A")).await });
+    assert!(
+        wait_for(|| backend.generating() == 1).await,
+        "the request never reached the engine"
+    );
+    // The silence runs past the old bound - 61 s of virtual time - and the
+    // engine answers.
+    tokio::time::sleep(Duration::from_secs(61)).await;
+    gate.release();
+    let (status, body) = tokio::time::timeout(Duration::from_secs(30), pending)
+        .await
+        .expect("the collect answers")
+        .expect("no panic");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["choices"][0]["message"]["content"], "hello", "{body}");
+}
+
+/// The bound that stays (review C2): a client that stops reading still gets
+/// the 60 s `WRITE_STALL` on the route's own writes. The reply is longer than
+/// the frame channel holds, so the channel fills and the driver's write
+/// blocks; past the bound the request ends, the engine's end is reported and
+/// the model is free - `/v1/unload` answers instead of staying 409.
+#[tokio::test(start_paused = true)]
+async fn a_client_that_stops_reading_still_hits_the_write_bound() {
+    let tokens: Vec<String> = (0..200).map(|n| format!("t{n}")).collect();
+    let backend = Arc::new(FakeBackend::builder("A").reply(tokens).build());
+    let server = raised(&["A"], vec![Arc::clone(&backend) as Arc<dyn ReplicaBackend>]).await;
+    let req = server.build_post(
+        "/v1/chat/completions",
+        chat_with("A", &[("stream", json!(true))]).to_string().into_bytes(),
+        &[],
+    );
+    let answer = tokio::time::timeout(Duration::from_secs(30), server.response(req))
+        .await
+        .expect("the headers come");
+    assert_eq!(answer.status(), 200);
+    // The client stops reading: `answer` is held - never dropped, which would
+    // be the client leaving - and never polled. Past the 60 s write bound the
+    // request ends and the model is free.
+    tokio::time::sleep(Duration::from_secs(61)).await;
+    let mut status = 0;
+    let mut body = Value::Null;
+    for _ in 0..20 {
+        (status, body) = server
+            .post_json("/v1/unload", json!({"model": "A"}).to_string().into_bytes(), &[])
+            .await;
+        if status == 200 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(status, 200, "the write bound never ended the stalled stream: {body}");
+    drop(answer);
+}
+
 /// Python: adapted: `serve/tests/test_router.py::PoolRouting::test_session_follows_last_replica_until_load_gap_is_two`
 /// - the session header names the flow, and a pool keeps that flow on the
 /// replica it landed on even when another replica is the less busy one (rule
