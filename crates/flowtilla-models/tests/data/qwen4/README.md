@@ -62,6 +62,47 @@ and no result fields. Case texts may contain U+2028/U+2029: split lines on
   token types; they are public strings of the model's protocol. The rest of the
   vocabulary is only hashed (`tokenizer_sha256` in each header).
 
+## The output parser corpus
+
+`gen_parser_corpus.py` records it from the Python itself: it wraps
+`serve.frontend.OutputParser` (`__init__`, `feed`, `finish`) and runs, in
+process, every BASALT test module that drives a parser (the list, with each
+module's test, failure and error counts, is in the header; a failing module
+stops the generator). Nothing in it is hand-written.
+
+- `parser_corpus.jsonl`: one parser session per line for the classes the Rust
+  port covers, `OutputParser` and `Qwen4Parser`. A session keeps `name`
+  (`<module>.<test>#<n>`), `class`, the constructor's `thinking`, `tools`
+  (`null` = Python None) and `stream_tools`. After the test-recorded sessions
+  comes a synthetic section (`synthetic.nonascii.<case>#<n>` and
+  `synthetic.pyspace.<case>#<n>`): short texts no test feeds - non-ASCII ones
+  mixing 2-, 3- and 4-byte characters fed in cuts of 1, 3 and 7 characters,
+  and texts holding the U+001C-U+001F whitespace Python strips but Rust does
+  not, fed in cuts of 1 and 3 characters - recorded through the same patched
+  classes for both classes, through the same dedup and input cap; the header's
+  `synthetic_cases` is the number of (case, class) inputs. `calls` is a list of arrays: a
+  feed is `["f", delta, final, events]`, a finish is `["x", events]`; an event
+  is `[kind, text]`, or `[kind, text, name, arguments]` when it has a call —
+  the header's `format` states the encoding and the call's random `id` is left
+  out. Sessions whose concatenated feed deltas exceed the header's
+  `input_char_cap` (8000 characters) are dropped; every dropped one is named
+  in `dropped_over_8000_chars` with its `input_chars`. Identical sessions are
+  kept once, and per input (class, constructor
+  `thinking`/`tools`/`stream_tools`, the concatenated feed deltas, and the
+  final-flag offsets) at most the header's `cut_patterns_per_module` cut
+  patterns are kept — the first session, the one-character one when present,
+  then others in recording order — as recorded by `dedup`, `sessions_before`
+  and `sessions_after` in the header.
+- The same file ends with Qwen4's pure functions on fixed inputs:
+  `{"name": "fn.<fn>#<k>", "fn", "input", "output"}`, or `"error":
+  "<class>: <message>"` where the Python raises.
+- `parser_corpus_other.jsonl`: sessions of other parser classes the tests
+  build (a test's `ReferenceOutputParser`), kept for later ports. Same compact
+  session encoding and `input_char_cap` drop as `parser_corpus.jsonl`.
+- Control tokens appear as the Detokenizer's marks, private-use characters
+  (`serve.frontend.LITERAL_TAGS`, e.g. U+F0E07 for `</tool_call>`), exactly as
+  `Qwen4Parser` is fed them.
+
 ## Regenerate / verify
 
     BASALT/.venv/bin/python -I \
@@ -71,6 +112,10 @@ and no result fields. Case texts may contain U+2028/U+2029: split lines on
     BASALT/.venv/bin/python -I \
         crates/flowtilla-models/tests/data/qwen4/gen_qwen4_corpora.py \
         --basalt BASALT --pack PACK --check
+
+    BASALT/.venv/bin/python -I \
+        crates/flowtilla-models/tests/data/qwen4/gen_parser_corpus.py \
+        --basalt BASALT [--check]
 
 `--check` regenerates in memory and compares byte for byte with the files on
 disk; it prints each differing file and exits 1. Generation is deterministic:
