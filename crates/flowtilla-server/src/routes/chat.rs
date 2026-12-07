@@ -35,7 +35,7 @@ use flowtilla_engine::generate::{FinishReason, GenEvent, GenRequest, GenStream, 
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_router::actor::{ReplyWaiter, RouterError, RouterHandle};
 use flowtilla_router::core::types::{Generation, ModelId, ReplicaId, Reply, TurnId};
-use futures_util::Stream;
+use futures_util::{Stream, TryStreamExt};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
@@ -53,6 +53,14 @@ const CHAT_SIZE_TEXT: &str = "256 MiB";
 /// gone: the Python's 60 s socket timeout (`serve/server.py`), which cuts a
 /// client whose connection died without a close.
 const WRITE_STALL: Duration = Duration::from_secs(60);
+/// The Python's `HTTP_BODY_S` (`serve/handler.py` 96): `timeout = HTTP_BODY_S`
+/// (`serve/handler.py` 158) is put on the connection by `setup`, so every
+/// header and body read carries it, and `_read` (`serve/handler.py` 226-231)
+/// turns a read that stops arriving into the 408 `BadBody`
+/// "the request body stopped arriving" with `close_connection = True`. Like
+/// the socket timeout it bounds one blocked read, not the whole upload: a
+/// client that keeps sending may take as long as it likes.
+const HTTP_BODY_S: Duration = Duration::from_secs(60);
 /// How long to wait for the engine to release a request once the handler has
 /// stopped reading it, before ending the turn anyway. The engine reports its
 /// end from its own task; this bound only stops a wedged engine from holding
@@ -135,23 +143,31 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool), Response> {
     let headers = header_pairs(&parts.headers);
     let req = Request::from_parts(parts, body);
     let fields = json_chat_body(req).await?;
-    let streamed = fields.get("stream").and_then(Value::as_bool).unwrap_or(false);
+    // Python reads `stream` as truthiness, not as a strict bool:
+    // `serve/handler.py` 1053 `bool(req.get("stream"))` and 1061
+    // `if not req.get("stream")` make `1`, `"true"`, even `"false"` and a
+    // non-empty list a request for SSE.
+    let streamed = fields.get("stream").is_some_and(truthy);
     let model = match fields.get("model").and_then(Value::as_str) {
-        Some(name) => await_name(shared, name).await?,
+        Some(name) => await_name(shared, name)
+            .await
+            .map_err(|answer| unknown_model_404(name, answer))?,
         // Python: `_unknown_model` with `name is None` -> "model is required"
         // (`serve/handler.py` 1006-1019).
-        None => {
+        None => return Err(json_response(StatusCode::NOT_FOUND, &unknown_model_body(None))),
+    };
+    let messages = match messages_of(&fields) {
+        Ok(messages) => messages,
+        // Python raises in `openai_to_messages` (its call is `serve/handler.py`
+        // 1037, the first thing `_openai` does) and the `except ValueError`
+        // answers 400 `invalid_request_error` (`serve/handler.py` 863-867).
+        Err(message) => {
             return Err(json_response(
-                StatusCode::NOT_FOUND,
-                &err_body("invalid_request_error", "model is required"),
+                StatusCode::BAD_REQUEST,
+                &err_body("invalid_request_error", &message),
             ))
         }
     };
-    let messages: Vec<Value> = fields
-        .get("messages")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
     // The budget is checked before anything streams, as Python checks it in
     // `_openai` before `_take_turn` (`serve/handler.py` 1046); a bad one is
     // the `except ValueError` 400 (845-848).
@@ -344,19 +360,11 @@ fn status_of(code: u16) -> StatusCode {
 // The body.
 
 /// A chat body: the same read as a control body's, under the payload cap and
-/// the same three answers (`serve/handler.py` 279-296, 963-991).
+/// the same three answers (`serve/handler.py` 279-296, 963-991) - and under
+/// the Python's socket deadline too ([`HTTP_BODY_S`]), the bound this route's
+/// last unbounded await was missing (design §3.1: "every await is bounded").
 async fn json_chat_body(req: Request) -> Result<serde_json::Map<String, Value>, Response> {
-    let body = axum::body::to_bytes(req.into_body(), CHAT_BODY_MAX)
-        .await
-        .map_err(|_| {
-            json_response(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                &err_body(
-                    "invalid_request_error",
-                    &format!("the request body is larger than {CHAT_SIZE_TEXT}"),
-                ),
-            )
-        })?;
+    let body = chat_body_bytes(req, CHAT_BODY_MAX, HTTP_BODY_S).await?;
     if body.is_empty() {
         return Ok(serde_json::Map::new());
     }
@@ -371,6 +379,74 @@ async fn json_chat_body(req: Request) -> Result<serde_json::Map<String, Value>, 
             &err_body("invalid_request_error", "send a JSON object"),
         )),
     }
+}
+
+/// The body read under the Python's socket deadline: at most `idle` may pass
+/// between two chunks of the body - the deadline bites one blocked read, as
+/// `HTTP_BODY_S` bites one `rfile.read` (`serve/handler.py` 226-231); a client
+/// that keeps sending may take as long as it likes - the cap is the Python's
+/// 413, and a body that stops arriving answers the `BadBody` 408 with its own
+/// words and closes the connection as `close_connection = True` does.
+///
+/// `pub` for the in-crate tests: `mod chat` is crate-private, so the
+/// integration tests cannot reach this seam, and the everyday run cannot
+/// stand for the real 60 s - the ignored
+/// `a_stalled_chat_body_answers_408` runs that full-clock scenario.
+pub async fn chat_body_bytes(req: Request, cap: usize, idle: Duration) -> Result<Bytes, Response> {
+    let mut stream = req.into_body().into_data_stream();
+    let mut parts: Vec<Bytes> = Vec::new();
+    let mut total = 0_usize;
+    loop {
+        let chunk = match tokio::time::timeout(idle, stream.try_next()).await {
+            Err(_elapsed) => return Err(stalled_body_response()),
+            Ok(Ok(None)) => {
+                let mut whole = Vec::with_capacity(total);
+                for part in &parts {
+                    whole.extend_from_slice(part);
+                }
+                return Ok(Bytes::from(whole));
+            }
+            Ok(Ok(Some(chunk))) => chunk,
+            // A body hyper itself could not read (a chunked body cut short):
+            // the answer this route's `to_bytes` error arm gave it before.
+            Ok(Err(_)) => return Err(body_too_large()),
+        };
+        total += chunk.len();
+        if total > cap {
+            return Err(body_too_large());
+        }
+        parts.push(chunk);
+    }
+}
+
+/// The body cap's 413 with the cap as the Python names it (`serve/handler.py`
+/// 116-117 `_size_text`): the sentence always names the chat cap, because this
+/// reader exists for the chat route alone.
+fn body_too_large() -> Response {
+    json_response(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        &err_body(
+            "invalid_request_error",
+            &format!("the request body is larger than {CHAT_SIZE_TEXT}"),
+        ),
+    )
+}
+
+/// The answer of a body that stopped arriving: the `BadBody(408, ...)` raised
+/// by `_read` (`serve/handler.py` 226-231), carried by the chat path's
+/// `except BadBody` arm (`serve/handler.py` 858-863): 408 with the
+/// `invalid_request_error` shape, then the connection closes -
+/// `Connection: close` is that close on the wire, and hyper ends the
+/// connection with the response.
+fn stalled_body_response() -> Response {
+    let mut response = json_response(
+        StatusCode::REQUEST_TIMEOUT,
+        &err_body("invalid_request_error", "the request body stopped arriving"),
+    );
+    response
+        .headers_mut()
+        .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    response
 }
 
 /// The request headers as the affinity key reads them: lower-cased names, in
@@ -436,18 +512,162 @@ fn py_repr(value: &Value) -> String {
     }
 }
 
+/// Python's `bool(value)` on a JSON value (`serve/handler.py` 1053, 1061
+/// read `stream` this way): everything is true except `null`/`false`, a
+/// number equal to zero, an empty string, an empty list and an empty object.
+fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(on) => *on,
+        // `bool(-0.0)` is false too, and `-0.0 == 0.0` compares true here.
+        Value::Number(n) => n.as_f64().is_some_and(|number| number != 0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(fields) => !fields.is_empty(),
+    }
+}
+
+/// The 404 of a model name that serves nothing, in the shape of the API
+/// called: `_unknown_model` (`serve/handler.py` 1006-1017) answers the chat
+/// path through `serve/api/responses.py` 46-47 `error_body` - `{"error":
+/// {"message": ..., "type": "invalid_request_error", "param": "model",
+/// "code": "model_not_found"}}`, in that key order - with `model is required`
+/// where the request names no model and `The model '<name>' does not exist`
+/// where it names one nothing serves.
+fn unknown_model_body(name: Option<&str>) -> String {
+    let message = match name {
+        None => "model is required".to_string(),
+        Some(name) => format!("The model '{name}' does not exist"),
+    };
+    format!(
+        "{{\"error\": {{\"message\": {}, \"type\": {}, \"param\": {}, \"code\": {}}}}}",
+        q(&message),
+        q("invalid_request_error"),
+        q("model"),
+        q("model_not_found")
+    )
+}
+
+/// What a name that resolves to nothing answers: the plain `model not found`
+/// 404 - the shape the load routes and the reads carry, not the chat
+/// route's - becomes the Python's `_unknown_model` body naming the requested
+/// model. Every other answer [`await_name`] refuses with is not the caller's
+/// 404 to reshape: the start-up 503 of rule R5.1 and a refused load's 503 go
+/// out as they are. Only the chat route rewrites; the control routes keep
+/// their bare 404 (`serve/handler.py` 675).
+fn unknown_model_404(name: &str, answer: Response) -> Response {
+    if answer.status() != StatusCode::NOT_FOUND {
+        return answer;
+    }
+    json_response(StatusCode::NOT_FOUND, &unknown_model_body(Some(name)))
+}
+
+/// The `messages` field as Python's `openai_to_messages` takes it
+/// (`serve/frontend.py` 669-675): `_object_list` (`serve/frontend.py`
+/// 554-562) first - a missing or `null` field is empty, a double-encoded JSON
+/// string decodes, and anything else that is not a list of objects raises
+/// `messages must be a list of objects` (a string that is not JSON says so) -
+/// then, per message in order, the role must be a non-empty string
+/// (`serve/frontend.py` 673-675, "each message must have a string role") and
+/// the content one of the shapes [`message_text`] accepts. Every raise is the
+/// 400 `invalid_request_error` of `serve/handler.py` 863-867, with the
+/// raiser's own words.
+fn messages_of(fields: &serde_json::Map<String, Value>) -> Result<Vec<Value>, String> {
+    let items: Vec<Value> = match fields.get("messages") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(items)) => items.clone(),
+        Some(Value::String(text)) => match serde_json::from_str::<Value>(text) {
+            Ok(Value::Array(items)) => items,
+            Ok(_) => return Err("messages must be a list of objects".to_string()),
+            Err(_) => {
+                return Err("messages must be a list of objects (a string was sent that is not JSON)".to_string())
+            }
+        },
+        Some(Value::Bool(_) | Value::Number(_) | Value::Object(_)) => {
+            return Err("messages must be a list of objects".to_string())
+        }
+    };
+    // `_object_list`'s `all(isinstance(m, dict))` scans the whole list before
+    // the caller reads the first role: one non-object item is the list's own
+    // error, whatever the roles say.
+    if !items.iter().all(Value::is_object) {
+        return Err("messages must be a list of objects".to_string());
+    }
+    for message in &items {
+        let has_role = message
+            .get("role")
+            .and_then(Value::as_str)
+            .is_some_and(|role| !role.is_empty());
+        if !has_role {
+            return Err("each message must have a string role".to_string());
+        }
+        message_text(message)?;
+    }
+    Ok(items)
+}
+
 /// The prompt text.
 ///
 /// Flowtilla choice: the chat template is the Basalt adapter's (phase 2,
 /// `docs/plan.md` §5), and the fake engine answers from its scripted reply
 /// whatever the prompt says. This is the messages' text in order, so a real
-/// template can replace it without touching the route.
+/// template can replace it without touching the route. A message with no
+/// content contributes nothing; a message with content contributes its
+/// string or its parts' text ([`message_text`]).
 fn prompt_of(messages: &[Value]) -> String {
     messages
         .iter()
-        .filter_map(|message| message.get("content").and_then(Value::as_str))
+        .filter_map(|message| message_text(message).ok().flatten())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// One message's text, with the shape rules of Python's `_parts_of`/`_text_of`
+/// (`serve/frontend.py` 206-216, 75-92): a string, or a list (or a single
+/// object) whose text parts [`part_text`] joins, is its text; a missing or
+/// `null` content is no text at all (the empty string to the template - the
+/// prompt here is text only); anything else raises the 400 the caller answers.
+fn message_text(message: &Value) -> Result<Option<String>, String> {
+    match message.get("content") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(Value::Object(part)) => Ok(Some(part_text(part)?)),
+        Some(Value::Array(parts)) => {
+            let mut text = String::new();
+            for part in parts {
+                // A non-object part contributes nothing (`_text_of`'s
+                // `isinstance(part, dict)`).
+                if let Value::Object(part) = part {
+                    text.push_str(&part_text(part)?);
+                }
+            }
+            Ok(Some(text))
+        }
+        Some(Value::Bool(_) | Value::Number(_)) => Err("content must be a string, list, or object".to_string()),
+    }
+}
+
+/// The text of one content part - `_text_of`'s per-part rule
+/// (`serve/frontend.py` 85-91): a `type` of `"text"`, `"input_text"` or
+/// missing/`null` carries the part's `text`, a missing or `null` one empty; a
+/// `text` that is neither is the raise; every other part type (an image, a
+/// video, a part named by a non-string `type`) carries no text here, as the
+/// text-only template path skips it (`serve/frontend.py` 218-230 is the
+/// image path, and the prompt here has no images yet).
+fn part_text(part: &serde_json::Map<String, Value>) -> Result<String, String> {
+    let carries_text = match part.get("type") {
+        None | Some(Value::Null) => true,
+        Some(Value::String(kind)) => kind == "text" || kind == "input_text",
+        Some(Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_)) => false,
+    };
+    if !carries_text {
+        return Ok(String::new());
+    }
+    match part.get("text") {
+        None | Some(Value::Null) => Ok(String::new()),
+        Some(Value::String(text)) => Ok(text.clone()),
+        Some(_) => Err("content text must be a string".to_string()),
+    }
 }
 
 /// The answer's `id`: `chatcmpl-` plus 24 hex characters
@@ -1104,5 +1324,90 @@ impl Stream for FrameStream {
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         self.rx.poll_recv(cx).map(|frame| frame.map(Ok))
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
+mod tests {
+    use super::*;
+    use futures_util::{stream, StreamExt};
+
+    /// A body that sends `first` and then stops arriving, as a stalled client
+    /// does on the wire.
+    fn stalled_body(first: &'static [u8]) -> Request {
+        Request::new(Body::from_stream(
+            stream::once(async move { Ok::<_, std::io::Error>(Bytes::from(first)) }).chain(stream::pending()),
+        ))
+    }
+
+    /// Python: `serve/handler.py` 226-231 `_read` + 858-863 `except BadBody` -
+    /// a read that stops arriving is the 408 "the request body stopped
+    /// arriving" with the connection closed. The 50 ms idle stands in for the
+    /// real 60 s `HTTP_BODY_S`; the outer bound only bounds a deadline that
+    /// would be missing (a run planting the old unbounded read fails here in
+    /// two seconds instead of parking forever).
+    #[tokio::test]
+    async fn a_stalled_body_read_answers_the_bad_bodys_408_and_closes() {
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(2),
+            chat_body_bytes(stalled_body(b"{"), 64, Duration::from_millis(50)),
+        )
+        .await;
+        let Ok(Err(answer)) = outcome else {
+            panic!("the stalled read must answer, not park: {:?}", outcome.is_err());
+        };
+        assert_eq!(
+            answer.status(),
+            StatusCode::REQUEST_TIMEOUT,
+            "a stalled body is the 408"
+        );
+        assert_eq!(
+            answer.headers().get(header::CONNECTION).and_then(|v| v.to_str().ok()),
+            Some("close"),
+            "Python closes on the stall (`close_connection = True`)"
+        );
+        let bytes = axum::body::to_bytes(answer.into_body(), 8 << 10)
+            .await
+            .expect("the body reads");
+        assert_eq!(
+            String::from_utf8_lossy(&bytes),
+            "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"the request body stopped arriving\"}}"
+        );
+    }
+
+    /// The 413 the cap answered before this seam existed, byte for byte,
+    /// still answers a body that runs past it.
+    #[tokio::test]
+    async fn a_body_over_the_cap_keeps_the_413() {
+        let req = Request::new(Body::from_stream(stream::iter(vec![
+            Ok::<_, std::io::Error>(Bytes::from(vec![b'x'; 64])),
+            Ok(Bytes::from(vec![b'x'; 8])),
+        ])));
+        let Err(answer) = chat_body_bytes(req, 64, Duration::from_secs(5)).await else {
+            panic!("the cap must refuse");
+        };
+        assert_eq!(answer.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let bytes = axum::body::to_bytes(answer.into_body(), 8 << 10)
+            .await
+            .expect("the body reads");
+        assert_eq!(
+            String::from_utf8_lossy(&bytes),
+            "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"the request body is larger than 256 MiB\"}}"
+        );
+    }
+
+    /// A body whose chunks keep arriving is collected whole, however they are
+    /// cut: the deadline counts the silence between them, not their number.
+    #[tokio::test]
+    async fn a_body_that_keeps_arriving_is_whole() {
+        let req = Request::new(Body::from_stream(stream::iter(vec![
+            Ok::<_, std::io::Error>(Bytes::from("{\"model\"")),
+            Ok(Bytes::from(": \"A\"}")),
+        ])));
+        let body = chat_body_bytes(req, 64, Duration::from_secs(5))
+            .await
+            .expect("the body arrives");
+        assert_eq!(body, Bytes::from("{\"model\": \"A\"}"));
     }
 }

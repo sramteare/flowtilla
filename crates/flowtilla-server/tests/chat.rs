@@ -14,12 +14,19 @@
     clippy::unwrap_used
 )]
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::Request;
+use flowtilla_engine::backend::{
+    Backend, Exit, Generation as EngineGeneration, LaunchSpec, ParkCheck, ParkOutcome, Ready, SpawnReport,
+};
+use flowtilla_engine::capabilities::Capabilities;
 use flowtilla_engine::fake::FakeBackend;
 use flowtilla_engine::fake_api::Gate;
+use flowtilla_engine::generate::{GenRequest, GenStream, Lease as EngineLease};
+use flowtilla_engine::outcome::EngineResult;
 use flowtilla_router::actor::ReplicaBackend;
 use flowtilla_server::testing::{fake_backend, TestServer};
 use serde_json::{json, Value};
@@ -751,6 +758,358 @@ fn chat_with(model: &str, extra: &[(&str, Value)]) -> Value {
         body[key] = value.clone();
     }
     body
+}
+
+/// Python: `serve/handler.py` 96 `HTTP_BODY_S` and 158 `timeout = HTTP_BODY_S`
+/// (`StreamRequestHandler.setup` puts the deadline on the connection, so every
+/// body read carries it), and `_read` (226-231): a read that stops arriving
+/// becomes `BadBody(408, "the request body stopped arriving")` with
+/// `close_connection = True`, which the `except BadBody` arm of a chat path
+/// (858-863) answers 408 + `invalid_request_error` and then closes.
+///
+/// The reviewer's scenario verbatim: `POST /v1/chat/completions` with
+/// `Content-Length: 1048576` over a real socket and then no body bytes. Before
+/// the fix the handler future parks on the body until the socket closes and
+/// the test times out with no answer; after it the stalled read answers 408 at
+/// `HTTP_BODY_S` and the connection closes.
+///
+/// `#[ignore]`d in the everyday run because its bound is the real 60 s wall
+/// clock (the nextest `slow-timeout` warns on it); the in-crate reader tests in
+/// `src/routes/chat.rs` prove the same bound at a 50 ms idle, and the fix
+/// round's plant run executes this full-clock scenario with
+/// `--run-ignored ignored-only`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "the read bound is the real 60 s HTTP_BODY_S; run with --run-ignored ignored-only"]
+async fn a_stalled_chat_body_answers_408() {
+    let server = raised(&["A"], vec![fake_backend("A")]).await;
+    let port: u16 = server
+        .url()
+        .rsplit(':')
+        .next()
+        .and_then(|p| p.parse().ok())
+        .expect("the test server's port");
+    // A blocking socket on a blocking thread: tokio's `io-util` feature is not
+    // in this crate's graph, and the server's tasks keep running on the
+    // runtime's other workers while this one waits.
+    let got = tokio::task::spawn_blocking(move || {
+        use std::io::{Read, Write};
+        let mut socket = std::net::TcpStream::connect(("127.0.0.1", port)).expect("the server takes the connection");
+        socket
+            .write_all(
+                b"POST /v1/chat/completions HTTP/1.1\r\n\
+                   Host: 127.0.0.1\r\n\
+                   Content-Type: application/json\r\n\
+                   Content-Length: 1048576\r\n\
+                   \r\n",
+            )
+            .expect("the headers are sent");
+        // ... and then no body bytes: the handler parks on the body read.
+        socket
+            .set_read_timeout(Some(Duration::from_secs(75)))
+            .expect("the read bound stands");
+        let mut got: Vec<u8> = Vec::new();
+        let mut buf = [0_u8; 4096];
+        loop {
+            match socket.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    got.extend_from_slice(&buf[..n]);
+                    if String::from_utf8_lossy(&got).contains('}') {
+                        break;
+                    }
+                }
+            }
+        }
+        got
+    })
+    .await
+    .expect("the probe thread joins");
+    assert!(
+        !got.is_empty(),
+        "the stalled body parked the handler: no answer within 75 s"
+    );
+    let text = String::from_utf8_lossy(&got).to_lowercase();
+    assert!(text.starts_with("http/1.1 408"), "the stalled read is a 408: {text}");
+    assert!(
+        text.contains("the request body stopped arriving"),
+        "the BadBody's own words: {text}"
+    );
+    assert!(text.contains("connection: close"), "Python closes on the stall: {text}");
+}
+
+/// Python: `serve/frontend.py` 669-675 (`openai_to_messages`: `_object_list`
+/// of `messages`, then "each message must have a string role") and
+/// `serve/frontend.py` 554-566 (`_object_list`: `None` is empty, a
+/// double-encoded JSON string decodes, anything else that is not a list of
+/// objects raises), answered by `serve/handler.py` 863-867's `except
+/// ValueError` - 400 `invalid_request_error` with the raiser's own words.
+/// Before the fix Rust took `as_array().unwrap_or_default()` and answered 200
+/// from an empty or partial prompt.
+#[tokio::test]
+async fn a_malformed_messages_field_answers_400() {
+    let server = raised(&["A"], vec![fake_backend("A")]).await;
+    for (messages, message) in [
+        (
+            json!("hi"),
+            "messages must be a list of objects (a string was sent that is not JSON)",
+        ),
+        (
+            r#"{"role": "user"}"#.parse::<Value>().expect("json"),
+            "messages must be a list of objects",
+        ),
+        (json!([{"content": "hi"}]), "each message must have a string role"),
+        (
+            json!([{"role": "", "content": "hi"}]),
+            "each message must have a string role",
+        ),
+        (
+            json!([{"role": 5, "content": "hi"}]),
+            "each message must have a string role",
+        ),
+        (json!([{"content": "hi"}, 5]), "messages must be a list of objects"),
+        (json!([5]), "messages must be a list of objects"),
+        (json!(5), "messages must be a list of objects"),
+        (json!(true), "messages must be a list of objects"),
+        (
+            r#""{\"role\": \"user\"}""#.parse::<Value>().expect("json"),
+            "messages must be a list of objects",
+        ),
+    ] {
+        let mut request = json!({"model": "A"});
+        request["messages"] = messages.clone();
+        let (status, body) = server.post("/v1/chat/completions", request).await;
+        assert_eq!(status, 400, "{messages}: {body}");
+        assert_eq!(body["error"]["type"], "invalid_request_error", "{body}");
+        assert_eq!(body["error"]["message"], message, "{messages}: {body}");
+    }
+    // `_object_list`'s acceptance side: `None` is empty and a double-encoded
+    // JSON string decodes - both go on to the engine and are answered.
+    for messages in [json!(null), json!([]), json!([{"role": "user", "content": "hi"}])] {
+        let mut request = json!({"model": "A"});
+        request["messages"] = messages.clone();
+        let (status, body) = server.post("/v1/chat/completions", request).await;
+        assert_eq!(status, 200, "{messages}: {body}");
+    }
+    let mut request = json!({"model": "A"});
+    request["messages"] = json!("[{\"role\": \"user\", \"content\": \"hi\"}]");
+    let (status, body) = server.post("/v1/chat/completions", request).await;
+    assert_eq!(status, 200, "a double-encoded messages list decodes: {body}");
+}
+
+/// Python: `serve/frontend.py` 206-230 `_parts_of` / 75-92 `_text_of` - the
+/// content of a message is its string or, in the list form, its text parts
+/// (`type` "text"/"input_text"/missing) joined. The fake engine answers from
+/// its script whatever the prompt says, so the witness is a backend that
+/// remembers the prompt its replica was asked to generate: the parts' text
+/// must be in it, not silently dropped as before the fix.
+#[tokio::test]
+async fn content_parts_text_reaches_the_prompt() {
+    let (spy, prompts) = PromptSpy::new(FakeBackend::builder("A").build());
+    let server = raised(&["A"], vec![spy as Arc<dyn ReplicaBackend>]).await;
+    let request = json!({
+        "model": "A",
+        "messages": [
+            {"role": "user", "content": "plain"},
+            {"role": "user", "content": [{"type": "text", "text": "kept-"}, {"type": "text", "text": "parts"}]},
+        ],
+    });
+    let (status, body) = server.post("/v1/chat/completions", request).await;
+    assert_eq!(status, 200, "{body}");
+    let prompts = prompts.lock().expect("no one holds the log");
+    assert_eq!(prompts.len(), 1, "one request, one generation: {prompts:?}");
+    assert!(
+        prompts[0].contains("plain"),
+        "the string content is in the prompt: {:?}",
+        prompts[0]
+    );
+    assert!(
+        prompts[0].contains("kept-parts"),
+        "the content-parts text reaches the prompt: {:?}",
+        prompts[0]
+    );
+}
+
+/// Python: `serve/handler.py` 1006-1017 `_unknown_model` and
+/// `serve/api/responses.py` 46-47 `error_body` - the unknown-model 404 of a
+/// chat request is the full `OpenAI` shape
+/// `{"error": {"message": ..., "type": "invalid_request_error",
+/// "param": "model", "code": "model_not_found"}}`, "model is required" for a
+/// request naming no model and `The model 'x' does not exist` for a name
+/// nothing serves. Before the fix the Rust answers carried only a type and a
+/// message ("model is required") or the bare `model not found`.
+#[tokio::test]
+async fn the_model_404s_are_the_python_full_shape() {
+    let server = raised(&["A"], vec![fake_backend("A")]).await;
+    let no_model = json!({"messages": [{"role": "user", "content": "hi"}]});
+    let req = server.build_post("/v1/chat/completions", no_model.to_string().into_bytes(), &[]);
+    let answer = server.response(req).await;
+    assert_eq!(answer.status(), 404, "a request naming no model is the 404");
+    let bytes = axum::body::to_bytes(answer.into_body(), 8 << 10)
+        .await
+        .expect("the body reads");
+    let text = String::from_utf8_lossy(&bytes).to_string();
+    assert_eq!(
+        text,
+        "{\"error\": {\"message\": \"model is required\", \"type\": \"invalid_request_error\", \
+         \"param\": \"model\", \"code\": \"model_not_found\"}}"
+    );
+    let req = server.build_post("/v1/chat/completions", chat("nope").to_string().into_bytes(), &[]);
+    let answer = server.response(req).await;
+    assert_eq!(answer.status(), 404, "a name nothing serves is the 404");
+    let bytes = axum::body::to_bytes(answer.into_body(), 8 << 10)
+        .await
+        .expect("the body reads");
+    let text = String::from_utf8_lossy(&bytes).to_string();
+    assert_eq!(
+        text,
+        "{\"error\": {\"message\": \"The model 'nope' does not exist\", \"type\": \"invalid_request_error\", \
+         \"param\": \"model\", \"code\": \"model_not_found\"}}"
+    );
+}
+
+/// Python: `serve/handler.py` 1053 (`self._take_turn(bool(req.get("stream")),
+/// ...)`) and 1061 (`if not req.get("stream")`): `stream` is read as
+/// Python truthiness - `1`, `"true"`, even `"false"` (any non-empty string)
+/// and a non-empty list stream - while null/false/0/`""`/`[]`/`{}` and a
+/// missing field are collected. Before the fix Rust read `as_bool` only, so
+/// `{"stream": 1}` was answered as a collected body to a client waiting for
+/// SSE frames.
+#[tokio::test]
+async fn stream_is_read_as_truthiness() {
+    let server = raised(&["A"], vec![fake_backend("A")]).await;
+    for streamed in [
+        json!(true),
+        json!(1),
+        json!(-1),
+        json!(2.5),
+        json!("true"),
+        json!("false"),
+        json!([0]),
+        json!({"on": true}),
+    ] {
+        let mut request = chat("A");
+        request["stream"] = streamed.clone();
+        let (status, body) = server.post("/v1/chat/completions", request).await;
+        assert_eq!(status, 200, "{streamed}: {body}");
+        let Value::String(text) = body else {
+            panic!("{streamed} must stream, not collect: {body}");
+        };
+        assert!(
+            text.contains("data: [DONE]"),
+            "{streamed} is true to Python, so its answer is SSE: {text}"
+        );
+    }
+    for collected in [
+        json!(false),
+        json!(0),
+        json!(0.0),
+        json!(""),
+        json!([]),
+        json!({}),
+        json!(null),
+    ] {
+        let mut request = chat("A");
+        request["stream"] = collected.clone();
+        let (status, body) = server.post("/v1/chat/completions", request).await;
+        assert_eq!(status, 200, "{collected}: {body}");
+        assert_eq!(
+            body["object"], "chat.completion",
+            "{collected} is false to Python, so the answer is a collected body: {body}"
+        );
+    }
+    let (status, body) = server.post("/v1/chat/completions", chat("A")).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["object"], "chat.completion", "a missing stream collects: {body}");
+}
+
+/// A backend that records the prompt of every generation its replica is
+/// asked for and forwards every operation to the fake engine behind it. The
+/// recorder is the one lock in this file: `clippy.toml` bans locks as router
+/// state, and this is a test's bookkeeping, as `flowtilla_engine::fake`'s is.
+#[allow(clippy::disallowed_types)]
+struct PromptSpy {
+    inner: Arc<FakeBackend>,
+    prompts: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+#[allow(clippy::disallowed_types)]
+impl PromptSpy {
+    fn new(inner: FakeBackend) -> (Arc<Self>, Arc<std::sync::Mutex<Vec<String>>>) {
+        let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        (
+            Arc::new(Self {
+                inner: Arc::new(inner),
+                prompts: Arc::clone(&prompts),
+            }),
+            prompts,
+        )
+    }
+}
+
+impl Backend for PromptSpy {
+    fn start(
+        &self,
+        spec: &LaunchSpec,
+        generation: EngineGeneration,
+        on_spawn: SpawnReport,
+    ) -> impl Future<Output = EngineResult<Ready>> + Send {
+        self.inner.start(spec, generation, on_spawn)
+    }
+
+    fn unload(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.unload()
+    }
+
+    fn park(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
+        self.inner.park(fits)
+    }
+
+    fn wake(&self, free_mib: &[(u32, u64)]) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.wake(free_mib)
+    }
+
+    fn evict(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.evict()
+    }
+
+    fn sleep(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
+        self.inner.sleep(fits)
+    }
+
+    fn wake_from_sleep(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.wake_from_sleep()
+    }
+
+    fn exited(&self) -> impl Future<Output = Exit> + Send {
+        self.inner.exited()
+    }
+
+    fn generate(
+        &self,
+        lease: EngineLease,
+        request: GenRequest,
+    ) -> impl Future<Output = EngineResult<GenStream>> + Send {
+        if let Ok(mut got) = self.prompts.lock() {
+            got.push(request.prompt.clone());
+        }
+        self.inner.generate(lease, request)
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        self.inner.capabilities()
+    }
+
+    fn death_note(&self) -> Option<String> {
+        self.inner.death_note()
+    }
+
+    fn weights_bytes(&self) -> Option<u64> {
+        self.inner.weights_bytes()
+    }
+
+    fn launch_fingerprint(&self) -> String {
+        self.inner.launch_fingerprint()
+    }
 }
 
 // The refusal rig of `tests/refusals.rs`, rebuilt here because the streamed
