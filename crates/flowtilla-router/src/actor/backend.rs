@@ -117,7 +117,7 @@ pub trait KillHook: Send + Sync + 'static {
 
 /// What the actor does when the core asks it to write the RAM-needs ledger
 /// out (`Effect::PersistRamNeeds`, rule R4.4). The hook runs on a blocking
-/// task with [`crate::actor::MACHINE_READ_WAIT`'s sibling bound]; its failure
+/// task with [`crate::bounds::MACHINE_READ_WAIT`]; its failure
 /// comes back to the core as `Event::PersistFailed`, which the core only logs
 /// (rule R4.4).
 pub trait PersistHook: Send + Sync + 'static {

@@ -30,7 +30,7 @@
 use std::time::Instant;
 
 use crate::core::state::Core;
-use crate::core::types::{Effect, Generation, ReplicaId};
+use crate::core::types::{Effect, Generation, ReplicaId, ReplicaState};
 
 mod checks;
 mod slots;
@@ -54,17 +54,58 @@ pub use wait::Await;
 pub fn on_spawned(
     core: &mut Core,
     replica: ReplicaId,
-    _generation: Generation,
+    generation: Generation,
     pids: Vec<u32>,
     _now: Instant,
 ) -> Vec<Effect> {
+    // The load's own pid is the tree's first: it goes into the state that
+    // carries the load (below).
+    // The load's own pid goes into the state that carries the load, so the
+    // replica that owns the process can be read off it (rule T13 step 8,
+    // `Loading.pid`: "The process, once it was spawned"). Without it a load
+    // that hangs *after* its spawn reads as a replica with no process, and the
+    // op's deadline sweep (§4.5, `crate::core::dispatch`'s sweep) sends it to
+    // `Cold` with no `Effect::Kill`: the engine the router started would keep
+    // its memory forever. A report of another generation belongs to a start the
+    // replica has already left (M5: an older generation is refused) and books
+    // nothing on the load that is running now.
+    let main = pids.first().copied();
     // A restart replaces the tree: the new start's pids are the ones the router
     // owns from now on, and the previous start's are gone with its process.
     core.pids.insert(replica, pids);
-    // The start-up registration itself is the `Registry`'s, beside the core:
-    // a spawned engine belongs to a model the core already knows, so there is
-    // nothing of a start-up slot to move here.
-    Vec::new()
+    let Some(entry) = core.replicas.get_mut(&replica) else {
+        return vec![Effect::Log {
+            line: format!("a spawn of {generation:?} named replica {replica:?}, which the core does not have"),
+        }];
+    };
+    match &mut entry.state {
+        ReplicaState::Loading {
+            pid,
+            generation: running,
+            ..
+        } if *running == generation => {
+            *pid = main;
+            Vec::new()
+        }
+        ReplicaState::Loading { .. } => vec![Effect::Log {
+            line: format!("a spawn of {generation:?} arrived while replica {replica:?} loads at another generation"),
+        }],
+        // No load is running on it: the tree is booked (above) and the state
+        // carries no pid slot - a `Parked` or `Asleep` engine's process is read
+        // from the tree (rule R1.2), and a state that owns no load op owns no
+        // spawn.
+        ReplicaState::Cold
+        | ReplicaState::Resident { .. }
+        | ReplicaState::Parked { .. }
+        | ReplicaState::Asleep { .. }
+        | ReplicaState::Waking { .. }
+        | ReplicaState::Parking { .. }
+        | ReplicaState::Sleeping { .. }
+        | ReplicaState::Unloading { .. }
+        | ReplicaState::Exiting { .. }
+        | ReplicaState::Killing { .. }
+        | ReplicaState::Stuck { .. } => Vec::new(),
+    }
 }
 
 /// A process was observed gone (rule R3.4, `docs/design.md` §4.1): the replica

@@ -16,8 +16,9 @@ use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::actor::backend::{Hooks, ReplicaBackend};
-use crate::actor::channel::{Msg, ReplyOwner, ReplyWaiter, RouterError, STOP_WAIT, WORK_QUEUE_CAPACITY};
+use crate::actor::channel::{Msg, ReplyOwner, ReplyWaiter, RouterError};
 use crate::actor::core_task::{Actor, Clock, ReplyRouter};
+use crate::bounds::{STOP_WAIT, WORK_QUEUE_CAPACITY};
 use crate::core::state::Core;
 use crate::core::types::{
     Card, Event, Generation, IdSource, Join, Load, ModelId, Preload, Release, ReplicaId, Reserve, SleepControl, TurnId,
@@ -316,12 +317,17 @@ impl RouterHandle {
         self.report(Event::Hw(snapshot))
     }
 
-    /// Stop the actor (F11, design.md §3.3): send `Stop`, let the actor run
-    /// its effects and wait its op tasks out bounded, and take the `Core`
-    /// back when it ends. The wait itself is bounded by [`STOP_WAIT`]; only a
-    /// wedged actor can overrun it, and then the caller gets
-    /// [`RouterError::StopTimedOut`] (and loses the `Core`, which only the
-    /// actor ever held).
+    /// Stop the actor (F11, design.md §3.3): send `Stop` and take the `Core`
+    /// back when the actor ends. `Stop` closes the bounded work channel at
+    /// once - no new work is taken - and the actor then ends its op tasks
+    /// bounded, answers every waiter, and ends its engines in the Python's
+    /// order, the loaded model before the parked ones, each bounded by the
+    /// engine's own shutdown ladder ([`Actor::finish`]).
+    ///
+    /// The wait for that is bounded by [`STOP_WAIT`]. A slow engine ladder is
+    /// the one honest way to overrun it - the drain and one engine already
+    /// fill the bound - and an overrun costs the caller the `Core`, which only
+    /// the actor ever held; the actor still ends.
     ///
     /// # Errors
     ///

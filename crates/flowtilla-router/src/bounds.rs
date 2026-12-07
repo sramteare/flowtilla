@@ -214,3 +214,69 @@ pub const CACHE_MIN_MIB: u64 = 1;
 /// Python: `SLEEP_RAM_MARGIN_MIB = 8192`, a `Service` class attribute before
 /// `sleep`, `serve/service.py` L823 (rule R3.2).
 pub const SLEEP_RAM_MARGIN_MIB: u64 = 8192;
+
+// --------------------------------------------------------------------------------
+// The actor's bounds (task 12b: moved out of `crate::actor::channel`, which
+// is where task 12a had to leave them; plan §7.5 makes this file the single
+// source of every router-side bound).
+// --------------------------------------------------------------------------------
+
+/// The bounded command channel's depth: the backlog of new work one
+/// handler-flood may leave standing before a send starts answering
+/// [`crate::actor::RouterError::Busy`] (back-pressure, `docs/design.md` §3.3:
+/// "Bounded, for new work only (`Join`, `Reserve`, `Load`, ...), so a flood of
+/// requests applies back-pressure at the HTTP layer instead of growing
+/// memory").
+///
+/// Flowtilla choice: `docs/design.md` §3.3 names the bound's kind but not its
+/// number. 1024 is the same order as the pool's session limit
+/// ([`POOL_SESSION_LIMIT`]), large enough that a healthy router never feels it
+/// and small enough that the backlog stays a visible queue, not a hidden one.
+pub const WORK_QUEUE_CAPACITY: usize = 1024;
+
+/// How long `stop()` lets the effect tasks run out before the actor aborts
+/// them and ends (`docs/design.md` §3.3: shutdown waits for the op tasks,
+/// bounded; rule F11 waits for the sleep-control op before it closes the
+/// engines).
+///
+/// Python: the engine's own shutdown ladder - `QUIT_S` + `TERM_S` + `KILL_S`
+/// (`serve/engine/process.py` L86 and the `close` steps, held in
+/// `flowtilla_engine::bounds`): an effect task that outlives even the hard
+/// kill will not answer, so waiting past it says nothing new.
+pub const OP_DRAIN_WAIT: Duration = Duration::from_secs(
+    flowtilla_engine::bounds::QUIT_S + flowtilla_engine::bounds::TERM_S + flowtilla_engine::bounds::KILL_S,
+);
+
+/// The slack [`crate::actor::RouterHandle::stop`] adds to [`OP_DRAIN_WAIT`]
+/// before it gives up on the actor task itself: the actor's own bound is the
+/// drain wait,
+/// and this is the belt for a wedged one. Every wait in the actor is bounded
+/// (`docs/design.md` §3.1), so this can only fire on a bug; it then costs the
+/// caller the `Core`, which only the actor holds.
+///
+/// Flowtilla choice: the drain bound plus a 10 s belt (the value of
+/// [`QUEUE_BEAT_S`], the Python's longest keep-alive beat, `serve/service.py`
+/// L69) - long enough that a healthy actor is never cut off, short enough that
+/// a wedged one does not hold the shutdown host.
+pub const STOP_WAIT: Duration = OP_DRAIN_WAIT.saturating_add(Duration::from_secs(10));
+
+/// The bound of one machine reading (`Effect::ReadRam`): the actor reads the
+/// hardware on a blocking task and waits no longer than this
+/// (`docs/design.md` §3.1: "The actor runs each effect in its own task, with
+/// the op's deadline"; a reading has no core deadline, so the actor arms one).
+///
+/// Flowtilla choice: the Python's NVML call has no bound at all
+/// (`serve/util/vram.py` L39-43, rule R1.2), so the number is ours. 5 s is
+/// past two [`FREE_CACHE_S`] ages: a reading that arrived later could not be
+/// used anyway, so waiting longer than that for one buys nothing.
+pub const MACHINE_READ_WAIT: Duration = Duration::from_secs(5);
+
+/// The bound of one RAM-needs ledger write (`Effect::PersistRamNeeds`): a
+/// persist that overruns is logged, and the books carry on without it (rule
+/// R4.4: a failed write is only ever logged, via `Event::PersistFailed`).
+///
+/// Flowtilla choice: the Python writes `ram-needs.json` inline with no bound
+/// (`basalt-ram-room` `serve/router.py`, rule R4.4), so the number is ours.
+/// 10 s (the value of [`QUEUE_BEAT_S`]) covers a local write on a loaded
+/// machine, and rule R4.4 already allows the write to be lost with a log.
+pub const PERSIST_WAIT: Duration = Duration::from_secs(10);
