@@ -352,6 +352,7 @@ impl Backend for FakeBackend {
             let spawned = {
                 let mut state = lock(&shared.state);
                 state.generation = generation;
+                state.dead = false;
                 let main = log.next_pid();
                 let mut pids = vec![main];
                 if let Some(side) = cfg.sidecar {

@@ -53,10 +53,8 @@
 
 use std::time::Instant;
 
-use flowtilla_router::core::state::{Config, Replica};
-use flowtilla_router::core::types::{
-    Effect, Event, Load, ModelId, Need, ReplicaId, ReplicaState, Reply, TurnId, TurnState,
-};
+use flowtilla_router::core::state::Config;
+use flowtilla_router::core::types::{Effect, Event, Load, ModelId, ReplicaId, ReplicaState, Reply, TurnId, TurnState};
 use flowtilla_router::driver::Driver;
 
 mod common;
@@ -79,28 +77,7 @@ fn cold(driver: &mut Driver, name: &str) -> ModelId {
 /// (T12): what a finished load leaves behind (task 5b's), so a request joins
 /// straight onto it and a `KillRequested` names its pid.
 fn resident_with_pid(driver: &mut Driver, name: &str, pid: u32) -> (ModelId, ReplicaId) {
-    let model = cold(driver, name);
-    let replica = engine(driver, model);
-    let generation = driver.core_mut().next_generation();
-    driver.core_mut().replicas.insert(
-        replica,
-        Replica {
-            model,
-            state: ReplicaState::Resident {
-                placement: None,
-                generation,
-                pid: Some(pid),
-                draining: None,
-                drain_deadline: None,
-            },
-            ram_need: Need::Unmeasured,
-            size_bytes: None,
-            cards: None,
-        },
-    );
-    driver.core_mut().residents.push(model);
-    driver.core_mut().current = Some(model);
-    (model, replica)
+    common::resident_with_pid(driver, name, pid)
 }
 
 /// The primary engine of `model` (P1), its first replica.
@@ -116,17 +93,7 @@ fn engine(driver: &Driver, model: ModelId) -> ReplicaId {
 /// The pids the core asked the actor to end, in order (design.md §4.1: "only the
 /// actor kills" - the core emits `Kill`, the actor performs it).
 fn kills(effects: &[Effect]) -> Vec<u32> {
-    effects
-        .iter()
-        .filter_map(|effect| match effect {
-            Effect::Kill { pid } => Some(*pid),
-            Effect::Reply(_)
-            | Effect::StartOp { .. }
-            | Effect::PersistRamNeeds
-            | Effect::ReadRam
-            | Effect::Log { .. } => None,
-        })
-        .collect()
+    common::killed(effects)
 }
 
 /// The replies the core emitted, in order (T10): a `KillRequested` must answer
@@ -364,26 +331,13 @@ fn last_load(effects: &[Effect]) -> Option<flowtilla_router::core::types::OpId> 
 
 /// The turns a step failed, as (turn, error), in order (T10, F4).
 fn fails(effects: &[Effect]) -> Vec<(TurnId, Outcome)> {
-    effects
-        .iter()
-        .filter_map(|effect| match effect {
-            Effect::Reply(Reply::Failed { turn, error }) => Some((*turn, error.clone())),
-            Effect::Reply(_)
-            | Effect::StartOp { .. }
-            | Effect::Kill { .. }
-            | Effect::PersistRamNeeds
-            | Effect::ReadRam
-            | Effect::Log { .. } => None,
-        })
-        .collect()
+    common::failed_turns(effects)
 }
 
 /// A start that exited before its READY line, which the actor reports as
 /// [`Outcome::EngineDied`] (`crate::actor::backend`).
 fn exited_before_ready() -> Outcome {
-    Outcome::EngineDied {
-        message: "the engine exited before it was ready".to_string(),
-    }
+    common::exited_before_ready()
 }
 
 /// Bring `model` up to a `Loading` engine on a process, so a start that exits has

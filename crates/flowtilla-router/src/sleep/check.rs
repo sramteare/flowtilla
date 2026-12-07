@@ -199,11 +199,15 @@ fn idle_blocked(core: &Core, model: ModelId) -> bool {
     })
 }
 
-/// The bound the round waits for: the sleep bound for a resident model (the
-/// sleep goes first), the unload bound otherwise.
+/// The bound the round waits for: the sleep bound for a resident model where
+/// one is set (the sleep goes first), the unload bound otherwise - and the
+/// unload bound for a resident model with no sleep bound, because that is the
+/// only bound the server interface set (`serve/service.py` L864 measures the
+/// unload thread against `idle_unload_s`, whatever else stands or not: a model
+/// that served a moment ago is not idle yet, `Service.unload`'s `busy`).
 fn min_elapsed_bound(bounds: &IdleBounds, resident: bool) -> Duration {
     if resident {
-        return bounds.sleep.unwrap_or(Duration::ZERO);
+        return bounds.sleep.or(bounds.unload).unwrap_or(Duration::ZERO);
     }
     bounds.unload.or(bounds.sleep).unwrap_or(Duration::ZERO)
 }

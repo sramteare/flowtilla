@@ -641,17 +641,7 @@ fn stop_closes_every_resident() {
     let a_pid = pid_of(&driver, a_replica).expect("A's process");
     let b_pid = pid_of(&driver, b_replica).expect("B's process");
     let effects = driver.step(Event::Stop);
-    let killed: Vec<u32> = effects
-        .iter()
-        .filter_map(|effect| match effect {
-            Effect::Kill { pid } => Some(*pid),
-            Effect::Reply(_)
-            | Effect::StartOp { .. }
-            | Effect::PersistRamNeeds
-            | Effect::ReadRam
-            | Effect::Log { .. } => None,
-        })
-        .collect();
+    let killed = common::killed(&effects);
     assert!(killed.contains(&a_pid), "A's engine is closed: {killed:?}");
     assert!(killed.contains(&b_pid), "B's engine is closed: {killed:?}");
     assert!(driver.core().stopping);

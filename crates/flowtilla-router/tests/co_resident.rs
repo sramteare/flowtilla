@@ -49,7 +49,7 @@ use std::collections::BTreeSet;
 
 use flowtilla_router::core::state::{Config, OutsideReading, Placement};
 use flowtilla_router::core::types::{
-    Card, Effect, Event, ModelId, OpId, OpKind, OpResult, ReplicaId, Reply, TurnId, TurnState,
+    Card, Effect, Event, ModelId, OpId, OpKind, OpResult, ReplicaId, TurnId, TurnState,
 };
 use flowtilla_router::driver::Driver;
 
@@ -147,19 +147,7 @@ fn granted(driver: &Driver, turn: TurnId) -> bool {
 /// The turns the core granted, in the order it did (T7): the Python's `granted`
 /// list, which `CoResident` builds by wrapping `Router._grant`.
 fn granted_turns(driver: &Driver) -> Vec<TurnId> {
-    driver
-        .effects()
-        .iter()
-        .filter_map(|effect| match effect {
-            Effect::Reply(Reply::Granted { turn, .. }) => Some(*turn),
-            Effect::Reply(_)
-            | Effect::StartOp { .. }
-            | Effect::Kill { .. }
-            | Effect::PersistRamNeeds
-            | Effect::ReadRam
-            | Effect::Log { .. } => None,
-        })
-        .collect()
+    common::granted(driver.effects())
 }
 
 /// The engine's event log as the Python keeps it (S1: a load starts an engine and
