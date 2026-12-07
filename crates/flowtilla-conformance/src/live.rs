@@ -19,8 +19,8 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::task::Poll;
 use std::time::Duration;
 
-use rustix::process::{Pid, Signal, kill_process_group};
-use tokio::signal::unix::{SignalKind, signal as install_unix_signal};
+use rustix::process::{kill_process_group, Pid, Signal};
+use tokio::signal::unix::{signal as install_unix_signal, SignalKind};
 
 const SLOTS: usize = 64;
 
@@ -93,10 +93,7 @@ pub(crate) fn install_signal_thread() {
 }
 
 fn signal_guard() {
-    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    else {
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
         eprintln!("signal guard: cannot build tokio runtime; running without signal handler");
         return;
     };

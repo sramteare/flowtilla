@@ -38,13 +38,7 @@ struct CommonArgs {
 }
 
 impl CommonArgs {
-    fn options(
-        &self,
-        target: &str,
-        out: PathBuf,
-        only: Vec<String>,
-        reference: Option<String>,
-    ) -> runner::Options {
+    fn options(&self, target: &str, out: PathBuf, only: Vec<String>, reference: Option<String>) -> runner::Options {
         runner::Options {
             target: target.to_string(),
             out,
@@ -95,9 +89,7 @@ fn main() {
     let cli = Cli::parse();
     match cli.command {
         Command::Run(args) => {
-            let options = args
-                .common
-                .options(&args.target, args.out, args.scenarios, None);
+            let options = args.common.options(&args.target, args.out, args.scenarios, None);
             std::process::exit(run(&options));
         }
         Command::Compare(args) => std::process::exit(compare(&args)),
@@ -139,21 +131,15 @@ fn record(args: &RecordArgs) -> i32 {
             return 2;
         }
     }
-    let options = args.common.options(
-        &args.target,
-        staging.clone(),
-        Vec::new(),
-        Some(args.reference.clone()),
-    );
+    let options = args
+        .common
+        .options(&args.target, staging.clone(), Vec::new(), Some(args.reference.clone()));
     let code = match runner::run(&options) {
         Ok(code) => code,
         Err(e) => {
             eprintln!("error: {e}");
             runner::halt_if_signal_received();
-            println!(
-                "record: kept the new results in {} for inspection",
-                staging.display()
-            );
+            println!("record: kept the new results in {} for inspection", staging.display());
             return 2;
         }
     };

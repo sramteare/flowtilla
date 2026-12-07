@@ -79,10 +79,7 @@ pub fn select<'a>(loaded: &'a [Loaded], only: &[String]) -> Result<Vec<&'a Loade
         picked
     };
     if selected.is_empty() {
-        return Err(
-            "no scenarios selected: the scenarios dir is empty or nothing matches the selection"
-                .to_string(),
-        );
+        return Err("no scenarios selected: the scenarios dir is empty or nothing matches the selection".to_string());
     }
     selected.sort_by(|a, b| a.file_stem.cmp(&b.file_stem));
     Ok(selected)
@@ -102,14 +99,14 @@ mod tests {
         std::fs::create_dir_all(&dir)?;
         std::fs::write(
             dir.join("typo.json"),
-            r#"{"name":"typo","steps":[{"metod":"GET","path":"/x"}]}"#,
+            r#"{"name":"typo","steps":[{"verb":"GET","path":"/x"}]}"#,
         )?;
         let result = load_dir(&dir);
         std::fs::remove_dir_all(&dir)?;
         let Err(err) = result else {
             return Err("scenario with unknown field loaded".into());
         };
-        if !err.contains("typo.json") || !err.contains("metod") {
+        if !err.contains("typo.json") || !err.contains("verb") {
             return Err(format!("error does not name file and field: {err}").into());
         }
         Ok(())

@@ -288,8 +288,7 @@ mod tests {
     }
 
     #[test]
-    fn top_level_underscore_keys_are_ignored_on_both_sides() -> Result<(), Box<dyn std::error::Error>>
-    {
+    fn top_level_underscore_keys_are_ignored_on_both_sides() -> Result<(), Box<dyn std::error::Error>> {
         let root = scratch("underscore")?;
         let a = root.join("a");
         let b = root.join("b");
@@ -312,22 +311,14 @@ mod tests {
             "001-models",
             &json!({"_meta": {"nested": 1}, "steps": [{"status": 200}]}),
         )?;
-        write(
-            &a,
-            "001-models",
-            &json!({"steps": [{"status": 200, "_inner": 1}]}),
-        )?;
+        write(&a, "001-models", &json!({"steps": [{"status": 200, "_inner": 1}]}))?;
         let report = compare_dirs(&a, &b, &names(&["001-models"]));
-        assert_eq!(
-            report.lines,
-            vec!["001-models /steps/0/_inner: 1 != <missing>"]
-        );
+        assert_eq!(report.lines, vec!["001-models /steps/0/_inner: 1 != <missing>"]);
         Ok(())
     }
 
     #[test]
-    fn the_same_harness_error_on_both_sides_is_still_a_difference(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    fn the_same_harness_error_on_both_sides_is_still_a_difference() -> Result<(), Box<dyn std::error::Error>> {
         let root = scratch("same-error")?;
         let a = root.join("a");
         let b = root.join("b");
@@ -351,8 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn a_step_error_names_the_step_and_is_always_a_difference(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    fn a_step_error_names_the_step_and_is_always_a_difference() -> Result<(), Box<dyn std::error::Error>> {
         let root = scratch("step-error")?;
         let a = root.join("a");
         let b = root.join("b");

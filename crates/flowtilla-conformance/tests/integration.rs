@@ -230,11 +230,7 @@ fn announced_port(line: &str) -> Option<u16> {
 
 /// A scratch fixture: scenarios dir with `scenarios`, a targets file and empty
 /// normalize rules; returns the root, the scenarios dir and the shared CLI args.
-fn setup(
-    tag: &str,
-    scenarios: &[(&str, &str)],
-    targets: &Value,
-) -> (PathBuf, PathBuf, Vec<String>) {
+fn setup(tag: &str, scenarios: &[(&str, &str)], targets: &Value) -> (PathBuf, PathBuf, Vec<String>) {
     let root = scratch(tag);
     let scenarios_dir = root.join("scenarios");
     std::fs::create_dir_all(&scenarios_dir).unwrap();
@@ -434,7 +430,10 @@ fn wait_for_harness_exit(harness: &mut std::process::Child) -> ExitStatus {
         if let Some(status) = harness.try_wait().unwrap() {
             return status;
         }
-        assert!(Instant::now() < deadline, "the harness did not exit within 10 s of SIGTERM");
+        assert!(
+            Instant::now() < deadline,
+            "the harness did not exit within 10 s of SIGTERM"
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -444,7 +443,10 @@ fn wait_gone_from_proc(pids: &[i32]) {
         let path = format!("/proc/{pid}");
         let deadline = Instant::now() + Duration::from_secs(5);
         while std::path::Path::new(&path).exists() {
-            assert!(Instant::now() < deadline, "pid {pid} is still in /proc 5 s after the harness exited");
+            assert!(
+                Instant::now() < deadline,
+                "pid {pid} is still in /proc 5 s after the harness exited"
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
     }
@@ -617,7 +619,10 @@ fn a_failing_record_leaves_the_previous_goldens_untouched() {
         read_json(&golden.join("crasher.new/001-x.json"))["error"]["kind"],
         json!("did_not_start")
     );
-    assert!(!golden.join("crasher.old").exists(), "no .old may exist after a failed record");
+    assert!(
+        !golden.join("crasher.old").exists(),
+        "no .old may exist after a failed record"
+    );
 }
 
 #[test]
@@ -674,7 +679,10 @@ fn record_refuses_path_like_references() {
     );
     let shared: Vec<&str> = shared.iter().map(String::as_str).collect();
     let golden = root.join("golden");
-    for (index, bad) in ["/home/u/checkout/tree", "~/tree", "/srv/basalt-main"].iter().enumerate() {
+    for (index, bad) in ["/home/u/checkout/tree", "~/tree", "/srv/basalt-main"]
+        .iter()
+        .enumerate()
+    {
         let tag = format!("reject-{index}");
         let bad_cmd = record_args("fake", &golden, bad);
         let mut record_line = as_args(&bad_cmd);
@@ -771,11 +779,7 @@ fn self_test_records_variant_a_and_finds_three_planted_changes_in_b() {
             diffs.stdout
         );
     }
-    assert!(
-        diffs.stdout.ends_with("3 scenarios, 3 differ\n"),
-        "{}",
-        diffs.stdout
-    );
+    assert!(diffs.stdout.ends_with("3 scenarios, 3 differ\n"), "{}", diffs.stdout);
 
     let out_a = root.join("out-a");
     let run_a = run_harness(
@@ -789,11 +793,7 @@ fn self_test_records_variant_a_and_finds_three_planted_changes_in_b() {
     assert!(run_a.status.success(), "{}", run_a.stdout);
     let same = compare(&golden.join("fake-a"), &out_a, &scenarios);
     assert!(same.status.success(), "{}", same.stdout);
-    assert!(
-        same.stdout.ends_with("3 scenarios, 0 differ\n"),
-        "{}",
-        same.stdout
-    );
+    assert!(same.stdout.ends_with("3 scenarios, 0 differ\n"), "{}", same.stdout);
     assert_no_process_cwds_in(&root.canonicalize().unwrap());
 }
 
@@ -834,11 +834,7 @@ fn self_test_fails_on_a_planted_golden() {
         "{}",
         diffs.stdout
     );
-    assert!(
-        diffs.stdout.ends_with("3 scenarios, 1 differ\n"),
-        "{}",
-        diffs.stdout
-    );
+    assert!(diffs.stdout.ends_with("3 scenarios, 1 differ\n"), "{}", diffs.stdout);
     println!("planted golden: {}", diffs.stdout.trim_end());
     assert_no_process_cwds_in(&root.canonicalize().unwrap());
 }
@@ -888,10 +884,6 @@ fn a_server_that_never_answers_health_is_recorded_as_did_not_start() {
         "{}",
         diffs.stdout
     );
-    assert!(
-        diffs.stdout.ends_with("1 scenarios, 1 differ\n"),
-        "{}",
-        diffs.stdout
-    );
+    assert!(diffs.stdout.ends_with("1 scenarios, 1 differ\n"), "{}", diffs.stdout);
     assert_no_process_cwds_in(&root.canonicalize().unwrap());
 }

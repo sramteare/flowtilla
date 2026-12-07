@@ -114,10 +114,7 @@ pub fn halt_if_signal_received() {
 pub fn scenario_names(scenarios_dir: &Path) -> Result<Vec<String>, String> {
     let all = scenario::load_dir(scenarios_dir)?;
     let selected = scenario::select(&all, &[])?;
-    let mut names: Vec<String> = selected
-        .iter()
-        .map(|loaded| loaded.scenario.name.clone())
-        .collect();
+    let mut names: Vec<String> = selected.iter().map(|loaded| loaded.scenario.name.clone()).collect();
     names.sort();
     Ok(names)
 }
@@ -368,12 +365,7 @@ fn health_wait() -> Duration {
         .map_or(HEALTH_WAIT, Duration::from_millis)
 }
 
-fn wait_health(
-    agent: &Agent,
-    port: u16,
-    child: &mut Child,
-    log_path: &Path,
-) -> Result<(), (Value, String)> {
+fn wait_health(agent: &Agent, port: u16, child: &mut Child, log_path: &Path) -> Result<(), (Value, String)> {
     let url = format!("http://127.0.0.1:{port}/health");
     let wait = health_wait();
     let deadline = Instant::now() + wait;
@@ -496,12 +488,7 @@ fn run_step(agent: &Agent, port: u16, step: &Step, bounds: Bounds, id: &str, ind
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
-    let text = match response
-        .into_body()
-        .with_config()
-        .limit(bounds.body_cap)
-        .read_to_vec()
-    {
+    let text = match response.into_body().with_config().limit(bounds.body_cap).read_to_vec() {
         Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
         Err(e) => {
             eprintln!("{id}: step {index} cannot read the body: {e}");
@@ -630,8 +617,8 @@ fn write_results(
     let raw_path = out.join(format!("{id}.raw.json"));
     let normalized_path = out.join(format!("{id}.json"));
     let raw_value = with_reference(value.clone(), reference);
-    let raw = serde_json::to_string_pretty(&raw_value)
-        .map_err(|e| format!("cannot encode {}: {e}", raw_path.display()))?;
+    let raw =
+        serde_json::to_string_pretty(&raw_value).map_err(|e| format!("cannot encode {}: {e}", raw_path.display()))?;
     std::fs::write(&raw_path, format!("{raw}\n")).map_err(|e| format!("cannot write {}: {e}", raw_path.display()))?;
     let norm = with_reference(normalizer.normalize(value), reference);
     let text =
@@ -787,8 +774,7 @@ mod tests {
     }
 
     #[test]
-    fn clean_stale_removes_the_previous_result_files_of_one_scenario(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    fn clean_stale_removes_the_previous_result_files_of_one_scenario() -> Result<(), Box<dyn std::error::Error>> {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../logs/tmp")
             .join(format!("runner-test-{}-clean-stale", std::process::id()));
@@ -857,7 +843,9 @@ mod tests {
         let gone = Instant::now() + Duration::from_secs(2);
         while std::path::Path::new(&proc_path).exists() {
             if Instant::now() >= gone {
-                let _ = std::process::Command::new("kill").args(["-KILL", &pid.to_string()]).status();
+                let _ = std::process::Command::new("kill")
+                    .args(["-KILL", &pid.to_string()])
+                    .status();
                 return Err(format!("process {pid} survived the shutdown stop").into());
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -870,7 +858,10 @@ mod tests {
         let child = Command::new("sleep").arg("30").process_group(0).spawn()?;
         let pid = child.id();
         let proc_path = format!("/proc/{pid}");
-        assert!(std::path::Path::new(&proc_path).exists(), "the sleep child never started");
+        assert!(
+            std::path::Path::new(&proc_path).exists(),
+            "the sleep child never started"
+        );
         let server = Server {
             child,
             reaped: false,
