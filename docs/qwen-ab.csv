@@ -115,3 +115,4 @@ rv-cfg,qwen3.8-flash-next,high,fix,~190,6,~7,y,0,0,0,0,0,0,n,"B4 int range check
 rv-exit,qwen4-35b-a3b,high,fix,~400,6,~60,n,0,0,0,0,2,0,n,"A-H1, A-M2 in r1; A-H2 needed files outside its list (r2) and a registry-owned marker + per-replica exit (r3); asked scoped questions at each boundary; kept F7 placement per ported tests"
 rv-proc,qwen4-35b-a3b,high,fix,~1300,12,~70,n,0,2,4,0,2,0,n,"B1-B13 r1; review found void log fix + reaped-leader wrong kill + Drop leak (r2); r2 left N1 (reused pid read into snapshot) -> Claude step-in 1 line"
 lc1,qwen4-35b-a3b,high,port,~2700,6,~120,n,0,0,6,10,2,0,y,"r1 stopped mid-task to ask; r2 goldens 010-015 green but 6 MEDIUM Python gaps; r3 fixed all; F3 field added by integrator"
+rv-park,qwen4-35b-a3b,high,fix,~650,9,~70,n,0,0,0,0,2,0,n,"A-M1 guards, A-H3 swap half, A-M3 dead half r1; drain half + engine_refused field r2-r3 after scoped questions; left api edits uncommitted-in-worktree (integrator caught at merge)"
