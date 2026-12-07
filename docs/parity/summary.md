@@ -16,8 +16,8 @@ identical:
 
 | status | tests |
 | --- | --- |
-| ported | 217 |
-| adapted | 213 |
+| ported | 221 |
+| adapted | 209 |
 | deferred | 42 |
 | missing | 0 |
 | **total** | **472** |
@@ -32,7 +32,7 @@ identical:
 | test_parallel.py | 1 | 2 | 5 | 0 | 8 |
 | test_parking.py | 25 | 21 | 0 | 0 | 46 |
 | test_restart_waiters.py | 1 | 4 | 6 | 0 | 11 |
-| test_router.py | 108 | 119 | 3 | 0 | 230 |
+| test_router.py | 112 | 115 | 3 | 0 | 230 |
 | test_router_fuzz.py | 0 | 0 | 2 | 0 | 2 |
 | test_server.py | 3 | 6 | 5 | 0 | 14 |
 | test_shape_drop.py | 0 | 4 | 0 | 0 | 4 |
