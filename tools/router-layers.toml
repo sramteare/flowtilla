@@ -43,11 +43,28 @@ bounds = []
 driver = ["core"]
 
 # feature modules reach the core and the bounds, and not each other yet.
-schedule = ["core", "bounds"]
+schedule = ["core", "bounds", "choice", "ram"]
+# Task M-B1 item 4: the worker pass wires the card choice and the RAM guard into
+# the swap it opens - `choice::nowhere` refuses a head with nowhere to load
+# (R1.10/F6), `choice::place` places it before the load (R1.8/S1), and a load's
+# `OpDone` moves the round-robin, ends the pick and remembers the measured need
+# (R1.6/R1.9/R4.3). Those are the only feature-module edges the scheduler needs.
 choice = ["core", "bounds"]
 placements = ["core", "bounds"]
-holds = ["core", "bounds"]
-ram = ["core", "bounds"]
+holds = ["core", "bounds", "holds"]
+# `holds` split into submodules (task 9a, the file grew past 400 lines); a
+# submodule reaches the core, the bounds and its siblings, and nothing else.
+# `holds::booking` also reaches `choice`: R2.2 step 10 ends every pick whose
+# placement touches a freshly booked card through R1.9's one setter
+# (`choice::end_choice`), so the pick cannot outlive the card it chose.
+"holds::booking" = ["core", "bounds", "holds", "choice"]
+"holds::release" = ["core", "holds"]
+"holds::reply" = ["core", "bounds", "holds"]
+"holds::state" = ["core", "holds"]
+# Task 10a (plan §6): `ram` is the core half of the RAM guard and `ram_store`
+# its pure text/table half; the guard merges into and warns about the ledger
+# through it, which is the whole reason the pair exists.
+ram = ["core", "bounds", "ram_store"]
 ram_store = ["core", "bounds"]
 park = ["core", "bounds"]
 sleep = ["core", "bounds"]

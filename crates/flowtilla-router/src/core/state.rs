@@ -99,17 +99,21 @@ pub struct Replica {
     pub cards: Cards,
 }
 
-/// The model cache: the parked replicas, least recently used first (R3.1).
+/// The model cache: the parked replicas, least recently used first, against one
+/// budget (R3.1).
 ///
-/// Python: `ModelCache` (`serve/parking.py` L11-74). The bookkeeping methods
-/// are task 11a's; the books are state.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ModelCache {
+/// The books are state (this module); task 11a-1 owns the bookkeeping methods,
+/// which live with the rest of parking in [`crate::park`] and re-export this type,
+/// so `crate::park::ModelCache` is this. Python: `ModelCache`
+/// (`serve/parking.py` L11-74). Generic over the key: the core keys by
+/// `ReplicaId`. The books hold no memory; they decide what the budget allows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelCache<K> {
     /// Its budget in MiB; 0 means off (R3.1).
     pub budget_mib: u64,
-    /// The parked replicas and the RAM each holds, least recently used first
+    /// The parked keys and the RAM each holds, least recently used first
     /// (R3.1, R3.3).
-    pub entries: Vec<(ReplicaId, u64)>,
+    pub entries: Vec<(K, u64)>,
 }
 
 /// The sleep-control state (E1, E2).
@@ -200,6 +204,12 @@ pub struct Core {
     pub models: BTreeMap<ModelId, Model>,
     /// Every replica, keyed by its id (P1).
     pub replicas: BTreeMap<ReplicaId, Replica>,
+    /// The process tree per replica, the engine's own pid first then its sidecars
+    /// (rule R1.2 `_own_pids`): the memory they hold on a card is the router's,
+    /// not an outside job's. Kept while the replica's process is alive - a Parked
+    /// or Asleep engine included - and cleared when it exits, so the card choice
+    /// reads a sidecar and a sleeping engine as the router's own.
+    pub pids: BTreeMap<ReplicaId, Vec<u32>>,
     /// Every placement, keyed by its id (R1.7, S6).
     pub placements: BTreeMap<PlacementId, Placement>,
     /// The queue, in FIFO order (T1, T2, R2.3).
@@ -231,7 +241,7 @@ pub struct Core {
     /// (R2.1, R2.9).
     pub card_errors: BTreeMap<Card, String>,
     /// The model cache: the parked replicas, least recently used first (R3.1).
-    pub cache: ModelCache,
+    pub cache: ModelCache<ReplicaId>,
     /// The RAM needs measured in this run and the ledger they are read from
     /// (R4.1, R4.4).
     pub ram_needs: RamNeeds,
@@ -288,6 +298,7 @@ impl Core {
             config,
             models: BTreeMap::new(),
             replicas: BTreeMap::new(),
+            pids: BTreeMap::new(),
             placements: BTreeMap::new(),
             queue: VecDeque::new(),
             turns: BTreeMap::new(),

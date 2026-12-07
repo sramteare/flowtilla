@@ -14,7 +14,7 @@ use crate::core::transitions::{
     hold_is_terminal, op_matches, replica_carries_op, replica_generation, replica_op, replica_pid,
 };
 use crate::core::types::{
-    Card, Cards, Generation, HoldId, HoldState, ModelId, OpId, ReplicaId, ReplicaState, TurnId, TurnState,
+    Card, Cards, Generation, HoldId, HoldState, ModelId, OpId, ReplicaId, ReplicaState, SwapPhase, TurnId, TurnState,
 };
 
 /// What broke (design.md §4.1: each invariant names itself).
@@ -575,13 +575,20 @@ fn check_cache(core: &Core) -> Result<(), Violation> {
 /// The swap and the pending reserves against what is still standing (S2, R2.5).
 fn check_swap_and_pending(core: &Core) -> Result<(), Violation> {
     if let Some(swap) = &core.swap {
-        let resident = core.residents.contains(&swap.target);
-        let loading = core
-            .replicas
-            .values()
-            .any(|replica| replica.model == swap.target && replica_carries_op(&replica.state));
-        if !resident && !loading {
-            return Err(Violation::SwapTargetUnknown { target: swap.target });
+        // A swap that is failing is in its cleanup, and its target need not be
+        // standing any more: that is why it failed. The error it carries is what
+        // F1 fails the batch with once the cleanup is done (S1's exception path,
+        // `serve/router.py` L1497-1523; M7), so the swap stays on the books
+        // until then. What must still stand is a swap that is running.
+        if !matches!(swap.phase, SwapPhase::Failing { .. }) {
+            let resident = core.residents.contains(&swap.target);
+            let loading = core
+                .replicas
+                .values()
+                .any(|replica| replica.model == swap.target && replica_carries_op(&replica.state));
+            if !resident && !loading {
+                return Err(Violation::SwapTargetUnknown { target: swap.target });
+            }
         }
     }
     for (turn, pending) in &core.pending {
