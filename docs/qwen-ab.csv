@@ -37,3 +37,4 @@ p1-5e,qwen4-35b-a3b,high,port,~1290,~20,~25,y,0,0,0,0,1,0,n,"failed loads/stop/r
 p1-MC1,qwen4-35b-a3b,high,integration,111,0,~12 (after a hung -s resume),y,0,0,0,0,0,0,n,"found a real kill bug from a merge; changed only the 2 approved expectations"
 p1-8,qwen3.8-flash-next,default,port,~1100,28,~35,y,0,0,0,0,0,0,n,"placements; found a missing F9 refusal test; emulated not-yet-merged paths in tests"
 p1-5d,qwen4-35b-a3b,high,port,~600,10,~25,y,0,0,3,1,1,0,n,"pools; reported 8 deviations honestly, 3 are real bugs (round_up per replica, Busy cleanup read as down, double preload reply) -> M-C2"
+p1-9cd,qwen3.8-flash-next,default,port,~700,~20,~15,y,0,0,1,0,0,0,n,"holds replies/reap; found the R3.7 evict seam that panics the checker"
