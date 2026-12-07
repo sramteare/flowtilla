@@ -28,8 +28,8 @@ use std::time::Duration;
 
 use flowtilla_router::core::state::{Config, Replica};
 use flowtilla_router::core::types::{
-    Card, Effect, Event, ModelId, Need, OpId, OpKind, OpResult, Outcome, ReplicaId, ReplicaState, Reply, Reserve,
-    TurnId, TurnState, Unload,
+    Card, Effect, Event, ModelId, Need, OpId, OpKind, OpResult, Outcome, Preload, ReplicaId, ReplicaState, Reply,
+    Reserve, TurnId, TurnState, Unload,
 };
 use flowtilla_router::driver::Driver;
 use flowtilla_router::schedule;
@@ -836,6 +836,81 @@ fn unload_of_an_idle_resident_is_not_busy_while_another_one_runs() {
         "an idle resident is not busy while another runs: {effects:?}"
     );
     let ending = op_of(&effects, OpKind::Unload).expect("the idle resident's engine ends");
+    driver.complete_op(ending, Ok(OpResult::Done));
+    assert!(!driver.core().residents.contains(&a), "and it is out");
+    assert!(driver.core().unloading.is_none(), "the claim is cleared");
+    driver.assert_invariants();
+}
+
+/// F10's busy check reads the running turn of the model, not only its running
+/// total: a granted preload holds nothing (T1, F8), so `running_by` says 0 while
+/// a turn of the model runs on its engine, and ending that engine takes the
+/// replica out of `Resident` under a `Running` turn - the invariant
+/// `RunningTurnNotResident`. The answer is the same `Busy` a counted running turn
+/// gets, and the wait is the swap gate's and the idle sleep's (`runs_a_turn`).
+///
+/// Python: `serve/router.py` L853 gates the unload on `self.running_by[primary]`
+/// alone, and there a granted preload does no engine work, so the unload is
+/// harmless; at Core level the running turn *is* the model's fifo
+/// (`Service._take_turn`, `serve/service.py` L710-716), which every ending waits
+/// on - the same reading S5, R2.4 step 2 and the idle sleep take.
+#[test]
+fn an_unload_under_a_running_preload_is_busy() {
+    let mut driver = driver();
+    let a = cold(&mut driver, "A");
+    let first = load(&mut driver, a);
+    released(&mut driver, first);
+    // A preload of the resident: granted at once (F8, T8), it runs on its engine
+    // and holds nothing, so no running total counts it (T1).
+    let turn = driver.core().next_turn();
+    driver.step(Event::Preload(Preload { turn, model: a }));
+    assert!(
+        running(&driver, turn),
+        "the resident's engine is up: the preload is granted"
+    );
+    assert_eq!(
+        driver.core().running_by.get(&a).copied().unwrap_or(0),
+        0,
+        "a preload turn holds nothing, so no running total counts it"
+    );
+    let engine = engine(&driver, a);
+
+    let effects = driver.step(Event::Unload(Unload {
+        model: a,
+        replica: None,
+        idle_for: None,
+        started_at: None,
+    }));
+    assert_eq!(
+        unload_result(&effects),
+        Some(OpResult::Busy),
+        "F10 answers busy while a turn of the model runs on it: {effects:?}"
+    );
+    assert!(ops(&effects).is_empty(), "no engine op goes out under the running turn");
+    assert!(driver.core().unloading.is_none(), "and nothing is claimed");
+    assert!(
+        matches!(
+            driver.core().replicas.get(&engine).map(|entry| &entry.state),
+            Some(ReplicaState::Resident { .. })
+        ),
+        "the engine stays resident under its running turn"
+    );
+    driver.assert_invariants();
+
+    // The preload's end runs the pass, and the unload then goes through.
+    released(&mut driver, turn);
+    let effects = driver.step(Event::Unload(Unload {
+        model: a,
+        replica: None,
+        idle_for: None,
+        started_at: None,
+    }));
+    assert_eq!(
+        unload_result(&effects),
+        Some(OpResult::Done),
+        "the unload goes through once the turn has left: {effects:?}"
+    );
+    let ending = op_of(&effects, OpKind::Unload).expect("the resident's engine ends");
     driver.complete_op(ending, Ok(OpResult::Done));
     assert!(!driver.core().residents.contains(&a), "and it is out");
     assert!(driver.core().unloading.is_none(), "the claim is cleared");

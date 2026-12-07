@@ -448,7 +448,7 @@ pub(crate) fn release(core: &mut Core, target: ModelId, now: Instant, effects: &
     if core.room.as_ref().is_some_and(|hold| replicas.contains(&hold.replica)) {
         core.room = None;
     }
-    effects.extend(end_placement(core, target));
+    effects.extend(end_placement(core, target, now));
 }
 
 /// Step 1 of [`release`]: an old of the swap under way whose ending is still
@@ -538,7 +538,16 @@ fn release_load_claims(core: &mut Core, target: ModelId) {
 /// A parked or asleep engine is not woken to be ended (R1.7 step 3, F7: a blocked
 /// wake touches nothing); the placement of a model with none of its copies
 /// standing is simply dropped.
-pub(crate) fn end_placement(core: &mut Core, model: ModelId) -> Vec<Effect> {
+///
+/// The placement ends whatever the bound the start ran under: an op that ran out
+/// its deadline is reported by `crate::core::dispatch`'s sweep, and the cleanup
+/// that serves it leaves that op in the table for the sweep to take (round 2's
+/// item 2, the guard [`unending_olds`] reads) rather than taking it out from
+/// under it.
+///
+/// Tests: `placements::a_failed_load_leaves_no_active_placement` and
+/// `placements::an_overran_load_leaves_no_active_placement`.
+pub(crate) fn end_placement(core: &mut Core, model: ModelId, now: Instant) -> Vec<Effect> {
     let Some(entry) = core.models.get(&model) else {
         return Vec::new();
     };
@@ -556,9 +565,17 @@ pub(crate) fn end_placement(core: &mut Core, model: ModelId) -> Vec<Effect> {
         };
         // The cleanup owns the books of the load that failed: its op leaves the
         // table with the state that carried it, so no later Tick finds an op
-        // on a replica that is no longer loading (design.md §4.1).
+        // on a replica that is no longer loading (design.md §4.1). An op that ran
+        // out its bound is the exception, and the same one [`unending_olds`] reads
+        // (round 2's item 2): `crate::core::dispatch`'s sweep reports it with the
+        // op still in the table and then owns it - it takes the op out, names the
+        // process that survived and says the line - so the cleanup leaves it
+        // standing for the `Tick` that owns it instead of taking it out from
+        // under that sweep.
         if let Some(op) = replica_op(&one.state) {
-            core.ops.remove(&op);
+            if core.ops.get(&op).is_none_or(|record| record.deadline > now) {
+                core.ops.remove(&op);
+            }
         }
         // A replica whose engine loaded is not ended here. S1's exception path
         // ends every replica that loaded with `replica.swap_out()`
