@@ -4,5 +4,5 @@
 #![forbid(unsafe_code)]
 
 pub mod bpe;
-pub mod pyfmt;
 pub mod byte_tok;
+pub mod pyfmt;
