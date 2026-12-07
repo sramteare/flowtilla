@@ -696,9 +696,10 @@ fn finish_swap(core: &mut Core, op: OpId, replica: ReplicaId, model: ModelId, no
 /// it. A `None` generation is a fresh one (design.md §4.1: generations are never
 /// reused), and a replica the core does not know keeps no state.
 ///
-/// The swap's load answer ([`finish_swap`], T13 step 9) and the failure of a swap's
-/// ending on an engine still up (`schedule::on_op_done`'s S1 exception path) are the
-/// two moves of it, so it is one function and not two copies.
+/// The swap's load answer ([`finish_swap`], T13 step 9), the failure of a swap's
+/// ending on an engine still up (`schedule::on_op_done`'s S1 exception path) and the
+/// ending that did not end the replica ([`super::fail::unended`], R2.4 step 2/F10)
+/// are the three moves of it, so it is one function and not three copies.
 pub(crate) fn mark_resident(
     core: &mut Core,
     replica: ReplicaId,
