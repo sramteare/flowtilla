@@ -35,6 +35,32 @@ require() {
   fi
 }
 
+# cargo_run ARGS -- the single entry point for every cargo invocation in this
+# script. choom (util-linux) runs the child with oom_score_adj=1000, the score
+# the live LLM router already gives its engines, so a runaway build or test is
+# the kernel's preferred OOM victim instead of the router (a mutated test once
+# grew to 221 GB at the default score and the kernel killed the router).
+#
+# cargo_run TIMEOUT <timeout args...> -- <cargo args...> -- same, but with
+# timeout in front of choom. timeout execs a binary, so it cannot call this
+# function; the timeout args (flags and duration) are kept verbatim and in
+# front: timeout ... choom -n 1000 -- cargo ...
+cargo_run() {
+  require choom "util-linux: https://github.com/util-linux/util-linux (apt/dnf install util-linux)" || return 1
+  if [ "${1:-}" = "TIMEOUT" ]; then
+    shift
+    local -a tmo=()
+    while [ $# -gt 0 ] && [ "$1" != "--" ]; do
+      tmo+=("$1")
+      shift
+    done
+    [ $# -gt 0 ] && shift
+    timeout "${tmo[@]}" choom -n 1000 -- cargo "$@"
+  else
+    choom -n 1000 -- cargo "$@"
+  fi
+}
+
 # read_crates FILE -- fills the CRATES array with non-comment, non-empty lines.
 # Returns 0 whenever the file was scanned (an `if`, not a trailing `&&`, so a
 # final blank or comment line cannot make the function return non-zero).
@@ -57,18 +83,18 @@ read_crates() {
 step_fmt() {
   require cargo "rustup: https://rustup.rs" || return 1
   require rustfmt "rustup component add rustfmt" || return 1
-  cargo fmt --all -- --check
+  cargo_run fmt --all -- --check
 }
 
 step_clippy() {
   require cargo "rustup: https://rustup.rs" || return 1
   require clippy-driver "rustup component add clippy" || return 1
-  cargo clippy --workspace --all-targets -- -D warnings
+  cargo_run clippy --workspace --all-targets -- -D warnings
 }
 
 step_deny() {
   require cargo-deny "cargo install cargo-deny" || return 1
-  cargo deny check
+  cargo_run deny check
 }
 
 step_deps() {
@@ -76,7 +102,7 @@ step_deps() {
   require cargo-nextest "cargo install cargo-nextest --locked" || return 1
   # Never let a fixture env var bypass the real workspace check.
   unset FLOWTILLA_DEPS_METADATA
-  cargo nextest run -p flowtilla-workspace-checks
+  cargo_run nextest run -p flowtilla-workspace-checks
 }
 
 step_cycles() {
@@ -89,12 +115,12 @@ step_cycles() {
   # (that checks the item graph and ignores the --no-* filters, giving both false
   # cycles like S <-> S::new and missed real module cycles). See docs/checks.md.
   unset FLOWTILLA_DEPS_METADATA FLOWTILLA_CYCLE_MANIFEST FLOWTILLA_CYCLE_NAME
-  timeout 300 cargo nextest run -p flowtilla-workspace-checks --test cycles
+  cargo_run TIMEOUT 300 -- nextest run -p flowtilla-workspace-checks --test cycles
 }
 
 step_machete() {
   require cargo-machete "cargo install cargo-machete" || return 1
-  cargo machete
+  cargo_run machete
 }
 
 step_typos() {
@@ -120,13 +146,13 @@ step_dup() {
 
 step_test() {
   require cargo-nextest "cargo install cargo-nextest --locked" || return 1
-  cargo nextest run --workspace
+  cargo_run nextest run --workspace
 }
 
 step_doctest() {
   require cargo "rustup: https://rustup.rs" || return 1
   local rc=0
-  timeout 600 cargo test --doc --workspace || rc=$?
+  cargo_run TIMEOUT 600 -- test --doc --workspace || rc=$?
   if is_timeout_rc "$rc"; then
     echo "cargo test --doc --workspace exceeded the 600s timeout"
     return 1
@@ -149,7 +175,7 @@ step_miri() {
   fi
   require cargo "rustup: https://rustup.rs" || return 1
   local out
-  if ! out="$(cargo +nightly miri --version 2>&1)"; then
+  if ! out="$(cargo_run +nightly miri --version 2>&1)"; then
     echo "cargo +nightly miri is not usable:"
     echo "$out"
     echo "install with: rustup toolchain install nightly && rustup component add miri --toolchain nightly"
@@ -160,7 +186,7 @@ step_miri() {
   for c in "${CRATES[@]}"; do
     echo "--- miri test -p $c (budget ${budget}s)"
     rc=0
-    timeout -s INT --kill-after=30 "$budget" cargo +nightly miri test -p "$c" || rc=$?
+    cargo_run TIMEOUT -s INT --kill-after=30 "$budget" -- +nightly miri test -p "$c" || rc=$?
     if is_timeout_rc "$rc"; then
       echo "miri test -p $c timed out: exceeded the MIRI_BUDGET_S budget (${budget}s)"
       return 1
@@ -185,6 +211,13 @@ step_mutants() {
   esac
   require cargo-mutants "cargo install cargo-mutants" || return 1
   require git "install git (https://git-scm.com)" || return 1
+  require choom "util-linux: https://github.com/util-linux/util-linux (apt/dnf install util-linux)" || return 1
+  # Mutants must NEVER run uncapped: the runaway-mutant bound is the cgroup
+  # MemoryMax set below, so a missing systemd-run fails the step outright.
+  require systemd-run "systemd provides systemd-run (a running user manager is needed for --user)" || {
+    echo "mutants are never run uncapped: refusing to run without the systemd-run --scope MemoryMax guard"
+    return 1
+  }
   local base
   if ! base="$(git merge-base main HEAD 2>&1)"; then
     echo "git merge-base main HEAD failed (is the branch 'main' present?):"
@@ -207,8 +240,22 @@ step_mutants() {
     return 1
   fi
   echo "total budget: ${budget}s (override with MUTANTS_BUDGET_S)"
+  # Memory cap derived at run time: MemAvailable in GiB divided by 4, clamped
+  # to 4..64. A runaway mutant dies in its cgroup instead of eating the box.
+  local avail_kb gib cap
+  if ! avail_kb="$(awk '/^MemAvailable:/{print $2; exit}' /proc/meminfo 2>&1)" || [ -z "$avail_kb" ]; then
+    echo "cannot read MemAvailable from /proc/meminfo; mutants are never run uncapped: refusing to run"
+    return 1
+  fi
+  gib=$((avail_kb / 1048576))
+  cap=$((gib / 4))
+  if [ "$cap" -lt 4 ]; then cap=4; fi
+  if [ "$cap" -gt 64 ]; then cap=64; fi
+  echo "memory cap: ${cap}G (MemAvailable ${gib} GiB / 4, clamped to 4..64)"
   local rc=0
-  timeout -s INT --kill-after=30 "$budget" cargo mutants --in-diff "$diff_file" --timeout 120 -o "$TMP_DIR/mutants" || rc=$?
+  systemd-run --user --scope --quiet -p "MemoryMax=${cap}G" -p MemorySwapMax=0 \
+    timeout -s INT --kill-after=30 "$budget" \
+    choom -n 1000 -- cargo mutants --in-diff "$diff_file" --timeout 120 -o "$TMP_DIR/mutants" -j 2 || rc=$?
   if is_timeout_rc "$rc"; then
     echo "cargo mutants exceeded the total budget of ${budget}s (MUTANTS_BUDGET_S)"
     return 1
@@ -227,7 +274,7 @@ step_fuzz() {
   fi
   require cargo-fuzz "cargo install cargo-fuzz" || return 1
   local out
-  if ! out="$(cargo +nightly fuzz --version 2>&1)"; then
+  if ! out="$(cargo_run +nightly fuzz --version 2>&1)"; then
     echo "cargo +nightly fuzz is not usable:"
     echo "$out"
     echo "install with: rustup toolchain install nightly && cargo install cargo-fuzz"
@@ -247,7 +294,7 @@ step_fuzz() {
     for t in "${targets[@]}"; do
       target="$(basename "$t" .rs)"
       echo "--- fuzz run $target (crate $crate)"
-      (cd "$(dirname "$dir")" && cargo +nightly fuzz run "$target" -- -max_total_time=30) || rc=1
+      (cd "$(dirname "$dir")" && cargo_run +nightly fuzz run "$target" -- -max_total_time=30) || rc=1
     done
   done
   return $rc
@@ -272,7 +319,7 @@ step_loom() {
   for c in "${CRATES[@]}"; do
     echo "--- loom test -p $c (budget ${budget}s)"
     rc=0
-    RUSTFLAGS="--cfg loom" timeout -s INT --kill-after=30 "$budget" cargo test -p "$c" || rc=$?
+    RUSTFLAGS="--cfg loom" cargo_run TIMEOUT -s INT --kill-after=30 "$budget" -- test -p "$c" || rc=$?
     if is_timeout_rc "$rc"; then
       echo "loom test -p $c timed out: exceeded the LOOM_BUDGET_S budget (${budget}s)"
       return 1
@@ -286,7 +333,7 @@ step_loom() {
 
 step_coverage() {
   require cargo-llvm-cov "cargo install cargo-llvm-cov --locked" || return 1
-  cargo llvm-cov nextest --workspace --summary-only
+  cargo_run llvm-cov nextest --workspace --summary-only
 }
 
 step_versions() {
@@ -339,6 +386,26 @@ step_versions() {
   fi
 }
 
+# self_test_runner -- proves the OOM-score plumbing: reads /proc/self/oom_score_adj
+# through the exact choom invocation cargo_run wraps every cargo call in. Must
+# print 1000; anything else means a runaway build would outrank the live LLM
+# router at OOM-kill time.
+self_test_runner() {
+  require choom "util-linux: https://github.com/util-linux/util-linux (apt/dnf install util-linux)" || return 1
+  local score rc=0
+  score="$(choom -n 1000 -- sh -c 'cat /proc/self/oom_score_adj')" || rc=$?
+  echo "oom_score_adj via runner: $score"
+  if [ "$rc" -ne 0 ]; then
+    echo "FAIL self-test-runner: choom exited $rc"
+    return 1
+  fi
+  if [ "$score" != "1000" ]; then
+    echo "FAIL self-test-runner: expected oom_score_adj 1000, got '$score'"
+    return 1
+  fi
+  echo "PASS self-test-runner"
+}
+
 # ----------------------------------------------------------------- main ----
 
 FAST_STEPS=(fmt clippy deny deps cycles machete typos taplo dup test doctest)
@@ -355,6 +422,9 @@ usage: tools/check.sh [fast|slow|all|versions] [--only STEP]...
   versions  write tools/versions.txt with one version line per tool
 
   --only STEP   run only the named step(s); repeatable, overrides the mode
+
+  --self-test-runner   run no steps; prove the runner path sets
+                       oom_score_adj to 1000 (prints the number)
 
 Each step prints "== STEP", then "PASS STEP (Ns)", "FAIL STEP (Ns)" or
 "SKIP STEP: reason". Full output: logs/check/<step>.log (last 30 lines are
@@ -383,6 +453,10 @@ while [ $# -gt 0 ]; do
     --only=*)
       only_steps+=("${1#--only=}")
       shift
+      ;;
+    --self-test-runner)
+      self_test_runner
+      exit $?
       ;;
     -h | --help)
       usage
