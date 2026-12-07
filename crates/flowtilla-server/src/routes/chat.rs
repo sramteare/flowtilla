@@ -53,6 +53,7 @@ use super::body::{
 };
 use super::gates::api_gates;
 use super::{await_name, Shared};
+use crate::security;
 
 /// The default body cap of a chat request and the bound of an answer body
 /// read: the Python's `shared.max_payload` (`serve/server.py` 620-622,
@@ -396,11 +397,51 @@ async fn json_chat_body(req: Request, cap: usize) -> Result<serde_json::Map<Stri
 /// 413, and a body that stops arriving answers the `BadBody` 408 with its own
 /// words and closes the connection as `close_connection = True` does.
 ///
+/// Before a byte is read the Python's length rules run (`serve/handler.py`
+/// 279-296 `_body`): a chunked request is decoded as its bytes arrive (the
+/// cap counts them as they come, 269-271), and a plain request whose
+/// announced `Content-Length` is above the cap is the 413 at once (289-292),
+/// so a huge one is never read. A body hyper itself could not read is the 400
+/// of 244-296, in the Python's own sentence.
+///
 /// `pub` for the in-crate tests: `mod chat` is crate-private, so the
 /// integration tests cannot reach this seam, and the everyday run cannot
 /// stand for the real 60 s - the ignored
 /// `a_stalled_chat_body_answers_408` runs that full-clock scenario.
 pub async fn chat_body_bytes(req: Request, cap: usize, idle: Duration) -> Result<Bytes, Response> {
+    // `serve/handler.py` 215-218 `_chunked`: the last token of
+    // `Transfer-Encoding` decides, and chunked wins over a `Content-Length`
+    // (RFC 9112).
+    let chunked = req
+        .headers()
+        .get(header::TRANSFER_ENCODING)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|te| {
+            te.split(',')
+                .next_back()
+                .is_some_and(|last| last.trim().eq_ignore_ascii_case("chunked"))
+        });
+    if !chunked {
+        // `serve/handler.py` 283-292: the announced length is checked before
+        // a byte is read. A length hyper itself cannot parse never reaches
+        // here - hyper refuses the request with its own 400 first.
+        if let Some(announced) = req
+            .headers()
+            .get(header::CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|text| text.trim().parse::<usize>().ok())
+        {
+            if announced > cap {
+                return Err(json_response(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    &err_body(
+                        "invalid_request_error",
+                        &format!("the request body is larger than {}", security::size_text(cap)),
+                    ),
+                ));
+            }
+        }
+    }
     let mut stream = req.into_body().into_data_stream();
     let mut parts: Vec<Bytes> = Vec::new();
     let mut total = 0_usize;
@@ -415,9 +456,23 @@ pub async fn chat_body_bytes(req: Request, cap: usize, idle: Duration) -> Result
                 return Ok(Bytes::from(whole));
             }
             Ok(Ok(Some(chunk))) => chunk,
-            // A body hyper itself could not read (a chunked body cut short):
-            // the answer this route's `to_bytes` error arm gave it before.
-            Ok(Err(_)) => return Err(body_too_large()),
+            // A body hyper itself could not read (`serve/handler.py`
+            // 244-296): a malformed chunked body, or a `Content-Length` body
+            // that ended before its bytes arrived - the 400 with the Python's
+            // own sentence, not the cap's 413.
+            Ok(Err(_)) => {
+                return Err(json_response(
+                    StatusCode::BAD_REQUEST,
+                    &err_body(
+                        "invalid_request_error",
+                        if chunked {
+                            "malformed chunked request body"
+                        } else {
+                            "the request body ended before Content-Length bytes arrived"
+                        },
+                    ),
+                ))
+            }
         };
         total += chunk.len();
         if total > cap {
