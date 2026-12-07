@@ -12,7 +12,7 @@
 
 use flowtilla_models::bpe::Bpe;
 use flowtilla_models::qwen4_encoding::{EncodeOptions, Segment};
-use serde_json::Value;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fmt::Write;
 use std::fs::File;
@@ -339,8 +339,11 @@ fn error_branches_the_corpus_does_not_cover() {
     };
     refused(r#"[{"role": "user", "content": "hi"}]"#, None, &bad_effort);
 
-    // normalize_messages (Python 159): a non-dict message is `.get` on a
-    // non-dict, an AttributeError.
+    // A non-dict message is `.get` on a non-dict, an AttributeError
+    // (normalize_messages, Python 159). render_spans meets it in its
+    // comprehension at qwen4.py:42, OUTSIDE the try, so the Python answers
+    // with an uncaught error, not a refusal; refusing here is the deliberate
+    // choice.
     refused("[42]", None, &opts);
 
     // normalize_messages (Python 162): m["role"] of a dict without a role,
@@ -378,9 +381,10 @@ fn error_branches_the_corpus_does_not_cover() {
     // _render_content (Python 613-615): an unknown content part type.
     refused(r#"[{"role": "user", "content": [{"type": "banana"}]}]"#, None, &opts);
 
-    // _render_content (Python 601 + render_spans' "".join): a truthy non-str
-    // text part; the Python fails only when the segments are joined, so only
-    // render_spans raises there.
+    // A truthy non-str text part (_render_content, Python 601): the Python's
+    // encode accepts it, and only render_spans' segment loop fails on it -
+    // AFTER its try (qwen4.py:48-58), so the Python answers with an uncaught
+    // error, not a refusal. Refusing both here is the deliberate choice.
     refused(
         r#"[{"role": "user", "content": [{"type": "text", "text": 5}]}]"#,
         None,
@@ -405,7 +409,196 @@ fn error_branches_the_corpus_does_not_cover() {
     // _normalize_tools (Python 577): tools that are not iterable.
     refused(r#"[{"role": "user", "content": "hi"}]"#, Some("5"), &opts);
 
-    // normalize_messages (Python 155-157): messages that are not a list at
-    // all.
+    // Messages that are not a list at all: render_spans iterates them in its
+    // comprehension at qwen4.py:41, OUTSIDE the try (and normalize_messages
+    // would, Python 155-157), so the Python answers with an uncaught error,
+    // not a refusal. Refusing here is the deliberate choice.
     refused(r#"{"role": "user"}"#, None, &opts);
+}
+
+// ---------------------------------------------------- the Python's strip set
+
+/// Python's `str.strip()` (and `lstrip`/`rstrip`) removes Rust's whitespace
+/// set plus U+001C-U+001F, what `str.isspace()` says. The expected prompts
+/// are pasted from `Qwen4Template.render_spans` (BASALT) with the defaults
+/// `EncodeOptions::default()` carries (`add_generation_prompt=True`,
+/// `enable_thinking=None`, `reasoning_effort=None`, `preserve_thinking=True`).
+#[test]
+fn strip_uses_the_pythons_whitespace_set() {
+    let opts = EncodeOptions::default();
+    let cases: [(&str, &str); 3] = [
+        // The content's trailing U+001F is rstripped: `ok`.
+        (
+            r#"[{"role": "assistant", "content": "ok\u001f"}]"#,
+            "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>assistant\n<think></think>ok<|im_end|>\n<|im_start|>assistant\n<think>",
+        ),
+        // The reasoning's leading U+001C is stripped: it renders as `hm`.
+        (
+            r#"[{"role": "assistant", "content": null, "reasoning_content": "\u001chm"}]"#,
+            "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>assistant\n<think>hm</think><|im_end|>\n<|im_start|>assistant\n<think>",
+        ),
+        // Arguments starting with U+001F are accepted: Python strips the
+        // char before json.loads, so "{}" parses to an empty dict.
+        (
+            r#"[{"role": "assistant", "content": null, "tool_calls": [{"id": "1", "function": {"name": "f", "arguments": "\u001f{}"}}]}]"#,
+            "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=f>\n</function>\n</tool_call><|im_end|>\n<|im_start|>assistant\n<think>",
+        ),
+    ];
+    let mut fails: Vec<String> = Vec::new();
+    for (messages, want) in cases {
+        let messages: Value = serde_json::from_str(messages).unwrap();
+        match flowtilla_models::qwen4_encoding::render_spans(&messages, None, &opts) {
+            Ok(r) => {
+                if r.prompt != want {
+                    fails.push(format!("prompt: got {:?}, expected {:?}", r.prompt, want));
+                }
+            }
+            Err(e) => fails.push(format!("render_spans refused: {e}")),
+        }
+    }
+    for fail in &fails {
+        println!("MISMATCH: {fail}");
+    }
+    assert!(fails.is_empty(), "{} mismatches", fails.len());
+}
+
+// ----------------------------------------------------------- trainable flags
+
+/// One segment as `(text, allow_special, trainable, tag)`.
+type SegTuple = (&'static str, bool, bool, &'static str);
+
+/// The corpus compares text, `allow_special` and tag only; the test below is
+/// where `trainable` is checked. Every expected tuple is pasted from
+/// `Qwen4ChatEncoder.encode` (BASALT) called with
+/// `add_generation_prompt=True`, `enable_thinking=None`,
+/// `reasoning_effort=None` and `preserve_thinking=True`, the values
+/// `EncodeOptions::default()` carries. Conversation 1: a system turn, a user
+/// turn and an assistant turn with reasoning.
+const SYS_USER_ASST_REASONING: &[SegTuple] = &[
+    ("<|im_start|>system\n", true, false, "sys/role"),
+    ("Reasoning effort is set to high.", false, false, "sys/content"),
+    ("<|im_end|>\n", true, false, "sys/role"),
+    ("<|im_start|>system\n", true, false, "sys/role"),
+    ("You are terse.", false, false, "sys/content"),
+    ("<|im_end|>\n", true, false, "sys/role"),
+    ("<|im_start|>user\n", true, false, "user/role"),
+    ("hi", false, false, "user/content"),
+    ("<|im_end|>\n", true, false, "user/role"),
+    ("<|im_start|>assistant\n", true, false, "asst/role"),
+    ("<think>", true, false, "asst/think"),
+    ("greeting", false, true, "asst/think"),
+    ("</think>", true, true, "asst/think"),
+    ("hello", false, true, "asst/content"),
+    ("<|im_end|>", true, true, "asst/role"),
+    ("\n", true, false, "asst/role"),
+    ("<|im_start|>assistant\n", true, false, "gen"),
+    ("<think>", true, false, "gen"),
+];
+
+/// Conversation 2: an assistant turn with a tool call.
+const ASSISTANT_TOOL_CALL: &[SegTuple] = &[
+    ("<|im_start|>system\n", true, false, "sys/role"),
+    ("Reasoning effort is set to high.", false, false, "sys/content"),
+    ("<|im_end|>\n", true, false, "sys/role"),
+    ("<|im_start|>user\n", true, false, "user/role"),
+    ("weather?", false, false, "user/content"),
+    ("<|im_end|>\n", true, false, "user/role"),
+    ("<|im_start|>assistant\n", true, false, "asst/role"),
+    ("<think>", true, false, "asst/think"),
+    ("</think>", true, true, "asst/think"),
+    ("<tool_call>\n", true, true, "tc/open"),
+    (
+        concat!(
+            "<function=get_weather>\n<parameter=city>\nOslo\n</parameter",
+            ">\n</function>\n"
+        ),
+        false,
+        true,
+        "tc/body",
+    ),
+    ("</tool_call>", true, true, "tc/close"),
+    ("<|im_end|>", true, true, "asst/role"),
+    ("\n", true, false, "asst/role"),
+    ("<|im_start|>assistant\n", true, false, "gen"),
+    ("<think>", true, false, "gen"),
+];
+
+/// Conversation 3: a tool result.
+const TOOL_RESULT: &[SegTuple] = &[
+    ("<|im_start|>system\n", true, false, "sys/role"),
+    ("Reasoning effort is set to high.", false, false, "sys/content"),
+    ("<|im_end|>\n", true, false, "sys/role"),
+    ("<|im_start|>user\n", true, false, "user/role"),
+    ("hi", false, false, "user/content"),
+    ("<|im_end|>\n", true, false, "user/role"),
+    ("<|im_start|>assistant\n", true, false, "asst/role"),
+    ("<think>", true, false, "asst/think"),
+    ("</think>", true, true, "asst/think"),
+    ("<tool_call>\n", true, true, "tc/open"),
+    ("<function=f>\n</function>\n", false, true, "tc/body"),
+    ("</tool_call>", true, true, "tc/close"),
+    ("<|im_end|>", true, true, "asst/role"),
+    ("\n", true, false, "asst/role"),
+    ("<|im_start|>tool\n", true, false, "tool/role"),
+    ("42", false, false, "tool/content"),
+    ("\n<|im_end|>\n", true, false, "tool/role"),
+    ("<|im_start|>assistant\n", true, false, "gen"),
+    ("<think>", true, false, "gen"),
+];
+
+#[test]
+fn trainable_flags_match_the_python() {
+    let cases: [(&str, Value, &[SegTuple]); 3] = [
+        (
+            "sys_user_asst_reasoning",
+            json!([
+                {"role": "system", "content": "You are terse."},
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "hello", "reasoning_content": "greeting"},
+            ]),
+            SYS_USER_ASST_REASONING,
+        ),
+        (
+            "assistant_tool_call",
+            json!([
+                {"role": "user", "content": "weather?"},
+                {"role": "assistant", "content": null, "tool_calls": [
+                    {"id": "c1", "function": {"name": "get_weather", "arguments": "{\"city\": \"Oslo\"}"}}]},
+            ]),
+            ASSISTANT_TOOL_CALL,
+        ),
+        (
+            "tool_result",
+            json!([
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": null, "tool_calls": [
+                    {"id": "c1", "function": {"name": "f", "arguments": "{}"}}]},
+                {"role": "tool", "tool_call_id": "c1", "content": "42"},
+            ]),
+            TOOL_RESULT,
+        ),
+    ];
+    let opts = EncodeOptions::default();
+    let mut fails: Vec<String> = Vec::new();
+    for (name, messages, want) in &cases {
+        match flowtilla_models::qwen4_encoding::encode(messages, None, &opts) {
+            Ok(segs) => {
+                if segs.len() != want.len() {
+                    fails.push(format!("{name}: {} segments, expected {}", segs.len(), want.len()));
+                    continue;
+                }
+                for (i, (w, got)) in want.iter().zip(&segs).enumerate() {
+                    let g = (got.text.as_str(), got.allow_special, got.trainable, got.tag.as_str());
+                    if g != *w {
+                        fails.push(format!("{name}: segment {i}: got {g:?}, expected {w:?}"));
+                    }
+                }
+            }
+            Err(e) => fails.push(format!("{name}: encode refused: {e}")),
+        }
+    }
+    for fail in &fails {
+        println!("MISMATCH: {fail}");
+    }
+    assert!(fails.is_empty(), "{} mismatches", fails.len());
 }

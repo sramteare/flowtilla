@@ -5,6 +5,11 @@
 //! prompt is produced as a list of [`Segment`]s whose concatenation is the
 //! prompt text; only protocol delimiters are `allow_special=true`, so data
 //! cannot inject control tokens.
+//!
+//! Number fidelity: `serde_json` without `arbitrary_precision` reads `-0` as
+//! `-0.0` (Python: int `0`) and integers past `u64::MAX` as `f64` (Python:
+//! exact), so the prompt differs in those cases. This is a known difference
+//! shared with the request parser upstream.
 
 use std::collections::HashMap;
 
@@ -21,7 +26,7 @@ pub const IM_START: &str = "<|im_start|>";
 pub const IM_END: &str = "<|im_end|>";
 pub const TOOL_CALL_O: &str = "<tool_call>";
 pub const TOOL_CALL_C: &str = "</tool_call>";
-pub const TOOL_RESP_O: &str = "</tool_response>";
+pub const TOOL_RESP_O: &str = "<tool_response>";
 pub const TOOL_RESP_C: &str = "</tool_response>";
 pub const THINK_O: &str = "<think>";
 pub const THINK_C: &str = "</think>";
@@ -122,6 +127,18 @@ fn is_truthy(v: &Value) -> bool {
         Value::Array(a) => !a.is_empty(),
         Value::Object(o) => !o.is_empty(),
     }
+}
+
+/// The Python's `str.isspace()` char set: Rust's `char::is_whitespace` plus
+/// U+001C, U+001D, U+001E and U+001F, which `str.strip`, `str.lstrip` and
+/// `str.rstrip` remove too.
+fn py_is_space(c: char) -> bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+}
+
+/// Python's `str.strip()`: [`py_is_space`] chars trimmed from both ends.
+fn py_strip(s: &str) -> &str {
+    s.trim_matches(py_is_space)
 }
 
 /// A JSON number as Python writes it: ints as ints, floats via `repr`.
@@ -642,10 +659,12 @@ impl Qwen4Encoder {
         }
         let parsed;
         let arguments = if let Value::String(s) = arguments {
-            // Python 483-490: strip, empty -> [], else json.loads. serde_json
-            // refuses the NaN / Infinity literals Python's json.loads accepts,
-            // which is the Python's JSONDecodeError path here.
-            let trimmed = s.trim();
+            // Python 483-490: strip, empty -> [], else json.loads. Python's
+            // json.loads accepts NaN, Infinity, -Infinity and overflowing
+            // numbers like 1e400, and json.dumps then writes NaN / Infinity.
+            // serde_json refuses them, so this port refuses such arguments:
+            // a known difference, listed as a follow-up.
+            let trimmed = py_strip(s);
             if trimmed.is_empty() {
                 return Ok(Vec::new());
             }
@@ -866,7 +885,9 @@ impl Qwen4Encoder {
 
         // Canonicalize only the outer data-text boundaries of the content
         // field (Python 318-326): lstrip the first non-empty data segment,
-        // rstrip the last, stopping at media/control segments.
+        // rstrip the last - each with the Python's whole strip set
+        // (`py_is_space`), one side only - stopping at media/control
+        // segments.
         for segment in &mut content_block {
             if segment.text.is_empty() {
                 continue;
@@ -874,7 +895,7 @@ impl Qwen4Encoder {
             if segment.allow_special {
                 break;
             }
-            segment.text = segment.text.trim_start().to_string();
+            segment.text = segment.text.trim_start_matches(py_is_space).to_string();
             if !segment.text.is_empty() {
                 break;
             }
@@ -886,7 +907,7 @@ impl Qwen4Encoder {
             if segment.allow_special {
                 break;
             }
-            segment.text = segment.text.trim_end().to_string();
+            segment.text = segment.text.trim_end_matches(py_is_space).to_string();
             if !segment.text.is_empty() {
                 break;
             }
@@ -894,7 +915,7 @@ impl Qwen4Encoder {
 
         // Every historical assistant turn has exactly one tight think block
         // (Python 328-342).
-        let reasoning_text = Self::reasoning_to_text(reasoning)?.trim().to_string();
+        let reasoning_text = py_strip(&Self::reasoning_to_text(reasoning)?).to_string();
         let think_c_trainable = !(thinking_off && reasoning_text.is_empty());
         sp(segs, THINK_O.to_string(), "asst/think", false);
         dt(segs, reasoning_text, "asst/think", true);
@@ -1157,7 +1178,12 @@ pub struct Rendered {
 /// # Errors
 ///
 /// [`EncodeError`] for every `ValueError`, `TypeError`, `KeyError` or
-/// `AttributeError` the Python raises (qwen4.py:46-47 catches exactly those).
+/// `AttributeError` raised inside the Python's try (qwen4.py:46-47 catches
+/// exactly those). Also refused here, as a deliberate choice: a non-list
+/// `messages`, a non-dict message and a truthy non-str text part. In Python
+/// those fail OUTSIDE the try (qwen4.py:41-58: the comprehension before it,
+/// the segment loop after it), so Python answers them with an uncaught
+/// error rather than a request refusal.
 pub fn render_spans(messages: &Value, tools: Option<&Value>, opts: &EncodeOptions) -> Result<Rendered, EncodeError> {
     // qwen4.py:41 iterates messages and calls m.get on every element before
     // encode is reached.

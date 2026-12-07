@@ -31,7 +31,7 @@ TARGET = REPO / "crates" / "flowtilla-models" / "src" / "qwen4_encoding.rs"
 # name, list of (old bytes, new bytes). Each old string must occur exactly
 # once in the pristine file.
 PLANTS = [
-    # (a) the generation prompt omits the pre-opened <tool_call>.
+    # (a) the generation prompt removes the pre-opened  (THINK_O).
     (
         "gen_prompt_omits_think_open",
         [(b'            sp(&mut segs, THINK_O.to_string(), "gen", false);\n',
@@ -71,6 +71,13 @@ PLANTS = [
     (
         "plain_spans_include_special",
         [(b"if !seg.allow_special {", b"if true {")],
+    ),
+    # (f) py_strip keeps Rust's whitespace set: the Python's extra
+    # U+001C-U+001F are not whitespace for it.
+    (
+        "py_strip_rust_whitespace_set",
+        [(b"c.is_whitespace() || ('\\u{1c}'..='\\u{1f}').contains(&c)",
+          b"c.is_whitespace()")],
     ),
 ]
 
