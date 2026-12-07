@@ -215,7 +215,6 @@ pub const CACHE_MIN_MIB: u64 = 1;
 /// `sleep`, `serve/service.py` L823 (rule R3.2).
 pub const SLEEP_RAM_MARGIN_MIB: u64 = 8192;
 
-<<<<<<< HEAD
 // --------------------------------------------------------------------------------
 // The actor's bounds (task 12b: moved out of `crate::actor::channel`, which
 // is where task 12a had to leave them; plan §7.5 makes this file the single
@@ -281,7 +280,7 @@ pub const MACHINE_READ_WAIT: Duration = Duration::from_secs(5);
 /// 10 s (the value of [`QUEUE_BEAT_S`]) covers a local write on a loaded
 /// machine, and rule R4.4 already allows the write to be lost with a log.
 pub const PERSIST_WAIT: Duration = Duration::from_secs(10);
-=======
+
 /// How long a load waits for the free VRAM it needs to be given back.
 ///
 /// Python: the 15 s deadline of `Service._ensure_loaded`'s free-VRAM wait,
@@ -312,4 +311,3 @@ pub const RESTART_TRIES: u32 = 2;
 /// (`docs/design.md` §4.1). 30 s is that product.
 #[allow(clippy::duration_suboptimal_units)] // the tries of one restart span 30 s
 pub const RESTART_WINDOW_S: Duration = Duration::from_secs(30);
->>>>>>> p1/5e
