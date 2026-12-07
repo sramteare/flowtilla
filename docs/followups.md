@@ -31,3 +31,4 @@ LOW review findings that did not block a commit. Newest first.
 - parity.sh: summary names basalt-slots-live as 1d031074e but that tree's HEAD is ccf8e80fb (plan §1a): check how the script reads the commit.
 - parity.sh: learn a 'dropped:' vocabulary so a dropped row's note is its reason, not the next bullet's 'phase 2' (6b-3 report).
 - fuzz.rs allows clippy::wildcard_enum_match_arm (a workspace deny) and 13 other lints at file level: narrow to the lines that need them.
+- 14fix: unstamp clears a hold that held the same unverified pid before the booking (prior stamp lost) — LOW
