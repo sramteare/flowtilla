@@ -25,8 +25,9 @@
 //! `HolderExited` and `PidLiveness` for a holder, an `Hw` reading with random
 //! free VRAM and outside processes, an `OpDone` for the ops the Core started
 //! (ok, an error, busy, or never: left to its deadline), `ProcessExited` for a
-//! live engine, `SleepControl`, and clock jumps (to the next deadline, or a
-//! small step). Around them the harness plays the actor: it reports a `Spawned`
+//! live engine, `SleepControl`, a `VramReserve` figure, and clock jumps (to the
+//! next deadline, or a small step). Around them the harness plays the actor: it
+//! reports a `Spawned`
 //! for a load it is asked to start, answers an `Effect::ReadRam` with a fresh
 //! reading, and reads the liveness of every pid a reserve named (R2.2 step 6).
 //!
@@ -360,6 +361,8 @@ enum Act {
     /// A `POST /v1/cards` release: card indexes and the named holder, where a
     /// `None` is the operator's release of anything (R2.6).
     Release(Vec<usize>, Option<usize>),
+    /// A `POST /v1/vram`: the MiB every engine keeps free (S1, task 6b-3).
+    VramReserve(u64),
     /// A holder's process was observed gone (R2.7).
     HolderExit(usize),
     /// A holder's pid liveness reading (R2.2 step 6).
@@ -401,6 +404,7 @@ impl Step {
                 format!("{head} release [{}] holder {}", listed(list), holder_name(*holder))
             }
             Act::Release(list, None) => format!("{head} release [{}] (operator)", listed(list)),
+            Act::VramReserve(mib) => format!("{head} every engine keeps {mib} MiB free"),
             Act::HolderExit(holder) => format!(
                 "{head} holder {}'s pid {} exits",
                 holder_name(*holder),
@@ -430,6 +434,7 @@ impl Step {
             Act::Unload(_) => "unload",
             Act::Reserve(..) => "reserve",
             Act::Release(..) => "release",
+            Act::VramReserve(_) => "vram",
             Act::HolderExit(_) => "holder-exit",
             Act::Probe(..) => "probe",
             Act::Hw => "hw",
@@ -511,6 +516,7 @@ fn draw(rng: &mut Rng, machine: &Machine) -> Vec<Step> {
             86..=89 => Act::Unload(model),
             90..=92 => Act::Hw,
             93..=96 => Act::TickNext,
+            97 => Act::VramReserve(rng.between(0, 8 * 1024)),
             _ => Act::Step(rng.between(1, 400)),
         };
         push(&mut steps, rng, err_rate, act);
@@ -1292,6 +1298,9 @@ impl Run {
                     }),
                 );
             }
+            Act::VramReserve(reserve_mib) => {
+                self.step(line, Event::VramReserve { reserve_mib });
+            }
             Act::HolderExit(holder) => {
                 if !self.driver.core().config.co_resident {
                     self.note(format!("{line} - the co-resident option is off"));
@@ -1399,9 +1408,11 @@ impl Run {
             return;
         }
         let (name, pid) = HOLDERS.get(holder).copied().unwrap_or(HOLDERS[0]);
-        // The fuzz tests a fresh booking, not the overlap it knows the Core
-        // mishandles today: a second holder over a card already stood for can
-        // stamp its pid on the first hold before the answer is refused.
+        // The fuzz tests a fresh booking, not the overlap: a refused overlap
+        // books and stamps nothing (FIX-14), but a standing overlap's drain
+        // reaches a supervision gap outside this file's oracles (a running
+        // turn whose replica went unresident), so an overlap stays out of
+        // the drawn actions until that path has an owner.
         let clash = self
             .reference
             .expected
@@ -2039,6 +2050,7 @@ fn describe_event(event: &Event) -> String {
         Event::Unload(unload) => format!("/unload {:?}", unload.model),
         Event::Reserve(reserve) => format!("reserve {:?} by {:?}", reserve.cards, reserve.holder),
         Event::Release(release) => format!("release {:?} by {:?}", release.cards, release.holder),
+        Event::VramReserve { reserve_mib } => format!("every engine keeps {reserve_mib} MiB free"),
         Event::SleepControl(control) => (if control.wake { "/wake" } else { "/sleep" }).to_string(),
         Event::Stop => "stop".to_string(),
         Event::Views(_) => "a read".to_string(),
