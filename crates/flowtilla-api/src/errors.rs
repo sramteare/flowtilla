@@ -89,13 +89,28 @@ pub(crate) fn py_dumps_sorted(value: &Value) -> String {
 /// The OpenAI-shaped error body every one of these refusals answers with:
 /// `{"error": {"type": ..., "message": ...}}`, in the Python's key order.
 ///
+/// `pub` for the same body in the server's route bodies (closing task C3, which
+/// deleted the server's copy of it): one error-body writer in the workspace,
+/// not two, as with [`py_string`].
+///
 /// Python: `serve/handler.py:869,873,877`.
-fn error_body(kind: &str, message: &str) -> String {
+#[must_use]
+pub fn err_body(kind: &str, message: &str) -> String {
     format!(
         "{{\"error\": {{\"type\": {}, \"message\": {}}}}}",
         py_string(kind),
         py_string(message)
     )
+}
+
+/// The bare `{"error": {"message": ...}}` the Python answers without a type:
+/// the other error body of its request paths, also with one writer in the
+/// workspace (closing task C3 deleted the server's copy of it).
+///
+/// Python: `serve/handler.py:612, 678, 705` and the `model not found` 404s.
+#[must_use]
+pub fn msg_body(message: &str) -> String {
+    format!("{{\"error\": {{\"message\": {}}}}}", py_string(message))
 }
 
 /// An error the engine died of, with the restart hint behind it.
@@ -118,23 +133,23 @@ pub fn status_and_body(outcome: &Outcome) -> (u16, String) {
     match outcome {
         // Python: `handler.py:872-873` (`except (GpuBusy, EngineStarting,
         // ModelUnavailable)`) -> 503 `server_error`.
-        Outcome::GpuBusy { message } => (503, error_body("server_error", message)),
+        Outcome::GpuBusy { message } => (503, err_body("server_error", message)),
         // Python: `handler.py:845-846` catches `RamShort` BEFORE `GpuBusy` and
         // answers `_starting` - 503 `server_error` with `Retry-After` (rule
         // R4.10). The body is the text F2's `load_failure` built and the variant
         // carries, which names the model twice: `"<m> did not load: <m> needs
         // ..."`. `design.md:209` (#7) is the same decision.
-        Outcome::RamShort { .. } => (503, error_body("server_error", &outcome.to_string())),
+        Outcome::RamShort { .. } => (503, err_body("server_error", &outcome.to_string())),
         // Python: the same arm as `GpuBusy` (`handler.py:872-873`), raised at
         // `serve/router.py:574` with the start-up check's reason.
-        Outcome::ModelUnavailable { message } => (503, error_body("server_error", message)),
+        Outcome::ModelUnavailable { message } => (503, err_body("server_error", message)),
         // Python: `handler.py:874-875` -> 503 with `_died`'s restart hint.
-        Outcome::EngineDied { message } => (503, error_body("server_error", &died(message))),
+        Outcome::EngineDied { message } => (503, err_body("server_error", &died(message))),
         // Python: `handler.py:876-877` -> 503; an engine that cannot be ended is
         // not one the next request restarts, so the hint stays off.
-        Outcome::EngineStuck { message } => (503, error_body("server_error", message)),
+        Outcome::EngineStuck { message } => (503, err_body("server_error", message)),
         // Python: `handler.py:868-869` -> 409 with its own error type.
-        Outcome::ModelBusy { message } => (409, error_body("model_busy", message)),
+        Outcome::ModelBusy { message } => (409, err_body("model_busy", message)),
     }
 }
 
@@ -174,11 +189,11 @@ pub fn engine_status_and_body(error: &EngineError) -> (u16, String) {
     match error {
         // Python: `EngineStartError` is an `EngineDied` subclass, so
         // `handler.py:874-875` answers it: 503 with the restart hint.
-        EngineError::Start(message) => (503, error_body("server_error", &died(message))),
+        EngineError::Start(message) => (503, err_body("server_error", &died(message))),
         // Python: `handler.py:874-875` -> 503 with `_died`'s restart hint.
-        EngineError::Died { note } => (503, error_body("server_error", &died(note))),
+        EngineError::Died { note } => (503, err_body("server_error", &died(note))),
         // Python: `handler.py:876-877` -> 503 `server_error`, no hint.
-        EngineError::Stuck { .. } => (503, error_body("server_error", &error.to_string())),
+        EngineError::Stuck { .. } => (503, err_body("server_error", &error.to_string())),
         // Python: `serve/service.py:798-800` raises the refusal as a `GpuBusy`
         // carrying the reason `Service._wake_vram_check` built
         // (`serve/service.py:814-832`): every short card named as
@@ -186,17 +201,17 @@ pub fn engine_status_and_body(error: &EngineError) -> (u16, String) {
         // read any. That reason is the engine's `Display` text, so it is handed
         // on here and rebuilt nowhere - the API only adds the wrapper's prefix.
         // -> `handler.py:872-873` 503.
-        EngineError::WakeBlocked { .. } => (503, error_body("server_error", &format!("{WAKE_PREFIX}{error}"))),
+        EngineError::WakeBlocked { .. } => (503, err_body("server_error", &format!("{WAKE_PREFIX}{error}"))),
         // Python: `handler.py:663-667` - a control the engine cannot do answers
         // 501 with `{"status": "unsupported"}`, the sleep/wake body, not an error
         // object; the operation's name is not on the wire.
         EngineError::Unsupported(_) => (501, format!("{{\"status\": {}}}", py_string("unsupported"))),
         // Python: the busy answer is a `GpuBusy` on the wire
         // (`serve/engine/errors.py:74`, retried by `serve/router.py::_park`) -> 503.
-        EngineError::Busy => (503, error_body("server_error", &error.to_string())),
+        EngineError::Busy => (503, err_body("server_error", &error.to_string())),
         // Python: an operation that ran out its bound ends the engine
         // (`serve/engine/process.py:2158-2162` `EngineSilent`, an `EngineDied`
         // subclass) -> `handler.py:874-875` 503 with the restart hint.
-        EngineError::TimedOut { .. } => (503, error_body("server_error", &died(&error.to_string()))),
+        EngineError::TimedOut { .. } => (503, err_body("server_error", &died(&error.to_string()))),
     }
 }

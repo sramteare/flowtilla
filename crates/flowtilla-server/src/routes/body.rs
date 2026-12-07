@@ -22,25 +22,26 @@ const CONTROL_SIZE_TEXT: &str = "64 KiB";
 // The JSON writer: `serve/handler.py` 434-444 answers `json.dumps(obj,
 // ensure_ascii=False)` with `Content-Type: application/json`, and the bodies
 // are built by hand so the key order is the Python's (`serde_json`'s map
-// sorts). `flowtilla-api`'s writer is its own private helper; reusing the
-// mapping (the task's rule) is `status_and_body`, not a second one of these.
+// sorts). `flowtilla-api` owns the writers of the strings and of the error
+// bodies (closing task C3): this file re-exports them instead of carrying a
+// second copy, and reuses its mapping through `status_and_body`.
 
 /// The Python's `json.dumps(..., ensure_ascii=False)` string writer: the
 /// `flowtilla-api` one, reused, not a second writer beside it.
 pub(crate) use flowtilla_api::errors::py_string as q;
 
-/// The OpenAI-shaped error body with a type, in the Python's key order.
+/// The OpenAI-shaped error body with a type, in the Python's key order: the
+/// `flowtilla-api` one, reused (closing task C3 deleted this file's and the
+/// chat route's copies of it), so the error body has one writer in the
+/// workspace.
 ///
 /// Python: `serve/handler.py` 845-848 (`except ValueError`) and its siblings.
-pub(crate) fn err_body(kind: &str, message: &str) -> String {
-    format!("{{\"error\": {{\"type\": {}, \"message\": {}}}}}", q(kind), q(message))
-}
+pub(crate) use flowtilla_api::errors::err_body;
 
 /// The bare `{"error": {"message": ...}}` the Python answers without a type
-/// (`serve/handler.py` 612, 678, 705 and the `model not found` 404s).
-pub(crate) fn msg_body(message: &str) -> String {
-    format!("{{\"error\": {{\"message\": {}}}}}", q(message))
-}
+/// (`serve/handler.py` 612, 678, 705 and the `model not found` 404s): the
+/// `flowtilla-api` one, reused, as with [`err_body`].
+pub(crate) use flowtilla_api::errors::msg_body;
 
 /// The `_json` writer of `serve/handler.py` 434-444.
 pub(crate) fn json_response(status: StatusCode, body: &str) -> Response {
@@ -163,6 +164,24 @@ pub(crate) fn confused_reply(route: &str, reply: &Reply) -> Response {
     )
 }
 
+/// A refusal as an answer: the status, the body text, and the `Retry-After` of
+/// `retry_after` seconds. This is the ONE place in the server a `Retry-After`
+/// goes onto a response (rule R4.10): the figure has its one source in
+/// `flowtilla-api`'s [`retry_after_secs`] (a refused request) or in
+/// `flowtilla_router::bounds::RETRY_AFTER_S` (the start-up 503 of rule R5.1),
+/// and every door that answers a refusal builds its answer here -
+/// [`outcome_response`], the chat route's streamed-refusal answer, and
+/// `super::starting_response`. `None` answers bare, as every refusal that is
+/// not the RAM one does (`serve/handler.py` 845-853).
+pub(crate) fn refusal_answer(status: StatusCode, body: &str, retry_after: Option<u64>) -> Response {
+    let mut response = json_response(status, body);
+    let Some(secs) = retry_after else { return response };
+    if let Ok(value) = HeaderValue::from_str(&secs.to_string()) {
+        response.headers_mut().insert(header::RETRY_AFTER, value);
+    }
+    response
+}
+
 /// `flowtilla-api`'s one mapping, as a `Response`: the status and the body of
 /// [`status_and_body`], and the `Retry-After` of [`retry_after_secs`] where a
 /// refusal carries one - the RAM refusal's 503 asks for a retry (rule R4.10),
@@ -170,13 +189,7 @@ pub(crate) fn confused_reply(route: &str, reply: &Reply) -> Response {
 pub(crate) fn outcome_response(outcome: &flowtilla_router::core::types::Outcome) -> Response {
     let (code, body) = status_and_body(outcome);
     let status = StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    let mut response = json_response(status, &body);
-    if let Some(secs) = retry_after_secs(outcome) {
-        if let Ok(value) = HeaderValue::from_str(&secs.to_string()) {
-            response.headers_mut().insert(header::RETRY_AFTER, value);
-        }
-    }
-    response
+    refusal_answer(status, &body, retry_after_secs(outcome))
 }
 /// The Python's `card_numbers` (`serve/router.py` 88-99), rule R2.2 step 4:
 /// the list checks of a reserve/release body, in the Python's message order

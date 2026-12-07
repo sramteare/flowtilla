@@ -254,16 +254,14 @@ pub(crate) fn shown_or_answer(shared: &Shared) -> Result<ModelId, Response> {
 
 /// The start-up 503: the Python's `ServerStarting` body shape (`server_error`)
 /// with the start-up text and the `Retry-After` of rule R4.10 (`RETRY_AFTER_S`).
-/// Only this answer carries the header; a refused model asks for no retry.
+/// Only this answer carries the header; a refused model asks for no retry. The
+/// header goes on through `body::refusal_answer`, the server's one writer of it.
 pub(crate) fn starting_response(message: &str) -> Response {
-    let mut response = body::json_response(
+    body::refusal_answer(
         StatusCode::SERVICE_UNAVAILABLE,
         &body::err_body("server_error", message),
-    );
-    if let Ok(value) = HeaderValue::from_str(&RETRY_AFTER_S.to_string()) {
-        response.headers_mut().insert(header::RETRY_AFTER, value);
-    }
-    response
+        Some(RETRY_AFTER_S),
+    )
 }
 
 /// The start-up gate of the routes that need a shown model (rule R5.1:
