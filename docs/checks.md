@@ -28,7 +28,7 @@ the `doctest` step covers them.
 | test | fast | `cargo nextest run --workspace` | Failing or missing tests; bounded by `.config/nextest.toml` slow-timeout (30s period, 4 strikes). Does not run doctests — see `doctest` | Fix the failing test |
 | doctest | fast | `cargo test --doc --workspace` (timeout 600) | Failing doc examples (nextest does not run doctests) | Fix the failing doc example |
 | miri | slow | `cargo +nightly miri test -p CRATE` | Undefined behaviour in crates listed in `tools/miri-crates.txt` (empty file = skip) | Fix the UB Miri reports |
-| mutants | slow | `cargo mutants --in-diff` vs `git diff $(git merge-base main HEAD)` | Surviving mutants in changed Rust code = tests too weak; covers tracked changes vs the merge base, working tree included — untracked files are not covered until added; total budget `MUTANTS_BUDGET_S` (default 1200s), per-mutant timeout 120s; no tracked Rust changes = skip | Strengthen the tests that missed the mutant |
+| mutants | slow | `cargo mutants --in-diff` vs `git diff $(git merge-base main HEAD)` | Surviving mutants in changed Rust code = tests too weak; covers tracked changes vs the merge base, working tree included — untracked files are not covered until added; total budget `MUTANTS_BUDGET_S` (default 1200s), per-mutant timeout 120s; runs under `systemd-run --user --scope -p MemoryMax=<MemAvailable/4, 4..64>G` at OOM score 1000 (`choom`), and refuses to run uncapped (a mutant once grew a test to 221 GB); no tracked Rust changes = skip | Strengthen the tests that missed the mutant |
 | fuzz | slow | `cargo +nightly fuzz run TARGET -- -max_total_time=30` | Panics/UB found by fuzzing crates with a `fuzz/` subdir (none = skip) | Fix the crash the fuzzer found |
 | loom | slow | `RUSTFLAGS="--cfg loom" cargo test` | Concurrency bugs in crates listed in `tools/loom-crates.txt` (empty file = skip) | Fix the interleaving loom found |
 | coverage | slow | `cargo llvm-cov nextest --workspace --summary-only` | Untested code (summary only) | Add tests for uncovered critical paths |
@@ -39,3 +39,5 @@ The `nvml-wrapper`/`nix`/`libc` and HTTP-crate rules in `tests/externals.rs`
 are **crate-name rules**: they match dependency names in `cargo metadata`, so
 they catch honest edits, not a determined rename or a dependency pulled in
 transitively under another name. They are a guardrail, not a sandbox.
+
+Every cargo call in `tools/check.sh` goes through `cargo_run`, which runs it at `oom_score_adj` 1000 (`choom -n 1000`), the score the live router gives its engines, so a runaway build or test is the kernel's OOM victim instead of the router (plan §7). `tools/check.sh --self-test-runner` prints the score.
