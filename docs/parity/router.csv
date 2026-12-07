@@ -390,7 +390,7 @@ ram-room|card-choice|slots-live,test_router.py,Swap,test_load_names_the_model_an
 ram-room|card-choice|slots-live,test_router.py,Swap,test_progress_is_visible_during_a_swap,adapted,crates/flowtilla-router/tests/swap.rs::progress_is_visible_during_a_swap,adapted
 ram-room|card-choice|slots-live,test_router.py,Swap,test_the_same_model_does_not_swap,ported,crates/flowtilla-router/tests/swap.rs::the_same_model_does_not_swap,-
 ram-room|card-choice|slots-live,test_router.py,ThirdModel,test_a_third_entry_needs_nothing_more,adapted,crates/flowtilla-router/tests/grant.rs::a_third_entry_needs_nothing_more,adapted
-ram-room|card-choice|slots-live,test_router.py,Turns,test_a_client_that_leaves_gives_its_place_up,adapted,crates/flowtilla-router/tests/grant.rs::a_client_that_leaves_gives_its_place_up,adapted
+ram-room|card-choice|slots-live,test_router.py,Turns,test_a_client_that_leaves_gives_its_place_up,ported,crates/flowtilla-router/tests/grant.rs::a_client_that_leaves_gives_its_place_up +1,-
 ram-room|card-choice|slots-live,test_router.py,Turns,test_a_reply_that_reaches_its_cap_during_a_stop_keeps_length,adapted,crates/flowtilla-router/tests/failed_loads.rs::a_reply_that_reaches_its_cap_during_a_stop_keeps_length,adapted
 ram-room|card-choice|slots-live,test_router.py,Turns,test_a_stop_ends_a_running_stream_with_the_stopping_error,adapted,crates/flowtilla-router/tests/failed_loads.rs::a_stop_ends_a_running_stream_with_the_stopping_error,adapted
 ram-room|card-choice|slots-live,test_router.py,Turns,test_a_stop_ends_the_running_request_with_the_stopping_error,adapted,crates/flowtilla-router/tests/failed_loads.rs::a_stop_ends_the_running_request_with_the_stopping_error,adapted
