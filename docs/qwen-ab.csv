@@ -46,3 +46,4 @@ p1-9b,qwen4-35b-a3b,high,port,732,14+18,~18,y,0,0,0,0,0,0,n,"drain + R3.7 seam; 
 p1-MC3,qwen4-35b-a3b,high,integration,1087,4 new,~25,y,0,0,0,0,0,0,n,"RAM wiring; reported 3 follow-ups (RamShort type lost at F2, pack/flags unfilled, pool claim not returned on refuse)"
 p1-15b,qwen3.8-flash-next,default,port,~900,23,~25,y,0,0,0,0,0,0,n,"parity sweep; found sleep-control busy bug; overwrote _typos.toml then restored it itself"
 p1-MC3b,qwen4-35b-a3b,high,fix,273,3,~10,y,0,0,0,0,0,0,n,"RamShort type kept; pool claim returned; reported the Retry-After wire gap outside its files"
+p1-15c,qwen3.8-flash-next,default,port,~600,10,~15,y,0,0,0,0,0,0,n,"parity to 0 missing; found 2 bugs (idle unload bound, fake dead flag)"
