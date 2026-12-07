@@ -7,9 +7,9 @@ LOW review findings that did not block a commit. Newest first.
 - `clippy.toml` bans `std`/`tokio`/`parking_lot` Mutex workspace-wide; plan §7 scopes the ban to the router, and
   `parking_lot::RwLock`, `futures`/`async_lock` mutexes are not listed. Decide the scope when the router crate exists.
 - `cargo deny` fetches the advisory database on every fast run (network, no bound); consider `--disable-fetch` in
-  the fast tier and a fetching run in the slow tier.
+  the fast tier and a fetching run in the slow tier. — DONE p1-checks2
 - The deps test reads `cargo metadata --no-deps`: a `flowtilla-*` path dependency outside the workspace members is
-  neither checked nor reported missing.
+  neither checked nor reported missing. — DONE p1-checks2
 - `read_crates` returns non-zero on a trailing blank or comment line (harmless: callers ignore it); use `if`. — DONE p1-tooling
 - `MUTANTS_BUDGET_S=0` means an immediate timeout, not "no bound"; document or reject it. — DONE p1-tooling
 - `{port}`/`{args}` and `${VAR}` substitution in conformance targets only work on whole words or leading `~/`.

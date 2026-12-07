@@ -60,3 +60,4 @@ p1-guard,qwen3.8-flash-next,default,fix,~370,2,~12,y,0,0,0,0,0,0,n,"request-owne
 p1-tooling,qwen3.8-flash-next,default,fix,~120,0,~6,y,0,0,0,0,0,0,n,"5 tooling LOW items; each proven (self-test fails without the new branch); stayed in allowed files"
 p1-lows,qwen3.8-flash-next,default,test,~125,0,~20 (2 runs; first cut by the 08:08 OOM),y,0,0,0,0,0,0,n,"10 mutants killed; 17 file-level allows narrowed per item; used the memory cap as briefed after the incident"
 p1-choom,qwen3.8-flash-next,default,fix,~105,0,~8,y,0,0,0,0,0,0,n,"every cargo call via choom 1000; run-time mutants cap; self-test prints 1000"
+p1-checks2,qwen3.8-flash-next,default,fix,~200,3,~8,y,0,0,0,0,0,0,n,"deny offline + deny-fetch slow step; deps out-of-workspace check with plant proof; flagged the stale docs table itself"
