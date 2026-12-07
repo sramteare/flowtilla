@@ -1,0 +1,343 @@
+//! Port of `serve/tests/test_config.py` class `Precedence`
+//! (`~/dev/basalt-builds/basalt-card-choice/serve`): the command line wins
+//! over the config file, for every model.
+
+#![allow(clippy::doc_markdown, clippy::expect_used, clippy::unwrap_used)]
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::PathBuf;
+
+use serde_json::{json, Value};
+
+use flowtilla_config::cli;
+use flowtilla_config::schema;
+
+fn tmp(tag: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("prec_{tag}.json"))
+}
+
+fn conf(tag: &str, obj: &Value) -> PathBuf {
+    let p = tmp(tag);
+    fs::write(&p, obj.to_string()).expect("cannot write the test config");
+    p
+}
+
+fn strs(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| (*s).to_string()).collect()
+}
+
+fn ss(words: &[String]) -> Vec<&str> {
+    words.iter().map(String::as_str).collect()
+}
+
+fn parse_cli(words: &[String]) -> cli::Cli {
+    match cli::parse_server_cli(words) {
+        Ok(p) => p,
+        Err(e) => panic!("expected {words:?} to parse, refused: {e}"),
+    }
+}
+
+/// The Python test's `v2`: the settings as one model entry and the blocks
+/// they belong in (`ENTRY_OPTIONS` are the entry's own keys).
+fn v2(cfg: &Value) -> Value {
+    let mut entry = serde_json::Map::new();
+    entry.insert("model".to_string(), json!("m.basalt"));
+    let mut server = serde_json::Map::new();
+    if let Some(obj) = cfg.get("server").and_then(Value::as_object) {
+        for (key, value) in obj {
+            let dashed = key.replace('_', "-");
+            let name = dashed.strip_prefix("--").unwrap_or(dashed.as_str()).to_lowercase();
+            if name == "model" || name == "alias" || schema::MODEL_OPTIONS.contains(&name.as_str()) {
+                entry.insert(key.clone(), value.clone());
+            } else {
+                server.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    let shared = cfg.get("engine").cloned().unwrap_or_else(|| json!({}));
+    json!({"version": 2, "models": [Value::Object(entry)], "server": Value::Object(server), "engine": shared})
+}
+
+/// The Python test's `parse`: the merged settings of the file's one model,
+/// or the command line's one model when there is no file.
+fn parse(tag: &str, cli_words: &[&str], cfg: Option<Value>) -> cli::ModelSettings {
+    let words = strs(cli_words);
+    let (file, parsed) = match cfg {
+        None => (schema::ConfigFile::default(), parse_cli(&words)),
+        Some(obj) => {
+            let p = conf(tag, &v2(&obj));
+            let mut full = vec!["--config".to_string(), p.to_string_lossy().into_owned()];
+            full.extend(words);
+            let file = match schema::load_config_file(&p) {
+                Ok(cfg) => cfg,
+                Err(e) => panic!("expected {obj} to load, refused: {e}"),
+            };
+            (file, parse_cli(&full))
+        }
+    };
+    let mut settings = match cli::model_settings(&file, &parsed) {
+        Ok(v) => v,
+        Err(e) => panic!("expected a merged model, refused: {e}"),
+    };
+    assert_eq!(settings.len(), 1, "one model");
+    settings.pop().expect("the one model")
+}
+
+fn known(items: &[&str]) -> BTreeSet<String> {
+    items.iter().map(|s| (*s).to_string()).collect()
+}
+
+/// Python: tests/test_config.py::Precedence::test_server_options
+#[test]
+fn test_server_options() {
+    let a = parse("srv_file", &[], Some(json!({"server": {"port": 9000, "alias": "cfg"}})));
+    assert_eq!((a.port(), a.alias()), (9000, Some("cfg")));
+    let a = parse(
+        "srv_cli",
+        &["--port", "9100"],
+        Some(json!({"server": {"port": 9000, "alias": "cfg"}})),
+    );
+    assert_eq!((a.port(), a.alias()), (9100, Some("cfg")));
+    let a = parse("srv_none", &[], None);
+    assert_eq!(a.port(), 8080);
+}
+
+/// Python: tests/test_config.py::Precedence::test_repeatable_options_replace
+#[test]
+fn test_repeatable_options_replace() {
+    let file = json!({"server": {"cors-origin": ["http://a"]}});
+    let a = parse("rep_file", &[], Some(file.clone()));
+    assert_eq!(a.cors_origin(), ["http://a"]);
+    let a = parse("rep_cli", &["--cors-origin", "http://b"], Some(file));
+    assert_eq!(a.cors_origin(), ["http://b"]);
+}
+
+/// Python: tests/test_config.py::Precedence::test_switch_true_and_false
+#[test]
+fn test_switch_true_and_false() {
+    assert!(parse("sw_on", &[], Some(json!({"server": {"lazy": true}}))).lazy());
+    assert!(!parse("sw_off", &[], Some(json!({"server": {"lazy": false}}))).lazy());
+    assert!(parse("sw_cli", &["--lazy"], Some(json!({"server": {"lazy": false}}))).lazy());
+}
+
+/// Python: tests/test_config.py::Precedence::test_engine_flags
+#[test]
+fn test_engine_flags() {
+    let a = parse(
+        "eng_flags",
+        &["--spec", "5", "--kv", "fp16", "--resident-experts"],
+        Some(json!({"engine": {"spec": 7, "max-context": 32768, "kv": "int8"}})),
+    );
+    assert_eq!(
+        ss(&a.file_words),
+        ["--spec", "7", "--max-context", "32768", "--kv", "int8"]
+    );
+    assert_eq!(ss(&a.cli_words), ["--spec", "5", "--kv", "fp16", "--resident-experts"]);
+}
+
+/// Python: tests/test_config.py::Precedence::test_route_tail_skip_config_words
+#[test]
+fn test_route_tail_skip_config_words() {
+    // the optional-value flag: a number is its value, true is the bare flag, false leaves it off
+    let cases: [(&str, Value, &[&str]); 3] = [
+        ("rts_num", json!(7), &["--route-tail-skip", "7"]),
+        ("rts_true", json!(true), &["--route-tail-skip"]),
+        ("rts_false", json!(false), &[]),
+    ];
+    for (tag, value, words) in cases {
+        let a = parse(tag, &[], Some(json!({"engine": {"route-tail-skip": value}})));
+        assert_eq!(ss(&a.file_words), words);
+    }
+    let a = parse("rts_cli", &["--route-tail-skip", "--resident-experts"], None);
+    assert_eq!(ss(&a.cli_words), ["--route-tail-skip", "--resident-experts"]);
+}
+
+/// Python: tests/test_config.py::Precedence::test_route_prior_config_words
+#[test]
+fn test_route_prior_config_words() {
+    let a = parse("route_prior", &[], Some(json!({"engine": {"route-prior": 1.5}})));
+    assert_eq!(ss(&a.file_words), ["--route-prior", "1.5"]);
+}
+
+/// Python: tests/test_config.py::Precedence::test_the_command_line_wins_over_the_file
+#[test]
+fn test_the_command_line_wins_over_the_file() {
+    // the engine reads its words in order and a later flag wins
+    let a = parse("cli_wins", &["--kv", "fp16"], Some(json!({"engine": {"kv": "int8"}})));
+    let words: Vec<String> = a.file_words.iter().chain(a.cli_words.iter()).cloned().collect();
+    assert_eq!(ss(&words), ["--kv", "int8", "--kv", "fp16"]);
+    assert_eq!(schema::flag_value(&words, "--kv"), Some("fp16"));
+}
+
+/// Python: tests/test_config.py::Precedence::test_switches
+#[test]
+fn test_switches() {
+    let a = parse(
+        "switches",
+        &["--resident-experts"],
+        Some(json!({"engine": {"on": true, "off": false}})),
+    );
+    assert_eq!(ss(&a.file_words), ["--on"]);
+    assert_eq!(ss(&a.cli_words), ["--resident-experts"]);
+}
+
+/// Python: tests/test_config.py::Precedence::test_cli_passes_a_two_value_flag_as_typed
+#[test]
+fn test_cli_passes_a_two_value_flag_as_typed() {
+    let a = parse(
+        "cvlr_cli",
+        &["--control-vector-layer-range", "4", "44", "--resident-experts"],
+        None,
+    );
+    assert_eq!(
+        ss(&a.cli_words),
+        ["--control-vector-layer-range", "4", "44", "--resident-experts"]
+    );
+    let a = parse(
+        "cvlr_both",
+        &["--control-vector-layer-range", "1", "2"],
+        Some(json!({"engine": {"control-vector-layer-range": [4, 44]}})),
+    );
+    let words: Vec<String> = a.file_words.iter().chain(a.cli_words.iter()).cloned().collect();
+    assert_eq!(
+        ss(&words),
+        [
+            "--control-vector-layer-range",
+            "4",
+            "44",
+            "--control-vector-layer-range",
+            "1",
+            "2"
+        ]
+    );
+}
+
+/// Python: tests/test_config.py::Precedence::test_negative_value_words
+#[test]
+fn test_negative_value_words() {
+    let a = parse("neg_words", &["--vram-reserve-mib", "-1", "--x=-2"], None);
+    assert_eq!(ss(&a.cli_words), ["--vram-reserve-mib", "-1", "--x", "-2"]);
+    schema::check_engine_flags(&a.cli_words, Some(&known(&["--vram-reserve-mib", "--x"])), "cli")
+        .expect("the engine flags of the command line");
+}
+
+/// Python: tests/test_config.py::Precedence::test_gpu_is_a_server_setting
+#[test]
+fn test_gpu_is_a_server_setting() {
+    let gpu_only = known(&["--gpu"]);
+    let err = schema::check_engine_flags(&strs(&["--peer-device", "1"]), Some(&gpu_only), "cli")
+        .expect_err("--peer-device is not an engine flag");
+    assert!(err.contains("--peer-device is not an engine flag"), "got: {err}");
+    let err = schema::check_engine_flags(&strs(&["--gpu", "0,1"]), Some(&gpu_only), "--config c.json")
+        .expect_err("--gpu is a server setting");
+    assert!(err.contains("gpu is a server setting"), "got: {err}");
+    for flag in ["--gpu-mode", "--gpu-share"] {
+        let err = schema::check_engine_flags(&strs(&[flag, "peer"]), Some(&known(&[flag])), "--config c.json")
+            .expect_err("{flag} is a server setting");
+        assert!(
+            err.contains(&format!("{} is a server setting", &flag[2..])),
+            "got: {err}"
+        );
+    }
+}
+
+/// Python: tests/test_config.py::Precedence::test_extras
+#[test]
+fn test_extras() {
+    let ok = |items: &[&str]| cli::split_engine_extras(&strs(items)).expect("a flag list");
+    assert_eq!(
+        ss(&ok(&["--kv", "int8", "--resident-experts", "--seed=3", "--x", "-1"])),
+        ["--kv", "int8", "--resident-experts", "--seed", "3", "--x", "-1"]
+    );
+    let empty = ok(&[]);
+    assert_eq!(ss(&empty), [] as [&str; 0]);
+    for bad in [&["stray"][..], &["-1", "--x"], &["--"]] {
+        assert!(cli::split_engine_extras(&strs(bad)).is_err(), "{bad:?} must be refused");
+    }
+}
+
+/// Python: tests/test_config.py::Precedence::test_former_server_options_are_engine_flags
+/// adapted: `server_options(build_parser())` is the schema's own table, read
+/// through `is_server_option`.
+#[test]
+fn test_former_server_options_are_engine_flags() {
+    for name in ["spec", "mtp-max-t", "max-context", "peer-exclusive"] {
+        assert!(!schema::is_server_option(name), "{name} is not a server option");
+    }
+    let a = parse(
+        "former",
+        &["--spec", "5", "--peer-exclusive", "--max-context=8192"],
+        None,
+    );
+    assert_eq!(
+        ss(&a.cli_words),
+        ["--spec", "5", "--peer-exclusive", "--max-context", "8192"]
+    );
+}
+
+/// Python: tests/test_config.py::Precedence::test_server_read_flags_are_found_last_wins
+#[test]
+fn test_server_read_flags_are_found_last_wins() {
+    assert_eq!(
+        schema::flag_value(&strs(&["--spec", "3", "--kv", "x", "--spec", "5"]), "--spec"),
+        Some("5")
+    );
+    assert_eq!(schema::flag_value(&strs(&["--spec"]), "--spec"), None);
+    assert_eq!(schema::flag_value(&[], "--spec"), None);
+}
+
+/// Python: tests/test_config.py::Precedence::test_startup_items
+/// adapted: the grammar's origin string is unused by the items, so it is the
+/// on/off `Option<bool>` here.
+#[test]
+fn test_startup_items() {
+    let file_words = strs(&[
+        "--max-context",
+        "32768",
+        "--resident-experts",
+        "--kv",
+        "int8",
+        "--control-vector-layer-range",
+        "4",
+        "44",
+        "--pool-workers",
+        "8",
+        "--vram-reserve-mib",
+        "500",
+        "--conversation-cache-disk-mib",
+        "32768",
+    ]);
+    let cli_words = strs(&["--spec", "7", "--pool-workers", "12"]);
+    assert_eq!(
+        ss(&schema::start_items(&file_words, &cli_words, None, false)),
+        [
+            "ctx=32768",
+            "resident-experts",
+            "kv=int8",
+            "control-vector-layer-range=4,44",
+            "reserve=500MiB",
+            "disk-cache=32768MiB",
+            "spec=7",
+            "pool=12"
+        ]
+    );
+    assert_eq!(ss(&schema::start_items(&[], &[], Some(false), false)), ["grammar=off"]);
+    assert_eq!(ss(&schema::start_items(&[], &[], None, false)), [] as [&str; 0]);
+    let cache_dir = strs(&["--conversation-cache-dir", "/x"]);
+    assert_eq!(ss(&schema::start_items(&cache_dir, &[], None, false)), [] as [&str; 0]);
+    assert_eq!(
+        ss(&schema::start_items(&cache_dir, &[], None, true)),
+        ["conversation-cache-dir=/x"]
+    );
+}
+
+/// Python: tests/test_config.py::Precedence::test_model_line_pads_the_name
+#[test]
+fn test_model_line_pads_the_name() {
+    assert_eq!(
+        schema::model_line("Qwen", 12, &strs(&["kv=int8", "ctx=8192"])),
+        "[server] Qwen         kv=int8 ctx=8192"
+    );
+    assert_eq!(schema::model_line("Qwen", 4, &[]), "[server] Qwen");
+}

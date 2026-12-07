@@ -105,6 +105,7 @@ fn server_option(name: &str) -> Option<OptKind> {
         | "dynatemp-max"
         | "dynatemp-min"
         | "engine-bin"
+        | "frequency-penalty"
         | "gbnf-grammar"
         | "gpu"
         | "gpu-mode"
@@ -146,6 +147,23 @@ fn server_option(name: &str) -> Option<OptKind> {
         _ => return None,
     };
     Some(kind)
+}
+
+/// True when `name` (without the dashes) is one of the server's own options.
+#[must_use]
+pub fn is_server_option(name: &str) -> bool {
+    server_option(name).is_some()
+}
+
+/// True when `--name` on the command line carries its value with it.
+pub(crate) fn server_option_takes_value(name: &str) -> bool {
+    matches!(server_option(name), Some(OptKind::Value | OptKind::Append))
+}
+
+/// True when `name` is repeatable: the command line's values replace the
+/// file's instead of joining them.
+pub(crate) fn is_repeatable_option(name: &str) -> bool {
+    server_option(name) == Some(OptKind::Append)
 }
 
 fn is_model_option(name: &str) -> bool {
@@ -627,7 +645,8 @@ fn load_model_entry(
 }
 
 /// The word after the last `flag` (Python `serve.engine.flags.flag_value`).
-fn flag_value<'a>(words: &'a [String], flag: &str) -> Option<&'a str> {
+#[must_use]
+pub fn flag_value<'a>(words: &'a [String], flag: &str) -> Option<&'a str> {
     words
         .iter()
         .rposition(|w| w == flag)
@@ -677,4 +696,83 @@ pub fn check_duplicate_aliases(cfg: &ConfigFile) -> Result<(), ConfigError> {
         }
     }
     Ok(())
+}
+
+/// `words` as `[flag, value, ...]` groups, each starting at a word that
+/// begins with `--` (`serve.config.engine_groups`).
+#[must_use]
+pub fn engine_groups(words: &[String]) -> Vec<Vec<String>> {
+    let mut groups: Vec<Vec<String>> = Vec::new();
+    for word in words {
+        if word.starts_with("--") || groups.is_empty() {
+            groups.push(vec![word.clone()]);
+        } else if let Some(last) = groups.last_mut() {
+            last.push(word.clone());
+        }
+    }
+    groups
+}
+
+/// One engine flag with its values as `name=value`; a switch is its bare
+/// name, a `-mib` or `-gib` flag's unit follows its value
+/// (`serve.config.engine_item`).
+fn engine_item(group: &[String]) -> String {
+    let raw = &group[0];
+    let flag = raw.strip_prefix("--").unwrap_or(raw);
+    let values = &group[1..];
+    let unit = if values.len() == 1 && flag.ends_with("-mib") {
+        "MiB"
+    } else if values.len() == 1 && flag.ends_with("-gib") {
+        "GiB"
+    } else {
+        ""
+    };
+    let name = match flag {
+        "max-context" => "ctx".to_string(),
+        "pool-workers" => "pool".to_string(),
+        "conversation-cache-disk-mib" => "disk-cache".to_string(),
+        "conversation-cache-mib" => "ram-cache".to_string(),
+        "vram-reserve-mib" => "reserve".to_string(),
+        other if !unit.is_empty() => other[..other.len() - 4].to_string(),
+        other => other.to_string(),
+    };
+    if values.is_empty() {
+        return name;
+    }
+    format!("{name}={}{unit}", values.join(","))
+}
+
+/// The engine words from the config file and the command line as `key=value`
+/// items for a model's startup line, a flag given twice shown once with the
+/// value that wins (`serve.config.start_items`). The conversation folder
+/// shows only with `debug`; `grammar` is the option's on/off state, `None`
+/// when left at its default (the Python's `(on, origin)` pair uses only the
+/// `on`).
+#[must_use]
+pub fn start_items(file_words: &[String], cli_words: &[String], grammar: Option<bool>, debug: bool) -> Vec<String> {
+    let groups = engine_groups(file_words)
+        .into_iter()
+        .chain(engine_groups(cli_words))
+        .collect::<Vec<_>>();
+    let mut items: Vec<String> = Vec::new();
+    for (i, group) in groups.iter().enumerate() {
+        let last_wins = groups.iter().rposition(|other| other[0] == group[0]) == Some(i);
+        if !last_wins || (group[0] == "--conversation-cache-dir" && !debug) {
+            continue;
+        }
+        items.push(engine_item(group));
+    }
+    if let Some(on) = grammar {
+        items.push(format!("grammar={}", if on { "on" } else { "off" }));
+    }
+    items
+}
+
+/// A model's startup line: its name padded to the column of the longest
+/// name, then its items (`serve.config.model_line`).
+#[must_use]
+pub fn model_line(name: &str, width: usize, items: &[String]) -> String {
+    format!("[server] {name:<width$} {}", items.join(" "), width = width)
+        .trim_end()
+        .to_string()
 }
