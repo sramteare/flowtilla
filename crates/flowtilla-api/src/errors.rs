@@ -1,2 +1,162 @@
 //! The outcome/error to HTTP status and body mapping (single source,
 //! `docs/plan.md` §3, task 6).
+//!
+//! Python: the `except` arms of `serve/handler.py`'s request paths
+//! (L868-L877 for a chat request, L638-L667 for the control routes) and the
+//! `_json` writer (L434-L444), which is `json.dumps(obj, ensure_ascii=False)`.
+//! The bodies here are that writer's text, byte for byte, so a client sees the
+//! same bytes from either server.
+//!
+//! `docs/design.md:382-384` is the same table in prose.
+
+use std::fmt::Write;
+
+use flowtilla_engine::outcome::EngineError;
+use flowtilla_router::core::types::Outcome;
+use serde_json::Value;
+
+/// Python: `serve/handler.py:449-451` `_died` - while the server runs, an error
+/// the engine died of promises the next request starts it again. A pure
+/// function has no server to ask, so the running server's answer is the one
+/// mapped here (`router.stopping` is true only while the process exits).
+const DIED_HINT: &str = "; the next request restarts it";
+
+/// Python: `serve/service.py:798-800` wraps a refused wake in `GpuBusy` with
+/// this prefix in front of the engine's own reason.
+const WAKE_PREFIX: &str = "the model cannot wake: ";
+
+/// A JSON string as Python's `json.dumps` writes it with `ensure_ascii=False`:
+/// `\"` `\\` and the control characters escaped, everything else as it stands.
+///
+/// Python: `json.dumps` (the writer of `serve/handler.py:439`).
+pub(crate) fn py_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0c}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// A JSON value as `json.dumps(value, sort_keys=True, ensure_ascii=False)`
+/// writes it: keys of an object in sorted order, one space after every `:` and
+/// `,`, `null`/`true`/`false` for the JSON scalars.
+///
+/// Python: `serve/handler.py:344` (the pool prefix of a chat request).
+pub(crate) fn py_dumps_sorted(value: &Value) -> String {
+    match value {
+        Value::Object(fields) => {
+            // The Python sorts the keys of every object. `serde_json` keeps them
+            // sorted on its own unless some crate in the build asked for
+            // `preserve_order`, so the sort is what answers a repeated name in a
+            // request's JSON.
+            let mut keys: Vec<&String> = fields.keys().collect();
+            keys.sort();
+            let parts: Vec<String> = keys
+                .iter()
+                .map(|key| format!("{}: {}", py_string(key), py_dumps_sorted(&fields[*key])))
+                .collect();
+            format!("{{{}}}", parts.join(", "))
+        }
+        Value::Array(items) => {
+            let parts: Vec<String> = items.iter().map(py_dumps_sorted).collect();
+            format!("[{}]", parts.join(", "))
+        }
+        Value::String(text) => py_string(text),
+        // `null`, `true`, `false` and a number: `json.dumps` writes them as JSON does.
+        scalars @ (Value::Null | Value::Bool(_) | Value::Number(_)) => scalars.to_string(),
+    }
+}
+
+/// The OpenAI-shaped error body every one of these refusals answers with:
+/// `{"error": {"type": ..., "message": ...}}`, in the Python's key order.
+///
+/// Python: `serve/handler.py:869,873,877`.
+fn error_body(kind: &str, message: &str) -> String {
+    format!(
+        "{{\"error\": {{\"type\": {}, \"message\": {}}}}}",
+        py_string(kind),
+        py_string(message)
+    )
+}
+
+/// An error the engine died of, with the restart hint behind it.
+fn died(message: &str) -> String {
+    format!("{message}{DIED_HINT}")
+}
+
+/// The status and the body text the Python answers a refused request with.
+///
+/// Every `Outcome` variant is named here: a new one does not compile until it
+/// is mapped (`docs/design.md:382-384`).
+///
+/// The arms are separate although several answer the same way, because the
+/// variants are (`serve/handler.py` catches them in one tuple too).
+#[must_use]
+#[allow(clippy::match_same_arms)]
+pub fn status_and_body(outcome: &Outcome) -> (u16, String) {
+    match outcome {
+        // Python: `handler.py:872-873` (`except (GpuBusy, EngineStarting,
+        // ModelUnavailable)`) -> 503 `server_error`.
+        Outcome::GpuBusy { message } => (503, error_body("server_error", message)),
+        // Python: `RamShort` is a `GpuBusy` subclass, so the same arm answers it;
+        // its message is the figures the variant carries (`design.md:383-384`).
+        Outcome::RamShort { .. } => (503, error_body("server_error", &outcome.to_string())),
+        // Python: the same arm as `GpuBusy` (`handler.py:872-873`), raised at
+        // `serve/router.py:574` with the start-up check's reason.
+        Outcome::ModelUnavailable { message } => (503, error_body("server_error", message)),
+        // Python: `handler.py:874-875` -> 503 with `_died`'s restart hint.
+        Outcome::EngineDied { message } => (503, error_body("server_error", &died(message))),
+        // Python: `handler.py:876-877` -> 503; an engine that cannot be ended is
+        // not one the next request restarts, so the hint stays off.
+        Outcome::EngineStuck { message } => (503, error_body("server_error", message)),
+        // Python: `handler.py:868-869` -> 409 with its own error type.
+        Outcome::ModelBusy { message } => (409, error_body("model_busy", message)),
+    }
+}
+
+/// The status and the body text the Python answers a failed backend operation
+/// with, for the engine's own errors as they reach the API.
+///
+/// Again every `EngineError` variant is named, and the arms stay separate
+/// although two of them answer the same way.
+#[must_use]
+#[allow(clippy::match_same_arms)]
+pub fn engine_status_and_body(error: &EngineError) -> (u16, String) {
+    match error {
+        // Python: `EngineStartError` is an `EngineDied` subclass, so
+        // `handler.py:874-875` answers it: 503 with the restart hint.
+        EngineError::Start(message) => (503, error_body("server_error", &died(message))),
+        // Python: `handler.py:874-875` -> 503 with `_died`'s restart hint.
+        EngineError::Died { note } => (503, error_body("server_error", &died(note))),
+        // Python: `handler.py:876-877` -> 503 `server_error`, no hint.
+        EngineError::Stuck { .. } => (503, error_body("server_error", &error.to_string())),
+        // Python: `serve/service.py:798-800` raises the refusal as a `GpuBusy`
+        // naming the engine's reason -> `handler.py:872-873` 503.
+        EngineError::WakeBlocked { .. } => (503, error_body("server_error", &format!("{WAKE_PREFIX}{error}"))),
+        // Python: `handler.py:663-667` - a control the engine cannot do answers
+        // 501 with `{"status": "unsupported"}`, the sleep/wake body, not an error
+        // object; the operation's name is not on the wire.
+        EngineError::Unsupported(_) => (501, format!("{{\"status\": {}}}", py_string("unsupported"))),
+        // Python: the busy answer is a `GpuBusy` on the wire
+        // (`serve/engine/errors.py:74`, retried by `serve/router.py::_park`) -> 503.
+        EngineError::Busy => (503, error_body("server_error", &error.to_string())),
+        // Python: an operation that ran out its bound ends the engine
+        // (`serve/engine/process.py:2158-2162` `EngineSilent`, an `EngineDied`
+        // subclass) -> `handler.py:874-875` 503 with the restart hint.
+        EngineError::TimedOut { .. } => (503, error_body("server_error", &died(&error.to_string()))),
+    }
+}
