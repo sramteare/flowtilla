@@ -1,0 +1,15 @@
+# taplo formats every Cargo.toml in the workspace, the root config *.toml
+# files, and the TOML files under tools/ (fast tier: taplo). Run `taplo fmt`
+# to fix, `taplo fmt --check` to verify.
+
+include = [
+  "Cargo.toml",
+  "**/Cargo.toml",
+  "tools/**/*.toml",
+  "deny.toml",
+  "rustfmt.toml",
+  "clippy.toml",
+  "_typos.toml",
+  ".taplo.toml",
+]
+exclude = ["target/**", "logs/**"]

@@ -1,0 +1,11 @@
+# typos configuration; run by `typos` (fast tier: typos).
+# Excluded: generated/fixture trees and scratch output that must stay verbatim.
+
+[files]
+extend-exclude = [
+  "conformance/golden",
+  "conformance/fake-engine",
+  "**/tests/fixtures",
+  "logs",
+  "target",
+]

@@ -1,0 +1,6 @@
+# nextest configuration, found from the workspace root upwards. Bounds every
+# test run: a test that stays slow for 4 consecutive 30s periods is terminated
+# instead of hanging the run (see docs/checks.md).
+
+[profile.default]
+slow-timeout = { period = "30s", terminate-after = 4 }

@@ -1,0 +1,4 @@
+# Crates checked by `cargo +nightly miri test -p CRATE` (slow tier: miri).
+# One crate name per line; comments and blank lines are ignored.
+# Empty file = the miri step skips. Add a crate here when it has code that
+# needs Miri's UB checks (unsafe code, FFI, concurrency primitives).

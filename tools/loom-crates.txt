@@ -1,0 +1,4 @@
+# Crates checked with RUSTFLAGS="--cfg loom" cargo test (slow tier: loom).
+# One crate name per line; comments and blank lines are ignored.
+# Empty file = the loom step skips. Add a crate here when it has lock-free or
+# concurrent code guarded by #[cfg(loom)] tests.

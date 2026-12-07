@@ -91,7 +91,7 @@ One concern per crate. Dependencies only point down this list; anything else is 
 | --- | --- | --- |
 | flowtilla-config | CLI and config file parsing, validation, the one config schema | (none of ours) |
 | flowtilla-hw | reading the machine: cards, NVML-to-CUDA index map, free VRAM, GPU processes, available RAM, per-pid memory, pid liveness (with start time, against pid reuse); trait + NVML/procfs impl + fake | (none of ours) |
-| flowtilla-engine | the `Backend` trait, process launch/health/readiness, two adapters (`basalt`, and the config-driven `openai_child` for every OpenAI-compatible engine); model-family encodings live in the adapter that needs them, or in flowtilla-models if several share them | config |
+| flowtilla-engine | the `Backend` trait, process launch/health/readiness, two adapters (`basalt`, and the config-driven `openai_child` for every OpenAI-compatible engine); model-family encodings live in the adapter that needs them, or in flowtilla-models if several share them | config, models |
 | flowtilla-models (only if shared) | chat templates, tokenizers, dialect output parsers shared by several adapters | (none of ours) |
 | flowtilla-router | the single-owner state: placements, card choice, holds, RAM guard, scheduling, parking, start-up registry; no HTTP, no engine specifics; talks to engines only through the `Backend` trait | config, hw (trait), engine (trait) |
 | flowtilla-api | API types and translation, outcome -> HTTP status/body; no router state | engine (request/response types), router (outcome types) |
@@ -258,9 +258,10 @@ Model per task (§8): batch tasks alternate between the two Qwen models by kind 
 10. No push and no GitHub repository until the user says so.
 11. Static checks in CI from the first code commit (`tools/check.sh`, the same locally):
     - dependency direction: `tests/deps.rs` asserts only the allowed crate edges from `cargo metadata` (the router
-      never depends on the API; the API never reaches router internals); `cargo deny` bans for the same edges and for
-      licenses/advisories; `cargo modules` for module cycles inside a crate; `cargo machete` (and `cargo udeps` on
-      nightly) for unused dependencies; items `pub(crate)` by default;
+      never depends on the API; the API never reaches router internals); `cargo deny` for licenses, advisories, sources
+      and wildcard versions (crate direction is the deps test's job: cargo-deny's bans do not express it for path
+      crates); `cargo modules` for module cycles inside a crate; `cargo machete` for unused
+      dependencies; items `pub(crate)` by default;
     - duplication: `jscpd` over `crates/` failing on new duplicated blocks above a threshold;
     - lints: clippy pedantic (and selected nursery lints) with `-D warnings`, the deny list of item 12; rustfmt check;
     - concurrency and states: `loom` tests for the router actor's channel code and any lock or atomic, `shuttle` for
@@ -269,9 +270,30 @@ Model per task (§8): batch tasks alternate between the two Qwen models by kind 
       do not compile;
     - parsers: `cargo fuzz` and `miri` for the config and engine-protocol parsers;
     - mutation: `cargo mutants`, time-boxed, on changed functions.
-    Installed now: clippy, rustfmt. To install (user-level `cargo install`, a nightly toolchain, and `npx jscpd`;
-    asked before installing): cargo-deny, cargo-modules, cargo-machete, cargo-udeps, cargo-mutants, cargo-fuzz, miri
-    (nightly component), jscpd. loom, shuttle and proptest are dev-dependencies, nothing to install.
+    Tool judgement for agent-written Rust (installed 2026-12-07, user-level; exact versions in `tools/versions.txt`;
+    `tools/check.sh fast|slow`, described in `docs/checks.md`):
+
+    | Tool | Tier | Verdict | Why |
+    | --- | --- | --- | --- |
+    | rustfmt | fast | essential | agents produce inconsistent layout; a format diff hides real changes in review |
+    | clippy (pedantic + deny list) | fast | essential | catches the `unwrap`, wildcard-match and lock-across-await mistakes local models make |
+    | cargo-deny | fast | essential | licenses (MIT project), advisories, wildcard versions, sources in one check; replaces cargo-audit |
+    | deps test (`flowtilla-workspace-checks`) | fast | essential | the separation-of-concerns rule as a failing test, not a convention |
+    | cargo-machete | fast | essential | agents add dependencies and forget them; stable and fast (cargo-udeps needs nightly and a full build) |
+    | typos | fast | essential | cheap; agents misspell identifiers and doc words that then spread |
+    | taplo | fast | useful | keeps Cargo.toml edits from parallel runs mergeable |
+    | jscpd | fast | essential | the duplication rule as a number; agents copy-paste across files |
+    | cargo-nextest | fast | essential | per-test timeouts and isolation: a hung test fails instead of stalling a run (the bounded-wait rule for tests) |
+    | cargo-modules | on demand | useful | module cycles and structure inside a crate; for reviews, not a gate |
+    | miri | slow | essential for unsafe and parsers | undefined behaviour in low-level modules and parsers |
+    | cargo-mutants | slow | essential | tests that cannot fail are the local models' most common test mistake |
+    | cargo-fuzz | slow | essential for parsers | config and engine-protocol parsers take untrusted input |
+    | loom / shuttle / proptest | slow (dev-deps) | essential for the router | the Python router's bug class was interleavings and invariants |
+    | cargo-llvm-cov | slow | useful | shows code no test reaches; a report, not a gate |
+    | cargo-audit | - | not installed | cargo-deny covers advisories |
+    | cargo-semver-checks | - | not installed | nothing is published as a library yet |
+    | cargo-udeps | - | not installed | cargo-machete covers it without nightly |
+
 12. Brief guards from the observed failure profile: pinned dependency versions and "if an API is not in the crate
     source in `~/.cargo/registry`, stop and report"; no new dependencies without the brief naming them;
     `#![forbid(unsafe_code)]` and no tokio or locks in the router core; transition matches with no `_` arm; tests

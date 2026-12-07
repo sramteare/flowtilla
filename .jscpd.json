@@ -1,0 +1,15 @@
+{
+  "path": [
+    "crates/"
+  ],
+  "format": "rust",
+  "minLines": 12,
+  "threshold": 0,
+  "ignore": [
+    "crates/basalt-*/**",
+    "**/tests/fixtures/**"
+  ],
+  "reporters": [
+    "console"
+  ]
+}

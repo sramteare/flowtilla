@@ -1,0 +1,26 @@
+# Allowed dependency edges between workspace crates named `flowtilla-*`.
+# Source of truth: docs/plan.md, section 3 (Separation of concerns).
+# Checked by `cargo test -p flowtilla-workspace-checks` (tests/deps.rs):
+#   - an edge not listed here is a failure;
+#   - a `flowtilla-*` crate missing from this table is a failure;
+#   - crates not named `flowtilla-*` are ignored.
+# Keep this file in sync with plan §3 whenever crates are added.
+
+[allowed]
+flowtilla-config = []
+flowtilla-hw = []
+flowtilla-engine = ["flowtilla-config", "flowtilla-models"]
+flowtilla-models = []
+flowtilla-router = ["flowtilla-config", "flowtilla-hw", "flowtilla-engine"]
+flowtilla-api = ["flowtilla-engine", "flowtilla-router"]
+flowtilla-server = [
+  "flowtilla-config",
+  "flowtilla-hw",
+  "flowtilla-engine",
+  "flowtilla-models",
+  "flowtilla-router",
+  "flowtilla-api",
+]
+flowtilla-conformance = []
+# Test-only crate: the workspace self-checks themselves; depends on nothing of ours.
+flowtilla-workspace-checks = []
