@@ -3,16 +3,21 @@
 
 Extract every `#[allow(..)]` / `#![allow(..)]` / `#[expect(..)]` /
 `#![expect(..)]` attribute in crates/**/*.rs (outer and inner, single- and
-multi-line), split into (file, lint) pairs, and check every pair against the
-permitted list in tools/lint-allows.toml. Also check every `unsafe` block /
-fn / impl / trait / extern against the `[[unsafe]]` entries of that table.
+multi-line, with optional whitespace like `#[ allow (..)]`), plus every
+`allow(..)` / `expect(..)` carried inside a `cfg_attr(..)` attribute, split
+into (file, lint) pairs, and check every pair against the permitted list in
+tools/lint-allows.toml. Also check every `unsafe` block / fn / impl / trait /
+extern against the `[[unsafe]]` entries of that table.
 `key = "value"` items inside a lint list (any key, e.g. `reason = "..."`)
 are not lints: they are skipped, and a `reason` item's text is the pair's
 reason (the trailing-comment fallback applies only when none is present).
 
 FAILS on:
   - an (file, lint) pair no `[[allow]]` entry permits (names file and lint);
-  - an `[[allow]]` entry that matches no attribute at all (stale entry);
+  - an `[[allow]]` entry that matches no attribute at all (stale entry), and
+    a lint inside a still-used entry that no attribute carries (stale lint);
+  - an `[[allow]]` entry whose path is a glob wider than one file but is not
+    under a tests directory (the table's one-file rule, plan C2);
   - an `unsafe` occurrence outside every `[[unsafe]]` path (there is none
     today: crates/ carries no unsafe code);
   - a suppression of the `unsafe_code` lint itself: reported, never allowed -
@@ -42,19 +47,23 @@ import argparse
 import fnmatch
 import re
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
 
 REPO_DEFAULT = Path(__file__).resolve().parent.parent
 CONFIG_DEFAULT = REPO_DEFAULT / "tools" / "lint-allows.toml"
 
-ATTR_RE = re.compile(r"#(!?)\[(allow|expect)\(")
+ATTR_RE = re.compile(r"#\s*!?\s*\[\s*(allow|expect|cfg_attr)\s*\(")
+INNER_ATTR_RE = re.compile(r"\b(allow|expect|cfg_attr)\s*\(")
 LINT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z0-9_]+)*")
 KEY_VALUE_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\s*=")
 ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "0": "\0"}
 UNSAFE_RE = re.compile(r"\bunsafe\b")
 CHAR_RE = re.compile(r"'(?:\\.|[^'\\])'")
-RAW_RE = re.compile(r"(?:b?r|rb)(#+)\"")
+RAW_RE = re.compile(r"(?:b?r|rb)(#*)\"")
+WIDE_GLOB_CHARS = "*?["
+TEST_GLOB_RE = re.compile(r"crates/[^/]*/tests(?:/.*)?$")
 
 
 def blanked(text: str) -> str:
@@ -90,7 +99,9 @@ def blanked(text: str) -> str:
                     j += 1
             blank(i, j)
             i = j
-        elif (m := RAW_RE.match(text, i)) is not None:
+        elif (m := RAW_RE.match(text, i)) is not None and (
+            i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")
+        ):
             hashes = m.group(1)
             end = text.find('"' + hashes, m.end())
             j = n if end < 0 else end + 1 + len(hashes)
@@ -179,55 +190,79 @@ def string_value(text: str, i: int, rel: str, attr_start: int) -> str:
     raise ValueError(f"{rel}: unterminated string value at offset {begin} (attribute at {attr_start})")
 
 
+def attr_close(code: str, open_after: int, rel: str, start: int) -> int:
+    """Offset of the `)` closing the paren group that opens right before
+    open_after; raises if the group never closes."""
+    depth, j = 1, open_after
+    while j < len(code) and depth:
+        c = code[j]
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+        j += 1
+    if depth != 0:
+        raise ValueError(f"{rel}: unbalanced attribute at offset {start}")
+    return j - 1
+
+
+def lint_items(code: str, text: str, rel: str, start: int, close: int, attr_start: int):
+    """(lints, kv_reason) of the comma-separated items of code[start:close]:
+    the lint names, and the text of a `reason = "..."` item if present."""
+    lints = []
+    kv_reason = None
+    pos = start
+    for part in code[start:close].split(","):
+        # the part's first non-blank offset, for locating the value text
+        head = pos + len(part) - len(part.lstrip())
+        pos += len(part) + 1
+        item = part.strip()
+        if not item:
+            continue
+        if KEY_VALUE_RE.match(item) is not None:  # a `key = value` item, not a lint
+            if item.split("=", 1)[0].strip() == "reason":
+                kv_reason = string_value(text, head + item.find("=") + 1, rel, attr_start)
+            continue
+        if LINT_RE.fullmatch(item) is None:
+            raise ValueError(f"{rel}: unexpected attribute item {item!r} at offset {attr_start}")
+        lints.append(item)
+    return lints, kv_reason
+
+
 def extract(text: str, rel: str):
     """Return (pairs, unsafes) for one file's text:
     pairs   = [{'file','line','kind','lint','reason'}...] one per (file, lint),
-    unsafes = [{'file','line','unsafe','text'}...] one per `unsafe` token."""
+    unsafes = [{'file','line','unsafe','text'}...] one per `unsafe` token.
+    `allow`/`expect` carried inside `cfg_attr(..)` (any depth) are pairs like
+    plain ones; `key = value` items (e.g. cfg predicates, `feature = "x"`) and
+    other predicates inside cfg_attr are not lints."""
     code = blanked(text)
-    spans = []
-    for m in ATTR_RE.finditer(code):
-        depth, j = 1, m.end()
-        while j < len(code) and depth:
-            c = code[j]
-            if c == "(":
-                depth += 1
-            elif c == ")":
-                depth -= 1
-            j += 1
-        if depth != 0:
-            raise ValueError(f"{rel}: unbalanced attribute at offset {m.start()}")
-        spans.append((m, j - 1))
     pairs = []
-    for m, close in spans:
-        kind = m.group(2)
-        lints = []
-        kv_reason = None
-        pos = m.end()
-        for part in code[m.end() : close].split(","):
-            # the part's first non-blank offset, for locating the value text
-            head = pos + len(part) - len(part.lstrip())
-            pos += len(part) + 1
-            item = part.strip()
-            if not item:
-                continue
-            if KEY_VALUE_RE.match(item) is not None:  # a `key = value` item, not a lint
-                if item.split("=", 1)[0].strip() == "reason":
-                    kv_reason = string_value(text, head + item.find("=") + 1, rel, m.start())
-                continue
-            if LINT_RE.fullmatch(item) is None:
-                raise ValueError(f"{rel}: unexpected attribute item {item!r} at offset {m.start()}")
-            lints.append(item)
+
+    def emit(kind: str, start: int, open_after: int) -> int:
+        """One attribute: emit its pairs, return the offset of its `)`."""
+        close = attr_close(code, open_after, rel, start)
+        if kind == "cfg_attr":
+            pos = open_after
+            while (im := INNER_ATTR_RE.search(code, pos, close)) is not None:
+                pos = emit(im.group(1), im.start(), im.end()) + 1
+            return close
+        lints, kv_reason = lint_items(code, text, rel, open_after, close, start)
         reason = trailing_comment(text, close) if kv_reason is None else kv_reason
         for lint in lints:
             pairs.append(
                 {
                     "file": rel,
-                    "line": line_of(text, m.start()),
+                    "line": line_of(text, start),
                     "kind": kind,
                     "lint": lint,
                     "reason": reason,
                 }
             )
+        return close
+
+    for m in ATTR_RE.finditer(code):
+        emit(m.group(1), m.start(), m.end())
     unsafes = [
         {"file": rel, "line": line_of(text, m.start()), "unsafe": True, "text": line_at(text, m.start())}
         for m in UNSAFE_RE.finditer(code)
@@ -270,10 +305,18 @@ def load_config(cfg_path: Path):
     return allows, unsafes
 
 
-def gate(root: Path, cfg_path: Path) -> int:
+def gate_violations(root: Path, cfg_path: Path):
+    """All gate violations found under root against the table, plus the pair
+    count. The printing wrapper is gate()."""
     allows, unsafe_entries = load_config(cfg_path)
     pairs, unsafes = scan_tree(root)
     violations = []
+    for a in allows:
+        if any(c in a["path"] for c in WIDE_GLOB_CHARS) and TEST_GLOB_RE.fullmatch(a["path"]) is None:
+            violations.append(
+                f"WIDE GLOB: [[allow]] path = {a['path']!r} - a glob wider than one file is used "
+                "for tests directories only (crates/*/tests/...)"
+            )
     for pair in pairs:
         rel = pair["file"]
         if pair["lint"] == "unsafe_code":
@@ -289,7 +332,10 @@ def gate(root: Path, cfg_path: Path) -> int:
                 "no tools/lint-allows.toml [[allow]] entry permits it"
             )
         else:
-            permit[0]["used"].add(rel)
+            # every permitting entry counts the lint as used: a pair shadowed
+            # by an earlier entry still keeps the later entry out of stale
+            for a in permit:
+                a["used"].add(pair["lint"])
     for u in unsafes:
         cover = [e for e in unsafe_entries if fnmatch.fnmatch(u["file"], e["path"])]
         if not cover:
@@ -298,22 +344,34 @@ def gate(root: Path, cfg_path: Path) -> int:
                 "covers this path (crates/ carries no unsafe code; plan §7 keeps it out of router and API)"
             )
         else:
-            cover[0]["used"] = True
+            for e in cover:
+                e["used"] = True
     for a in allows:
         if not a["used"]:
             violations.append(
                 f"STALE ENTRY: [[allow]] path = {a['path']!r} lints = {sorted(a['lints'])} - "
                 f"no attribute matches it (reason: {a['reason']!r})"
             )
+        elif unused := a["lints"] - a["used"]:
+            violations.append(
+                f"STALE LINT: [[allow]] path = {a['path']!r} lints = {sorted(unused)} - "
+                "no attribute in this entry's files carries them "
+                f"(entry still used for {sorted(a['used'])}; reason: {a['reason']!r})"
+            )
     for e in unsafe_entries:
         if not e["used"]:
             violations.append(f"STALE ENTRY: [[unsafe]] path = {e['path']!r} - no unsafe code matches it")
+    return violations, len(pairs)
+
+
+def gate(root: Path, cfg_path: Path) -> int:
+    violations, n_pairs = gate_violations(root, cfg_path)
     for v in violations:
         print(v)
     if violations:
-        print(f"{len(violations)} violation(s); {len(pairs)} (file, lint) pair(s) found")
+        print(f"{len(violations)} violation(s); {n_pairs} (file, lint) pair(s) found")
         return 1
-    print(f"{len(pairs)} (file, lint) pair(s), all permitted; no unsafe code outside [[unsafe]] entries")
+    print(f"{n_pairs} (file, lint) pair(s), all permitted; no unsafe code outside [[unsafe]] entries")
     return 0
 
 
@@ -347,6 +405,15 @@ FIXTURES = [
     ("let a = b'\\\\'; let b = br\"raw'\";\n#![allow(b2)]\n", ["b2"]),
     # nested block comment
     ("/* outer /* #![allow(in::nested)] */ still comment */ #![allow(t)]\n", ["t"]),
+    # cfg_attr carries allow/expect: extracted like plain ones, several attrs too
+    ("#[cfg_attr(test, allow(clippy::unwrap_used))]\n", ["clippy::unwrap_used"]),
+    ("#![cfg_attr(not(test), allow(clippy::a), expect(clippy::b))]\n", ["clippy::a", "clippy::b"]),
+    ('#[cfg_attr(feature = "x", cfg_attr(unix, allow(deep::l)))]\n', ["deep::l"]),
+    # whitespace inside the attribute opening is still an attribute
+    ("#[ allow(clippy::panic) ]\n", ["clippy::panic"]),
+    ("# [expect(x)]\n", ["x"]),
+    # a hashless raw string ending in `\`: no parity flip, the attribute after it counts
+    ('const SEP: &str = r"\\";\n#[allow(clippy::unwrap_used)]\n', ["clippy::unwrap_used"]),
 ]
 
 UNSAFE_FIXTURES = [
@@ -357,6 +424,9 @@ UNSAFE_FIXTURES = [
     ('let s = "unsafe"; let lint = "unsafe_code";', 0),
     ('unsafe impl Send for T {}\nunsafe extern "C" {}\n', 2),
     ("fn is_unsafe_ok() {} let u = unsafe_ok();", 0),
+    # a hashless raw string ending in `\` must not swallow the rest of the file
+    ('const SEP: &str = r"\\";\nunsafe { g() }\n', 1),
+    ('const SEP: &str = r"\\";\nlet s = "#[allow(unsafe_code)]";\nunsafe fn f() {}\n', 1),
 ]
 
 REASON_FIXTURE = '#[allow(clippy::too_many_lines)] // the Python\'s one table\nfn f() {}\n'
@@ -374,6 +444,62 @@ KV_REASON_FIXTURES = [
      [("dead_code", "see allow(clippy::foo) in the docs")]),
     # a trailing comment stays only when there is no reason = item
     ('#[allow(z)] // trailing\n', [("z", "trailing")]),
+]
+
+# Gate-level fixtures: a scratch tree + table, run through gate_violations.
+# (name, {file: source}, [[allow]]/[[unsafe]] toml, violation substrings that
+# must all appear, violation substrings that must not appear)
+GATE_FIXTURES = [
+    # a lint no attribute carries, inside a still-used entry: a stale lint
+    (
+        "stale lint in a used entry",
+        {"crates/x/src/a.rs": "#[allow(clippy::a)]\nfn f() {}\n"},
+        '[[allow]]\npath = "crates/x/src/a.rs"\nlints = ["clippy::a", "clippy::b"]\nreason = "r"\n',
+        ["STALE LINT", "clippy::b"],
+        ["STALE ENTRY"],
+    ),
+    # no lint of the entry used: still a stale entry, not a stale lint
+    (
+        "stale entry",
+        {"crates/x/src/a.rs": "fn f() {}\n"},
+        '[[allow]]\npath = "crates/x/src/a.rs"\nlints = ["clippy::a"]\nreason = "r"\n',
+        ["STALE ENTRY"],
+        ["STALE LINT"],
+    ),
+    # a glob wider than one file outside a tests directory: rejected
+    (
+        "wide glob outside tests",
+        {"crates/x/src/a.rs": "#[allow(clippy::a)]\n"},
+        '[[allow]]\npath = "crates/x/src/**"\nlints = ["clippy::a"]\nreason = "r"\n',
+        ["WIDE GLOB"],
+        [],
+    ),
+    # the same width under a tests directory: the documented shape, accepted
+    (
+        "wide glob in tests",
+        {"crates/x/tests/t.rs": "#[allow(clippy::a)]\n"},
+        '[[allow]]\npath = "crates/x/tests/**"\nlints = ["clippy::a"]\nreason = "r"\n',
+        [],
+        ["WIDE GLOB"],
+    ),
+    # a lint a wider earlier entry also permits: the attribute keeps BOTH
+    # entries used (attribution must not starve the narrower one into stale)
+    (
+        "shadowed entry not stale",
+        {"crates/x/tests/t.rs": "#![allow(clippy::a, clippy::b)]\n"},
+        '[[allow]]\npath = "crates/x/tests/**"\nlints = ["clippy::a", "clippy::b"]\nreason = "r"\n'
+        '[[allow]]\npath = "crates/x/tests/t.rs"\nlints = ["clippy::a", "clippy::b"]\nreason = "r"\n',
+        [],
+        ["STALE"],
+    ),
+    # a cfg_attr suppression no entry permits: unlisted (lexer side, end to end)
+    (
+        "cfg_attr suppression unlisted",
+        {"crates/x/src/a.rs": '#![cfg_attr(not(test), allow(clippy::unwrap_used))]\n'},
+        "",
+        ["UNLISTED SUPPRESSION", "clippy::unwrap_used"],
+        [],
+    ),
 ]
 
 
@@ -407,6 +533,26 @@ def self_test() -> int:
     if kind != "expect":
         bad += 1
         print(f"SELF-TEST FAIL: kind: got {kind!r}")
+    for name, files, toml_text, want, want_not in GATE_FIXTURES:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel, src in files.items():
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(src, encoding="utf-8")
+            cfg = root / "lint-allows.toml"
+            cfg.write_text(toml_text, encoding="utf-8")
+            try:
+                violations, _ = gate_violations(root, cfg)
+            except ValueError as exc:
+                bad += 1
+                print(f"SELF-TEST FAIL: gate {name}: crashed: {exc}")
+                continue
+        missing = [frag for frag in want if not any(frag in v for v in violations)]
+        slipped = [frag for frag in want_not if any(frag in v for v in violations)]
+        if missing or slipped:
+            bad += 1
+            print(f"SELF-TEST FAIL: gate {name}: missing {missing}, slipped-in {slipped}\n  got {violations}")
     if bad:
         print(f"{bad} self-test failure(s)")
         return 1

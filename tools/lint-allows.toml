@@ -135,8 +135,8 @@ reason = "tests may unwrap; test docs cite Python names"
 
 [[allow]]
 path = "crates/flowtilla-models/tests/**"
-lints = ["clippy::doc_markdown", "clippy::expect_used", "clippy::unwrap_used"]
-reason = "tests may unwrap; test docs cite Python names"
+lints = ["clippy::expect_used", "clippy::unwrap_used"]
+reason = "tests may unwrap"
 
 [[allow]]
 path = "crates/flowtilla-config/tests/**"
