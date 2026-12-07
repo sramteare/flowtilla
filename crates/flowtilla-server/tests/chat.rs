@@ -27,7 +27,7 @@ use flowtilla_engine::fake::FakeBackend;
 use flowtilla_engine::fake_api::Gate;
 use flowtilla_engine::generate::{GenRequest, GenStream, Lease as EngineLease, Prompt};
 use flowtilla_engine::outcome::EngineResult;
-use flowtilla_router::actor::ReplicaBackend;
+use flowtilla_router::api::ReplicaBackend;
 use flowtilla_server::testing::{fake_backend, TestServer};
 use serde_json::{json, Value};
 
@@ -1176,60 +1176,25 @@ fn reading() -> flowtilla_hw::hardware::Snapshot {
     }
 }
 
-/// A cold model on `card`: the state a load starts from.
-fn cold_model(
-    core: &mut flowtilla_router::core::state::Core,
-    name: &str,
-    card: u32,
-    placements: Vec<flowtilla_router::core::types::PlacementId>,
-) -> (
-    flowtilla_router::core::types::ModelId,
-    flowtilla_router::core::types::ReplicaId,
-) {
-    let model = core.next_model();
-    let replica = core.next_replica();
-    core.replicas.insert(
-        replica,
-        flowtilla_router::core::state::Replica {
-            model,
-            state: flowtilla_router::core::types::ReplicaState::Cold,
-            ram_need: flowtilla_router::core::types::Need::Unmeasured,
-            size_bytes: None,
-            cards: Some(std::collections::BTreeSet::from([card])),
-        },
-    );
-    core.models.insert(
-        model,
-        flowtilla_router::core::state::Model::new(name.to_string(), vec![replica], placements),
-    );
-    (model, replica)
-}
-
 /// The refusal server: two cold models and the under-floor reading, as
-/// `tests/refusals.rs` builds them for the load route.
-fn refusal_server() -> (flowtilla_router::actor::RouterHandle, axum::Router) {
-    let mut core = flowtilla_router::core::state::Core::new(flowtilla_router::core::state::Config::default());
-    let mut backends: std::collections::BTreeMap<flowtilla_router::core::types::ReplicaId, Arc<dyn ReplicaBackend>> =
+/// `tests/refusals.rs` builds them for the load route. The state is built
+/// through the router's public API (closing task C1): the `Setup` builder
+/// books the two cold models and the placed card's placement, and the need a
+/// previous start measured for A is the builder's `measured_need`.
+fn refusal_server() -> (flowtilla_router::api::RouterHandle, axum::Router) {
+    let mut setup = flowtilla_router::api::Setup::new(flowtilla_router::api::Config::default());
+    let mut backends: std::collections::BTreeMap<flowtilla_router::api::ReplicaId, Arc<dyn ReplicaBackend>> =
         std::collections::BTreeMap::new();
-    let mut models: Vec<(flowtilla_router::core::types::ModelId, String)> = Vec::new();
-    let (a_model, a_replica) = cold_model(&mut core, "A", 0, Vec::new());
-    flowtilla_router::ram::on_load_measured(&mut core, a_replica, Some(NEED_MIB));
+    let mut models: Vec<(flowtilla_router::api::ModelId, String)> = Vec::new();
+    let (a_model, a_replica) = setup.model("A", 0, Vec::new());
+    setup.measured_need(a_replica, NEED_MIB);
     backends.insert(a_replica, fake_backend("A"));
     models.push((a_model, "A".to_string()));
-    let placement = core.next_placement();
-    core.placements.insert(
-        placement,
-        flowtilla_router::core::state::Placement {
-            group: 0,
-            cards: Some(std::collections::BTreeSet::from([1_u32])),
-            gpu_mode: None,
-        },
-    );
-    let (c_model, c_replica) = cold_model(&mut core, "C", 1, vec![placement]);
+    let placement = setup.placement(0, Some(std::collections::BTreeSet::from([1_u32])), None);
+    let (c_model, c_replica) = setup.model("C", 1, vec![placement]);
     backends.insert(c_replica, fake_backend("C"));
     models.push((c_model, "C".to_string()));
-    let handle =
-        flowtilla_router::actor::Router::spawn(core, backends, None, flowtilla_router::actor::Hooks::logging());
+    let handle = setup.spawn(backends, None, flowtilla_router::api::Hooks::logging());
     handle.hw(reading()).expect("the reading reaches the actor");
     let cfg = flowtilla_server::routes::ServerConfig {
         models,

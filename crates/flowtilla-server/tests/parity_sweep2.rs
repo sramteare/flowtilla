@@ -39,7 +39,7 @@
 use std::sync::Arc;
 
 use flowtilla_engine::fake::FakeBackend;
-use flowtilla_router::actor::ReplicaBackend;
+use flowtilla_router::api::ReplicaBackend;
 use flowtilla_server::testing::TestServer;
 use serde_json::json;
 
