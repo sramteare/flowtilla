@@ -21,7 +21,7 @@ use std::time::Instant;
 
 use flowtilla_hw::hardware::PidIdentity;
 
-use crate::bounds::QUEUE_DEADLINE;
+use crate::bounds::{PID_PROBE_WAIT, QUEUE_DEADLINE};
 use crate::choice;
 use crate::core::state::{Core, PendingReply, Replica};
 use crate::core::types::{
@@ -98,10 +98,12 @@ pub(crate) fn reserve(core: &mut Core, reserve: &Reserve, now: Instant) -> Vec<E
     if let Some(pid) = reserve.pid {
         if !fresh.is_empty() {
             // Steps 7-11 wait behind step 6: park the booking (the hold is
-            // the reservation's standing record) and answer nothing yet.
+            // the reservation's standing record) and answer nothing yet. The
+            // reading step 6 waits for is the actor's to take (R2.2's Rust
+            // shape: "`PidProbe` is an input"), so the park ends with the ask.
             let id = book(core, &fresh, name, Some(unverified(pid)), &covering, now);
             wait(core, reserve, id, &covering, name, now);
-            return Vec::new();
+            return vec![probe(pid, now)];
         }
         // A repeat books nothing and cannot park: it answers now, and its
         // stamped pid is verified by the reading that follows.
@@ -367,6 +369,18 @@ fn unverified(pid: u32) -> PidIdentity {
     PidIdentity {
         pid,
         start_time_ticks: 0,
+    }
+}
+
+/// The ask for the reading a parked reserve waits for (R2.2 step 6): the pid the
+/// reserve named, unverified, under [`PID_PROBE_WAIT`] - the bound the actor runs
+/// the read under, past which the reading is taken for the Python's unreadable
+/// pid and so for a living one (`_holder_alive`'s `OSError` arm,
+/// `serve/router.py` L147-152).
+fn probe(pid: u32, now: Instant) -> Effect {
+    Effect::PidProbe {
+        identity: unverified(pid),
+        deadline: now + PID_PROBE_WAIT,
     }
 }
 

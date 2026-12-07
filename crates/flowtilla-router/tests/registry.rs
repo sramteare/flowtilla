@@ -277,6 +277,7 @@ fn op_load(effect: &Effect) -> Option<flowtilla_router::core::types::OpId> {
         | Effect::Kill { .. }
         | Effect::PersistRamNeeds
         | Effect::ReadRam
+        | Effect::PidProbe { .. }
         | Effect::Log { .. } => None,
     }
 }

@@ -151,6 +151,7 @@ impl Rig {
                 | Effect::Kill { .. }
                 | Effect::PersistRamNeeds
                 | Effect::ReadRam
+                | Effect::PidProbe { .. }
                 | Effect::Log { .. } => None,
             })
             .collect()
@@ -749,7 +750,12 @@ fn kinds_of(effects: &[Effect]) -> Vec<OpKind> {
 fn op_kind(effect: &Effect) -> Option<OpKind> {
     match effect {
         Effect::StartOp { kind, .. } => Some(*kind),
-        Effect::Reply(_) | Effect::Kill { .. } | Effect::PersistRamNeeds | Effect::ReadRam | Effect::Log { .. } => None,
+        Effect::Reply(_)
+        | Effect::Kill { .. }
+        | Effect::PersistRamNeeds
+        | Effect::ReadRam
+        | Effect::PidProbe { .. }
+        | Effect::Log { .. } => None,
     }
 }
 
@@ -763,7 +769,8 @@ fn log_of(effects: &[Effect]) -> String {
             | Effect::StartOp { .. }
             | Effect::Kill { .. }
             | Effect::PersistRamNeeds
-            | Effect::ReadRam => None,
+            | Effect::ReadRam
+            | Effect::PidProbe { .. } => None,
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -778,7 +785,12 @@ fn op_ids(effects: &[Effect]) -> Vec<OpId> {
 fn op_id(effect: &Effect) -> Option<OpId> {
     match effect {
         Effect::StartOp { op, .. } => Some(*op),
-        Effect::Reply(_) | Effect::Kill { .. } | Effect::PersistRamNeeds | Effect::ReadRam | Effect::Log { .. } => None,
+        Effect::Reply(_)
+        | Effect::Kill { .. }
+        | Effect::PersistRamNeeds
+        | Effect::ReadRam
+        | Effect::PidProbe { .. }
+        | Effect::Log { .. } => None,
     }
 }
 
@@ -791,6 +803,7 @@ fn op_of(effects: &[Effect], kind: OpKind) -> Option<OpId> {
         | Effect::Kill { .. }
         | Effect::PersistRamNeeds
         | Effect::ReadRam
+        | Effect::PidProbe { .. }
         | Effect::Log { .. } => None,
     })
 }

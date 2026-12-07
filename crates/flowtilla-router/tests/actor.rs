@@ -40,7 +40,7 @@ use flowtilla_engine::capabilities::{Capabilities, MemoryModel};
 use flowtilla_engine::fake::FakeBackend;
 use flowtilla_engine::outcome::{EngineError, EngineResult};
 
-use flowtilla_router::actor::{Hooks, ReplicaBackend, ReplyWaiter, Router, RouterError, RouterHandle};
+use flowtilla_router::actor::{Hooks, ReplicaBackend, Router, RouterError, RouterHandle};
 use flowtilla_router::bounds;
 use flowtilla_router::bounds::WORK_QUEUE_CAPACITY;
 use flowtilla_router::core::state::{Config, Core};
@@ -50,15 +50,7 @@ use tokio::sync::watch;
 
 mod common;
 
-use common::{cold_replica, registered_model};
-
-/// How long [`settle`] waits on the mock clock before calling a routed reply
-/// lost. On the paused clock a channel-driven answer arrives on the actor's
-/// first scheduling pass and a timer-driven one after the clock auto-advances,
-/// both far inside this; a reply the actor never routes leaves nothing to wake
-/// the waiter, so the paused clock runs straight to this watchdog and the test
-/// fails on `Elapsed` rather than hanging.
-const ANSWER_WAIT: Duration = Duration::from_secs(60);
+use common::{cold_replica, drive, registered_model, settle};
 
 /// A core with one model registered and cold: the state the start-up registry
 /// leaves a model that has not loaded (T12, P1). Returns the model and its
@@ -86,21 +78,6 @@ fn loaded_model(core: &mut Core, name: &str) -> (ModelId, ReplicaId) {
     core.residents.push(model);
     core.current = Some(model);
     (model, replica)
-}
-
-/// Drive the runtime a few scheduling passes so every command already in a
-/// channel and every spawned effect task runs to its parked state.
-async fn drive() {
-    for _ in 0..16 {
-        tokio::task::yield_now().await;
-    }
-}
-
-/// Await a reply waiter, failing (not hanging) if the actor never answers it.
-async fn settle(waiter: ReplyWaiter) -> Result<Reply, RouterError> {
-    tokio::time::timeout(ANSWER_WAIT, waiter)
-        .await
-        .unwrap_or_else(|_| panic!("the actor never answered the waiter"))
 }
 
 /// An engine that spawns and then never answers readiness: the `start` future

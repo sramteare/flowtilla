@@ -417,6 +417,7 @@ impl Rig {
                 | Effect::Kill { .. }
                 | Effect::PersistRamNeeds
                 | Effect::ReadRam
+                | Effect::PidProbe { .. }
                 | Effect::Log { .. } => None,
             })
             .collect()
@@ -479,6 +480,7 @@ impl Rig {
                 | Effect::Kill { .. }
                 | Effect::PersistRamNeeds
                 | Effect::ReadRam
+                | Effect::PidProbe { .. }
                 | Effect::Log { .. } => None,
             })
             .collect()
@@ -503,7 +505,8 @@ impl Rig {
                 | Effect::StartOp { .. }
                 | Effect::Kill { .. }
                 | Effect::PersistRamNeeds
-                | Effect::ReadRam => None,
+                | Effect::ReadRam
+                | Effect::PidProbe { .. } => None,
             })
             .collect()
     }
@@ -1352,6 +1355,7 @@ fn op_of(effects: &[Effect], kind: OpKind) -> Option<OpId> {
         | Effect::Kill { .. }
         | Effect::PersistRamNeeds
         | Effect::ReadRam
+        | Effect::PidProbe { .. }
         | Effect::Log { .. } => None,
     })
 }
@@ -1363,9 +1367,12 @@ fn started(effects: &[Effect]) -> Vec<(ReplicaId, OpKind)> {
         .iter()
         .filter_map(|effect| match effect {
             Effect::StartOp { replica, kind, .. } => Some((*replica, *kind)),
-            Effect::Reply(_) | Effect::Kill { .. } | Effect::PersistRamNeeds | Effect::ReadRam | Effect::Log { .. } => {
-                None
-            }
+            Effect::Reply(_)
+            | Effect::Kill { .. }
+            | Effect::PersistRamNeeds
+            | Effect::ReadRam
+            | Effect::PidProbe { .. }
+            | Effect::Log { .. } => None,
         })
         .collect()
 }
@@ -1381,6 +1388,7 @@ fn failed(effects: &[Effect]) -> Vec<(TurnId, Outcome)> {
             | Effect::Kill { .. }
             | Effect::PersistRamNeeds
             | Effect::ReadRam
+            | Effect::PidProbe { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -1401,6 +1409,7 @@ fn credit_of(effects: &[Effect], replica: ReplicaId) -> Option<u64> {
         | Effect::Kill { .. }
         | Effect::PersistRamNeeds
         | Effect::ReadRam
+        | Effect::PidProbe { .. }
         | Effect::Log { .. } => None,
     })
 }

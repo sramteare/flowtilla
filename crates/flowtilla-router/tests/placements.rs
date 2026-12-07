@@ -204,9 +204,12 @@ fn engine_events(driver: &Driver) -> Vec<String> {
                 };
                 Some(format!("{word} {name}"))
             }
-            Effect::Reply(_) | Effect::Kill { .. } | Effect::PersistRamNeeds | Effect::ReadRam | Effect::Log { .. } => {
-                None
-            }
+            Effect::Reply(_)
+            | Effect::Kill { .. }
+            | Effect::PersistRamNeeds
+            | Effect::ReadRam
+            | Effect::PidProbe { .. }
+            | Effect::Log { .. } => None,
         })
         .collect()
 }
@@ -438,6 +441,7 @@ fn last_load(effects: &[Effect]) -> Option<OpId> {
         | Effect::Kill { .. }
         | Effect::PersistRamNeeds
         | Effect::ReadRam
+        | Effect::PidProbe { .. }
         | Effect::Log { .. } => None,
     })
 }
@@ -453,6 +457,7 @@ fn kills(effects: &[Effect]) -> Vec<u32> {
             | Effect::Reply(_)
             | Effect::PersistRamNeeds
             | Effect::ReadRam
+            | Effect::PidProbe { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -1160,6 +1165,7 @@ fn refused_turn(effects: &[Effect], turn: TurnId) -> Outcome {
             | Effect::Kill { .. }
             | Effect::PersistRamNeeds
             | Effect::ReadRam
+            | Effect::PidProbe { .. }
             | Effect::Log { .. } => None,
         })
         .collect();

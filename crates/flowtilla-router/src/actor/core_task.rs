@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use flowtilla_engine::backend::{Generation as EngineGeneration, LaunchSpec, ParkCheck, SpawnReport, Spawned};
 use flowtilla_engine::outcome::EngineResult;
-use flowtilla_hw::hardware::{Hardware, Snapshot};
+use flowtilla_hw::hardware::{Hardware, PidIdentity, Snapshot};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::{sleep, timeout, Instant as TokioInstant};
@@ -34,7 +34,7 @@ use crate::actor::backend::{
     map_engine_error, map_park_outcome, op_overrun, BoxedFuture, CatchPanic, Hooks, ReplicaBackend,
 };
 use crate::actor::channel::{Msg, RegCmd, ReplyOwner};
-use crate::bounds::{MACHINE_READ_WAIT, OP_DEADLINE, OP_DRAIN_WAIT, PERSIST_WAIT};
+use crate::bounds::{HOLDER_BEAT, MACHINE_READ_WAIT, OP_DEADLINE, OP_DRAIN_WAIT, PERSIST_WAIT, PID_PROBE_WAIT};
 use crate::core::state::Core;
 use crate::core::transitions::replica_generation;
 use crate::core::types::{
@@ -170,6 +170,12 @@ pub(crate) struct Actor {
     /// registers and answered with its 503 when the wait runs out (rule 12c,
     /// the handler thread blocked in `Registry.wait`).
     pub reg_waiting: BTreeMap<TurnId, Msg>,
+    /// When the holder-pid beat next reads (rules R2.3, R2.7): armed while any
+    /// hold carries a pid, `None` where no hold does. The actor's own deadline
+    /// beside the core's and the registry's, because the beat is a reading of
+    /// the machine and the core is pure: it arms no deadline for a process it
+    /// cannot read.
+    pub holder_beat_at: Option<Instant>,
 }
 
 impl Actor {
@@ -211,10 +217,13 @@ impl Actor {
             let reg_at = (!draining)
                 .then(|| self.registry.as_ref().and_then(Registry::next_wait_deadline))
                 .flatten();
-            let at = match (core_at, reg_at) {
-                (Some(core_at), Some(reg_at)) => Some(core_at.min(reg_at)),
-                (core_at, reg_at) => core_at.or(reg_at),
-            };
+            // The holder-pid beat's own deadline (rules R2.3, R2.7): while any
+            // hold carries a pid the actor re-reads those pids at `HOLDER_BEAT`,
+            // which is the beat the Python's worker pass bounds its wait at and
+            // its `_reap_holds` rides. The core arms no deadline for a process it
+            // cannot read, so the beat is the actor's, beside the core's.
+            let beat_at = if draining { None } else { self.holder_beat_at };
+            let at = [core_at, reg_at, beat_at].into_iter().flatten().min();
             // The tokio wait to the armed instant, or a park where there is
             // none; the two `select` guards keep exactly one timer branch live.
             let remaining = at.map_or(Duration::MAX, |deadline| self.clock.until(deadline));
@@ -267,6 +276,13 @@ impl Actor {
                 Inbox::Timer => {
                     if draining {
                         break;
+                    }
+                    let now = self.clock.now();
+                    // The holder-pid beat (rules R2.3, R2.7): the pids the holds
+                    // carry are read again, and the one that is gone is reported.
+                    if self.holder_beat_at.is_some_and(|at| at <= now) {
+                        self.holder_beat_at = None;
+                        self.read_holders();
                     }
                     // The core's next deadline (design.md §4.1: "the actor's
                     // timer is the only clock").
@@ -354,6 +370,9 @@ impl Actor {
             self.run_effect(effect, now);
         }
         self.router.end_event(&self.core, owner);
+        // A hold that carries a pid is watched from now on (rules R2.3, R2.7),
+        // and one that lost its pid or was released stops the watch.
+        self.refresh_holder_beat(now);
     }
 
     /// Hand the HTTP layer the generation each replica's engine runs under,
@@ -524,7 +543,131 @@ impl Actor {
             }
             Effect::PersistRamNeeds => self.spawn_persist(),
             Effect::ReadRam => self.spawn_machine_read(now),
+            Effect::PidProbe { identity, deadline } => self.spawn_pid_probe(identity, deadline, now),
             Effect::Log { line } => tracing::warn!("router: {line}"),
+        }
+    }
+
+    /// `Effect::PidProbe`: read a holder's pid on a bounded blocking task and
+    /// report it as [`Event::PidLiveness`] (rule R2.2 step 6, R2.7). The reading
+    /// is the machine seam's ([`Hardware::pid_identity`], whose identity is the
+    /// pid plus the start time of `/proc/<pid>/stat` field 22), so a test runs
+    /// the whole path on a fake.
+    ///
+    /// A reading that cannot be had - no seam, an error, or the bound running
+    /// out - is the Python's unreadable pid: alive, so the reservation is left
+    /// alone (`_holder_alive`'s `OSError` arm, `serve/router.py` L147-152). A pid
+    /// the reader says is gone answers `alive: false`, which refuses the reserve
+    /// that parked on it and reaps every hold of that process (R2.7).
+    fn spawn_pid_probe(&mut self, identity: PidIdentity, deadline: Instant, now: Instant) {
+        let hardware = self.hardware.clone();
+        let tx = self.report_tx.clone();
+        let read = move || hardware.as_ref().and_then(|hw| hw.pid_identity(identity.pid).ok());
+        self.side_tasks.spawn(async move {
+            // The bound is the one the core armed with the effect; `saturating`
+            // keeps a deadline already past a zero wait, which answers at once
+            // rather than never.
+            let until = deadline.saturating_duration_since(now);
+            let reading = match timeout(until, tokio::task::spawn_blocking(read)).await {
+                Ok(Ok(reading)) => reading,
+                Ok(Err(_died)) => {
+                    tracing::error!("the pid probe's reading task died; the pid is taken as living");
+                    None
+                }
+                Err(_overrun) => {
+                    tracing::debug!("the pid probe for {} overran its bound", identity.pid);
+                    None
+                }
+            };
+            let (alive, confirmed) = match reading {
+                // The process is there: its start time confirms the identity.
+                Some(Some(read)) => (true, read),
+                // The reader says the pid is gone.
+                Some(None) => (false, identity),
+                // No seam, no reading, or no time left: the unreadable pid.
+                None => (true, identity),
+            };
+            let _ = tx.send(Event::PidLiveness {
+                identity: confirmed,
+                alive,
+            });
+        });
+    }
+
+    /// The holder-pid beat (rules R2.3, R2.7): read every pid a hold carries and
+    /// report the process that is gone - one the reader can no longer find, or
+    /// one whose start time moved, which is another process in the same pid
+    /// (M2). The report names the identity the hold was stamped with, so the reap
+    /// follows the process that died and not the one that moved in
+    /// (`holds::on_holder_exited`, R2.7).
+    ///
+    /// An unreadable pid is left alone, as `_holder_alive` leaves an `OSError`
+    /// alone, and a hold whose identity was never read (`start_time_ticks` 0)
+    /// matches any reading of its pid, as [`crate::holds::reap::identity_matches`]
+    /// reads it.
+    fn read_holders(&mut self) {
+        let recorded: Vec<PidIdentity> = self.core.holds.values().filter_map(|hold| hold.pid).collect();
+        if recorded.is_empty() {
+            return;
+        }
+        let hardware = self.hardware.clone();
+        let tx = self.report_tx.clone();
+        let read = move || {
+            let Some(hardware) = hardware.as_ref() else {
+                return Vec::new();
+            };
+            let mut gone = Vec::new();
+            for identity in recorded {
+                // `Ok(None)` is a pid the reader can no longer find: gone. `Err`
+                // is a reading that failed, which `_holder_alive` leaves alone
+                // (`serve/router.py` L147-152).
+                let found = match hardware.pid_identity(identity.pid) {
+                    Ok(found) => found,
+                    Err(why) => {
+                        tracing::debug!("the holder-pid beat could not read pid {}: {why}", identity.pid);
+                        continue;
+                    }
+                };
+                let Some(found) = found else {
+                    gone.push(identity);
+                    continue;
+                };
+                // A start time that moved is another process in the same pid: the
+                // one the hold stamped is gone too (M2). An identity that was
+                // never read (`start_time_ticks` 0) matches any start time, as
+                // `holds::reap::identity_matches` reads it.
+                if identity.start_time_ticks != 0 && found.start_time_ticks != identity.start_time_ticks {
+                    gone.push(identity);
+                }
+            }
+            gone
+        };
+        self.side_tasks.spawn(async move {
+            match timeout(PID_PROBE_WAIT, tokio::task::spawn_blocking(read)).await {
+                Ok(Ok(gone)) => {
+                    for identity in gone {
+                        let _ = tx.send(Event::HolderExited { identity });
+                    }
+                }
+                Ok(Err(_died)) => tracing::error!("the holder-pid beat's reading task died"),
+                Err(_overrun) => {
+                    tracing::debug!("the holder-pid beat overran its bound; the next one reads again");
+                }
+            }
+        });
+    }
+
+    /// Keep the holder-pid beat armed while any hold carries a pid (rules R2.3,
+    /// R2.7), and disarmed where none does: the beat is the actor's own deadline
+    /// beside the core's, armed at [`HOLDER_BEAT`] - the Python's `HOLD_BEAT_S`.
+    fn refresh_holder_beat(&mut self, now: Instant) {
+        let watching = self.core.holds.values().any(|hold| hold.pid.is_some());
+        if !watching {
+            self.holder_beat_at = None;
+            return;
+        }
+        if self.holder_beat_at.is_none() {
+            self.holder_beat_at = Some(now + HOLDER_BEAT);
         }
     }
 
@@ -1086,16 +1229,19 @@ impl ReplyRouter {
                     self.current.take()
                 } else {
                     let keyed: Option<TurnId> = self.by_hold.get(hold).copied();
-                    match keyed.and_then(|turn| {
+                    // No key - the hold names no waiting reserve, or the one it
+                    // named already answered - leaves the reply to no command at
+                    // all. It is dropped and logged (below), never handed to
+                    // `self.current`: that is another command's sender, and a
+                    // `Join` being handled would answer its own waiter with a
+                    // reserve's reply (the review's item c).
+                    keyed.and_then(|turn| {
                         let tx = self.by_turn.remove(&turn)?;
                         // The answered reserve keys nothing more: its holds
                         // and its sender leave the map with it.
                         self.by_hold.retain(|_, mapped| *mapped != turn);
                         Some(tx)
-                    }) {
-                        Some(tx) => Some(tx),
-                        None => self.current.take(),
-                    }
+                    })
                 }
             }
             // These variants carry no request id (reported, task 12a): each

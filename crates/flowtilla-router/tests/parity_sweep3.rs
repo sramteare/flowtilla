@@ -80,6 +80,7 @@ fn chat(driver: &mut Driver, model: ModelId) -> Vec<Effect> {
             | Effect::Kill { .. }
             | Effect::PersistRamNeeds
             | Effect::ReadRam
+            | Effect::PidProbe { .. }
             | Effect::Log { .. } => None,
         })
         .expect("the join opened a load");
@@ -105,6 +106,7 @@ fn logged(effects: &[Effect], needle: &str) -> Vec<String> {
             | Effect::Kill { .. }
             | Effect::PersistRamNeeds
             | Effect::ReadRam
+            | Effect::PidProbe { .. }
             | Effect::Log { .. } => None,
         })
         .collect()

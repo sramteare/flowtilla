@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+use flowtilla_router::actor::{ReplyWaiter, RouterError};
 use flowtilla_router::core::state::{Config, Core, Model, Placement, Replica};
 use flowtilla_router::core::types::{
     Card, CardRow, Cards, Effect, Event, Generation, HoldId, ModelId, Need, OpId, OpKind, OpResult, Outcome,
@@ -81,12 +82,13 @@ pub fn cards(list: &[Card]) -> Cards {
 }
 
 /// A model resident on `cards` with one engine (T12): what a finished load
-/// leaves behind, so a reserve can be booked beside it.
-pub fn resident(driver: &mut Driver, name: &str, cards: Cards) -> (ModelId, ReplicaId) {
-    let model = driver.core().next_model();
-    let replica = driver.core().next_replica();
-    let generation = driver.core().next_generation();
-    driver.core_mut().replicas.insert(
+/// leaves behind, so a reserve can be booked beside it - or, on the same cards,
+/// so a hold booked there waits for it instead of draining (R2.3).
+pub fn resident(core: &mut Core, name: &str, cards: Cards) -> (ModelId, ReplicaId) {
+    let model = core.next_model();
+    let replica = core.next_replica();
+    let generation = core.next_generation();
+    core.replicas.insert(
         replica,
         Replica {
             model,
@@ -103,12 +105,10 @@ pub fn resident(driver: &mut Driver, name: &str, cards: Cards) -> (ModelId, Repl
             cards,
         },
     );
-    driver
-        .core_mut()
-        .models
+    core.models
         .insert(model, Model::new(name.to_string(), vec![replica], Vec::new()));
-    driver.core_mut().residents.push(model);
-    driver.core_mut().current = Some(model);
+    core.residents.push(model);
+    core.current = Some(model);
     (model, replica)
 }
 
@@ -230,9 +230,27 @@ pub fn cards_view(driver: &mut Driver) -> Vec<CardRow> {
             | Effect::Kill { .. }
             | Effect::PersistRamNeeds
             | Effect::ReadRam
+            | Effect::PidProbe { .. }
             | Effect::Log { .. } => None,
         })
         .expect("the GET answers its rows")
+}
+
+/// The `Reply::Reserved`s an effect list carries, in order (R2.5).
+pub fn reserved(effects: &[Effect]) -> Vec<(HoldId, ReserveAnswer)> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Reply(Reply::Reserved { hold, answer }) => Some((*hold, answer.clone())),
+            Effect::Reply(_)
+            | Effect::StartOp { .. }
+            | Effect::Kill { .. }
+            | Effect::PersistRamNeeds
+            | Effect::ReadRam
+            | Effect::PidProbe { .. }
+            | Effect::Log { .. } => None,
+        })
+        .collect()
 }
 
 /// The request ended and the engine released it (T11): the running turn goes.
@@ -248,22 +266,6 @@ pub fn end_turn(driver: &mut Driver, turn: TurnId) {
     });
 }
 
-/// The `Reply::Reserved`s an effect list carries, in order (R2.5).
-pub fn reserved(effects: &[Effect]) -> Vec<(HoldId, ReserveAnswer)> {
-    effects
-        .iter()
-        .filter_map(|effect| match effect {
-            Effect::Reply(Reply::Reserved { hold, answer }) => Some((*hold, answer.clone())),
-            Effect::Reply(_)
-            | Effect::StartOp { .. }
-            | Effect::Kill { .. }
-            | Effect::PersistRamNeeds
-            | Effect::ReadRam
-            | Effect::Log { .. } => None,
-        })
-        .collect()
-}
-
 /// The engine operations an effect list starts, in order (nothing was drained
 /// when it is empty): the Python's `("start", name)` / `("end", name)` events,
 /// which is what its `order()` and `events` read.
@@ -275,7 +277,12 @@ pub fn started_ops(effects: &[Effect]) -> Vec<(ReplicaId, OpKind)> {
 fn started_op(effect: &Effect) -> Option<(ReplicaId, OpKind)> {
     match effect {
         Effect::StartOp { replica, kind, .. } => Some((*replica, *kind)),
-        Effect::Reply(_) | Effect::Kill { .. } | Effect::PersistRamNeeds | Effect::ReadRam | Effect::Log { .. } => None,
+        Effect::Reply(_)
+        | Effect::Kill { .. }
+        | Effect::PersistRamNeeds
+        | Effect::ReadRam
+        | Effect::PidProbe { .. }
+        | Effect::Log { .. } => None,
     }
 }
 
@@ -293,9 +300,12 @@ pub fn logs(effects: &[Effect]) -> String {
 fn log_line(effect: &Effect) -> Option<&str> {
     match effect {
         Effect::Log { line } => Some(line),
-        Effect::Reply(_) | Effect::StartOp { .. } | Effect::Kill { .. } | Effect::PersistRamNeeds | Effect::ReadRam => {
-            None
-        }
+        Effect::Reply(_)
+        | Effect::StartOp { .. }
+        | Effect::Kill { .. }
+        | Effect::PersistRamNeeds
+        | Effect::ReadRam
+        | Effect::PidProbe { .. } => None,
     }
 }
 
@@ -335,7 +345,7 @@ pub const WINDOW: Duration = flowtilla_router::bounds::HOLD_ANSWER_S;
 /// resident (T12): what a finished load leaves behind, on the pid the test
 /// names to the actor.
 pub fn resident_with_pid(driver: &mut Driver, name: &str, pid: u32) -> (ModelId, ReplicaId) {
-    let (model, replica) = resident(driver, name, None);
+    let (model, replica) = resident(driver.core_mut(), name, None);
     if let Some(entry) = driver.core_mut().replicas.get_mut(&replica) {
         if let ReplicaState::Resident { pid: standing, .. } = &mut entry.state {
             *standing = Some(pid);
@@ -374,6 +384,7 @@ pub fn started_op_of(effects: &[Effect], kind: OpKind) -> Option<OpId> {
         | Effect::Kill { .. }
         | Effect::PersistRamNeeds
         | Effect::ReadRam
+        | Effect::PidProbe { .. }
         | Effect::Log { .. } => None,
     })
 }
@@ -387,39 +398,41 @@ pub fn unload_result(effects: &[Effect]) -> Option<OpResult> {
         | Effect::Kill { .. }
         | Effect::PersistRamNeeds
         | Effect::ReadRam
+        | Effect::PidProbe { .. }
         | Effect::Log { .. } => None,
     })
 }
 
-/// The turns the effects granted, in order (T10).
-pub fn granted(effects: &[Effect]) -> Vec<TurnId> {
-    effects
-        .iter()
-        .filter_map(|effect| match effect {
-            Effect::Reply(Reply::Granted { turn, .. }) => Some(*turn),
+/// The turns an effect list carries, as (turn, the failure's outcome when it
+/// failed) (T10, F4): one walk, the two reads below share.
+fn turns(effects: &[Effect]) -> Vec<(TurnId, Option<Outcome>)> {
+    let mut found = Vec::new();
+    for effect in effects {
+        match effect {
+            Effect::Reply(Reply::Granted { turn, .. }) => found.push((*turn, None)),
+            Effect::Reply(Reply::Failed { turn, error }) => found.push((*turn, Some(error.clone()))),
             Effect::Reply(_)
             | Effect::StartOp { .. }
             | Effect::Kill { .. }
             | Effect::PersistRamNeeds
             | Effect::ReadRam
-            | Effect::Log { .. } => None,
-        })
-        .collect()
+            | Effect::PidProbe { .. }
+            | Effect::Log { .. } => {}
+        }
+    }
+    found
+}
+
+/// The turns the effects granted, in order (T10).
+pub fn granted(effects: &[Effect]) -> Vec<TurnId> {
+    turns(effects).into_iter().map(|(turn, _)| turn).collect()
 }
 
 /// The turns the effects failed, as (turn, error), in order (T10, F4).
 pub fn failed_turns(effects: &[Effect]) -> Vec<(TurnId, Outcome)> {
-    effects
-        .iter()
-        .filter_map(|effect| match effect {
-            Effect::Reply(Reply::Failed { turn, error }) => Some((*turn, error.clone())),
-            Effect::Reply(_)
-            | Effect::StartOp { .. }
-            | Effect::Kill { .. }
-            | Effect::PersistRamNeeds
-            | Effect::ReadRam
-            | Effect::Log { .. } => None,
-        })
+    turns(effects)
+        .into_iter()
+        .filter_map(|(turn, error)| error.map(|error| (turn, error)))
         .collect()
 }
 
@@ -453,6 +466,7 @@ pub fn killed(effects: &[Effect]) -> Vec<u32> {
             | Effect::StartOp { .. }
             | Effect::PersistRamNeeds
             | Effect::ReadRam
+            | Effect::PidProbe { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -474,4 +488,34 @@ pub fn unload_of(model: ModelId) -> Unload {
         idle_for: None,
         started_at: None,
     }
+}
+
+// ------------------------------------------------ the actor fixtures (12a) ----
+//
+// The three actor test binaries (`actor.rs`, `actor_supervision.rs`,
+// `actor_pid.rs`) drive the router through a `RouterHandle` on tokio's paused
+// clock and read the answers off reply waiters. They stood the same two helpers
+// up separately; they live here so the watchdog and the passes are one.
+
+/// How long [`settle`] waits before calling a routed reply lost. On the paused
+/// clock an answer that comes arrives on the actor's next scheduling pass, and a
+/// timer-driven one after the clock auto-advances, both far inside this; a reply
+/// the actor never routes leaves nothing to wake the waiter, so the paused clock
+/// runs straight to this watchdog and the test fails on `Elapsed` rather than
+/// hanging.
+pub const ANSWER_WAIT: Duration = Duration::from_secs(60);
+
+/// Drive the runtime a few scheduling passes so every command already in a
+/// channel and every spawned effect task runs to its parked state.
+pub async fn drive() {
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Await a reply waiter, failing (not hanging) if the actor never answers it.
+pub async fn settle(waiter: ReplyWaiter) -> Result<Reply, RouterError> {
+    tokio::time::timeout(ANSWER_WAIT, waiter)
+        .await
+        .unwrap_or_else(|_| panic!("the actor never answered the waiter"))
 }

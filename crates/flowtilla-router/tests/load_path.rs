@@ -107,6 +107,7 @@ fn replies(effects: &[Effect]) -> Vec<Reply> {
             | Effect::StartOp { .. }
             | Effect::PersistRamNeeds
             | Effect::ReadRam
+            | Effect::PidProbe { .. }
             | Effect::Log { .. } => None,
         })
         .collect()
@@ -626,6 +627,7 @@ fn logged(effects: &[Effect], needle: &str) -> Vec<String> {
             | Effect::Kill { .. }
             | Effect::PersistRamNeeds
             | Effect::ReadRam
+            | Effect::PidProbe { .. }
             | Effect::Log { .. } => None,
         })
         .collect()

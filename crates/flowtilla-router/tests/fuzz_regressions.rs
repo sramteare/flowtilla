@@ -150,7 +150,7 @@ fn a_reserve_refused_for_its_dead_pid_reaps_nothing_it_only_stamped() {
 #[test]
 fn a_swap_does_not_open_on_a_head_whose_only_engine_cannot_load() {
     let mut driver = Driver::new(Config::default());
-    let (_old, _) = resident(&mut driver, "m0", common::cards(&[0]));
+    let (_old, _) = resident(driver.core_mut(), "m0", common::cards(&[0]));
     let (head, replica, _) = placed(&mut driver, "m1", &[&[0]]);
     driver
         .core_mut()

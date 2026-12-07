@@ -971,6 +971,27 @@ pub enum Effect {
     /// Read the machine's RAM again and decide once more: the room-making loop
     /// re-reads after every evict (R4.6 step 4, M2).
     ReadRam,
+    /// Read a holder's pid liveness and start time (R2.2 step 6, R2.3, R2.7).
+    ///
+    /// A reserve that named a pid books and parks: the Core is pure and has no
+    /// reader of its own, so the reading is an effect the actor runs through the
+    /// machine seam ([`flowtilla_hw::hardware::Hardware::pid_identity`], whose
+    /// identity is the pid plus `/proc/<pid>/stat` field 22) and answers as
+    /// [`Event::PidLiveness`]. An answer that never comes is read as the Python
+    /// reads an unreadable pid - alive, leaving the reservation alone
+    /// (`_holder_alive`'s `OSError` arm, `serve/router.py` L147-152).
+    ///
+    /// Python: `_holder_alive` (`serve/router.py` L147-152), called by the
+    /// reserve under its lock at step 6 (L980-981) and by `_reap_holds`
+    /// (L1158-1169) for every hold with a pid.
+    PidProbe {
+        /// The process to read, as the core holds it: `start_time_ticks` 0 is
+        /// the "none" of an identity, which the reading fills in.
+        identity: PidIdentity,
+        /// When the reading is due; past it the actor answers as above and the
+        /// probe is over (`PID_PROBE_WAIT`, M6).
+        deadline: Instant,
+    },
     /// A line for the server log (F2, F5, R2.4, R3.2).
     Log {
         /// The line.

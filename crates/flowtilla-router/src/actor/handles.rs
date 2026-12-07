@@ -106,6 +106,9 @@ impl Router {
             reg_rx,
             startup_tx: startup.as_ref().map(|(tx, _rx)| tx.clone()),
             reg_waiting: BTreeMap::new(),
+            // No hold carries a pid yet, so the holder-pid beat is not armed
+            // (rules R2.3, R2.7): the first reserve that names one arms it.
+            holder_beat_at: None,
         };
         tokio::spawn(actor.run());
         RouterHandle {
