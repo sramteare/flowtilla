@@ -685,6 +685,28 @@ fn a_parked_model_on_a_held_card_is_dropped_and_not_woken() {
     );
 }
 
+/// Python: tests/test_parking.py::Setting (R3.1): the books' budget is the
+/// `Config`'s from the start. `self.router.cache.budget_mib = N` is
+/// `Config::cache_mib`, so a core built with a budget carries it on its books
+/// before anything parks, and one built without carries 0 - off (M-C2 item 4:
+/// `Core::new` sets the figure and `park::budget` no longer syncs it at every
+/// entry).
+#[test]
+fn the_books_start_at_the_configured_budget() {
+    let driver = Driver::new(Config {
+        cache_mib: 9 * 1024,
+        ..Config::default()
+    });
+    assert_eq!(
+        driver.core().cache.budget_mib,
+        9 * 1024,
+        "the books carry the config's figure from the start"
+    );
+    assert!(driver.core().cache.entries.is_empty(), "and nothing is parked");
+    let off = Driver::new(Config::default());
+    assert_eq!(off.core().cache.budget_mib, 0, "0 is off (R3.1)");
+}
+
 // ---------------------------------------------------------------- Off ----
 
 /// Python: tests/test_parking.py::Off::test_without_a_cache_a_swap_ends_the_engine_and_the_rows_say_nothing_of_parking

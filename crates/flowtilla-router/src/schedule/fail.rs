@@ -95,7 +95,7 @@ pub(crate) fn load_failure(name: &str, error: &Outcome) -> Outcome {
 
 /// The name a load failure is told in: the model's own, or its id where it is a
 /// hold's stand-in and so is not in `Core::models` (R2.1).
-fn name_of(core: &Core, model: ModelId) -> String {
+pub(crate) fn name_of(core: &Core, model: ModelId) -> String {
     core.models
         .get(&model)
         .map_or_else(|| model.0.to_string(), |entry| entry.name.clone())
@@ -141,13 +141,10 @@ pub(crate) fn fail_head(core: &mut Core, head: ModelId, error: &Outcome, effects
         }
     }
     let failure = load_failure(&name_of(core, head), error);
-    // The start of a model that had never been resident is its boot load, and the
-    // error it failed with is kept for the requests that waited for that start
-    // (Python's `Service.boot_error`, `serve/service.py` L456-457). It is popped
-    // when a start of that model ends well, as `errors` is (F3).
-    if !core.residents.contains(&head) {
-        core.boot_error.insert(head, failure.clone());
-    }
+    // No boot error here: `Service.boot_error` is `ensure_loaded`'s alone
+    // (`serve/service.py` L456-457), and a worker head - a swap's target, a
+    // preload's (F8) - is not an `ensure_loaded`. The F9 path (`/v1/load`) is the
+    // one that keeps one, in `schedule::on_op_done`'s failed-load arm.
     effects.extend(fail_batch(core, head, &failure));
 }
 

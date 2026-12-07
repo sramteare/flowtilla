@@ -451,10 +451,12 @@ pub(crate) fn restart_load(
 
 /// A `Load` op's answer (S1 step 7's end).
 ///
-/// R4.3: a weights load that ended measured its RAM, or could not. R1.6: the
-/// round-robin moves past the placement a SUCCESSFUL load used, and a failed
-/// load, a pick or a read never moves it. R1.9: the load's success ends the pick.
-/// T13 step 9: a load that ended well finishes the swap.
+/// R4.3: a weights load that ended measured its RAM, or could not. R1.9: the
+/// load's success ends the pick. T13 step 9: a load that ended well finishes the
+/// swap, and it is there - [`finish_swap`], once the whole model has loaded and
+/// not per replica answer (P1) - that R1.6 moves the round-robin past the
+/// placement a SUCCESSFUL load used; a failed load, a pick or a read never moves
+/// it.
 ///
 /// A load answers [`OpResult::Loaded`] or an error and nothing else: the other
 /// variants are the answers of the kinds `park` and `sleep` own, and one of them
@@ -484,7 +486,6 @@ pub(crate) fn load_answered(
                     entry.last_request_at = Some(now);
                 }
             }
-            choice::round_up(core, model);
             choice::end_choice(core, model);
             // F3 (`serve/router.py` L1410): the load succeeded, so the failure it
             // carried is gone - the row says "loaded" again - and so is the boot
@@ -550,6 +551,12 @@ fn finish_swap(core: &mut Core, op: OpId, replica: ReplicaId, model: ModelId, no
             return;
         }
     }
+    // R1.6 (`_round_up`, T13 step 9): the pointer moves once per **model load**,
+    // past the placement the model loaded on - not once per replica answer. A
+    // pool's replicas load through one swap (S1 step 7), so the move belongs here,
+    // where the model's load has ended well; a replica that loaded and a model
+    // whose load then failed move it nothing (R1.6: only a successful load does).
+    choice::round_up(core, model);
     settle_resident(core, model);
 }
 

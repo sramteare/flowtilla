@@ -59,7 +59,20 @@ driver = ["core"]
 # setter of a hold's state (`holds::hold_to`), which F1's failed hold, F5's failed
 # head and F11's shutdown all go through. Neither reaches back into `schedule`, so
 # the graph stays a tree.
-schedule = ["core", "bounds", "choice", "holds", "park", "schedule"]
+# Task M-C2 item 1 added one edge to the root: `placements` for the F7
+# failed-load cleanup a failed `Load` op's F1 path owes it
+# (`placements::on_failed_load` - the placement the load tried ends, the pick
+# goes, `active` clears). `placements` reaches the core, the bounds, `choice`
+# and `park` and never back into `schedule`, so the graph stays a tree.
+schedule = [
+  "core",
+  "bounds",
+  "choice",
+  "holds",
+  "park",
+  "placements",
+  "schedule",
+]
 "schedule::grant" = ["core", "schedule::coresident", "schedule::pool"]
 # Task 5d's pools (rules P1, P2, P3): the replica choice and its books, the
 # per-replica lists the swap's phases and the unload walk read. A leaf over the

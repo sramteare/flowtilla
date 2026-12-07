@@ -32,13 +32,16 @@
 //!
 //! ## Adapted where the Core has no counterpart yet
 //!
-//! - The unload transaction (F10) is `schedule::on_unload`, a stub owned by
-//!   tasks 5a and 5d: where a test needs an unloaded model it emulates the
-//!   state effect (the books move, the pick ends, the placement clears) and the
-//!   `adapted:` line says so.
-//! - The failure transaction (F1) is task 5e: after a failed load the port
-//!   calls `placements::on_failed_load` (the placement half of the Python's
-//!   cleanup) and then moves the failed batch's books by hand.
+//! - The unload transaction (F10) is `schedule::on_unload` and is driven for real
+//!   (`Event::Unload` and the engine's `OpDone`): where a test needs an unloaded
+//!   model it sends the command and answers the ending it opens. The one half
+//!   still moved by hand is the single-model router's - F10 answers it by calling
+//!   `svc.unload(idle_for)` directly, which leaves the model its only resident,
+//!   and no `Config` flag tells the two routers apart.
+//! - The failure transaction (F1) is driven for real too: a failed load's
+//!   `OpDone` is the one event that runs F7's placement cleanup
+//!   (`placements::on_failed_load`) and F1's batch failure, so the port sends it
+//!   and reads the effects it answers with.
 //! - `/v1/load` answers through the load op the handler runs; the 200 is the
 //!   handler's (tasks 12b/HTTP), so the port asserts no refusal and the
 //!   placement line and the started load. A resident that has not loaded is
@@ -68,7 +71,7 @@ use flowtilla_router::choice::{self, Reason};
 use flowtilla_router::core::state::{Config, Model, Placement, Replica};
 use flowtilla_router::core::types::{
     Card, Effect, Event, Generation, Load, ModelId, Need, OpId, OpKind, OpResult, Outcome, PlacementId, ReplicaId,
-    ReplicaState, Reply, TurnId, TurnState,
+    ReplicaState, Reply, TurnId, TurnState, Unload,
 };
 use flowtilla_router::driver::Driver;
 use flowtilla_router::placements;
@@ -379,26 +382,19 @@ fn request_ended(driver: &mut Driver, turn: TurnId) {
     });
 }
 
-/// The books `Router.unload` leaves of a resident it ended (F10): the engine is
-/// down, the model is out of the residents and `current` is the last one left,
-/// and always the pick goes and the placement clears.
-///
-/// adapted: `schedule::on_unload` is the stub of tasks 5a and 5d, so the port
-/// moves the books the finished unload moves and says nothing about the answer
-/// ("unloaded" / "not loaded") the Python's POST reads.
-fn emulate_unload(driver: &mut Driver, model: ModelId) {
-    let replica = engine(driver, model);
-    {
-        let core = driver.core_mut();
-        if let Some(entry) = core.replicas.get_mut(&replica) {
-            entry.state = ReplicaState::Cold;
-        }
-        core.residents.retain(|kept| *kept != model);
-        core.current = core.residents.last().copied();
-        if let Some(entry) = core.models.get_mut(&model) {
-            entry.active = None;
-        }
-        choice::end_choice(core, model);
+/// The unload transaction driven for real (rules F10, P3): `Event::Unload` claims
+/// the model, ends its pick and opens an ending per replica, and the engine's
+/// answer is the `OpDone` that ends it - the model leaves `residents`, `current`
+/// is the last one left and the claim goes with it.
+fn unload(driver: &mut Driver, model: ModelId) {
+    driver.step(Event::Unload(Unload {
+        model,
+        replica: None,
+        idle_for: None,
+        started_at: None,
+    }));
+    for (op, _) in started_ops(driver) {
+        driver.complete_op(op, Ok(OpResult::Done));
     }
     driver.assert_invariants();
 }
@@ -407,7 +403,13 @@ fn emulate_unload(driver: &mut Driver, model: ModelId) {
 /// path calls `Service.unload` directly, which clears `active` only - the model
 /// stays its only resident).
 ///
-/// adapted: the same stub as [`emulate_unload`] holds.
+/// adapted: still moved by hand. [`unload`] drives `Event::Unload`, and
+/// `schedule::on_unload` is the co-resident router's: it removes the model from
+/// `residents` when its last engine is down, where the Python's
+/// `Router.unload` answers a single-model router by calling `svc.unload(idle_for)`
+/// and leaving the model its only resident (`serve/router.py` L837-847). Nothing
+/// in `Config` tells the two routers apart - there is no `multi` flag - so the
+/// single-model half of F10 has no Core path to drive yet.
 fn emulate_single_unload(driver: &mut Driver, model: ModelId) {
     let replica = engine(driver, model);
     {
@@ -423,35 +425,55 @@ fn emulate_single_unload(driver: &mut Driver, model: ModelId) {
     driver.assert_invariants();
 }
 
-/// The placement half of a failed load's cleanup (`Router.load`'s except path
-/// through `Service.unload`: a failed load ends the placement it tried, F7),
-/// followed by the half the failure transaction (F1, task 5e) still owes: the
-/// swap record goes and the refused batch's turns are spent.
+/// A failed load's whole transaction at the Core (rules F1 and F7): the
+/// `OpDone` that fails the load. It is the one event `schedule`'s failure path
+/// runs, and everything the Python's `Router.load` except path does rides it -
+/// F7's placement cleanup (`placements::on_failed_load`: the engine and the
+/// encoder the start brought up are ended, the model stands on no placement any
+/// more and its pick goes) and F1's batch failure.
 ///
-/// adapted: F1 lands with task 5e; `schedule` will call `on_failed_load` on the
-/// failed load's answer, and until then the port calls it and moves the batch's
-/// books by hand.
-fn emulate_failed(driver: &mut Driver, model: ModelId) -> Vec<Effect> {
-    let now = driver.now();
-    let effects = placements::on_failed_load(driver.core_mut(), model, now);
-    {
-        let core = driver.core_mut();
-        core.swap = None;
-        let turns: Vec<TurnId> = core
-            .queue
-            .iter()
-            .filter(|turn| core.turns.get(*turn).is_some_and(|entry| entry.model == model))
-            .copied()
-            .collect();
-        for turn in turns {
-            core.queue.retain(|kept| *kept != turn);
-            if let Some(entry) = core.turns.get_mut(&turn) {
-                entry.state = TurnState::Failed;
-            }
-        }
+/// A start whose spawn booked a process takes its restart try first
+/// (`RESTART_TRIES`, `ProcessEngine.restart`), so the failure that reaches F1 is
+/// the last one; both steps' effects are returned, in order.
+fn fail_load(driver: &mut Driver, op: OpId, error: Outcome) -> Vec<Effect> {
+    let mark = driver.mark();
+    let mut effects = driver.complete_op(op, Err(error.clone()));
+    if let Some(retry) = last_load(driver.effects_since(mark)) {
+        effects.extend(driver.complete_op(retry, Err(error)));
     }
     driver.assert_invariants();
     effects
+}
+
+/// The `Load` op a step's effects started, the last of them (design.md §4.1).
+fn last_load(effects: &[Effect]) -> Option<OpId> {
+    effects.iter().rev().find_map(|effect| match effect {
+        Effect::StartOp {
+            op, kind: OpKind::Load, ..
+        } => Some(*op),
+        Effect::StartOp { .. }
+        | Effect::Reply(_)
+        | Effect::Kill { .. }
+        | Effect::PersistRamNeeds
+        | Effect::ReadRam
+        | Effect::Log { .. } => None,
+    })
+}
+
+/// The pids the core asked the actor to end, in order (design.md §4.1: "only the
+/// actor kills").
+fn kills(effects: &[Effect]) -> Vec<u32> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Kill { pid } => Some(*pid),
+            Effect::StartOp { .. }
+            | Effect::Reply(_)
+            | Effect::PersistRamNeeds
+            | Effect::ReadRam
+            | Effect::Log { .. } => None,
+        })
+        .collect()
 }
 
 /// True where two models clash on a card (the Python's `no_two_residents_
@@ -484,8 +506,8 @@ fn a_placement_is_not_lost_when_another_one_loads() {
     chat(&mut driver, t.a);
     chat(&mut driver, t.c); // card 1 alone, beside A
     assert_eq!(driver.core().models[&t.c].active, Some(t.c_placements[1]));
-    emulate_unload(&mut driver, t.c);
-    emulate_unload(&mut driver, t.a);
+    unload(&mut driver, t.c);
+    unload(&mut driver, t.a);
     chat(&mut driver, t.c); // both cards free: the split again
     assert_eq!(driver.core().models[&t.c].active, Some(t.c_placements[0]));
     // the split's engine started exactly once: the split is said once (and two
@@ -519,16 +541,16 @@ fn a_failed_load_ends_the_placement_it_tried() {
         generation,
         pids: vec![MAIN_PID],
     });
-    driver.complete_op(
+    let effects = fail_load(
+        &mut driver,
         op,
-        Err(Outcome::EngineDied {
+        Outcome::EngineDied {
             message: "up then boom".into(),
-        }),
+        },
     );
-    let effects = emulate_failed(&mut driver, t.c);
     // the engine it raised on is ended, not left running (the Python asserts
     // the ("end", ...) event and `up == False`), and nothing is placed.
-    assert_eq!(effects, vec![Effect::Kill { pid: MAIN_PID }]);
+    assert_eq!(kills(&effects), vec![MAIN_PID]);
     assert_eq!(driver.core().replicas[&engine(&driver, t.c)].state, ReplicaState::Cold);
     assert_eq!(driver.core().models[&t.c].active, None);
     assert!(matches!(driver.core().turns[&turn].state, TurnState::Failed));
@@ -614,10 +636,10 @@ fn unload_ends_the_active_placement() {
     chat(&mut driver, t.a);
     chat(&mut driver, t.c); // C loads card 1 alone beside A
     assert_eq!(driver.core().models[&t.c].active, Some(t.c_placements[1]));
-    // adapted: the unload transaction (F10) is tasks 5a and 5d's; what 8a owns
-    // is that the placement ends with the engine - the C-on-0-1 placement was
-    // never the active one and stays untouched either way.
-    emulate_unload(&mut driver, t.c);
+    // The unload transaction (F10) is `schedule::on_unload`, driven for real;
+    // what 8a owns is that the placement ends with the engine - the C-on-0-1
+    // placement was never the active one and stays untouched either way.
+    unload(&mut driver, t.c);
     assert_eq!(driver.core().models[&t.c].active, None);
     assert_eq!(driver.core().residents, vec![t.a]); // A still answers
     assert_eq!(driver.core().current, Some(t.a));
@@ -631,9 +653,9 @@ fn a_failed_load_leaves_no_active_placement() {
     driver.join(t.c);
     let (op, _) = started_ops(&driver).first().copied().expect("the load is open");
     // the engine fails before it is ready: no Spawned, nothing is running.
-    driver.complete_op(op, Err(Outcome::EngineDied { message: "boom".into() }));
-    let effects = emulate_failed(&mut driver, t.c);
-    assert_eq!(effects, Vec::new()); // nothing came up, so nothing must be ended
+    let effects = fail_load(&mut driver, op, Outcome::EngineDied { message: "boom".into() });
+    // nothing came up, so nothing must be ended
+    assert!(kills(&effects).is_empty(), "{effects:?}");
     assert_eq!(driver.core().replicas[&engine(&driver, t.c)].state, ReplicaState::Cold);
     assert_eq!(driver.core().models[&t.c].active, None);
     assert!(!driver.core().residents.contains(&t.c)); // not loaded, not resident
@@ -700,9 +722,9 @@ fn a_dead_placed_model_does_not_load_over_a_resident_one() {
     assert_no_shared_card(&driver);
     // C's engine died unobserved: the chat left it Resident with no pid seen,
     // which is exactly `up = False` to a router that was not told. Its
-    // `Router.unload` answers "not loaded" (tasks 5a and 5d): adapted to the
-    // books that answer leaves - nothing is placed there any more.
-    emulate_unload(&mut driver, t.c);
+    // `Router.unload` answers "not loaded" and ends the placement with the
+    // engine (F10's `Service.unload`), which is what `unload` drives.
+    unload(&mut driver, t.c);
     assert_eq!(driver.core().models[&t.c].active, None);
     chat(&mut driver, t.b); // B takes card 1
     assert_no_shared_card(&driver);
@@ -719,8 +741,9 @@ fn a_dead_placed_model_is_not_ended_for_nothing() {
     let (mut driver, t) = table();
     chat(&mut driver, t.c); // C split over both cards
                             // its engine died unobserved (a resident with no observed pid) and
-                            // `Router.unload` answered "not loaded" (adapted: tasks 5a and 5d).
-    emulate_unload(&mut driver, t.c);
+                            // `Router.unload` answered "not loaded", ending the placement with
+                            // the engine (F10's `Service.unload`).
+    unload(&mut driver, t.c);
     chat(&mut driver, t.a); // A takes card 0: nothing is ended for it
     assert_eq!(ends(&driver, t.a), 0);
     chat(&mut driver, t.c); // C comes back on the card that is free
@@ -952,17 +975,9 @@ fn a_failed_load_ends_the_placements_encoder_too() {
         generation,
         pids: vec![MAIN_PID, SIDECAR_PID],
     });
-    driver.complete_op(op, Err(Outcome::EngineDied { message: "boom".into() }));
-    let effects = emulate_failed(&mut driver, t.d);
-    let killed: Vec<u32> = effects
-        .iter()
-        .filter_map(|effect| {
-            let Effect::Kill { pid } = effect else { return None };
-            Some(*pid)
-        })
-        .collect();
+    let effects = fail_load(&mut driver, op, Outcome::EngineDied { message: "boom".into() });
     // the engine it raised on and the encoder that started before it, both.
-    assert_eq!(killed, vec![MAIN_PID, SIDECAR_PID]);
+    assert_eq!(kills(&effects), vec![MAIN_PID, SIDECAR_PID]);
     assert_eq!(driver.core().models[&t.d].active, None);
     assert_eq!(driver.core().replicas[&engine(&driver, t.d)].state, ReplicaState::Cold);
     driver.assert_invariants();
@@ -976,10 +991,11 @@ fn unload_of_a_dead_placement_ends_its_encoder() {
                                                               // adapted: the Core models the sidecar as a pid of the engine's process
                                                               // tree (R1.2): the tree is the router's own while it is on the books, and
                                                               // an engine that died unobserved (`pid: None`) leaves its sidecar there.
-                                                              // `Router.unload` answers "not loaded" (tasks 5a and 5d) and ends the
-                                                              // encoder with the placement: at the Core the tree leaves the router's
-                                                              // books, and the port pins that and that a plain model then loads on the
-                                                              // card the encoder was on.
+                                                              // `Router.unload` answers "not loaded" and ends the
+                                                              // encoder with the placement (F10's `Service.unload`):
+                                                              // at the Core the tree leaves the router's books, and
+                                                              // the port pins that and that a plain model then loads
+                                                              // on the card the encoder was on.
     let replica = engine(&driver, t.d);
     let generation = resident_generation(&driver, t.d);
     driver.core_mut().replicas.get_mut(&replica).expect("the engine").state = ReplicaState::Resident {
@@ -989,7 +1005,7 @@ fn unload_of_a_dead_placement_ends_its_encoder() {
         draining: None,
         drain_deadline: None,
     };
-    emulate_unload(&mut driver, t.d);
+    unload(&mut driver, t.d);
     driver.core_mut().pids.remove(&replica); // the encoder ended with the unload
     assert!(!driver.core().pids.contains_key(&replica));
     pin(&mut driver, t.b, &[3]); // a model on the card the encoder was on
