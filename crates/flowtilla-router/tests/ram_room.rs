@@ -1439,7 +1439,10 @@ fn a_swap_credits_the_ram_its_parked_target_s_wake_will_free() {
 /// R4.6 step 5's refusal: the swap of a pool whose weights replica cannot fit ends
 /// before the pool's wake ran, so the replica S1 step 2 claimed for that wake is
 /// not left claimed and bookless - it goes back to the cache asleep, the way
-/// `schedule::swap::ended_old` hands back on any other failed op of the swap.
+/// `schedule::swap::ended_old` hands back on any other failed op of the swap -
+/// holding what it held: the claim took its book and its figure out of the cache
+/// at S1 step 2, and the figure the swap took at its opening is the swap's own
+/// record (`Swap::waking`, task M-C3), which is what the book comes back with.
 #[test]
 fn a_refused_pool_load_returns_its_claimed_wake_to_the_cache() {
     let mut rig = Rig::new(100_000, 3072, &["A", "E"]);
@@ -1484,16 +1487,18 @@ fn a_refused_pool_load_returns_its_claimed_wake_to_the_cache() {
 
     // S1's exception path, the parked half: the claimed wake is parked again and
     // its book is back, so the next turn wakes it instead of finding a replica
-    // claimed with nothing in the books for it.
+    // claimed with nothing in the books for it - and the book carries the figure
+    // the parked copy held when the claim took it out of the books, not 0.
     assert!(
-        matches!(rig.state_of(second), ReplicaState::Parked { .. }),
-        "the claimed wake is parked again: {:?}",
+        matches!(rig.state_of(second), ReplicaState::Parked { held_mib: 3_000, .. }),
+        "the claimed wake is parked again holding what it held: {:?}",
         rig.state_of(second)
     );
-    assert!(
-        rig.driver.core().cache.contains(&second),
-        "and its book is back in the cache: {:?}",
-        rig.driver.core().cache.keys()
+    assert_eq!(
+        rig.driver.core().cache.held_mib(&second),
+        Some(3_000),
+        "and its book is back in the cache holding 3000 MiB: {:?}",
+        rig.driver.core().cache.entries
     );
     assert!(
         matches!(rig.state_of(primary), ReplicaState::Cold),
