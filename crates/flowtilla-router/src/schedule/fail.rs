@@ -251,8 +251,9 @@ pub(crate) fn worker_error(core: &mut Core, head: Option<ModelId>, error: &Outco
     // sweep): the ops leave the table, the claimed replicas go back to where they
     // were, and the placement the load tried ends. F5's head handling below
     // answers the batch, so the owner's fail half is not run here; a head that is
-    // resident and current is left alone (it loaded), and so is its swap's target
-    // where it is that same head.
+    // resident and current is left alone, and so is its swap's target where it is
+    // that same head - and "left alone" means the target has an engine up, which
+    // the guard below reads off the replicas and not off the books.
     //
     // The release owes S1's exception path's graceful ends too (round 2's item
     // (c)): the replicas of the target that loaded are ended, one `Unload` each,
@@ -288,7 +289,28 @@ pub(crate) fn worker_error(core: &mut Core, head: Option<ModelId>, error: &Outco
             cleaning = true;
             folds_later = Some(target);
         } else {
-            let loaded = core.residents.contains(&target) && core.current == Some(target);
+            // "It loaded" reads the engines and not the books (task A11): the target
+            // is left alone only where one of its replicas is `Resident`. A swap
+            // under way whose target is resident and `current` is the restart of a
+            // head whose engine died (`schedule::restart_dead_engine` ->
+            // `swap::start_swap`, F7 / `Service.ensure_loaded`): the model is in
+            // `residents` and `current` *because* its engine went, so there is no
+            // engine to leave alone and the swap's opening is an abandoned start.
+            //
+            // Clearing the swap without the release - what reading the books alone
+            // did - is the wedge fuzz seed 10543 found: the restart's `Load` was
+            // waiting for RAM room (rule R4.6 at S1 step 7), so its `StartOp` had
+            // not gone out, and the release is the one place that takes back what
+            // such an opening books - the op whose start never went out, the
+            // `Loading` replica carrying it, the room hold naming it, the wakes the
+            // claim took and the VRAM wait it stood in. Left behind, the pass that
+            // follows reads `restartable_head`, which refuses a model with an op
+            // under way on any of its replicas, so nothing ever started or ended
+            // that claim again: the model is "loading" for the length of the op's
+            // bound and its turns never run.
+            let loaded = core.residents.contains(&target)
+                && core.current == Some(target)
+                && !loaded_beside(core, target).is_empty();
             if !loaded {
                 release(core, target, now, &mut effects);
                 cleaning = cleanup_opened(core, target, error, now, &mut effects);
