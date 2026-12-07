@@ -297,7 +297,7 @@ anything and then down as the dependencies are complete"): see "Ready queue" bel
 | C3 | move the OpenAI translation out of `server/routes/chat.rs`:393-500 into flowtilla-api; one error-body source and one Retry-After source | Qwen3.8 | chat.rs calls flowtilla-api; `err_body` and the second Retry-After insertion are gone; the HTTP tests pass unchanged  DONE (p1/c3, 022e52c) |
 | C4 | jscpd's 1000-line limit raised or removed; the nvml feature compiled in the gates; the fuzz step under the memory cap | Qwen3.8 for the jscpd, nvml and fuzz-cap changes; Claude for the gate config | the 19 large files are in the jscpd report; clippy and tests build `hw` with nvml; the fuzz step runs under the cap (`docs/checks.md`)  DONE (p1/c4 4b4ef5c; dup clean after p1/dedup2) |
 | C5 | REQUIRED GATE before phase 2 (user, 2026-12-07). Layer tables for flowtilla-api and flowtilla-server, like `tools/router-layers.toml`: routes reach the actor only through the router's public API; api holds translation, server holds HTTP; checked by the same test, acyclic | Qwen3.8 (after C1) | `tools/api-layers.toml` and `tools/server-layers.toml` exist and are checked; the gate fails on a planted route that reaches router internals and on a planted cycle |
-| C6 | REQUIRED GATE before phase 2 (user, 2026-12-07). The file-ownership gate: a `tools/check.sh` step reads `tools/owners.toml` and fails when a branch's diff against its merge base touches files its task does not own; only the integrator may touch the shared files (`Cargo.lock`, `tools/deps-allowed.toml`, the layer tables). Phase-2 workers depend on it | Qwen3.8 | the step fails on a planted out-of-ownership edit and on a worker edit to `Cargo.lock`; passes on the integrator's branch |
+| C6 | REQUIRED GATE before phase 2 (user, 2026-12-07). The file-ownership gate: a `tools/check.sh` step reads `tools/owners.toml` and fails when a branch's diff against its merge base touches files its task does not own; only the integrator may touch the shared files (`Cargo.lock`, `tools/deps-allowed.toml`, the layer tables). Phase-2 workers depend on it | Qwen3.8 | the step fails on a planted out-of-ownership edit and on a worker edit to `Cargo.lock`; passes on the integrator's branch  DONE (p1/c6 29c9abd; step wired) |
 
 The miri, loom and fuzz wiring of §7.11 (B3) may ride with C4 or come early in phase 2.
 
@@ -317,7 +317,7 @@ Closing tasks that block phase-2 tasks (the closing tasks not listed block nothi
 | C1 (narrow router API) | LC1, LC2, LC5 | they reach the router from server and api; they build on the public API, not internals |
 | C3 (done) | LC1 | LC1 grows the translation C3 moved into flowtilla-api |
 | C5 (api and server layer tables) | LC1, LC2, LC5 | the routes they add are checked against the server and api layer tables |
-| C6 (ownership gate) | the first merge of any lane branch (not its start) | workers branch freely; a lane branch merges only through the ownership gate |
+| C6 (ownership gate) | the first merge of any lane branch (not its start) | workers branch freely; a lane branch merges only through the ownership gate  DONE (p1/c6 29c9abd; step wired) |
 
 Not blocked by any closing task, so ready now: P0b; lane-a's test-data prep (wire goldens, DONE/BDONE transcripts,
 the Qwen4-35B-A3B tokenizer and encoding corpora); lane-bc's LC3 and its generic-adapter fixtures (scripted HTTP fake,

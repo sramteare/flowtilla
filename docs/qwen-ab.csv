@@ -92,3 +92,4 @@ p1-a7,qwen3.8-flash-next,high,docs,~150,13,~12,y,0,0,0,0,0,0,n,"comments only; u
 p1-c2,qwen3.8-flash-next,high,gate,~400,13,~15,y,0,0,0,0,0,0,n,"lint_allows.py lexer + 33 entries; forbid in 9 roots; 3 plants fail"
 p1-a2,qwen3.8-flash-next,high,triage,~120,1,~180,y,0,0,0,0,0,1,n,"3 harness bugs (pid stamps whole covering hold, Python 1008-1010), 24413 no repro; set CARGO_TARGET_DIR=/tmp during the disk-full window (rule break); plant: no-stamp in core fails 4/5000 seeds"
 p1-flaky,qwen3.8-flash-next,high,flaky,~250,1,~25,y,0,0,0,0,0,0,n,"paused clock + spawn_blocking auto-advance; deterministic repro 0/3; fix test-side 50/50 under load; flagged a 3rd file"
+p1-c6,qwen4-35b-a3b,high,gate,~600,5,~25,y,0,0,0,0,0,0,n,"owners_check.py + 18 unittests + plant; base = fork point from phase1 (main stale); guessed tools/suppressions.toml (fixed at merge)"
