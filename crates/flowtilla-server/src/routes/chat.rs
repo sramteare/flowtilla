@@ -315,10 +315,7 @@ async fn start_generation_inner(
         replica: replica.0,
         generation: generation.0,
     };
-    let request = GenRequest {
-        prompt: prompt_of(messages),
-        max_new,
-    };
+    let request = GenRequest::text(prompt_of(messages), max_new);
     let stream = match tokio::time::timeout(shared.cfg.control_wait, engine.backend.generate_op(lease, request)).await {
         Ok(Ok(stream)) => stream,
         // The engine refused the lease or is not up: `flowtilla-api`'s one
@@ -712,11 +709,11 @@ async fn collect_response(answer: Answer, mut guard: TurnGuard) -> Response {
                 lost = true;
                 break;
             }
-            Ok(Some(GenEvent::Token(text))) => {
-                content.push_str(&text);
+            Ok(Some(GenEvent::Delta(delta))) => {
+                content.push_str(&delta.content);
                 tokens += 1;
             }
-            Ok(Some(GenEvent::Done { finish_reason })) => {
+            Ok(Some(GenEvent::Done { finish_reason, .. })) => {
                 finish = finish_reason;
                 break;
             }
@@ -903,11 +900,17 @@ async fn stream_driver(
                     let _ = send_frame(&tx, DONE_FRAME).await;
                     false
                 }
-                Ok(Some(GenEvent::Token(text))) => {
-                    let frame = chunk(&id, &model, created, &format!("{{\"content\": {}}}", q(&text)), "null");
+                Ok(Some(GenEvent::Delta(delta))) => {
+                    let frame = chunk(
+                        &id,
+                        &model,
+                        created,
+                        &format!("{{\"content\": {}}}", q(&delta.content)),
+                        "null",
+                    );
                     send_frame(&tx, &frame).await
                 }
-                Ok(Some(GenEvent::Done { finish_reason })) => {
+                Ok(Some(GenEvent::Done { finish_reason, .. })) => {
                     let last = chunk(&id, &model, created, "{}", &q(openai_finish(finish_reason)));
                     let _ = send_frame(&tx, &last).await;
                     let _ = send_frame(&tx, DONE_FRAME).await;

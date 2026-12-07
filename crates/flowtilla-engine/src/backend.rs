@@ -79,6 +79,69 @@ pub struct Ready {
     pub max_context: u32,
     /// The engine's `INFO` key/values (Python `engine.info`, e.g. `eos_ids`).
     pub info: BTreeMap<String, String>,
+    /// What the engine learned of its own capabilities at start, when it
+    /// reports them there: Basalt's `--list-flags` and `INFO` keys
+    /// (`docs/design.md` §5.1, §5.2). `None` leaves the static
+    /// [`Capabilities`](crate::capabilities::Capabilities) standing.
+    pub capabilities: Option<Capabilities>,
+}
+
+/// The engine's running health.
+///
+/// Python: no one class: `ProcessEngine.alive` and the `READY` read of
+/// `restart` (`serve/engine/process.py`) are the Basalt half, and the generic
+/// adapter's health URL is the engine's own (`docs/plan.md` §4: "spawn on
+/// given cards, wait for a health endpoint"; the engine profile's readiness,
+/// LB1/LB2). `Failed`'s text is the engine's own: the death note of an engine
+/// that asks to be ended (a Basalt `FATAL_PREFIXES` line,
+/// `serve/engine/process.py` L196, L545-553, becomes the `silent_note` the
+/// `death_note()` answers).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Health {
+    /// Starting or not answering yet.
+    Loading,
+    /// Up and taking requests.
+    Ready,
+    /// Ended and asking to be ended: the text says why.
+    Failed(String),
+}
+
+/// One row of an engine's slot table.
+///
+/// Python: no Basalt row: the `/slots` view of `serve/handler.py` (SL 876-930)
+/// counts the engine's batch state, and the engine's own slot state is the
+/// generic adapter's slots URL (`docs/plan.md` §4: "the slots and metrics URLs
+/// and their formats"); `n_past` is the slot's context already read (the
+/// conversation-cache resume of `docs/design.md` §5.3's `RESUME`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlotRow {
+    /// The slot's number.
+    pub id: u32,
+    /// Whether a request runs in it.
+    pub busy: bool,
+    /// The slot's context size.
+    pub n_ctx: u32,
+    /// The tokens of its context already read.
+    pub n_past: u32,
+}
+
+/// What one engine's counters say.
+///
+/// Python: no engine endpoint: the server's `/metrics` aggregates the per-`DONE`
+/// figures (`serve/handler.py` L514, `serve/totals.py`), and the generic
+/// adapter's metrics URL is the engine's own (`docs/plan.md` §4: "expose slots
+/// and metrics"; JSON `/metrics` and `?model=`, plan §6 phase 2). Zeros and
+/// `None` where the engine reports none.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Metrics {
+    /// The prompt tokens served since the engine came up.
+    pub prompt_tokens_total: u64,
+    /// The reply tokens generated since the engine came up.
+    pub generated_tokens_total: u64,
+    /// The requests running inside it.
+    pub requests_processing: u32,
+    /// The share of the KV cache in use, when the engine reports one.
+    pub kv_used_frac: Option<f32>,
 }
 
 /// What parking measured: the RAM the now-asleep process holds and the VRAM
@@ -237,6 +300,85 @@ pub trait Backend: Send + Sync + 'static {
     fn vram(&self, reserve_mib: u64) -> impl Future<Output = EngineResult<()>> + Send {
         let _ = reserve_mib;
         std::future::ready(Err(EngineError::Unsupported("vram")))
+    }
+
+    /// The engine's running health, asked while it runs: loading, ready, or
+    /// ended and asking to be ended ([`Health::Failed`]'s text is the death
+    /// note).
+    ///
+    /// Python: `ProcessEngine.alive` and the `READY` read (`serve/engine/process.py`);
+    /// the generic adapter's health URL (`docs/plan.md` §4). The default
+    /// answers [`EngineError::Unsupported`]: a backend that has no health to
+    /// report keeps it, as the Python's engines without the question are
+    /// skipped.
+    fn health(&self) -> impl Future<Output = EngineResult<Health>> + Send {
+        std::future::ready(Err(EngineError::Unsupported("health")))
+    }
+
+    /// The engine's slot table: one row per slot it opened.
+    ///
+    /// Python: the engine's batch state behind the `/slots` view
+    /// (`serve/handler.py` SL 876-930); the generic adapter's slots URL
+    /// (`docs/plan.md` §4). The default answers [`EngineError::Unsupported`].
+    fn slots(&self) -> impl Future<Output = EngineResult<Vec<SlotRow>>> + Send {
+        std::future::ready(Err(EngineError::Unsupported("slots")))
+    }
+
+    /// The engine's counters: what it has served and what runs in it.
+    ///
+    /// Python: the figures the server's `/metrics` aggregates from the
+    /// `DONE` lines (`serve/handler.py` L514, `serve/totals.py`); the generic
+    /// adapter's metrics URL (`docs/plan.md` §4). The default answers
+    /// [`EngineError::Unsupported`].
+    fn metrics(&self) -> impl Future<Output = EngineResult<Metrics>> + Send {
+        std::future::ready(Err(EngineError::Unsupported("metrics")))
+    }
+
+    /// The text as token ids, for an engine that tokenizes on its own.
+    ///
+    /// Python: the server-side tokenizer answers `/tokenize` today
+    /// (`serve/handler.py` L837-838, L1500); the engine-side home is the
+    /// generic adapter's tokenizer endpoint (`docs/plan.md` §4, the profile's
+    /// "tokenizer"). The default answers [`EngineError::Unsupported`].
+    fn tokenize(&self, text: &str) -> impl Future<Output = EngineResult<Vec<u32>>> + Send {
+        let _ = text;
+        std::future::ready(Err(EngineError::Unsupported("tokenize")))
+    }
+
+    /// The token ids as text, for an engine that detokenizes on its own.
+    ///
+    /// Python: the server-side tokenizer answers `/detokenize` today
+    /// (`serve/handler.py` L839-840); the engine-side home is the generic
+    /// adapter's (`docs/plan.md` §4). The default answers
+    /// [`EngineError::Unsupported`].
+    fn detokenize(&self, tokens: &[u32]) -> impl Future<Output = EngineResult<String>> + Send {
+        let _ = tokens;
+        std::future::ready(Err(EngineError::Unsupported("detokenize")))
+    }
+
+    /// Soft stop of one request: end the thinking, answer now.
+    ///
+    /// Python: `/v1/answer_now` (`serve/handler.py` L745-750,
+    /// `serve/live.py` L83-96) and the `stop_soon` the engine's `generate`
+    /// takes (`serve/service.py` L1867-1871: the engine stops at its own pace
+    /// and keeps the tokens it still writes; `docs/design.md` §5.4's
+    /// `SoftStop`). The default answers [`EngineError::Unsupported`].
+    fn answer_now(&self, lease: Lease) -> impl Future<Output = EngineResult<()>> + Send {
+        let _ = lease;
+        std::future::ready(Err(EngineError::Unsupported("answer_now")))
+    }
+
+    /// The thinking-budget wrap-up of one request: the budget is reached, the
+    /// engine closes the thinking and writes the wrap-up it owes.
+    ///
+    /// Python: the budget wrap (`serve/service.py` L367-397
+    /// `wrap_up_cost`/`wrap_up_fits`/`answer_budget` and the wrap in the run
+    /// loop, L2010-2032; `docs/design.md` §5.4's `SoftStop` "the
+    /// reasoning-budget wrap"). The default answers
+    /// [`EngineError::Unsupported`].
+    fn wrap_up(&self, lease: Lease) -> impl Future<Output = EngineResult<()>> + Send {
+        let _ = lease;
+        std::future::ready(Err(EngineError::Unsupported("wrap_up")))
     }
 
     /// Resolves once, when the engine's process is gone: the pid, the

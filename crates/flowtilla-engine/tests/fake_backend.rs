@@ -412,15 +412,14 @@ async fn figures_come_from_the_builder() {
         .weights_bytes(1234)
         .launch_fingerprint("fp-1")
         .death_note("the engine was killed by signal 11")
-        .capabilities(Capabilities {
-            can_unload: true,
-            can_park: false,
-            can_sleep: true,
-            can_vram: false,
-            vision: true,
-            memory_model: flowtilla_engine::capabilities::MemoryModel::MappedWeights,
-            multi_card: vec![flowtilla_engine::capabilities::GpuMode::Tensor],
-        })
+        .capabilities(
+            Capabilities::new()
+                .with_can_unload(true)
+                .with_can_sleep(true)
+                .with_vision(true)
+                .with_memory_model(flowtilla_engine::capabilities::MemoryModel::MappedWeights)
+                .with_multi_card(vec![flowtilla_engine::capabilities::GpuMode::Tensor]),
+        )
         .build();
     let ready = be.start(&spec("A", &[]), gen(1), swallow()).await.expect("up");
     assert_eq!(ready.slots, 4);

@@ -24,10 +24,7 @@ const RELEASE: Duration = Duration::from_secs(5);
 
 /// A request for `max_new` tokens of nothing in particular.
 fn request(max_new: u32) -> GenRequest {
-    GenRequest {
-        prompt: String::new(),
-        max_new,
-    }
+    GenRequest::text(String::new(), max_new)
 }
 
 /// A lease on replica `replica`, under generation `generation`.
@@ -42,8 +39,8 @@ async fn drain(stream: &mut GenStream) -> (Vec<String>, Option<FinishReason>) {
     let mut finish = None;
     while let Some(event) = stream.next().await {
         match event {
-            GenEvent::Token(text) => seen.push(text),
-            GenEvent::Done { finish_reason } => {
+            GenEvent::Delta(delta) => seen.push(delta.content),
+            GenEvent::Done { finish_reason, .. } => {
                 finish = Some(finish_reason);
                 break;
             }
@@ -168,15 +165,15 @@ async fn the_terminal_event_survives_a_full_channel() {
         // The channel holds 64; the rest are dropped as too slow, as designed.
         let _ = producer.token(&format!("t{n}"));
     }
-    producer.done(FinishReason::Cancel);
+    producer.done_simple(FinishReason::Cancel);
     producer.end();
     drop(producer);
     let mut seen = 0_usize;
     let mut finish = None;
     while let Some(event) = stream.next().await {
         match event {
-            GenEvent::Token(_) => seen += 1,
-            GenEvent::Done { finish_reason } => {
+            GenEvent::Delta(_) => seen += 1,
+            GenEvent::Done { finish_reason, .. } => {
                 finish = Some(finish_reason);
                 break;
             }
@@ -229,8 +226,8 @@ async fn a_slow_reader_still_gets_the_end() {
         // it and the channel fills.
         tokio::time::sleep(Duration::from_millis(2)).await;
         match event {
-            GenEvent::Token(text) => seen.push(text),
-            GenEvent::Done { finish_reason } => {
+            GenEvent::Delta(delta) => seen.push(delta.content),
+            GenEvent::Done { finish_reason, .. } => {
                 finish = Some(finish_reason);
                 break;
             }
