@@ -86,3 +86,4 @@ p1-a4,qwen4-35b-a3b,high,refactor,~200,5,~20,y,0,0,0,0,0,0,n,"one may_end gate; 
 p1-c3,qwen3.8-flash-next,high,move,~400,5,~6,y,0,0,0,0,0,0,n,"pure move api/openai.rs; one err_body, one Retry-After writer; plant fails a_stream_answers_chunk_by_chunk"
 p1-c4,qwen4-35b-a3b,high,gate,~5,1,~4,n,0,0,0,0,0,0,n,"stopped as briefed when dup gate failed on test clones; nvml feasibility checked; second run c4b"
 p1-dedup,qwen4-35b-a3b,high,refactor,~60,4,~3,y,0,0,0,0,0,0,n,"carried_placement once in core::transitions, mark_resident helper; layer gate respected"
+p1-c4b,qwen4-35b-a3b,high,gate,~40,3,~6,y,0,0,0,0,0,0,n,"tests out of dup gate, nvml clippy+test runs; plants bite"
