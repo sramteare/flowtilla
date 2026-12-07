@@ -154,43 +154,13 @@ fn py_number(n: &serde_json::Number) -> String {
     }
 }
 
-/// `repr()` of a Python str (only used in error messages, which the corpus
-/// compares as refusals, not text; non-printable non-ASCII is left raw).
-fn py_repr_str(s: &str) -> String {
-    let quote = if s.contains('\'') && !s.contains('"') {
-        '"'
-    } else {
-        '\''
-    };
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push(quote);
-    for c in s.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c == quote => {
-                out.push('\\');
-                out.push(c);
-            }
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\x{:02x}", u32::from(c));
-            }
-            c => out.push(c),
-        }
-    }
-    out.push(quote);
-    out
-}
-
 /// `repr()` of the value a request holds (`{x!r}` in the Python messages).
 fn py_repr(v: &Value) -> String {
     match v {
         Value::Null => "None".to_string(),
         Value::Bool(b) => if *b { "True" } else { "False" }.to_string(),
         Value::Number(n) => py_number(n),
-        Value::String(s) => py_repr_str(s),
+        Value::String(s) => pyfmt::py_repr_str(s),
         Value::Array(a) => {
             let items: Vec<String> = a.iter().map(py_repr).collect();
             format!("[{}]", items.join(", "))
@@ -198,7 +168,7 @@ fn py_repr(v: &Value) -> String {
         Value::Object(o) => {
             let items: Vec<String> = o
                 .iter()
-                .map(|(k, v)| format!("{}: {}", py_repr_str(k), py_repr(v)))
+                .map(|(k, v)| format!("{}: {}", pyfmt::py_repr_str(k), py_repr(v)))
                 .collect();
             format!("{{{}}}", items.join(", "))
         }
@@ -226,7 +196,7 @@ fn py_bool_repr(v: Option<bool>) -> &'static str {
 
 /// `str(tuple)` of the supported-name lists in the Python error messages.
 fn tuple_repr(names: &[&str]) -> String {
-    let items: Vec<String> = names.iter().map(|n| py_repr_str(n)).collect();
+    let items: Vec<String> = names.iter().map(|n| pyfmt::py_repr_str(n)).collect();
     format!("({})", items.join(", "))
 }
 
@@ -335,7 +305,7 @@ impl Qwen4Encoder {
             if !SUPPORTED_REASONING_EFFORTS.contains(&e) {
                 return Err(err(format!(
                     "unsupported reasoning_effort value: {}, expected one of {}",
-                    py_repr_str(e),
+                    pyfmt::py_repr_str(e),
                     tuple_repr(&SUPPORTED_REASONING_EFFORTS)
                 )));
             }
@@ -353,7 +323,7 @@ impl Qwen4Encoder {
             err(format!(
                 "conflict thinking settings: enable_thinking={} reasoning_effort={} ",
                 py_bool_repr(enable_thinking),
-                reasoning_effort.map_or_else(|| "None".to_string(), py_repr_str)
+                reasoning_effort.map_or_else(|| "None".to_string(), pyfmt::py_repr_str)
             ))
         })
     }
@@ -675,7 +645,7 @@ impl Qwen4Encoder {
                 {
                     if self.strict_arguments {
                         // Python 488-489: {arguments!r} is still the raw string.
-                        return Err(err(format!("tool arguments not valid JSON: {}", py_repr_str(s))));
+                        return Err(err(format!("tool arguments not valid JSON: {}", pyfmt::py_repr_str(s))));
                     }
                     return Ok(vec![(String::new(), arguments.clone())]);
                 }
