@@ -3,15 +3,19 @@ use serde_json::Value;
 pub fn parse(body: &str) -> Vec<Value> {
     let mut events = Vec::new();
     let mut event: Option<String> = None;
+    let mut id: Option<String> = None;
+    let mut retry: Option<String> = None;
     let mut data: Option<String> = None;
     let mut data_seen = false;
 
     for line in lines(body) {
         if line.is_empty() {
-            if data_seen {
-                events.push(event_value(event.take(), data.take().unwrap_or_default()));
+            if data_seen || event.is_some() || id.is_some() {
+                events.push(event_value(event.take(), id.take(), retry.take(), data.take()));
             }
             event = None;
+            id = None;
+            retry = None;
             data = None;
             data_seen = false;
             continue;
@@ -25,6 +29,8 @@ pub fn parse(body: &str) -> Vec<Value> {
         };
         match field {
             "event" => event = Some(value.to_string()),
+            "id" => id = Some(value.to_string()),
+            "retry" => retry = Some(value.to_string()),
             "data" => {
                 data_seen = true;
                 match data.take() {
@@ -40,16 +46,27 @@ pub fn parse(body: &str) -> Vec<Value> {
         }
     }
 
-    if data_seen {
-        events.push(event_value(event, data.unwrap_or_default()));
+    if data_seen || event.is_some() || id.is_some() {
+        events.push(event_value(event, id, retry, data));
     }
     events
 }
 
-fn event_value(event: Option<String>, data: String) -> Value {
-    let parsed = serde_json::from_str::<Value>(&data).unwrap_or(Value::String(data));
-    let event = event.map_or(Value::Null, Value::String);
-    serde_json::json!({ "event": event, "data": parsed })
+fn event_value(event: Option<String>, id: Option<String>, retry: Option<String>, data: Option<String>) -> Value {
+    let parsed = match data {
+        Some(d) => serde_json::from_str::<Value>(&d).unwrap_or(Value::String(d)),
+        None => Value::Null,
+    };
+    let mut out = serde_json::Map::new();
+    out.insert("event".to_string(), event.map_or(Value::Null, Value::String));
+    if let Some(id) = id {
+        out.insert("id".to_string(), Value::String(id));
+    }
+    if let Some(retry) = retry {
+        out.insert("retry".to_string(), Value::String(retry));
+    }
+    out.insert("data".to_string(), parsed);
+    Value::Object(out)
 }
 
 fn lines(body: &str) -> Vec<&str> {
@@ -103,5 +120,28 @@ mod tests {
         assert_eq!(events.len(), 2);
         assert_eq!(events[0], json!({"event": "done", "data": {"a": 1}}));
         assert_eq!(events[1], json!({"event": null, "data": "tail"}));
+    }
+
+    #[test]
+    fn records_id_and_retry_when_a_frame_has_them() {
+        let events = parse("id: 7\nevent: message\nretry: 5000\ndata: {\"n\": 1}\n\n");
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0],
+            json!({"event": "message", "id": "7", "retry": "5000", "data": {"n": 1}})
+        );
+        let events = parse("data: {\"n\": 2}\n\n");
+        assert_eq!(events.len(), 1);
+        assert!(events[0].get("id").is_none());
+        assert!(events[0].get("retry").is_none());
+    }
+
+    #[test]
+    fn an_event_only_frame_flushes_with_null_data_and_comments_alone_flush_nothing() {
+        let events = parse("event: ping\n\n");
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0], json!({"event": "ping", "data": null}));
+        let keepalive = parse(": keepalive\n\n");
+        assert_eq!(keepalive, Vec::<Value>::new());
     }
 }

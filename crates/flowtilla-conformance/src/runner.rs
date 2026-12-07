@@ -287,13 +287,23 @@ fn run_step(agent: &Agent, port: u16, step: &Step) -> Value {
 fn tracked_headers(headers: &http::HeaderMap) -> Map<String, Value> {
     let mut out = Map::new();
     for name in TRACKED_HEADERS {
-        if let Some(value) = headers.get(name) {
-            if let Ok(text) = value.to_str() {
-                out.insert(name.to_string(), json!(text));
-            }
+        let values: Vec<&http::HeaderValue> = headers.get_all(name).iter().collect();
+        if let Some(joined) = join_header_values(&values) {
+            out.insert(name.to_string(), json!(joined));
         }
     }
     out
+}
+
+fn join_header_values(values: &[&http::HeaderValue]) -> Option<String> {
+    if values.is_empty() {
+        return None;
+    }
+    let parts: Vec<String> = values
+        .iter()
+        .map(|value| value.to_str().unwrap_or("<non-utf8>").to_string())
+        .collect();
+    Some(parts.join(", "))
 }
 
 fn stop(child: &mut Child) {
@@ -345,4 +355,30 @@ fn write_results(out: &Path, id: &str, value: &Value, normalizer: &Normalizer) -
     std::fs::write(&normalized_path, format!("{text}\n"))
         .map_err(|e| format!("cannot write {}: {e}", normalized_path.display()))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tracked_headers_join_values_in_order_and_mark_non_utf8() -> Result<(), Box<dyn std::error::Error>> {
+        let a = http::HeaderValue::from_str("a")?;
+        let b = http::HeaderValue::from_str("b")?;
+        assert_eq!(join_header_values(&[&a, &b]), Some("a, b".to_string()));
+        let bad = http::HeaderValue::from_bytes(&[0xff])?;
+        assert_eq!(join_header_values(&[&bad]), Some("<non-utf8>".to_string()));
+        assert_eq!(join_header_values(&[]), None);
+
+        let mut map = http::HeaderMap::new();
+        map.append("content-type", http::HeaderValue::from_str("a")?);
+        map.append("content-type", http::HeaderValue::from_str("b")?);
+        map.append("allow", http::HeaderValue::from_bytes(&[0xff])?);
+        let out = tracked_headers(&map);
+        assert_eq!(out.get("content-type"), Some(&json!("a, b")));
+        assert_eq!(out.get("allow"), Some(&json!("<non-utf8>")));
+        assert!(out.get("retry-after").is_none());
+        assert!(tracked_headers(&http::HeaderMap::new()).is_empty());
+        Ok(())
+    }
 }

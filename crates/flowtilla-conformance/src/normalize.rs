@@ -55,6 +55,18 @@ pub fn load_rules(path: &Path) -> Result<Rules, String> {
     serde_json::from_str(&text).map_err(|e| format!("bad json in {}: {e}", path.display()))
 }
 
+fn masked_marker(value: &Value) -> Value {
+    let kind = match value {
+        Value::Null => "null",
+        Value::Bool(_) => "bool",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    };
+    Value::String(format!("<masked:{kind}>"))
+}
+
 fn walk_value(value: &Value, walk: &mut Walk) -> Value {
     match value {
         Value::String(s) => match walk.id_of(s) {
@@ -66,7 +78,7 @@ fn walk_value(value: &Value, walk: &mut Walk) -> Value {
             let mut out = Map::with_capacity(map.len());
             for (key, val) in map {
                 if walk.mask_keys.contains(key) {
-                    out.insert(key.clone(), Value::String("<masked>".to_string()));
+                    out.insert(key.clone(), masked_marker(val));
                 } else {
                     out.insert(key.clone(), walk_value(val, walk));
                 }
@@ -127,10 +139,30 @@ mod tests {
             "usage": {"timings": {"prompt_n": 3, "predicted_ms": 12}, "total": 9}
         });
         let out = Normalizer::new(&rules()?).normalize(&value);
-        assert_eq!(out["created"], json!("<masked>"));
-        assert_eq!(out["usage"]["timings"], json!("<masked>"));
+        assert_eq!(out["created"], json!("<masked:number>"));
+        assert_eq!(out["usage"]["timings"], json!("<masked:object>"));
         assert_eq!(out["usage"]["total"], json!(9));
         assert_eq!(out["choices"][0]["message"]["content"], json!("hi"));
+        Ok(())
+    }
+
+    #[test]
+    fn masking_keeps_the_json_type_of_the_masked_value() -> Result<(), Box<dyn std::error::Error>> {
+        let custom: Rules =
+            serde_json::from_str(r#"{"id_patterns": [], "mask_keys": ["n", "b", "num", "s", "arr", "obj"]}"#)?;
+        let value = json!({"n": null, "b": true, "num": 3, "s": "x", "arr": [1, 2], "obj": {"k": 1}});
+        let out = Normalizer::new(&custom).normalize(&value);
+        assert_eq!(out["n"], json!("<masked:null>"));
+        assert_eq!(out["b"], json!("<masked:bool>"));
+        assert_eq!(out["num"], json!("<masked:number>"));
+        assert_eq!(out["s"], json!("<masked:string>"));
+        assert_eq!(out["arr"], json!("<masked:array>"));
+        assert_eq!(out["obj"], json!("<masked:object>"));
+        let null_timings = Normalizer::new(&rules()?).normalize(&json!({"timings": null}));
+        let obj_timings = Normalizer::new(&rules()?).normalize(&json!({"timings": {"a": 1}}));
+        assert_eq!(null_timings["timings"], json!("<masked:null>"));
+        assert_eq!(obj_timings["timings"], json!("<masked:object>"));
+        assert_ne!(null_timings, obj_timings);
         Ok(())
     }
 
@@ -150,7 +182,7 @@ mod tests {
         let out = Normalizer::new(&custom).normalize(&value);
         assert_eq!(out["id"], json!("<id:1>"));
         assert_eq!(out["other"], json!("chatcmpl-aaa"));
-        assert_eq!(out["secret"], json!("<masked>"));
+        assert_eq!(out["secret"], json!("<masked:string>"));
         Ok(())
     }
 
@@ -167,7 +199,7 @@ mod tests {
         let out = Normalizer::new(&rules).normalize(&value);
         assert_eq!(out["a"], json!("<id:1>"));
         assert_eq!(out["b"], json!("chatcmpl-x"));
-        assert_eq!(out["k"], json!("<masked>"));
+        assert_eq!(out["k"], json!("<masked:number>"));
         assert!(load_rules(&dir.join("no-such-rules.json")).is_err_and(|e| e.contains("cannot read")));
         Ok(())
     }

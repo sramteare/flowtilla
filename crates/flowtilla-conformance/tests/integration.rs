@@ -193,7 +193,10 @@ fn run_records_normalized_results_and_compare_diffs_them() {
     let recorded = read_json(&out_a.join("001-models.json"));
     assert_eq!(recorded["steps"][0]["status"], json!(200));
     assert_eq!(recorded["steps"][0]["body"]["data"][0]["id"], json!("<id:1>"));
-    assert_eq!(recorded["steps"][0]["body"]["data"][0]["created"], json!("<masked>"));
+    assert_eq!(
+        recorded["steps"][0]["body"]["data"][0]["created"],
+        json!("<masked:number>")
+    );
     assert_eq!(
         recorded["steps"][0]["headers"]["content-type"],
         json!("application/json")

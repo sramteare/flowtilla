@@ -5,6 +5,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Scenario {
     pub name: String,
     #[serde(default)]
@@ -13,6 +14,7 @@ pub struct Scenario {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Step {
     pub method: String,
     pub path: String,
@@ -76,4 +78,41 @@ pub fn select<'a>(loaded: &'a [Loaded], only: &[String]) -> Result<Vec<&'a Loade
     }
     selected.sort_by(|a, b| a.file_stem.cmp(&b.file_stem));
     Ok(selected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn repo_root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+
+    #[test]
+    fn unknown_field_names_file_and_field() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = repo_root().join(format!("logs/tmp/scenario-typo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(
+            dir.join("typo.json"),
+            r#"{"name":"typo","steps":[{"metod":"GET","path":"/x"}]}"#,
+        )?;
+        let result = load_dir(&dir);
+        std::fs::remove_dir_all(&dir)?;
+        let Err(err) = result else {
+            return Err("scenario with unknown field loaded".into());
+        };
+        if !err.contains("typo.json") || !err.contains("metod") {
+            return Err(format!("error does not name file and field: {err}").into());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn shipped_scenarios_still_load() -> Result<(), Box<dyn std::error::Error>> {
+        let loaded = load_dir(&repo_root().join("conformance/scenarios"))?;
+        if loaded.len() != 15 {
+            return Err(format!("expected 15 scenarios, got {}", loaded.len()).into());
+        }
+        Ok(())
+    }
 }
