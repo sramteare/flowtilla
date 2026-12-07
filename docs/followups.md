@@ -26,14 +26,15 @@ LOW review findings that did not block a commit. Newest first.
 ## Deferred ported tests (track for the parity table, task 15)
 - 5a deferred 10 Routing/Turns tests: name resolution (12c), routes without a turn / methods / keep-alives (HTTP task 6b), views (13), F11 stop (5e), post-swap grant (5b). See logs/run-p1-5a.txt report.
 - 5a open needs for the interface: op deadline bound, tombstone expiry bound, RequestEnded replica+generation (I-A M5), who stamps Model.last_request_at (grant time; F10).
-- config fix1: cargo-mutants still MISSES 10 mutants in cli.rs word classifiers (negative_number, looks_like_option, normalise guard, is_value); see flowtilla-wt/2e/logs/tmp/mutants_after.txt. The run ended without a final report (output cut); items 1-6 verified by its plant script + check.sh.
+- config fix1: cargo-mutants still MISSES 10 mutants in cli.rs word classifiers (negative_number, looks_like_option, normalise guard, is_value); see flowtilla-wt/2e/logs/tmp/mutants_after.txt. The run ended without a final report (output cut); items 1-6 verified by its plant script + check.sh. — DONE p1-lows
 - tooling: `cargo mutants` run in a worktree leaves mutants.out/ in the tree, which typos then scans: add `mutants.out*` to .gitignore and the typos/taplo excludes. — DONE p1-tooling
 - parity.sh: summary names basalt-slots-live as 1d031074e but that tree's HEAD is ccf8e80fb (plan §1a): check how the script reads the commit. — DONE p1-tooling
 - parity.sh: learn a 'dropped:' vocabulary so a dropped row's note is its reason, not the next bullet's 'phase 2' (6b-3 report). — DONE p1-tooling
-- fuzz.rs allows clippy::wildcard_enum_match_arm (a workspace deny) and 13 other lints at file level: narrow to the lines that need them.
+- fuzz.rs allows clippy::wildcard_enum_match_arm (a workspace deny) and 13 other lints at file level: narrow to the lines that need them. — DONE p1-lows
 - 14fix: unstamp clears a hold that held the same unverified pid before the booking (prior stamp lost) — LOW
 - fuzz seed 2824 (overlap exposure on in fuzz.rs reserve()): RunningTurnNotResident in park/evict path, pre-existing (14fix report) — MEDIUM, goes to the sched run or a later fuzz round
 - chat collect path (pre-existing): a client that disconnects drops the handler future before request_ended / unsubmitted run; if hyper drops it, the turn leaks. Needs a drop-guard (an end-of-turn guard owned by the request) + a disconnect test — MEDIUM, verify first — DONE p1-guard (leak confirmed: 409 busy before the fix)
 - sched r1 review LOW 4: cleanup_answered -> fail_end -> release -> end_placement re-kills pool replicas still_up just made Resident/current and resets `active` (pids already killed by the first release; comment "release is a no-op here" is wrong).
 - sched r1 review LOW 5: F9 /v1/load failure + its RAM refusal (schedule.rs ~740-765, placements.rs refuse_load_engine) still clean up by hand outside fail_end; the F9 overrun arm skips on_failed_load (placement stays active). Pre-existing.
 - sched r1 review LOW 6: a restart through the no-olds swap counts core.swaps += 1; Python's ensure_loaded restart counts no swap.
+- config cli.rs:156 mutant `i += 1 -> i *= 1` loops with unbounded Vec growth: a full-file mutants run aborts under the memory cap (safe now). Consider a bound in the loop or an `--exclude-re` for that line (LOW).
