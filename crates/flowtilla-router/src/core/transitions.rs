@@ -214,7 +214,7 @@ pub fn carried_placement(state: &ReplicaState) -> Option<PlacementId> {
 pub fn op_matches(state: &ReplicaState, kind: OpKind) -> bool {
     match state {
         ReplicaState::Loading { .. } => kind == OpKind::Load,
-        ReplicaState::Waking { .. } => matches!(kind, OpKind::Wake | OpKind::WakeFromSleep),
+        ReplicaState::Waking { .. } => kind == OpKind::WakeFromSleep,
         ReplicaState::Parking { .. } => kind == OpKind::Park,
         ReplicaState::Sleeping { .. } => kind == OpKind::Sleep,
         ReplicaState::Unloading { .. } => matches!(kind, OpKind::Unload | OpKind::Evict),

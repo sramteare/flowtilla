@@ -520,7 +520,7 @@ fn a_parked_any_model_wakes_on_the_card_that_is_left() {
     );
     let wakes: Vec<OpKind> = started_ops(driver.effects())
         .into_iter()
-        .filter(|(_, kind)| matches!(kind, OpKind::Wake | OpKind::WakeFromSleep))
+        .filter(|(_, kind)| matches!(kind, OpKind::WakeFromSleep))
         .map(|(_, kind)| kind)
         .collect();
     assert!(wakes.is_empty(), "not woken on the reserved card");

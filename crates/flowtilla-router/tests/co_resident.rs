@@ -186,7 +186,7 @@ fn engine_word(kind: OpKind) -> Option<&'static str> {
     match kind {
         OpKind::Load => Some("start"),
         OpKind::Unload => Some("end"),
-        OpKind::Park | OpKind::Evict | OpKind::Wake | OpKind::Sleep | OpKind::WakeFromSleep => None,
+        OpKind::Park | OpKind::Evict | OpKind::Sleep | OpKind::WakeFromSleep => None,
     }
 }
 
@@ -228,7 +228,7 @@ fn answer_open(driver: &mut Driver) {
         let result = match kind {
             OpKind::Unload => Ok(OpResult::Done),
             OpKind::Load => Ok(OpResult::Loaded { measured_mib: None }),
-            OpKind::Park | OpKind::Evict | OpKind::Wake | OpKind::Sleep | OpKind::WakeFromSleep => {
+            OpKind::Park | OpKind::Evict | OpKind::Sleep | OpKind::WakeFromSleep => {
                 panic!("the pass opened {kind:?}, which no rule of this task answers")
             }
         };

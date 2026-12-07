@@ -32,7 +32,6 @@ use flowtilla_router::core::types::{
     Reserve, TurnId, TurnState, Unload,
 };
 use flowtilla_router::driver::Driver;
-use flowtilla_router::schedule;
 
 mod common;
 
@@ -317,7 +316,7 @@ fn through_swap(driver: &mut Driver, mark: usize, result: Result<OpResult, Outco
     let answered = match kind {
         OpKind::Park => driver.complete_op(op, Ok(OpResult::Parked { held_mib: 3000 })),
         OpKind::Unload => driver.complete_op(op, Ok(OpResult::Done)),
-        OpKind::Load | OpKind::Evict | OpKind::Wake | OpKind::Sleep | OpKind::WakeFromSleep => {
+        OpKind::Load | OpKind::Evict | OpKind::Sleep | OpKind::WakeFromSleep => {
             panic!("the swap opened {kind:?}")
         }
     };
@@ -635,8 +634,7 @@ fn a_worker_error_fails_the_batch_it_was_handling_and_the_router_serves_on() {
     let error = Outcome::EngineDied {
         message: "the pass fell over".to_string(),
     };
-    let now = driver.now();
-    let effects = schedule::on_worker_error(driver.core_mut(), Some(b), &error, now);
+    let effects = driver.step(Event::WorkerError { head: Some(b), error });
 
     assert_eq!(
         fails(&effects),
@@ -670,9 +668,11 @@ fn a_worker_error_that_repeats_backs_off_instead_of_spinning() {
     let error = Outcome::EngineDied {
         message: "the same again".to_string(),
     };
-    let now = driver.now();
-    let first = schedule::on_worker_error(driver.core_mut(), None, &error, now);
-    let again = schedule::on_worker_error(driver.core_mut(), None, &error, now);
+    let first = driver.step(Event::WorkerError {
+        head: None,
+        error: error.clone(),
+    });
+    let again = driver.step(Event::WorkerError { head: None, error });
 
     assert_eq!(logged(&first, "router worker error").len(), 1, "the first one is said");
     assert!(
@@ -702,8 +702,7 @@ fn a_worker_error_after_a_model_became_resident_leaves_it_resident() {
     let error = Outcome::EngineDied {
         message: "the pass fell over".to_string(),
     };
-    let now = driver.now();
-    let effects = schedule::on_worker_error(driver.core_mut(), Some(a), &error, now);
+    let effects = driver.step(Event::WorkerError { head: Some(a), error });
 
     assert!(fails(&effects).is_empty(), "a resident and current head is not failed");
     assert!(!driver.core().errors.contains_key(&a), "and it carries no load error");
@@ -722,8 +721,7 @@ fn a_worker_error_on_a_pass_that_chose_no_head_blames_no_model() {
     let error = Outcome::EngineDied {
         message: "the pass fell over".to_string(),
     };
-    let now = driver.now();
-    let effects = schedule::on_worker_error(driver.core_mut(), None, &error, now);
+    let effects = driver.step(Event::WorkerError { head: None, error });
 
     assert!(fails(&effects).is_empty(), "{effects:?}");
     assert!(driver.core().errors.is_empty(), "no model is blamed");
@@ -1012,10 +1010,6 @@ fn unloading_a_parked_model_evicts_it_without_waking_and_keeps_current() {
     assert!(
         op_of(&effects, OpKind::Evict).is_some(),
         "and it is ended with an Evict: {effects:?}"
-    );
-    assert!(
-        op_of(&effects, OpKind::Wake).is_none(),
-        "F10: a parked model is never woken to be unloaded"
     );
     assert!(!driver.core().cache.contains(&engine(&driver, a)), "the book is gone");
     assert_eq!(driver.core().current, Some(b), "and `current` is untouched");

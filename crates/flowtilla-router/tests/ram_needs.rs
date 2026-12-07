@@ -127,33 +127,24 @@ fn make_loading(driver: &mut Driver, replica: ReplicaId, kind: LoadKind) -> OpId
     let core = driver.core_mut();
     let op = core.next_op();
     let generation = core.next_generation();
+    // Both a weights load and a wake are the swap's `Load`: a wake is a `Load`
+    // under `LoadKind::Wake` (R4.2), and there is no separate wake op kind any
+    // more (task A9). The RAM guard reads the state's `LoadKind`, never refusing
+    // a wake (R4.2) exactly as it never refused the old `OpKind::Wake`.
     core.ops.insert(
         op,
         Op {
             target: replica,
-            kind: if kind == LoadKind::Weights {
-                OpKind::Load
-            } else {
-                OpKind::Wake
-            },
+            kind: OpKind::Load,
             deadline,
         },
     );
-    core.replicas.get_mut(&replica).expect("the replica").state = if kind == LoadKind::Weights {
-        ReplicaState::Loading {
-            op,
-            placement: None,
-            generation,
-            pid: None,
-            kind,
-        }
-    } else {
-        // A wake is not a weights load (R4.2): it runs in its own state.
-        ReplicaState::Waking {
-            op,
-            placement: None,
-            generation,
-        }
+    core.replicas.get_mut(&replica).expect("the replica").state = ReplicaState::Loading {
+        op,
+        placement: None,
+        generation,
+        pid: None,
+        kind,
     };
     op
 }

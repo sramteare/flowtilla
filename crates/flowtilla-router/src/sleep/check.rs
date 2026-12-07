@@ -149,11 +149,13 @@ pub fn idle_check(core: &mut Core, bounds: &IdleBounds, now: Instant) -> Vec<Eff
             continue;
         }
         if bounds.unload.is_some() && core.unloading.is_none() {
-            // The idle unload (rule F10): the claim, then the Unload ops. Its
+            // The idle unload (rule F10): the claim, then the Unload ops -
+            // through the one door for an unload ([`crate::schedule::fail::open_unload`],
+            // task A5), exactly as the command's and the swap's open. Its
             // completion is `schedule::on_op_done` (tasks 5a/5d).
             core.unloading = Some(model);
             for (replica, _) in states {
-                effects.push(start_op(core, replica, OpKind::Unload, now).1);
+                crate::schedule::fail::open_unload(core, replica, now, &mut effects);
             }
             effects.push(Effect::Log {
                 line: format!("model {model:?} idle past the unload bound: unloading it"),
@@ -284,7 +286,7 @@ pub(crate) fn start_op(core: &mut Core, replica: ReplicaId, kind: OpKind, now: I
             generation,
             pid,
         }),
-        OpKind::Load | OpKind::Park | OpKind::Evict | OpKind::Wake => None,
+        OpKind::Load | OpKind::Park | OpKind::Evict => None,
     };
     let Some(new_state) = new_state else {
         return (

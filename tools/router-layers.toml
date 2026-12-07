@@ -102,16 +102,22 @@ schedule = [
 # (F5) and a shutdown's release (F11) all move a hold through it. Round 2 added
 # two sibling edges for S1's exception path's graceful ends (`cleanup_opened`):
 # `schedule::pool` for the `loaded` list the endings run on and `schedule::swap`
-# for the opener of one ending (`open_unload_of`). This closes a cycle with
-# `swap -> schedule::fail` (also `fail -> swap -> vram/placements -> fail`): the
-# layer test checks each edge, not acyclicity, so nothing catches it. Known and
-# tracked in docs/followups.md: move the op opener (`open_op`, `open_unload_of`)
-# into a leaf module both reach.
+# for the opener of one ending. This closes a cycle with `swap -> schedule::fail`
+# (also `fail -> swap -> vram/placements -> fail`): the layer test checks each
+# edge, not acyclicity, so nothing catches it. Known and tracked in
+# docs/followups.md: move the op opener (`open_op`, `opening_state`) into a leaf
+# module both reach. Task A5 made `fail` the one owner of every kill and every
+# unload: `fail::open_unload` is the one door an `Unload` op opens through (it
+# opens via `swap::open_op`'s gate, so the `schedule::swap` edge stays), and
+# `fail::book_unload` - the park's "not parked, ended" - books through `park`'s
+# one booking. `park` is a leaf over the core and the bounds and never reaches
+# back into `schedule`, so the graph stays a tree.
 "schedule::fail" = [
   "core",
   "bounds",
   "choice",
   "holds",
+  "park",
   "schedule::pool",
   "schedule::swap",
 ]
@@ -173,15 +179,21 @@ park = ["core", "bounds"]
 # copy and reaches `choice` for R3.7's held-card read (`choice::held`, R1.1). The
 # swap reaches `park` for the one hook S7 needs - opening the park on an old - and
 # `park` never reaches back into `schedule`, whose submodules are private to it,
-# so the module graph stays a tree.
+# so the module graph stays a tree. Task A5: `park::old`'s "not parked, ended"
+# opens its unload through the one owner (`schedule::fail::book_unload`), so
+# `park::old` reaches `schedule::fail`; `fail` reaches `park` (the booking) and
+# `park` the root only, so no cycle closes.
 "park::books" = ["core"]
-"park::old" = ["core", "bounds", "park"]
+"park::old" = ["core", "bounds", "park", "schedule::fail"]
 "park::evict" = ["core", "bounds", "choice", "park"]
 "park::wake" = ["core", "park"]
 sleep = ["core", "bounds", "sleep"]
 # `sleep` split into submodules (task 11b, the file grew past 400 lines); a
 # submodule reaches the core, the bounds and its siblings, and nothing else.
-"sleep::check" = ["core", "bounds", "sleep"]
+# Task A5: the idle unload opens through the one owner of an unload
+# (`schedule::fail::open_unload`), so `sleep::check` reaches `schedule::fail`;
+# `fail` never reaches `sleep`, so the graph stays a tree.
+"sleep::check" = ["core", "bounds", "sleep", "schedule::fail"]
 "sleep::fold" = ["core", "bounds", "sleep"]
 # `sleep` gained its control submodule (task 11c, rule E1).
 "sleep::control" = ["core", "sleep"]
@@ -197,7 +209,10 @@ registry = ["core", "registry"]
 "registry::slots" = ["core", "bounds", "registry::wait", "registry::checks"]
 "registry::wait" = ["core", "bounds"]
 "registry::checks" = ["core", "registry::wait"]
-load_path = ["core", "bounds"]
+# Task A5: the load path's `KillRequested` answer is the one door for a kill
+# (`schedule::fail::kill`), so `load_path` reaches `schedule::fail`; `fail` never
+# reaches `load_path`, so the graph stays a tree.
+load_path = ["core", "bounds", "schedule::fail"]
 views = ["core", "bounds"]
 
 # the actor owns the crate and may use everything in it.

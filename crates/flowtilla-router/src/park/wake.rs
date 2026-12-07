@@ -11,8 +11,8 @@
 //! parked is the invariant `CacheEntryNotParked` (R3.1, M9). What is left here is
 //! the credit the swap's room check reads and the hand-back a failure owes; the
 //! wake itself is the swap's `Load` under `LoadKind::Wake` (S1 step 3), answered by
-//! `crate::schedule`, and no `OpKind::Wake` op is ever opened, so there is no wake
-//! answer of this module's own to fold (task A9).
+//! `crate::schedule`. There is no `OpKind::Wake` any more (task A9 removed it), so
+//! there is no wake answer of this module's own to fold.
 
 use std::time::Instant;
 

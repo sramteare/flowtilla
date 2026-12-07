@@ -276,11 +276,29 @@ impl Actor {
                 Inbox::EffectTask(Some(Err(err))) if err.is_cancelled() => {}
                 Inbox::EffectTask(Some(Err(err))) => {
                     // design.md §3.3's JoinSet half: an effect task that died
-                    // without reporting. The op it ran stays in the core's
-                    // table, and that table's own deadline is what takes the
-                    // replica out of it (§4.1), so the state cannot hang on a
-                    // task that no longer exists - but the death stays loud.
+                    // without reporting. This is a worker error (F5), and the
+                    // core is driven only through `Core::handle` (task A5 - the
+                    // guard used to be a side door the actor called with a
+                    // mutable core), so the death is reported as
+                    // `Event::WorkerError`: the guard logs it (rate-limited),
+                    // releases the swap under way so it cannot answer busy for
+                    // ever, deals with the head the way a failed load is dealt
+                    // with, and arms the backoff on the next pass. The op it ran
+                    // stays in the core's table, and that table's own deadline is
+                    // what takes the replica out of it (§4.1), so the state cannot
+                    // hang on a task that no longer exists - but the death stays
+                    // loud and the router serves on.
                     tracing::error!("an effect task died without reporting its op: {err}");
+                    let head = self
+                        .core
+                        .queue
+                        .front()
+                        .and_then(|turn| self.core.turns.get(turn))
+                        .map(|entry| entry.model);
+                    let error = Outcome::EngineStuck {
+                        message: format!("an effect task died without reporting its op: {err}"),
+                    };
+                    self.on_event(Event::WorkerError { head, error }, None, None);
                 }
                 Inbox::EffectTask(None) => {}
                 Inbox::Timer => {
@@ -844,7 +862,6 @@ impl Actor {
             kind,
             spec: self.launch_spec(replica),
             generation: EngineGeneration(generation.0),
-            free_mib: self.wake_free_mib(replica),
             room: self.ram_room(),
             report_tx: self.report_tx.clone(),
             replica,
@@ -901,31 +918,6 @@ impl Actor {
             .and_then(|replica| replica.cards.clone())
             .map_or_else(Vec::new, |cards| cards.into_iter().collect());
         LaunchSpec::new(name.clone(), name).with_cards(cards)
-    }
-
-    /// The free MiB per card a wake of this replica may use (rule R3.3): the
-    /// replica's own cards as the last snapshot read them.
-    fn wake_free_mib(&self, replica: ReplicaId) -> Vec<(u32, u64)> {
-        let Some(entry) = self.core.replicas.get(&replica) else {
-            return Vec::new();
-        };
-        let Some(cards) = entry.cards.as_ref() else {
-            return Vec::new();
-        };
-        let Some((snapshot, _)) = self.core.snapshot.as_ref() else {
-            return Vec::new();
-        };
-        cards
-            .iter()
-            .filter_map(|card| {
-                snapshot
-                    .cards
-                    .iter()
-                    .find(|reading| &reading.nvml_index == card)
-                    .and_then(|reading| reading.free_mib)
-                    .map(|free_mib| (*card, free_mib))
-            })
-            .collect()
     }
 
     /// The machine figures the mid-park RAM check answers with: the last
@@ -1170,7 +1162,6 @@ struct OpEnv {
     kind: OpKind,
     spec: LaunchSpec,
     generation: EngineGeneration,
-    free_mib: Vec<(u32, u64)>,
     room: (Option<u64>, u64),
     report_tx: mpsc::UnboundedSender<Event>,
     replica: ReplicaId,
@@ -1228,10 +1219,6 @@ fn build_op(env: OpEnv) -> BoxedFuture<Result<OpResult, Outcome>> {
             let OpEnv { backend, room, .. } = env;
             let fits = park_check(room);
             Box::pin(async move { end_with_park(backend.park_op(fits).await) })
-        }
-        OpKind::Wake => {
-            let OpEnv { backend, free_mib, .. } = env;
-            Box::pin(async move { end_with(backend.wake_op(free_mib).await) })
         }
         OpKind::Evict => {
             let OpEnv { backend, .. } = env;

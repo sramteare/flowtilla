@@ -610,10 +610,11 @@ fn a_pool_replica_is_judged_on_its_own_cards_for_vram() {
     d.assert_invariants();
 }
 
-/// Review item 8 (LOW): `on_worker_error` set `swap = None` without releasing the
-/// ops the swap under way opened. The guard releases them: an old mid-ending goes
-/// back to the resident it is, the target's claimed loads go back to where they
-/// were, and F5's head handling answers the batch.
+/// Review item 8 (LOW): the worker error guard (now `Event::WorkerError`, task
+/// A5; it was `schedule::on_worker_error` when the item was found) set `swap =
+/// None` without releasing the ops the swap under way opened. The guard releases
+/// them: an old mid-ending goes back to the resident it is, the target's claimed
+/// loads go back to where they were, and F5's head handling answers the batch.
 ///
 /// Python: F5 (`serve/router.py` L1417-1443): the swap goes, the head is dealt
 /// with the way a failed load is.
@@ -643,8 +644,7 @@ fn a_worker_error_releases_the_ops_of_the_swap_under_way() {
     let error = Outcome::EngineDied {
         message: "the pass fell over".into(),
     };
-    let now = d.now();
-    let effects = flowtilla_router::schedule::on_worker_error(d.core_mut(), Some(b), &error, now);
+    let effects = d.step(Event::WorkerError { head: Some(b), error });
 
     assert!(d.core().swap.is_none(), "F5: the swap goes");
     assert!(
@@ -1732,8 +1732,7 @@ fn a_worker_error_ends_the_replica_that_loaded_with_a_graceful_unload() {
         let error = Outcome::EngineDied {
             message: "the pass fell".into(),
         };
-        let now = d.now();
-        let failure = flowtilla_router::schedule::on_worker_error(d.core_mut(), Some(p), &error, now);
+        let failure = d.step(Event::WorkerError { head: Some(p), error });
         the_failure_left_a_graceful_end(&failure, primary, 7001);
         assert!(
             matches!(
@@ -1863,8 +1862,7 @@ fn a_worker_error_fails_its_batch_once_and_spares_a_later_request() {
         let error = Outcome::EngineDied {
             message: "the pass fell".into(),
         };
-        let now = d.now();
-        let failure = flowtilla_router::schedule::on_worker_error(d.core_mut(), Some(p), &error, now);
+        let failure = d.step(Event::WorkerError { head: Some(p), error });
         let at_error = failed_turns(&failure).iter().filter(|(one, _)| *one == turn).count();
         assert_eq!(at_error, 1, "F5 fails the head's batch at once, once");
         let later = d.join(p);
@@ -1918,9 +1916,8 @@ fn a_worker_error_during_a_cleanup_leaves_the_cleanup_alone() {
         d.step(Event::Hw(short));
         let failure = d.complete_op(first, Ok(OpResult::Loaded { measured_mib: None }));
         let cleanup = started_op_of(&failure, OpKind::Unload).expect("the graceful end of the primary");
-        let now = d.now();
         let error = Outcome::EngineDied { message: "x".into() };
-        let during = flowtilla_router::schedule::on_worker_error(d.core_mut(), Some(p), &error, now);
+        let during = d.step(Event::WorkerError { head: Some(p), error });
         assert!(
             !killed(&during).contains(&7001),
             "the error does not kill the replica its cleanup is ending: {:?}",
@@ -1965,13 +1962,10 @@ fn a_pool_whose_first_load_fails_fails_its_batch_and_clears_the_swap() {
     // A worker error afterwards finds no cleanup to leave alone; the later
     // request waits in the queue (the primary is Stuck and the worker backs
     // off), never behind a `Failing` swap no op will fold.
-    let now = d.now();
-    let _ = flowtilla_router::schedule::on_worker_error(
-        d.core_mut(),
-        Some(p),
-        &Outcome::EngineDied { message: "w".into() },
-        now,
-    );
+    let _ = d.step(Event::WorkerError {
+        head: Some(p),
+        error: Outcome::EngineDied { message: "w".into() },
+    });
     let later = d.join(p);
     let _ = d.advance(Duration::from_secs(5));
     assert!(

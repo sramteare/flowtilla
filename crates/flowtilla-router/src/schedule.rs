@@ -61,12 +61,12 @@ use crate::core::types::{
 
 use coresident::{load_beside, olds, waiting_before};
 use fail::{
-    cleanup_opened, end_pick_if_idle, fail_batch, fail_end, fail_head, fail_load_turns, fail_swap, live_load_turns,
-    load_failure, name_of, release, unended, worker_error,
+    cleanup_opened, end_gone, end_pick_if_idle, fail_batch, fail_end, fail_head, fail_load_turns, fail_swap, kill,
+    live_load_turns, load_failure, name_of, open_unload, release, unended,
 };
 use grant::{admit, admit_residents, grant, grant_batch, refused, turn_of, Grant};
 use pool::{is_pool, next_loaded, next_loading, unload_targets, unloading as unloading_replicas};
-use swap::{answer_unload, ended_old, load_answered, open_ending, open_unload_of, restart_load, start_swap};
+use swap::{answer_unload, ended_old, load_answered, open_ending, restart_load, start_swap};
 
 /// The message the Python raises for a turn refused during a stop (T2 step 1,
 /// F11): `EngineDied("the server is stopping")`, `serve/router.py` L709-710.
@@ -437,8 +437,9 @@ pub fn on_unload(core: &mut Core, unload: Unload, now: Instant) -> Vec<Effect> {
 /// per-replica loop).
 ///
 /// A pool is claimed once and answered once however many replicas its unload ends
-/// (P3), and the command's answer goes out ahead of the `StartOp`s, as
-/// [`open_unload_of`] answers a single replica's. Nothing to end - a model with no
+/// (P3), and the command's answer goes out ahead of the `StartOp`s: the one door
+/// for an unload ([`fail::open_unload`]) opens each ending into a list of its
+/// own, and this folds the answer ahead of them. Nothing to end - a model with no
 /// engine, or one whose engines cannot carry an ending - is the Python's "not
 /// loaded", and the claim goes with it.
 ///
@@ -471,13 +472,16 @@ fn unload_resident(core: &mut Core, model: ModelId, targeted: Option<ReplicaId>,
     if let Some(entry) = core.models.get_mut(&model) {
         entry.active = None;
     }
-    let mut opened = Vec::new();
+    // The one door (task A5): each ending's op and start go out together, into
+    // a list of their own, so the command's answer can go ahead of them.
+    let mut starts = Vec::new();
+    let mut any = false;
     for replica in &unload_targets(core, model, targeted) {
-        if let Some(op) = open_unload_of(core, *replica, now) {
-            opened.push((*replica, op));
+        if open_unload(core, *replica, now, &mut starts).is_some() {
+            any = true;
         }
     }
-    if opened.is_empty() {
+    if !any {
         core.unloading = None;
         return vec![Effect::Reply(Reply::Unloaded {
             model,
@@ -488,14 +492,7 @@ fn unload_resident(core: &mut Core, model: ModelId, targeted: Option<ReplicaId>,
         model,
         result: OpResult::Done,
     })];
-    for (replica, op) in opened {
-        effects.push(Effect::StartOp {
-            op,
-            replica,
-            kind: OpKind::Unload,
-            credit_mib: 0,
-        });
-    }
+    effects.extend(starts);
     effects
 }
 
@@ -551,7 +548,7 @@ pub fn on_stop(core: &mut Core, now: Instant) -> Vec<Effect> {
             .and_then(|entry| replica_pid(&entry.state))
             .or_else(|| core.pids.get(&replica).and_then(|tree| tree.first().copied()));
         if let Some(pid) = pid {
-            effects.push(Effect::Kill { pid });
+            kill(&mut effects, pid);
         }
     }
     let _ = now;
@@ -588,16 +585,6 @@ pub fn on_vram_reserve(core: &mut Core, reserve_mib: u64) -> Vec<Effect> {
         }
     }
     effects
-}
-
-/// The worker's error guard (rule F5): see [`fail::worker_error`].
-///
-/// Rule F5, `docs/design-rules-scheduling.md` §4. The Core is total, so no pass of
-/// its own raises; this is the decision the actor runs when an effect task reports
-/// a panic (`docs/design.md` §3.3), and it is what keeps one bad pass from taking
-/// the router down with it.
-pub fn on_worker_error(core: &mut Core, head: Option<ModelId>, error: &Outcome, now: Instant) -> Vec<Effect> {
-    worker_error(core, head, error, now)
 }
 
 /// An effect task finished (design.md §4.1). The op table's kind picks the
@@ -959,7 +946,7 @@ fn answered(
     match core.ops.get(&op).map(|record| record.kind) {
         Some(OpKind::Unload) => ended_old(core, op, replica, result, now, effects),
         Some(OpKind::Load) => load_answered(core, op, replica, result, now, effects),
-        Some(OpKind::Park | OpKind::Evict | OpKind::Wake | OpKind::Sleep | OpKind::WakeFromSleep) | None => {}
+        Some(OpKind::Park | OpKind::Evict | OpKind::Sleep | OpKind::WakeFromSleep) | None => {}
     }
 }
 
@@ -1431,10 +1418,15 @@ fn hold_drain(core: &mut Core, id: HoldId, now: Instant, effects: &mut Vec<Effec
     }
     // R2.4 step 2: an old whose engine is parked in the books is out without
     // having ended, and each old leaves `residents` as it goes
-    // (`serve/router.py` L1483-1487). `ended_old` takes the ended ones.
+    // (`serve/router.py` L1483-1487). `ended_old` takes the ended ones. An old
+    // whose engines are gone is ended at once too - no engine to end, no process
+    // to kill - through the one owner (`fail::end_gone`), so the drain never lands
+    // a hold over a dead resident (the fuzz's seed 373, `ResidentOnHeldCard`).
     for old in &olds {
         if crate::holds::drain::parked_out(core, *old) {
             crate::holds::drain::retire(core, *old);
+        } else if crate::holds::drain::gone(core, *old) {
+            end_gone(core, *old, effects);
         }
     }
     // R2.4 step 1 (rule R3.6): the parked copies standing on the held cards end
