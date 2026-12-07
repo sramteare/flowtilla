@@ -15,7 +15,8 @@ use std::fs;
 
 use serde_json::Value;
 
-use flowtilla_engine::basalt::sampling::{sampling_words, Num, Relaxed, WireSampling};
+use flowtilla_engine::basalt::sampling::{from_gen, sampling_words, Num, Relaxed, WireSampling};
+use flowtilla_engine::generate::GenRequest;
 
 /// The golden table.
 fn golden() -> Value {
@@ -190,4 +191,64 @@ fn seed_keeps_the_last_bit() {
         ..WireSampling::default()
     };
     assert_eq!(sampling_words(&s), " seed=1152921504606846977");
+}
+
+/// The default request through [`from_gen`]: every field absent, so no key.
+#[test]
+fn from_gen_default_sends_nothing() {
+    let req = GenRequest::text(String::new(), 8);
+    assert_eq!(sampling_words(&from_gen(&req)), "");
+}
+
+/// A full request through [`from_gen`]: the engine's words in `sampling_words`'
+/// order, `repeat_penalty` under `penalty_repeat`, `penalty_last_n` at the
+/// default window, the bias sorted by id and each value as `%g`.
+#[test]
+fn from_gen_full_request() {
+    let mut req = GenRequest::text(String::new(), 8);
+    req.sampling.temperature = Some(0.7);
+    req.sampling.top_p = Some(0.9);
+    req.sampling.top_k = Some(40);
+    req.sampling.min_p = Some(0.05);
+    req.sampling.repeat_penalty = Some(1.1);
+    req.sampling.presence_penalty = Some(0.3);
+    req.sampling.frequency_penalty = Some(0.2);
+    req.sampling.seed = Some(7);
+    req.sampling.logit_bias = vec![(9, 0.5), (2, -1.0)];
+    assert_eq!(
+        sampling_words(&from_gen(&req)),
+        " temperature=0.7 top_p=0.9 top_k=40 min_p=0.05 penalty_repeat=1.1 penalty_freq=0.2 \
+         penalty_present=0.3 penalty_last_n=64 seed=7 logit_bias=2:-1,9:0.5"
+    );
+}
+
+/// A u64 seed through [`from_gen`] is a [`Num::Int`]: all 20 digits of
+/// `u64::MAX`, where an `f64` field would have rounded it.
+#[test]
+fn from_gen_seed_keeps_every_digit() {
+    let mut req = GenRequest::text(String::new(), 8);
+    req.sampling.seed = Some(u64::MAX);
+    assert_eq!(sampling_words(&from_gen(&req)), " seed=18446744073709551615");
+}
+
+/// A temperature through [`from_gen`] is the same float, written as `repr`
+/// writes it.
+#[test]
+fn from_gen_temperature() {
+    let mut req = GenRequest::text(String::new(), 8);
+    req.sampling.temperature = Some(0.1);
+    assert_eq!(sampling_words(&from_gen(&req)), " temperature=0.1");
+}
+
+/// The grammar goes through as the compact-JSON text it carries and `logprobs`
+/// becomes the `_logprobs` int, after the grammar.
+#[test]
+fn from_gen_grammar_and_logprobs() {
+    let mut req = GenRequest::text(String::new(), 8);
+    req.grammar = Some("{\"kind\":\"json_object\"}".to_string());
+    req.logprobs = Some(3);
+    assert_eq!(
+        sampling_words(&from_gen(&req)),
+        " grammar={\"kind\":\"json_object\"} logprobs=3"
+    );
 }

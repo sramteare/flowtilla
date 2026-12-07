@@ -47,6 +47,26 @@ PLANTS = [
         "if let Some(n) = seed.int() {",
         "if let Some(n) = Num::Float(seed.float()).int() {",
     ),
+    # f. from_gen maps repeat_penalty to frequency_penalty (briefs/la1-r4-from-gen.md);
+    # the mapping is swapped both ways so the plant still compiles, and the full
+    # request test sees penalty_repeat=0.2 and penalty_freq=1.1.
+    (
+        "from-gen-repeat-to-freq",
+        SAMPLING,
+        "        repetition_penalty: s.repeat_penalty.map(Num::Float),\n"
+        "        frequency_penalty: s.frequency_penalty.map(Num::Float),",
+        "        frequency_penalty: s.repeat_penalty.map(Num::Float),\n"
+        "        repetition_penalty: s.frequency_penalty.map(Num::Float),",
+    ),
+    # g. from_gen drops logprobs.  (The obvious plant — an empty logit_bias turned
+    # into Some(vec![]) — must not fail and does not: Python's bias_key sends
+    # nothing for an empty map either, so the words are unchanged.)
+    (
+        "from-gen-logprobs-dropped",
+        SAMPLING,
+        "logprobs: req.logprobs.map(|n| Num::Int(i128::from(n))),",
+        "logprobs: None,",
+    ),
 ]
 
 

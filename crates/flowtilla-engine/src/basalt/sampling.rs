@@ -349,3 +349,40 @@ fn logprobs_key(top: Option<Num>) -> String {
         _ => String::new(),
     }
 }
+
+/// The frozen engine request (P0a, [`GenRequest`](crate::generate::GenRequest)) as
+/// the request dict [`sampling_words`] reads, so `sampling_words(&from_gen(&req))`
+/// is the GEN line's keys for that request.
+///
+/// The mapping is the Python service's: `temperature`, `top_p`, `min_p`,
+/// `presence_penalty` and `frequency_penalty` are a [`Num::Float`] of the same
+/// field; `repeat_penalty` goes out under the engine's name, as
+/// `repetition_penalty`; `top_k` and `seed` are a [`Num::Int`], exact — a u64 seed
+/// keeps every digit; `logit_bias` is the `{int(id): float(v)}` map Python sends,
+/// an empty `Vec` being no bias, so no key at all; `req.grammar` goes to
+/// [`WireSampling::grammar`] as is; and `req.logprobs` goes to the `_logprobs` key
+/// as a [`Num::Int`].
+///
+/// Every other [`WireSampling`] field is `None` — `penalty_last_n`, `tfs`,
+/// `typical`, `top_a`, the `xtc_*`, `dynatemp_*` and `smoothing_*` fields,
+/// `relaxed_drafting`, `gprompt`, `reply` and `speed_projection`: `GenRequest` has
+/// no such fields, so the GEN line never carries them.
+#[must_use]
+pub fn from_gen(req: &crate::generate::GenRequest) -> WireSampling {
+    let s = &req.sampling;
+    WireSampling {
+        temperature: s.temperature.map(Num::Float),
+        top_p: s.top_p.map(Num::Float),
+        top_k: s.top_k.map(|v| Num::Int(i128::from(v))),
+        min_p: s.min_p.map(Num::Float),
+        repetition_penalty: s.repeat_penalty.map(Num::Float),
+        frequency_penalty: s.frequency_penalty.map(Num::Float),
+        presence_penalty: s.presence_penalty.map(Num::Float),
+        seed: s.seed.map(|v| Num::Int(i128::from(v))),
+        grammar: req.grammar.clone(),
+        logit_bias: (!s.logit_bias.is_empty())
+            .then(|| s.logit_bias.iter().map(|(id, v)| (i64::from(*id), *v)).collect()),
+        logprobs: req.logprobs.map(|n| Num::Int(i128::from(n))),
+        ..WireSampling::default()
+    }
+}
