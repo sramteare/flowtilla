@@ -33,7 +33,7 @@ use flowtilla_api::affinity::{pool_prefix, session_digest, session_key};
 use flowtilla_api::errors::{engine_status_and_body, retry_after_secs, status_and_body};
 use flowtilla_engine::generate::{FinishReason, GenEvent, GenRequest, GenStream, Lease};
 use flowtilla_engine::outcome::EngineError;
-use flowtilla_router::actor::{ReplyWaiter, RouterError};
+use flowtilla_router::actor::{ReplyWaiter, RouterError, RouterHandle};
 use flowtilla_router::core::types::{Generation, ModelId, ReplicaId, Reply, TurnId};
 use futures_util::Stream;
 use serde_json::Value;
@@ -62,12 +62,10 @@ const RELEASE_WAIT: Duration = Duration::from_secs(5);
 /// ([`TOKEN_CHANNEL_CAPACITY`][flowtilla_engine::generate::TOKEN_CHANNEL_CAPACITY]).
 const FRAME_CHANNEL: usize = 64;
 
-/// What an answer needs to name itself and to end its turn on: the grant's
-/// turn and replica, the generation the lease named, and the answer's own id,
-/// model and time.
+/// What an answer needs to name itself: the generation the lease ran under,
+/// and the answer's own id, model and time. The grant's turn and replica -
+/// what ending the turn names - travel on the [`TurnGuard`], not here.
 struct Answer {
-    turn: TurnId,
-    replica: ReplicaId,
     generation: Generation,
     id: String,
     model: String,
@@ -114,7 +112,7 @@ pub(crate) async fn chat_completions(State(shared): State<Shared>, req: Request)
         sse_response(shared, ask).await
     } else {
         match generate(&shared, ask).await {
-            Ok((answer, stream)) => collect_response(shared, answer, stream).await,
+            Ok((answer, guard)) => collect_response(answer, guard).await,
             Err(answer) => answer,
         }
     }
@@ -206,7 +204,7 @@ fn join_command(
 /// The join, the grant and the generation call under the lease
 /// (`docs/design.md` §3.2). `Err` is the answer to send instead of a
 /// generation.
-async fn generate(shared: &Shared, ask: Ask) -> Result<(Answer, GenStream), Response> {
+async fn generate(shared: &Shared, ask: Ask) -> Result<(Answer, TurnGuard), Response> {
     let Ask {
         model,
         messages,
@@ -243,13 +241,15 @@ async fn generate(shared: &Shared, ask: Ask) -> Result<(Answer, GenStream), Resp
 /// engine session with the lease"). Both ways a generation is answered go
 /// through it, so a refusal is one shape over the two.
 ///
-/// The guard: a grant whose generation never started still ends its turn.
-/// Python's request `finally` (`serve/handler.py` 880-887) calls
-/// `router.leave(self.turn)` whatever happened after the join, and the one
-/// answer every refusal here shares - the turn was granted and nothing was
-/// ever submitted to an engine - is `unsubmitted(turn)`. Without it a refused
-/// generation pins its replica: `/v1/unload` answers 409 `model_busy` forever
-/// (review item 1).
+/// The guard: a grant's turn is owed its end from the moment it stands,
+/// whatever happens after the join - Python's request `finally`
+/// (`serve/handler.py` 880-887) calls `router.leave(self.turn)` on every exit,
+/// and the one answer every refusal here shares - the turn was granted and
+/// nothing was ever submitted to an engine - is `unsubmitted(turn)`. The
+/// [`TurnGuard`] owes that end on its `Drop`, so no exit is plain code that a
+/// dropped future can skip: a refused generation, a handler the client left,
+/// and a caller that never picks the stream up all end the turn (review
+/// item 1).
 async fn start_generation(
     shared: &Shared,
     turn: TurnId,
@@ -257,13 +257,17 @@ async fn start_generation(
     model: ModelId,
     messages: &[Value],
     max_new: u32,
-) -> Result<(Answer, GenStream), Refusal> {
+) -> Result<(Answer, TurnGuard), Refusal> {
+    let mut guard = TurnGuard::new(&shared.handle, turn, replica);
     match start_generation_inner(shared, turn, replica, model, messages, max_new).await {
-        Ok(started) => Ok(started),
-        Err(refusal) => {
-            let _ = shared.handle.unsubmitted(turn);
-            Err(refusal)
+        Ok((answer, stream)) => {
+            guard.started(answer.generation, stream);
+            Ok((answer, guard))
         }
+        // The guard goes out of scope here: its `Drop` sends the
+        // `unsubmitted` every refusal owes. Without it a refused generation
+        // pins its replica: `/v1/unload` answers 409 `model_busy` forever.
+        Err(refusal) => Err(refusal),
     }
 }
 
@@ -318,8 +322,6 @@ async fn start_generation_inner(
         }
     };
     let answer = Answer {
-        turn,
-        replica,
         generation,
         id: completion_id(turn),
         model: shared
@@ -515,20 +517,150 @@ fn completion_body(id: &str, model: &str, created: u64, content: &str, finish: &
 
 // The two ways a generation is answered.
 
+/// The generation the guard holds after the engine took the request: the
+/// lease's generation the end must name, and the stream to cancel and wait
+/// for.
+struct Submitted {
+    generation: Generation,
+    stream: GenStream,
+}
+
+/// The end-of-turn guard every path from a grant to the end of a request owns:
+/// its `Drop`, unless disarmed, ends the turn just as the normal paths do -
+/// `unsubmitted` when nothing was ever submitted to an engine, else cancel the
+/// generation and a spawned task waiting its [`RELEASE_WAIT`] for the engine's
+/// release before `request_ended`.
+///
+/// Why a `Drop` and not plain code after the awaits: the collected answer is
+/// produced by the handler future itself, and a client that disconnects makes
+/// hyper drop that future between the awaits - the Python's request `finally`
+/// (`serve/handler.py` 880-887) has no await after which it can be skipped,
+/// and neither may this. Without the guard the turn of a dropped collect never
+/// ends: the replica stays busy, `/v1/unload` answers 409 `model_busy`
+/// forever, and no swap carries the model away.
+///
+/// The normal paths - the collect loop and the stream driver - end the turn
+/// themselves and disarm, so the end happens exactly once. The task `Drop`
+/// spawns is bounded by `wait_ended`'s own `RELEASE_WAIT`, and a `Drop` that
+/// runs with no runtime around (a server already torn down) ends nothing it
+/// cannot wait for.
+struct TurnGuard {
+    /// The router the end travels to.
+    handle: RouterHandle,
+    turn: TurnId,
+    replica: ReplicaId,
+    /// `Some` once the engine took the request; `None` means the end the
+    /// router expects is the turn's `unsubmitted`.
+    submitted: Option<Submitted>,
+    /// Whether the `Drop` still owes the turn its end: the paths that end it
+    /// themselves clear this before they return.
+    armed: bool,
+    /// Whether a path has ended the turn: together with `armed` this is the
+    /// end-once invariant the `Drop` asserts. The router answers a second
+    /// report of one turn with a log line and nothing else (its tombstone
+    /// and lease checks, `schedule::on_leave` and `on_request_ended`), so a
+    /// double end can only be caught where it happens - in the style of the
+    /// core's `invariants::check` (`docs/design.md` §4.7).
+    ended: bool,
+}
+
+impl TurnGuard {
+    /// A guard for a fresh grant, before the engine has seen anything.
+    fn new(handle: &RouterHandle, turn: TurnId, replica: ReplicaId) -> Self {
+        Self {
+            handle: handle.clone(),
+            turn,
+            replica,
+            submitted: None,
+            armed: true,
+            ended: false,
+        }
+    }
+
+    /// The engine took the request: the guard owes it the full end.
+    fn started(&mut self, generation: Generation, stream: GenStream) {
+        self.submitted = Some(Submitted { generation, stream });
+    }
+
+    /// The generation's next event: `None` without a stream stands for the
+    /// engine side being gone, which is what `None` means to the readers.
+    async fn next_event(&mut self) -> Option<GenEvent> {
+        match self.submitted.as_mut() {
+            Some(sub) => sub.stream.next().await,
+            None => None,
+        }
+    }
+
+    /// Ask the engine to stop decoding this request.
+    fn cancel_stream(&mut self) {
+        if let Some(sub) = self.submitted.as_ref() {
+            sub.stream.cancel();
+        }
+    }
+
+    /// The end a path does itself: stop the decoding when asked to, wait the
+    /// `RELEASE_WAIT` for the engine's release, end the turn, and disarm so
+    /// the `Drop` owes nothing more. Nothing stands between the end and the
+    /// disarming, so a path that ended leaves the `Drop` no second end.
+    async fn end_now(&mut self, cancel: bool) {
+        if let Some(sub) = self.submitted.as_ref() {
+            if cancel {
+                sub.stream.cancel();
+            }
+            sub.stream.wait_ended(RELEASE_WAIT).await;
+            let _ = self.handle.request_ended(self.turn, self.replica, sub.generation);
+            self.ended = true;
+            self.armed = false;
+        }
+    }
+}
+
+impl Drop for TurnGuard {
+    fn drop(&mut self) {
+        // The end-once invariant: a path that ended the turn left this guard
+        // disarmed, so a guard that ended never ends again. The router makes
+        // a double report harmless to its books but silent, so this is where
+        // the contract is kept.
+        debug_assert!(
+            !(self.ended && self.armed),
+            "a chat turn was ended twice: the path that ended it left its guard armed"
+        );
+        if !self.armed {
+            return;
+        }
+        self.armed = false;
+        match self.submitted.take() {
+            // Nothing was ever asked of an engine: the turn's end is the
+            // `unsubmitted` the refusal paths always owed it.
+            None => {
+                let _ = self.handle.unsubmitted(self.turn);
+            }
+            Some(sub) => {
+                sub.stream.cancel();
+                // The release wait is async, so it goes to a task - bounded
+                // by `wait_ended`'s own `RELEASE_WAIT`. A `Drop` off any
+                // runtime (the server already gone) has nowhere to wait.
+                if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                    let handle = self.handle.clone();
+                    let (turn, replica) = (self.turn, self.replica);
+                    runtime.spawn(async move {
+                        sub.stream.wait_ended(RELEASE_WAIT).await;
+                        let _ = handle.request_ended(turn, replica, sub.generation);
+                    });
+                }
+            }
+        }
+    }
+}
+
 /// Read the whole generation, then answer it as one JSON object.
 ///
 /// The turn ends only after the engine has released the request: the loop runs
 /// to the engine's own end (or the write stall), then waits for that release
-/// and only then sends `RequestEnded`.
-async fn collect_response(shared: Shared, answer: Answer, mut stream: GenStream) -> Response {
-    let Answer {
-        turn,
-        replica,
-        generation,
-        id,
-        model,
-        created,
-    } = answer;
+/// and only then sends `RequestEnded` - and a handler future that is dropped
+/// on the way (the client leaving) leaves the ending to the guard.
+async fn collect_response(answer: Answer, mut guard: TurnGuard) -> Response {
+    let Answer { id, model, created, .. } = answer;
     let mut content = String::new();
     let mut tokens = 0_u64;
     let mut finish = FinishReason::Stop;
@@ -536,11 +668,11 @@ async fn collect_response(shared: Shared, answer: Answer, mut stream: GenStream)
     let mut lost = false;
     let mut failure: Option<EngineError> = None;
     loop {
-        match tokio::time::timeout(WRITE_STALL, stream.next()).await {
+        match tokio::time::timeout(WRITE_STALL, guard.next_event()).await {
             Err(_) => {
                 // The engine went silent for the whole bound: the request is
                 // taken as gone, as a dead socket is in Python.
-                stream.cancel();
+                guard.cancel_stream();
                 stalled = true;
                 break;
             }
@@ -567,9 +699,9 @@ async fn collect_response(shared: Shared, answer: Answer, mut stream: GenStream)
         }
     }
     // The engine has reported (or the bound ran out): wait for its release,
-    // then end the turn. Dropping the handler is not the end - this is.
-    stream.wait_ended(RELEASE_WAIT).await;
-    let _ = shared.handle.request_ended(turn, replica, generation);
+    // then end the turn. Dropping the handler is not the end - this is, and
+    // when the drop comes first it is the guard's.
+    guard.end_now(false).await;
     if stalled {
         return json_response(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -660,13 +792,15 @@ fn sse_open(body: FrameStream) -> Response {
 
 /// The task behind a streamed answer: it waits for the grant under the
 /// queue's keep-alive beat and commits the headers on that beat at the
-/// latest, owns the [`GenStream`], writes each frame into the channel the
-/// body reads, and on the engine's end - or on the client going away, which
-/// closes the channel - cancels the request, waits for the engine to release
-/// it and only then ends the turn. That wait is what keeps a client that
-/// leaves from freeing the replica while the engine is still decoding, and
-/// what makes the turn end on the engine's word and never on this handler's
-/// drop (`docs/design.md` §3.2).
+/// latest, owns the generation and its [`TurnGuard`], writes each frame into
+/// the channel the body reads, and on the engine's end - or on the client
+/// going away, which closes the channel - cancels the request, waits for the
+/// engine to release it and only then ends the turn. That wait is what keeps a
+/// client that leaves from freeing the replica while the engine is still
+/// decoding, and what makes the turn end on the engine's word and never on
+/// this handler's drop (`docs/design.md` §3.2). The driver runs in a task of
+/// its own, so unlike the collect it is never dropped mid-reply; its guard is
+/// there for the exits that end it some other way.
 async fn stream_driver(
     shared: Shared,
     ask: Ask,
@@ -675,8 +809,8 @@ async fn stream_driver(
     first: oneshot::Sender<First>,
 ) {
     let mut first = Some(first);
-    let (answer, mut stream) = match grant_stream(&shared, &ask, &tx, beat, &mut first).await {
-        Grant::Running { answer, stream } => (answer, stream),
+    let (answer, mut guard) = match grant_stream(&shared, &ask, &tx, beat, &mut first).await {
+        Grant::Running { answer, guard } => (answer, guard),
         Grant::Gone => {
             if let Some(sender) = first {
                 // Nothing was ever asked of the engine and the body is gone:
@@ -704,23 +838,12 @@ async fn stream_driver(
         // that gave up cannot be answered; the engine took the request and
         // must still be let go, turn and all.
         if sender.send(First::Commit).is_err() {
-            stream.cancel();
-            stream.wait_ended(RELEASE_WAIT).await;
-            let _ = shared
-                .handle
-                .request_ended(answer.turn, answer.replica, answer.generation);
+            guard.end_now(true).await;
             return;
         }
     }
     let drive = async move {
-        let Answer {
-            turn,
-            replica,
-            generation,
-            id,
-            model,
-            created,
-        } = answer;
+        let Answer { id, model, created, .. } = answer;
         // The opening chunk: the assistant's role, no content yet
         // (`serve/api/openai.py` 99).
         let opening = chunk(&id, &model, created, r#"{"role": "assistant", "content": ""}"#, "null");
@@ -731,7 +854,7 @@ async fn stream_driver(
             // that went away, as Python's poll loop notices its `cancel`
             // (`serve/handler.py` 353-357).
             let next = tokio::select! {
-                next = tokio::time::timeout(WRITE_STALL, stream.next()) => next,
+                next = tokio::time::timeout(WRITE_STALL, guard.next_event()) => next,
                 () = tx.closed() => break,
             };
             writing = match next {
@@ -774,9 +897,7 @@ async fn stream_driver(
         // The engine reports the end whatever stopped the reading - the reply
         // finished, the client went away, the bound ran out - and the turn ends
         // only once it has.
-        stream.cancel();
-        stream.wait_ended(RELEASE_WAIT).await;
-        let _ = shared.handle.request_ended(turn, replica, generation);
+        guard.end_now(true).await;
     };
     drive.await;
 }
@@ -821,8 +942,10 @@ enum Grant {
     Running {
         /// The answer's name and the generation to stream.
         answer: Answer,
-        /// The generation in flight.
-        stream: GenStream,
+        /// The generation in flight and its end-of-turn guard. Boxed: the
+        /// guard carries the router handle, which is by far the biggest
+        /// thing the grant can hold, and the grant rides a `Box` anyway.
+        guard: Box<TurnGuard>,
     },
     /// The router refused the request or the engine would not take it: the
     /// answer a request that is not streamed gets, whose body a stream rides
@@ -911,7 +1034,10 @@ async fn grant_and_start(shared: &Shared, ask: &Ask, waiter: ReplyWaiter) -> Box
             Reply::Granted { turn, replica } => {
                 let (turn, replica) = (*turn, *replica);
                 match start_generation(shared, turn, replica, ask.model, &ask.messages, ask.max_new).await {
-                    Ok((answer, stream)) => Grant::Running { answer, stream },
+                    Ok((answer, guard)) => Grant::Running {
+                        answer,
+                        guard: Box::new(guard),
+                    },
                     Err(refusal) => Grant::Refused(refusal),
                 }
             }

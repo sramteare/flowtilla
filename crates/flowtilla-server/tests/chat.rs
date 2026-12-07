@@ -562,6 +562,114 @@ async fn a_stream_refused_generation_ends_the_turn() {
     assert_eq!(status, 200, "a refused streamed generation leaked its turn: {body}");
 }
 
+/// The collected (non-streamed) shape of
+/// `serve/tests/test_router.py::Turns::test_a_client_that_leaves_gives_its_place_up`:
+/// the streamed way runs in a task that outlives the handler, but a collect
+/// ends inside the handler future itself - so a client that leaves makes hyper
+/// drop that future, and the turn must still end: the engine is cancelled,
+/// reports its end, and the replica is free again - `/v1/unload` answers and
+/// does not stay 409 `model_busy`. The client leaving is here the abort of the
+/// task standing in the request, which drops the handler future exactly as a
+/// dropped socket does.
+#[tokio::test]
+async fn a_collect_client_that_leaves_ends_the_turn() {
+    let gate = Gate::new();
+    let backend = Arc::new(FakeBackend::builder("A").gate_generate(Arc::clone(&gate)).build());
+    let server = raised(&["A"], vec![Arc::clone(&backend) as Arc<dyn ReplicaBackend>]).await;
+    // The collect runs in a task of its own so the test can abort it: that is
+    // the client leaving mid-reply.
+    let driver = server.driver();
+    let leaving = tokio::spawn(async move { driver.post("/v1/chat/completions", chat("A")).await });
+    assert!(
+        wait_for(|| backend.generating() == 1).await,
+        "the request never reached the engine"
+    );
+    // The client leaves: the handler future is dropped on its next wake-up.
+    leaving.abort();
+    // The engine learns of the cancel from the guard and lets go of the reply.
+    gate.release();
+    assert!(
+        wait_for(|| backend.generating() == 0).await,
+        "the engine never released the request: {:?}",
+        backend.log().tuples()
+    );
+    // The turn ends whatever the handler became: the replica is free within a
+    // bounded wait, and `/v1/unload` answers ok instead of 409 `model_busy`.
+    let mut status = 0;
+    let mut body = Value::Null;
+    for _ in 0..100 {
+        (status, body) = server
+            .post_json("/v1/unload", json!({"model": "A"}).to_string().into_bytes(), &[])
+            .await;
+        if status == 200 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(status, 200, "the dropped collect pinned its replica: {body}");
+}
+
+/// A normal collect still ends its turn - exactly once: the engine saw one
+/// generation and reported one end, the router freed the replica (the next
+/// collect runs, and `/v1/unload` after it answers ok), and no second end of
+/// the same turn disturbs the turn it follows: a queued request runs after the
+/// ended one and is answered whole. The router answers a duplicate report of
+/// one turn with a log line and nothing else (its tombstone and lease
+/// checks), so the second end itself is caught by the guard's own end-once
+/// debug assertion: a path that ended the turn and left the guard armed
+/// panics this test at the drop.
+#[tokio::test]
+async fn a_normal_collect_ends_the_turn_once() {
+    let backend = Arc::new(
+        FakeBackend::builder("A")
+            .reply(vec!["one".into(), "two".into()])
+            .build(),
+    );
+    let server = raised(&["A"], vec![Arc::clone(&backend) as Arc<dyn ReplicaBackend>]).await;
+    let (status, body) = server.post("/v1/chat/completions", chat("A")).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["choices"][0]["message"]["content"], "onetwo", "{body}");
+    assert!(
+        wait_for(|| backend.generating() == 0).await,
+        "the engine never finished: {:?}",
+        backend.log().tuples()
+    );
+    // One turn, so one generation and one engine end - and the turn ended:
+    // the model is free again for the control route.
+    let tuples = backend.log().tuples();
+    assert_eq!(
+        tuples.iter().filter(|t| t.0 == "gen").count(),
+        1,
+        "one request ran one generation: {tuples:?}"
+    );
+    assert_eq!(
+        tuples.iter().filter(|t| t.0 == "done").count(),
+        1,
+        "the engine reported the end once: {tuples:?}"
+    );
+    // The turn followed its request out of the books: a second collect runs on
+    // the same replica, and the queue behind it drains - the ends did not
+    // double-report and disturb what came after.
+    let held = server.driver();
+    let first = tokio::spawn(async move { held.post("/v1/chat/completions", chat("A")).await });
+    let second = server.post("/v1/chat/completions", chat("A")).await;
+    let first = tokio::time::timeout(Duration::from_secs(10), first)
+        .await
+        .expect("the first request ends")
+        .expect("no wait");
+    assert_eq!(first.0, 200, "{:?}", first.1);
+    assert_eq!(second.0, 200, "{:?}", second.1);
+    assert!(
+        wait_for(|| backend.log().tuples().iter().filter(|t| t.0 == "done").count() == 3).await,
+        "the engine ends: {:?}",
+        backend.log().tuples()
+    );
+    let (status, body) = server
+        .post_json("/v1/unload", json!({"model": "A"}).to_string().into_bytes(), &[])
+        .await;
+    assert_eq!(status, 200, "a normal collect leaked or double-ended its turn: {body}");
+}
+
 /// Python: `serve/tests/test_parallel.py::ParallelService::test_the_session_header_pins_the_replica`
 /// (`basalt-card-choice`) - the session header names the flow, and a pool keeps
 /// that flow on the replica it landed on even when another replica is the less
