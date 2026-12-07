@@ -228,7 +228,10 @@ fn m7_a_swap_can_fail_and_keep_its_error() {
         target: ModelId(1),
         from: None,
         olds: vec![ModelId(2)],
-        phase: SwapPhase::Failing { error: error.clone() },
+        phase: SwapPhase::Failing {
+            error: error.clone(),
+            answered: false,
+        },
         since: std::time::Instant::now(),
         waiting: 0,
         waking: Vec::new(),
@@ -239,7 +242,7 @@ fn m7_a_swap_can_fail_and_keep_its_error() {
     let unloading = SwapPhase::Unloading;
     let loading = SwapPhase::Loading;
     assert_ne!(unloading, loading);
-    assert_ne!(loading, SwapPhase::Failing { error });
+    assert_ne!(loading, SwapPhase::Failing { error, answered: false });
 }
 
 /// Python: adapted: R3.2's `cache.add(svc, held)` needs the MiB a park held,

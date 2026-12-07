@@ -424,6 +424,13 @@ pub enum SwapPhase {
     Failing {
         /// Why the swap failed.
         error: Outcome,
+        /// Whether the batch was already failed when the swap went `Failing`:
+        /// F5's guard (`schedule::fail::worker_error`) fails the head's batch at
+        /// once, as the Python's guard does (`serve/router.py` L1416-1440), so
+        /// the fold that runs when the last graceful end answers must not fail
+        /// the model's turns a second time - by then they are turns that joined
+        /// after the error.
+        answered: bool,
     },
 }
 

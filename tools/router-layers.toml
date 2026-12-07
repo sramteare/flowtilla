@@ -99,8 +99,22 @@ schedule = [
   "schedule::vram",
 ]
 # `fail` reaches `holds` for R2.1's one setter: a failed hold (F1), a failed head
-# (F5) and a shutdown's release (F11) all move a hold through it.
-"schedule::fail" = ["core", "bounds", "choice", "holds"]
+# (F5) and a shutdown's release (F11) all move a hold through it. Round 2 added
+# two sibling edges for S1's exception path's graceful ends (`cleanup_opened`):
+# `schedule::pool` for the `loaded` list the endings run on and `schedule::swap`
+# for the opener of one ending (`open_unload_of`). This closes a cycle with
+# `swap -> schedule::fail` (also `fail -> swap -> vram/placements -> fail`): the
+# layer test checks each edge, not acyclicity, so nothing catches it. Known and
+# tracked in docs/followups.md: move the op opener (`open_op`, `open_unload_of`)
+# into a leaf module both reach.
+"schedule::fail" = [
+  "core",
+  "bounds",
+  "choice",
+  "holds",
+  "schedule::pool",
+  "schedule::swap",
+]
 # Task 5e's load path: the bounded wait for `min_free_vram_mib` and the restart
 # tries, which end in `fail`'s F1 transaction. It reaches the core, the bounds and
 # `choice` (`choice::free_vram`) and never `schedule`'s root. Task 5d added

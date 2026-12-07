@@ -61,11 +61,11 @@ use crate::core::types::{
 
 use coresident::{load_beside, olds, waiting_before};
 use fail::{
-    end_pick_if_idle, fail_batch, fail_end, fail_head, fail_load_turns, fail_swap, live_load_turns, load_failure,
-    name_of, release, unended, worker_error,
+    cleanup_opened, end_pick_if_idle, fail_batch, fail_end, fail_head, fail_load_turns, fail_swap, live_load_turns,
+    load_failure, name_of, release, unended, worker_error,
 };
 use grant::{admit, admit_residents, grant, grant_batch, refused, turn_of, Grant};
-use pool::{is_pool, loaded_beside, next_loaded, unload_targets, unloading as unloading_replicas};
+use pool::{is_pool, next_loaded, unload_targets, unloading as unloading_replicas};
 use swap::{answer_unload, ended_old, load_answered, open_ending, open_unload_of, restart_load, start_swap};
 
 /// The message the Python raises for a turn refused during a stop (T2 step 1,
@@ -726,22 +726,25 @@ pub fn on_op_done(core: &mut Core, op: OpId, result: &Result<OpResult, Outcome>,
             // runs the owner again when it lands). The swap stays `Failing`,
             // which is both the record of the error and the bound on the cleanup -
             // the worker makes no decision while one stands (T13's preamble), and
-            // every op carries its own deadline.
-            let failed = if record.kind == OpKind::Load
+            // every op carries its own deadline. The opener is the failure
+            // owner's ([`fail::cleanup_opened`]): the RAM refusal, the VRAM
+            // give-up and the worker error owe the same endings (round 2's items
+            // (a)-(c)), and the failed replica's own claim is already back where
+            // it was - [`release`] above took it out of the op table.
+            if record.kind == OpKind::Load
                 && core
                     .replicas
                     .get(&record.target)
                     .is_some_and(|entry| entry.model == target)
+                && is_pool(core, target)
+                && cleaning_up(core, target)
+                // Only an ending actually opened holds the transaction back: with
+                // nothing loaded there is nothing to wait for, and returning here
+                // would leave the swap `Failing` with no op in flight and its batch
+                // never failed - a wedge (the step-in review's HIGH).
+                && cleanup_opened(core, target, error, now, &mut effects)
             {
-                Some(record.target)
-            } else {
-                None
-            };
-            if let Some(failed) = failed {
-                if is_pool(core, target) && cleaning_up(core, target) {
-                    cleanup_opened(core, target, failed, now, &mut effects);
-                    return effects;
-                }
+                return effects;
             }
             fail_head(core, target, error, &mut effects);
             if core.swap.as_ref().is_some_and(|swap| swap.target == target) {
@@ -937,32 +940,6 @@ fn cleaning_up(core: &Core, model: ModelId) -> bool {
         .is_some_and(|swap| swap.target == model && matches!(swap.phase, SwapPhase::Failing { .. }))
 }
 
-/// Open the endings S1's exception path asks of a pool whose load failed (P1,
-/// `serve/router.py` L1516-1523): every replica whose weights did load gets an
-/// op of its own, bounded by its deadline, and the swap stays `Failing` so the
-/// worker decides nothing until the last of them has answered
-/// ([`cleanup_answered`]).
-///
-/// The failed replica's own state is left to the caller, which has already taken
-/// it out of the op table.
-fn cleanup_opened(core: &mut Core, model: ModelId, failed: ReplicaId, now: Instant, effects: &mut Vec<Effect>) {
-    let loaded = loaded_beside(core, model, failed);
-    let mut opened = Vec::new();
-    for replica in &loaded {
-        if let Some(op) = open_unload_of(core, *replica, now) {
-            opened.push((*replica, op));
-        }
-    }
-    for (replica, op) in opened {
-        effects.push(Effect::StartOp {
-            op,
-            replica,
-            kind: OpKind::Unload,
-            credit_mib: 0,
-        });
-    }
-}
-
 /// One of S1's exception path's cleanups answered (P1, `serve/router.py`
 /// L1516-1523): the replica is down and the fold moves on, or - where the engine
 /// could not be ended - the model may still run, so it is kept counted once at the
@@ -1055,10 +1032,17 @@ fn cleanup_answered(
     if swap.target != model {
         return effects;
     }
+    // A batch F5's guard already failed is not failed again (`answered`): the
+    // turns of the model by now joined after the error.
+    let answered = matches!(swap.phase, SwapPhase::Failing { answered: true, .. });
     let kept = error.or_else(|| match &swap.phase {
-        SwapPhase::Failing { error } => Some(error.clone()),
+        SwapPhase::Failing { error, .. } => Some(error.clone()),
         SwapPhase::Unloading | SwapPhase::Loading => None,
     });
+    if answered {
+        core.swap = None;
+        return effects;
+    }
     let Some(kept) = kept else {
         core.swap = None;
         return effects;

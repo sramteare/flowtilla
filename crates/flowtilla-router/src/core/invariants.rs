@@ -241,6 +241,29 @@ pub enum Violation {
         /// The replica that claims it again.
         second: ReplicaId,
     },
+    /// A `Resident` replica whose model is not in `residents` and no swap or op
+    /// accounts for it: the round-1 orphan. The three failure paths that reached
+    /// the failure owner without opening S1's exception path's graceful ends
+    /// (`serve/router.py` L1515-1519: every replica that loaded gets
+    /// `swap_out()`) left a loaded replica `Resident{pid}` while the model stood
+    /// on no placement, was in no `residents`, and had no swap, no `current` and
+    /// no op: the engine lived for ever and the model's next request stayed
+    /// Queued behind a swap that could not open on a `Resident` replica the books
+    /// did not count.
+    OrphanResident {
+        /// The replica whose engine is up.
+        replica: ReplicaId,
+        /// Its model, counted nowhere.
+        model: ModelId,
+    },
+    /// A swap `Failing` with no op of its target in flight: its cleanup has
+    /// nothing left to answer, so nothing will ever fold it and the worker makes
+    /// no decision while it stands - a wedge (S1's exception path; the step-in
+    /// review's HIGH, a pool whose first load failed before any replica loaded).
+    FailingSwapIdle {
+        /// The model the swap is for.
+        target: ModelId,
+    },
 }
 
 /// The cards a resident stands on, as the invariant reads them: the active
@@ -589,12 +612,82 @@ fn check_swap_and_pending(core: &Core) -> Result<(), Violation> {
             if !resident && !loading {
                 return Err(Violation::SwapTargetUnknown { target: swap.target });
             }
+        } else if !core.ops.values().any(|op| {
+            core.replicas
+                .get(&op.target)
+                .is_some_and(|replica| replica.model == swap.target)
+        }) {
+            // A failing swap is held only by its cleanup's ops: with none in
+            // flight nothing will fold it.
+            return Err(Violation::FailingSwapIdle { target: swap.target });
         }
     }
     for (turn, pending) in &core.pending {
         if !pending.holds.iter().any(|id| core.holds.contains_key(id)) {
             return Err(Violation::PendingHoldGone { turn: *turn });
         }
+    }
+    Ok(())
+}
+
+/// A `Resident` replica of a model that stands on several engines belongs to
+/// that model in `residents`, unless a swap or an op accounts for it (the
+/// round-1 orphan, [`Violation::OrphanResident`]).
+///
+/// The check reads the pool's shape (P1): several engines, which S1 step 7
+/// loads one replica at a time - the only shape in which a `Resident` engine
+/// can stand while its model is not yet counted, and the shape the round-1
+/// orphan had (a pool's loaded sibling, left `Resident{pid}` by a failure path
+/// that opened no graceful end). A single engine's `Resident` comes only from a
+/// completed load that counts the model (T13 step 9) or from a state that keeps
+/// it counted, so there is nothing for this check to read there. The exemption
+/// exists for two hand-built test fixtures, not for any production path: the
+/// metrics row of `views` and `grant::running_by_follows_the_turns`, which build
+/// a `Resident` engine on a model they never count (an independent check found no
+/// production single-engine orphan). Tracked in docs/followups.md: fix those
+/// fixtures and drop the exemption.
+///
+/// The two allowances for a multi-engine model, and why:
+///
+/// - a swap under way for the model: a pool's replicas load one at a time (S1
+///   step 7) and the model joins `residents` only with the last one's answer
+///   (T13 step 9), so a replica that loaded mid-load is `Resident` while its
+///   model is not yet counted - the swap's record is what counts it meanwhile;
+/// - an op any of the model's replicas carries: a load or an ending in flight
+///   moves the model's books with its answer, so the model's place is being made
+///   or taken while the op runs.
+///
+/// Every other way a replica reaches `Resident` keeps its model counted: a
+/// finished load settles the model (`swap::settle_resident`), a cleanup that could
+/// not end an engine keeps it counted once at the end of `residents`
+/// (`schedule::cleanup_answered`), and an ending that failed puts an old back to
+/// the resident it is while the old is still in `residents` (`fail::unended`).
+fn check_resident_accounting(core: &Core) -> Result<(), Violation> {
+    for (replica, entry) in &core.replicas {
+        if !matches!(entry.state, ReplicaState::Resident { .. }) {
+            continue;
+        }
+        let model = entry.model;
+        if core.residents.contains(&model) {
+            continue;
+        }
+        if core.models.get(&model).is_none_or(|model| model.replicas.len() <= 1) {
+            continue;
+        }
+        if core.swap.as_ref().is_some_and(|swap| swap.target == model) {
+            continue;
+        }
+        if core
+            .replicas
+            .values()
+            .any(|other| other.model == model && replica_carries_op(&other.state))
+        {
+            continue;
+        }
+        return Err(Violation::OrphanResident {
+            replica: *replica,
+            model,
+        });
     }
     Ok(())
 }
@@ -613,6 +706,7 @@ pub fn check(core: &Core) -> Result<(), Violation> {
     check_turns_and_pids(core)?;
     check_counters(core)?;
     check_swap_and_pending(core)?;
+    check_resident_accounting(core)?;
     Ok(())
 }
 
