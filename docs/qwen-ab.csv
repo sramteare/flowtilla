@@ -2,7 +2,7 @@ task,model,effort,kind,lines_changed,ported_tests,wall_min,first_try_test_pass,c
 t-refpaths,qwen4-35b-a3b,high,tooling,151,5,~8,y,0,0,0,0,0,0,n,"env-var expansion for targets; not in the paired set"
 t-checks,qwen4-35b-a3b,high,tooling,~1100,12,~35,n (fixed own exit-code clash in-run),0,0,2,2,2,0,n,"model-attributable: missing crate-list file skipped silently; fixture env var could leak into the real check (+2 LOW). Brief-caused (not counted): no nextest timeout, path wildcards, non-flowtilla crates ignored"
 p1-t1,qwen3.8-flash-next,default,skeleton+gates,897,0,~25,y,0,1,0,0,1,0,n,"HIGH: cycle gate used cargo-modules --acyclic (item graph) - missed module cycles, failed on inherent methods; proof planted one shape only. Fixed in t1-fix1"
-p1-2c,qwen3.8-flash-next,default,port,1560,16,~11,y,0,0,0,0,0,0,n,"config file format + CLI; 16 Python tests ported/adapted; mutation proof OK"
+p1-2c,qwen3.8-flash-next,default,port,1560,16,~11,y,0,1,1,2,1,0,n,"config file format + CLI; 16 Python tests ported/adapted; mutation proof OK"
 p1-4,qwen3.8-flash-next,default,port,1547,37,~14,y,0,0,6,0,1,0,n,"Backend trait + FakeBackend; review: 6 MEDIUM gaps vs rules (generation owned by backend, one pid, no exit signal, no park refusal, one short card, 4c hooks missing) - partly brief-caused (brief fixed signatures)"
 p1-2ab,qwen4-35b-a3b,high,port,560,33,~17,y,0,0,0,0,0,0,n,"placements/shapes; refusal texts byte-identical; 19 plants caught; its key-order note resolved on merge by 2c preserve_order"
 p1-3,qwen4-35b-a3b,high,port,745,18,~19,y,0,1,5,2,1,0,n,"hw trait/Snapshot/CachedReader/procfs/nvml; 7 plants caught; 2 deviations (failed read not cached, unknown-memory pids dropped) under batch review"
@@ -12,3 +12,4 @@ p1-4-fix1,qwen3.8-flash-next,default,fix,856,9 new,~12,y,0,0,0,0,1,0,n,"9 review
 p1-3-fix1,qwen4-35b-a3b,high,fix,542,11 new,~14,y,0,0,0,1,1,0,n,"6 review items; 16 plants; LOW: fixture under repo logs/tmp"
 p1-6a,qwen3.8-flash-next,default,port,305,29,~22,y,0,0,0,0,0,0,n,"affinity + error mapping; 24 plants; mutants found 2 gaps it fixed itself; no review yet"
 p1-5a,qwen4-35b-a3b,high,port,~700,12 (+5 rust, 10 deferred),~20,y,0,0,0,0,0,0,n,"grant/leave/turns; stopped and listed interface needs instead of editing shared files (followed brief)"
+p1-config-fix1,qwen3.8-flash-next,default,fix,648,~18 new,~30,y,0,0,0,1,1,0,y,"review items 1-6 done (11 plants); ended without final report; left mutants.out in tree (typos fail)"

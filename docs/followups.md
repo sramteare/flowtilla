@@ -26,3 +26,5 @@ LOW review findings that did not block a commit. Newest first.
 ## Deferred ported tests (track for the parity table, task 15)
 - 5a deferred 10 Routing/Turns tests: name resolution (12c), routes without a turn / methods / keep-alives (HTTP task 6b), views (13), F11 stop (5e), post-swap grant (5b). See logs/run-p1-5a.txt report.
 - 5a open needs for the interface: op deadline bound, tombstone expiry bound, RequestEnded replica+generation (I-A M5), who stamps Model.last_request_at (grant time; F10).
+- config fix1: cargo-mutants still MISSES 10 mutants in cli.rs word classifiers (negative_number, looks_like_option, normalise guard, is_value); see flowtilla-wt/2e/logs/tmp/mutants_after.txt. The run ended without a final report (output cut); items 1-6 verified by its plant script + check.sh.
+- tooling: `cargo mutants` run in a worktree leaves mutants.out/ in the tree, which typos then scans: add `mutants.out*` to .gitignore and the typos/taplo excludes.
