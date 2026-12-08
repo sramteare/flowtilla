@@ -212,7 +212,7 @@ impl BatchCore {
             self.in_admit_try = None;
         }
         if release && self.holding {
-            board.release_control(self.spec.session.as_deref()); // P1736, P1861
+            board.release_control(); // P1736, P1861
             self.holding = false;
         }
         if let Some(reserved) = self.reserved.take() {

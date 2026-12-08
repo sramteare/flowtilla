@@ -229,7 +229,7 @@ impl BatchCore {
             }
         }
         self.ctl = None;
-        board.release_control(self.spec.session.as_deref()); // P1704
+        board.release_control(); // P1704
         self.holding = false; // P1705
         self.state = BatchState::RoomWait { beat: now, poll: now }; // P1706-1711
         if self.events.left {

@@ -135,7 +135,7 @@ fn a_read_that_gave_way_re_asks_behind_the_waiting_line() {
         TakeResult::Taken,
         "P1643: the waiting request goes first"
     );
-    board.release_control(Some("C")); // `C` is done with the lines
+    board.release_control(); // `C` is done with the lines
     board.busy[2] = true;
     board.hold(2, 2, false); // `C`'s run moved slot 2's epoch - still no re-`_meet` (P1459)
     let out = step(&mut core, &mut board, 15.0, Input::BoardChanged);

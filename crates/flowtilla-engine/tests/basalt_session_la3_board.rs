@@ -514,21 +514,23 @@ fn a_much_shorter_waiter_goes_first() {
     // the lines are held: the long one waits (Python's `acquire` times out, P1366)
     assert_eq!(b.try_take(long, None, true), TakeResult::NotYet);
     // it releases: alone, it is its turn and it goes through (P1360, P1390-1394)
-    b.release_control(Some("short"));
+    b.release_control();
     assert_eq!((b.admitting, b.ctl_epoch), (0, 1));
     assert!(b.ctl_free && b.ctl_holder.is_none());
     assert_eq!(b.try_take(long, Some(0), true), TakeResult::Taken);
     assert_eq!(b.waiting, 0);
     // a spent ticket never takes anything
     assert_eq!(b.try_take(long, None, true), TakeResult::NotYet);
-    b.release_control(Some("long"));
-    // a release by the wrong holder frees nothing (the count moves as Python moves it, P1391)
+    b.release_control();
+    // `_release_control` (P1389-1393) is unconditional: `self.ctl.release()` always runs, so a
+    // release frees the lines whoever holds them (L3a-2)
     let anon = b.enter_waiting(None, 10);
     assert_eq!(b.try_take(anon, None, true), TakeResult::Taken);
-    b.release_control(Some("nope"));
-    assert!(!b.ctl_free);
+    b.release_control(); // P1393: the lines go back no matter who releases
+    assert!(b.ctl_free);
     assert_eq!(b.admitting, 0);
-    b.release_control(None);
+    b.release_control(); // once more: `admitting` is floored at 0 (P1391), the lines stay free
+    assert_eq!(b.admitting, 0);
     assert!(b.ctl_free);
 }
 
@@ -537,14 +539,14 @@ fn after_epoch_lets_the_older_waiters_go_first() {
     let mut b = SlotBoard::new(2);
     let gone = b.enter_waiting(Some("a".to_string()), 500);
     assert_eq!(b.try_take(gone, None, true), TakeResult::Taken);
-    b.release_control(Some("a")); // ctl_epoch is 1
+    b.release_control(); // ctl_epoch is 1
     let older = b.enter_waiting(Some("b".to_string()), 500);
     let younger = b.enter_waiting(Some("c".to_string()), 500); // saw ctl_epoch 1 before waiting
                                                                // c waits for the requests already in line: after_epoch 1 is not passed yet (P1360, 1651-1652)
     assert_eq!(b.try_take(younger, Some(1), true), TakeResult::NotYet);
     assert_eq!(b.try_take(older, None, true), TakeResult::Taken);
-    b.release_control(Some("b")); // the lines go back before c can have them (P1390-1394)
-                                  // the epoch moved while c waited: its turn (and it is the only one left, P1360)
+    b.release_control(); // the lines go back before c can have them (P1390-1394)
+                         // the epoch moved while c waited: its turn (and it is the only one left, P1360)
     assert_eq!(b.try_take(younger, Some(1), true), TakeResult::Taken);
     assert_eq!((b.waiting, b.admitting, b.ctl_epoch), (0, 1, 3));
 }
@@ -568,6 +570,38 @@ fn a_cancelled_waiter_leaves_the_line() {
     assert_eq!(b.try_take(t1, None, true), TakeResult::NotYet);
     b.leave_waiting(t1);
     assert_eq!(b.waiting, 0);
+}
+
+#[test]
+fn leave_waiting_after_a_take_never_double_decrements() {
+    // `_take_control`'s `finally` (P1378-1387) runs ONCE per call: it removes the entry if
+    // present and decrements `waiting` once. `try_take`'s Taken has already run it; a later
+    // `leave_waiting` for that same ticket is not a second pass through the `finally`.
+    let mut b = SlotBoard::new(2);
+    let a = b.enter_waiting(Some("a".to_string()), 100);
+    let _other = b.enter_waiting(Some("b".to_string()), 100);
+    assert_eq!(b.waiting, 2);
+    assert_eq!(b.try_take(a, None, true), TakeResult::Taken); // its `finally`: waiting 2 -> 1
+    assert_eq!(b.waiting, 1);
+    b.leave_waiting(a); // the entry is gone: that call's `finally` already ran
+    assert_eq!(b.waiting, 1); // P1378-1387: one decrement per call
+}
+
+#[test]
+fn release_control_frees_the_lines_unconditionally() {
+    // Python's `_release_control` (P1389-1393) is unconditional: `admitting` drops (floored at
+    // 0), everybody is woken and `self.ctl.release()` ALWAYS runs - it checks nobody. A release
+    // must not leave the lines held because of the holder id so every later `try_take` is a
+    // `NotYet` forever (L3a-2).
+    let mut b = SlotBoard::new(2);
+    let holder = b.enter_waiting(Some("a".to_string()), 10);
+    let next = b.enter_waiting(Some("b".to_string()), 10);
+    assert_eq!(b.try_take(holder, None, true), TakeResult::Taken);
+    assert!(!b.ctl_free);
+    b.release_control(); // P1393: nothing checks who releases
+    assert!(b.ctl_free);
+    assert_eq!((b.admitting, b.ctl_holder.as_deref()), (0, None));
+    assert_eq!(b.try_take(next, None, true), TakeResult::Taken); // the lines are free again
 }
 
 // ---------------------------------------------------------------------------------------------
