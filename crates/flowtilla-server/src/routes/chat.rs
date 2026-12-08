@@ -47,7 +47,7 @@ use serde_json::Value;
 use super::body::{err_body, json_response, q};
 use super::gates::api_gates;
 use super::turn::{collect_response, generate, header_pairs, json_chat_body, sse_response, Ask, Format, Meta};
-use super::{await_generation_name, Shared};
+use super::{await_generation_name, shown_model, Shared};
 
 /// POST /v1/chat/completions. Python: `serve/handler.py` 1036-1083 `_openai`.
 pub(crate) async fn chat_completions(State(shared): State<Shared>, req: Request) -> Response {
@@ -97,6 +97,15 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool, bool), Respo
         Some(name) => await_generation_name(shared, name)
             .await
             .map_err(|answer| unknown_model_404(name, answer))?,
+        // `service_for(None)` (`serve/router.py:737-741`: `None if self.multi
+        // else self.front`), the same rule `routes/util.rs` `post_unmounted`
+        // mirrors: a server with one model has nowhere else to route an unnamed
+        // request, so its shown model serves it; only a multi-model server - or
+        // a server with nothing shown at all - answers "model is required"
+        // (`serve/handler.py` 1006-1019).
+        None if shared.cfg.models.len() <= 1 => {
+            shown_model(shared).ok_or_else(|| json_response(StatusCode::NOT_FOUND, &unknown_model_body(None)))?
+        }
         // Python: `_unknown_model` with `name is None` -> "model is required"
         // (`serve/handler.py` 1006-1019).
         None => return Err(json_response(StatusCode::NOT_FOUND, &unknown_model_body(None))),
