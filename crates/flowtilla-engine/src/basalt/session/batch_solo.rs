@@ -11,13 +11,14 @@
 //! `continue_in_slot` is the named seam run 5 replaces.
 
 use super::super::wire::{Command, Ids};
-use super::batch::{BatchCore, BatchState};
+use super::batch::BatchCore;
+use super::batch_back::{BatchState, Phase};
 use super::ctl::{CtlEnd, CtlEvent, CtlRun, CTL_SILENT, LOST_STEP};
 use super::drain::DrainCtl;
 use super::{End, Input as I, Now, Output, SessionError, SlotBoard};
 
 /// `YIELDS_MAX` (P1343): times one prompt read may give way to a shorter waiting one.
-const YIELDS_MAX: i64 = 2;
+pub(super) const YIELDS_MAX: i64 = 2;
 
 impl BatchCore {
     /// The alone decision (P1491-1520) and the solo head it sends.  A lone request is alone
@@ -95,6 +96,7 @@ impl BatchCore {
         if let Some(s) = self.solo_slot {
             board.hold(s, 0, false); // the run overwrites what the slot held (P1519)
         }
+        self.phase = Phase::Solo; // P1531: the engine is reading a solo run
         let (ctl, events) = CtlRun::new(
             true,
             self.facts.silence_s,
@@ -167,8 +169,8 @@ impl BatchCore {
         }
     }
 
-    /// `while pending: pop, out.append, yield` (P1530-1532, P1557-1559).
-    fn drain_pending(&mut self, out: &mut Vec<Output>) {
+    /// `while pending: pop, out.append, yield` (P1530-1532, P1559-1561).
+    pub(super) fn drain_pending(&mut self, out: &mut Vec<Output>) {
         for (id, logprobs) in self.pending.drain(..) {
             self.out.push(id);
             out.push(Output::Token { id, logprobs });
@@ -213,7 +215,8 @@ impl BatchCore {
     /// After DONE (P1555-1583): the reuse note, the yielded/reserved handling, then finish or
     /// continue.  The engine is done with the request either way (`phase = "none"`, P1555).
     pub(super) fn finish_solo_run(&mut self, now: Now, board: &mut SlotBoard, out: &mut Vec<Output>) {
-        self.tally.note_first_reused(); // _note_first_reused (P1556)
+        self.phase = Phase::None; // P1557: the DONE was read, the engine is done with the request
+        self.tally.note_first_reused(); // P1558
         self.drain_pending(out); // P1557-1559 (empty unless a yield was interrupted)
         if let Some((yielded_slot, _)) = self.yielded {
             // P1560-1562: the read gave way in the reserved slot: the run continues in it — part B.

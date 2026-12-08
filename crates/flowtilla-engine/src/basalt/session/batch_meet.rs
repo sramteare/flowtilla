@@ -2,8 +2,8 @@
 //! and its reply drain (P1916-1938) (design `logs/briefs/DESIGN-session-core.md`).
 
 use super::super::wire::{Command, EngineLine as L};
-use super::batch::{BatchCore, BatchState};
-use super::batch_back::AttachBack;
+use super::batch::BatchCore;
+use super::batch_back::{AttachBack, BatchState};
 use super::ctl::LOST_STEP;
 use super::drain::{drain_silent, DrainCtl, DrainEnd};
 use super::{End, Input as I, Now, Output, SessionError, SlotBoard};
@@ -61,6 +61,9 @@ impl BatchCore {
             BatchState::Holding { .. }
             | BatchState::WaitCtl { .. }
             | BatchState::SoloRun
+            | BatchState::AdmitRead { .. }
+            | BatchState::RoomWait { .. }
+            | BatchState::Rehold { .. }
             | BatchState::DrainCtl { .. }
             | BatchState::AdmitTop
             | BatchState::AdmitWait { .. }

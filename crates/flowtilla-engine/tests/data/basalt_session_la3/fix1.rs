@@ -198,14 +198,20 @@ fn a_continued_run_carries_its_tokens_as_extra() {
     );
     ctl_line(&mut core, &mut board, 6.0, "DONE 8 8 5.0 160.0 eos", &mut log);
     assert!(
-        matches!(&log.ends[..], [End::Error(SessionError::Engine { message, .. })] if message.contains("not ported")),
+        log.ends.is_empty(),
         "left = 8 - 3 > 0 and finish `eos` is none of stop/length/error: continue (P1571-1577): {:?}",
         log.ends
     );
     assert_eq!(
+        log.sends.last().map(String::as_str),
+        Some("BGEN 0 5 #1+1,2,3"),
+        "P1667, P1672-1674: the admission sends `left = min(5, room)` with the extra ids in \
+         the `ref()` (P1473-1474)"
+    );
+    assert_eq!(
         core.size(),
         8,
-        "extra = list(out): the three read tokens join the size (P1583)"
+        "extra = list(out): the three read tokens join the size (P1583, P1470-1471)"
     );
 }
 

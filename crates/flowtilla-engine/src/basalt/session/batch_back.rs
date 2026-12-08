@@ -1,10 +1,13 @@
-//! Where an `attach` reply lands: the routing the `BatchCore::attach_back` field (batch.rs)
-//! carries, read by the reply's route and the no-meet fall-through (P1452-1460,
-//! `batch_meet::after_attach`): the alone decision (P1491) until the slot wait owns the
-//! request, its loop top after (P1632's `continue`), and in the claim's tail the give-way
-//! check (P1643) or the admission send (P1660+), both `batch_admit`.  It is a module of its
-//! own because the field's type may not live in `batch_admit`: the impl there already
-//! reaches into `batch` (module-cycle gate), and a field type there would close the cycle.
+//! The small enums the batch core's fields carry: where an `attach` reply lands
+//! ([`AttachBack`], read by `batch_meet::after_attach`), the `_generate_batched` suspension
+//! states ([`BatchState`], the `state` field) and its `phase` local ([`Phase`], P1487).  They
+//! are a module of their own because a field's type may not live in a module that reaches
+//! into `batch`: the impl there already depends on `batch` (module-cycle gate), and a field
+//! type there would close the cycle.
+
+use super::super::wire::EngineLine as L;
+use super::drain::DrainCtl;
+use super::{Now, WaitTicket};
 
 /// Where an `attach` reply lands (the `while True` of P1585 vs part A's straight-on read).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,4 +21,130 @@ pub(super) enum AttachBack {
     ClaimTail,
     /// The give-way re-ask (P1652-1656): its `attach` reply reaches the admission send (P1660+).
     Admission,
+}
+
+/// The `_generate_batched` states (design "Batch states"; run 5b1 adds the admission trio).
+#[derive(Clone, Debug)]
+pub(super) enum BatchState {
+    /// `_hold_prompt` (P1883-1898) is in flight: waiting for the `PROMPT <handle> <n>` reply,
+    /// the silence window running from `since` (P1902-1907).
+    Holding {
+        since: Now,
+    },
+    /// `_take_control` (P1345-1387): waiting for the control lines.
+    WaitCtl {
+        ticket: WaitTicket,
+        /// Part B's re-asks pass the `ctl_epoch` they left at (P1652); the first take has none.
+        after_epoch: Option<i64>,
+        /// The 10 s heartbeat of `_take_control` (P1354, 1383-1385).
+        beat: Now,
+    },
+    /// `attach`/`_meet` (P1452-1460, P1910-1938): the `PMATCH` went out and its reply is
+    /// drained; `snap_epoch` is the `snap` the reply records as `epoch` (P1456-1458).
+    Matching {
+        drain: DrainCtl,
+        snap_epoch: Vec<i64>,
+    },
+    /// The solo run: the [`super::ctl::CtlRun`] lives in the core's `ctl` field so one step
+    /// can split-borrow it against the tally and the core.
+    SoloRun,
+    /// The admission read on the control lines (P1687-1694): the [`super::ctl::CtlRun`] lives
+    /// in the core's `ctl` field like the solo run's; `ask_yield` answers its idle polls and
+    /// heartbeats (P1681-1686, P1692-1693).  `asked` is the P1679 once-per-admission flag.
+    AdmitRead {
+        asked: bool,
+    },
+    /// The room wait of a `BWAIT` refusal (P1706-1716): wakes on a board change or the 1 s
+    /// poll cap (P1711), beats every 10 s (P1712-1714) and checks the cancel first (P1707).
+    RoomWait {
+        beat: Now,
+        poll: Now,
+    },
+    /// The room wait's re-`_hold_prompt` (P1721): the `PROMPT` reply gives the new handle
+    /// (P1722) and the wait loop's top takes over (P1723).
+    Rehold {
+        since: Now,
+    },
+    /// The slot wait of part B (P1586-1630, `batch_admit`): the top of Python's `while True`,
+    /// turned once per entry and never suspended mid-turn.
+    AdmitTop,
+    /// `self.slot_cv.wait(timeout=10.0)` for a free slot (P1622): a board change or the cap
+    /// `beat + SLOT_WAIT_S` wakes the loop top.
+    AdmitWait {
+        beat: Now,
+    },
+    /// The consumer-left `finally` (P1845-1852): the STOP went, reading to the `DONE`.
+    DrainCtl {
+        drain: DrainCtl,
+    },
+    Ended,
+}
+
+/// `phase` (P1487): `solo` -> `admit` -> `slot`, `"none"` once the engine is done with the
+/// request; the ends' housekeeping reads it at P1826-1836 (the drain part is run 5b2) and
+/// P1847-1864.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Phase {
+    /// `"none"` (P1487, P1557, P1697, P1726): the engine is done with the request.
+    None,
+    /// `"solo"` (P1531): the solo run is reading.
+    Solo,
+    /// `"admit"` (P1676): the admission read is open.
+    Admit,
+    /// `"slot"` (P1726): the slot stream runs (run 6).
+    Slot,
+}
+
+/// What a `PROMPT` reply wait makes of one engine line: the handle and `n` of
+/// `PROMPT <handle> <n>`, the ERR of a refused hold, the `PROMPT ` line that was neither, or
+/// a line the prompt queue carries nothing of (P515-560).
+pub(super) enum PromptReply {
+    Handle { handle: i64, n: i64 },
+    Err(String),
+    Unreadable(String),
+    None,
+}
+
+/// The classification shared by the two held-prompt reply waits: `step_holding` (P1902-1914)
+/// and the room wait's re-hold (`batch_admit::step_rehold`, P1720-1723).  The wire parses a
+/// `PROMPT ` line into `PromptHandle`/`PromptErr` when it can (wire.rs), so `Unreadable` is
+/// Python's refused `int(f[1]), int(f[2])`; the other kinds are enumerated in the wire's
+/// order (the crate denies `wildcard_enum_match_arm`).
+#[must_use]
+pub(super) fn prompt_reply(line: L) -> PromptReply {
+    match line {
+        L::PromptHandle { handle, n } => PromptReply::Handle { handle, n },
+        L::PromptErr(err) => PromptReply::Err(err),
+        L::Other(s) if s.starts_with("PROMPT ") => PromptReply::Unreadable(s),
+        L::Logprobs(_)
+        | L::Token(_)
+        | L::Pt { .. }
+        | L::Pp { .. }
+        | L::Pl { .. }
+        | L::Resume(_)
+        | L::Done(_)
+        | L::Badm { .. }
+        | L::Bwait(_)
+        | L::Bt { .. }
+        | L::Bp { .. }
+        | L::Bdone(_)
+        | L::Yielded { .. }
+        | L::Pmatch { .. }
+        | L::Ready { .. }
+        | L::Info(_)
+        | L::Video { .. }
+        | L::AutoFlags(_)
+        | L::Vram(_)
+        | L::TraceOk(_)
+        | L::TraceErr(_)
+        | L::EncOk(_)
+        | L::EncErr(_)
+        | L::Conv(_)
+        | L::Xslot(_)
+        | L::Xmap(_)
+        | L::Xgap(_)
+        | L::Reused(_)
+        | L::Err(_)
+        | L::Other(_) => PromptReply::None,
+    }
 }

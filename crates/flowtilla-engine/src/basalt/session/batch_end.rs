@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use super::super::wire::{Command, EngineErr};
 use super::allow::HEARTBEAT_S;
-use super::batch::{BatchCore, BatchState};
+use super::batch::BatchCore;
+use super::batch_back::{BatchState, Phase};
 use super::drain::DrainEnd;
 use super::err_kind::request_or_engine;
 use super::{raw_err_text, End, Input as I, Now, Output, SessionError, SlotBoard, TakeResult};
@@ -23,6 +24,9 @@ impl BatchCore {
             | BatchState::WaitCtl { .. }
             | BatchState::Matching { .. }
             | BatchState::SoloRun
+            | BatchState::AdmitRead { .. }
+            | BatchState::RoomWait { .. }
+            | BatchState::Rehold { .. }
             | BatchState::AdmitTop
             | BatchState::AdmitWait { .. }
             | BatchState::Ended => return,
@@ -123,8 +127,8 @@ impl BatchCore {
         if self.is_admit() {
             // P1734-1739: EVERY way out of the part B try runs its `finally`: the ticket goes
             // back to the free-slot line if it is still held, the place to the room line.
-            // The engine task's `slot_cv.notify_all()` of P1739 is the glue's wake.  Run 5b
-            // runs the same at the admission's `break`.
+            // The engine task's `slot_cv.notify_all()` of P1739 is the glue's wake.  The
+            // admission's `break` (P1733) reaches the same end through this housekeeping.
             if let Some(ticket) = self.ticket.take() {
                 board.admission.leave(ticket); // P1735-1736
             }
@@ -133,6 +137,8 @@ impl BatchCore {
             }
             self.in_admit_try = None;
         }
+        // run 5b2: the outer finally's admit drain (P1826-1836) goes here: on an end while
+        // `phase` is `admit` it sends the STOP, drains to `BADM`/`BWAIT` and carries final.
         if release && self.holding {
             board.release_control(self.spec.session.as_deref()); // P1736, P1861
             self.holding = false;
@@ -159,12 +165,16 @@ impl BatchCore {
             }
         }
         if let Some(slot) = self.admit_slot.take() {
-            // P1863-1866: the slot this request claimed (or was handed at P1560) is stamped and
-            // goes free - in run 5a a claimed slot never reaches `phase == "slot"`, the branch
-            // the admission itself will open.  The `gen == slot_gen` guard is the glue's.
+            // P1847-1865: the slot this request claimed (or was handed at P1560) is stamped;
+            // only `phase == "slot"` hands it on to the slot stream with `_hold(slot, 0)`,
+            // every other end frees it.  The `gen == slot_gen` guard is the glue's.
             if slot < board.busy.len() {
-                board.used[slot] = now.0.as_secs_f64(); // P1864 (`time.time()`: the core's `Now` seconds)
-                board.busy[slot] = false; // P1865-1866
+                board.used[slot] = now.0.as_secs_f64(); // P1848 (`time.time()`: the core's `Now` seconds)
+                if self.phase == Phase::Slot {
+                    board.hold(slot, 0, false); // P1849-1850: the stream owns the slot from here (run 6)
+                } else {
+                    board.busy[slot] = false; // P1863-1865
+                }
             }
         }
         self.state = BatchState::Ended;
@@ -237,6 +247,9 @@ impl BatchCore {
             BatchState::Holding { .. }
             | BatchState::Matching { .. }
             | BatchState::SoloRun
+            | BatchState::AdmitRead { .. }
+            | BatchState::RoomWait { .. }
+            | BatchState::Rehold { .. }
             | BatchState::DrainCtl { .. }
             | BatchState::AdmitTop
             | BatchState::AdmitWait { .. }
@@ -247,7 +260,19 @@ impl BatchCore {
             if self.place.is_none() {
                 self.place = Some(board.admission.arrive()); // P1489: once per request, right after the first take
             }
-            self.attach(now, board, out);
+            match self.attach_back {
+                // P1638/P1656: the claim's tail and the give-way re-ask take with
+                // `attach(match=slot_gen != born)`; no engine restart is modelled (run 4
+                // report), the match never holds, and P1459's re-`_meet` stays unasked -
+                // the tail continues without a `PMATCH`.
+                super::batch_back::AttachBack::ClaimTail | super::batch_back::AttachBack::Admission => {
+                    self.after_attach(now, board, out);
+                }
+                // P1495/P1502/P1630: the part A takes and the refresh attach() do meet.
+                super::batch_back::AttachBack::Solo | super::batch_back::AttachBack::Admit => {
+                    self.attach(now, board, out);
+                }
+            }
         }
     }
 }

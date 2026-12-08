@@ -20,12 +20,34 @@
 //! again, one that gave way re-asks behind the waiting line, and both reach the placeholder
 //! send with the lines held and the slot claimed.
 
-use super::batch::{BatchCore, BatchState};
-use super::batch_back::AttachBack;
-use super::{End, Input as I, Now, Output, SessionError, SlotBoard};
+use std::time::Duration;
+
+use super::super::wire::{split_err, Command, REQUEST_ERRS};
+use super::batch::{BatchCore, PROMPT_SILENT};
+use super::batch_back::{prompt_reply, AttachBack, BatchState, PromptReply};
+use super::ctl::LOST_STEP;
+use super::err_kind::request_or_engine;
+use super::{End, Input as I, Now, Output, Prompt, SessionError, SessionSpec, SlotBoard};
 
 /// `self.slot_cv.wait(timeout=10.0)` (P1622): the cap of one wait for a free slot.
 pub(super) const SLOT_WAIT_S: f64 = 10.0;
+
+/// `_hold_prompt`'s send (P1883-1898): ids go as `PROMPTI[ img] <ids>`, a text prompt as
+/// `PROMPT <bytes><header_words>` with the body on the next line.  The first hold (P1430,
+/// `BatchCore::start`) and the room wait's re-hold (P1721) send the same line.
+pub(super) fn hold_prompt_command(spec: &SessionSpec) -> Command {
+    match &spec.prompt {
+        Prompt::Ids(ids) => Command::PromptI {
+            ids: ids.clone(),
+            img: spec.embeddings.is_some(),
+        },
+        Prompt::Text(text) => Command::Prompt {
+            plain: text.plain.clone(),
+            cuts: text.cuts.clone(),
+            body: text.body.clone(),
+        },
+    }
+}
 
 impl BatchCore {
     /// `yields` (P1343): the BYIELDs this request has made - the give-way (P1647) counts them.
@@ -47,6 +69,19 @@ impl BatchCore {
         }
         self.state = BatchState::AdmitTop; // P1585 `while True`
         self.on_admit_top(now, board, out);
+    }
+
+    /// P1585-1586: the `continue` of P1723 and P1732 returns to the `while True`'s top, and
+    /// the top is the claim section only for a request that lost its slot: one that still
+    /// claims it (the give-way retry of P1731-1732) skips the claim and reaches the tail
+    /// (P1633+) with the lines still held.
+    pub(super) fn resume_admit_loop(&mut self, now: Now, board: &mut SlotBoard, out: &mut Vec<Output>) {
+        if self.admit_slot.is_none() {
+            self.state = BatchState::AdmitTop; // P1586 `if slot is None`
+            self.on_admit_top(now, board, out);
+        } else {
+            self.after_slot_claim(now, board, out); // P1633+: the slot is still claimed
+        }
     }
 
     /// Whether the part B try (P1584-1733) is open: its `finally` (P1734-1739) gives the
@@ -201,24 +236,56 @@ impl BatchCore {
         self.attach_back = AttachBack::Admission; // P1656: after the `attach` the admission send
         self.enter_wait_ctl(now, Some(after_epoch), board, out); // P1652 `_take_control(after_epoch=ctl_epoch)`
     }
-
-    /// The claimed slot's next move: the BADM/BWAIT admission (P1660+, part B continued) is
-    /// run 5b's port.  Until it lands the session ends with the error naming the run: every
-    /// arrival comes through the claim's tail (P1633-1659) with the lines held and the slot
-    /// claimed, and `end_run`'s housekeeping (P1826-1867) gives the ticket and the place back
-    /// (P1734-1739) and frees the slot with it (P1863-1866).
-    pub(super) fn send_admission(&mut self, now: Now, board: &mut SlotBoard, out: &mut Vec<Output>) {
-        let why = "the batch admission send is not ported yet (LA3 run 5b)";
-        self.end_run(
-            End::Error(SessionError::Engine {
-                message: why.to_string(),
-                raw: why.to_string(),
-            }),
-            true,
-            true,
-            now,
-            board,
-            out,
-        );
+    /// The room wait's re-`_hold_prompt` wait (P1883-1907 as `step_holding` ports it, with
+    /// the part B `finally` this time): the `PROMPT <handle> <n>` reply gives the new handle
+    /// and P1721 discards the new `n`; then P1723's `continue` returns to the wait loop's
+    /// top, where no slot is claimed.
+    pub(super) fn step_rehold(&mut self, now: Now, input: I, since: Now, board: &mut SlotBoard, out: &mut Vec<Output>) {
+        match input {
+            I::Prompt(line) => match prompt_reply(line) {
+                PromptReply::Handle { handle, .. } => {
+                    self.handle = handle; // P1722: only the handle is kept
+                    self.state = BatchState::AdmitTop; // P1723
+                    self.on_admit_top(now, board, out);
+                }
+                PromptReply::Err(err) => {
+                    let message = split_err(&err).2;
+                    let request = REQUEST_ERRS.iter().any(|p| message.starts_with(p));
+                    self.end_run(
+                        End::Error(request_or_engine(request, message, err)),
+                        true,
+                        true,
+                        now,
+                        board,
+                        out,
+                    );
+                }
+                PromptReply::Unreadable(s) => {
+                    let message = format!("the engine's reply to a prompt was not understood: {s}");
+                    self.end_run(
+                        End::Error(SessionError::Engine { message, raw: s }),
+                        true,
+                        true,
+                        now,
+                        board,
+                        out,
+                    );
+                }
+                // only a `PROMPT` reply ends this wait (P515-560, `prompt_reply`)
+                PromptReply::None => {}
+            },
+            I::Tick => {
+                if self.facts.silence_s > 0.0 && now.0 >= since.0 + Duration::from_secs_f64(self.facts.silence_s) {
+                    out.push(Output::KillEngine {
+                        reason: LOST_STEP.to_string(),
+                    });
+                    self.silent_end(PROMPT_SILENT.to_string(), now, board, out);
+                }
+            }
+            I::Eof => self.end_run(End::Error(SessionError::Died), false, true, now, board, out),
+            I::Cancel => self.events.cancel = true,
+            I::StopSoon => self.events.stop_soon = true,
+            I::Ctl(_) | I::Slot(_) | I::BoardChanged | I::ConsumerLeft => {}
+        }
     }
 }

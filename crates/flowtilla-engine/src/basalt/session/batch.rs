@@ -10,9 +10,10 @@
 //! fairness (`enter_waiting`/`try_take`, P1345-1387), the `attach` PMATCH (P1452-1460) and the
 //! alone decision (P1491-1508); the solo run proper, its BYIELD rule and the after-DONE
 //! housekeeping are in [`batch_solo`](super::batch_solo).  Continuing in a slot (P1584+) is
-//! part B: run 5a ports its slot wait, P1586-1630 ([`batch_admit`](super::batch_admit)); the
-//! admission send and the request that already has a slot (P1631-1658, P1659+) are run 5b's
-//! and end the session naming it, with the `finally` housekeeping (P1826-1867, P1436-1441)
+//! part B: run 5a ports its slot wait, P1586-1630 ([`batch_admit`](super::batch_admit)) and
+//! run 5b1 the admission send through the end of the admission try, P1660-1744
+//! ([`batch_admit_send`](super::batch_admit_send)); the slot stream from P1745 is run 6's and
+//! ends the session naming it, with the `finally` housekeeping (P1826-1867, P1436-1441)
 //! every end after a hold gets anyway.
 //!
 //! Every suspension of the Python generator is a state here: each `yield from
@@ -30,61 +31,19 @@
 
 use std::time::Duration;
 
-use super::super::wire::{split_err, Command, EngineLine as L, Logprobs, REQUEST_ERRS};
+use super::super::wire::{split_err, Logprobs, REQUEST_ERRS};
 use super::allow::HEARTBEAT_S;
 use super::batch_admit::SLOT_WAIT_S;
-use super::batch_back::AttachBack;
+use super::batch_admit_send::ROOM_WAIT_POLL_S;
+use super::batch_back::{prompt_reply, AttachBack, BatchState, Phase, PromptReply};
 use super::ctl::{CtlRun, PollEvents, LOST_STEP};
-use super::drain::DrainCtl;
 use super::err_kind::request_or_engine;
 use super::tally::Tally;
-use super::{
-    Core, End, EngineFacts, Input as I, Now, Output, Prompt, SessionError, SessionSpec, SlotBoard, WaitTicket,
-};
+use super::{Core, End, EngineFacts, Input as I, Now, Output, SessionError, SessionSpec, SlotBoard};
 
 /// The held prompt said nothing for `silence_s`: `_hold_prompt`'s `_batch_timeout`
 /// (P1905-1906) with the `; the server ended the engine` suffix (P1068).
-const PROMPT_SILENT: &str = "the engine did not answer the held prompt; the server ended the engine";
-
-/// The `_generate_batched` states of part A (design "Batch states"; the rest are run 5's).
-#[derive(Clone, Debug)]
-pub(super) enum BatchState {
-    /// `_hold_prompt` (P1883-1898) is in flight: waiting for the `PROMPT <handle> <n>` reply,
-    /// the silence window running from `since` (P1902-1907).
-    Holding {
-        since: Now,
-    },
-    /// `_take_control` (P1345-1387): waiting for the control lines.
-    WaitCtl {
-        ticket: WaitTicket,
-        /// Part B's re-asks pass the `ctl_epoch` they left at (P1652); the first take has none.
-        after_epoch: Option<i64>,
-        /// The 10 s heartbeat of `_take_control` (P1354, 1383-1385).
-        beat: Now,
-    },
-    /// `attach`/`_meet` (P1452-1460, P1910-1938): the `PMATCH` went out and its reply is
-    /// drained; `snap_epoch` is the `snap` the reply records as `epoch` (P1456-1458).
-    Matching {
-        drain: DrainCtl,
-        snap_epoch: Vec<i64>,
-    },
-    /// The solo run: the [`CtlRun`] lives in [`BatchCore::ctl`] so one step can split-borrow
-    /// it against the tally and the core.
-    SoloRun,
-    /// The slot wait of part B (P1586-1630, `batch_admit`): the top of Python's `while True`,
-    /// turned once per entry and never suspended mid-turn.
-    AdmitTop,
-    /// `self.slot_cv.wait(timeout=10.0)` for a free slot (P1622): a board change or the cap
-    /// `beat + SLOT_WAIT_S` wakes the loop top.
-    AdmitWait {
-        beat: Now,
-    },
-    /// The consumer-left `finally` (P1845-1852): the STOP went, reading to the `DONE`.
-    DrainCtl {
-        drain: DrainCtl,
-    },
-    Ended,
-}
+pub(super) const PROMPT_SILENT: &str = "the engine did not answer the held prompt; the server ended the engine";
 
 /// One batch request, from the held prompt through its solo runs (part A).
 #[derive(Clone, Debug)]
@@ -92,7 +51,7 @@ pub struct BatchCore {
     pub(super) facts: EngineFacts,
     pub(super) spec: SessionSpec,
     pub(super) state: BatchState,
-    /// The solo run's control read, live only in `SoloRun`.
+    /// The solo run's or the admission read's control read, live in `SoloRun` and `AdmitRead`.
     pub(super) ctl: Option<CtlRun>,
     pub(super) tally: Tally,
     /// `out`: every token this request yielded (P1445).
@@ -136,6 +95,8 @@ pub struct BatchCore {
     /// The part B try is open, stamped at its entry: its `finally` (P1734-1739), run by
     /// `end_run`, gives the ticket and the place back on every way out of it (`batch_admit`).
     pub(super) in_admit_try: Option<Now>,
+    /// `phase` (P1487): what the engine is doing with the request; the ends read it (P1847-1864).
+    pub(super) phase: Phase,
     /// `slot`: the slot this request claimed or was handed (P1607, P1560); its end frees it
     /// (P1863-1866, `end_run`).
     pub(super) admit_slot: Option<usize>,
@@ -152,17 +113,7 @@ impl BatchCore {
     /// `settle` (P1432-1434) is the glue's: the core takes `max_new` as already settled.
     #[must_use]
     pub fn start(spec: &SessionSpec, facts: &EngineFacts, now: Now) -> (Self, Vec<Output>) {
-        let cmd = match &spec.prompt {
-            Prompt::Ids(ids) => Command::PromptI {
-                ids: ids.clone(),
-                img: spec.embeddings.is_some(),
-            },
-            Prompt::Text(text) => Command::Prompt {
-                plain: text.plain.clone(),
-                cuts: text.cuts.clone(),
-                body: text.body.clone(),
-            },
-        };
+        let cmd = super::batch_admit::hold_prompt_command(spec);
         let core = Self {
             facts: facts.clone(),
             spec: spec.clone(),
@@ -189,6 +140,7 @@ impl BatchCore {
             ticket: None,
             place: None,
             in_admit_try: None,
+            phase: Phase::None,
             admit_slot: None,
             attach_back: AttachBack::Solo,
             events: PollEvents::default(),
@@ -236,6 +188,9 @@ impl Core for BatchCore {
             BatchState::WaitCtl { .. } => self.step_wait_ctl(now, &input, board, out),
             BatchState::Matching { .. } => self.step_matching(now, input, board, out),
             BatchState::SoloRun => self.step_solo_run(now, input, board, out),
+            BatchState::AdmitRead { .. } => self.step_admit_read(now, input, board, out),
+            BatchState::RoomWait { .. } => self.step_room_wait(now, &input, board, out),
+            BatchState::Rehold { since } => self.step_rehold(now, input, since, board, out),
             BatchState::DrainCtl { .. } => self.step_final_drain(now, input, board, out),
             // `AdmitTop` is never observed between steps: one entry turns the wait loop and
             // suspends (batch_admit), so only the ended core has nothing to do here.
@@ -250,7 +205,7 @@ impl Core for BatchCore {
         match &self.state {
             // `AdmitTop` waits for nothing: one entry turns the wait loop and suspends.
             BatchState::Ended | BatchState::AdmitTop => None,
-            BatchState::Holding { since } => {
+            BatchState::Holding { since } | BatchState::Rehold { since } => {
                 if self.facts.silence_s > 0.0 {
                     Some(plus(*since, self.facts.silence_s))
                 } else {
@@ -259,8 +214,9 @@ impl Core for BatchCore {
             }
             BatchState::WaitCtl { beat, .. } => Some(plus(*beat, HEARTBEAT_S)),
             BatchState::Matching { drain, .. } | BatchState::DrainCtl { drain } => drain.deadline(),
-            BatchState::SoloRun => self.ctl.as_ref().and_then(CtlRun::deadline),
+            BatchState::SoloRun | BatchState::AdmitRead { .. } => self.ctl.as_ref().and_then(CtlRun::deadline),
             BatchState::AdmitWait { beat } => Some(plus(*beat, SLOT_WAIT_S)), // P1622's 10 s cap
+            BatchState::RoomWait { poll, .. } => Some(plus(*poll, ROOM_WAIT_POLL_S)), // P1711's 1 s poll
         }
     }
 
@@ -274,14 +230,14 @@ impl BatchCore {
     /// nowhere in this stretch, and a consumer close has no suspension point here to land on.
     fn step_holding(&mut self, now: Now, input: I, since: Now, board: &mut SlotBoard, out: &mut Vec<Output>) {
         match input {
-            I::Prompt(line) => match line {
-                L::PromptHandle { handle, n } => {
+            I::Prompt(line) => match prompt_reply(line) {
+                PromptReply::Handle { handle, n } => {
                     self.handle = handle;
                     self.held_ok = true;
                     self.n = n;
                     self.enter_wait_ctl(now, None, board, out); // P1481
                 }
-                L::PromptErr(err) => {
+                PromptReply::Err(err) => {
                     // `request_err(err)` (P1905-1907, P1913-1915) with `split_err`
                     // (errors.py:8-20): the code prefix is stripped first, and BOTH the
                     // `REQUEST_ERRS` classification and the message use the stripped message;
@@ -293,42 +249,14 @@ impl BatchCore {
                     self.state = BatchState::Ended;
                     out.push(Output::End(End::Error(request_or_engine(request, message, err))));
                 }
-                L::Other(s) if s.starts_with("PROMPT ") => {
+                PromptReply::Unreadable(s) => {
                     // `int(f[1]), int(f[2])` refused: EngineError (P1911-1914), before the hold.
                     let message = format!("the engine's reply to a prompt was not understood: {s}");
                     self.state = BatchState::Ended;
                     out.push(Output::End(End::Error(SessionError::Engine { message, raw: s })));
                 }
-                L::Logprobs(_)
-                | L::Token(_)
-                | L::Pt { .. }
-                | L::Pp { .. }
-                | L::Pl { .. }
-                | L::Resume(_)
-                | L::Done(_)
-                | L::Badm { .. }
-                | L::Bwait(_)
-                | L::Bt { .. }
-                | L::Bp { .. }
-                | L::Bdone(_)
-                | L::Yielded { .. }
-                | L::Pmatch { .. }
-                | L::Ready { .. }
-                | L::Info(_)
-                | L::Video { .. }
-                | L::AutoFlags(_)
-                | L::Vram(_)
-                | L::TraceOk(_)
-                | L::TraceErr(_)
-                | L::EncOk(_)
-                | L::EncErr(_)
-                | L::Conv(_)
-                | L::Xslot(_)
-                | L::Xmap(_)
-                | L::Xgap(_)
-                | L::Reused(_)
-                | L::Err(_)
-                | L::Other(_) => {} // the prompt queue carries no such line (P515-560)
+                // the prompt queue carries no such line (P515-560, `prompt_reply`)
+                PromptReply::None => {}
             },
             I::Tick => {
                 if self.facts.silence_s > 0.0 && now.0 >= since.0 + Duration::from_secs_f64(self.facts.silence_s) {

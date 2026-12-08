@@ -1,20 +1,33 @@
-//! The slot wait of batch part B (`batch_admit.rs`, P1586-1630, run 5a): the ticket, the
-//! wait, the claim and the refresh.  The claim's `break` lands on the claim's tail
-//! (P1633-1659, `admit_back`); its end is still the placeholder: an `Engine` error naming
-//! run 5b through the ends' housekeeping.
+//! The slot wait of part B (`batch_admit.rs`, P1586-1630, run 5a): ticket, wait, claim, refresh.
+//! The claim breaks to the admission send (P1660+); an open read ends with `BADM 0` (P1725).
 
 use flowtilla_engine::basalt::session::batch::BatchCore;
 use flowtilla_engine::basalt::session::{Core, End, Input, Output, Prompt, SessionError, SessionSpec, SlotBoard};
-use flowtilla_engine::basalt::wire::{Command, EngineLine};
+use flowtilla_engine::basalt::wire::{Command, EngineLine, Ids};
 
 use super::support::{bytes_ids, facts, t};
 
-/// The placeholder's words (`batch_admit`'s `send_admission`).
-pub(super) const RUN_5B: &str = "the batch admission send is not ported yet (LA3 run 5b)";
+/// The `BGEN` of the admission send (P1672-1674): empty keys, the `ref()` (P1473-1474) at handle 1.
+pub(super) fn bgen(slot: i64, max_new: i64, more: bool) -> Output {
+    Output::Send(Command::BGen {
+        slot,
+        max_new,
+        keys: String::new(),
+        more,
+        ids: Ids::Held {
+            handle: 1,
+            extra: Vec::new(),
+        },
+    })
+}
 
-/// One request of a named conversation: the claim binds the slot's owner.  `max_new` 1 leaves
-/// nothing to run, so the alone decision hands straight to `continue_in_slot` (P1491-1508) -
-/// part B without a solo run in the way.
+/// End an open admission read with `BADM 0` (P1149-1154, P1725, P1742-1744).
+pub(super) fn badm_done(core: &mut BatchCore, board: &mut SlotBoard, now: f64) -> Vec<Output> {
+    step(core, board, now, Input::Ctl(EngineLine::parse("BADM 0 0")))
+}
+
+/// One request of a named conversation: the claim binds the slot's owner.  `max_new` 1 hands
+/// straight to `continue_in_slot` (P1491-1508) - part B without a solo run in the way.
 pub(super) fn spec_in(text: &str, max_new: i64, session: &str) -> SessionSpec {
     SessionSpec {
         prompt: Prompt::Ids(bytes_ids(text)),
@@ -32,10 +45,8 @@ pub(super) fn step(core: &mut BatchCore, board: &mut SlotBoard, now: f64, input:
     out
 }
 
-/// The `PROMPT` answer and the `PMATCH` reply.  The control lines are free, so the first
-/// step's take runs (P1481) and sends the `PMATCH` (P1452-1460); the second lands the core
-/// in the slot wait - or, with a free slot and an unopposed ticket, ends it at the
-/// placeholder.
+/// The `PROMPT` answer and the `PMATCH` reply (P1481, P1452-1460); with a free slot and an
+/// unopposed ticket the reply's step claims it and sends the admission (P1660+).
 pub(super) fn prompt_and_match(core: &mut BatchCore, board: &mut SlotBoard, now: f64) -> Vec<Output> {
     let mut out = step(
         core,
@@ -60,19 +71,10 @@ pub(super) fn pmatch(core: &mut BatchCore, board: &mut SlotBoard, now: f64, pair
     )
 }
 
-pub(super) fn ended_5b(out: &[Output]) -> bool {
-    out.iter().any(|o| {
-        o == &Output::End(End::Error(SessionError::Engine {
-            message: RUN_5B.to_string(),
-            raw: RUN_5B.to_string(),
-        }))
-    })
-}
-
 #[test]
 fn a_free_slot_with_the_tickets_turn_is_claimed_and_freed_at_the_run_5b_end() {
     // P1597-1612: the ask, the ticket, the pick, the oldest ticket's claim; P1613 reaches the
-    // placeholder send; P1863-1866: the end stamps the claimed slot and frees it.
+    // admission send (P1660+); P1848, P1863-1865: the end stamps and frees the claimed slot.
     let mut board = SlotBoard::new(1);
     let (mut core, _start) = BatchCore::start(&spec_in("hello", 1, "A"), &facts(300.0), t(1.0));
     let out = prompt_and_match(&mut core, &mut board, 2.0);
@@ -80,21 +82,29 @@ fn a_free_slot_with_the_tickets_turn_is_claimed_and_freed_at_the_run_5b_end() {
         out,
         vec![
             Output::Send(Command::PMatch { handle: 1 }),
-            Output::Send(Command::PFree { handle: 1 }), // the finally's PFREE (P1436-1441)
-            Output::End(End::Error(SessionError::Engine {
-                message: RUN_5B.to_string(),
-                raw: RUN_5B.to_string(),
-            })),
+            bgen(0, 1, false), // P1667: `left = min(1, 4096-5-8)`
         ],
-        "P1612-1613: the claim breaks straight to the admission send, and the unported send names run 5b"
+        "P1612-1613: the claim breaks straight to the admission send (P1672-1674)"
+    );
+    assert!(!core.finished(), "P1687: the admission read is open");
+    assert_eq!(board.held[0], 0, "P1675: `_hold(slot, 0)` overwrites the slot");
+    let out = badm_done(&mut core, &mut board, 2.0);
+    assert_eq!(
+        out[0],
+        Output::Send(Command::PFree { handle: 1 }),
+        "the finally's PFREE (P1436-1441)"
+    );
+    assert!(
+        matches!(out[1], Output::End(End::Done { .. })),
+        "P1742-1744: `BADM 0` carries the counts and ends done"
     );
     assert!(core.finished());
     assert_eq!(board.owner[0].as_deref(), Some("A"), "P1608: the claim binds the slot");
     assert!(
         !board.busy[0],
-        "P1865-1866: the end frees the claimed slot (P1607 took it busy)"
+        "P1863-1865: the end frees the claimed slot (P1607 took it busy)"
     );
-    assert_eq!(board.used[0], 2.0, "P1864: the end stamps `slot_used` - the claim ran");
+    assert_eq!(board.used[0], 2.0, "P1848: the end stamps `slot_used` - the claim ran");
     assert_eq!(board.admission.len(), 0, "P1610-1611: the claim left the ticket");
     assert!(
         board.ctl_free,
@@ -127,13 +137,22 @@ fn no_free_slot_releases_the_lines_and_a_board_change_after_the_other_frees_clai
     board.busy[0] = false; // the other session's run ends (the engine task's move)
     board.owner[0] = None;
     let out = step(&mut core, &mut board, 3.0, Input::BoardChanged);
-    assert!(ended_5b(&out), "the wake's turn reaches the placeholder send");
+    assert_eq!(
+        out,
+        vec![bgen(0, 1, false)],
+        "the wake's turn claims and the admission send goes out"
+    );
+    let out = badm_done(&mut core, &mut board, 3.0);
+    assert!(
+        matches!(out.last(), Some(Output::End(End::Done { .. }))),
+        "P1742-1744: `BADM 0` ends done"
+    );
     assert_eq!(
         board.owner[0].as_deref(),
         Some("A"),
         "P1608: one slot, one owner - B's old binding is dropped"
     );
-    assert!(!board.busy[0], "P1865-1866: freed with the placeholder end");
+    assert!(!board.busy[0], "P1863-1865: freed with the end");
     assert_eq!(board.admission.len(), 0, "P1610: the claim left the ticket");
     assert!(core.finished());
 }
@@ -153,7 +172,12 @@ fn a_ticket_whose_turn_has_not_come_does_not_claim() {
     assert!(board.ctl_free, "P1619: the turn gave the lines back for the wait");
     board.admission.leave(older); // the older one goes: the turn comes
     let out = step(&mut core, &mut board, 3.0, Input::BoardChanged);
-    assert!(ended_5b(&out), "P1605-1606: with the turn it claims");
+    assert_eq!(out, vec![bgen(0, 1, false)], "P1605-1606: with the turn it claims");
+    let out = badm_done(&mut core, &mut board, 3.0);
+    assert!(
+        matches!(out.last(), Some(Output::End(End::Done { .. }))),
+        "P1742-1744: `BADM 0` ends done"
+    );
     assert_eq!(board.owner[0].as_deref(), Some("A"));
     assert!(core.finished());
 }
@@ -254,9 +278,9 @@ fn an_eof_during_the_wait_gives_the_ticket_and_the_place_back() {
 }
 
 #[test]
-fn the_run_5b_placeholder_end_gives_the_ticket_and_the_place_back() {
-    // P1734-1739 on the placeholder end: the claim already left the ticket (P1610) and the
-    // `finally` finds nothing there, and it gives the waited-on place back.
+fn the_admission_end_gives_the_ticket_and_the_place_back() {
+    // P1734-1739 on the `BADM 0` end (P1733): the claim already left the ticket (P1610) and
+    // the `finally` finds nothing there, and it gives the waited-on place back.
     let mut board = SlotBoard::new(1);
     board.busy[0] = true;
     let (mut core, _start) = BatchCore::start(&spec_in("hello", 1, "A"), &facts(300.0), t(1.0));
@@ -267,7 +291,16 @@ fn the_run_5b_placeholder_end_gives_the_ticket_and_the_place_back() {
     board.admission.room_leave(other); // the other request is admitted
     board.busy[0] = false; // the slot frees; the wake's turn claims it
     let out = step(&mut core, &mut board, 3.0, Input::BoardChanged);
-    assert!(ended_5b(&out));
+    assert_eq!(
+        out,
+        vec![bgen(0, 1, false)],
+        "the wake's turn claims and sends the admission"
+    );
+    let out = badm_done(&mut core, &mut board, 3.0);
+    assert!(
+        matches!(out.last(), Some(Output::End(End::Done { .. }))),
+        "P1742-1744: `BADM 0` ends done"
+    );
     assert_eq!(
         board.admission.len(),
         0,
@@ -350,8 +383,17 @@ fn a_moved_epoch_on_an_idle_held_slot_sends_the_core_attaching_again() {
             pairs: Some(vec![(0, 7)]),
         }),
     );
-    assert!(ended_5b(&out), "P1632: the reply loops to the top, whose turn claims");
+    assert_eq!(
+        out,
+        vec![bgen(0, 1, false)],
+        "P1632: the reply loops to the top, whose turn claims and sends the admission"
+    );
+    let out = badm_done(&mut core, &mut board, 4.0);
+    assert!(
+        matches!(out.last(), Some(Output::End(End::Done { .. }))),
+        "P1742-1744: `BADM 0` ends done"
+    );
     assert_eq!(board.owner[0].as_deref(), Some("A"), "the loop's claim binds the slot");
-    assert!(!board.busy[0], "P1865-1866: freed with the placeholder end");
+    assert!(!board.busy[0], "P1863-1865: freed with the end");
     assert!(core.finished());
 }
