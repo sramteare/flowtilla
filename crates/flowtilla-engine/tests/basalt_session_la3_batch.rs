@@ -47,6 +47,8 @@ mod fix1;
 mod gprompt;
 #[path = "data/basalt_session_la3/replay.rs"]
 mod replay;
+#[path = "data/basalt_session_la3/replay_slot.rs"]
+mod replay_slot;
 #[path = "data/basalt_session_la3/slot_release.rs"]
 mod slot_release;
 #[path = "data/basalt_session_la3/slot_stream.rs"]

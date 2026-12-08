@@ -13,8 +13,8 @@ use super::support::{facts, spec, t};
 
 pub struct Parsed {
     pub engine_lines: VecDeque<String>,
-    want_sends: Vec<String>,
-    want_tokens: Vec<i64>,
+    pub want_sends: Vec<String>,
+    pub want_tokens: Vec<i64>,
 }
 
 pub fn parse_transcript(name: &str) -> Parsed {
@@ -72,8 +72,10 @@ impl Replay {
 }
 
 /// Feed one core until it ends or the engine runs out of lines: PROMPT replies go to
-/// `Input::Prompt` (P1902), every other line to the control stream (P1092); `cancel_after`
-/// injects the cancel the scenario drives, once, after that many yielded tokens.
+/// `Input::Prompt` (P1902), the slot's `BT`/`BP`/`BDONE` lines to `Input::Slot` (the stream
+/// reads its own slot's lines only, P1749, P1763-1769), every other line to the control stream
+/// (P1092); `cancel_after` injects the cancel the scenario drives, once, as soon as that many
+/// tokens have been yielded (a `BT` window yields several at a time, so it is a "at least" bound).
 pub fn drive(
     core: &mut BatchCore,
     board: &mut SlotBoard,
@@ -85,7 +87,7 @@ pub fn drive(
     let mut out = Vec::new();
     let mut cancel_sent = cancel_after.is_none();
     loop {
-        let input = if !cancel_sent && replay.tokens.len() == cancel_after.unwrap_or(usize::MAX) {
+        let input = if !cancel_sent && replay.tokens.len() >= cancel_after.unwrap_or(usize::MAX) {
             cancel_sent = true;
             Input::Cancel
         } else if core.finished() {
@@ -96,6 +98,11 @@ pub fn drive(
             let parsed = EngineLine::parse(&line);
             if matches!(parsed, EngineLine::PromptHandle { .. } | EngineLine::PromptErr(_)) {
                 Input::Prompt(parsed)
+            } else if matches!(
+                parsed,
+                EngineLine::Bt { .. } | EngineLine::Bp { .. } | EngineLine::Bdone(_)
+            ) {
+                Input::Slot(parsed)
             } else {
                 Input::Ctl(parsed)
             }
@@ -105,7 +112,7 @@ pub fn drive(
     }
 }
 
-fn last_fields(last: &Last) -> (Option<i64>, Option<i64>, Option<String>) {
+pub fn last_fields(last: &Last) -> (Option<i64>, Option<i64>, Option<String>) {
     (last.generated, last.prompt_tokens, last.finish.clone())
 }
 
@@ -233,4 +240,64 @@ fn heldprompt_solo_two_sessions_on_one_board() {
         "two: board free at the end"
     );
     assert!(board.busy.iter().all(|b| !*b), "two: no slot left busy");
+}
+
+/// `replay_one` on a `--continuous` engine, where even a lone request runs in a slot
+/// (P1510-1512), so the wire shows `BGEN`/`BADM`/`BT`/`BDONE` instead of the solo `GEN`/`DONE`.
+/// Returns the board too: the `BDONE` hold (P1800) lands on it and no `>` line shows it.
+pub fn replay_slot(
+    name: &str,
+    spec: &SessionSpec,
+    cancel_after: Option<usize>,
+) -> (BatchCore, Parsed, Replay, SlotBoard) {
+    let mut parsed = parse_transcript(name);
+    let mut board = SlotBoard::new(2); // --max-running 2
+    let mut now = 1.0;
+    let mut facts = facts(300.0);
+    facts.batch.continuous = true; // P1499-1503: not alone - the admission takes a slot
+    let (mut core, start) = BatchCore::start(spec, &facts, t(now));
+    let mut replay = Replay::default();
+    replay.take(start);
+    drive(
+        &mut core,
+        &mut board,
+        &mut parsed.engine_lines,
+        &mut now,
+        cancel_after,
+        &mut replay,
+    );
+    (core, parsed, replay, board)
+}
+
+#[test]
+fn slot_one() {
+    let (core, parsed, replay, board) = replay_slot("slot_one", &spec("hello", 8, ""), None);
+    assert_eq!(
+        parsed.want_sends,
+        ["PROMPTI 104,101,108,108,111", "PMATCH 1", "BGEN 0 8 #1", "PFREE 1"],
+        "slot_one: the head is a slot BGEN, not a solo GEN"
+    );
+    assert_eq!(replay.sends, parsed.want_sends, "slot_one: Sends");
+    assert_eq!(
+        replay.tokens,
+        vec![107, 44, 32, 100, 111, 110, 101, 46],
+        "slot_one: the admission's `T` then the `BT` windows yield the eight tokens in order"
+    );
+    assert_eq!(replay.ends.len(), 1, "slot_one: one End");
+    let End::Done { last } = &replay.ends[0] else {
+        panic!("slot_one: {:?}", replay.ends);
+    };
+    assert_eq!(
+        last_fields(last),
+        (Some(8), Some(5), Some("length".to_string())),
+        "slot_one: BDONE 0 8 length sets generated/finish over the prompt DONE's prompt_tokens"
+    );
+    assert_eq!(last.decode_ms, Some(1.0), "slot_one: the BDONE's decode ms");
+    assert!(
+        last.drafts_accepted.is_none() && last.drafts_offered.is_none(),
+        "slot_one: no --draft-counts, the BDONE carries none (P1278)"
+    );
+    assert_eq!(board.held[0], 12, "slot_one: P1800 holds 5 + 8 - gen0(0) - 1 = 12");
+    assert!(!board.busy[0], "slot_one: the end frees the slot");
+    assert!(core.finished(), "slot_one: finished");
 }
