@@ -172,13 +172,20 @@ impl Drop for KillGuard {
 }
 
 /// The `sh -c` body of a child that records its forked member: the shell
-/// forks a `sleep`, writes the member's pid to `member_pid`, then waits on
-/// it — the shape of an engine that forks a worker a moment after it starts.
-/// A non-interactive `sh` has no job control, so the `sleep` is NOT put into
-/// a group of its own: it SHARES the leader's process group, which is what
-/// makes the leader's exit KILL able to reach it.
-fn member_argv(member_pid: &Path) -> String {
-    format!("sleep 600 & echo $! > {}; wait", member_pid.display())
+/// waits for the test's release file to appear, THEN forks a `sleep`, writes
+/// the member's pid to `member_pid`, then waits on it — the shape of an
+/// engine that forks a worker a moment after it starts, with the fork gated
+/// on the test (the release file appears only after `start` returned, so the
+/// member can never land in the spawn's tree read). A non-interactive `sh`
+/// has no job control, so the `sleep` is NOT put into a group of its own: it
+/// SHARES the leader's process group, which is what makes the leader's exit
+/// KILL able to reach it.
+fn member_argv(member_pid: &Path, release: &Path) -> String {
+    format!(
+        "until [ -f {} ]; do sleep 0.02; done; sleep 600 & echo $! > {}; wait",
+        release.display(),
+        member_pid.display()
+    )
 }
 
 /// The member pid file `sh` writes a moment after the fork: wait (bounded
@@ -769,7 +776,8 @@ async fn a_wake_after_the_child_died_is_died() {
         let mut routes = ready();
         routes.push(Route::post("/wake_up", vec![reply(200)]));
         let member = scratch("wake_dead").join("member.pid");
-        let cmd = member_argv(&member);
+        let release = member.with_file_name("release.pid");
+        let cmd = member_argv(&member, &release);
         let (fake, backend, spawned) = started_spawned(
             "lb4d",
             &["sh", "-c", &cmd],
@@ -781,6 +789,7 @@ async fn a_wake_after_the_child_died_is_died() {
         )
         .await;
         let pid = spawned.pids[0];
+        std::fs::write(&release, b"").expect("the member fork is released");
         let member_pid = wait_member(&member).await;
         let _member_guard = KillGuard::new(member_pid);
         // The spawn report is the only pid snapshot the test can read: the
@@ -839,7 +848,8 @@ async fn a_wake_whose_child_dies_mid_the_call_is_died() {
         let mut routes = ready();
         routes.push(Route::post("/wake_up", vec![vec![Step::Close]]));
         let member = scratch("wake_dies_mid_call").join("member.pid");
-        let cmd = member_argv(&member);
+        let release = member.with_file_name("release.pid");
+        let cmd = member_argv(&member, &release);
         let (fake, backend, spawned) = started_spawned(
             "lb4d",
             &["sh", "-c", &cmd],
@@ -851,6 +861,7 @@ async fn a_wake_whose_child_dies_mid_the_call_is_died() {
         )
         .await;
         let pid = spawned.pids[0];
+        std::fs::write(&release, b"").expect("the member fork is released");
         let member_pid = wait_member(&member).await;
         let _member_guard = KillGuard::new(member_pid);
         // The spawn report is the only pid snapshot the test can read: the
