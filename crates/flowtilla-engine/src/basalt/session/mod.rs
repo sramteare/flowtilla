@@ -10,6 +10,7 @@ use std::time::Duration;
 use super::wire::{Command, EngineLine, Last, Logprobs};
 
 pub mod allow;
+pub mod solo;
 pub mod tally;
 
 /// Monotonic time, given by the glue at every [`Core::step`] — the core never reads a clock (design API).
@@ -164,17 +165,71 @@ pub enum End {
 /// Why a session ended without a `DONE`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionError {
-    /// A `REQUEST_ERRS` `ERR`: the request's fault, an HTTP 400 (process.py:203-208).
-    Request(String),
-    /// Any other `ERR`, and the drains' `ERR` too (process.py:2132-2135).
-    Engine(String),
+    /// A `REQUEST_ERRS` `ERR`: the request's fault, an HTTP 400 (process.py:203-209).
+    Request {
+        /// `split_err(err).2` — the message an HTTP 400 carries (process.py:207-209).
+        message: String,
+        /// The ERR text as the engine wrote it (`line[4:]`, process.py:2132): LA4's glue needs it for
+        /// `PromptText.explain` on the text path (P2132).
+        raw: String,
+    },
+    /// Any other `ERR` (process.py:209: `EngineError`); the drain's `ERR` ends quietly and is not this.
+    Engine {
+        /// `split_err(err).2` (process.py:207-209).
+        message: String,
+        /// The ERR text, as [`SessionError::Request`] (P2132).
+        raw: String,
+    },
     /// The silence allowance ran out: no STOP, no drain, and the engine is doomed (P2064-2068, 1083-1086;
-    /// invariant 5).
+    /// invariant 5).  The drain's expired window is this too, with the drain message (P2148-2156).
     Silent(String),
     /// The process died mid-request (P2136, `Died`, process.py:218-222).
     Died,
     /// A `context_no_room` `ERR`: `prompt` tokens do not fit a `context` window (prompt.py:16-20, process.py:8).
     NoRoom { prompt: i64, context: i64 },
+}
+
+/// `self.last` as `_parse_done` leaves it (process.py:752-766): the wire's parsed `DONE` fields in the
+/// places [`super::wire::parse_done`] puts them (`read_n` under its `Last` name, `prompt_read`).
+pub(crate) fn last_of_done(d: &super::wire::Done) -> Last {
+    Last {
+        generated: Some(d.generated),
+        prompt_tokens: Some(d.prompt_tokens),
+        drafts_accepted: d.draft_acc,
+        drafts_offered: d.draft_off,
+        reused: d.reused,
+        hits: d.hits,
+        lookups: d.lookups,
+        file_reads: d.file_reads,
+        prompt_read: d.read_n,
+        offloaded: d.offloaded,
+        windows: d.windows,
+        prompt_ms: Some(d.prompt_ms),
+        decode_ms: Some(d.decode_ms),
+        finish: Some(d.finish.clone()),
+    }
+}
+
+/// The ERR text as the engine wrote it (`line[4:].strip()`, P2132 — what `PromptText.explain` gets):
+/// plain errors keep their message verbatim (`split_err` leaves those texts alone, errors.py:20-24);
+/// a coded one is rebuilt in the canonical `code key=N ...: message` form of errors.py:6, the parser
+/// having dropped the original spacing.
+pub(crate) fn raw_err_text(e: &super::wire::EngineErr) -> String {
+    match &e.code {
+        None => e.message.clone(),
+        Some(code) => {
+            let mut raw = code.clone();
+            for (k, v) in &e.fields {
+                raw.push(' ');
+                raw.push_str(k);
+                raw.push('=');
+                raw.push_str(&v.to_string());
+            }
+            raw.push_str(": ");
+            raw.push_str(&e.message);
+            raw
+        }
+    }
 }
 
 /// The engine's shared slot state, one per engine process, driven by LA4's single engine task (design

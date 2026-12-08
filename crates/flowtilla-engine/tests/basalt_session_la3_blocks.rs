@@ -106,7 +106,7 @@ const ROWS: &[Row] = &[
 #[test]
 fn allowance_table() {
     for row in ROWS {
-        let mut a = Allowance::solo(row.silence, row.prompt_len);
+        let mut a = Allowance::solo(row.silence, row.prompt_len, t(0.0));
         for event in row.events {
             match *event {
                 Event::Heard(s) => a.heard(t(s)),
@@ -123,8 +123,20 @@ fn allowance_table() {
 }
 
 #[test]
+fn the_send_instant_stamps_heard_and_beat() {
+    // Python stamps `heard = beat = time.monotonic()` right after the send (process.py:2052-2053, 1079):
+    // starting at 0 would make the first heartbeat and the first silence check wrong.
+    let a = Allowance::solo(300.0, 0, t(50.0));
+    assert_eq!(a.deadline(None), Some(t(350.0))); // from the send, not from 0
+    assert!(!a.beat_due(t(59.999))); // the first heartbeat is due 10 s after the send (P2077)
+    assert!(a.beat_due(t(60.0)));
+    let c = Allowance::control(300.0, 0, t(20.0));
+    assert_eq!(c.deadline(None), Some(t(320.0))); // P1076-1079
+}
+
+#[test]
 fn silence_zero_waits_forever_through_every_event() {
-    let mut a = Allowance::solo(0.0, 0);
+    let mut a = Allowance::solo(0.0, 0, t(0.0));
     a.heard(t(0.0));
     assert!(a.deadline(None).is_none());
     a.on_pt(1000); // the `else 0.0` branch (process.py:2089)
@@ -138,7 +150,7 @@ fn silence_zero_waits_forever_through_every_event() {
 #[test]
 fn progress_at_moves_the_window() {
     // the batch deadline runs from max(heard, batch_progress) (process.py:1083)
-    let mut a = Allowance::control(300.0, 0);
+    let mut a = Allowance::control(300.0, 0, t(0.0));
     a.heard(t(0.0));
     assert!(!a.expired(t(299.0), None));
     assert!(a.expired(t(300.0), None)); // solo would expire here (P2074)
@@ -151,7 +163,7 @@ fn progress_at_moves_the_window() {
 #[test]
 fn deadline_is_the_first_yes() {
     // the glue's wake-up instant: expired() says yes exactly there (invariant 5)
-    let mut a = Allowance::solo(300.0, 40_000);
+    let mut a = Allowance::solo(300.0, 40_000, t(0.0));
     a.heard(t(5.0));
     let want = 5.0 + 300.0 + 32768.0 / 50.0; // P2051, P2064-2068
     assert_eq!(a.deadline(None), Some(t(want)));
@@ -161,7 +173,7 @@ fn deadline_is_the_first_yes() {
 
 #[test]
 fn heartbeat_after_ten_seconds_of_quiet() {
-    let mut a = Allowance::solo(300.0, 0);
+    let mut a = Allowance::solo(300.0, 0, t(0.0));
     a.heard(t(0.0));
     assert!(!a.beat_due(t(9.999)));
     assert!(a.beat_due(t(10.0))); // process.py:2077
@@ -176,7 +188,7 @@ fn heartbeat_after_ten_seconds_of_quiet() {
 fn pp_guards() {
     // neither a zero rate nor a chunk that goes backwards moves the allowance (process.py:2097:
     // `silence > 0 and rate > 0 and chunk > 0`)
-    let mut a = Allowance::solo(300.0, 0);
+    let mut a = Allowance::solo(300.0, 0, t(0.0));
     a.heard(t(0.0));
     a.on_pp(1000, 0.0);
     assert_eq!(a.allow(), 300.0);

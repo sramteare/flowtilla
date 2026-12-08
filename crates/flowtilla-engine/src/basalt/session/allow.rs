@@ -45,22 +45,22 @@ impl Allowance {
     /// The solo read's allowance (process.py:2050-2052): `silence + min(prompt_len, PP_CHUNK_MAX) / PP_FLOOR_TOK_S`
     /// when `silence_s > 0`, else `0.0` — wait forever.
     ///
-    /// `heard` and `beat` start at zero because the core owns no clock: the glue calls
-    /// [`Allowance::heard`] with the run's start time first, where Python sets `heard, read_to =
-    /// time.monotonic(), 0` and `beat = heard` (process.py:2052-2053).
+    /// `now` is the instant the command went out: Python stamps `heard, read_to = time.monotonic(), 0` and
+    /// `beat = heard` right after the send (process.py:2052-2053, 2144), so the first heartbeat and the first
+    /// silence check run from the send, not from zero.
     #[must_use]
-    pub fn solo(silence_s: f64, prompt_len: i64) -> Self {
-        Self::start(silence_s, prompt_len)
+    pub fn solo(silence_s: f64, prompt_len: i64, now: Now) -> Self {
+        Self::start(silence_s, prompt_len, now)
     }
 
-    /// The batch control read's allowance (process.py:1076-1078) — the same formula as [`Allowance::solo`]
-    /// (process.py:2051).
+    /// The batch control read's allowance (process.py:1076-1079) — the same formula and the same stamping as
+    /// [`Allowance::solo`] (process.py:2051-2053, 1079).
     #[must_use]
-    pub fn control(silence_s: f64, prompt_len: i64) -> Self {
-        Self::start(silence_s, prompt_len)
+    pub fn control(silence_s: f64, prompt_len: i64, now: Now) -> Self {
+        Self::start(silence_s, prompt_len, now)
     }
 
-    fn start(silence_s: f64, prompt_len: i64) -> Self {
+    fn start(silence_s: f64, prompt_len: i64, now: Now) -> Self {
         let cap = capped_secs(prompt_len);
         Self {
             silence: silence_s,
@@ -69,8 +69,8 @@ impl Allowance {
             } else {
                 0.0
             },
-            heard: 0.0,
-            beat: 0.0,
+            heard: now.0.as_secs_f64(),
+            beat: now.0.as_secs_f64(),
             read_to: 0,
         }
     }
@@ -125,6 +125,19 @@ impl Allowance {
     #[must_use]
     pub fn expired(&self, now: Now, progress_at: Option<Now>) -> bool {
         self.allow > 0.0 && now.0.as_secs_f64() >= self.baseline(progress_at) + self.allow
+    }
+
+    /// Seconds of quiet up to `now` — the `{:.0f}` figure of Python's silent message
+    /// (process.py:2065, 2149).
+    #[must_use]
+    pub fn quiet(&self, now: Now) -> f64 {
+        now.0.as_secs_f64() - self.heard
+    }
+
+    /// The instant the next [`HEARTBEAT_S`] heartbeat is due: `beat + 10.0` (process.py:2077-2079).
+    #[must_use]
+    pub fn beat_deadline(&self) -> Now {
+        Now(std::time::Duration::from_secs_f64(self.beat + HEARTBEAT_S))
     }
 
     /// The instant [`Allowance::expired`] first says yes; `None` when the allowance is `0.0` and the wait is
