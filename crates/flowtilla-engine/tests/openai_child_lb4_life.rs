@@ -145,35 +145,44 @@ fn alive(pid: u32) -> bool {
 /// descriptor names the process it was opened for, not the number. The fd is
 /// kept only when the start-time identity read before and after the open
 /// agree (the same gate the engine uses for members), so the fd names the
-/// process the test meant. A guard that could not open a pidfd, or whose
-/// identity moved during the open, kills nothing - the test says so, and
-/// that is the contract: a guard that is not sure of its process leaves it
-/// alone.
+/// process the test meant. `new` panics when the pid is not a process, when
+/// the pidfd cannot be opened, or when the identity moved during the open:
+/// a guard is never a silent no-op.
 struct KillGuard {
     pid: u32,
-    pidfd: Option<OwnedFd>,
+    pidfd: OwnedFd,
 }
 
 impl KillGuard {
     fn new(pid: u32) -> Self {
-        let id = tree::identity(pid);
-        let pidfd = signal::open(pid).ok();
-        Self {
-            pid,
-            pidfd: if id.is_some() && tree::identity(pid) == id {
-                pidfd
-            } else {
-                None
-            },
-        }
+        let Some(id) = tree::identity(pid) else {
+            panic!("KillGuard: no process {pid} to guard");
+        };
+        let pidfd = match signal::open(pid) {
+            Ok(fd) => fd,
+            Err(err) => panic!("KillGuard: pidfd_open({pid}) failed: {err:?}"),
+        };
+        assert_eq!(
+            tree::identity(pid),
+            Some(id),
+            "KillGuard: process {pid} changed during pidfd_open"
+        );
+        Self { pid, pidfd }
+    }
+
+    /// A guard for a child that may already be gone (a call that stops its
+    /// own child before it returns): `None` when no process `pid` exists, so
+    /// there is nothing to leak; otherwise exactly `new` (it panics rather
+    /// than return a guard that cannot kill).
+    fn if_alive(pid: u32) -> Option<Self> {
+        tree::identity(pid)?;
+        Some(Self::new(pid))
     }
 }
 
 impl Drop for KillGuard {
     fn drop(&mut self) {
-        if let Some(fd) = &self.pidfd {
-            let _ = signal::to_pidfd(fd, Signal::KILL);
-        }
+        let _ = signal::to_pidfd(&self.pidfd, Signal::KILL);
     }
 }
 
@@ -403,7 +412,9 @@ async fn a_start_that_never_gets_ready_times_out_and_stops_its_child() {
         "the readiness bound is named with the operation: {error:?}"
     );
     let spawned = seen.try_recv().expect("the child was reported before the deadline");
-    let _guard = KillGuard::new(spawned.pids[0]);
+    // The timed-out start already stopped (and reaped) its child: the guard
+    // answers for the child only if it is somehow still there.
+    let _guard = KillGuard::if_alive(spawned.pids[0]);
     assert!(
         wait_gone(spawned.pids[0]).await,
         "the timed-out start stopped its child"
@@ -1341,8 +1352,37 @@ fn a_killguard_never_reaches_a_recycled_pid() {
         "the fresh child {fresh_pid} has not exited - the by-number plant ends it here"
     );
 
-    // The fresh child is ended by the test; `_fresh_guard` dropping here then
-    // signals the dead original of its own fd and answers harmlessly.
+    // The dropped guard signalled ITS pidfd, which names the reaped
+    // original. `_fresh_guard` holds the fresh child's own pidfd and only
+    // acts here, at the end of the test.
     assert!(fresh.kill().is_ok(), "the fresh child is killed");
     assert!(fresh.wait().is_ok(), "the fresh child is reaped");
+}
+
+/// The other half of the guard: made for a LIVE child it really ends it -
+/// `Drop` sends KILL through the verified pidfd and the child comes back
+/// dead on signal 9. A guard that silently did nothing fails here.
+#[test]
+fn a_killguard_kills_its_live_child() {
+    let mut child = Command::new("sleep").arg("300").spawn().expect("the child spawns");
+    let guard = KillGuard::new(child.id());
+    drop(guard);
+
+    // Bounded so the test can never hang: still running at the deadline
+    // means the guard did nothing.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match child.try_wait().expect("the child answers try_wait") {
+            Some(status) => {
+                assert_eq!(status.signal(), Some(9), "the child died on the guard's KILL");
+                return;
+            }
+            None if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the guard left its live child running");
+            }
+            None => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
 }
