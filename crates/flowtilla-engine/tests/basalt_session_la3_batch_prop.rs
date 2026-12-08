@@ -72,7 +72,7 @@ impl Run {
             input,
             outs: &out,
             board: &self.board,
-            size: self.cores[idx].size(),
+            sent: self.fake.sent.get(idx).map_or(&[], |v| v.as_slice()),
             finished: self.cores[idx].finished(),
         };
         self.orc.step(&obs).map_err(|e| format!("step {step}: {e}"))?;
@@ -264,6 +264,11 @@ impl Run {
                 self.board.waiting
             ));
         }
+        if !self.board.admission.room_empty() {
+            return Err(
+                "the KV-room line leaked: places stay after the last End (invariant 4; `room_refused` P1699-P1703 must end in `room_leave` P1738)".to_string(),
+            );
+        }
         Ok(())
     }
 }
@@ -306,7 +311,7 @@ fn one_seed(seed: u64) -> Result<(), String> {
     let (facts, bwait) = facts_of(&mut r);
     let specs: Vec<SessionSpec> = (0..nsess).map(|k| spec_of(&mut r, k)).collect();
     let names: Vec<String> = specs.iter().filter_map(|s| s.session.clone()).collect();
-    let mut fake = Fake::new(seed, nslots, bwait, nsess);
+    let mut fake = Fake::new(nslots, bwait, nsess);
     let mut cores = Vec::new();
     for sp in &specs {
         let (core, outs) = BatchCore::start(sp, &facts, t(T0));

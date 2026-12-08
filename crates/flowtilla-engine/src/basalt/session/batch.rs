@@ -273,7 +273,9 @@ impl Core for BatchCore {
 
 impl BatchCore {
     /// The held-prompt reply wait (P1902-1914).  A cancel is only remembered: Python checks it
-    /// nowhere in this stretch, and a consumer close has no suspension point here to land on.
+    /// nowhere in this stretch.  A consumer close has no yield to land on here either
+    /// (P1883-P1914 runs synchronously): it is remembered and acts when the core enters the
+    /// next yield state (the take loop, P1377 - see [`BatchCore::enter_wait_ctl`]).
     fn step_holding(&mut self, now: Now, input: I, since: Now, board: &mut SlotBoard, out: &mut Vec<Output>) {
         match input {
             I::Prompt(line) => match prompt_reply(line) {
@@ -320,7 +322,10 @@ impl BatchCore {
             }
             I::Cancel => self.events.cancel = true,
             I::StopSoon => self.events.stop_soon = true,
-            I::Ctl(_) | I::Slot(_) | I::BoardChanged | I::ConsumerLeft => {}
+            // P1883-P1914 has no `yield`: the close cannot land here, it is kept for the
+            // entry of the next yield state (finding 1).
+            I::ConsumerLeft => self.events.left = true,
+            I::Ctl(_) | I::Slot(_) | I::BoardChanged => {}
         }
     }
 
@@ -335,6 +340,14 @@ impl BatchCore {
         board: &mut SlotBoard,
         out: &mut Vec<Output>,
     ) {
+        // A close remembered from a no-yield stretch (`_hold_prompt` P1883-P1914, the re-hold)
+        // lands at this state's first yield - and the take loop's ONLY yield is the heartbeat
+        // P1377, which never takes the lines: the entry ends the request before the first take
+        // at P1359-P1369.
+        if self.events.left {
+            self.generator_exit(now, board, out);
+            return;
+        }
         let ticket = board.enter_waiting(self.spec.session.clone(), self.size());
         self.state = BatchState::WaitCtl {
             ticket,
@@ -346,11 +359,14 @@ impl BatchCore {
 
     /// One turn of the take loop (P1355-1377): the turn tries the lines FIRST - a free take
     /// wins even with a remembered cancel (P1361-1369) - and only a turn that did not take
-    /// the lines checks the stored flags, closing the request with `return False`
-    /// (P1373-1374).  The direct `Cancel`/`ConsumerLeft` arms land on this same loop top.
+    /// the lines checks the stored flag, closing the request with `return False`
+    /// (P1373-1374).  The check is the CANCEL and nothing else (finding 1): the consumer's
+    /// close is not a flag this loop reads - it is a `GeneratorExit` raised at the heartbeat
+    /// yield P1377, and [`BatchCore::generator_exit`] is what acts on it.  The direct
+    /// `Cancel` arm lands on this loop top; the direct `ConsumerLeft` arm does not.
     pub(super) fn on_wait_ctl_top(&mut self, now: Now, board: &mut SlotBoard, out: &mut Vec<Output>) {
-        self.try_hold_ctl(now, board, out); // P1359-1369: the lines come before the flags
-        if matches!(self.state, BatchState::WaitCtl { .. }) && (self.events.cancel || self.events.left) {
+        self.try_hold_ctl(now, board, out); // P1359-1369: the lines come before the flag
+        if matches!(self.state, BatchState::WaitCtl { .. }) && self.events.cancel {
             self.leave_wait_ctl(board);
             let last = self.tally.last.clone();
             self.end_run(End::Done { last }, true, true, now, board, out); // P1373-1374: `return False`

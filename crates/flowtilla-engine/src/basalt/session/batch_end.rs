@@ -9,11 +9,54 @@ use super::super::wire::{Command, EngineErr, EngineLine};
 use super::allow::HEARTBEAT_S;
 use super::batch::BatchCore;
 use super::batch_back::{BatchState, DrainFor, Phase};
-use super::drain::DrainEnd;
+use super::drain::{DrainCtl, DrainEnd};
 use super::err_kind::request_or_engine;
 use super::{raw_err_text, End, Input as I, Now, Output, SessionError, SlotBoard, TakeResult};
 
 impl BatchCore {
+    /// The consumer's close, ONE rule (finding 1): `gen.close()` raises `GeneratorExit` AT the
+    /// `yield` the generator stands on, and the `finally` P1819-P1864 runs from that point by
+    /// `phase`: a `none` phase drains nothing (P1826) and takes the plain end (P1839-P1864),
+    /// `solo` STOPs and drains to the `DONE` (P1827-P1829), `admit` STOPs and drains to the
+    /// `BADM`/`BWAIT` (P1830-P1832), and `slot` hands the slot to `_release_slot_when_done`
+    /// through `end_run`'s P1849-P1852 arm.  The yields it can land on: the take loop's
+    /// heartbeat P1377, the room wait's heartbeat P1714, the admission read's P1691/P1694, the
+    /// solo run's P1542/P1556/P1562 and the slot stream's P1769/P1789 (the slot wait of
+    /// P1586-P1630 has no `yield None`: its blocking `slot_cv.wait` P1622 is the state the
+    /// brief counts as suspended).  A close remembered from a no-yield stretch
+    /// (`_hold_prompt` P1883-P1914, `_meet` P1921-P1938, the re-hold) lands the same way on
+    /// ENTERING the next yield state, where the entry points call this too.
+    pub(super) fn generator_exit(&mut self, now: Now, board: &mut SlotBoard, out: &mut Vec<Output>) {
+        match self.phase {
+            Phase::None => {
+                self.leave_wait_ctl(board); // P1379-P1382: `_take_control`'s `finally` leaves the line
+                let last = self.tally.last.clone();
+                self.end_run(End::Done { last }, true, true, now, board, out);
+            }
+            Phase::Solo => {
+                out.push(Output::Send(Command::Stop)); // P1828: STOP - whatever else already sent one
+                self.ctl = None;
+                self.state = BatchState::DrainCtl {
+                    drain: DrainCtl::new(&["DONE"], self.facts.silence_s, now), // P1829
+                    drain_for: DrainFor::Solo,                                  // P1827
+                };
+            }
+            Phase::Admit => {
+                out.push(Output::Send(Command::Stop)); // P1831
+                self.ctl = None;
+                self.state = BatchState::DrainCtl {
+                    drain: DrainCtl::new(&["BADM", "BWAIT"], self.facts.silence_s, now), // P1832
+                    drain_for: DrainFor::Admit,
+                };
+            }
+            Phase::Slot => {
+                // P1826: the slot drains nothing; `end_run` stamps, holds and releases (P1847-P1852).
+                let last = self.tally.last.clone();
+                self.end_run(End::Done { last }, true, true, now, board, out);
+            }
+        }
+    }
+
     /// The consumer-left finally (P1819-1836 with the housekeeping of P1839-1865): the solo
     /// drain's line (a `DONE`, or an `ERR`/EOF ending the wait quietly) becomes `last` and
     /// the request ends done; the admit drain's `BADM <slot> 1|2` gives the held slot to the
@@ -21,6 +64,12 @@ impl BatchCore {
     /// (P1835-1836).  The swallowed silence kills the carry, as Python's
     /// `except EngineDied: pass` does (P1837-1838).
     pub(super) fn step_final_drain(&mut self, now: Now, input: I, board: &mut SlotBoard, out: &mut Vec<Output>) {
+        // `cancel` is an Event that STAYS set (finding 2): the drain itself passes it (P1230),
+        // but the end that follows reads it - `_release_slot_when_done(cancel=cancel)` P1852
+        // with its P1254-P1257 drain and P1248 free, and `_solo_kept(..., cancelled=...)` P1843.
+        if matches!(input, I::Cancel) {
+            self.events.cancel = true;
+        }
         let (end, drain_for) = match &mut self.state {
             BatchState::DrainCtl { drain, drain_for } => (drain.step(now, input, &mut self.tally), *drain_for),
             BatchState::Holding { .. }
@@ -271,9 +320,12 @@ impl BatchCore {
                 self.end_run(End::Error(SessionError::Died), false, true, now, board, out);
             }
             I::ConsumerLeft => {
-                // the close lands on the same loop top as the cancel (P1373-1374).
+                // the close is `GeneratorExit` at the heartbeat yield P1377 - NOW, not at some
+                // later loop top: the take loop never checks it (P1373-P1374 checks only
+                // `cancel`), so no take is tried first (P1359-P1369 are what a running loop
+                // does, and a closed generator does not run them again).
                 self.events.left = true;
-                self.on_wait_ctl_top(now, board, out);
+                self.generator_exit(now, board, out);
             }
             I::Tick => {
                 self.on_wait_ctl_top(now, board, out); // the take first, the flags after a turn without one (P1355-1377)

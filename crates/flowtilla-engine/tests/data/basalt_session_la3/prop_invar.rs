@@ -7,7 +7,6 @@
 use flowtilla_engine::basalt::session::{Input, Now, SlotBoard};
 use flowtilla_engine::basalt::wire::{Command, EngineLine};
 
-use super::fake_batch::YIELD_READ;
 use super::prop_oracle::{plus, tag, Ph, Sess, Str};
 
 /// The run command the step sent, if any: it re-holds its slot at 0 at the send (P1675).
@@ -19,12 +18,12 @@ pub(crate) enum RunSend {
 }
 
 /// One step as the checks see it: the session's BEFORE picture and the step's counts.
+/// Sizes never come from here: the accounting uses the oracle's own `Sess::osz()`.
 pub(crate) struct Ctx<'a> {
     pub i: usize,
     pub prev: Ph,
     pub now: Now,
     pub board: &'a SlotBoard,
-    pub size: i64,
     pub n_end: usize,
     pub n_bstop: usize,
     pub stop_out: bool,
@@ -67,9 +66,10 @@ pub(crate) fn check_ctl_line(s: &mut Sess, c: &Ctx<'_>, input: &Input) -> Result
             check_solo_done(s, c)?; // unless a Send moves it on: finish, re-attach or admit
         }
     }
-    if let Input::Ctl(EngineLine::Yielded { slot, .. }) = input {
+    if let Input::Ctl(EngineLine::Yielded { slot, read }) = input {
         if matches!(prev, Ph::Solo | Ph::Admit) {
             s.yield_slot = usize::try_from(*slot).ok(); // noted (P1524, P1151-P1153)
+            s.yield_read = Some(*read); // the read figure the hand-off holds (P1644)
         }
     }
     if matches!(input, Input::Ctl(EngineLine::Pmatch { .. })) && prev == Ph::Match {
@@ -88,8 +88,9 @@ pub(crate) fn check_ctl_line(s: &mut Sess, c: &Ctx<'_>, input: &Input) -> Result
             return Err(tag(i, prev, now, "the EOF did not end the request"));
         }
     }
-    if let Input::Prompt(EngineLine::PromptHandle { handle, .. }) = input {
+    if let Input::Prompt(EngineLine::PromptHandle { handle, n }) = input {
         s.handle = *handle;
+        s.prompt_n = *n; // the fake's `PROMPT <h> <n>` (fb.py:53): the `n` of P1471
         if prev == Ph::Hold {
             s.ph = Ph::Ctl;
         }
@@ -266,7 +267,10 @@ fn check_solo_done(s: &mut Sess, c: &Ctx<'_>) -> Result<(), String> {
         return Ok(());
     }
     if s.yield_slot == Some(sl) {
-        let want = i64::try_from(YIELD_READ).unwrap_or(1);
+        // P1644: the handed-off slot holds the read figure the `YIELDED <slot> <read>` named.
+        let want = s
+            .yield_read
+            .ok_or_else(|| tag(i, prev, now, "the YIELDED line named no read figure (P1644)"))?;
         if board.held.get(sl).copied() != Some(want) {
             return Err(tag(
                 i,

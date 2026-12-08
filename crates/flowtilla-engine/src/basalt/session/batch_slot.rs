@@ -94,6 +94,11 @@ impl BatchCore {
         // P1752-1755: the loop top before the first poll: a pre-set `stop_soon` BSTOPs.
         s.stop_sent = self.stream_loop_top(&s, out);
         self.state = BatchState::SlotStream(s);
+        // finding 1's entry rule: a close kept from a no-yield state lands at the stream's
+        // first yield (P1769) - the phase-`slot` hand to the release.
+        if self.events.left {
+            self.generator_exit(now, board, out);
+        }
     }
 
     /// One input of the stream loop P1752-1818: the events on the Python's poll arms, the
@@ -134,12 +139,13 @@ impl BatchCore {
                 return;
             }
             I::ConsumerLeft => {
-                // P1826-1838: `phase == "slot"` sends no STOP and drains nothing; the
-                // finally's P1849-1852 holds the slot and `_release_slot_when_done`
-                // (P1852-P1862, `batch_release`) takes it over: the `end_run` below
-                // starts the release and its `End` waits for the slot (P1854-P1861).
-                let last = self.tally.last.clone();
-                self.end_run(End::Done { last }, true, true, now, board, out);
+                // `GeneratorExit` at the stream's yield (P1769, P1789) runs the outer finally
+                // through the ONE rule: `phase == "slot"` sends no STOP and drains nothing
+                // (P1826-P1838), the finally's P1849-P1852 holds the slot and
+                // `_release_slot_when_done` (P1852-P1862, `batch_release`) takes it over -
+                // the `End` waits for the slot (P1854-P1861).
+                self.events.left = true;
+                self.generator_exit(now, board, out);
                 return;
             }
             I::Slot(line) => {

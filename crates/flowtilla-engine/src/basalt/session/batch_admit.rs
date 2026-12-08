@@ -153,6 +153,11 @@ impl BatchCore {
         }
         // P1622: `slot_cv.wait(timeout=10.0)` - a board change or the cap wakes the loop top.
         self.state = BatchState::AdmitWait { beat: now };
+        // finding 1's entry rule: a close remembered from a no-yield stretch lands on this
+        // wait - the part B `finally` (P1734-P1739) gives the ticket and the place back.
+        if self.events.left {
+            self.generator_exit(now, board, out);
+        }
     }
 
     /// The wait for a free slot (P1614-1625).  Python wakes on a slot change or the timeout
@@ -174,7 +179,15 @@ impl BatchCore {
             }
             I::Cancel => self.events.cancel = true,
             I::StopSoon => self.events.stop_soon = true,
-            I::ConsumerLeft => self.events.left = true, // lands at the generator's next suspension
+            I::ConsumerLeft => {
+                // finding 1: this wait has no yield of its own - `grep -n "yield None"` over
+                // P1586-P1630 is empty; the blocking `slot_cv.wait` P1622 is the suspension
+                // the close lands on (its own yields are the `yield from self._take_control`
+                // of P1627/P1634/P1652, and the loop top P1623 reads only `cancel`).  End at
+                // once through the `none` phase housekeeping.
+                self.events.left = true;
+                self.generator_exit(now, board, out);
+            }
             I::Eof => {
                 // The engine died: Python would raise at the next send or drain, and the glue
                 // ends the core here (batch.rs) - like the take-control's `alive()` raise
@@ -285,7 +298,10 @@ impl BatchCore {
             I::Eof => self.end_run(End::Error(SessionError::Died), false, true, now, board, out),
             I::Cancel => self.events.cancel = true,
             I::StopSoon => self.events.stop_soon = true,
-            I::Ctl(_) | I::Slot(_) | I::BoardChanged | I::ConsumerLeft => {}
+            // the re-`_hold_prompt` (P1883-P1914 as ported) has no yield: the close is kept
+            // and acts on entering the next yield state (finding 1).
+            I::ConsumerLeft => self.events.left = true,
+            I::Ctl(_) | I::Slot(_) | I::BoardChanged => {}
         }
     }
 }

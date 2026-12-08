@@ -15,7 +15,7 @@ use flowtilla_engine::basalt::session::{End, Input, Now, Output, SessionError, S
 use flowtilla_engine::basalt::wire::Command;
 
 use super::prop_invar::{check_ctl_line, Ctx, RunSend};
-use super::prop_move::{check_events, move_shadow, note_flags};
+use super::prop_move::{check_close_entry, check_events, move_shadow, note_flags};
 use super::prop_slot::{check_board, check_sends, check_silence, check_slot_line};
 
 /// `Now` plus seconds (`batch.rs`'s helper, restated for the oracle).
@@ -98,6 +98,22 @@ pub struct Sess {
     /// tokens the core's `out` grew with but did not yield: the cancelled stream's windows
     /// (P1783-P1788).
     pub(crate) dropped: usize,
+    /// the ids this session yielded, in order: invariant 2 compares them with `Fake::sent`
+    /// (design lines 60-62).
+    pub(crate) yielded_ids: Vec<i64>,
+    /// the tokens the open control read yielded with the cancel flag already set: at most
+    /// the one T that carried the STOP (design 62; P1113-P1116).
+    pub(crate) ctl_tok_after_cancel: usize,
+    /// the `n` of the engine's `PROMPT <handle> <n>` reply (fb.py:53): the `n` of P1471.
+    pub(crate) prompt_n: i64,
+    /// the `len(extra)` of P1471: the tokens an earlier run of this request generated, set
+    /// as P1582 and P1815 set `extra`.
+    pub(crate) extra_len: i64,
+    /// a `ConsumerLeft` remembered in a no-yield phase (`_hold_prompt` P1883-P1914, `_meet`
+    /// P1921-P1938): it lands on entering the next yield state (the r6e rule).
+    pub(crate) pending_close: bool,
+    /// the read figure of the `YIELDED <slot> <read>` noted on the open read (P1524).
+    pub(crate) yield_read: Option<i64>,
     pub(crate) handle: i64,
     pub(crate) run_size: i64,
     pub(crate) run0: usize,
@@ -123,6 +139,12 @@ impl Sess {
             ends: 0,
             yielded: 0,
             dropped: 0,
+            yielded_ids: Vec::new(),
+            ctl_tok_after_cancel: 0,
+            prompt_n: 0,
+            extra_len: 0,
+            pending_close: false,
+            yield_read: None,
             handle: 0,
             run_size: 0,
             run0: 0,
@@ -135,6 +157,13 @@ impl Sess {
         i64::try_from(n).unwrap_or(i64::MAX)
     }
 
+    /// The oracle's own `size()` (P1471: `n + len(extra)`): the fake's `PROMPT <h> <n>`
+    /// count (fb.py:53) plus the tokens the oracle counted into the request's conversation
+    /// (P1582, P1815) - never the core's `size()`.
+    pub(crate) fn osz(&self) -> i64 {
+        self.prompt_n + self.extra_len
+    }
+
     /// The instant the current state's silence window expires; `None` waits forever
     /// (invariant 5: `deadline()` is never later than this).
     pub(crate) fn exp(&self, silence: f64, progress: Option<Now>) -> Option<Now> {
@@ -143,23 +172,33 @@ impl Sess {
             Ph::Match | Ph::DrainSolo | Ph::DrainAdmit => (silence > 0.0).then(|| plus(self.heard, silence)),
             Ph::Solo | Ph::Admit => self.allow.as_ref().and_then(|a| a.deadline(progress)),
             Ph::Stream => (silence > 0.0).then(|| plus(progress.map_or(self.heard, |p| p.max(self.heard)), silence)),
-            // the release's 2 s wait fires on any poll (P1212-P1216), it is no wake time;
-            // only the silence window is a deadline.
-            Ph::Release => (silence > 0.0).then(|| plus(self.heard, silence)),
+            // the release WAKES at its `until`: the drain loops `while monotonic() < end`
+            // (P1211) and caps its wait at `end - monotonic()` (P1217); the silence window
+            // is the second cap (P1218-P1219). With no `until` the wait is open-ended and
+            // no timed wake exists (P1212-P1216).
+            Ph::Release => {
+                let sil = (silence > 0.0).then(|| plus(self.heard, silence));
+                match self.until {
+                    Some(u) => Some(sil.map_or(u, |w| w.min(u))),
+                    None => sil,
+                }
+            }
             Ph::Bg => (silence > 0.0).then(|| plus(self.heard, silence)),
             Ph::Ctl | Ph::Ended => None,
         }
     }
 }
 
-/// One stepped core as the oracle sees it: the step's input and the core's AFTER state.
+/// One stepped core as the oracle sees it: the step's input, the core's AFTER state and
+/// the ids the fake has sent this session so far (invariant 2's expected list, design
+/// lines 60-62).
 pub(crate) struct Obs<'a> {
     pub i: usize,
     pub now: Now,
     pub input: &'a Input,
     pub outs: &'a [Output],
     pub board: &'a SlotBoard,
-    pub size: i64,
+    pub sent: &'a [i64],
     pub finished: bool,
 }
 
@@ -234,15 +273,15 @@ impl Oracle {
             RunSend::None
         };
 
-        note_flags(&mut self.sess[i], prev, input);
+        note_flags(&mut self.sess[i], input);
         check_invariant_1(&mut self.sess[i], i, prev, now, o.outs, n_end, n_tok)?;
+        check_invariant_2(&mut self.sess[i], i, prev, now, o.sent, o.outs, n_tok)?;
         self.sess[i].yielded += n_tok;
         let ctx = Ctx {
             i,
             prev,
             now,
             board,
-            size: o.size,
             n_end,
             n_bstop,
             stop_out,
@@ -251,6 +290,7 @@ impl Oracle {
         };
         check_events(&mut self.sess[i], &ctx, input)?;
         check_ctl_line(&mut self.sess[i], &ctx, input)?;
+        check_close_entry(&mut self.sess[i], &ctx, input, &sends)?;
         check_slot_line(&mut self.sess[i], &ctx, input)?;
         check_silence(&self.sess[i], self.silence, &ctx, input)?;
         check_sends(&self.sess[i], &ctx, &sends)?;
@@ -287,6 +327,68 @@ fn check_invariant_1(
     }
     if s.ends > 0 && n_tok > 0 {
         return Err(tag(i, prev, now, "a Token after the End (invariant 1)"));
+    }
+    Ok(())
+}
+
+/// Invariant 2 (design lines 60-62): what a session yields is a PREFIX, IN ORDER, of the
+/// T/BT ids the fake sent it (fb.py writes them to one stdout in order: the `T` of
+/// fb.py:238, the `BT` window of fb.py:118), and the phases that drop a window yield
+/// nothing: the cancelled stream `continue`s before its `yield t` (P1784-P1789), the
+/// release and background drains only count the tail (P1234-P1240), and a control read
+/// yields at most the one T that carried the cancel - the STOP rides that token (P1113-P1116).
+fn check_invariant_2(
+    s: &mut Sess,
+    i: usize,
+    prev: Ph,
+    now: Now,
+    sent: &[i64],
+    outs: &[Output],
+    n_tok: usize,
+) -> Result<(), String> {
+    s.yielded_ids.extend(outs.iter().filter_map(|o| match o {
+        Output::Token { id, .. } => Some(*id),
+        Output::Send(_) | Output::Heartbeat | Output::Progress(_) | Output::KillEngine { .. } | Output::End(_) => None,
+    }));
+    let k = s.yielded_ids.len();
+    if k > sent.len() || s.yielded_ids.as_slice() != &sent[..k] {
+        return Err(tag(
+            i,
+            prev,
+            now,
+            &format!(
+                "the yielded tokens are not the first {k} T/BT ids the fake sent this session (invariant 2, design 60-62; fb.py:118, 238)"
+            ),
+        ));
+    }
+    if n_tok > 0 {
+        if prev == Ph::Stream && s.ev.cancel {
+            return Err(tag(
+                i,
+                prev,
+                now,
+                "a token came from the slot phase after the Cancel (design 62: P1784-P1788 `continue`s before the `yield t`)",
+            ));
+        }
+        if matches!(prev, Ph::Release | Ph::Bg) {
+            return Err(tag(
+                i,
+                prev,
+                now,
+                "the release/background drain yielded a token (P1234-P1240 only counts the tail)",
+            ));
+        }
+        if matches!(prev, Ph::Solo | Ph::Admit) && s.ev.cancel {
+            s.ctl_tok_after_cancel += n_tok;
+            if s.ctl_tok_after_cancel > 1 {
+                return Err(tag(
+                    i,
+                    prev,
+                    now,
+                    "the control phase yielded more than the one T that carried the Cancel (design 62; P1113-P1116 sends the STOP with that token)",
+                ));
+            }
+        }
     }
     Ok(())
 }

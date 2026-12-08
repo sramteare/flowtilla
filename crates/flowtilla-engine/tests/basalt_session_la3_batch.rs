@@ -45,6 +45,8 @@ mod ctl_units;
 mod fix1;
 #[path = "data/basalt_session_la3/gprompt.rs"]
 mod gprompt;
+#[path = "data/basalt_session_la3/left_now.rs"]
+mod left_now;
 #[path = "data/basalt_session_la3/replay.rs"]
 mod replay;
 #[path = "data/basalt_session_la3/replay_slot.rs"]

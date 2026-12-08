@@ -5,17 +5,17 @@
 
 use flowtilla_engine::basalt::session::allow::Allowance;
 use flowtilla_engine::basalt::session::Input;
-use flowtilla_engine::basalt::wire::Command;
+use flowtilla_engine::basalt::wire::{Command, EngineLine};
 
 use super::prop_invar::Ctx;
 use super::prop_oracle::{plus, tag, Ph, Sess, Str};
 
-/// Fold the step's Cancel/StopSoon into the standing flags: P1226 and `drain.rs:105` say
-/// the consumer-left drain hears neither, every other state records the flag on its step.
-pub(crate) fn note_flags(s: &mut Sess, prev: Ph, input: &Input) {
-    if matches!(prev, Ph::DrainSolo | Ph::DrainAdmit) {
-        return;
-    }
+/// Fold the step's Cancel/StopSoon into the standing flags: these are Events - once set they
+/// STAY set, whatever phase the request is in, the consumer-left drains included.  Nothing
+/// in P1826-P1838's finally clears them, and the end that follows the drains READS them:
+/// `_solo_kept(..., cancelled=cancel.is_set())` (P1843) and `_release_slot_when_done` with
+/// `cancel=cancel` (P1852) - its 2 s `until` (P1257) and the `cancelled=` free (P1248).
+pub(crate) fn note_flags(s: &mut Sess, input: &Input) {
     if matches!(input, Input::Cancel) {
         s.ev.cancel = true;
     }
@@ -79,9 +79,27 @@ pub(crate) fn check_events(s: &mut Sess, c: &Ctx<'_>, input: &Input) -> Result<(
 /// The consumer's leave (P1826-P1838): the two read phases drain behind a STOP, the
 /// stream hands its slot to the release that ends the request later.
 fn check_leave(s: &mut Sess, c: &Ctx<'_>) -> Result<(), String> {
-    let (i, prev, now, board, size, n_bstop, n_end, stop_out) =
-        (c.i, c.prev, c.now, c.board, c.size, c.n_bstop, c.n_end, c.stop_out);
-    if prev == Ph::Solo {
+    let (i, prev, now, board, n_bstop, n_end, stop_out) = (c.i, c.prev, c.now, c.board, c.n_bstop, c.n_end, c.stop_out);
+    if prev == Ph::Ctl {
+        // The take loop suspends at its heartbeat (P1377), the slot wait at the blocking
+        // `slot_cv.wait` (P1622) and the room wait at its heartbeat (P1714) - all with
+        // `phase == "none"` (P1697, P1733): the close drains nothing (P1826) and the
+        // housekeeping (P1839-P1864) ends the request ON this step, with no take, claim
+        // or BGEN after it (the r6e rule).
+        if n_end == 0 {
+            return Err(tag(
+                i,
+                prev,
+                now,
+                "the ConsumerLeft in the control wait did not end the request on its step (r6e rule; P1377/P1622/P1714, `phase none` P1826, P1839-P1864)",
+            ));
+        }
+    } else if matches!(prev, Ph::Hold | Ph::Match) {
+        // `_hold_prompt` (P1883-P1914) and `_meet` (P1921-P1938) run with no yield: the
+        // close is only remembered here and lands on ENTERING the next yield state -
+        // checked by `check_close_entry` when the reply arrives.
+        s.pending_close = true;
+    } else if prev == Ph::Solo {
         if !stop_out {
             return Err(tag(
                 i,
@@ -138,13 +156,60 @@ fn check_leave(s: &mut Sess, c: &Ctx<'_>) -> Result<(), String> {
             ));
         }
         let ol = s.out_len();
-        s.stream_n = if ol > s.gen0 { size + ol - s.gen0 } else { 0 }; // P1851
+        s.stream_n = if ol > s.gen0 { s.osz() + ol - s.gen0 } else { 0 }; // P1851, size P1471
         s.tail = s.stream_n; // P1207
         s.heard = now; // P1206
         s.until = if s.ev.cancel { Some(plus(now, 2.0)) } else { None }; // P1254-P1257
         s.ph = Ph::Release;
     }
     Ok(())
+}
+
+/// The close remembered in `Hold`/`Match` (see [`check_leave`]) lands on ENTERING the next
+/// yield state (the r6e rule): the `PROMPT <handle>` reply hands the request to the take
+/// loop, which suspends at its heartbeat (P1377), and the `PMATCH` reply decides in
+/// `_meet`'s stretch, whose next yield is that same loop's.  `gen.close()` raises
+/// `GeneratorExit` at that first yield: `phase` is still `"none"` so the finally drains
+/// nothing (P1826) and the housekeeping ends the request on the reply step (P1839-P1864)
+/// - before any take, claim or BGEN (tests (a)-(d) of `logs/briefs/la3-r6e-consumer-left.md`).
+pub(crate) fn check_close_entry(s: &mut Sess, c: &Ctx<'_>, input: &Input, sends: &[&Command]) -> Result<(), String> {
+    if !s.pending_close {
+        return Ok(());
+    }
+    if c.n_end > 0 {
+        s.pending_close = false; // the request ended on this step (an ERR ends too, P1154-P1156)
+        return Ok(());
+    }
+    let reply_lands = (c.prev == Ph::Hold && matches!(input, Input::Prompt(EngineLine::PromptHandle { .. })))
+        || (c.prev == Ph::Match && matches!(input, Input::Ctl(EngineLine::Pmatch { .. })));
+    if !reply_lands {
+        return Ok(());
+    }
+    if let Some(cmd) = sends.iter().find(|x| {
+        matches!(
+            x,
+            Command::PMatch { .. }
+                | Command::Gen { .. }
+                | Command::GenI { .. }
+                | Command::SGen { .. }
+                | Command::SGenI { .. }
+                | Command::BGen { .. }
+                | Command::BGenI { .. }
+        )
+    }) {
+        return Err(tag(
+            c.i,
+            c.prev,
+            c.now,
+            &format!("{cmd:?} on the step the remembered close must end on - no take, no claim, no BGEN after a ConsumerLeft (r6e rule; GeneratorExit at the heartbeat P1377, nothing to drain P1826)"),
+        ));
+    }
+    Err(tag(
+        c.i,
+        c.prev,
+        c.now,
+        "the close remembered in the hold/match did not end the request on entering the next yield state (r6e rule; GeneratorExit at the heartbeat P1377, `phase none` drains nothing P1826, the end housekeeping P1839-P1864)",
+    ))
 }
 
 /// The shadow moves with what the core sent (in the order the reads hand over).
@@ -173,7 +238,18 @@ pub(crate) fn move_shadow(
         s.rst.stop_sent = false;
         s.str = Str::default();
         s.yield_slot = None;
-        s.allow = Some(Allowance::control(silence, c.size, now)); // P1687: prompt_len = size()
+        // the solo run that ends and continues into a batch slot carries its tokens as
+        // P1582 `extra = list(out)`; the give-way hand-over does NOT (its `continue` at
+        // P1733 keeps `extra` and the `YIELDED` read figure holds the slot).
+        s.ctl_tok_after_cancel = 0; // a fresh read carries at most its one cancel T (P1113-P1116)
+        if prev == Ph::Solo
+            && matches!(input, Input::Ctl(EngineLine::Done(_)))
+            && !(s.yield_slot.is_some() && s.yield_slot == s.slot)
+        {
+            s.extra_len = s.out_len();
+        }
+        let sz = s.osz(); // P1687: prompt_len = size() (P1471), the oracle's own
+        s.allow = Some(Allowance::control(silence, sz, now));
     } else if let Some(cmd) = sends.iter().find(|x| {
         matches!(
             x,
@@ -186,9 +262,15 @@ pub(crate) fn move_shadow(
         s.rst.stop_sent = false;
         s.str = Str::default();
         s.yield_slot = None;
-        s.run_size = c.size; // P1518
-        s.run0 = s.yielded;
-        s.allow = Some(Allowance::control(silence, c.size, now)); // P1532: prompt_len = size()
+        // the going-solo hand-back re-opens the read with the tokens the stream generated:
+        // P1815 `extra, left = list(out), ...`.
+        s.ctl_tok_after_cancel = 0; // a fresh read carries at most its one cancel T (P1113-P1116)
+        if prev == Ph::Stream && matches!(input, Input::Slot(EngineLine::Bdone(_))) {
+            s.extra_len = s.out_len();
+        }
+        s.run_size = s.osz(); // P1518: run_size = size() (P1471), the oracle's own
+        let sz = s.osz();
+        s.allow = Some(Allowance::control(silence, sz, now)); // P1532: prompt_len = size()
         if s.ev.stop_soon && !c.stop_out {
             // P1080-P1082: the read's loop top finds the flag set and sends the STOP at once.
             return Err(tag(

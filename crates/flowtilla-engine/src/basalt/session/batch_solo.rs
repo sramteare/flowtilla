@@ -12,9 +12,8 @@
 
 use super::super::wire::{Command, Ids};
 use super::batch::BatchCore;
-use super::batch_back::{BatchState, DrainFor, Phase};
+use super::batch_back::{BatchState, Phase};
 use super::ctl::{CtlEnd, CtlEvent, CtlRun, CTL_SILENT, LOST_STEP};
-use super::drain::DrainCtl;
 use super::{End, Input as I, Now, Output, SessionError, SlotBoard};
 
 /// `YIELDS_MAX` (P1343): times one prompt read may give way to a shorter waiting one.
@@ -108,6 +107,11 @@ impl BatchCore {
         self.ctl = Some(ctl);
         self.state = BatchState::SoloRun; // P1523
         self.on_ctl_events(events, board, out); // a pre-set stop_soon STOPs at the loop top (P1080-1082)
+        if self.events.left {
+            // finding 1's entry rule: a close kept from a no-yield state (P1883-P1914,
+            // P1921-P1938) lands at the solo read's first yield (P1542, P1556): STOP, drain.
+            self.generator_exit(now, board, out);
+        }
     }
 
     /// One input during the solo run: forward it to the read, then act on its end.
@@ -115,18 +119,15 @@ impl BatchCore {
         match input {
             I::Cancel => self.events.cancel = true,
             I::StopSoon => self.events.stop_soon = true,
-            I::Ctl(_) | I::Slot(_) | I::Prompt(_) | I::Eof | I::Tick | I::ConsumerLeft | I::BoardChanged => {}
-        }
-        if matches!(input, I::ConsumerLeft) {
-            // the outer finally's solo arm (P1827-1829): STOP - whatever else already sent
-            // one - and drain to the DONE; the drained DONE becomes `last`.
-            out.push(Output::Send(Command::Stop)); // P1828
-            self.ctl = None;
-            self.state = BatchState::DrainCtl {
-                drain: DrainCtl::new(&["DONE"], self.facts.silence_s, now), // P1829
-                drain_for: DrainFor::Solo,                                  // P1827
-            };
-            return;
+            I::ConsumerLeft => {
+                // `GeneratorExit` at the solo read's yield (P1542, P1556) runs the outer
+                // finally's solo arm through the ONE rule (P1827-P1829): STOP - whatever else
+                // already sent one - and drain to the DONE; the drained DONE becomes `last`.
+                self.events.left = true;
+                self.generator_exit(now, board, out);
+                return;
+            }
+            I::Ctl(_) | I::Slot(_) | I::Prompt(_) | I::Eof | I::Tick | I::BoardChanged => {}
         }
         let Some(mut ctl) = self.ctl.take() else { return };
         let mut events = Vec::new();

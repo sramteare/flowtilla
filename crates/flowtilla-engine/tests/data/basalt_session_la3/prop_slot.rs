@@ -12,7 +12,7 @@ use super::prop_oracle::{tag, Ph, Sess};
 /// The slot-channel line's accounting: the cancelled window's dropped tokens and the two
 /// `BDONE` holds (P1778-P1818 in the stream, P1234-P1250 in a release).
 pub(crate) fn check_slot_line(s: &mut Sess, c: &Ctx<'_>, input: &Input) -> Result<(), String> {
-    let (i, prev, now, board, size, n_end) = (c.i, c.prev, c.now, c.board, c.size, c.n_end);
+    let (i, prev, now, board, n_end) = (c.i, c.prev, c.now, c.board, c.n_end);
     let Input::Slot(line) = input else { return Ok(()) };
     // the phases that do not read the slot's queue pass the line (P1818)
     if prev == Ph::Stream {
@@ -33,9 +33,11 @@ pub(crate) fn check_slot_line(s: &mut Sess, c: &Ctx<'_>, input: &Input) -> Resul
             if n_end == 0 {
                 return Err(tag(i, prev, now, "the stream's BDONE did not end the request (P1818)"));
             }
-            // P1797-P1801: prompt plus every token fed from `gen0`, but the last.
+            // P1797-P1801: prompt plus every token fed from `gen0`, but the last - with
+            // the oracle's own `size()` (P1471: the fake's PROMPT `n` plus the tokens the
+            // oracle counted into the conversation), never the core's.
             let ol = s.out_len();
-            let want = if ol > s.gen0 { size + ol - s.gen0 - 1 } else { 0 };
+            let want = if ol > s.gen0 { s.osz() + ol - s.gen0 - 1 } else { 0 };
             if board.held[sl] != want {
                 return Err(tag(
                     i,

@@ -18,10 +18,9 @@ use super::super::wire::{Command, Ids};
 use super::allow::HEARTBEAT_S;
 use super::batch::BatchCore;
 use super::batch_admit::hold_prompt_command;
-use super::batch_back::{BatchState, DrainFor, Phase};
+use super::batch_back::{BatchState, Phase};
 use super::batch_solo::YIELDS_MAX;
 use super::ctl::{CtlEnd, CtlEvent, CtlRun, CTL_SILENT, LOST_STEP};
-use super::drain::DrainCtl;
 use super::{End, Input as I, Now, Output, SessionError, SlotBoard};
 
 /// `SLOT_MARGIN` (P77): tokens the engine keeps free in a slot's context beyond prompt and
@@ -117,6 +116,11 @@ impl BatchCore {
         self.ctl = Some(ctl);
         self.state = BatchState::AdmitRead { asked: false }; // P1679
         self.on_admit_ctl_events(events, board, out);
+        // finding 1's entry rule: a close kept from a no-yield state lands at the read's first
+        // yield (P1691, P1694) - the phase-`admit` STOP and drain.
+        if self.events.left {
+            self.generator_exit(now, board, out);
+        }
     }
 
     /// P1681-1686: `ask_yield` - a shorter request waits: the read gives way at its next
@@ -170,17 +174,12 @@ impl BatchCore {
             I::Cancel => self.events.cancel = true,
             I::StopSoon => self.events.stop_soon = true,
             I::ConsumerLeft => {
-                // the `GeneratorExit` raised at the read's next suspension (P1687-1694) runs
-                // the outer finally with `phase == "admit"`: STOP - whatever else already
-                // sent one - and drain to the `BADM`/`BWAIT` (P1831-1832); `step_final_drain`
-                // reads the drain's end: `BADM 1|2` releases the slot (P1833-1834, P1849-1852).
+                // the `GeneratorExit` raised at the read's yield (P1691, P1694) runs the outer
+                // finally with `phase == "admit"`: the ONE rule - STOP and drain to the
+                // `BADM`/`BWAIT` (P1831-P1832); `step_final_drain` reads the drain's end:
+                // `BADM 1|2` releases the slot (P1833-P1834, P1849-P1852).
                 self.events.left = true;
-                out.push(Output::Send(Command::Stop)); // P1831
-                self.ctl = None;
-                self.state = BatchState::DrainCtl {
-                    drain: DrainCtl::new(&["BADM", "BWAIT"], self.facts.silence_s, now), // P1832
-                    drain_for: DrainFor::Admit,
-                };
+                self.generator_exit(now, board, out);
                 return;
             }
             I::Ctl(_) | I::Slot(_) | I::Prompt(_) | I::Eof | I::Tick | I::BoardChanged => {}
@@ -196,7 +195,7 @@ impl BatchCore {
             // P1162-1164: a batch-mode read does not end on DONE - `CtlRun` ends it only for
             // the solo read, so no batch admission returns this; `None`: the read goes on.
             None | Some(CtlEnd::Done) => {}
-            Some(CtlEnd::Bwait) => self.after_bwait(now, board),
+            Some(CtlEnd::Bwait) => self.after_bwait(now, board, out),
             Some(CtlEnd::Badm { cont, no_token_yet }) => {
                 self.after_admit_ctl(cont, no_token_yet, now, board, out);
             }
@@ -216,8 +215,9 @@ impl BatchCore {
 
     /// P1695-1706: `BWAIT` - no KV room for it now, nothing ran: the slot goes back, the
     /// place keeps its stamp in the room line and the request waits for a slot end.  Nothing
-    /// goes out to a line here.
-    fn after_bwait(&mut self, now: Now, board: &mut SlotBoard) {
+    /// goes out to a line here.  A close kept from a no-yield stretch lands on this wait's
+    /// entry (finding 1): the part B `finally` gives the place back (P1734-P1738).
+    fn after_bwait(&mut self, now: Now, board: &mut SlotBoard, out: &mut Vec<Output>) {
         self.phase = Phase::None; // P1697
         let place = self.place.unwrap_or(0); // taken at the first take-control (P1489)
         board.admission.room_refused(place, board.slot_ends); // P1699-1700
@@ -232,6 +232,9 @@ impl BatchCore {
         board.release_control(self.spec.session.as_deref()); // P1704
         self.holding = false; // P1705
         self.state = BatchState::RoomWait { beat: now, poll: now }; // P1706-1711
+        if self.events.left {
+            self.generator_exit(now, board, out); // the entry rule of finding 1
+        }
     }
 
     /// The room wait (P1707-1723).  Python wakes on a slot change or the 1 s poll and reads
@@ -244,7 +247,13 @@ impl BatchCore {
         match input {
             I::Cancel => self.events.cancel = true, // the loop top of the next wake (P1707)
             I::StopSoon => self.events.stop_soon = true,
-            I::ConsumerLeft => self.events.left = true, // lands at the next suspension (P1714)
+            I::ConsumerLeft => {
+                // finding 1: the room wait suspends at the heartbeat `yield None` P1714 and its
+                // loop top (P1707) reads only `cancel` - the close ends the request AT ONCE;
+                // the P1720-P1721 `PFREE` + re-`PROMPT` path never runs.
+                self.events.left = true;
+                self.generator_exit(now, board, out);
+            }
             I::Eof => {
                 // the glue ends the core on a dead engine; the re-hold's `PROMPT` write would
                 // raise EngineDied (P1897-1898): a dead engine gets no PFREE.
