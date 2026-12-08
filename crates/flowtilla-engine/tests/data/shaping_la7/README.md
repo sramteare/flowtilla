@@ -119,3 +119,57 @@ never hand-edit, regenerate.
 
 Same determinism (a fixed grid) and `--check` semantics as
 `gen_stop_corpus.py`.
+
+# Shaper golden corpus for `flowtilla-engine`'s `shaping`
+
+Expected values for the Rust shaping tests ported from BASALT's
+`Service.run`, recorded from the REAL `Service.run` (BASALT
+`serve/service.py` S1718-2384) under a scripted engine. Same rules as the
+corpora above: every value comes from the real Python, never from a
+re-implementation; never hand-edit, regenerate.
+
+## Files
+
+- `gen_shaper_corpus.py` - the generator. `ScriptEngine` extends the REAL
+  `serve.engine.mock.MockEngine` with per-pass scripts of token ids, an
+  optional `window` so a soft stop lands on a window end, the settled cap of a
+  clipped text prompt (`ids.set_counted`) and an optional `ask_before` k that
+  sets `live.answer_now` before the k-th token. Two subclasses differ only in
+  the signature: `Soft` has `stop_soon`, `Hard` has none, which is exactly what
+  `Service.run` branches on at S1897
+  (`"stop_soon" in inspect.signature(...)`). It records per pass the prompt ids
+  it was given, `cap_asked`, the settled values, every id it yielded,
+  `drained` (the generator ran to its end rather than being closed), the
+  first k at which `stop_soon` was seen set, `heartbeats` (the `None`s it
+  yielded: a text prompt gets one right after `ids.set_counted`, before any
+  token, as the Python `WindowEngine` does, and they are not counted in
+  `yielded`) and `held` (the tokens the engine holds after the pass: all the
+  tokens of every window it started, since a window is decoded before its first
+  token is out - with no window, the tokens it yielded). The soft stop is
+  checked the `WindowEngine` way: after a whole window has been yielded, never
+  before the first token. Each scenario is run through the
+  REAL `Service.run` with `ByteTokenizer` and the Qwen template, and every
+  yielded item is tagged with the pass and the index of the last engine token
+  delivered before it, with `extras` for text the server wrote between passes
+  and `finish` after the last pass. The `done` dict keeps everything but its
+  `timings`; a tool call's id (random uuid) is left out.
+  Run 7a covers 8 scenarios, each named after the Python test and line it
+  mirrors (the stop cut and the first of several from `serve/tests/test_server.py`
+  L558 and L574, the budget's off-by-default / wrap / capped pass / loop guard /
+  turn-ended-while-thinking from L3154, L3194, L3209, L3225 and L3264, and the
+  soft stop with a window from `serve/tests/test_budget_wrap.py` L113). Each
+  prints `CONFIRMED <test>` or `MISMATCH <test>: <what>` against the values
+  that test asserts. The remaining scenarios come in run 7b.
+- `shaper_corpus.jsonl` - line 1 is `{"header": {...}}` (the BASALT commit, the
+  command, the sources, the session count and the `format` text), then one
+  session per line. See the header's `format` line for the exact record shapes;
+  the Rust reader refuses unknown shapes.
+
+## Regenerating
+
+    BASALT/.venv/bin/python -I -B \
+        crates/flowtilla-engine/tests/data/shaping_la7/gen_shaper_corpus.py \
+        --basalt BASALT [--check]
+
+Deterministic (no RNG, no timings, no uuid); `--check` compares a fresh run
+with the file byte for byte.
