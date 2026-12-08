@@ -281,7 +281,32 @@ check at S1951-1952, the 400 of that test's L137) leaves no pass at all. Two
     they now carry the `_grammar` their engine really got (the tools grammar; a
     null `_grammar` for `tool_choice=none`, whose call-forcing leaves no tools),
     plus the `_gprompt`/`_reply` keys the grammar path sets on their later
-    passes. 55 sessions in all.
+    passes. 55 sessions in all. Run 7g adds 12 sessions from 11 tests.
+    `test_marker_in_a_quote.py` L85-136 (9 sessions: the reply going on after
+    a marker in a quote, the plain and closed-quote ends untouched, the wrapped
+    answer ending at its closing quote - its L108 `for` loop is two sessions -
+    the quoted marker after a stray quote, each marker in double quotes and in
+    backticks continued, the continuation with no room left, and the capped
+    continuations) runs its plain `MockEngine` - the `Mock` class - under
+    `run_reply`'s own shape: a `direct` scenario calls `run` on
+    `tok.encode("hi")` with thinking False, tools `[]` and no prepare (L74-86),
+    `svc={"answer_room": 0}` (L78). The L136 test wraps its run in
+    `mock.patch("serve.service.ends_in_a_quote", return_value=True)` (L142);
+    the generator applies the very same patch with `unittest.mock.patch` and
+    records it as the new optional `inputs.patch` (patched target to the
+    value its mock returns). `test_thinking_budget_dialects.py` L131 and L147
+    join for their Qwen case only: L131's `ScriptEngine` reply is the dialect
+    call, which the existing prompt-adaptive `adapt` with its 4th field
+    (`reasoning_close`) is exactly, and its checks copy the asserts on the
+    budget cap, the nothing-inserted second prompt and the call (the API's
+    "tool_calls" finish again being the done's "stop" plus a whole call,
+    api/openai.py L150). L147 leaves `max_tokens` unset (the handler's 0,
+    `_checked_max_tokens` L120-129, so prepare caps on a `PromptText(clip=True)`)
+    and puts the test's `counted` wrapper (L157-167) over the engine: the new
+    `counted` engine option counts the prompt, settles it with the cap as
+    asked - never clipping it, unlike the `clip_cap` wrapper and the plain
+    text-prompt branch - heartbeats, then hands the ids on; its pass carries
+    `"engine": {"adapt": [...], "counted": true}`. 67 sessions in all.
 - `shaper_corpus.jsonl` - line 1 is `{"header": {...}}` (the BASALT commit, the
   command, the sources, the session count and the `format` text), then one
   session per line. See the header's `format` line for the exact record shapes;

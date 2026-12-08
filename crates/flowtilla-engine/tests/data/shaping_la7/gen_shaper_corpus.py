@@ -17,6 +17,7 @@ import os
 import subprocess
 import sys
 import threading
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REL_SCRIPT = "crates/flowtilla-engine/tests/data/shaping_la7/gen_shaper_corpus.py"
@@ -33,7 +34,11 @@ FORMAT_TEXT = (
     "template) - the grammar sessions' grammar option - as the name to value given. \"engine\" is only "
     "present for prompt-adaptive sessions: {\"adapt\": [thought, answer, end_in_thought]} (its 4th field, when "
     "present, is the close that branch tests instead of the model's own), {\"call_adapt\": [thought, answer]} or "
-    "{\"slow\": [thought, answer, window]}, the engine option it was built with. A pass is "
+    "{\"slow\": [thought, answer, window]}, the engine option it was built with; an adapt engine can additionally "
+    "carry \"counted\": true, the counted text-prompt wrapper of test_thinking_budget_dialects.py L157-167: it "
+    "counts the prompt, settles it with the cap as asked and heartbeats, and never clips that cap. \"patch\" is "
+    "only present where the Python test ran under a unittest.mock.patch: the patched target to the value its mock "
+    "returns for the whole run. A pass is "
     "{\"cap_asked\": int, \"prompt\": [ids], \"sampling\": object, "
     "\"yielded\": [ids], \"drained\": bool, \"settled\": null | [int, int], "
     "\"soft_seen_after\": null | int, \"heartbeats\": int, \"held\": int}: the ids the engine was "
@@ -92,9 +97,10 @@ def engine_classes():
         soft = False
 
         def __init__(self, tok, scripts, max_context=CTX, window=0, ask_before=None, takes_text=False,
-                     adapt=None, clip_cap=None, late_record=False, call_adapt=None, slow=None):
+                     adapt=None, clip_cap=None, late_record=False, call_adapt=None, slow=None, counted=False):
             super().__init__(tok, "x", max_context=max_context)
             self.takes_text = takes_text
+            self.counted = counted
             self.scripts_ids = [list(s) for s in scripts] if scripts is not None else []
             self.adapt = adapt
             self.call_adapt = call_adapt
@@ -139,6 +145,17 @@ def engine_classes():
                         yield None                              # L3397: the PT heartbeat
                         rec["heartbeats"] = 2
                         ids = ids.ids()                         # L3398: the original generate gets the ids list
+                    elif self.counted:
+                        # the `counted` wrapper of test_thinking_budget_dialects.py L157-167, which the test puts
+                        # over the engine's own generate (L154): the text prompt is counted by the wrapper (L159),
+                        # settled with the cap as it was ASKED - no clipping, no slack (L160) - then the heartbeat
+                        # (L161) and the ids to the original generate (L162). The `elif` raise of L163-164 is for
+                        # plain ids; a text engine's passes all arrive as PromptText, so it never fires.
+                        raw = ids.ids()                              # L159
+                        ids.set_counted(len(raw), int(max_new))      # L160
+                        rec["heartbeats"] = 1
+                        yield None                                   # L161
+                        ids = raw                                    # L162
                     else:
                         n = len(ids.ids())
                         if ids.clip:
@@ -1587,6 +1604,272 @@ def check_grammar_json_wrap_up(ctx, sess):
     return got
 
 
+# --- run 7g: the quoted marker of test_marker_in_a_quote.py L85-146, and the last two budget-dialect tests --------
+#
+# The test's engine is the plain `MockEngine` (test_marker_in_a_quote.py L76) - the `Mock` class above ports its
+# `generate` (mock.py L40-44, L63-80) line by line - and `run_reply` (L74-86) builds it with `max_context=4096`
+# (the same CTX the Mock class defaults to), sets `svc.answer_room = 0` (L78) and calls `run` directly on
+# `tok.encode("hi")`, thinking False, tools [], sampling {}, a fresh cancel Event (L80). The turn-end continuation
+# itself is `Service.run`'s (S1992-1998: the marker goes on as text while the answer ends inside a quote), recorded.
+
+
+def scen_marker_in_quote_continued(ctx):
+    """test_marker_in_a_quote.py L85 test_the_reply_goes_on_after_a_marker_in_a_quote: the first pass ends where
+    the model quotes the marker, the second writes the rest of the sentence."""
+    eng = ctx["Mock"](ctx["tok"], ["the answer is `", "` closes the mention. Done."])   # L76, L86
+    return dict(engine=eng, direct="hi", svc={"answer_room": 0}, max_new=400, sampling={})   # L77-80
+
+
+def check_marker_in_quote_continued(ctx, sess):
+    """test_marker_in_a_quote.py L87: two requests; L88: the text holds the whole sentence with the marker as
+    text; L90-92: the second prompt ends with the backtick and the marker encoded parse_special=False."""
+    tok = ctx["tok"]
+    got = []
+    if len(sess["passes"]) != 2:                                          # L87
+        got.append("passes=%d, want 2" % len(sess["passes"]))
+    want = "the answer is `<|im_end|>` closes the mention. Done."
+    if want not in text_of(sess["events"], "content"):                    # L88
+        got.append("content=%r" % text_of(sess["events"], "content"))
+    if len(sess["passes"]) >= 2:
+        marker = tok.encode(IM_END, parse_special=False)                   # L90
+        tail = sess["passes"][1]["prompt"][-len(marker) - 1:]              # L91
+        if tail != tok.encode("`", parse_special=False) + marker:          # L91-92
+            got.append("pass 1 prompt tail=%r" % (tail,))
+    return got
+
+
+def scen_plain_end_untouched(ctx):
+    """test_marker_in_a_quote.py L95 test_a_plain_end_is_untouched: an answer that ends on no quote just ends."""
+    eng = ctx["Mock"](ctx["tok"], ["all done here."])            # L76, L96
+    return dict(engine=eng, direct="hi", svc={"answer_room": 0}, max_new=400, sampling={})   # L77-80
+
+
+def check_plain_end_untouched(ctx, sess):
+    """test_marker_in_a_quote.py L97: one request; L98: the text is the answer."""
+    got = []
+    if len(sess["passes"]) != 1:                                 # L97
+        got.append("passes=%d, want 1" % len(sess["passes"]))
+    if text_of(sess["events"], "content") != "all done here.":   # L98
+        got.append("content=%r" % text_of(sess["events"], "content"))
+    return got
+
+
+def scen_closed_quote_end_untouched(ctx):
+    """test_marker_in_a_quote.py L100 test_an_end_after_a_closed_quote_is_untouched: the quote closed before the
+    end opens nothing."""
+    eng = ctx["Mock"](ctx["tok"], ["it is `x`."])                # L76, L101
+    return dict(engine=eng, direct="hi", svc={"answer_room": 0}, max_new=400, sampling={})   # L77-80
+
+
+def check_closed_quote_end_untouched(ctx, sess):
+    """test_marker_in_a_quote.py L102: one request; L103: the text is the answer."""
+    got = []
+    if len(sess["passes"]) != 1:                                 # L102
+        got.append("passes=%d, want 1" % len(sess["passes"]))
+    if text_of(sess["events"], "content") != "it is `x`.":       # L103
+        got.append("content=%r" % text_of(sess["events"], "content"))
+    return got
+
+
+MQ_WRAPPED = '"* Rain feeds rivers.\n* Rain cools the air.'      # test_marker_in_a_quote.py L107
+
+
+def make_scen_wrapped_answer(reply):
+    """test_marker_in_a_quote.py L105 test_an_answer_wrapped_in_quotes_ends_at_its_closing_quote: the L108 loop's
+    two replies are separate sessions; one run_reply (L110) each."""
+    def scen(ctx):
+        eng = ctx["Mock"](ctx["tok"], [reply])                   # L76, L110
+        return dict(engine=eng, direct="hi", svc={"answer_room": 0}, max_new=400, sampling={})   # L77-80
+    return scen
+
+
+def make_check_wrapped_answer(reply):
+    """test_marker_in_a_quote.py L111: one request; L112: the text is the reply, its closing quote included."""
+    def check(ctx, sess):
+        got = []
+        if len(sess["passes"]) != 1:                             # L111
+            got.append("passes=%d, want 1" % len(sess["passes"]))
+        if text_of(sess["events"], "content") != reply:          # L112
+            got.append("content=%r" % text_of(sess["events"], "content"))
+        return got
+    return check
+
+
+def scen_marker_after_stray_quote(ctx):
+    """test_marker_in_a_quote.py L114 test_a_marker_quoted_after_a_stray_quote_is_continued: with a stray quote
+    earlier in the answer, the marker quoted after it is still the text the model writes about."""
+    eng = ctx["Mock"](ctx["tok"], ['QUOTE = \'"\'\nEND = "', '"\nDone.'])     # L76, L115
+    return dict(engine=eng, direct="hi", svc={"answer_room": 0}, max_new=400, sampling={})   # L77-80
+
+
+def check_marker_after_stray_quote(ctx, sess):
+    """test_marker_in_a_quote.py L116: two requests; L117: the text with the marker as text."""
+    got = []
+    if len(sess["passes"]) != 2:                                              # L116
+        got.append("passes=%d, want 2" % len(sess["passes"]))
+    want = 'QUOTE = \'"\'\nEND = "<|im_end|>"\nDone.'
+    if text_of(sess["events"], "content") != want:                            # L117
+        got.append("content=%r" % text_of(sess["events"], "content"))
+    return got
+
+
+def scen_each_double_quoted_marker(ctx):
+    """test_marker_in_a_quote.py L119 test_each_marker_in_double_quotes_is_continued: a turn quoting the marker
+    twice in double quotes gets one continuation each."""
+    eng = ctx["Mock"](ctx["tok"], ['the format is "', '" and "', '" closes it. Done.'])    # L76, L120
+    return dict(engine=eng, direct="hi", svc={"answer_room": 0}, max_new=400, sampling={})   # L77-80
+
+
+def check_each_double_quoted_marker(ctx, sess):
+    """test_marker_in_a_quote.py L121: three requests; L122: the text with both markers as text."""
+    got = []
+    if len(sess["passes"]) != 3:                                               # L121
+        got.append("passes=%d, want 3" % len(sess["passes"]))
+    want = 'the format is "<|im_end|>" and "<|im_end|>" closes it. Done.'
+    if text_of(sess["events"], "content") != want:                             # L122
+        got.append("content=%r" % text_of(sess["events"], "content"))
+    return got
+
+
+def scen_each_quoted_marker(ctx):
+    """test_marker_in_a_quote.py L124 test_each_marker_in_a_quote_is_continued: the same turn with backticks."""
+    eng = ctx["Mock"](ctx["tok"], ["the format is `", "` and `", "` closes it. Done."])    # L76, L126
+    return dict(engine=eng, direct="hi", svc={"answer_room": 0}, max_new=400, sampling={})   # L77-80
+
+
+def check_each_quoted_marker(ctx, sess):
+    """test_marker_in_a_quote.py L127: three requests; L128: the text with both markers as text."""
+    got = []
+    if len(sess["passes"]) != 3:                                               # L127
+        got.append("passes=%d, want 3" % len(sess["passes"]))
+    want = "the format is `<|im_end|>` and `<|im_end|>` closes it. Done."
+    if text_of(sess["events"], "content") != want:                             # L128
+        got.append("content=%r" % text_of(sess["events"], "content"))
+    return got
+
+
+def scen_continuation_no_room_ends(ctx):
+    """test_marker_in_a_quote.py L130 test_a_continuation_with_no_room_left_still_ends_the_turn: the marker's
+    pieces cost tokens, so a reply at its cap of max_tokens=8 ends there instead of going on."""
+    eng = ctx["Mock"](ctx["tok"], ["it is `"])                   # L76, L132
+    return dict(engine=eng, direct="hi", svc={"answer_room": 0}, max_new=8, sampling={})   # L77-80, L132
+
+
+def check_continuation_no_room_ends(ctx, sess):
+    """test_marker_in_a_quote.py L133: at most two requests; L134: the finish is "stop"."""
+    got = []
+    if len(sess["passes"]) > 2:                                  # L133
+        got.append("passes=%d, want <= 2" % len(sess["passes"]))
+    if finish_of(sess["done"]) != "stop":                        # L134
+        got.append("finish=%r" % finish_of(sess["done"]))
+    return got
+
+
+def scen_continuations_capped(ctx):
+    """test_marker_in_a_quote.py L136 test_the_continuations_are_capped: the one string script repeats (L139),
+    and the test patches `serve.service.ends_in_a_quote` to True for the whole run (L142) - an engine whose
+    every turn ends inside a quote cannot keep the reply going for ever."""
+    eng = ctx["Mock"](ctx["tok"], "it is `")                     # L139 (the string script, no max_context given)
+    return dict(engine=eng, direct="hi", svc={"answer_room": 0}, max_new=2000, sampling={},   # L141, L143
+                patch={"serve.service.ends_in_a_quote": True})   # L142
+
+
+def check_continuations_capped(ctx, sess):
+    """test_marker_in_a_quote.py L146: QUOTE_CONTINUE_MAX continuations and no more; L147: the cap ends the
+    turn with "stop", it does not hang it."""
+    got = []
+    if len(sess["passes"]) != QUOTE_CONTINUE_MAX + 1:            # L146
+        got.append("passes=%d, want %d" % (len(sess["passes"]), QUOTE_CONTINUE_MAX + 1))
+    if finish_of(sess["done"]) != "stop":                        # L147
+        got.append("finish=%r" % finish_of(sess["done"]))
+    return got
+
+
+# the last two budget-dialect tests, Qwen case only (as in run 7e). The file's `ScriptEngine` (L70-92) is what the
+# existing prompt-adaptive `adapt` engine with its 4th field is: its branch tests `c.dialect.reasoning_close` (L83,
+# the Qwen one REASONING_CLOSE, as run 7e cited for L116), its reply goes out whole on such a prompt (L84 = the
+# adapt branch's `answer`), its else is `full = THOUGHT + c.close + reply` (L86) - QwenCase.close is "</think>\n\n"
+# (L38), the adapt branch's own close - and its `said` is what follows the last opener (L87) with QwenCase.opener
+# "<think>\n" (L37), the adapt split. The recorded prompts all carry the opener: the template's generation prompt
+# opens the thinking itself (the QwenCase comment at L37).
+
+def bd_call():
+    """test_thinking_budget_dialects.py QwenCase.call (L44), read once `main` has bound CALL_START."""
+    return (CALL_START + "\n<function=search>\n<parameter=q>\n2+2\n</parameter" + TC_GT + "\n</function" + TC_GT
+            + "\n</tool_call" + TC_GT)
+BD_TOOLS = [{"type": "function", "function": {"name": "search", "description": "search the web",
+                                              "parameters": {"type": "object",
+                                                             "properties": {"q": {"type": "string"}}}}}]
+                                                                # test_thinking_budget_dialects.py TOOLS (L24-26)
+def scen_budget_dialect_call_cut(ctx):
+    """test_thinking_budget_dialects.py L131 test_a_call_the_capped_pass_cuts_goes_on_with_nothing_inserted, Qwen
+    case: `Budget.chat` (L104-114) posts max_tokens 2000, reasoning_budget_tokens the budget below and TOOLS; the
+    engine is `ScriptEngine(self.case, self.case.call)` (L73, reply = the call). The budget =
+    len(encode(THOUGHT + close)) + 12 (L135): the thinking ends inside the capped pass, the call does not."""
+    tok = ctx["tok"]
+    budget = len(tok.encode(TE_THOUGHT + "</think>\n\n")) + 12      # L135 (QwenCase.close is "</think>\n\n", L38)
+    eng = ctx["Hard"](tok, None, max_context=32768,                 # ScriptEngine L75
+                      adapt=(TE_THOUGHT, bd_call(), False, REASONING_CLOSE))   # reply = the call (L132)
+    return dict(engine=eng, kwargs={}, messages=BD_MESSAGE, max_new=2000,   # L106: max_tokens 2000
+                sampling={"reasoning_budget_tokens": budget}, tools=list(BD_TOOLS))   # L136
+
+
+def check_budget_dialect_call_cut(ctx, sess):
+    """test_thinking_budget_dialects.py L137-145: caps[0] is the budget (L138, the fake's
+    `caps[0]`); the second prompt is the first plus `written[:budget]` (L139-140) - nothing inserted; the
+    reasoning is the THOUGHT (L142) and the call came out (L143-144); finish "tool_calls" (L145) is the API's own
+    finish (api/openai.py L150, as run 7e cited for test_tool_choice.py): the record holds the done's "stop" plus
+    the whole call. L137's status code is HTTP-only."""
+    tok = ctx["tok"]
+    budget = len(tok.encode(TE_THOUGHT + "</think>\n\n")) + 12      # L135
+    written = tok.encode(TE_THOUGHT + "</think>\n\n" + bd_call())   # L134 (`written`)
+    got = []
+    if not sess["passes"] or sess["passes"][0]["cap_asked"] != budget:     # L138
+        got.append("cap_asked=%r" % (sess["passes"][0]["cap_asked"] if sess["passes"] else None))
+    ps = [p["prompt"] for p in sess["passes"]]
+    if len(ps) < 2:
+        got.append("passes=%d" % len(ps))
+    elif ps[1] != ps[0] + written[:budget]:                         # L140
+        got.append("second prompt is not first + written[:budget]")
+    if text_of(sess["events"], "reasoning").strip() != TE_THOUGHT.strip():   # L142
+        got.append("reasoning=%r" % text_of(sess["events"], "reasoning"))
+    if calls_of(sess["events"]) != [("search", {"q": "2+2"})]:      # L143-144
+        got.append("calls=%r" % calls_of(sess["events"]))
+    if finish_of(sess["done"]) != "stop":                           # L145 via api/openai.py L150
+        got.append("finish=%r" % finish_of(sess["done"]))
+    return got
+
+
+def scen_budget_dialect_unset_max_tokens(ctx):
+    """test_thinking_budget_dialects.py L147 test_unset_max_tokens_with_text_prompt_does_not_overflow_on_wrapup,
+    Qwen case: the `Budget.chat` body with max_tokens left out (L167) - the handler hands `prepare` max_new 0
+    (L1099, `_checked_max_tokens` L120-129: unset = 0 = the rest of the context), which prepare answers with the
+    full-context cap on a PromptText(clip=True) (service.py L1500-1505) - and the test sets `takes_text` on the
+    engine (L152) and puts the `counted` wrapper over its generate (L154-166), the `counted` engine option above.
+    The body is the L116 test's minus max_tokens, reasoning_budget_tokens 20 (L167)."""
+    eng = ctx["Hard"](ctx["tok"], None, max_context=32768, takes_text=True, counted=True,     # L152, L154-166
+                      adapt=(TE_THOUGHT, TE_ANSWER, False, REASONING_CLOSE))                  # ScriptEngine L73
+    return dict(engine=eng, kwargs={}, messages=BD_MESSAGE, max_new=0,                        # L167: no max_tokens
+                sampling={"reasoning_budget_tokens": 20})
+
+
+def check_budget_dialect_unset_max_tokens(ctx, sess):
+    """test_thinking_budget_dialects.py L171-174: the content is the ANSWER (L172), the finish "stop" (L173) and
+    the wrap-up pass stays within the engine's context (L174): the second prompt plus its cap at most 32768.
+    L171's status code is HTTP-only."""
+    got = []
+    if text_of(sess["events"], "content") != TE_ANSWER:                 # L172
+        got.append("content=%r" % text_of(sess["events"], "content"))
+    if finish_of(sess["done"]) != "stop":                                # L173
+        got.append("finish=%r" % finish_of(sess["done"]))
+    ps = sess["passes"]
+    if len(ps) < 2:
+        got.append("passes=%d, want a wrap-up pass" % len(ps))
+    elif len(ps[1]["prompt"]) + ps[1]["cap_asked"] > 32768:              # L174
+        got.append("pass 1: %d ids + cap %d > 32768" % (len(ps[1]["prompt"]), ps[1]["cap_asked"]))
+    return got
+
+
 SCENARIOS = [
     ("test_server.py:558 test_cut_at_the_stop_string", scen_cut, check_cut),
     ("test_server.py:574 test_the_first_of_several", scen_first_of_several, check_first_of_several),
@@ -1699,6 +1982,32 @@ SCENARIOS = [
     ("test_grammar.py:251 test_gprompt_set_for_forced_tool_without_thinking_and_after_thinking "
      "[json wrap-up, no force]",
      scen_grammar_json_wrap_up, check_grammar_json_wrap_up),
+    ("test_marker_in_a_quote.py:85 test_the_reply_goes_on_after_a_marker_in_a_quote",
+     scen_marker_in_quote_continued, check_marker_in_quote_continued),
+    ("test_marker_in_a_quote.py:95 test_a_plain_end_is_untouched",
+     scen_plain_end_untouched, check_plain_end_untouched),
+    ("test_marker_in_a_quote.py:100 test_an_end_after_a_closed_quote_is_untouched",
+     scen_closed_quote_end_untouched, check_closed_quote_end_untouched),
+    ("test_marker_in_a_quote.py:105 test_an_answer_wrapped_in_quotes_ends_at_its_closing_quote "
+     "[closing quote right after the text]",
+     make_scen_wrapped_answer(MQ_WRAPPED + '"'), make_check_wrapped_answer(MQ_WRAPPED + '"')),
+    ("test_marker_in_a_quote.py:105 test_an_answer_wrapped_in_quotes_ends_at_its_closing_quote "
+     "[closing quote on its own line]",
+     make_scen_wrapped_answer(MQ_WRAPPED + '\n"'), make_check_wrapped_answer(MQ_WRAPPED + '\n"')),
+    ("test_marker_in_a_quote.py:114 test_a_marker_quoted_after_a_stray_quote_is_continued",
+     scen_marker_after_stray_quote, check_marker_after_stray_quote),
+    ("test_marker_in_a_quote.py:119 test_each_marker_in_double_quotes_is_continued",
+     scen_each_double_quoted_marker, check_each_double_quoted_marker),
+    ("test_marker_in_a_quote.py:124 test_each_marker_in_a_quote_is_continued",
+     scen_each_quoted_marker, check_each_quoted_marker),
+    ("test_marker_in_a_quote.py:130 test_a_continuation_with_no_room_left_still_ends_the_turn",
+     scen_continuation_no_room_ends, check_continuation_no_room_ends),
+    ("test_marker_in_a_quote.py:136 test_the_continuations_are_capped",
+     scen_continuations_capped, check_continuations_capped),
+    ("test_thinking_budget_dialects.py:131 test_a_call_the_capped_pass_cuts_goes_on_with_nothing_inserted [Qwen]",
+     scen_budget_dialect_call_cut, check_budget_dialect_call_cut),
+    ("test_thinking_budget_dialects.py:147 test_unset_max_tokens_with_text_prompt_does_not_overflow_on_wrapup "
+     "[Qwen]", scen_budget_dialect_unset_max_tokens, check_budget_dialect_unset_max_tokens),
 ]
 
 
@@ -1716,7 +2025,12 @@ def build_session(ctx, name, scen):
     for attr, value in svc_attrs.items():
         setattr(svc, attr, value)
     ctx["svc"] = svc
-    if kw.get("raw"):
+    if kw.get("direct") is not None:
+        # test_marker_in_a_quote.py `run_reply` L74-86: `run` is called directly on `tok.encode("hi")` (L80),
+        # thinking False, tools [], sampling {}, max_tokens given - no prepare, no force, no live tracker.
+        ids = ctx["tok"].encode(kw["direct"])
+        thinking, max_new, tools, force = False, kw["max_new"], kw.get("tools", []), kw.get("force")
+    elif kw.get("raw"):
         # test_budget_wrap.py L177-180: `run` called directly on a PromptText(clip=True) the test renders itself,
         # thinking True, tools None, max_new CTX - CTX_SLACK - no prepare, no live tracker, no force.
         ids = PromptText(svc.tok, svc.render_text([{"role": "user", "content": "two plus two?"}], None, {})[0],
@@ -1744,7 +2058,7 @@ def build_session(ctx, name, scen):
         ids, thinking, max_new = svc.prepare(kw.get("messages", [{"role": "user", "content": "two plus two?"}]),
                                             tools, kw["kwargs"], max_new=kw["max_new"], force=force)
     live = LiveRequest("s", None, None) if kw.get("live") else None
-    with _quiet():
+    with _quiet(), _patches(kw.get("patch")):
         if kw.get("error"):
             # test_budget_wrap.py L137: the Service raises before any token and the HTTP path answers 400 - the
             # scenario records that error as its done instead of events.
@@ -1764,12 +2078,20 @@ def build_session(ctx, name, scen):
         # the Service constructor arguments beyond (engine, tokenizer, template) as given (test_grammar.py
         # L257's grammar=True); a session built the plain way carries no "service" key
         inputs["service"] = dict(kw["service"])
+    if kw.get("patch"):
+        # the mock.patch of the Python test (test_marker_in_a_quote.py L142): patched target -> the value its
+        # mock returns, recorded so a replay holds that function there for the whole run
+        inputs["patch"] = dict(kw["patch"])
     if engine.adapt is not None:
         inputs["engine"] = {"adapt": list(engine.adapt)}
     if engine.call_adapt is not None:
         inputs["engine"] = {"call_adapt": [engine.call_adapt[0], engine.call_adapt[1]]}
     if engine.slow is not None:
         inputs["engine"] = {"slow": [engine.slow[0], engine.slow[1], engine.slow[2]]}
+    if getattr(engine, "counted", False):
+        # the `counted` text-prompt wrapper of test_thinking_budget_dialects.py L157-167 (run 7g): it settles the
+        # prompt with the cap as asked and heartbeats, never clips it - so a clip=True prompt stays unclipped
+        inputs.setdefault("engine", {})["counted"] = True
     return {"name": name, "inputs": inputs,
             "passes": engine.passes, "events": events, "done": done}
 
@@ -1779,8 +2101,22 @@ def _quiet():
     return contextlib.redirect_stdout(io.StringIO())
 
 
+@contextlib.contextmanager
+def _patches(patch):
+    """The `unittest.mock.patch` context of the Python test, applied for the run and nothing else: every
+    "module.func" of the mapping is patched to `return_value` the way the test patches it
+    (test_marker_in_a_quote.py L142 patches `serve.service.ends_in_a_quote` to True)."""
+    if not patch:
+        yield
+        return
+    with contextlib.ExitStack() as stack:
+        for target, value in patch.items():
+            stack.enter_context(mock.patch(target, return_value=value))
+        yield
+
+
 def main(argv=None):
-    global CTX_SLACK, REASONING_CLOSE, REASONING_WRAP_UP, WRAP_SOFT_MAX, Service
+    global CTX_SLACK, REASONING_CLOSE, REASONING_WRAP_UP, WRAP_SOFT_MAX, QUOTE_CONTINUE_MAX, Service
     global CALL_START, forced_call, openai_to_messages, GRAMMAR_KEY, GPROMPT_KEY
     ap = argparse.ArgumentParser(prog="gen_shaper_corpus.py")
     ap.add_argument("--basalt", required=True)
@@ -1794,9 +2130,11 @@ def main(argv=None):
     from serve.api.grammar import GPROMPT_KEY as GPK, REQUEST_KEY as GK
     from serve.service import CTX_SLACK as CS, REASONING_CLOSE as RC, REASONING_WRAP_UP as RW
     from serve.service import WRAP_SOFT_MAX as WSM     # test_budget_wrap.py L11 imports it the same way
+    from serve.service import QUOTE_CONTINUE_MAX as QCM    # test_marker_in_a_quote.py L16 imports it the same way
     from serve.service import Service as SVC
     from serve.util.text import ByteTokenizer
     CTX_SLACK, REASONING_CLOSE, REASONING_WRAP_UP, WRAP_SOFT_MAX, Service = CS, RC, RW, WSM, SVC
+    QUOTE_CONTINUE_MAX = QCM
     CALL_START, forced_call, openai_to_messages = CST, FC, O2M
     GRAMMAR_KEY, GPROMPT_KEY = GK, GPK
 
