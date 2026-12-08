@@ -148,7 +148,7 @@ fn an_err_after_byield_frees_the_reserved_slot() {
 /// H2, P1151-1153 + P1560-1562: the `YIELDED <slot> <read>` that follows the `BYIELD` must
 /// reach the run - `_yielded` is what tells the after-DONE housekeeping the read gave way in
 /// the reserved slot, so the run CONTINUES in it: `reserved` is handed to the continuation and
-/// the finally (P1855-1860) must not free it.
+/// the reserved half of the finally (P1855-1860) must not free it.
 #[test]
 fn a_yielded_note_hands_the_slot_to_the_continuation() {
     let (mut core, mut board, mut log) = started(false);
@@ -168,9 +168,16 @@ fn a_yielded_note_hands_the_slot_to_the_continuation() {
         "the read gave way: the run continues in the slot (P1560-1562), not finishes: {:?}",
         log.ends
     );
+    assert_eq!(
+        board.held[1], 0,
+        "P1560-1562: the handoff gives the slot to the continuation - the reserved half of the \
+         finally (P1855-1860) never takes it back and never `_solo_kept`s it"
+    );
+    // run 5b: the admission keeps this slot busy; restore the busy assert
     assert!(
-        board.busy[1],
-        "the continued run keeps the slot it gave way in: P1562 hands `reserved` over"
+        !board.busy[1],
+        "with run 5a's handover the slot ends at the placeholder, and P1863-1866 frees it: while \
+         the 5b admission runs, that is what keeps it busy instead"
     );
     assert!(!board.busy[0], "the other slot was never taken");
 }
@@ -225,7 +232,11 @@ fn a_handed_off_run_carries_no_extra() {
         5,
         "slot is Some: no `extra = list(out)` on this path (P1571-1583)"
     );
-    assert!(board.busy[1], "the handed-off slot stays busy (P1562)");
+    // run 5b: the admission keeps this slot busy; restore the busy assert
+    assert!(
+        !board.busy[1],
+        "P1562 hands the slot to the continuation and the run-5b placeholder end frees it (P1863-1866)"
+    );
 }
 
 /// H3, P1925-1938 with the finally (P1861, P1436): a consumer close during the `_meet` drain

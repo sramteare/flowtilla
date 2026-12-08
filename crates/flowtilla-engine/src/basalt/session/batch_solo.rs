@@ -218,7 +218,7 @@ impl BatchCore {
         if let Some((yielded_slot, _)) = self.yielded {
             // P1560-1562: the read gave way in the reserved slot: the run continues in it — part B.
             if self.reserved == Some(usize::try_from(yielded_slot).unwrap_or(usize::MAX)) {
-                self.reserved = None;
+                self.admit_slot = self.reserved.take(); // P1560 `slot, reserved = reserved, None`
                 self.continue_in_slot(now, true, board, out); // the handed-off slot: no extra (P1562)
                 return;
             }
@@ -270,11 +270,11 @@ impl BatchCore {
         self.continue_in_slot(now, false, board, out);
     }
 
-    /// `extra = list(out)` (P1583) and P1584-1736: continue the request in a batch slot —
-    /// BGEN, BWAIT, BADM, the room wait.  That is part B, run 5's port; until it lands the
-    /// session ends here with the error naming it, with the ends' normal `finally`
-    /// housekeeping (release the lines, PFREE the held prompt) like any other end.  Run 5
-    /// replaces this function; no transcript of this run's tokens reaches its replacement.
+    /// `extra = list(out)` (P1583), then P1584-1630: continue the request in a batch slot —
+    /// run 5a's slot wait ([`batch_admit`](super::batch_admit)) hands from here.  The BADM
+    /// exchange (P1659+) and the request that already has a slot (P1631-1658) are run 5b's:
+    /// they end the session with the error naming it, with the ends' normal `finally`
+    /// housekeeping (P1826-1867, P1436-1441) like any other end.
     pub(super) fn continue_in_slot(
         &mut self,
         now: Now,
@@ -285,17 +285,6 @@ impl BatchCore {
         if !handed_off {
             self.extra = self.out.clone(); // P1583 inside `if slot is None` (P1571): the slot handoff carries nothing
         }
-        let why = "batch admission is not ported yet (LA3 run 5)";
-        self.end_run(
-            End::Error(SessionError::Engine {
-                message: why.to_string(),
-                raw: why.to_string(),
-            }),
-            true,
-            true,
-            now,
-            board,
-            out,
-        );
+        self.enter_admit(now, handed_off, board, out); // P1584-1630
     }
 }

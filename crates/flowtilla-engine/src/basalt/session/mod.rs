@@ -11,6 +11,7 @@ use super::wire::{Command, EngineLine, Last, Logprobs};
 
 pub mod allow;
 pub mod batch;
+mod batch_admit;
 mod batch_end;
 mod batch_meet;
 mod batch_solo;

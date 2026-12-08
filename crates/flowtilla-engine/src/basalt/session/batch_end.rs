@@ -23,6 +23,8 @@ impl BatchCore {
             | BatchState::WaitCtl { .. }
             | BatchState::Matching { .. }
             | BatchState::SoloRun
+            | BatchState::AdmitTop
+            | BatchState::AdmitWait { .. }
             | BatchState::Ended => return,
         };
         match end {
@@ -118,6 +120,19 @@ impl BatchCore {
         board: &mut SlotBoard,
         out: &mut Vec<Output>,
     ) {
+        if self.is_admit() {
+            // P1734-1739: EVERY way out of the part B try runs its `finally`: the ticket goes
+            // back to the free-slot line if it is still held, the place to the room line.
+            // The engine task's `slot_cv.notify_all()` of P1739 is the glue's wake.  Run 5b
+            // runs the same at the admission's `break`.
+            if let Some(ticket) = self.ticket.take() {
+                board.admission.leave(ticket); // P1735-1736
+            }
+            if let Some(place) = self.place.take() {
+                board.admission.room_leave(place); // P1738
+            }
+            self.in_admit_try = None;
+        }
         if release && self.holding {
             board.release_control(self.spec.session.as_deref()); // P1736, P1861
             self.holding = false;
@@ -141,6 +156,15 @@ impl BatchCore {
             }
             if reserved < board.busy.len() {
                 board.busy[reserved] = false; // P1858-1859: the room waiters wake via the engine task
+            }
+        }
+        if let Some(slot) = self.admit_slot.take() {
+            // P1863-1866: the slot this request claimed (or was handed at P1560) is stamped and
+            // goes free - in run 5a a claimed slot never reaches `phase == "slot"`, the branch
+            // the admission itself will open.  The `gen == slot_gen` guard is the glue's.
+            if slot < board.busy.len() {
+                board.used[slot] = now.0.as_secs_f64(); // P1864 (`time.time()`: the core's `Now` seconds)
+                board.busy[slot] = false; // P1865-1866
             }
         }
         self.state = BatchState::Ended;
@@ -215,10 +239,15 @@ impl BatchCore {
             | BatchState::Matching { .. }
             | BatchState::SoloRun
             | BatchState::DrainCtl { .. }
+            | BatchState::AdmitTop
+            | BatchState::AdmitWait { .. }
             | BatchState::Ended => return,
         };
         if board.try_take(ticket, after_epoch, true) == TakeResult::Taken {
             self.holding = true; // P1480
+            if self.place.is_none() {
+                self.place = Some(board.admission.arrive()); // P1489: once per request, right after the first take
+            }
             self.attach(now, board, out);
         }
     }

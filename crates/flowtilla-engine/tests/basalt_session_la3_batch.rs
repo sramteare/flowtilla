@@ -12,9 +12,14 @@
 //!   end of the whole key string (the design's gprompt trap), over a replayed core whose `n` the
 //!   PROMPT reply set.
 //!
+//! Run 5a adds `admit`: the slot wait of part B, P1586-1630 (`batch_admit.rs`) - ticket,
+//! wait, claim, refresh; its claim ends at the placeholder naming run 5b.
+//!
 //! The file splits under the 400-line rule (like `batch_solo.rs` on the src side): the modules
 //! under `tests/data/basalt_session_la3/` are part of this test file.
 
+#[path = "data/basalt_session_la3/admit.rs"]
+mod admit;
 #[path = "data/basalt_session_la3/ctl_units.rs"]
 mod ctl_units;
 #[path = "data/basalt_session_la3/fix1.rs"]

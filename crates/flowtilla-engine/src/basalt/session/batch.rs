@@ -10,16 +10,19 @@
 //! fairness (`enter_waiting`/`try_take`, P1345-1387), the `attach` PMATCH (P1452-1460) and the
 //! alone decision (P1491-1508); the solo run proper, its BYIELD rule and the after-DONE
 //! housekeeping are in [`batch_solo`](super::batch_solo).  Continuing in a slot (P1584+) is
-//! part B: until run 5 ports it, `continue_in_slot` ends the session saying so, with the
-//! `finally` housekeeping (P1826-1867, P1436-1441) every end after a hold gets anyway.
+//! part B: run 5a ports its slot wait, P1586-1630 ([`batch_admit`](super::batch_admit)); the
+//! admission send and the request that already has a slot (P1631-1658, P1659+) are run 5b's
+//! and end the session naming it, with the `finally` housekeeping (P1826-1867, P1436-1441)
+//! every end after a hold gets anyway.
 //!
 //! Every suspension of the Python generator is a state here: each `yield from
 //! self._take_control`, `_control` loop and `_hold_prompt` reply wait resumes on the [`Input`]
 //! Python would have been woken by.  Python's locals are the core's fields (`out`, `pending`,
 //! `left`, `extra`, `meet`, `epoch`, the handle, `holding`, `solo_slot`, `reserved`, `run0`,
 //! `run_size`, `yields`, `yielded`, and `carry`/`first`/`last0`/`read_ms` through the
-//! [`Tally`]); only the fields part A reads are here — part B's (the slot, its generation,
-//! `gen0`, `solo_again`, `place`, `stop_sent`) arrive with the code that reads them, an unused
+//! [`Tally`]); run 5a's slot wait adds its locals `ticket`, `place`, the claimed `slot`
+//! (`admit_slot`) and the `attach` reply's routing [`AttachBack`].  Part B's rest (its generation,
+//! `gen0`, `solo_again`, `stop_sent`) arrive with the code that reads them, an unused
 //! private field being a build error this crate may not `#[allow]`.  The engine generation
 //! (`born`, `held["gen"]`) is not modelled: a restart is LA4's glue, which ends or restarts
 //! the core instead — so the `finally`'s `gen == born` releases always hold, a `PFREE` is due
@@ -29,6 +32,7 @@ use std::time::Duration;
 
 use super::super::wire::{split_err, Command, EngineLine as L, Logprobs, REQUEST_ERRS};
 use super::allow::HEARTBEAT_S;
+use super::batch_admit::SLOT_WAIT_S;
 use super::ctl::{CtlRun, PollEvents, LOST_STEP};
 use super::drain::DrainCtl;
 use super::err_kind::request_or_engine;
@@ -66,11 +70,30 @@ pub(super) enum BatchState {
     /// The solo run: the [`CtlRun`] lives in [`BatchCore::ctl`] so one step can split-borrow
     /// it against the tally and the core.
     SoloRun,
+    /// The slot wait of part B (P1586-1630, `batch_admit`): the top of Python's `while True`,
+    /// turned once per entry and never suspended mid-turn.
+    AdmitTop,
+    /// `self.slot_cv.wait(timeout=10.0)` for a free slot (P1622): a board change or the cap
+    /// `beat + SLOT_WAIT_S` wakes the loop top.
+    AdmitWait {
+        beat: Now,
+    },
     /// The consumer-left `finally` (P1845-1852): the STOP went, reading to the `DONE`.
     DrainCtl {
         drain: DrainCtl,
     },
     Ended,
+}
+
+/// Where an `attach` reply lands (the `while True` of P1585 vs part A's straight-on read):
+/// the alone decision (P1491) until the slot wait owns the request, its loop top after
+/// (P1632's `continue`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AttachBack {
+    /// Part A: the reply's match feeds the alone decision.
+    Solo,
+    /// Part B: the refresh re-attach returns to [`BatchState::AdmitTop`] (`batch_admit`).
+    Admit,
 }
 
 /// One batch request, from the held prompt through its solo runs (part A).
@@ -116,6 +139,19 @@ pub struct BatchCore {
     pub(super) yielded: Option<(i64, i64)>,
     /// `yield_sent`: one BYIELD per run (P1518).
     pub(super) yield_sent: bool,
+    /// `ticket`: the place in the free-slot line of the slot wait (P1583, `batch_admit`).
+    pub(super) ticket: Option<u64>,
+    /// `place`: the place in the line for KV room, taken at the first take-control (P1489).
+    pub(super) place: Option<u64>,
+    /// The part B try is open, stamped at its entry: its `finally` (P1734-1739), run by
+    /// `end_run`, gives the ticket and the place back on every way out of it (`batch_admit`).
+    pub(super) in_admit_try: Option<Now>,
+    /// `slot`: the slot this request claimed or was handed (P1607, P1560); its end frees it
+    /// (P1863-1866, `end_run`).
+    pub(super) admit_slot: Option<usize>,
+    /// Where an `attach` reply lands: the alone decision until `continue_in_slot` hands the
+    /// request to the slot wait, that wait's loop top from there on (P1491, P1632).
+    pub(super) attach_back: AttachBack,
     /// The polled `cancel`/`stop_soon` events (Python's `cancel.is_set()`, `stop_soon.is_set()`).
     pub(super) events: PollEvents,
 }
@@ -160,6 +196,11 @@ impl BatchCore {
             yields: 0,
             yielded: None,
             yield_sent: false,
+            ticket: None,
+            place: None,
+            in_admit_try: None,
+            admit_slot: None,
+            attach_back: AttachBack::Solo,
             events: PollEvents::default(),
         };
         (core, vec![Output::Send(cmd)])
@@ -201,12 +242,15 @@ impl BatchCore {
 impl Core for BatchCore {
     fn step(&mut self, now: Now, input: I, board: &mut SlotBoard, out: &mut Vec<Output>) {
         match self.state {
-            BatchState::Ended => {}
             BatchState::Holding { since } => self.step_holding(now, input, since, board, out),
             BatchState::WaitCtl { .. } => self.step_wait_ctl(now, &input, board, out),
             BatchState::Matching { .. } => self.step_matching(now, input, board, out),
             BatchState::SoloRun => self.step_solo_run(now, input, board, out),
             BatchState::DrainCtl { .. } => self.step_final_drain(now, input, board, out),
+            // `AdmitTop` is never observed between steps: one entry turns the wait loop and
+            // suspends (batch_admit), so only the ended core has nothing to do here.
+            BatchState::Ended | BatchState::AdmitTop => {}
+            BatchState::AdmitWait { .. } => self.step_admit_wait(now, &input, board, out),
         }
     }
 
@@ -214,7 +258,8 @@ impl Core for BatchCore {
     /// heartbeat, the control read or a drain window (invariant 5: never later).
     fn deadline(&self) -> Option<Now> {
         match &self.state {
-            BatchState::Ended => None,
+            // `AdmitTop` waits for nothing: one entry turns the wait loop and suspends.
+            BatchState::Ended | BatchState::AdmitTop => None,
             BatchState::Holding { since } => {
                 if self.facts.silence_s > 0.0 {
                     Some(plus(*since, self.facts.silence_s))
@@ -225,6 +270,7 @@ impl Core for BatchCore {
             BatchState::WaitCtl { beat, .. } => Some(plus(*beat, HEARTBEAT_S)),
             BatchState::Matching { drain, .. } | BatchState::DrainCtl { drain } => drain.deadline(),
             BatchState::SoloRun => self.ctl.as_ref().and_then(CtlRun::deadline),
+            BatchState::AdmitWait { beat } => Some(plus(*beat, SLOT_WAIT_S)), // P1622's 10 s cap
         }
     }
 
@@ -317,7 +363,7 @@ impl BatchCore {
     /// `_take_control` (P1345-1387): join the line and try once at once (Python's first
     /// `acquire(timeout=0.5)` precedes any wait), then retry on a board change or a poll tick,
     /// heartbeating every 10 s while waiting.
-    fn enter_wait_ctl(&mut self, now: Now, board: &mut SlotBoard, out: &mut Vec<Output>) {
+    pub(super) fn enter_wait_ctl(&mut self, now: Now, board: &mut SlotBoard, out: &mut Vec<Output>) {
         let ticket = board.enter_waiting(self.spec.session.clone(), self.size());
         self.state = BatchState::WaitCtl {
             ticket,

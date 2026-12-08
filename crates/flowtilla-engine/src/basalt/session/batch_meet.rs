@@ -2,7 +2,7 @@
 //! and its reply drain (P1916-1938) (design `logs/briefs/DESIGN-session-core.md`).
 
 use super::super::wire::{Command, EngineLine as L};
-use super::batch::{BatchCore, BatchState};
+use super::batch::{AttachBack, BatchCore, BatchState};
 use super::ctl::LOST_STEP;
 use super::drain::{drain_silent, DrainCtl, DrainEnd};
 use super::{End, Input as I, Now, Output, SessionError, SlotBoard};
@@ -43,6 +43,8 @@ impl BatchCore {
             | BatchState::WaitCtl { .. }
             | BatchState::SoloRun
             | BatchState::DrainCtl { .. }
+            | BatchState::AdmitTop
+            | BatchState::AdmitWait { .. }
             | BatchState::Ended => return,
         };
         match end {
@@ -89,7 +91,15 @@ impl BatchCore {
                             self.end_run(End::Done { last }, true, true, now, board, out);
                             return;
                         }
-                        self.enter_solo(now, board, out);
+                        match self.attach_back {
+                            // P1632: inside the slot wait the refresh `attach` loops to the
+                            // wait's top (batch_admit), not to the alone decision.
+                            AttachBack::Admit => {
+                                self.state = BatchState::AdmitTop;
+                                self.on_admit_top(now, board, out);
+                            }
+                            AttachBack::Solo => self.enter_solo(now, board, out),
+                        }
                     }
                     Err(why) => self.end_run(
                         End::Error(SessionError::Engine {
