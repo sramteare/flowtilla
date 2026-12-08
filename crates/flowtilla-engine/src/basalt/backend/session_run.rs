@@ -22,7 +22,7 @@ use crate::outcome::EngineError;
 use super::lines::{Lines, RoutedLine};
 use super::owner;
 use super::session_map::facts_of;
-use super::session_task::{SessionHandle, SessionRequest, SilenceBounds, SinkMaker, TokenSink};
+use super::session_task::{PendingCtl, SessionHandle, SessionJob, SessionRequest, SilenceBounds, SinkMaker, TokenSink};
 
 /// How often one event may settle the world before the task goes back to its queue: every round
 /// only runs while the board or the control lines still moved, and each core's own wake
@@ -227,6 +227,8 @@ pub(super) struct Task {
     pub(super) ctl_owner: Option<usize>,
     /// Control lines that arrived while no core held the lines - they wait in `self.lines`.
     pub(super) pending_ctl: VecDeque<String>,
+    /// The one `VRAM`/`SLEEP`/`WAKE` command in flight (R4, answered by `ctl_event`).
+    pub(super) ctl_pending: Option<PendingCtl>,
     /// The cores whose held prompt is unanswered, in the order the holds were written (P1885).
     pub(super) prompt_q: VecDeque<usize>,
     /// `slot_thread`: whose lines each slot's queue carries (P2003, P1749).
@@ -263,6 +265,7 @@ impl Task {
             cores: Vec::new(),
             ctl_owner: None,
             pending_ctl: VecDeque::new(),
+            ctl_pending: None,
             prompt_q: VecDeque::new(),
             slot_owner: vec![None; batch],
             sinks,
@@ -273,13 +276,12 @@ impl Task {
         }
     }
 
-    /// The task's one loop: an engine line, a new request, or a core's own deadline. It ends when
-    /// the engine's lines are over and every core with it, or when nobody can submit a request
-    /// any more.
+    /// The task's one loop: a line, a request, or a deadline; ends when the lines are over
+    /// and every core with it, or when nobody can submit any more.
     pub(super) async fn run(
         mut self,
         mut events: mpsc::UnboundedReceiver<Event>,
-        mut requests: mpsc::UnboundedReceiver<SessionRequest>,
+        mut requests: mpsc::UnboundedReceiver<SessionJob>,
     ) {
         loop {
             let stopped = self.stopped_states();
@@ -287,18 +289,17 @@ impl Task {
             tokio::select! {
                 biased;
                 event = events.recv() => match event {
-                    Some(event) => self.on_event(event).await,
+                    Some(event) => self.ctl_event(event).await,
                     None => break,
                 },
-                request = requests.recv() => match request {
-                    Some(request) => self.add(request).await,
+                job = requests.recv() => match job {
+                    Some(job) => self.ctl_job(job).await,
                     None => if self.ctl_closed { break },
                 },
                 // A consumer's cancel or its leaving, seen the moment it happens
-                // (`session_run_watch`): the cancel `Event` Python polls within 0.5 s (P2073)
-                // and the `close()` it raises at the current yield are one wake here.
+                // (`session_run_watch`): its `Event` and the `close()` at the yield are one wake here.
                 () = stop_wake(stopped), if watch_stops => self.deliver_stops().await,
-                () = sleep_to(self.wake()) => self.tick().await,
+                () = sleep_to(self.ctl_wake(self.wake())) => { self.tick().await; self.ctl_timeout(); },
             }
             self.settle().await;
             if self.ctl_closed && self.cores.iter().all(Option::is_none) {

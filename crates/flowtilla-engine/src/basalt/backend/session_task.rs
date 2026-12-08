@@ -33,8 +33,9 @@
 
 use std::time::Duration;
 
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
+use crate::basalt::session::Now;
 use crate::basalt::wire::Logprobs;
 use crate::generate::{Delta, GenRequest, Producer};
 use crate::outcome::EngineError;
@@ -152,6 +153,54 @@ pub struct SessionRequest {
     pub producer: Producer,
 }
 
+/// One thing handed to the session task on its channel: a request (R3) or one
+/// control-line command (R4, `logs/briefs/la4-r4-sleep.md`).
+pub enum SessionJob {
+    /// A request for one reply (boxed: it dwarfs a control command).
+    Request(Box<SessionRequest>),
+    /// A `VRAM`/`SLEEP`/`WAKE` command and where its answer goes.
+    Ctl(CtlCommand),
+}
+
+/// One control-line command for the session task: Python's `_vram_command`
+/// (process.py P833-865) - the line, its answer's bound, and where the outcome
+/// goes. The task owns stdin and the control lines, so it sends this.
+pub struct CtlCommand {
+    /// `VRAM [mib]`, `SLEEP` or `WAKE` (process.py P780-786).
+    pub(super) line: String,
+    /// The answer's bound: the `timeout = 120.0` of `ProcessEngine.vram`, shrunk by a test.
+    pub(super) timeout: Duration,
+    /// Where the outcome goes.
+    pub(super) reply: oneshot::Sender<CtlOutcome>,
+}
+
+/// How one control-line command ended (the ways out of `_vram_command`'s read loop).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CtlOutcome {
+    /// The `VRAM k=v ...` line: its figures, as [`crate::basalt::wire::facts`] keeps them.
+    Figures(Vec<(String, String)>),
+    /// An `ERR ...` line: the engine refused, alive as it stands, and the text is
+    /// its own (P856).
+    Refused(String),
+    /// The engine is gone or did not answer: Python's `EngineDied` paths - not
+    /// running, the write failed, EOF, or the bound retired the engine (P860-865).
+    Dead(String),
+    /// A request is live, or another command holds the lines: Python's caller holds
+    /// the service FIFO and the control lines around a VRAM/SLEEP/WAKE (P788-805).
+    Busy,
+}
+
+/// The one control command in flight (the Python's caller holding the FIFO and the
+/// lines), and the deadline its answer ran out against (P860-865).
+pub(super) struct PendingCtl {
+    /// The command's first word, as Python names it in the refusal and timeout texts.
+    pub(super) what: String,
+    /// `_vram_command`'s `deadline = monotonic() + timeout`.
+    pub(super) deadline: Now,
+    /// Where the outcome goes.
+    pub(super) reply: oneshot::Sender<CtlOutcome>,
+}
+
 /// A per-request sink maker: "the wiring supplies" the sink (design decision 4) and the session
 /// task asks for one per request.
 pub type SinkMaker = std::sync::Arc<dyn Fn() -> Box<dyn TokenSink> + Send + Sync + 'static>;
@@ -161,7 +210,7 @@ pub type SinkMaker = std::sync::Arc<dyn Fn() -> Box<dyn TokenSink> + Send + Sync
 /// [`Backend::generate`]: crate::backend::Backend::generate
 #[derive(Clone)]
 pub struct SessionHandle {
-    tx: mpsc::UnboundedSender<SessionRequest>,
+    tx: mpsc::UnboundedSender<SessionJob>,
     generation: u64,
     replica: u64,
 }
@@ -169,7 +218,7 @@ pub struct SessionHandle {
 impl SessionHandle {
     /// The handle of the task [`session_run`](super::session_run) started for this generation of
     /// this replica.
-    pub(super) fn new(tx: mpsc::UnboundedSender<SessionRequest>, replica: u64, generation: u64) -> Self {
+    pub(super) fn new(tx: mpsc::UnboundedSender<SessionJob>, replica: u64, generation: u64) -> Self {
         Self {
             tx,
             generation,
@@ -195,8 +244,28 @@ impl SessionHandle {
     /// [`EngineError::Died`] with [`NOT_SENT`]: the task ended with its engine process, so the
     /// request was never written.
     pub fn submit(&self, request: SessionRequest) -> Result<(), EngineError> {
-        self.tx.send(request).map_err(|_| EngineError::Died {
+        self.tx
+            .send(SessionJob::Request(Box::new(request)))
+            .map_err(|_| self.gone())
+    }
+
+    /// Hand one control-line command to the session task (R4): the answer comes back
+    /// as the engine's reply, its refusal, its death - or `Busy` over live work.
+    ///
+    /// # Errors
+    /// [`EngineError::Died`] with [`NOT_SENT`]: the task ended with its engine process.
+    pub fn ctl(&self, line: String, timeout: Duration) -> Result<oneshot::Receiver<CtlOutcome>, EngineError> {
+        let (reply, answered) = oneshot::channel();
+        self.tx
+            .send(SessionJob::Ctl(CtlCommand { line, timeout, reply }))
+            .map(|()| answered)
+            .map_err(|_| self.gone())
+    }
+
+    /// The task is gone: it ended with its engine process.
+    fn gone(&self) -> EngineError {
+        EngineError::Died {
             note: format!("the session task of generation {} is gone; {NOT_SENT}", self.generation),
-        })
+        }
     }
 }

@@ -184,7 +184,10 @@ impl BasaltBackend {
                 // goes Down (no process is nameable). Stop is still sent -
                 // if the thread forked after all, it owns the child.
                 let (abandon, _gone) = oneshot::channel();
-                let _ = tx.send(Command::Stop { reply: abandon });
+                let _ = tx.send(Command::Stop {
+                    reply: abandon,
+                    kill_only: false,
+                });
                 self.run.send(RunState::Down).ok();
                 return Err(EngineError::TimedOut {
                     op: "start",

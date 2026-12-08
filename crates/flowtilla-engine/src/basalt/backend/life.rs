@@ -32,6 +32,7 @@ use crate::process::stop::StopBounds;
 
 use super::lines::{self, Lines, LinesInbox};
 use super::owner::{self, Command};
+use super::sleep_book::SuspendBook;
 use super::state::{whole_secs, Bounds, Launch, RunState};
 use crate::basalt::argv::BasaltOptions;
 
@@ -83,6 +84,8 @@ pub struct BasaltBackend {
     pub(super) last_generation: AtomicU64,
     /// The inbox the per-process [`Lines`] are handed out through.
     pub(super) lines_tx: Sender<Lines>,
+    /// The sleep family's book (R4): driver, reader, bound, asleep state, figures.
+    pub(super) suspend: SuspendBook,
     /// Receivers held so the watches stay writable (a `watch` fails every
     /// `send` once its last receiver is gone). Held, never read.
     _run_seen: watch::Receiver<RunState>,
@@ -134,6 +137,7 @@ impl BasaltBackend {
                 last_reported: AtomicU64::new(0),
                 last_generation: AtomicU64::new(0),
                 lines_tx,
+                suspend: SuspendBook::default(),
                 _run_seen: keep_run,
                 _ctl_seen: keep_ctl,
                 _stop_seen: keep_stop,
@@ -230,11 +234,10 @@ impl BasaltBackend {
         Exit { pid, generation, note }
     }
 
-    /// The body of [`Backend::unload`] and [`Backend::evict`]: for this
-    /// backend both end the process with the close ladder (the parked
-    /// distinction arrives with R4). A child never started or already ended
-    /// is a success for both: nothing is left to release.
-    async fn stop_engine(&self) -> EngineResult<()> {
+    /// The close ladder both [`Backend::unload`] and [`Backend::evict`] end the
+    /// process with, once the sleep book has said its piece (R4). A child never
+    /// started or already ended is a success for both: nothing is left to release.
+    pub(super) async fn stop_engine(&self) -> EngineResult<()> {
         match self.state() {
             RunState::Running { .. } | RunState::Starting { .. } => {}
             RunState::Down | RunState::Exited { .. } => return Ok(()),
@@ -278,41 +281,41 @@ impl Backend for BasaltBackend {
         self.start_engine(spec, generation, on_spawn)
     }
 
-    /// End the engine: the close ladder of process.py:2192-2240 - QUIT with
-    /// the launch's `quit_s` (the disk tier raised), TERM, KILL - `Stuck`
-    /// when it survives.
+    /// End the engine: `close` resumes a sleeping engine first, killing it when that
+    /// fails (P2196-2205), then the ladder: QUIT, TERM, KILL - `Stuck` if it survives.
     fn unload(&self) -> impl Future<Output = EngineResult<()>> + Send {
-        self.stop_engine()
+        self.close_engine()
     }
 
-    /// End the process without a GPU-state promise: for an engine that is
-    /// not parked this is [`Backend::unload`]'s same ladder (parking
-    /// arrives with R4).
+    /// End the process without a GPU-state promise: a sleeping engine is killed
+    /// where it sleeps (Python's `discard`, P691-702), then unloaded.
     fn evict(&self) -> impl Future<Output = EngineResult<()>> + Send {
-        self.stop_engine()
+        self.evict_engine()
     }
 
-    /// R4 (suspend): no checkpoint calls here.
+    /// Park: `SLEEP`, the fits check over the measurement, then `suspend` (P788-805).
     fn park(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
-        let _ = fits;
-        std::future::ready(Err(EngineError::Unsupported("park")))
+        self.sleep_engine(fits, true)
     }
 
-    /// R4 (suspend).
+    /// Wake a parked engine: the VRAM check, `resume`, `WAKE` (P807-827).
     fn wake(&self, free_mib: &[(u32, u64)]) -> impl Future<Output = EngineResult<()>> + Send {
-        let _ = free_mib;
-        std::future::ready(Err(EngineError::Unsupported("wake")))
+        self.wake_engine(Some(free_mib.to_vec()))
     }
 
-    /// R4 (suspend).
+    /// Sleep: the park's mechanism without the parked measurement in the outcome.
     fn sleep(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
-        let _ = fits;
-        std::future::ready(Err(EngineError::Unsupported("sleep")))
+        self.sleep_engine(fits, false)
     }
 
-    /// R4 (suspend).
+    /// Wake a slept engine: no free figures, so no VRAM check (Python's `None`).
     fn wake_from_sleep(&self) -> impl Future<Output = EngineResult<()>> + Send {
-        std::future::ready(Err(EngineError::Unsupported("wake_from_sleep")))
+        self.wake_engine(None)
+    }
+
+    /// The machine's VRAM reserve: `VRAM <mib>` through the session task (P778-781).
+    fn vram(&self, reserve_mib: u64) -> impl Future<Output = EngineResult<()>> + Send {
+        self.vram_engine(reserve_mib)
     }
 
     /// Resolves with the next exit not yet reported; each exit is reported
@@ -338,11 +341,16 @@ impl Backend for BasaltBackend {
         std::future::ready(Ok(self.health_of()))
     }
 
-    /// The engine's static face for R1: it can always be unloaded (the
-    /// ladder ends any process); the rest of the conversation-cache
-    /// features arrive with the INFO facts R3 reads.
+    /// The engine's static face: always unloadable (the ladder ends any process)
+    /// and VRAM-capable (the `VRAM` word is the engine protocol's); its sleep
+    /// family is as capable as the checkpoint driver injected (`suspend.available()`).
     fn capabilities(&self) -> Capabilities {
-        Capabilities::new().with_can_unload(true)
+        let checkpoint = self.suspend.driver.available();
+        Capabilities::new()
+            .with_can_unload(true)
+            .with_can_park(checkpoint)
+            .with_can_sleep(checkpoint)
+            .with_can_vram(true)
     }
 
     /// Why the process last ended - and only if it died ON ITS OWN (the

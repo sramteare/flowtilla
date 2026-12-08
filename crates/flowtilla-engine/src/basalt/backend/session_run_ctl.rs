@@ -1,0 +1,141 @@
+//! The session task's control-line book (R4, `logs/briefs/la4-r4-sleep.md`): the
+//! one `VRAM`/`SLEEP`/`WAKE` command in flight and its answer bound, run from the
+//! [`session_run`](super::session_run) loop - the run half of the split, as
+//! [`session_run_steps`](super::session_run_steps) is the steps' half. It lives
+//! apart from [`session_task`](super::session_task) because the task type is the
+//! [`session_run`](super::session_run)'s and a module pair may only depend on each
+//! other one way (the cycles test).
+
+use std::time::Duration;
+
+use crate::basalt::session::Now;
+
+use crate::basalt::wire;
+use crate::outcome::EngineError;
+
+use super::owner;
+use super::session_run::{Channel, Event, Task};
+use super::session_task::{CtlCommand, CtlOutcome, PendingCtl, SessionJob};
+
+// Every method here is an `impl Task` one, like `session_run_steps`: cargo-modules
+// attributes impl methods to the type's module, so an `impl` on a
+// [`session_task`](super::session_task) type living here would draw the cycle edge
+// the cycles test forbids.
+impl Task {
+    /// One job off the channel: a request starts unless a command holds the lines,
+    /// and a command runs only over an idle engine - the Python holds the FIFO and
+    /// the lines around a VRAM/SLEEP/WAKE (P788-805), so what it would have held
+    /// back answers the retryable `Busy` (the router retries for `PARK_BUSY_WAIT_S`).
+    pub(super) async fn ctl_job(&mut self, job: SessionJob) {
+        self.ctl_timeout();
+        match job {
+            SessionJob::Request(request) => {
+                if self.ctl_pending.is_some() {
+                    request.producer.error(EngineError::Busy);
+                    request.producer.end();
+                    return;
+                }
+                self.add(*request).await;
+            }
+            SessionJob::Ctl(command) => self.ctl_take(command).await,
+        }
+    }
+
+    /// One engine line: while a command is in flight the control lines are its reply,
+    /// as `_control` reads `self.lines` only holding the `ctl` lock (P1070-1164).
+    pub(super) async fn ctl_event(&mut self, event: Event) {
+        self.ctl_timeout();
+        let Some(what) = self.ctl_pending.as_ref().map(|pending| pending.what.clone()) else {
+            self.on_event(event).await;
+            return;
+        };
+        match &event {
+            Event::Ctl(line) => {
+                if let Some(outcome) = ctl_answer(line.text.trim(), &what) {
+                    if let Some(pending) = self.ctl_pending.take() {
+                        let _ = pending.reply.send(outcome);
+                    }
+                    return;
+                }
+            }
+            // EOF is Python's `line is None`: the `EngineDied("the engine ended")`
+            // of `_vram_command` (P858); the cores' Eof routing goes on as ever.
+            Event::Closed(Channel::Ctl) => {
+                if let Some(pending) = self.ctl_pending.take() {
+                    let _ = pending.reply.send(CtlOutcome::Dead("the engine ended".to_string()));
+                }
+            }
+            Event::Slot(..) | Event::Prompt(_) | Event::Closed(_) => {}
+        }
+        self.on_event(event).await;
+    }
+
+    /// Accept one command: `Busy` over live work, `Dead` over closed lines or a
+    /// failed write (Python retires the engine when its `_send` raises, P842-844).
+    async fn ctl_take(&mut self, command: CtlCommand) {
+        let CtlCommand { line, timeout, reply } = command;
+        let what = line.split(' ').next().unwrap_or(line.as_str()).to_string();
+        if self.ctl_pending.is_some() || self.cores.iter().any(Option::is_some) || !self.solo_q.is_empty() {
+            let _ = reply.send(CtlOutcome::Busy);
+            return;
+        }
+        // `_vram_command`'s first line: `if not self.alive()` (P840).
+        if self.ctl_closed {
+            let _ = reply.send(CtlOutcome::Dead("the engine is not running".to_string()));
+            return;
+        }
+        if !owner::request_write(&self.door, &format!("{line}\n")).await {
+            owner::stop_now(&self.door);
+            let _ = reply.send(CtlOutcome::Dead(format!("the {what} command failed")));
+            return;
+        }
+        let deadline = Now(self.now().0 + timeout);
+        self.ctl_pending = Some(PendingCtl { what, deadline, reply });
+    }
+
+    /// The task's next wake: the soonest of the cores' deadlines and the command's
+    /// answer bound (`_vram_command`'s `timeout`, P845-849).
+    pub(super) fn ctl_wake(&self, next: Option<Duration>) -> Option<Duration> {
+        let Some(pending) = &self.ctl_pending else { return next };
+        let left = pending.deadline.0.saturating_sub(self.now().0);
+        Some(next.map_or(left, |next| next.min(left)))
+    }
+
+    /// Python's `_retire` of a timed-out command (P860-865): the engine that did
+    /// not answer goes, and the wait loses to its death.
+    pub(super) fn ctl_timeout(&mut self) {
+        let expired = self
+            .ctl_pending
+            .as_ref()
+            .is_some_and(|pending| self.now() >= pending.deadline);
+        if !expired {
+            return;
+        }
+        owner::stop_now(&self.door);
+        if let Some(pending) = self.ctl_pending.take() {
+            let _ = pending.reply.send(CtlOutcome::Dead(format!(
+                "the engine did not answer the {} command",
+                pending.what
+            )));
+        }
+    }
+}
+
+/// One control line as `_vram_command` reads it (P847-861): the `VRAM k=v` line is
+/// the answer, the `ERR` line the refusal in the engine's text (a default when it
+/// wrote none), anything else a line the loop reads past.
+fn ctl_answer(line: &str, what: &str) -> Option<CtlOutcome> {
+    if line.starts_with("VRAM ") {
+        return Some(CtlOutcome::Figures(wire::facts(line)));
+    }
+    if line.starts_with("ERR") {
+        let why = line.chars().skip(4).collect::<String>();
+        let why = why.trim();
+        return Some(CtlOutcome::Refused(if why.is_empty() {
+            format!("the engine refused the {what} command")
+        } else {
+            why.to_string()
+        }));
+    }
+    None
+}

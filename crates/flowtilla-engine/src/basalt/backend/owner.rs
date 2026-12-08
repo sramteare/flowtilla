@@ -60,6 +60,10 @@ pub(crate) enum Command {
     Stop {
         /// Where the outcome goes: `Err` only when the ladder itself failed.
         reply: oneshot::Sender<Result<StopOutcome, String>>,
+        /// Skip to the KILL rung: a process frozen by the checkpoint driver
+        /// reads neither QUIT nor TERM, so only KILL ends it (Python's
+        /// `proc.kill()` of `discard`, process.py P691-702).
+        kill_only: bool,
     },
     /// One write to the engine's stdin, the sole writer being this thread
     /// (R1 sends `STATS`; R3's stdin commands follow the same door). Raw
@@ -156,8 +160,22 @@ impl Owner {
             // that died on its own is noticed within it, and the poll is a
             // `try_wait`, so it costs nothing while the child runs.
             match rx.recv_timeout(REAP_POLL) {
-                Ok(Command::Stop { reply: answer }) => {
-                    let outcome = stop_owned(&mut child, pid, generation, &stop_bounds, &log_path, &run);
+                Ok(Command::Stop {
+                    reply: answer,
+                    kill_only,
+                }) => {
+                    // Killed where it sleeps: QUIT and TERM reach a process the
+                    // driver froze, so the ladder drops to its last rung.
+                    let ladder = if kill_only {
+                        StopBounds {
+                            quit: None,
+                            term: Duration::ZERO,
+                            kill: stop_bounds.kill,
+                        }
+                    } else {
+                        stop_bounds
+                    };
+                    let outcome = stop_owned(&mut child, pid, generation, &ladder, &log_path, &run);
                     let ended = matches!(outcome, Ok(StopOutcome::Exited { .. } | StopOutcome::Killed { .. }));
                     let _ = answer.send(match &outcome {
                         Ok(outcome) => Ok(outcome.clone()),
@@ -249,7 +267,13 @@ pub(crate) async fn request_stop(tx: &Sender<Command>, stop_bounds: StopBounds) 
     let (reply, answered) = oneshot::channel();
     // The channel is unbounded, so handing the command over is not a wait at
     // all: only the ladder's answer is awaited, under the ladder's bound.
-    if tx.send(Command::Stop { reply }).is_err() {
+    if tx
+        .send(Command::Stop {
+            reply,
+            kill_only: false,
+        })
+        .is_err()
+    {
         // The owner thread ended: it stopped the child on its way out.
         return None;
     }
@@ -294,7 +318,26 @@ pub(crate) async fn request_write_bytes(tx: &Sender<Command>, bytes: &[u8]) -> b
 /// answer to anyone.
 pub(crate) fn stop_now(tx: &Sender<Command>) {
     let (reply, _unread) = oneshot::channel();
-    let _ = tx.send(Command::Stop { reply });
+    let _ = tx.send(Command::Stop {
+        reply,
+        kill_only: false,
+    });
+}
+
+/// The same door with only the KILL rung: end a process frozen by the
+/// checkpoint driver, which reads neither QUIT nor TERM (Python's
+/// `proc.kill()` of `discard`, process.py P691-702). Bounded by the KILL
+/// rung plus [`STOP_SLACK`], and `None` when the owner is gone or never
+/// answered.
+pub(crate) async fn request_kill(tx: &Sender<Command>, kill: Duration) -> Option<Result<StopOutcome, String>> {
+    let (reply, answered) = oneshot::channel();
+    if tx.send(Command::Stop { reply, kill_only: true }).is_err() {
+        return None;
+    }
+    tokio::time::timeout(kill + STOP_SLACK, answered)
+        .await
+        .ok()
+        .and_then(Result::ok)
 }
 
 /// Map the owner thread's stop answer onto the adapter's error vocabulary
