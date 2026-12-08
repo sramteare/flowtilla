@@ -3,6 +3,7 @@
 //! Owned by LA4. Kept as a directory so further backend pieces (process
 //! supervision, stdin writer) can join without touching sibling modules.
 
+pub mod facts;
 pub mod life;
 pub mod lines;
 pub mod owner;

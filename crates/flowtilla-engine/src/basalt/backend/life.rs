@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 
-use crate::backend::{Backend, Exit, Generation, LaunchSpec, ParkCheck, ParkOutcome, Ready, SpawnReport};
+use crate::backend::{Backend, Exit, Generation, Health, LaunchSpec, ParkCheck, ParkOutcome, Ready, SpawnReport};
 use crate::basalt::backend::session_task::SessionHandle;
 use crate::capabilities::Capabilities;
 use crate::generate::{GenRequest, GenStream, Lease};
@@ -329,6 +329,13 @@ impl Backend for BasaltBackend {
     /// dropping the stream as `Input::ConsumerLeft` (R3b, `session_run_watch`).
     fn generate(&self, lease: Lease, request: GenRequest) -> impl Future<Output = EngineResult<GenStream>> + Send {
         std::future::ready(self.generate_engine(lease, request))
+    }
+
+    /// The engine's running health: `Loading` before READY, `Ready` while it
+    /// runs, `Failed` (the death note) after it ended - the `RunState` read of
+    /// [`facts::health_of`](super::facts::health_of), no probe to wait on.
+    fn health(&self) -> impl Future<Output = EngineResult<Health>> + Send {
+        std::future::ready(Ok(self.health_of()))
     }
 
     /// The engine's static face for R1: it can always be unloaded (the
