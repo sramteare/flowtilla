@@ -33,6 +33,7 @@ use std::time::Duration;
 use super::super::wire::{split_err, Command, EngineLine as L, Logprobs, REQUEST_ERRS};
 use super::allow::HEARTBEAT_S;
 use super::batch_admit::SLOT_WAIT_S;
+use super::batch_back::AttachBack;
 use super::ctl::{CtlRun, PollEvents, LOST_STEP};
 use super::drain::DrainCtl;
 use super::err_kind::request_or_engine;
@@ -83,17 +84,6 @@ pub(super) enum BatchState {
         drain: DrainCtl,
     },
     Ended,
-}
-
-/// Where an `attach` reply lands (the `while True` of P1585 vs part A's straight-on read):
-/// the alone decision (P1491) until the slot wait owns the request, its loop top after
-/// (P1632's `continue`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum AttachBack {
-    /// Part A: the reply's match feeds the alone decision.
-    Solo,
-    /// Part B: the refresh re-attach returns to [`BatchState::AdmitTop`] (`batch_admit`).
-    Admit,
 }
 
 /// One batch request, from the held prompt through its solo runs (part A).
@@ -149,8 +139,8 @@ pub struct BatchCore {
     /// `slot`: the slot this request claimed or was handed (P1607, P1560); its end frees it
     /// (P1863-1866, `end_run`).
     pub(super) admit_slot: Option<usize>,
-    /// Where an `attach` reply lands: the alone decision until `continue_in_slot` hands the
-    /// request to the slot wait, that wait's loop top from there on (P1491, P1632).
+    /// Where an `attach` reply lands ([`AttachBack`], `batch_admit`): alone decision, wait
+    /// loop top, claim's tail or admission send (P1491, P1632, P1638, P1656).
     pub(super) attach_back: AttachBack,
     /// The polled `cancel`/`stop_soon` events (Python's `cancel.is_set()`, `stop_soon.is_set()`).
     pub(super) events: PollEvents,
@@ -289,7 +279,7 @@ impl BatchCore {
                     self.handle = handle;
                     self.held_ok = true;
                     self.n = n;
-                    self.enter_wait_ctl(now, board, out); // P1481
+                    self.enter_wait_ctl(now, None, board, out); // P1481
                 }
                 L::PromptErr(err) => {
                     // `request_err(err)` (P1905-1907, P1913-1915) with `split_err`
@@ -362,28 +352,35 @@ impl BatchCore {
 
     /// `_take_control` (P1345-1387): join the line and try once at once (Python's first
     /// `acquire(timeout=0.5)` precedes any wait), then retry on a board change or a poll tick,
-    /// heartbeating every 10 s while waiting.
-    pub(super) fn enter_wait_ctl(&mut self, now: Now, board: &mut SlotBoard, out: &mut Vec<Output>) {
+    /// heartbeating every 10 s while waiting.  The give-way re-ask passes the `ctl_epoch` it
+    /// left the lines at (P1652); the takes before it pass `None`.
+    pub(super) fn enter_wait_ctl(
+        &mut self,
+        now: Now,
+        after_epoch: Option<i64>,
+        board: &mut SlotBoard,
+        out: &mut Vec<Output>,
+    ) {
         let ticket = board.enter_waiting(self.spec.session.clone(), self.size());
         self.state = BatchState::WaitCtl {
             ticket,
-            after_epoch: None,
+            after_epoch,
             beat: now,
         };
         self.on_wait_ctl_top(now, board, out);
     }
 
-    /// One turn of the take loop (P1381-1385): the loop top checks the stored flags before any
-    /// take - a remembered cancel closes the request with `return False` - else the lines are
-    /// tried.  The direct `Cancel`/`ConsumerLeft` arms land on this same loop top.
+    /// One turn of the take loop (P1355-1377): the turn tries the lines FIRST - a free take
+    /// wins even with a remembered cancel (P1361-1369) - and only a turn that did not take
+    /// the lines checks the stored flags, closing the request with `return False`
+    /// (P1373-1374).  The direct `Cancel`/`ConsumerLeft` arms land on this same loop top.
     pub(super) fn on_wait_ctl_top(&mut self, now: Now, board: &mut SlotBoard, out: &mut Vec<Output>) {
-        if self.events.cancel || self.events.left {
+        self.try_hold_ctl(now, board, out); // P1359-1369: the lines come before the flags
+        if matches!(self.state, BatchState::WaitCtl { .. }) && (self.events.cancel || self.events.left) {
             self.leave_wait_ctl(board);
             let last = self.tally.last.clone();
-            self.end_run(End::Done { last }, true, true, now, board, out); // `return False` (P1381-1382)
-            return;
+            self.end_run(End::Done { last }, true, true, now, board, out); // P1373-1374: `return False`
         }
-        self.try_hold_ctl(now, board, out);
     }
 
     pub(super) fn leave_wait_ctl(&mut self, board: &mut SlotBoard) {

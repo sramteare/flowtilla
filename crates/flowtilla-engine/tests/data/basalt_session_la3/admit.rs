@@ -1,6 +1,7 @@
 //! The slot wait of batch part B (`batch_admit.rs`, P1586-1630, run 5a): the ticket, the
-//! wait, the claim and the refresh.  Everything past the claim's `break` (P1613) and past
-//! P1630 is the placeholder: an `Engine` error naming run 5b through the ends' housekeeping.
+//! wait, the claim and the refresh.  The claim's `break` lands on the claim's tail
+//! (P1633-1659, `admit_back`); its end is still the placeholder: an `Engine` error naming
+//! run 5b through the ends' housekeeping.
 
 use flowtilla_engine::basalt::session::batch::BatchCore;
 use flowtilla_engine::basalt::session::{Core, End, Input, Output, Prompt, SessionError, SessionSpec, SlotBoard};
@@ -9,12 +10,12 @@ use flowtilla_engine::basalt::wire::{Command, EngineLine};
 use super::support::{bytes_ids, facts, t};
 
 /// The placeholder's words (`batch_admit`'s `send_admission`).
-const RUN_5B: &str = "the batch admission send is not ported yet (LA3 run 5b)";
+pub(super) const RUN_5B: &str = "the batch admission send is not ported yet (LA3 run 5b)";
 
 /// One request of a named conversation: the claim binds the slot's owner.  `max_new` 1 leaves
 /// nothing to run, so the alone decision hands straight to `continue_in_slot` (P1491-1508) -
 /// part B without a solo run in the way.
-fn spec_in(text: &str, max_new: i64, session: &str) -> SessionSpec {
+pub(super) fn spec_in(text: &str, max_new: i64, session: &str) -> SessionSpec {
     SessionSpec {
         prompt: Prompt::Ids(bytes_ids(text)),
         max_new,
@@ -25,7 +26,7 @@ fn spec_in(text: &str, max_new: i64, session: &str) -> SessionSpec {
     }
 }
 
-fn step(core: &mut BatchCore, board: &mut SlotBoard, now: f64, input: Input) -> Vec<Output> {
+pub(super) fn step(core: &mut BatchCore, board: &mut SlotBoard, now: f64, input: Input) -> Vec<Output> {
     let mut out = Vec::new();
     core.step(t(now), input, board, &mut out);
     out
@@ -35,26 +36,31 @@ fn step(core: &mut BatchCore, board: &mut SlotBoard, now: f64, input: Input) -> 
 /// step's take runs (P1481) and sends the `PMATCH` (P1452-1460); the second lands the core
 /// in the slot wait - or, with a free slot and an unopposed ticket, ends it at the
 /// placeholder.
-fn prompt_and_match(core: &mut BatchCore, board: &mut SlotBoard, now: f64) -> Vec<Output> {
+pub(super) fn prompt_and_match(core: &mut BatchCore, board: &mut SlotBoard, now: f64) -> Vec<Output> {
     let mut out = step(
         core,
         board,
         now,
         Input::Prompt(EngineLine::PromptHandle { handle: 1, n: 5 }),
     );
-    out.extend(step(
+    out.extend(pmatch(core, board, now, vec![(0, 0)]));
+    out
+}
+
+/// The `PMATCH` reply: one `match:held` pair per slot, as `apply_pmatch` demands.
+pub(super) fn pmatch(core: &mut BatchCore, board: &mut SlotBoard, now: f64, pairs: Vec<(i64, i64)>) -> Vec<Output> {
+    step(
         core,
         board,
         now,
         Input::Ctl(EngineLine::Pmatch {
             handle: 1,
-            pairs: Some(vec![(0, 0)]),
+            pairs: Some(pairs),
         }),
-    ));
-    out
+    )
 }
 
-fn ended_5b(out: &[Output]) -> bool {
+pub(super) fn ended_5b(out: &[Output]) -> bool {
     out.iter().any(|o| {
         o == &Output::End(End::Error(SessionError::Engine {
             message: RUN_5B.to_string(),

@@ -13,13 +13,16 @@
 //!   PROMPT reply set.
 //!
 //! Run 5a adds `admit`: the slot wait of part B, P1586-1630 (`batch_admit.rs`) - ticket,
-//! wait, claim, refresh; its claim ends at the placeholder naming run 5b.
+//! wait, claim, refresh.  Run 5a2 adds `admit_back`: the claim's tail, P1633-1659 - the
+//! waited-for-slot re-take and the give-way re-ask; both end at the placeholder naming 5b.
 //!
 //! The file splits under the 400-line rule (like `batch_solo.rs` on the src side): the modules
 //! under `tests/data/basalt_session_la3/` are part of this test file.
 
 #[path = "data/basalt_session_la3/admit.rs"]
 mod admit;
+#[path = "data/basalt_session_la3/admit_back.rs"]
+mod admit_back;
 #[path = "data/basalt_session_la3/ctl_units.rs"]
 mod ctl_units;
 #[path = "data/basalt_session_la3/fix1.rs"]

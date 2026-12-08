@@ -272,9 +272,11 @@ impl BatchCore {
 
     /// `extra = list(out)` (P1583), then P1584-1630: continue the request in a batch slot —
     /// run 5a's slot wait ([`batch_admit`](super::batch_admit)) hands from here.  The BADM
-    /// exchange (P1659+) and the request that already has a slot (P1631-1658) are run 5b's:
-    /// they end the session with the error naming it, with the ends' normal `finally`
-    /// housekeeping (P1826-1867, P1436-1441) like any other end.
+    /// exchange (P1660+) is run 5b's: it ends the session with the error naming it, with the
+    /// ends' normal `finally` housekeeping (P1826-1867, P1436-1441) like any other end.  The
+    /// request that already has a slot (P1633-1659) first runs the claim's tail: a handed-off
+    /// read arrives with `admit_slot` set and `yielded` noted (P1564), which the tail routes
+    /// into the give-way re-ask (P1643).
     pub(super) fn continue_in_slot(
         &mut self,
         now: Now,

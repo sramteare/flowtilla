@@ -3,7 +3,7 @@
 
 use flowtilla_engine::basalt::session::batch::BatchCore;
 use flowtilla_engine::basalt::session::{
-    Core, End, EngineFacts, InfoFacts, Input, Prompt, SessionError, SessionSpec, SlotBoard,
+    Core, End, EngineFacts, InfoFacts, Input, Prompt, SessionError, SessionSpec, SlotBoard, TakeResult,
 };
 use flowtilla_engine::basalt::wire::EngineLine;
 
@@ -164,20 +164,20 @@ fn a_yielded_note_hands_the_slot_to_the_continuation() {
     ctl_line(&mut core, &mut board, 11.3, "YIELDED 1 40", &mut log);
     ctl_line(&mut core, &mut board, 11.4, "DONE 8 5 5.0 160.0 length", &mut log);
     assert!(
-        matches!(&log.ends[..], [End::Error(SessionError::Engine { message, .. })] if message.contains("not ported")),
-        "the read gave way: the run continues in the slot (P1560-1562), not finishes: {:?}",
+        log.ends.is_empty(),
+        "the read gave way: the run continues in the slot (P1560-1562) and re-asks for the \
+         lines behind the waiting request (P1643-1652), it does not finish: {:?}",
         log.ends
     );
     assert_eq!(
-        board.held[1], 0,
-        "P1560-1562: the handoff gives the slot to the continuation - the reserved half of the \
-         finally (P1855-1860) never takes it back and never `_solo_kept`s it"
+        board.held[1], 40,
+        "P1560-1562, P1644: the handoff gives the slot to the continuation and the give-way \
+         `_hold`s the parked read back - the reserved half of the finally (P1855-1860) never \
+         takes the slot back and never `_solo_kept`s it"
     );
-    // run 5b: the admission keeps this slot busy; restore the busy assert
     assert!(
-        !board.busy[1],
-        "with run 5a's handover the slot ends at the placeholder, and P1863-1866 frees it: while \
-         the 5b admission runs, that is what keeps it busy instead"
+        board.busy[1],
+        "P1863-1866 frees the slot only at the end: the continuation holds it busy while it re-asks"
     );
     assert!(!board.busy[0], "the other slot was never taken");
 }
@@ -223,8 +223,8 @@ fn a_handed_off_run_carries_no_extra() {
     ctl_line(&mut core, &mut board, 11.4, "T 7", &mut log);
     ctl_line(&mut core, &mut board, 11.5, "DONE 8 41 5.0 160.0 eos", &mut log);
     assert!(
-        matches!(&log.ends[..], [End::Error(SessionError::Engine { message, .. })] if message.contains("not ported")),
-        "the handoff continues in the slot: {:?}",
+        log.ends.is_empty(),
+        "the handoff continues in the slot, re-asking for the lines (P1643-1652): {:?}",
         log.ends
     );
     assert_eq!(
@@ -232,10 +232,9 @@ fn a_handed_off_run_carries_no_extra() {
         5,
         "slot is Some: no `extra = list(out)` on this path (P1571-1583)"
     );
-    // run 5b: the admission keeps this slot busy; restore the busy assert
     assert!(
-        !board.busy[1],
-        "P1562 hands the slot to the continuation and the run-5b placeholder end frees it (P1863-1866)"
+        board.busy[1],
+        "P1562 hands the slot to the continuation: it stays busy while the continuation holds it"
     );
 }
 
@@ -277,13 +276,19 @@ fn a_consumer_left_during_matching_finishes_the_reply_then_closes() {
     assert!(!log.sends.iter().any(|s| s.starts_with("GEN ")), "no run is ever sent");
 }
 
-/// `WaitCtl`, P1381-1382: the take loop checks `cancel.is_set()` at its loop top - a flag the
-/// reply wait only remembered must close the request at the next turn of that loop, before any
-/// take is tried.  (The direct `Cancel`/`ConsumerLeft` arms land on that same loop top.)
+/// `WaitCtl`, P1373-1374: the take loop checks `cancel.is_set()` only after a turn that did
+/// not take the lines - a flag the reply wait only remembered must close the request at the
+/// next turn of that loop while another holds the lines.  (The direct `Cancel`/`ConsumerLeft`
+/// arms land on that same loop top.)
 #[test]
 fn a_remembered_cancel_closes_the_wait_at_its_loop_top() {
     let (mut core, mut board, mut log) = started(false);
-    board.ctl_holder = Some("other".to_string()); // the line is taken: the loop keeps turning
+    let other = board.enter_waiting(Some("other".to_string()), 8);
+    assert_eq!(
+        board.try_take(other, None, true),
+        TakeResult::Taken,
+        "the line is taken before the wait even starts"
+    ); // the loop keeps turning: no take can come
     fire(&mut core, &mut board, 1.1, Input::Cancel, &mut log); // Holding remembers it, ends nothing
     assert!(log.ends.is_empty(), "the reply wait ends nothing: {:?}", log.ends);
     fire(
@@ -306,7 +311,7 @@ fn a_remembered_cancel_closes_the_wait_at_its_loop_top() {
     );
     assert!(
         !log.sends.iter().any(|s| s.starts_with("PMATCH")),
-        "no take is tried, so no _meet"
+        "no take comes (the other holds the lines), so no _meet"
     );
 }
 

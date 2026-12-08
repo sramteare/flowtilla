@@ -190,19 +190,18 @@ impl BatchCore {
         self.end_run(End::Error(SessionError::Silent(why)), false, true, now, board, out);
     }
 
-    /// The held-prompt wait for the lines (P1345-1387): stored flags at the loop top, the
-    /// take, the 10 s heartbeat, and the three ends of the wait - each of them the finally's
-    /// housekeeping with no run ever sent.
+    /// The held-prompt wait for the lines (P1345-1387): the take at the loop top, the stored
+    /// flags only when no take came (P1355-1377), the 10 s heartbeat, and the ends of the
+    /// wait - each of them the finally's housekeeping with no run ever sent.
     pub(super) fn step_wait_ctl(&mut self, now: Now, input: &I, board: &mut SlotBoard, out: &mut Vec<Output>) {
         match input {
             I::Cancel => {
+                // the poll sees it at the loop top: a free take still wins (P1361-1369), the
+                // remembered flag closes the request only when no take came (P1373-1374) -
+                // no run ever started, so End(Done) and no run command; the finally still
+                // PFREEs the held prompt (P1436-1441).
                 self.events.cancel = true;
-                // the poll sees it: leave the line and `return` (P1477-1479) - no run ever
-                // started, so End(Done) and no run command; the finally still PFREEs the held
-                // prompt (P1436-1441).
-                self.leave_wait_ctl(board);
-                let last = self.tally.last.clone();
-                self.end_run(End::Done { last }, true, true, now, board, out);
+                self.on_wait_ctl_top(now, board, out);
             }
             I::Eof => {
                 // `_take_control`'s alive() raise (P1355-1357): the request was not sent.
@@ -210,16 +209,16 @@ impl BatchCore {
                 self.end_run(End::Error(SessionError::Died), false, true, now, board, out);
             }
             I::ConsumerLeft => {
-                self.leave_wait_ctl(board);
-                let last = self.tally.last.clone();
-                self.end_run(End::Done { last }, true, true, now, board, out);
+                // the close lands on the same loop top as the cancel (P1373-1374).
+                self.events.left = true;
+                self.on_wait_ctl_top(now, board, out);
             }
             I::Tick => {
-                self.on_wait_ctl_top(now, board, out); // flags first, then the take (P1360-1385)
+                self.on_wait_ctl_top(now, board, out); // the take first, the flags after a turn without one (P1355-1377)
                 if let BatchState::WaitCtl { beat, .. } = &mut self.state {
                     if now.0 >= beat.0 + Duration::from_secs_f64(HEARTBEAT_S) {
                         *beat = now;
-                        out.push(Output::Heartbeat); // P1383-1385
+                        out.push(Output::Heartbeat); // P1375-1377
                     }
                 }
             }

@@ -15,26 +15,34 @@
 //! back; inside the loop only the refused ask (P1600-1602) and the claim (P1610) leave the
 //! lines early.  A refresh takes the control lines again when the
 //! wait gave them back (P1626-1630) and re-attaches: the `PMATCH` reply loops to the top
-//! (P1632, routed by [`AttachBack::Admit`] in `batch_meet.rs`).  P1631-1658 - the request
-//! that already has a slot, and the give-way re-ask - is run 5a2's; it reaches the placeholder
-//! too.
+//! (P1632, routed by [`AttachBack::Admit`] in `batch_meet.rs`).  The tail after the loop
+//! (P1633-1659) is this file's too: a request that waited for its slot takes the lines
+//! again, one that gave way re-asks behind the waiting line, and both reach the placeholder
+//! send with the lines held and the slot claimed.
 
-use super::batch::{AttachBack, BatchCore, BatchState};
+use super::batch::{BatchCore, BatchState};
+use super::batch_back::AttachBack;
 use super::{End, Input as I, Now, Output, SessionError, SlotBoard};
 
 /// `self.slot_cv.wait(timeout=10.0)` (P1622): the cap of one wait for a free slot.
 pub(super) const SLOT_WAIT_S: f64 = 10.0;
 
 impl BatchCore {
+    /// `yields` (P1343): the BYIELDs this request has made - the give-way (P1647) counts them.
+    #[must_use]
+    pub fn yields(&self) -> i64 {
+        self.yields
+    }
+
     /// Enter the wait (P1583-1585): `ticket = None`, then the loop.  A handed-off read already
-    /// HAS its slot (P1560), so it skips the wait entirely - into P1631-1658, run 5a2's, whose
-    /// placeholder ends the session naming the run.
+    /// HAS its slot (P1560) and gave way in it (P1564), so it skips the wait entirely - into
+    /// the claim's tail (P1633-1659), which the give-way re-ask (P1643) always is.
     pub(super) fn enter_admit(&mut self, now: Now, handed_off: bool, board: &mut SlotBoard, out: &mut Vec<Output>) {
         self.attach_back = AttachBack::Admit; // P1584: from here an `attach` reply loops the wait, not the solo path
         self.in_admit_try = Some(now); // P1584: the try is open - its `finally` (P1734-1739) runs at every end
         self.ticket = None; // P1583
         if handed_off {
-            self.send_admission(now, board, out); // P1586 false: the wait is only for a request without a slot
+            self.after_slot_claim(now, board, out); // P1586 false: the wait is only for a request without a slot
             return;
         }
         self.state = BatchState::AdmitTop; // P1585 `while True`
@@ -63,7 +71,7 @@ impl BatchCore {
             if self.holding {
                 self.attach(now, board, out); // P1631 `attach()` of the refresh turn
             } else {
-                self.enter_wait_ctl(now, board, out); // P1627 `_take_control`; its take calls `attach`
+                self.enter_wait_ctl(now, None, board, out); // P1627 `_take_control`; its take calls `attach`
             }
             return;
         }
@@ -94,8 +102,8 @@ impl BatchCore {
                 self.admit_slot = Some(slot);
                 board.admission.leave(ticket); // P1610-1611
                 self.ticket = None;
-                // P1612-1613: the `break` to the admission send, run 5b's.
-                self.send_admission(now, board, out);
+                // P1612-1613: the `break` to the claim's tail (P1633-1659).
+                self.after_slot_claim(now, board, out);
                 return;
             }
         }
@@ -142,11 +150,63 @@ impl BatchCore {
         }
     }
 
-    /// The claimed slot's next move: the BADM/BWAIT admission (P1659+, part B continued) is
-    /// run 5b's port.  Until it lands - and for a handed-off read, whose P1631-1658 is run
-    /// 5a2's - the session ends with the error naming the run, through `end_run`'s housekeeping
-    /// (P1826-1867): the try's `finally` gives the ticket and the place back (P1734-1739),
-    /// and the end frees the slot with it (P1863-1866).
+    /// P1633-1659: the tail of the loop's pass, with the slot claimed or handed over.  The
+    /// lines first (P1633-1638), then the give-way re-ask (P1643-1652), then the admission
+    /// send: only a request that waited lacks the lines, and only a read that gave way has
+    /// `yielded` set - the claim while holding and a handoff that never yielded go straight on.
+    pub(super) fn after_slot_claim(&mut self, now: Now, board: &mut SlotBoard, out: &mut Vec<Output>) {
+        if !self.holding {
+            self.waited_for_slot(now, board, out); // P1633-1642
+            return;
+        }
+        if self.yielded.is_some() {
+            self.gave_way(now, board, out); // P1643-1659
+            return;
+        }
+        self.send_admission(now, board, out); // P1660+: the lines held and the slot claimed (run 5b's send)
+    }
+
+    /// P1633-1642: the wait gave the control lines back (P1614-1621) - take them again through
+    /// the waiting line (`after_epoch` is `None` here, P1634-1637); the take's `attach` (P1638)
+    /// lands back on this tail at the give-way check.  Engine generation is not modelled
+    /// (run 4 report): P1638-1642's `slot_gen != born` never holds, so the `attach` match is
+    /// never forced and the re-pick has no code.
+    pub(super) fn waited_for_slot(&mut self, now: Now, board: &mut SlotBoard, out: &mut Vec<Output>) {
+        self.attach_back = AttachBack::ClaimTail; // P1638: after the `attach` the tail continues at P1643
+        self.enter_wait_ctl(now, None, board, out); // P1634 `_take_control`; its take calls `attach`
+    }
+
+    /// P1643-1659: the read gave way in this slot, so the waiting requests go first: the
+    /// parked read is held again (P1644), the slot noted, `yielded` spent and counted
+    /// (P1645-1647), the lines given back (P1648-1649) - and taken again only past the
+    /// `ctl_epoch` read right after the release (P1650-1652).  The take's `attach` (P1656)
+    /// reaches the admission send.  Engine generation is not modelled (run 4 report):
+    /// P1656-1659's `slot_gen != born` never holds.
+    pub(super) fn gave_way(&mut self, now: Now, board: &mut SlotBoard, out: &mut Vec<Output>) {
+        let Some((_slot, read)) = self.yielded else {
+            self.send_admission(now, board, out); // the caller's P1643 check keeps this a formality
+            return;
+        };
+        if let Some(slot) = self.admit_slot {
+            // P1644 `_hold(slot, yielded[1])` passes no `cancelled`: the keyword default
+            // `cancelled=False` (P1867-1873) applies, whatever the request's own cancel says.
+            board.hold(slot, read, false);
+            self.note(slot, board); // P1645
+        }
+        self.yielded = None; // P1646
+        self.yields += 1; // P1647
+        board.release_control(self.spec.session.as_deref()); // P1648 `_release_control`
+        self.holding = false; // P1649
+        let after_epoch = board.ctl_epoch; // P1650-1651: the epoch read right after the release
+        self.attach_back = AttachBack::Admission; // P1656: after the `attach` the admission send
+        self.enter_wait_ctl(now, Some(after_epoch), board, out); // P1652 `_take_control(after_epoch=ctl_epoch)`
+    }
+
+    /// The claimed slot's next move: the BADM/BWAIT admission (P1660+, part B continued) is
+    /// run 5b's port.  Until it lands the session ends with the error naming the run: every
+    /// arrival comes through the claim's tail (P1633-1659) with the lines held and the slot
+    /// claimed, and `end_run`'s housekeeping (P1826-1867) gives the ticket and the place back
+    /// (P1734-1739) and frees the slot with it (P1863-1866).
     pub(super) fn send_admission(&mut self, now: Now, board: &mut SlotBoard, out: &mut Vec<Output>) {
         let why = "the batch admission send is not ported yet (LA3 run 5b)";
         self.end_run(

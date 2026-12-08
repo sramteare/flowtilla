@@ -2,7 +2,8 @@
 //! and its reply drain (P1916-1938) (design `logs/briefs/DESIGN-session-core.md`).
 
 use super::super::wire::{Command, EngineLine as L};
-use super::batch::{AttachBack, BatchCore, BatchState};
+use super::batch::{BatchCore, BatchState};
+use super::batch_back::AttachBack;
 use super::ctl::LOST_STEP;
 use super::drain::{drain_silent, DrainCtl, DrainEnd};
 use super::{End, Input as I, Now, Output, SessionError, SlotBoard};
@@ -14,7 +15,7 @@ impl BatchCore {
         let snap_epoch = board.epoch.clone();
         let stale = self.meet.is_empty() || self.epoch != board.epoch;
         if !stale {
-            self.enter_solo(now, board, out); // nothing stale: straight to the alone decision
+            self.after_attach(now, board, out); // nothing stale: `attach` falls through, no `_meet`
             return;
         }
         out.push(Output::Send(Command::PMatch { handle: self.handle })); // `_meet`'s _send (P1921)
@@ -22,6 +23,24 @@ impl BatchCore {
             drain: DrainCtl::new("PMATCH", self.facts.silence_s, now),
             snap_epoch,
         };
+    }
+
+    /// Where `attach` lands once it is done (P1452-1460): the reply's route and the no-meet
+    /// fall-through are ONE continuation - the alone decision (P1491), the wait's loop top
+    /// (P1632), the claim's tail at the give-way check (P1638-1643, `batch_admit`) or the
+    /// admission send (P1656, P1660+).
+    pub(super) fn after_attach(&mut self, now: Now, board: &mut SlotBoard, out: &mut Vec<Output>) {
+        match self.attach_back {
+            AttachBack::Solo => self.enter_solo(now, board, out),
+            AttachBack::Admit => {
+                // P1632: inside the slot wait the refresh `attach` loops to the
+                // wait's top (batch_admit), not to the alone decision.
+                self.state = BatchState::AdmitTop;
+                self.on_admit_top(now, board, out);
+            }
+            AttachBack::ClaimTail => self.after_slot_claim(now, board, out), // P1638: the tail continues at P1643
+            AttachBack::Admission => self.send_admission(now, board, out),   // P1656: the admission send
+        }
     }
 
     /// The `_meet` reply drain (P1925-1938): `apply_pmatch` reads the match and corrects the
@@ -91,15 +110,7 @@ impl BatchCore {
                             self.end_run(End::Done { last }, true, true, now, board, out);
                             return;
                         }
-                        match self.attach_back {
-                            // P1632: inside the slot wait the refresh `attach` loops to the
-                            // wait's top (batch_admit), not to the alone decision.
-                            AttachBack::Admit => {
-                                self.state = BatchState::AdmitTop;
-                                self.on_admit_top(now, board, out);
-                            }
-                            AttachBack::Solo => self.enter_solo(now, board, out),
-                        }
+                        self.after_attach(now, board, out);
                     }
                     Err(why) => self.end_run(
                         End::Error(SessionError::Engine {
