@@ -36,3 +36,42 @@ From the repository root, with the reference's own venv:
 Generation is deterministic: one fixed seed (`rng_seed` in the header), one
 RNG stream in a fixed order. `--check` regenerates in memory and compares
 byte for byte with `stop_corpus.jsonl`, exiting 1 on any difference.
+
+# Detokenizer golden corpus for `flowtilla-engine`'s `shaping::detok`
+
+Expected values for the Rust detokenizer tests (`shaping/detok.rs`: the
+`Detokenizer` of BASALT `serve/util/text.py` T52-84 with its incremental UTF-8
+decoder and the re-decode path over `ByteTokenizer.decode` T36-40). Same
+rules as above: every value comes from the real Python objects, never from a
+re-implementation; never hand-edit, regenerate.
+
+## Files
+
+- `gen_detok_corpus.py` - the generator. The utf8 sessions run each random
+  byte stream (valid ASCII and 2/3/4-byte characters, every invalid class -
+  overlongs, surrogates, past U+10FFFF, stray continuations, truncations -
+  and random bytes) chunked at random byte positions through one REAL
+  `codecs.getincrementaldecoder("utf-8")(errors="replace")`, recording each
+  decode's output and `getstate()[0] != b""`. The redecode sessions run the
+  REAL `serve.util.text.ByteTokenizer` and `Detokenizer` (re-decode path);
+  the inc sessions run the REAL `Detokenizer` over a stub tokenizer with
+  `token_bytes` (the fixed `STUB_TABLE`, split multi-byte pieces included),
+  whose marks ids are not in the table - a mark never reads `token_bytes`.
+  Both record each push and `pending()` after it. The Rust test mirrors
+  `STUB_TABLE`.
+- `detok_corpus.jsonl` - line 1 is `{"header": {...}}` (the BASALT commit,
+  the command, the seed, the session counts and the `format` text), then one
+  session per line: `"kind": "utf8"` (chunks - the last is empty, decoded
+  with `final=True` - each decode's output, then the `getstate()[0] != b""`
+  after each), `"kind": "redecode"` and `"kind": "inc"` (ids, marks keyed by
+  id, each push's output, `pending()` after each push). See the header's
+  `format` line for the exact record shapes; the Rust reader refuses unknown
+  shapes.
+
+## Regenerating
+
+    BASALT/.venv/bin/python -I \
+        crates/flowtilla-engine/tests/data/shaping_la7/gen_detok_corpus.py \
+        --basalt BASALT [--check]
+
+Same determinism and `--check` semantics as `gen_stop_corpus.py`.

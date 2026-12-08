@@ -42,10 +42,12 @@
 //! adapters.
 
 mod budget;
+mod detok;
 mod stops;
 
 pub use budget::{
     answer_budget, answer_reserve, reasoning_budget, request_budget, wrap_up_fits, AnswerRoom, RequestBudget,
     ANSWER_RESERVE_MIN, ANSWER_ROOM_MIN_CAP, WRAP_SOFT_MAX,
 };
+pub use detok::{Detokenizer, ShapeTok, Utf8Inc};
 pub use stops::{cut, finish_stops, StopMatcher};
