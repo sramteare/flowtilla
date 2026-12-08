@@ -33,6 +33,7 @@ mod chat;
 mod control;
 mod gates;
 mod status;
+mod turn;
 mod util;
 
 /// How the `/slots` read gets one replica's per-slot engine rows (rule R5.4:

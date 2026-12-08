@@ -85,9 +85,10 @@ routes = ["security"]
 
 # The handlers. Each reaches the `routes` root implicitly (up-navigation) and the
 # shared helpers `routes::body` and `routes::gates` explicitly. `chat` also
-# reaches `security`. No handler reaches another handler.
+# reaches the shared turn machinery `routes::turn` - which, like `body` and
+# `gates`, is a helper and not a handler. No handler reaches another handler.
 "routes::cards" = ["routes::body", "routes::gates"]
-"routes::chat" = ["routes::body", "routes::gates", "security"]
+"routes::chat" = ["routes::body", "routes::gates", "routes::turn"]
 "routes::control" = ["routes::body", "routes::gates"]
 "routes::status" = ["routes::body", "routes::gates"]
 "routes::util" = ["routes::body", "routes::gates", "security"]
@@ -100,6 +101,15 @@ routes = ["security"]
 # runtime dependency and closes no cycle because `testing` reaches `routes`, not
 # `gates`). It reaches the `routes` root up-navigationally, never a handler.
 "routes::gates" = ["routes::body", "security", "testing"]
+
+# `turn` is the shared turn machinery a generation route drives (task LC2): the
+# join, the grant, the engine call under the lease, the collect and the SSE
+# stream, with the route's frame shapes behind the `Format` it is handed. It
+# reaches `body` for the answers it builds and `security` for the body cap's size
+# text (both helper -> helper), and the `routes` root up-navigationally for the
+# `Shared` handle its helpers take. It reaches no handler and no gates: a route
+# gates its own request before it hands the turn over.
+"routes::turn" = ["routes::body", "security"]
 
 # `security` is the Host/Origin/api-key name sets - a leaf over this table. It
 # reaches no other server module; helpers reach it, it reaches nothing.
