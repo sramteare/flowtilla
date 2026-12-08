@@ -730,6 +730,20 @@ fn alive_as(pid: u32, recorded: (u64, u32)) -> bool {
     state != Some('Z') && parse_identity(&stat) == Some(recorded)
 }
 
+/// The state letter of `pid`'s `/proc/<pid>/stat` line, `None` when the
+/// process is gone or the line has no shape. [`alive_as`] above parses the
+/// same line and rules a zombie out; this answers the question instead, which
+/// is what the snapshot's prune (review F3-1) needs: a zombie is kept, and a
+/// test has to say so before it can claim the keep is the reason.
+fn state_of(pid: u32) -> Option<char> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let close = stat.rfind(')')?;
+    stat[close + 1..]
+        .split_whitespace()
+        .next()
+        .and_then(|word| word.chars().next())
+}
+
 /// Review F1, the setsid worker of the leader's exit: the exit `KILL` goes
 /// to the process GROUP only. A worker that left the group with `setsid`
 /// and sits in the snapshot is not signalled at the leader's exit - it gets
@@ -1034,4 +1048,147 @@ fn a_member_signalled_through_its_pidfd_never_reaches_a_stranger() {
     // The fresh child is ended by the test.
     assert!(fresh.kill().is_ok(), "the fresh child is killed");
     assert!(fresh.wait().is_ok(), "the fresh child is reaped");
+}
+
+/// Review F3-1: the snapshot only ever grew. `merge_tree` added every member a
+/// tree read found and nothing ever left, and since review F3 each member it
+/// holds pins a descriptor (`tree::Member::pidfd`), so the descriptor count
+/// grew with every distinct process the engine ever saw. A JIT burst - `gcc`,
+/// `cc1`, `as`, `ld`, each caught by one 250 ms refresh - is recorded once and
+/// held for the whole life of the handle, and with the default 1024 soft
+/// `RLIMIT_NOFILE` enough residents together exhaust the router's descriptors:
+/// `accept` fails, and a later `pidfd_open` fails and silently falls back to
+/// by-number signalling.
+///
+/// The member here is short-lived: recorded by a refresh while it runs, then it
+/// exits and its leader's `wait` reaps it, so /proc has no entry for it any
+/// more. The next refresh must drop it - dropping the member is what releases
+/// the descriptor.
+#[test]
+fn a_reaped_member_leaves_the_snapshot_on_the_next_refresh() {
+    let dir = scratch_dir("spawn_prune_reaped");
+    let member_file = dir.join("member.pid");
+    // The leader forks a member and waits for it - so the member is REAPED,
+    // not left a zombie - and then holds with a sleep of its own, keeping the
+    // tree readable and the leader's pid unpinned. The three seconds are the
+    // window in which the test records the member while it is still alive.
+    let req = SpawnRequest::new(
+        vec![
+            "sh".to_string(),
+            "-c".to_string(),
+            format!("sleep 3 & echo $! > {}; wait; exec sleep 300", member_file.display()),
+        ],
+        dir.join("logs"),
+        "replica-0",
+    );
+    let mut child = spawn(&req).expect("the forking child spawns");
+    let leader = child.pid();
+    let _leader_guard = KillGuard::new(leader);
+
+    assert!(
+        wait_until(|| member_file.exists(), Duration::from_secs(10)),
+        "the member records its pid"
+    );
+    let member = read_pid(&member_file);
+    // Identity-checked, so a number the kernel recycled after the member was
+    // reaped is never signalled.
+    let _member_guard = KillGuard::new(member);
+
+    // Recorded while it runs.
+    child.refresh_tree();
+    assert!(
+        child.members().iter().any(|m| m.pid == member),
+        "the member is in the snapshot while it runs: {:?}",
+        child.members()
+    );
+
+    // It exits on its own and the leader's `wait` reaps it: /proc has no entry
+    // for it any more, and a reaped number does not come back with the same
+    // start time.
+    assert!(
+        wait_until(|| gone(member), Duration::from_secs(10)),
+        "the member exits and its leader reaps it (pid {member})"
+    );
+
+    // Review F3-1: the next refresh drops it. With no prune the member stays
+    // forever, holding the descriptor pinned to it for the whole life of the
+    // handle.
+    child.refresh_tree();
+    assert!(
+        !child.members().iter().any(|m| m.pid == member),
+        "a member whose process is gone for good must leave the snapshot, or \
+         its descriptor is held for the whole life of the handle (review \
+         F3-1): {:?}",
+        child.members()
+    );
+}
+
+/// Review F3-1's bound: the prune drops what is gone for good, and a zombie is
+/// not. A zombie still pins its process group - the group `KILL` at the
+/// leader's exit reaches it, and where no init reaps them the group `KILL`
+/// leaves the engine's workers exactly as such zombies (review E1) - and a `Z`
+/// leader whose threads still run is still alive and may hold VRAM (review
+/// E3). Dropping either would lose the record the ladder and `Drop` verify
+/// against, and with it the descriptor that names the process and not the
+/// number.
+#[test]
+fn a_zombie_member_is_not_pruned() {
+    let dir = scratch_dir("spawn_prune_zombie");
+    let member_file = dir.join("member.pid");
+    // The leader forks a member and execs into a sleeper WITHOUT waiting for
+    // it: when the member exits, nobody reaps it, and it stays a zombie for as
+    // long as the leader lives.
+    let req = SpawnRequest::new(
+        vec![
+            "sh".to_string(),
+            "-c".to_string(),
+            format!("sleep 1 & echo $! > {}; exec sleep 300", member_file.display()),
+        ],
+        dir.join("logs"),
+        "replica-0",
+    );
+    let mut child = spawn(&req).expect("the forking child spawns");
+    let leader = child.pid();
+    let _leader_guard = KillGuard::new(leader);
+
+    assert!(
+        wait_until(|| member_file.exists(), Duration::from_secs(10)),
+        "the member records its pid"
+    );
+    let member = read_pid(&member_file);
+    let recorded = identity(member).expect("the member has an identity");
+    let _member_guard = KillGuard::new(member);
+
+    // Recorded while it runs...
+    child.refresh_tree();
+    assert!(
+        child.members().iter().any(|m| m.pid == member),
+        "the member is in the snapshot while it runs: {:?}",
+        child.members()
+    );
+
+    // ...then it exits and stays a zombie: its /proc entry is still there, with
+    // the start time recorded here, so the prune has nothing to judge it by.
+    assert!(
+        wait_until(|| state_of(member) == Some('Z'), Duration::from_secs(10)),
+        "the member becomes a zombie nobody reaps (pid {member})"
+    );
+
+    // Review F3-1's bound: refresh after refresh keeps it. `alive_as` answers
+    // false for a zombie - a rung must not wait for a process that holds
+    // nothing - but the member is still the engine's worker, and the snapshot
+    // is the record the group `KILL` and the ladder verify against.
+    child.refresh_tree();
+    child.refresh_tree();
+    assert!(
+        child.members().iter().any(|m| m.pid == member),
+        "a zombie member must not be pruned - it still pins its process group \
+         (review F3-1, with E1 and E3): {:?}",
+        child.members()
+    );
+    assert!(
+        !alive_as(member, recorded),
+        "the member is a zombie, so no rung waits for it - which is exactly \
+         why the prune must not use it as its test"
+    );
 }

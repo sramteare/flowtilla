@@ -560,27 +560,50 @@ impl Supervised {
         self.merge_tree();
     }
 
-    /// Merge a fresh tree read into the snapshot. Members already recorded
-    /// stay: a pid the kernel recycled is a different [`tree::Member`], and
-    /// the old one is what the ladder verifies against.
+    /// Merge a fresh tree read into the snapshot, and drop the members that
+    /// are gone for good (review F3-1).
+    ///
+    /// A member the fresh read did not return stays: a pid the kernel recycled
+    /// is a different [`tree::Member`], and the old one is what the ladder
+    /// verifies against. What does **not** stay is a member whose process is
+    /// gone for good - its `/proc` entry missing, or its number now carrying a
+    /// stranger's start time ([`tree::gone_for_good`]). The snapshot only ever
+    /// grew before, and since review F3 every member it holds pins a
+    /// descriptor: a JIT burst (`gcc`, `cc1`, `as`, `ld` - each caught by one
+    /// 250 ms refresh) would be recorded once and held for the whole life of
+    /// the handle, and with the default 1024 soft `RLIMIT_NOFILE` enough
+    /// residents together exhaust the router's descriptors - `accept` fails,
+    /// and a later `pidfd_open` fails and silently falls back to by-number
+    /// signalling. Dropping the member is what releases the descriptor.
+    ///
+    /// A zombie is kept, and so is a member whose `/proc` read fails for a
+    /// reason other than "no such process": both still pin their process
+    /// group, and a read that merely failed is no evidence of absence.
     ///
     /// Nothing is read once the leader is reaped: its pid is free from that
     /// moment, so `read_members(self.pid)` would read whatever process the
     /// kernel gave that number next, and its tree, with valid start times of
     /// their own - and the ladder and `Drop` would then signal a stranger
     /// (re-check N1). The snapshot taken while the leader was alive (or a
-    /// zombie, whose pid cannot be reused) is the last word on the engine.
+    /// zombie, whose pid cannot be reused) is the last word on the engine, so
+    /// neither the merge nor the prune runs after the reap.
     fn merge_tree(&mut self) {
         if self.reaped.is_some() {
             return;
         }
-        if let Ok(more) = tree::read_members(self.pid) {
-            for member in more {
-                if !self.members.contains(&member) {
-                    self.members.push(member);
-                }
+        // The prune rides on a read that answered: when the tree could not be
+        // read at all, /proc is not in a state any member's absence can be
+        // judged from, and dropping the snapshot would lose the last word on
+        // the engine's workers.
+        let Ok(more) = tree::read_members(self.pid) else {
+            return;
+        };
+        for member in more {
+            if !self.members.contains(&member) {
+                self.members.push(member);
             }
         }
+        self.members.retain(|member| !tree::gone_for_good(member));
     }
 
     /// One rung's signal to the engine, through [`signal::rung`]: the leader

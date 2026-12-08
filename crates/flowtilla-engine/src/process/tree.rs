@@ -23,6 +23,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use rustix::fd::OwnedFd;
+use rustix::io::Errno;
 use rustix::process::{pidfd_open, Pid, PidfdFlags};
 
 /// The children of one process from its `children` file: whitespace-
@@ -251,8 +252,14 @@ pub fn identity(pid: u32) -> Option<(u64, u32)> {
 /// One process's `/proc/<pid>/stat` line, `None` when the process is gone or
 /// the file cannot be read.
 fn read_stat(pid: u32) -> Option<String> {
-    let stat = Path::new("/proc").join(pid.to_string()).join("stat");
-    fs::read_to_string(stat).ok()
+    read_stat_result(pid).ok()
+}
+
+/// One process's `/proc/<pid>/stat` line as an io result: [`read_stat`] is
+/// this with the error thrown away, and the snapshot's prune (review F3-1)
+/// needs the difference between "no such process" and "the read failed".
+fn read_stat_result(pid: u32) -> io::Result<String> {
+    fs::read_to_string(Path::new("/proc").join(pid.to_string()).join("stat"))
 }
 
 /// A descriptor pinned to one process: `pidfd_open` (review R3, F3). The
@@ -269,6 +276,15 @@ pub(crate) fn open_pidfd(pid: u32) -> io::Result<OwnedFd> {
     pidfd_open(target, PidfdFlags::empty()).map_err(Into::into)
 }
 
+/// True when `error` is `pidfd_open`'s ESRCH: the process is already gone
+/// (review F3-2). `std` maps ESRCH to `ErrorKind::Uncategorized` - the same
+/// flattening [`signal`](crate::process::signal) documents for `kill(2)` -
+/// so the errno is read off the raw value and compared with rustix's own
+/// name for it, not with a kind.
+fn is_no_such_process(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(Errno::SRCH.raw_os_error())
+}
+
 /// Record `pid` - seen with `(starttime, pgid)` - as a [`Member`] pinned to
 /// a pidfd (review F3): the descriptor names the process and not the number,
 /// so the rung's signal cannot reach a stranger wearing the number. The stat
@@ -277,6 +293,13 @@ pub(crate) fn open_pidfd(pid: u32) -> io::Result<OwnedFd> {
 /// reads is dropped, not recorded. A kernel that gives no descriptor
 /// (`pidfd_open` unsupported or refused) records the member with `None` -
 /// the old by-number path.
+///
+/// Review F3-2: a pin refused with ESRCH is not "the kernel gave no
+/// descriptor" but "the process is already gone", and it is not recorded at
+/// all. Recording it would put a dead pid in the snapshot and hold a
+/// descriptor for nothing; the other refusals keep the `None` pin, because
+/// there the process may be very much alive and only the descriptor is
+/// missing.
 pub(crate) fn record_member(pid: u32, starttime: u64, group: u32) -> Option<Member> {
     let pidfd = match open_pidfd(pid) {
         Ok(fd) => match parse_identity(&read_stat(pid)?) {
@@ -284,6 +307,9 @@ pub(crate) fn record_member(pid: u32, starttime: u64, group: u32) -> Option<Memb
             // Gone or a stranger between the two reads: dropped.
             _ => return None,
         },
+        // Review F3-2: already gone - nothing to record.
+        Err(e) if is_no_such_process(&e) => return None,
+        // Any other refusal: the old by-number path.
         Err(_) => None,
     };
     Some(Member {
@@ -292,6 +318,41 @@ pub(crate) fn record_member(pid: u32, starttime: u64, group: u32) -> Option<Memb
         pgid: group,
         pidfd,
     })
+}
+
+/// True when the member is gone for good and may leave the snapshot (review
+/// F3-1): its `/proc` entry is missing - the process was reaped, and a reaped
+/// pid never comes back with the same start time - or the number now names a
+/// stranger, a start time the snapshot did not record.
+///
+/// A zombie is **not** gone for good, and keeping it is the point: a zombie
+/// still pins its process group, and where no init reaps them the group `KILL`
+/// at the leader's exit leaves the engine's workers exactly as such zombies
+/// (review E1). A `Z` leader whose threads still run is still alive and may
+/// hold VRAM (review E3). Both keep their `/proc` entry and their start time,
+/// so both answer `false` here - unlike [`Member::still_there`], which answers
+/// `false` for them because a rung must not wait for a process that holds
+/// nothing.
+///
+/// A `/proc` read that fails for a reason other than "no such process" is a
+/// transient error and keeps the member: dropping on a read that merely
+/// failed would end the record of a process that is very much there, and with
+/// it the descriptor pinned to it.
+#[must_use]
+pub(crate) fn gone_for_good(member: &Member) -> bool {
+    match read_stat_result(member.pid) {
+        // The entry is gone: reaped, and its number will not come back with
+        // the start time recorded here.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+        // A read that failed for any other reason proves nothing: keep.
+        Err(_) => false,
+        Ok(stat) => match parse_identity(&stat) {
+            // The number now names a stranger: not this member.
+            Some((now, _)) => now != member.starttime,
+            // A line without the shape proves nothing: keep.
+            None => false,
+        },
+    }
 }
 
 /// The pid tree of `root` with each member's identity: `root` first, then
