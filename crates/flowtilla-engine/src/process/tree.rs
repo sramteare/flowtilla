@@ -68,6 +68,28 @@ pub fn parse_identity(text: &str) -> Option<(u64, u32)> {
     Some((starttime, pgid))
 }
 
+/// The state letter of a `/proc/<pid>/stat` line: the field right after the
+/// comm, which the last `)` anchors (`man 5 proc`). Lives here, next to the
+/// other readers of the same line, so the tree's liveness reading and the
+/// spawn's group scan read it the one way (review E1).
+#[must_use]
+pub(crate) fn stat_state(stat: &str) -> Option<char> {
+    let close = stat.rfind(')')?;
+    stat[close + 1..].split_whitespace().next()?.chars().next()
+}
+
+/// True when the process a `/proc/<pid>/stat` line describes is still alive:
+/// the line has the shape and its state is not `Z`. A zombie has already
+/// exited - it holds no VRAM and answers no signal - so it is no member the
+/// supervisor is still waiting for, and where no init reaps them (a container
+/// without one), the group `KILL` at the leader's exit
+/// ([`Supervised::reap`](crate::process::spawn::Supervised::reap)) leaves the
+/// engine's workers exactly as such zombies (review E1).
+#[must_use]
+pub(crate) fn alive_in(stat: &str) -> bool {
+    stat_state(stat).is_some_and(|state| state != 'Z')
+}
+
 /// One process of the pid tree as the supervisor saw it: the pid, the start
 /// time that proves the pid is still this process, and the process group it
 /// was in.
@@ -90,11 +112,20 @@ pub struct Member {
 
 impl Member {
     /// True while `pid` still names the process this member recorded: the
-    /// start time matches. A pid the kernel handed to a stranger answers
-    /// `false`, and no signal goes to it (review R3).
+    /// start time matches AND the process is not a zombie. A pid the kernel
+    /// handed to a stranger answers `false`, and no signal goes to it
+    /// (review R3). A zombie answers `false` too (review E1): it has already
+    /// exited and holds nothing - and where no init reaps them, the group
+    /// `KILL` at the leader's exit leaves the engine's workers as zombies
+    /// whose start time still matches, so a reading on the start time alone
+    /// would hold the stop ladder for its whole TERM and KILL bounds and
+    /// answer `Stuck` for an engine that is gone.
     #[must_use]
     pub fn still_there(&self) -> bool {
-        identity(self.pid).is_some_and(|(starttime, _)| starttime == self.starttime)
+        let Some(stat) = read_stat(self.pid) else {
+            return false;
+        };
+        parse_identity(&stat).is_some_and(|(starttime, _)| starttime == self.starttime) && alive_in(&stat)
     }
 
     /// True while `pid` still names the process this member recorded *and*
@@ -111,8 +142,14 @@ impl Member {
 /// process is gone or its line does not have the shape.
 #[must_use]
 pub fn identity(pid: u32) -> Option<(u64, u32)> {
+    parse_identity(&read_stat(pid)?)
+}
+
+/// One process's `/proc/<pid>/stat` line, `None` when the process is gone or
+/// the file cannot be read.
+fn read_stat(pid: u32) -> Option<String> {
     let stat = Path::new("/proc").join(pid.to_string()).join("stat");
-    parse_identity(&fs::read_to_string(stat).ok()?)
+    fs::read_to_string(stat).ok()
 }
 
 /// The pid tree of `root` with each member's identity: `root` first, then
@@ -247,4 +284,98 @@ fn ppid_map() -> io::Result<BTreeMap<u32, Vec<u32>>> {
         kids.sort_unstable();
     }
     Ok(map)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    /// A recorded `/proc/<pid>/stat` line in state `Z`: the zombie the group
+    /// `KILL` at the leader's exit leaves behind where no init reaps it. The
+    /// start time is the one the snapshot recorded, and it is still there -
+    /// only the state tells the zombie from a live member.
+    const ZOMBIE_STAT: &str = "4242 (com with ) parens) Z 1 4242 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 987654";
+
+    /// The same process one state earlier, alive: the same line with `S`.
+    const LIVE_STAT: &str = "4242 (com with ) parens) S 1 4242 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 987654";
+
+    /// Review E1, the pure helper: a zombie stat line is not alive. The start
+    /// time the old reading compared still matches on it - which is what made
+    /// the zombie count as a member still there - and the state is the only
+    /// thing that separates the two lines.
+    #[test]
+    fn a_zombie_stat_line_is_not_alive() {
+        assert_eq!(stat_state(ZOMBIE_STAT), Some('Z'));
+        assert_eq!(stat_state(LIVE_STAT), Some('S'));
+        assert!(alive_in(LIVE_STAT), "a running process is there");
+        assert!(!alive_in(ZOMBIE_STAT), "a zombie holds nothing, so it is not there");
+        // The start-time half of the reading still matches on the zombie's
+        // line: the state is the only thing that separates the two.
+        let Some(recorded) = parse_identity(ZOMBIE_STAT) else {
+            panic!("the recorded line has the stat shape");
+        };
+        assert_eq!(recorded, (987_654, 4242));
+        // A line without the shape describes nothing verifiable: not alive.
+        assert!(!alive_in("no parens here 1 2"));
+    }
+
+    /// Review E1 end to end: [`Member::still_there`] answers `false` for a
+    /// real zombie - the group `KILL` at the leader's exit leaves its workers
+    /// as zombies where no init reaps them, and the stop ladder must not wait
+    /// its TERM and KILL bounds for them. The zombie's start time still
+    /// matches - the reading's premise - and [`Member::still_in`] keeps
+    /// answering `true`: the zombie still pins its pgid, so group signalling
+    /// may keep counting it.
+    #[test]
+    fn still_there_is_false_for_a_real_zombie_and_still_in_pins_the_group() {
+        let mut child = match Command::new("sh").arg("-c").arg("exit 0").spawn() {
+            Ok(child) => child,
+            Err(e) => panic!("the child spawns: {e}"),
+        };
+        let pid = child.id();
+        // The child exits at once and only this process can reap it, so it
+        // waits as a zombie: poll /proc until its stat line says `Z`.
+        let until = Instant::now() + Duration::from_secs(10);
+        let stat = loop {
+            let line = match fs::read_to_string(format!("/proc/{pid}/stat")) {
+                Ok(line) => line,
+                Err(e) => panic!("the zombie has a stat line: {e}"),
+            };
+            if stat_state(&line) == Some('Z') {
+                break line;
+            }
+            assert!(Instant::now() < until, "the child became a zombie within 10 s");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let Some((starttime, group)) = parse_identity(&stat) else {
+            panic!("the zombie's stat line has the shape");
+        };
+        // The reading's premise: the start time the snapshot recorded still
+        // matches the zombie's, so a start-time-only reading counted it.
+        let Some((now_start, now_group)) = identity(pid) else {
+            panic!("the zombie still has an identity");
+        };
+        assert_eq!(now_start, starttime, "the zombie's start time still matches");
+        assert_eq!(now_group, group);
+        let member = Member {
+            pid,
+            starttime,
+            pgid: group,
+        };
+        assert!(
+            !member.still_there(),
+            "a zombie is no member still there: the ladder would wait its bounds \
+             and answer Stuck for an engine that is gone (review E1)"
+        );
+        assert!(
+            member.still_in(group),
+            "the zombie still pins its pgid, so group signalling may keep counting it"
+        );
+        match child.wait() {
+            Ok(_) => {}
+            Err(e) => panic!("the zombie reaps: {e}"),
+        }
+    }
 }

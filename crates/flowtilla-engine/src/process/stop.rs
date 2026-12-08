@@ -279,7 +279,12 @@ fn outcome(leader: Option<ExitStatus>, by_kill: bool) -> StopOutcome {
 
 /// True when the engine is gone: its leader has been reaped and no member of
 /// the snapshot - verified by the start time recorded for it, so a pid the
-/// kernel recycled does not count (review R3) - is still running.
+/// kernel recycled does not count (review R3) - is still running. A zombie
+/// member does not count either (review E1): it has already exited and holds
+/// nothing, and where no init reaps them, the group `KILL` at the leader's
+/// exit leaves the engine's workers exactly as such zombies - counting them
+/// would hold the ladder for its whole TERM and KILL bounds and answer
+/// `Stuck` for an engine that is gone.
 ///
 /// The group is not asked here. Its id is the leader's pid, and once the
 /// leader is reaped that number may belong to a stranger's group; the
