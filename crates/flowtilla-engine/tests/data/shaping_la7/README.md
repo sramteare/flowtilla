@@ -75,3 +75,47 @@ re-implementation; never hand-edit, regenerate.
         --basalt BASALT [--check]
 
 Same determinism and `--check` semantics as `gen_stop_corpus.py`.
+
+# Close-plan golden corpus for `flowtilla-engine`'s `shaping::close`
+
+Expected values for the Rust close-plan tests (`shaping/close.rs`: the
+close-plan block of `Service.run` in BASALT `serve/service.py` S2161-2222 -
+what the server writes when a thinking pass ends). Same rules as above:
+every value comes from the real Python, never from a re-implementation;
+never hand-edit, regenerate.
+
+## Files
+
+- `gen_close_corpus.py` - the generator. The block is inline in `Service.run`
+  and cannot be imported, so `close_plan` in the generator runs it copied
+  from S2161-2222 AS IS (its four `break`s return the recorded outcome; the
+  function's docstring names the lines), against the REAL
+  `serve.util.text.ByteTokenizer` and the REAL dialect objects
+  `serve.models.qwen.Qwen`, `serve.models.qwen4.Qwen4` and
+  `serve.models.inkling2.Inkling2` (the last for `thinks_in_blocks=True`). A
+  deterministic grid, no RNG: every branch; `looped`/`asked` for the wrap;
+  force none/a call text; `max_new - n` in {0, 1, 2, 5, 40, 500};
+  `wrap_up_fits` true/false; tails for the call open (`""`, `"x"`, `"x\n"`,
+  `"x\n\n\n"`, `"é\n"`, `"\n\nx"`: trailing newlines, none at the tail, a
+  multi-byte char before them) and quoted markers (the special `<|im_end|>`,
+  which must stay text under `parse_special=False`, and `"é"`). A call_open
+  never records force none: S2216-2218 read the forced text as a string, so
+  Python raises `TypeError` without one. The header records each dialect's
+  five texts, so the Rust test needs no dialect table.
+- `close_corpus.jsonl` - line 1 is `{"header": {...}}` (the BASALT commit,
+  the command, the sources, the dialect texts, the case count, the outcome
+  counts and the `format` text), then one case per line: the dialect, the
+  branch (`ended_thinking` / `wrap` / `resumed` / `quoted` / `call_open`)
+  with the branch's fields, the forced text, `max_new`/`n`, `wrap_up_fits`
+  and the outcome (`write` with `extra`/`close_n`/`closed_early`, `stop` or
+  `length`). See the header's `format` line for the exact record shapes; the
+  Rust reader refuses unknown shapes.
+
+## Regenerating
+
+    BASALT/.venv/bin/python -I \
+        crates/flowtilla-engine/tests/data/shaping_la7/gen_close_corpus.py \
+        --basalt BASALT [--check]
+
+Same determinism (a fixed grid) and `--check` semantics as
+`gen_stop_corpus.py`.

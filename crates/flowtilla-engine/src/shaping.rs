@@ -42,6 +42,7 @@
 //! adapters.
 
 mod budget;
+mod close;
 mod detok;
 mod stops;
 
@@ -49,5 +50,6 @@ pub use budget::{
     answer_budget, answer_reserve, reasoning_budget, request_budget, wrap_up_fits, AnswerRoom, RequestBudget,
     ANSWER_RESERVE_MIN, ANSWER_ROOM_MIN_CAP, WRAP_SOFT_MAX,
 };
+pub use close::{plan_close, CloseOutcome, DialectTexts, PassEnd, ShapeEncode};
 pub use detok::{Detokenizer, ShapeTok, Utf8Inc};
 pub use stops::{cut, finish_stops, StopMatcher};
