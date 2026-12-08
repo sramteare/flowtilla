@@ -27,7 +27,9 @@ FORMAT_TEXT = (
     "line 1 is {\"header\": {...}}; then one session per line. A session is {\"name\": str, "
     "\"inputs\": {...}, \"passes\": [...], \"events\": [...], \"done\": {...}}. "
     "\"inputs\": {\"prompt\": [ids], \"thinking\": bool, \"max_new\": int, \"sampling\": object, "
-    "\"tools\": [...], \"force\": null | str}. A pass is {\"cap_asked\": int, \"prompt\": [ids], "
+    "\"tools\": [...], \"force\": null | str, \"svc\": object}. \"svc\" is the Service attributes set on the "
+    "Service right after it is constructed (attr name to value); {} when none. A pass is "
+    "{\"cap_asked\": int, \"prompt\": [ids], "
     "\"yielded\": [ids], \"drained\": bool, \"settled\": null | [int, int], "
     "\"soft_seen_after\": null | int, \"heartbeats\": int, \"held\": int}: the ids the engine was "
     "given, what it yielded in order, whether its generator ran to the end (drained false = closed "
@@ -445,6 +447,150 @@ def thinking_text(sess):
     return said[:-1] if said.endswith("\n") else said
 
 
+def scen_prefix_not_stop(ctx):
+    """test_server.py L587 test_a_prefix_that_is_not_a_stop_is_sent: "ENDX" begins like "END" but is not a stop."""
+    tok = ctx["tok"]
+    script = ids_of(tok, "</think>\n\n" + STOPS_ANSWER) + ids_of(tok, IM_END)
+    eng = ctx["Hard"](tok, [script])
+    return dict(engine=eng, kwargs={"enable_thinking": True}, max_new=400,
+                sampling={"stop": ["ENDX", "gammaZ"]})
+
+
+def check_prefix_not_stop(ctx, sess):
+    """test_server.py L592-595: the whole ANSWER is sent, finish "stop", no stop_sequence."""
+    got = []
+    if text_of(sess["events"], "content") != STOPS_ANSWER:
+        got.append("content=%r" % text_of(sess["events"], "content"))
+    if finish_of(sess["done"]) != "stop":
+        got.append("finish=%r" % finish_of(sess["done"]))
+    if sess["done"].get("stop_sequence") is not None:
+        got.append("stop_sequence=%r" % sess["done"].get("stop_sequence"))
+    return got
+
+
+def scen_parser_finish_stop(ctx):
+    """test_server.py L624: trailing newlines held by the parser; max_tokens cuts after them, stop ["\\n\\n"]."""
+    tok = ctx["tok"]
+    script = ids_of(tok, "abc\n\nxyz") + ids_of(tok, IM_END)
+    eng = ctx["Hard"](tok, [script])
+    return dict(engine=eng, kwargs={"enable_thinking": False}, max_new=5, sampling={"stop": ["\n\n"]})
+
+
+def check_parser_finish_stop(ctx, sess):
+    """test_server.py L646-647: finish "stop" (not "length"), the content is "abc"."""
+    got = []
+    if text_of(sess["events"], "content") != "abc":
+        got.append("content=%r" % text_of(sess["events"], "content"))
+    if finish_of(sess["done"]) != "stop":
+        got.append("finish=%r" % finish_of(sess["done"]))
+    return got
+
+
+SHORT_RUN_THOUGHT = "Let me see. " + "0" * 255 + "1" + "0" * 255       # test_server.py L3240
+SHORT_RUN_ANSWER = "0" * 600                                            # test_server.py L3241
+
+
+def scen_short_run_stays(ctx):
+    """test_server.py L3239: no run of one token reaches the 256 safeguard, so the thinking and the answer stay."""
+    tok = ctx["tok"]
+    script = ids_of(tok, SHORT_RUN_THOUGHT + "</think>\n\n" + SHORT_RUN_ANSWER) + ids_of(tok, IM_END)
+    eng = ctx["Hard"](tok, [script])
+    return dict(engine=eng, kwargs={"enable_thinking": True}, max_new=2000, sampling={})
+
+
+def check_short_run_stays(ctx, sess):
+    """test_server.py L3245-3246: reasoning the THOUGHT, content 600 zeros, and one pass (one prompt)."""
+    got = []
+    if text_of(sess["events"], "reasoning") != SHORT_RUN_THOUGHT:
+        got.append("reasoning=%r" % text_of(sess["events"], "reasoning"))
+    if text_of(sess["events"], "content") != SHORT_RUN_ANSWER:
+        got.append("content=%r" % text_of(sess["events"], "content"))
+    if len(sess["passes"]) != 1:
+        got.append("passes=%d" % len(sess["passes"]))
+    return got
+
+
+def scen_loop_off(ctx):
+    """test_server.py L3248: thinking_loop_tokens 0 turns the safeguard off, so a 400-run of one token stays."""
+    tok = ctx["tok"]
+    script = ids_of(tok, LOOPED + "</think>\n\n" + TE_ANSWER) + ids_of(tok, IM_END)
+    eng = ctx["Hard"](tok, [script])
+    return dict(engine=eng, kwargs={"enable_thinking": True}, max_new=2000, sampling={},
+                svc={"thinking_loop_tokens": 0})
+
+
+def check_loop_off(ctx, sess):
+    """test_server.py L3252-3253: reasoning the whole THOUGHT, and one pass (one prompt)."""
+    got = []
+    if text_of(sess["events"], "reasoning") != LOOPED:
+        got.append("reasoning=%r" % text_of(sess["events"], "reasoning"))
+    if len(sess["passes"]) != 1:
+        got.append("passes=%d" % len(sess["passes"]))
+    return got
+
+
+def scen_loop_fill_cap_length(ctx):
+    """test_server.py L3256: answer_room 0 and a cap the looped thinking fills - no room left, finish stays length."""
+    tok = ctx["tok"]
+    script = ids_of(tok, "0" * 400 + "</think>\n\n" + TE_ANSWER) + ids_of(tok, IM_END)
+    eng = ctx["Hard"](tok, [script])
+    return dict(engine=eng, kwargs={"enable_thinking": True}, max_new=260, sampling={},
+                svc={"answer_room": 0})
+
+
+def check_loop_fill_cap_length(ctx, sess):
+    """test_server.py L3261: finish_reason stays "length"."""
+    got = []
+    if finish_of(sess["done"]) != "length":
+        got.append("finish=%r" % finish_of(sess["done"]))
+    return got
+
+
+def scen_answer_stop_after_wrapup(ctx):
+    """test_server.py L3277: after the thinking budget the continuation is cut at a stop string too."""
+    tok = ctx["tok"]
+    p0 = ids_of(tok, TE_THOUGHT + "</think>\n\n" + TE_ANSWER) + ids_of(tok, IM_END)
+    p1 = ids_of(tok, TE_ANSWER) + ids_of(tok, IM_END)
+    eng = ctx["Hard"](tok, [p0, p1])
+    return dict(engine=eng, kwargs={"enable_thinking": True}, max_new=600,
+                sampling={"reasoning_budget_tokens": 20, "stop": ["answer is"]})
+
+
+def check_answer_stop_after_wrapup(ctx, sess):
+    """test_server.py L3281: the content is "The " and finish_reason "stop"."""
+    got = []
+    if text_of(sess["events"], "content") != "The ":
+        got.append("content=%r" % text_of(sess["events"], "content"))
+    if finish_of(sess["done"]) != "stop":
+        got.append("finish=%r" % finish_of(sess["done"]))
+    return got
+
+
+def scen_answer_room_wraps(ctx):
+    """test_server.py L3284: thinking with no budget, cap 1024: answer room keeps 512, the thinking wraps at 512."""
+    tok = ctx["tok"]
+    thought = TE_THOUGHT * 4
+    p0 = ids_of(tok, thought + "</think>\n\n" + TE_ANSWER) + ids_of(tok, IM_END)
+    p1 = ids_of(tok, TE_ANSWER) + ids_of(tok, IM_END)
+    eng = ctx["Hard"](tok, [p0, p1])
+    return dict(engine=eng, kwargs={"enable_thinking": True}, max_new=1024, sampling={})
+
+
+def check_answer_room_wraps(ctx, sess):
+    """test_server.py L3290-3292: reasoning THOUGHT[:512 - wrap_cost] + wrap-up, the ANSWER, finish "stop"."""
+    thought = TE_THOUGHT * 4
+    wrap = REASONING_WRAP_UP.split("</think>")[0]
+    got = []
+    if text_of(sess["events"], "reasoning") != thought[:512 - ctx["svc"].wrap_up_cost()] + wrap:
+        got.append("reasoning=%r (len %d)" % (text_of(sess["events"], "reasoning")[:40],
+                                              len(text_of(sess["events"], "reasoning"))))
+    if text_of(sess["events"], "content") != TE_ANSWER:
+        got.append("content=%r" % text_of(sess["events"], "content"))
+    if finish_of(sess["done"]) != "stop":
+        got.append("finish=%r" % finish_of(sess["done"]))
+    return got
+
+
 SCENARIOS = [
     ("test_server.py:558 test_cut_at_the_stop_string", scen_cut, check_cut),
     ("test_server.py:574 test_the_first_of_several", scen_first_of_several, check_first_of_several),
@@ -455,6 +601,18 @@ SCENARIOS = [
     ("test_server.py:3264 test_a_turn_ended_while_thinking_is_closed_and_answered", scen_turn_ended,
      check_turn_ended),
     ("test_budget_wrap.py:113 test_the_first_pass_stops_on_the_budget_token", scen_soft_window, check_soft_window),
+    ("test_server.py:587 test_a_prefix_that_is_not_a_stop_is_sent", scen_prefix_not_stop, check_prefix_not_stop),
+    ("test_server.py:624 test_stop_sequence_hit_during_parser_finish_updates_finish_reason",
+     scen_parser_finish_stop, check_parser_finish_stop),
+    ("test_server.py:3239 test_a_shorter_run_in_the_thinking_and_any_run_in_the_answer_stay",
+     scen_short_run_stays, check_short_run_stays),
+    ("test_server.py:3248 test_the_loop_safeguard_can_be_turned_off", scen_loop_off, check_loop_off),
+    ("test_server.py:3256 test_a_looped_thinking_that_fills_the_cap_is_length",
+     scen_loop_fill_cap_length, check_loop_fill_cap_length),
+    ("test_server.py:3277 test_a_stop_string_is_found_in_the_answer_after_the_wrap_up",
+     scen_answer_stop_after_wrapup, check_answer_stop_after_wrapup),
+    ("test_server.py:3284 test_answer_room_wraps_up_long_thinking_without_a_budget",
+     scen_answer_room_wraps, check_answer_room_wraps),
 ]
 
 
@@ -465,6 +623,9 @@ def build_session(ctx, name, scen):
     kw = scen(ctx)
     engine = kw["engine"]
     svc = Service(engine, ctx["tok"], ctx["tmpl"])
+    svc_attrs = kw.get("svc", {})
+    for attr, value in svc_attrs.items():
+        setattr(svc, attr, value)
     ctx["svc"] = svc
     ids, thinking, max_new = svc.prepare([{"role": "user", "content": "two plus two?"}], kw.get("tools", []),
                                          kw["kwargs"], max_new=kw["max_new"], force=kw.get("force"))
@@ -475,7 +636,8 @@ def build_session(ctx, name, scen):
     prompt = list(ids.ids()) if not isinstance(ids, list) else list(ids)
     return {"name": name,
             "inputs": {"prompt": prompt, "thinking": bool(thinking), "max_new": max_new,
-                       "sampling": kw["sampling"], "tools": kw.get("tools", []), "force": kw.get("force")},
+                       "sampling": kw["sampling"], "tools": kw.get("tools", []), "force": kw.get("force"),
+                       "svc": svc_attrs},
             "passes": engine.passes, "events": events, "done": done}
 
 

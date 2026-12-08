@@ -152,14 +152,26 @@ re-implementation; never hand-edit, regenerate.
   yielded item is tagged with the pass and the index of the last engine token
   delivered before it, with `extras` for text the server wrote between passes
   and `finish` after the last pass. The `done` dict keeps everything but its
-  `timings`; a tool call's id (random uuid) is left out.
+  `timings`; a tool call's id (random uuid) is left out. A scenario may also
+  return `svc={attr: value}`: `build_session` sets those attributes on the
+  `Service` right after constructing it (some tests change `thinking_loop_tokens`
+  or `answer_room` before posting) and records them as `inputs.svc` (an object;
+  `{}` when none, so every session carries the key).
   Run 7a covers 8 scenarios, each named after the Python test and line it
   mirrors (the stop cut and the first of several from `serve/tests/test_server.py`
   L558 and L574, the budget's off-by-default / wrap / capped pass / loop guard /
   turn-ended-while-thinking from L3154, L3194, L3209, L3225 and L3264, and the
   soft stop with a window from `serve/tests/test_budget_wrap.py` L113). Each
   prints `CONFIRMED <test>` or `MISMATCH <test>: <what>` against the values
-  that test asserts. The remaining scenarios come in run 7b.
+  that test asserts. Run 7b adds 7 more: the not-a-stop prefix and the stop hit
+  during the parser's finish (L587, L624), the short run that stays, the loop
+  safeguard turned off, the looped thinking that fills the cap, the stop found
+  in the answer after the wrap-up, and answer room wrapping long thinking without
+  a budget (L3239, L3248, L3256, L3277 and L3284). One candidate,
+  `test_a_thinking_shorter_than_the_budget_answers_as_one_reply` (L3216), is left
+  out: its Python `ThinkingEngine` re-derives each pass from the prompt to finish
+  the `</think>` across the pass boundary, which a fixed per-pass script cannot
+  reproduce without a wrap-up.
 - `shaper_corpus.jsonl` - line 1 is `{"header": {...}}` (the BASALT commit, the
   command, the sources, the session count and the `format` text), then one
   session per line. See the header's `format` line for the exact record shapes;
