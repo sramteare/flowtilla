@@ -628,3 +628,13 @@ why = "LA7's tests: Service.py generation logic against the Python"
 glob = "crates/flowtilla-engine/tests/data/shaping_la7/**"
 owner = "LA7"
 why = "LA7's Python-recorded corpus (answer room, StopMatcher, Service.run sessions) and plants"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_session_la3*.rs"
+owner = "LA3"
+why = "LA3's tests: SessionCore invariants, property test, transcript replay"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/basalt_session_la3/**"
+owner = "LA3"
+why = "LA3's recorded concurrent transcripts (BYIELD/BWAIT/go-solo) and their generator"
