@@ -52,7 +52,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use rustix::fd::OwnedFd;
-use rustix::process::Signal;
+use rustix::process::{waitid, Pid, Signal, WaitId, WaitIdOptions};
 
 use crate::process::tree;
 use crate::process::{deadline, logs, signal};
@@ -370,6 +370,7 @@ pub fn spawn(req: &SpawnRequest) -> io::Result<Supervised> {
         log_path,
         warnings,
         reaped: None,
+        group_killed_on_exit: false,
         leader,
         members,
         observed: None,
@@ -455,6 +456,10 @@ pub struct Supervised {
     log_path: PathBuf,
     warnings: Vec<String>,
     reaped: Option<ExitStatus>,
+    /// Set by [`Supervised::reap`] when the `KILL` it rung at the leader's
+    /// exit reached a process other than the leader: the group outlived it,
+    /// so the stop ladder answers [`Killed`](crate::process::stop::StopOutcome::Killed).
+    group_killed_on_exit: bool,
     /// The descriptor pinned to the leader at spawn, when the kernel gave one
     /// (review R3).
     leader: Option<OwnedFd>,
@@ -506,6 +511,17 @@ impl Supervised {
     #[must_use]
     pub fn members(&self) -> &[tree::Member] {
         &self.members
+    }
+
+    /// True when the `KILL` [`Supervised::reap`] rang at the leader's exit
+    /// reached its process group: a member other than the leader was still
+    /// in it and was ended with the leader, so the stop ladder answers
+    /// [`Killed`](crate::process::stop::StopOutcome::Killed) - the TERM
+    /// grace belonged to the leader, and what outlived it was orphans the
+    /// group `KILL` ended (review LB4, decision A).
+    #[must_use]
+    pub fn group_killed_on_exit(&self) -> bool {
+        self.group_killed_on_exit
     }
 
     /// Read the pid tree into the snapshot now, however recently it was read:
@@ -578,6 +594,36 @@ impl Supervised {
     /// read again, and the workers the ladder and `Drop` signal are the ones
     /// in this snapshot.
     ///
+    /// A leader found dead gets its whole process group `KILL`ed **before**
+    /// the reap: a `waitid` with `EXITED | NOWAIT | NOHANG` reports the exit
+    /// without reaping it, so the zombie leader still pins the pid - and
+    /// with it the group id - and `rung(KILL)` at that moment reaches only
+    /// our group, exactly as while the leader runs. This is wanted because a
+    /// forked worker outliving its leader is an orphan holding the VRAM, and
+    /// because the kernel reparents a dead leader's children at its exit, not
+    /// at its reap: a worker forked after the last tree read is in no
+    /// snapshot and no later read could find it - only the group signal
+    /// reaches it. Before that `KILL` the poll records whether a process
+    /// other than the leader was still in the group
+    /// ([`Supervised::group_killed_on_exit`]), so the stop ladder answers
+    /// `Killed` for an engine whose group outlived its leader. The refusals
+    /// are ignored as `Drop` ignores them; the callers (the stop ladder, the
+    /// `openai_child` owner thread, the liveness poll) all get this through
+    /// the same poll - `Drop` ends the group itself and waits with a plain
+    /// `try_wait`. `try_wait` runs only on the two answers that may reap:
+    /// after the `KILL` when the `waitid` reported the exit, and as the plain
+    /// `try_wait` fallback when the `waitid` fails. When the `waitid` answers
+    /// that the leader still runs, the poll answers `None` **without**
+    /// `try_wait`: a leader that dies between the two syscalls would be
+    /// reaped with no `KILL` at all, and the next poll does the `KILL` before
+    /// it reaps.
+    ///
+    /// What still escapes this `KILL`: a worker that called `setsid`, or
+    /// double-forked, out of the leader's group **after** the last tree read
+    /// belongs to a group the signal never reaches and is held by no snapshot,
+    /// so nothing here ends it - the follow-up is `docs/followups.md`
+    /// (R5: a subreaper or a cgroup per replica).
+    ///
     /// # Errors
     /// The waitpid the poll performs fails.
     pub fn reap(&mut self) -> io::Result<Option<ExitStatus>> {
@@ -585,6 +631,35 @@ impl Supervised {
             return Ok(Some(status));
         }
         self.observe();
+        // Has the leader exited without being reaped? `NOWAIT` leaves the
+        // zombie in place so its pid keeps pinning the group id, `NOHANG`
+        // keeps the poll non-blocking.
+        let waitid = i32::try_from(self.pid).ok().and_then(Pid::from_raw).map(|target| {
+            let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
+            waitid(WaitId::Pid(target), options)
+        });
+        match waitid {
+            // Still running: answer `None` without `try_wait`, so a leader
+            // dying right after this syscall cannot slip through the reap
+            // un-KILLed. The next poll finds the zombie and does KILL-first.
+            Some(Ok(None)) => return Ok(None),
+            Some(Ok(Some(_))) => {
+                // The group still holds someone other than the leader: the
+                // KILL below ends it with the leader, and the ladder must
+                // answer Killed, not Exited (decision A: the TERM grace
+                // belonged to the leader). The scan runs only here, on the
+                // exit path, never while the leader runs.
+                if group_holds_members(self.pid) {
+                    self.group_killed_on_exit = true;
+                }
+                // `reaped` is still None, so `rung` treats the group as ours:
+                // the zombie pins the pgid and the KILL reaches only our group.
+                let _ = self.rung(Signal::KILL);
+            }
+            // A failed `waitid` (or a pid the kernel gave us that no `Pid`
+            // can hold) falls back to the plain `try_wait` the poll was.
+            Some(Err(_)) | None => {}
+        }
         let status = self.child.try_wait()?;
         self.reaped = status;
         Ok(status)
@@ -681,6 +756,46 @@ impl Drop for Supervised {
             std::thread::sleep(WAIT_POLL);
         }
     }
+}
+
+/// True while a live process other than `pid` still has `pid` as its process
+/// group id: the scan [`Supervised::reap`] runs once on the leader's exit
+/// path, before its group `KILL`. Only the leader's own group answers true:
+/// a group id the zombie still pins cannot be entered by a stranger (a new
+/// leader cannot be made in a group whose leader has exited), so whoever is
+/// in it is a member of this engine. A zombie is skipped: it holds no VRAM
+/// and a `KILL` cannot reach it any more, so it is not a member the exit
+/// `KILL` ended.
+fn group_holds_members(pid: u32) -> bool {
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let entry_pid = entry.file_name().to_string_lossy().parse::<u32>();
+        let Ok(entry_pid) = entry_pid else {
+            continue;
+        };
+        if entry_pid == pid {
+            continue;
+        }
+        let Ok(stat) = fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        if stat_state(&stat) == Some('Z') {
+            continue;
+        }
+        if tree::parse_identity(&stat).is_some_and(|(_, pgid)| pgid == pid) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The state letter of a `/proc/<pid>/stat` line: the field right after the
+/// comm, which the last `)` anchors (`man 5 proc`).
+fn stat_state(stat: &str) -> Option<char> {
+    let close = stat.rfind(')')?;
+    stat[close + 1..].split_whitespace().next()?.chars().next()
 }
 
 /// The PATH the child is spawned with: `env`'s `PATH` when the caller sets

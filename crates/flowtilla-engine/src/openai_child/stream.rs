@@ -805,15 +805,15 @@ fn head_stopped(producer: &Producer, stop: HeadStop, head: Duration) {
 /// path reports its end with exactly one [`Producer::end`] (a guard) and
 /// calls [`Producer::done`] or [`Producer::error`] at most once before it.
 ///
-/// `stall` bounds one **event**: once the stream has dispatched a `data:`
-/// event, a read that dispatches none for `stall` gives
-/// [`EngineError::TimedOut`] with `op: "stream"`. The non-200 error body read
-/// stays a per-frame bound of `stall`, as it was. A comment - llama.cpp's
-/// keep-alive ping is `":\n\n"` - and bytes that complete no event are not
-/// progress and restart neither bound, so an engine that pings forever and never
-/// dispatches is ended rather than held. A reply that keeps dispatching events
-/// is never timed out however long it takes. Between frames the consumer's
-/// cancel is checked every [`CANCEL_POLL`] and returns at once.
+/// `stall` bounds the **frames** of a reply once it has dispatched one: a read
+/// that produces no frame for `stall` gives [`EngineError::TimedOut`] with
+/// `op: "stream"`. A comment - llama.cpp's keep-alive ping is `":\n\n"` - counts
+/// as liveness for it, so an engine that pings while it holds back a tool
+/// argument is not cut for the pings, and a reply that keeps dispatching events
+/// is never timed out however long it takes. What a ping run *is* bounded by is
+/// `head`, below. The non-200 error body read stays a per-frame bound of `stall`,
+/// as it was. Between frames the consumer's cancel is checked every
+/// [`CANCEL_POLL`] and returns at once.
 ///
 /// `head` bounds the whole wait until the response headers arrive - connect,
 /// handshake and the request send together - because that is where a long
@@ -824,7 +824,11 @@ fn head_stopped(producer: &Producer, stop: HeadStop, head: Duration) {
 /// stream's **first** dispatched event: the two are one `FIRST_TOKEN_S` budget
 /// for "the engine's first word", so a prefill that ate most of it leaves the
 /// body little of it and an engine that never dispatches anything is ended by
-/// this bound too.
+/// this bound too. After that first event the same figure caps a run of frames
+/// that dispatch nothing: `head` past the last dispatched event ends the stream
+/// with `op: "stream"` and those seconds, so an engine that pings forever and
+/// never dispatches is ended by the first-token budget rather than held for as
+/// long as it keeps the connection warm.
 ///
 /// Error choice: nothing before the engine answers is a death. A connection
 /// that cannot be opened, or that breaks before a response head arrives, is
@@ -927,7 +931,8 @@ pub async fn forward(
 }
 
 /// The bounds a stream body is read under: when the engine's first dispatched
-/// event is owed, and how long it may go quiet between two of them.
+/// event is owed, how far apart any two frames of it may be, and how long a run
+/// of frames that dispatch nothing may last.
 ///
 /// Both are [`crate::bounds`] figures the caller passes - `FIRST_TOKEN_S` as
 /// `head` and `STREAM_STALL_S` as `stall` - and a test shortens them through
@@ -939,9 +944,11 @@ struct StreamBound {
     /// one `FIRST_TOKEN_S` budget between them instead of each having its own.
     until_first: tokio::time::Instant,
     /// `FIRST_TOKEN_S`: the whole seconds the first bound reports when it runs
-    /// out before any event was dispatched.
+    /// out before any event was dispatched, and - after one has - the length of
+    /// the cap on a run of frames that dispatch nothing.
     first: Duration,
-    /// `STREAM_STALL_S`: the bound between two dispatched events.
+    /// `STREAM_STALL_S`: the bound between two frames, once an event has been
+    /// dispatched.
     between: Duration,
 }
 
@@ -949,14 +956,26 @@ struct StreamBound {
 /// order, then `Done` on `data: [DONE]` (or at a clean EOF after a
 /// `finish_reason`), then the error that ended it.
 ///
-/// The stall is a bound on **dispatched events**, not on frames: the deadline
-/// restarts when the decoder hands back a `data:` event, so a reply that keeps
-/// dispatching is never timed out however long it runs, and a body frame that
-/// completes no event - llama.cpp's `":\n\n"` keep-alive ping, or the bytes of
-/// a line still arriving - restarts nothing. Until the first event the wait runs
-/// under [`StreamBound::until_first`], the request's own head deadline, so an
-/// engine that only ever pings is ended by the first-token bound rather than
-/// holding the turn for as long as it keeps the connection warm. The deadline is
+/// Two bounds run under the body, and which one ends it says what the engine did.
+///
+/// The **gap** (`STREAM_STALL_S`) bounds frames, not events: once an event has
+/// been dispatched, any frame restarts it. A comment - llama.cpp's `":\n\n"`
+/// keep-alive, which the server writes while it holds back a long tool argument
+/// it is still parsing - and the bytes of a line still arriving both count,
+/// because the connection answered. So a reply that keeps dispatching is never
+/// timed out however long it runs, and neither is one whose engine pings while it
+/// thinks.
+///
+/// The **ping-only cap** (`FIRST_TOKEN_S`) bounds a run of frames that dispatch
+/// nothing: it is measured from the last dispatched event and only a dispatched
+/// event moves it, so an engine that pings forever and sends nothing is still
+/// ended - with `op: "stream"` and that bound's own seconds named - after one
+/// first-token budget of pings instead of holding the turn for as long as it
+/// keeps the connection warm.
+///
+/// Until the first event the gap does not run at all: the wait is
+/// [`StreamBound::until_first`], the request's own head deadline, so a ping never
+/// counts there and the first-token bound is the one that applies. The deadline is
 /// not restarted by a cancel tick (that would make the bound unbounded on a busy
 /// poll); between frames the consumer's cancel is still checked on every
 /// [`CANCEL_POLL`] tick of one [`tokio::time::interval`] (a sleep restarted per
@@ -969,21 +988,35 @@ async fn stream_body(mut resp_body: hyper::body::Incoming, producer: &Producer, 
     let mut usage: Option<Usage> = None;
     let mut timings: Option<Timings> = None;
     // The wait this body is under: the first dispatched event's deadline until
-    // the engine dispatches one, the gap between two events after it.
+    // the engine dispatches one, the gap between two frames after it, and - from
+    // that first event on - the cap on a run of frames that dispatch nothing.
     let mut deadline = bound.until_first;
     let mut dispatched = false;
+    // The ping-only cap: `bound.first` past the last dispatched event, and only a
+    // dispatched event moves it. `None` until the first one, so a ping run before
+    // the first event is under [`StreamBound::until_first`] alone.
+    let mut ping_only: Option<tokio::time::Instant> = None;
     let mut cancel_tick = tokio::time::interval(CANCEL_POLL);
     loop {
+        // Whichever of the two is nearer is the one this wait runs under, and
+        // which one it is says what the engine did when it runs out.
+        let (wait, capped) = match ping_only {
+            Some(cap) if cap <= deadline => (cap, true),
+            _ => (deadline, false),
+        };
         let frame = tokio::select! {
-            r = tokio::time::timeout_at(deadline, BodyExt::frame(&mut resp_body)) => {
+            r = tokio::time::timeout_at(wait, BodyExt::frame(&mut resp_body)) => {
                 match r {
                     Err(_) => {
-                        // Which bound ran out says what the engine did: nothing
-                        // at all, or nothing since its last event.
-                        let (op, after_s) = if dispatched {
-                            ("stream", bound.between.as_secs())
-                        } else {
+                        // Which bound ran out says what the engine did: nothing at
+                        // all, nothing since its last event, or a run of pings with
+                        // no event in it for the whole first-token budget.
+                        let (op, after_s) = if !dispatched {
                             ("first_token", bound.first.as_secs())
+                        } else if capped {
+                            ("stream", bound.first.as_secs())
+                        } else {
+                            ("stream", bound.between.as_secs())
                         };
                         return producer.error(EngineError::TimedOut { op, after_s });
                     }
@@ -1013,16 +1046,24 @@ async fn stream_body(mut resp_body: hyper::body::Incoming, producer: &Producer, 
             Ok(e) => e,
             Err(e) => return producer.error(e),
         };
-        // A frame that dispatched nothing is not progress and leaves the
-        // deadline where it was: a comment - llama.cpp's `":\n\n"` keep-alive -
-        // and the bytes of a line still arriving both land here, and that is
-        // what ends an engine that only ever keeps the connection warm.
+        // A frame is liveness for the gap once an event has come: the connection
+        // answered, so the gap between two frames restarts on it whether or not it
+        // carried an event - a comment (llama.cpp's `":\n\n"` keep-alive) and the
+        // bytes of a line still arriving both land here. It is **not** progress:
+        // the ping-only cap does not move on it, and that is what ends an engine
+        // that keeps the connection warm and dispatches nothing.
+        if dispatched {
+            deadline = tokio::time::Instant::now() + bound.between;
+        }
         for event in events {
             match event {
                 SseEvent::Data(data) => {
-                    // The engine dispatched an event: from here the bound is the
-                    // gap between two of them, and the first one has come.
-                    deadline = tokio::time::Instant::now() + bound.between;
+                    // The engine dispatched an event: from here the gap between two
+                    // frames is the bound, the first one has come, and the run of
+                    // pings since the last event starts again under the cap.
+                    let now = tokio::time::Instant::now();
+                    deadline = now + bound.between;
+                    ping_only = Some(now + bound.first);
                     dispatched = true;
                     match parse_chunk(&data) {
                         Err(e) => return producer.error(e),

@@ -292,13 +292,15 @@ fn a_worker_that_ignores_term_is_killed_before_the_ladder_answers() {
     };
     let outcome = stop(&mut child, &bounds).expect("the stop ladder runs");
     assert!(
-        matches!(outcome, StopOutcome::Exited { status } if status.signal == Some(15)),
-        "the leader ended on TERM, and that is the replica's status: {outcome:?}"
+        matches!(outcome, StopOutcome::Killed { status } if status.signal == Some(15)),
+        "the leader ended on TERM with its status, but its TERM-ignoring worker \
+         outlived it and was KILLed with the group at the leader's exit \
+         (decision A): the ladder answers Killed: {outcome:?}"
     );
     assert!(
         wait_until(|| gone(worker), Duration::from_secs(10)),
         "the TERM-ignoring worker is gone before the ladder answers: answering \
-         Exited while it holds the VRAM lets the router reuse the card (review B1)"
+         while it holds the VRAM lets the router reuse the card (review B1)"
     );
     assert!(wait_until(|| gone(pid), Duration::from_secs(10)), "the child is gone");
 
@@ -427,15 +429,73 @@ fn a_leader_reaped_before_the_ladder_still_loses_its_worker() {
     };
     let outcome = stop(&mut child, &bounds).expect("the stop ladder runs");
     assert!(
-        matches!(outcome, StopOutcome::Exited { .. }),
-        "the leader's own status is the replica's: {outcome:?}"
+        matches!(outcome, StopOutcome::Killed { .. }),
+        "the worker shared the leader's group and the KILL at the leader's \
+         exit reached it, so the stop answers Killed (decision A) - the \
+         leader's own status is still what the Killed carries: {outcome:?}"
     );
     assert!(
         wait_until(|| gone(worker), Duration::from_secs(10)),
-        "the worker of the old group is ended through its verified pid, or it \
-         keeps the card forever (review R3)"
+        "the worker of the old group is ended - by the group KILL at the \
+         leader's exit or through its verified pid - or it keeps the card \
+         forever (review R3)"
     );
     assert!(wait_until(|| gone(pid), Duration::from_secs(10)), "the child is gone");
+
+    let tree = read_tree(pid).expect("the tree reads");
+    assert_eq!(tree, vec![pid], "no descendant survived: {tree:?}");
+}
+
+/// The TERM grace belongs to the leader (decision A): the leader ignores
+/// TERM only while it forks its member, so the member keeps the IGNORED
+/// disposition, and the leader then resets its own trap - a signal to the
+/// group ends the leader and not the member. The leader's exit ends its
+/// group at once, so `stop` answers Killed (the pre-reap `KILL` reached a
+/// member other than the leader) and the member is gone within 2 s - a
+/// worker outliving its leader is an orphan holding VRAM.
+#[test]
+fn a_leader_that_ends_on_term_kills_the_member_that_outlived_it() {
+    let dir = scratch_dir("stop_member_outlives");
+    let member_file = dir.join("member.pid");
+    let cmd = format!(
+        "trap \"\" TERM; sleep 300 & echo $! > {}; trap - TERM; wait",
+        member_file.display()
+    );
+    let req = SpawnRequest::new(
+        vec!["sh".to_string(), "-c".to_string(), cmd],
+        dir.join("logs"),
+        "replica-0",
+    );
+    let mut child = spawn(&req).expect("the leader spawns");
+    let pid = child.pid();
+
+    // The member writes its pid a moment after the fork: wait until the
+    // file exists AND parses, so the stop never runs on an unwritten file.
+    assert!(
+        wait_until(
+            || fs::read_to_string(&member_file).is_ok_and(|text| text.trim().parse::<u32>().is_ok()),
+            Duration::from_secs(10)
+        ),
+        "the member records its pid"
+    );
+    let member = read_pid(&member_file);
+
+    let bounds = StopBounds {
+        quit: None,
+        term: Duration::from_secs(2),
+        kill: Duration::from_secs(2),
+    };
+    let outcome = stop(&mut child, &bounds).expect("the stop ladder runs");
+    assert!(
+        matches!(outcome, StopOutcome::Killed { .. }),
+        "the leader died on TERM but its group still held the TERM-ignoring \
+         member, and the KILL at the leader's exit ended it: {outcome:?}"
+    );
+    assert!(
+        wait_until(|| gone(member), Duration::from_secs(2)),
+        "the member that outlived its leader is gone from /proc within 2 s"
+    );
+    assert!(wait_until(|| gone(pid), Duration::from_secs(10)), "the leader is gone");
 
     let tree = read_tree(pid).expect("the tree reads");
     assert_eq!(tree, vec![pid], "no descendant survived: {tree:?}");

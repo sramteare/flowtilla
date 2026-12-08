@@ -34,6 +34,7 @@ use flowtilla_engine::backend::{Backend, Generation, Health, LaunchSpec};
 use flowtilla_engine::openai_child::backend::{LifeBounds, OpenAiChildBackend};
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_engine::process::stop::StopBounds;
+use flowtilla_engine::process::tree;
 use serde_json::json;
 
 /// The bound of every await in this file: the longest thing a test waits for
@@ -135,18 +136,60 @@ fn alive(pid: u32) -> bool {
 /// green path the pid is already gone and the kill just fails harmlessly.
 /// Tests that end a child through the backend also exercise the backend's
 /// own drop path (dropping the backend stops the child), so no test that
-/// starts a child can leak one.
-struct KillGuard(u32);
+/// starts a child can leak one. The kill only goes out while the pid still
+/// carries the start-time identity it had at `new`: a pid the kernel
+/// recycled after the test already saw the child reaped is a stranger's
+/// number and must not be signalled.
+struct KillGuard {
+    pid: u32,
+    identity: Option<(u64, u32)>,
+}
 
 impl KillGuard {
     fn new(pid: u32) -> Self {
-        Self(pid)
+        Self {
+            pid,
+            identity: tree::identity(pid),
+        }
     }
 }
 
 impl Drop for KillGuard {
     fn drop(&mut self) {
-        let _ = Command::new("kill").args(["-9", &self.0.to_string()]).status();
+        if self.identity.is_some_and(|id| tree::identity(self.pid) == Some(id)) {
+            let _ = Command::new("kill").args(["-9", &self.pid.to_string()]).status();
+        }
+    }
+}
+
+/// The `sh -c` body of a child that records its forked member: the shell
+/// forks a `sleep`, writes the member's pid to `member_pid`, then waits on
+/// it — the shape of an engine that forks a worker a moment after it starts.
+/// A non-interactive `sh` has no job control, so the `sleep` is NOT put into
+/// a group of its own: it SHARES the leader's process group, which is what
+/// makes the leader's exit KILL able to reach it.
+fn member_argv(member_pid: &Path) -> String {
+    format!("sleep 600 & echo $! > {}; wait", member_pid.display())
+}
+
+/// The member pid file `sh` writes a moment after the fork: wait (bounded
+/// 5 s, 20 ms steps) until it exists AND parses as a pid, so a kill that
+/// lands before the write cannot leave the later read looking at nothing.
+async fn wait_member(path: &Path) -> u32 {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(pid) = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| text.trim().parse::<u32>().ok())
+        {
+            return pid;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the member pid file {} never held a pid",
+            path.display()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 
@@ -436,21 +479,31 @@ async fn a_reused_generation_is_refused() {
 async fn exited_resolves_when_the_child_is_killed_from_outside() {
     let fake = start(ready());
     let dir = scratch("killed_outside");
-    let backend = OpenAiChildBackend::new(
-        profile("lb4", &["sh", "-c", "sleep 600"], false),
-        dir.clone(),
-        "replica",
-    )
-    .with_bounds(bounds(
-        Duration::from_secs(5),
-        Duration::from_secs(60),
-        Duration::from_millis(500),
-        Duration::from_secs(2),
-    ));
+    let member = dir.join("member.pid");
+    let cmd = member_argv(&member);
+    let backend = OpenAiChildBackend::new(profile("lb4", &["sh", "-c", &cmd], false), dir.clone(), "replica")
+        .with_bounds(bounds(
+            Duration::from_secs(5),
+            Duration::from_secs(60),
+            Duration::from_millis(500),
+            Duration::from_secs(2),
+        ));
     let (report, seen) = spawn_report();
     bounded!(backend.start(&spec(fake.port), Generation(4), report.into_report())).expect("the child starts");
-    let pid = seen.try_recv().expect("the spawn was reported").pids[0];
+    let spawned = seen.try_recv().expect("the spawn was reported");
+    let pid = spawned.pids[0];
     let _guard = KillGuard::new(pid);
+    let member_pid = wait_member(&member).await;
+    let _member_guard = KillGuard::new(member_pid);
+    // The spawn report is the only pid snapshot the test can read: the member
+    // was forked a moment after that read, so it is not in the tree the backend
+    // handed back (later reap ticks refresh the owner thread's own snapshot,
+    // which no test can read).
+    assert!(
+        !spawned.pids.contains(&member_pid),
+        "the member was forked after the spawn's tree read: {:?} vs {member_pid}",
+        spawned.pids
+    );
 
     Command::new("kill")
         .args(["-9", &pid.to_string()])
@@ -470,6 +523,10 @@ async fn exited_resolves_when_the_child_is_killed_from_outside() {
     assert!(
         matches!(bounded!(backend.health()), Ok(Health::Failed(_))),
         "a dead child is Failed health"
+    );
+    assert!(
+        wait_gone(member_pid).await,
+        "the reaped leader's group KILL ends the member forked after the last tree read"
     );
 }
 
@@ -954,27 +1011,42 @@ async fn exited_reports_each_end_once_and_ignores_the_previous_process() {
     // for the next process's end.
     let fake1 = start(ready());
     let dir = scratch("exited_per_generation");
+    // One member pid file PER GENERATION: the leader writes it under its own
+    // pid (`$$` differs between generation 1 and generation 2), so the read
+    // after generation 2's kill can never look at a file that still holds
+    // generation 1's member.
+    let member_of = |pid: u32| dir.join(format!("member.{pid}.pid"));
+    let cmd = format!("sleep 600 & echo $! > {}/member.$$.pid; wait", dir.display());
     let backend = Arc::new(
-        OpenAiChildBackend::new(
-            profile("lb4", &["sh", "-c", "sleep 600"], false),
-            dir.clone(),
-            "replica",
-        )
-        .with_bounds(bounds(
-            Duration::from_secs(5),
-            Duration::from_secs(60),
-            Duration::from_millis(500),
-            Duration::from_secs(2),
-        )),
+        OpenAiChildBackend::new(profile("lb4", &["sh", "-c", &cmd], false), dir.clone(), "replica").with_bounds(
+            bounds(
+                Duration::from_secs(5),
+                Duration::from_secs(60),
+                Duration::from_millis(500),
+                Duration::from_secs(2),
+            ),
+        ),
     );
     let (report, seen) = spawn_report();
     bounded!(backend.start(&spec(fake1.port), Generation(1), report.into_report())).expect("generation 1 starts");
-    let pid1 = seen.try_recv().expect("the first spawn was reported").pids[0];
+    let spawned1 = seen.try_recv().expect("the first spawn was reported");
+    let pid1 = spawned1.pids[0];
     let _guard1 = KillGuard::new(pid1);
+    let member1 = wait_member(&member_of(pid1)).await;
+    let _member_guard1 = KillGuard::new(member1);
+    // Generation 1: the spawn report is the only pid snapshot the test can read
+    // (later reap ticks refresh the owner thread's own snapshot, which no test
+    // can read), and the member was forked after that read.
+    assert!(
+        !spawned1.pids.contains(&member1),
+        "generation 1's member was forked after its tree read: {:?} vs {member1}",
+        spawned1.pids
+    );
     assert_eq!(bounded!(backend.unload()), Ok(()));
     let first = bounded!(backend.exited());
     assert_eq!(first.pid, pid1);
     assert_eq!(first.generation, Generation(1));
+    assert!(wait_gone(member1).await, "generation 1's member died with its leader");
 
     // Arm the watcher first, on a task of its own, and let it POLL while the
     // old process's `Exited` is still the current state — that is the moment
@@ -987,9 +1059,18 @@ async fn exited_reports_each_end_once_and_ignores_the_previous_process() {
     let fake2 = start(ready());
     let (report, seen) = spawn_report();
     bounded!(backend.start(&spec(fake2.port), Generation(2), report.into_report())).expect("generation 2 starts");
-    let pid2 = seen.try_recv().expect("the second spawn was reported").pids[0];
+    let spawned2 = seen.try_recv().expect("the second spawn was reported");
+    let pid2 = spawned2.pids[0];
     let _guard2 = KillGuard::new(pid2);
     assert_ne!(pid2, pid1, "generation 2 is a new process");
+    let member2 = wait_member(&member_of(pid2)).await;
+    let _member_guard2 = KillGuard::new(member2);
+    // Generation 2: same, its own spawn report is the only readable snapshot.
+    assert!(
+        !spawned2.pids.contains(&member2),
+        "generation 2's member was forked after its tree read: {:?} vs {member2}",
+        spawned2.pids
+    );
 
     Command::new("kill")
         .args(["-9", &pid2.to_string()])
@@ -1003,6 +1084,11 @@ async fn exited_reports_each_end_once_and_ignores_the_previous_process() {
         backend.death_note(),
         Some(second.note),
         "killed from outside is a death on its own"
+    );
+    assert!(
+        wait_gone(member2).await,
+        "generation 2's own file holds generation 2's member: the group KILL \
+         of the killed leader ends it too"
     );
 }
 
