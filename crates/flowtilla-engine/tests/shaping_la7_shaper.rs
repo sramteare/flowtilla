@@ -20,11 +20,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use flowtilla_engine::shaping::{
-    reasoning_budget, request_budget, AnswerRoom, DialectTexts, PState, RequestBudget, ShapeCaps, ShapeConfig,
+    reasoning_budget, request_budget, Action, AnswerRoom, DialectTexts, PState, RequestBudget, ShapeCaps, ShapeConfig,
     ShapeDialect, ShapeEncode, ShapeParser, ShapePrompt, Shaper, ShaperError,
 };
 use flowtilla_models::byte_tok::{ByteTokenizer, SPECIALS};
-use flowtilla_models::parse::OutputParser;
+use flowtilla_models::parse::{Event, EventKind, OutputParser};
 use flowtilla_models::qwen4_dialect::Qwen4Parser;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -114,11 +114,17 @@ fn as_ids(v: &Value, line: usize, what: &str) -> Vec<u32> {
 /// The sessions the config mapping cannot express, with their reasons. The
 /// overflow sessions of `test_budget_wrap.py:137` are NOT skipped: the test
 /// asserts their settle raises [`ShaperError::Overflow`] (see
-/// `overflow_case`).
+/// `overflow_case`). The one skipped session is `test_marker_in_a_quote.py:136`
+/// (run under `mock.patch`), and it has TWO passes - so the one-pass replay
+/// skips nothing: `one_pass_sessions_replay_through_on_token` pins that.
 const SKIPS: [(&str, &str); 1] = [(
     "test_marker_in_a_quote.py:136 test_the_continuations_are_capped",
     "the Python ran under unittest.mock.patch; the patched constant is not a ShapeConfig field",
 )];
+
+/// The one-pass sessions the replay feeds through `on_token` (run 8b): the
+/// corpus minus its overflow (no pass), multi-pass and zero-pass sessions.
+const ONE_PASS_REPLAYED: usize = 26;
 
 fn skip_reason(name: &str, inputs: &Map<String, Value>) -> Option<&'static str> {
     if inputs.contains_key("patch") {
@@ -370,11 +376,12 @@ fn start<'a>(
     cfg: ShapeConfig,
     tok: &'a ByteTokenizer,
     tools: Option<&Value>,
-) -> (Shaper<'a, ByteTokenizer, OutputParser>, bool) {
+) -> (Shaper<'a, ByteTokenizer, OutputParser>, Vec<Event>) {
+    // S1719/S1741: `Service.run` builds the parser with stream_tools=True
+    // (its default), so a written call streams `tool_start`/`tool_args`.
     let thinking = cfg.thinking;
-    let parser = OutputParser::new(thinking, tools, false);
-    let (shaper, opening) = Shaper::new(cfg, qwen_dialect(*tok), tok, marks(), parser);
-    (shaper, !opening.is_empty())
+    let parser = OutputParser::new(thinking, tools, true);
+    Shaper::new(cfg, qwen_dialect(*tok), tok, marks(), parser)
 }
 
 #[test]
@@ -421,7 +428,7 @@ fn first_pass_caps_match_the_corpus() {
             "pass 0",
         );
         let asked = as_i64(asked, *line, "the cap_asked");
-        let (mut shaper, _opening_nonempty) = start(cfg.clone(), &tok, tools.as_ref());
+        let (mut shaper, _opening) = start(cfg.clone(), &tok, tools.as_ref());
         let plan = shaper.begin_pass();
         match settled {
             Some(v) => {
@@ -520,12 +527,13 @@ fn cut_number<'a>(text: &'a str, marker: &str, line: usize, name: &str, what: &s
 }
 
 /// The opening events of the forced-without-thinking sessions equal the
-/// corpus's events before the first engine token. In this corpus that set is
-/// empty: the forced opening is buffered by the parser, and the only
-/// pre-token items are the counted engine's pings (S1995, the driver's). An
-/// event of kind "event" before the first engine token would be an opening
-/// event the corpus has to carry - and the corpus has none, so any such tag
-/// fails as an unknown shape.
+/// corpus's extras-tagged events that precede its first `{"pass": 0, "k"}`
+/// event: the generator tags everything the server writes before the first
+/// engine token `extras`, and the opening is written before the engine
+/// starts. A short force (`<tool_call>\n`) tags nothing and emits nothing;
+/// a force that completes a call header streams `tool_start`/`tool_args`.
+/// With no `{"pass": 0, "k"}` event there is no boundary to tell the opening
+/// extras from a close extras, so the opening is only pinned empty there.
 #[test]
 fn opening_events_match_the_corpus() {
     let (_header, sessions) = corpus();
@@ -557,10 +565,33 @@ fn opening_events_match_the_corpus() {
         if inputs.get("force").is_some_and(|v| !v.is_null()) && !inputs["thinking"].as_bool().expect("thinking") {
             forced += 1;
             let Mapping { cfg, tools } = mapping(name, *line, session);
-            let (_shaper, opening_nonempty) = start(cfg, &tok, tools.as_ref());
-            assert!(
-                !opening_nonempty,
-                "line {line} ({name}): the forced opening must emit no events: the corpus has none before the first engine token"
+            let (_shaper, opening) = start(cfg, &tok, tools.as_ref());
+            let mut want: Vec<String> = Vec::new();
+            let mut saw_token_tagged = false;
+            for ev in field(session, "events", *line, "a session's events")
+                .as_array()
+                .expect("the events array")
+            {
+                let ev = as_obj(ev, *line, "an event");
+                if field(ev, "kind", *line, "an event kind") != "event" {
+                    continue;
+                }
+                let tag = as_obj(field(ev, "tag", *line, "an event tag"), *line, "an event tag");
+                if tag.contains_key("k") {
+                    saw_token_tagged = true;
+                    break;
+                }
+                if tag.contains_key("extras") {
+                    want.push(corpus_event_text(ev, *line));
+                }
+            }
+            if !saw_token_tagged {
+                want.clear();
+            }
+            assert_eq!(
+                opening.iter().map(rust_event_text).collect::<Vec<_>>(),
+                want,
+                "line {line} ({name}): the forced opening must emit the corpus's pre-token events"
             );
         }
     }
@@ -685,4 +716,439 @@ fn the_seam_maps_both_parsers() {
     let q4 = Qwen4Parser::new(true, None, false);
     assert_eq!(ShapeParser::state(&q4), PState::Reasoning);
     assert!(!ShapeParser::ends_in_a_quote(&q4));
+}
+
+// ---------------------------------------------------------------- run 8b ----
+
+/// The corpus's pass-0 events as comparable strings: the kind the Event
+/// carries, its text debug-quoted, and for a call its name and arguments.
+fn corpus_event_text(ev: &Map<String, Value>, line: usize) -> String {
+    let kind = as_str(field(ev, "event", line, "an Event's kind"), line, "the Event kind");
+    let text = as_str(field(ev, "text", line, "an event's text"), line, "the text");
+    match kind {
+        "content" | "reasoning" => format!("{kind} {text:?}"),
+        "tool_args" => {
+            let name = as_str(field(ev, "name", line, "a call's name"), line, "the call name");
+            format!("{kind} {name} {text:?}")
+        }
+        "tool_call" | "tool_start" => {
+            let name = as_str(field(ev, "name", line, "a call's name"), line, "the call name");
+            let args = field(ev, "arguments", line, "a call's arguments").to_string();
+            format!("{kind} {name} {args}")
+        }
+        other => panic!("line {line}: unknown Event kind {other:?}"),
+    }
+}
+
+/// A Rust event as the same string.
+fn rust_event_text(ev: &Event) -> String {
+    let kind = match ev.kind {
+        EventKind::Reasoning => "reasoning",
+        EventKind::Content => "content",
+        EventKind::ToolCall => "tool_call",
+        EventKind::ToolStart => "tool_start",
+        EventKind::ToolArgs => "tool_args",
+    };
+    if ev.kind == EventKind::ToolArgs {
+        let name = ev.call.as_ref().map_or("", |c| c.name.as_str());
+        return format!("{kind} {name} {:?}", ev.text);
+    }
+    match &ev.call {
+        None => format!("{kind} {:?}", ev.text),
+        Some(c) => format!("{kind} {} {}", c.name, c.arguments),
+    }
+}
+
+/// The corpus events a one-pass `on_token` replay owes: the opening events
+/// (the corpus tags them `extras`; they precede every `{"pass": 0}` event),
+/// then the events tagged `{"pass": 0}`, in order. Extras events AFTER the
+/// first pass-0 event are the close of run 8c and not compared; with NO
+/// pass-0 event there is no boundary to tell opening extras from a close
+/// extras, so the replay compares none (a held forced opening emits nothing
+/// anyway).
+fn corpus_opening_and_pass0(events: &[Value], line: usize) -> Vec<String> {
+    let has_pass0 = events.iter().any(|v| {
+        let ev = as_obj(v, line, "an event");
+        field(ev, "kind", line, "an event's kind") == "event"
+            && as_obj(field(ev, "tag", line, "an event's tag"), line, "an event tag")
+                .get("pass")
+                .and_then(Value::as_i64)
+                == Some(0)
+    });
+    let mut out = Vec::new();
+    let mut saw_pass0 = false;
+    for v in events {
+        let ev = as_obj(v, line, "an event");
+        if field(ev, "kind", line, "an event's kind") != "event" {
+            continue;
+        }
+        let tag = as_obj(field(ev, "tag", line, "an event's tag"), line, "an event tag");
+        if tag.get("pass").and_then(Value::as_i64) == Some(0) {
+            saw_pass0 = true;
+        } else if !(has_pass0 && tag.contains_key("extras") && !saw_pass0) {
+            continue;
+        }
+        out.push(corpus_event_text(ev, line));
+    }
+    out
+}
+
+/// `on_token` replays every one-pass session: after `new`/`begin_pass` (and
+/// `on_settled_cap` where the pass settled), the pass's yielded tokens go
+/// through `on_token`, and the opening events plus every Step's events, in
+/// order, equal the corpus's opening (extras-tagged, pre-token) and pass-0
+/// events. Forced openings stream their `tool_start`/`tool_args` straight
+/// out of `new`.
+/// When the pass did not drain
+/// the Python broke somewhere: `EndPass` comes exactly at the last yielded
+/// token, and never on a drained one. A `SoftStop` answers at most once per
+/// pass (a session may answer none: the corpus's one-pass sessions never
+/// reach the soft branch). The skip list cannot name a one-pass session
+/// (the one patched session has nine passes), and the replayed count is
+/// pinned.
+#[test]
+fn one_pass_sessions_replay_through_on_token() {
+    let (_header, sessions) = corpus();
+    let tok = ByteTokenizer::new();
+    let mut skipped = 0;
+    let mut replayed = 0;
+    for (line, session) in &sessions {
+        let name = as_str(field(session, "name", *line, "a session"), *line, "a session name");
+        let inputs = as_obj(field(session, "inputs", *line, "the inputs"), *line, "inputs");
+        let passes = field(session, "passes", *line, "a session's passes")
+            .as_array()
+            .expect("the passes array");
+        if passes.len() != 1 {
+            continue;
+        }
+        if skip_reason(name, inputs).is_some() {
+            skipped += 1;
+            continue;
+        }
+        let p0 = as_obj(&passes[0], *line, "pass 0");
+        let Mapping { cfg, tools } = mapping(name, *line, session);
+        let (mut shaper, opening) = start(cfg, &tok, tools.as_ref());
+        let _plan = shaper.begin_pass();
+        if let Some(v) = p0.get("settled").filter(|v| !v.is_null()) {
+            let pair = v.as_array().expect("settled is a pair");
+            let counted = as_i64(&pair[0], *line, "the settled count");
+            let engine_cap = as_i64(&pair[1], *line, "the settled max_new");
+            shaper
+                .on_settled_cap(counted, engine_cap)
+                .unwrap_or_else(|e| panic!("line {line} ({name}): the settle: {e}"));
+        }
+        let yielded = as_ids(
+            field(p0, "yielded", *line, "a pass's yielded"),
+            *line,
+            "the yielded ids",
+        );
+        let mut got: Vec<String> = opening.iter().map(rust_event_text).collect();
+        let mut end_at: Option<usize> = None;
+        let mut soft = 0;
+        for (k, t) in yielded.iter().enumerate() {
+            let step = shaper
+                .on_token(*t)
+                .unwrap_or_else(|e| panic!("line {line} ({name}): on_token token {k}: {e}"));
+            got.extend(step.events.iter().map(rust_event_text));
+            match step.action {
+                Action::Continue => {}
+                Action::SoftStop => soft += 1,
+                Action::EndPass => {
+                    assert!(end_at.is_none(), "line {line} ({name}): a second EndPass at token {k}");
+                    end_at = Some(k);
+                }
+            }
+        }
+        assert!(soft <= 1, "line {line} ({name}): SoftStop is returned once per pass");
+        let drained = field(p0, "drained", *line, "a pass's drained")
+            .as_bool()
+            .expect("drained is a bool");
+        if drained {
+            assert_eq!(end_at, None, "line {line} ({name}): a drained pass never breaks");
+        } else {
+            assert_eq!(
+                end_at,
+                Some(yielded.len() - 1),
+                "line {line} ({name}): EndPass at exactly the last yielded token"
+            );
+        }
+        assert_eq!(
+            got,
+            corpus_opening_and_pass0(
+                field(session, "events", *line, "a session's events")
+                    .as_array()
+                    .expect("the events array"),
+                *line,
+            ),
+            "line {line} ({name}): the opening plus the returned events equal the corpus's opening and pass-0 events"
+        );
+        replayed += 1;
+    }
+    assert_eq!(
+        skipped, 0,
+        "no one-pass session is skipped: the pinned skip has nine passes"
+    );
+    assert_eq!(replayed, ONE_PASS_REPLAYED, "the replayed one-pass sessions, pinned");
+}
+
+/// A unit [`ShapeConfig`]: the trap units spell their own interesting
+/// fields, everything else at a plain reply's values.
+fn unit_cfg(thinking: bool) -> ShapeConfig {
+    ShapeConfig {
+        thinking,
+        max_new: 64,
+        answer_room: AnswerRoom::Fixed(0),
+        req_budget: RequestBudget {
+            value: None,
+            explicit: false,
+        },
+        budget: None,
+        thinking_loop_tokens: 256,
+        stops: Vec::new(),
+        force: None,
+        caps: ShapeCaps {
+            soft_stops: false,
+            ban_allowed: true,
+            has_grammar: false,
+        },
+        prompt: ShapePrompt {
+            prompt_len: 4,
+            max_context: 0,
+            clip_text_prompt: false,
+        },
+    }
+}
+
+/// The Traps' `n` rule: `n += 1` runs BEFORE the stop-id test, so the end
+/// token in the reasoning at a clean point takes itself back (S1984) - and
+/// a plain stop in the answer keeps itself (S2002). `n` is the done's
+/// `completion_tokens` (S2381).
+#[test]
+fn the_end_token_in_the_reasoning_is_not_counted_a_plain_stop_keeps_it() {
+    let tok = ByteTokenizer::new();
+    let end_ids = ShapeEncode::encode(&tok, "<|im_end|>", true);
+    assert_eq!(end_ids.len(), 1, "the end token is one id");
+    let (mut shaper, opening) = Shaper::new(
+        unit_cfg(true),
+        qwen_dialect(tok),
+        &tok,
+        marks(),
+        OutputParser::new(true, None, false),
+    );
+    assert_eq!(opening.len(), 0, "no force: the opening is empty");
+    let _plan = shaper.begin_pass();
+    let step = shaper.on_token(end_ids[0]).expect("the end token feeds");
+    assert_eq!(
+        step.action,
+        Action::EndPass,
+        "the end token in the thinking breaks (S1986)"
+    );
+    assert!(step.events.is_empty(), "the stop-id branch yields no events");
+    let (_evs, done) = shaper.finish();
+    assert_eq!(
+        done.completion_tokens, 0,
+        "n back down: the end token is not part of the reply"
+    );
+    let (mut shaper, _) = Shaper::new(
+        unit_cfg(false),
+        qwen_dialect(tok),
+        &tok,
+        marks(),
+        OutputParser::new(false, None, false),
+    );
+    let _plan = shaper.begin_pass();
+    let step = shaper.on_token(end_ids[0]).expect("the end token feeds");
+    assert_eq!(step.action, Action::EndPass, "a plain stop breaks too (S2003)");
+    let (_evs, done) = shaper.finish();
+    assert_eq!(done.completion_tokens, 1, "the plain stop KEEPS n (S2001-2002)");
+    assert_eq!(done.finish, "stop", "the plain stop is finish \"stop\"");
+}
+
+/// The Traps' before-vs-after rule: `thinking_n` counts with the parser
+/// state BEFORE the feed (S2011) - the token whose feed CLOSES the thinking
+/// (reasoning before, content after) is still a thinking token. The nine
+/// tokens `a</think>` end on the '>' whose feed leaves the reasoning: the
+/// done's `reasoning_tokens` (S2382) counts all nine. Counting with the
+/// state AFTER the feed counts eight.
+#[test]
+fn thinking_n_counts_the_state_before_the_feed() {
+    let tok = ByteTokenizer::new();
+    let (mut shaper, _) = Shaper::new(
+        unit_cfg(true),
+        qwen_dialect(tok),
+        &tok,
+        marks(),
+        OutputParser::new(true, None, true),
+    );
+    let _plan = shaper.begin_pass();
+    for c in b"a</think>" {
+        let step = shaper.on_token(u32::from(*c)).expect("a thinking token");
+        assert_eq!(step.action, Action::Continue);
+    }
+    let (_evs, done) = shaper.finish();
+    assert_eq!(
+        done.reasoning_tokens, 9,
+        "the '>' closed the thinking and counted anyway (S2011)"
+    );
+}
+
+/// The Traps' loop guard: `run_n` runs on the state BEFORE the feed
+/// (S2006-2011), and the break needs the reasoning still open after it
+/// (S2040-2043). Two identical reasoning tokens end the thinking with
+/// `thinking_loop_tokens` 2; a third one in a new pass is the same id but
+/// `run_n` is the guard's only memory of it, and a guard that counted the
+/// state AFTER the feed would not see the first token of a pass at all
+/// (the parser opens in the reasoning, so it does see it: what the before-
+/// feed rule pins is that a transition token's reasoning status is its
+/// BEFORE one, the very rule `thinking_n` shares).
+#[test]
+fn the_loop_guard_breaks_on_the_run_of_identical_thinking_tokens() {
+    let tok = ByteTokenizer::new();
+    let cfg = ShapeConfig {
+        thinking_loop_tokens: 2,
+        ..unit_cfg(true)
+    };
+    let (mut shaper, _) = Shaper::new(
+        cfg,
+        qwen_dialect(tok),
+        &tok,
+        marks(),
+        OutputParser::new(true, None, false),
+    );
+    let _plan = shaper.begin_pass();
+    let step = shaper.on_token(u32::from(b'a')).expect("the first run token");
+    assert_eq!(step.action, Action::Continue, "run_n 1 < 2");
+    let step = shaper.on_token(u32::from(b'a')).expect("the second run token");
+    assert_eq!(
+        step.action,
+        Action::EndPass,
+        "run_n 2 >= 2 at a clean point breaks (S2043)"
+    );
+    let (_evs, done) = shaper.finish();
+    assert_eq!(done.reasoning_tokens, 2, "both run tokens counted as thinking (S2011)");
+}
+
+/// A thinking token that differs from the one at `k - 1` (an endless run of
+/// one id is the loop guard's, not the budget's).
+fn think_tok(k: i64) -> u32 {
+    u32::from(b'a') + u32::try_from(k.rem_euclid(25)).unwrap()
+}
+
+/// The Traps' `soft is per pass`: the budget's soft branch (S2065-2071) needs
+/// a SETTLED pass - there the budget sits under the pass's cap yet `capped`
+/// is recomputed with the `>=` of S1971, so the wrap waits for the engine's
+/// own stop: `SoftStop` exactly once (S2070), `Continue` on every later token of
+/// the pass, and a new pass asks again (`soft_seen` is per pass, S1911 -
+/// here via the sticky `answer_now`, which fires on the new pass's first
+/// reasoning token).
+#[test]
+fn a_soft_stop_is_returned_once_per_pass() {
+    let tok = ByteTokenizer::new();
+    let cfg = ShapeConfig {
+        max_new: 1024,
+        answer_room: AnswerRoom::Auto,
+        caps: ShapeCaps {
+            soft_stops: true,
+            ban_allowed: true,
+            has_grammar: false,
+        },
+        prompt: ShapePrompt {
+            prompt_len: 4,
+            max_context: 0,
+            clip_text_prompt: true,
+        },
+        ..unit_cfg(true)
+    };
+    // The settle's budget, the way S400-423 computes it on the auto room of
+    // a 1024 cap: the reserve `min(max(512, cap/4), cap/2)` = 512, the
+    // wrap-up's cost out of the thinking's share.
+    let texts = DialectTexts::qwen();
+    let wrap = format!("{}{}", texts.reasoning_wrap_up, texts.answer_lead);
+    let cost = i64::try_from(ShapeEncode::encode(&tok, &wrap, true).len()).unwrap();
+    let budget = 1024 - 512 - cost;
+    assert!(budget > 40, "the auto room leaves a real budget ({budget})");
+    let (mut shaper, _) = Shaper::new(
+        cfg,
+        qwen_dialect(tok),
+        &tok,
+        marks(),
+        OutputParser::new(true, None, false),
+    );
+    let plan = shaper.begin_pass();
+    assert_eq!(plan.cap, 1024, "no asked budget: the clip prompt asks the full cap");
+    shaper.on_settled_cap(10, 1024).expect("the settle keeps the cap");
+    for k in 0..(budget - 1) {
+        let step = shaper.on_token(think_tok(k)).expect("a thinking token");
+        assert_eq!(step.action, Action::Continue, "thought < budget goes on");
+    }
+    let step = shaper
+        .on_token(think_tok(budget - 1))
+        .expect("the budget's last thinking token");
+    assert_eq!(
+        step.action,
+        Action::SoftStop,
+        "thought == budget at a clean point of an uncapped soft pass: soft.set() once (S2070)"
+    );
+    for k in 1..32 {
+        let step = shaper
+            .on_token(think_tok(budget - 1 + k))
+            .expect("the pass goes on past the budget");
+        assert_eq!(
+            step.action,
+            Action::Continue,
+            "SoftStop is returned ONCE per pass; the hard bound is budget + WRAP_SOFT_MAX, not before ({k})"
+        );
+    }
+    let step = shaper
+        .on_token(think_tok(budget + 31))
+        .expect("the 32nd token past the budget");
+    assert_eq!(
+        step.action,
+        Action::EndPass,
+        "the engine did not stop: wrap hard at exactly budget + WRAP_SOFT_MAX (S2072-2074)"
+    );
+    shaper.answer_now();
+    let _plan = shaper.begin_pass();
+    let step = shaper.on_token(u32::from(b'w')).expect("the new pass's first token");
+    assert_eq!(
+        step.action,
+        Action::SoftStop,
+        "the `soft` event is per pass (S1911): the asked new pass raises it again"
+    );
+    let step = shaper.on_token(u32::from(b'x')).expect("the asked pass's second token");
+    assert_eq!(
+        step.action,
+        Action::Continue,
+        "S2080-2081 sets the event again on every token, a no-op: the driver hears SoftStop once per pass"
+    );
+}
+
+/// The Traps' `answer_now is sticky`: the flag survives `begin_pass`, the
+/// wrap it causes without a soft stop is the pass's, and the NEXT pass is
+/// asked too - the asked pass ends at a clean point (S2079-2084) in both.
+#[test]
+fn answer_now_is_sticky() {
+    let tok = ByteTokenizer::new();
+    let (mut shaper, _) = Shaper::new(
+        unit_cfg(true),
+        qwen_dialect(tok),
+        &tok,
+        marks(),
+        OutputParser::new(true, None, false),
+    );
+    let _plan = shaper.begin_pass();
+    shaper.answer_now();
+    let step = shaper.on_token(u32::from(b'a')).expect("the first token");
+    assert_eq!(
+        step.action,
+        Action::EndPass,
+        "asked at a clean point: wrap = asked (S2084)"
+    );
+    let _plan = shaper.begin_pass();
+    let step = shaper.on_token(u32::from(b'b')).expect("the next pass's token");
+    assert_eq!(
+        step.action,
+        Action::EndPass,
+        "answer_now survived begin_pass: the flag is sticky"
+    );
 }

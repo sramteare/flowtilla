@@ -5,9 +5,9 @@
 //! This file is the vocabulary - the design's API types and the Shaper's
 //! state - and `shaper_pass.rs` is the port: the setup (S1736-1747,
 //! S1768-1773, S1895-1903), the per-pass cap and `capped` (S1914-1922), the
-//! PT settle (S1946-1971) and the finish (S2367-2384). `on_token` lands in
-//! run 8b and `end_pass` in run 8c: both answer with a
-//! [`ShaperError::NotYet`] instead of panicking.
+//! PT settle (S1946-1971) and the finish (S2367-2384). `on_token` landed in
+//! run 8b (`shaper_token.rs`, S1980-2093); `end_pass` lands in run 8c and
+//! answers with a [`ShaperError::NotYet`] instead of panicking.
 //!
 //! The [`Shaper`] is generic over the tokenizer (`ShapeTok` + `ShapeEncode`,
 //! the seams of `detok.rs` and `close.rs`) and over the reply parser
@@ -237,6 +237,10 @@ pub struct ReplyFlags {
     pub budget: BudgetFlags,
     /// the pass flags of the running pass (the `soft` event S1911/S2053).
     pub pass: PassFlags,
+    /// `answer_now` (S2049/S2054): the sticky answer-now flag; unlike the
+    /// `soft` event it survives the pass, so it lives here, not in
+    /// [`PassFlags`].
+    pub answer_now: bool,
 }
 
 /// The flags a reply sets at most once: S1898's `closed_early` (the thinking
@@ -274,16 +278,41 @@ pub struct BudgetFlags {
     pub wrap: bool,
 }
 
-/// The running pass's flags: the per-pass `soft` event, the sticky
-/// answer-now and the ban decision for the next pass.
+/// The running pass's flags: the per-pass `soft` event and its overshoot
+/// state, and the ban decision for the next pass.
 #[derive(Debug, Default)]
 pub struct PassFlags {
     /// the `stop_soon` event was raised this pass (per pass, S2053/S2146).
     pub soft_seen: bool,
-    /// `answer_now` (S2049/S2054): the sticky answer-now flag.
-    pub answer_now: bool,
+    /// `over` (S1930): the budget was reached in a pass it does not cap, so
+    /// the engine was asked to stop soon and the hard bound guards on.
+    pub over: bool,
     /// S2241-2249 decided to ban the thinking's reopen for the next pass.
     pub ban_next: bool,
+}
+
+/// The reason the running pass broke (run 8b): a `break` in the token loop
+/// sets exactly one of these and stops the loop, so they are mutually
+/// exclusive (`end_pass`, run 8c, reads them in the S2145-2150 priority
+/// order). `looped`/`asked` refine the `wrap` flag (Python's `wrap = looped`,
+/// S1929-S1933); Python's fourth refiner `reopened` (S1932) has no variant:
+/// no ported dialect can set it, the reopen block S2044-2055 being OUT (the
+/// design's "OUT" list).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PassBreak {
+    /// the pass still runs, or it ended without a break (a drained engine, a
+    /// stop or a one-call finish).
+    #[default]
+    Running,
+    /// `looped` (S1931): a repeated token ended the thinking.
+    Looped,
+    /// `asked` (S1933): the client's answer-now closed the thinking with no
+    /// soft stop to wait for.
+    Asked,
+    /// `ended_thinking` (S1936): the turn ended inside the thinking.
+    EndedThinking,
+    /// `opens` (S1937): the thinking is over: write the forced call's opening.
+    Opens,
 }
 
 /// The Shaper's state: the reply loop's locals, ported one Python line each
@@ -324,6 +353,18 @@ pub struct Shaper<'a, T: ShapeTok + ShapeEncode, P: ShapeParser> {
     pub(crate) n_pass0: i64,
     /// the close's ids `end_pass` queues for the next pass (S2258).
     pub(crate) pending_ext: Vec<u32>,
+    /// `raw_ids` (S1786): every generated id, the stop ids included (the
+    /// `--debug` raw print S2351-2352; run 8c appends the extras there too).
+    pub(crate) raw_ids: Vec<u32>,
+    /// `seg` (S1929): this pass's tokens; the stop id never enters it
+    /// (S2004-2005), it resets per pass.
+    pub(crate) seg: Vec<u32>,
+    /// `tail` (S1782): the last 2 characters written, engine tokens only -
+    /// the extras never feed it (S2013).
+    pub(crate) tail: String,
+    /// the reason the running pass broke, once one did (run 8b; the per-pass
+    /// flags of S1929-1937 minus `wrap`, which rides on `reply.budget`).
+    pub(crate) pass_break: PassBreak,
     /// the per-reply flags of S1895-1903 and the loop bookkeeping.
     pub reply: ReplyFlags,
 }

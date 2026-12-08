@@ -15,7 +15,7 @@ use crate::shaping::close::ShapeEncode;
 use crate::shaping::detok::{Detokenizer, ShapeTok};
 use crate::shaping::parse_seam::{PState, ShapeParser};
 use crate::shaping::shaper::{
-    DoneInfo, PassPlan, ReplyFlags, ShapeConfig, ShapeDialect, Shaper, ShaperError, CTX_SLACK,
+    DoneInfo, PassBreak, PassPlan, ReplyFlags, ShapeConfig, ShapeDialect, Shaper, ShaperError, CTX_SLACK,
 };
 use crate::shaping::stops::{cut, finish_stops, StopMatcher};
 
@@ -54,7 +54,10 @@ impl<'a, T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'a, T, P> {
         self.cap = cap;
         self.n_pass0 = self.n; // S1928
         self.reply.pass.soft_seen = false; // the `soft` event is per pass (S1911)
-        self.reply.budget.wrap = false; // S1930
+        self.seg.clear(); // S1929 (`leaving` is the driver's cancel, S2274)
+        self.reply.budget.wrap = false; // S1929
+        self.reply.pass.over = false; // S1930
+        self.pass_break = PassBreak::Running; // S1931-S1933, S1936-S1937
         let mut ban_ids = Vec::new();
         if self.cfg.caps.ban_allowed && self.reply.pass.ban_next && !self.dialect.reasoning_ban.is_empty() {
             ban_ids = self.tok.encode(&self.dialect.reasoning_ban, true); // S2241-2246
@@ -135,7 +138,7 @@ impl<'a, T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'a, T, P> {
     /// The sticky answer-now flag (S2049/S2054): its use is the token loop of
     /// run 8b. Unlike the `soft` event, it survives the pass.
     pub fn answer_now(&mut self) {
-        self.reply.pass.answer_now = true;
+        self.reply.answer_now = true;
     }
 
     /// The live output cap `max_new` (S1718, lowered by the settle's clips):
@@ -143,17 +146,6 @@ impl<'a, T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'a, T, P> {
     #[must_use]
     pub fn max_new(&self) -> i64 {
         self.cfg.max_new
-    }
-
-    /// Per-token shaping: run 8b.
-    ///
-    /// # Errors
-    ///
-    /// Always [`ShaperError::NotYet`] until run 8b lands.
-    pub fn on_token(&mut self, _id: u32) -> Result<crate::shaping::shaper::Step, ShaperError> {
-        Err(ShaperError::NotYet {
-            feature: "on_token (run 8b)",
-        })
     }
 
     /// What follows an ended pass: run 8c.
@@ -169,7 +161,7 @@ impl<'a, T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'a, T, P> {
 
     /// `wrap_up_cost` (S390-393): the tokens of the wrap-up the server writes
     /// when the thinking reaches its budget.
-    fn wrap_up_cost(&self) -> i64 {
+    pub(crate) fn wrap_up_cost(&self) -> i64 {
         if self.dialect.texts.reasoning_wrap_up.is_empty() {
             0
         } else {
@@ -231,6 +223,10 @@ impl<'a, T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'a, T, P> {
                 cap: 0,
                 n_pass0: 0,
                 pending_ext: Vec::new(),
+                raw_ids: Vec::new(), // S1786
+                seg: Vec::new(),     // S1929 (the first pass starts empty)
+                tail: String::new(), // S1782
+                pass_break: PassBreak::Running,
                 reply: ReplyFlags {
                     one_call,
                     force: live_force,
@@ -289,9 +285,9 @@ fn as_written<T: ShapeTok + ShapeEncode>(tok: &T, marks: &HashMap<u32, String>, 
     ids.iter().map(|id| d.push(*id)).collect()
 }
 
-/// Python's `bool(budget)` (S1920, S1971): a budget of 0 is falsy, a
+/// Python's `bool(budget)` (S1920, S1971, S2059): a budget of 0 is falsy, a
 /// negative one is truthy - `Option` alone would cap a pass that Python
 /// leaves uncapped at a budget of 0.
-fn budget_truthy(budget: Option<i64>) -> bool {
+pub(crate) fn budget_truthy(budget: Option<i64>) -> bool {
     budget.is_some_and(|v| v != 0)
 }

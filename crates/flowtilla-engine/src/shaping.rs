@@ -47,6 +47,7 @@ mod detok;
 mod parse_seam;
 mod shaper;
 mod shaper_pass;
+mod shaper_token;
 mod stops;
 
 pub use budget::{
