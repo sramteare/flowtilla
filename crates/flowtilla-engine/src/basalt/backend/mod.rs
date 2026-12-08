@@ -3,6 +3,8 @@
 //! Owned by LA4. Kept as a directory so further backend pieces (process
 //! supervision, stdin writer) can join without touching sibling modules.
 
+pub mod conv;
+mod conv_read;
 pub mod facts;
 pub mod life;
 pub mod lines;
@@ -14,6 +16,7 @@ mod session_map;
 mod session_run;
 mod session_run_bounds;
 mod session_run_ctl;
+mod session_run_side;
 mod session_run_steps;
 mod session_run_watch;
 pub mod session_task;

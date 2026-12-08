@@ -20,6 +20,7 @@ use crate::process::stop::StopBounds;
 
 use crate::basalt::argv::{self, BasaltLaunch};
 
+use super::conv::ConvFigures;
 use super::life::BasaltBackend;
 use super::lines::{self, split_lines};
 use super::owner::{self, Command, Owner};
@@ -108,6 +109,11 @@ impl BasaltBackend {
                 prior,
             )
             .await?;
+        // A new engine process starts its restore totals fresh (Python's
+        // `self.conversation_totals = None` at each spawn, P483); the
+        // figures of the previous process survive it (Python resets only
+        // the totals here). `send_modify` answers in place.
+        self.conv_figures.send_modify(ConvFigures::new_process);
         self.launch
             .send(Some(Launch {
                 fingerprint: forked.fingerprint,

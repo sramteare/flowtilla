@@ -31,11 +31,11 @@ use crate::generate::{GenRequest, GenStream, Lease};
 use crate::outcome::EngineResult;
 use crate::process::stop::StopBounds;
 
-use super::facts;
 use super::lines::{self, Lines, LinesInbox};
 use super::owner::Command;
 use super::sleep_book::SuspendBook;
 use super::state::{Bounds, Launch, RunState};
+use super::{conv::ConvFiguresCell, facts};
 use crate::basalt::argv::BasaltOptions;
 
 /// One replica's Basalt engine process and its life cycle.
@@ -94,6 +94,7 @@ pub struct BasaltBackend {
     pub(super) lines_tx: Sender<Lines>,
     /// The sleep family's book (R4): driver, reader, bound, asleep state, figures.
     pub(super) suspend: SuspendBook,
+    pub(super) conv_figures: ConvFiguresCell, // R5a: CONV figures, fed by the side drain (P532-541)
     /// Receivers held so the watches stay writable (a `watch` fails every
     /// `send` once its last receiver is gone). Held, never read.
     _run_seen: watch::Receiver<RunState>,
@@ -150,6 +151,7 @@ impl BasaltBackend {
                 last_generation: AtomicU64::new(0),
                 lines_tx,
                 suspend: SuspendBook::default(),
+                conv_figures: super::conv::new_cell(),
                 _run_seen: keep_run,
                 _ctl_seen: keep_ctl,
                 _stop_seen: keep_stop,

@@ -20,6 +20,7 @@ use crate::basalt::suspend::CheckpointDriver;
 use crate::outcome::{EngineError, EngineResult, ShortCard};
 use crate::process::stop::StopBounds;
 
+use super::conv::ConvFigures;
 use super::life::BasaltBackend;
 use super::owner_send;
 use super::session_task::{CtlOutcome, NOT_SENT};
@@ -256,7 +257,7 @@ impl BasaltBackend {
         };
         let stop_bounds = (*self.stop.borrow()).unwrap_or_else(StopBounds::from_bounds);
         let ladder = stop_bounds.quit.unwrap_or(Duration::ZERO) + stop_bounds.term + stop_bounds.kill;
-        match owner_send::request_stop(&tx, stop_bounds).await {
+        let outcome = match owner_send::request_stop(&tx, stop_bounds).await {
             None => {
                 // The owner thread is gone (it stops its child on its way
                 // out) or never answered: (F) an outcome that stayed
@@ -271,7 +272,12 @@ impl BasaltBackend {
                 }
             }
             outcome => owner_send::end_outcome_to_result(outcome, whole_secs(ladder)),
-        }
+        };
+        // P2240 (R5a): the close ends with `conversation = {}` and
+        // `conversation_totals = None`; `send_modify` answers in place, so
+        // nothing is held across an await.
+        self.conv_figures.send_modify(ConvFigures::clear);
+        outcome
     }
 
     /// One `VRAM`/`SLEEP`/`WAKE` through the session task (P833-865).

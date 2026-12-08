@@ -5,6 +5,7 @@
 //!
 //! [`BasaltBackend`]: super::life::BasaltBackend
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::backend::{Ready, SlotRow};
@@ -13,7 +14,7 @@ use crate::outcome::{EngineError, EngineResult};
 
 use super::life::BasaltBackend;
 use super::lines::Lines;
-use super::session_run::SessionTask;
+use super::session_run::{BackendLinks, SessionTask};
 use super::session_task::{SessionHandle, SessionRequest, SilenceBounds, SinkMaker, NOT_SENT};
 use super::state::RunState;
 
@@ -103,7 +104,18 @@ impl BasaltBackend {
             RunState::Down | RunState::Starting { .. } | RunState::Exited { .. } => return None,
         };
         let door = self.commands()?;
-        let handle = SessionTask::spawn(lines, ready, door, replica, generation, sinks, bounds);
+        let handle = SessionTask::spawn(
+            lines,
+            ready,
+            BackendLinks {
+                door,
+                figures: Arc::clone(&self.conv_figures),
+            },
+            replica,
+            generation,
+            sinks,
+            bounds,
+        );
         self.attach_session(handle.clone());
         Some(handle)
     }

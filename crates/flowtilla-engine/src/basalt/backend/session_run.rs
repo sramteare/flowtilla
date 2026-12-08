@@ -19,9 +19,11 @@ use crate::basalt::session::{Core, EngineFacts, Now, SlotBoard};
 use crate::generate::{GenState, Producer};
 use crate::outcome::EngineError;
 
+use super::conv::ConvFiguresCell;
 use super::lines::{Lines, RoutedLine};
 use super::owner;
 use super::session_map::facts_of;
+use super::session_run_side;
 use super::session_task::{PendingCtl, SessionHandle, SessionJob, SessionRequest, SilenceBounds, SinkMaker, TokenSink};
 
 /// How often one event may settle the world before the task goes back to its queue: every round
@@ -32,14 +34,25 @@ pub(super) const SETTLE_ROUNDS: usize = 64;
 /// The session task of one READY engine process.
 pub struct SessionTask;
 
+/// The two handles of the backend the task borrows: the stdin door and the
+/// [`ConvFigures`](super::conv::ConvFigures) cell of the side drain (R5a),
+/// grouped because [`SessionTask::spawn`] takes seven parameters.
+pub(crate) struct BackendLinks {
+    /// The command channel to the owner thread of the live process.
+    pub(crate) door: Sender<owner::Command>,
+    /// The backend's shared CONV figures.
+    pub(crate) figures: ConvFiguresCell,
+}
+
 impl SessionTask {
     /// Take the [`Lines`] of one READY process, forward its channels into the task's own event
     /// queue, and start the task. It must run inside a tokio runtime: the forwarders are tasks.
     ///
-    /// The side channels have no core to read them: the `INFO ` after READY and the `CONV `
-    /// figures are the backend's own (R6), a `TRACE ` answer belongs to R6's `trace` command and
-    /// the `FATAL ` line already ended the engine through the reader - so those four queues are
-    /// drained, which is all the task owes them while they keep nothing waiting.
+    /// The side channels have no core to read them: the `INFO ` after READY is the backend's own
+    /// (R6), the `CONV ` figures are fed into the backend's [`ConvFigures`](super::conv::ConvFigures)
+    /// (R5a, P532-541), a `TRACE ` answer belongs to R6's `trace` command and the `FATAL ` line
+    /// already ended the engine through the reader - so those four queues are read out, which is
+    /// all the task owes them while they keep nothing waiting.
     ///
     /// The wiring's way in is [`BasaltBackend::spawn_session`](super::session_wiring::BasaltBackend::spawn_session),
     /// which knows the stdin door and the live generation.
@@ -49,12 +62,13 @@ impl SessionTask {
     pub(crate) fn spawn(
         lines: Lines,
         ready: &Ready,
-        door: Sender<owner::Command>,
+        handles: BackendLinks,
         replica: u64,
         generation: u64,
         sinks: SinkMaker,
         bounds: SilenceBounds,
     ) -> SessionHandle {
+        let BackendLinks { door, figures } = handles;
         let Lines {
             control,
             slots,
@@ -79,7 +93,7 @@ impl SessionTask {
             let tx = tx.clone();
             tokio::spawn(pump(rx, Channel::Slot(index), tx));
         }
-        tokio::spawn(side(info, conv, trace, fatal));
+        tokio::spawn(session_run_side::side(info, conv, trace, fatal, figures));
         let (requests_tx, requests) = mpsc::unbounded_channel();
         tokio::spawn(Task::new(door, ready, can_stop, sinks, slot_ends, bounds).run(events, requests));
         SessionHandle::new(requests_tx, replica, generation)
@@ -101,21 +115,6 @@ async fn pump(rx: mpsc::UnboundedReceiver<RoutedLine>, which: Channel, tx: mpsc:
         }
     }
     let _ = tx.send(Event::Closed(which));
-}
-
-/// The queues no core reads, drained together so none of them can grow.
-async fn side(
-    info: mpsc::UnboundedReceiver<RoutedLine>,
-    conv: mpsc::UnboundedReceiver<RoutedLine>,
-    trace: mpsc::UnboundedReceiver<RoutedLine>,
-    fatal: mpsc::UnboundedReceiver<RoutedLine>,
-) {
-    tokio::join!(drain(info), drain(conv), drain(trace), drain(fatal));
-}
-
-/// One queue, read to its EOF and thrown away.
-async fn drain(mut rx: mpsc::UnboundedReceiver<RoutedLine>) {
-    while rx.recv().await.is_some() {}
 }
 
 /// The board figures a waiter wakes on: any move of them is one of Python's `slot_cv.notify_all()`
