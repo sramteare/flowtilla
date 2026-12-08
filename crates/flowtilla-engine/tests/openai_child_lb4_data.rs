@@ -301,6 +301,22 @@ async fn started(
     alias: Option<&str>,
     test: &str,
 ) -> (fake::Fake, OpenAiChildBackend, u32) {
+    let (fake, backend, spawned) = started_spawned(name, argv, extra, routes, bounds, alias, test).await;
+    (fake, backend, spawned.pids[0])
+}
+
+/// `started`, and instead of the root pid the whole `Spawned` the backend
+/// reported: the pid tree it read right after the spawn, which is the only
+/// snapshot a test can read.
+async fn started_spawned(
+    name: &str,
+    argv: &[&str],
+    extra: &Value,
+    routes: Vec<Route>,
+    bounds: LifeBounds,
+    alias: Option<&str>,
+    test: &str,
+) -> (fake::Fake, OpenAiChildBackend, flowtilla_engine::backend::Spawned) {
     let fake = start(routes);
     let dir = scratch(test);
     let backend = OpenAiChildBackend::new(profile(name, argv, extra), dir, "replica").with_bounds(bounds);
@@ -308,8 +324,8 @@ async fn started(
     let mut launch = spec(fake.port);
     launch.alias = alias.map(str::to_string);
     bounded!(backend.start(&launch, Generation(1), report.into_report())).expect("the child reaches ready");
-    let pid = seen.try_recv().expect("the spawn was reported").pids[0];
-    (fake, backend, pid)
+    let spawned = seen.try_recv().expect("the spawn was reported");
+    (fake, backend, spawned)
 }
 
 /// A live child, a ready fake and a request inside the bounds of the test:
@@ -754,7 +770,7 @@ async fn a_wake_after_the_child_died_is_died() {
         routes.push(Route::post("/wake_up", vec![reply(200)]));
         let member = scratch("wake_dead").join("member.pid");
         let cmd = member_argv(&member);
-        let (fake, backend, pid) = started(
+        let (fake, backend, spawned) = started_spawned(
             "lb4d",
             &["sh", "-c", &cmd],
             &json!({"sleep": sleep_calls()}),
@@ -764,7 +780,18 @@ async fn a_wake_after_the_child_died_is_died() {
             "wake_dead",
         )
         .await;
+        let pid = spawned.pids[0];
         let member_pid = wait_member(&member).await;
+        let _member_guard = KillGuard::new(member_pid);
+        // The spawn report is the only pid snapshot the test can read: the
+        // member was forked a moment after that read, so it is not in the tree
+        // the backend handed back (later reap ticks refresh the owner thread's
+        // own snapshot, which no test can read).
+        assert!(
+            !spawned.pids.contains(&member_pid),
+            "the member was forked after the spawn's tree read: {:?} vs {member_pid}",
+            spawned.pids
+        );
         let killed = Command::new("kill").args(["-9", &pid.to_string()]).status();
         assert!(killed.is_ok_and(|s| s.success()), "kill -9 the child");
         assert!(wait_gone(pid).await, "the child is gone");
@@ -813,7 +840,7 @@ async fn a_wake_whose_child_dies_mid_the_call_is_died() {
         routes.push(Route::post("/wake_up", vec![vec![Step::Close]]));
         let member = scratch("wake_dies_mid_call").join("member.pid");
         let cmd = member_argv(&member);
-        let (fake, backend, pid) = started(
+        let (fake, backend, spawned) = started_spawned(
             "lb4d",
             &["sh", "-c", &cmd],
             &json!({"sleep": sleep_calls()}),
@@ -823,7 +850,18 @@ async fn a_wake_whose_child_dies_mid_the_call_is_died() {
             "wake_dies_mid_call",
         )
         .await;
+        let pid = spawned.pids[0];
         let member_pid = wait_member(&member).await;
+        let _member_guard = KillGuard::new(member_pid);
+        // The spawn report is the only pid snapshot the test can read: the
+        // member was forked a moment after that read, so it is not in the tree
+        // the backend handed back (later reap ticks refresh the owner thread's
+        // own snapshot, which no test can read).
+        assert!(
+            !spawned.pids.contains(&member_pid),
+            "the member was forked after the spawn's tree read: {:?} vs {member_pid}",
+            spawned.pids
+        );
         // Polled, not awaited: the kill has to land while the POST is in
         // flight, so the wake and the fake's log are driven together.
         let mut wake = Box::pin(backend.wake_from_sleep());

@@ -490,9 +490,20 @@ async fn exited_resolves_when_the_child_is_killed_from_outside() {
         ));
     let (report, seen) = spawn_report();
     bounded!(backend.start(&spec(fake.port), Generation(4), report.into_report())).expect("the child starts");
-    let pid = seen.try_recv().expect("the spawn was reported").pids[0];
+    let spawned = seen.try_recv().expect("the spawn was reported");
+    let pid = spawned.pids[0];
     let _guard = KillGuard::new(pid);
     let member_pid = wait_member(&member).await;
+    let _member_guard = KillGuard::new(member_pid);
+    // The spawn report is the only pid snapshot the test can read: the member
+    // was forked a moment after that read, so it is not in the tree the backend
+    // handed back (later reap ticks refresh the owner thread's own snapshot,
+    // which no test can read).
+    assert!(
+        !spawned.pids.contains(&member_pid),
+        "the member was forked after the spawn's tree read: {:?} vs {member_pid}",
+        spawned.pids
+    );
 
     Command::new("kill")
         .args(["-9", &pid.to_string()])
@@ -1018,9 +1029,19 @@ async fn exited_reports_each_end_once_and_ignores_the_previous_process() {
     );
     let (report, seen) = spawn_report();
     bounded!(backend.start(&spec(fake1.port), Generation(1), report.into_report())).expect("generation 1 starts");
-    let pid1 = seen.try_recv().expect("the first spawn was reported").pids[0];
+    let spawned1 = seen.try_recv().expect("the first spawn was reported");
+    let pid1 = spawned1.pids[0];
     let _guard1 = KillGuard::new(pid1);
     let member1 = wait_member(&member_of(pid1)).await;
+    let _member_guard1 = KillGuard::new(member1);
+    // Generation 1: the spawn report is the only pid snapshot the test can read
+    // (later reap ticks refresh the owner thread's own snapshot, which no test
+    // can read), and the member was forked after that read.
+    assert!(
+        !spawned1.pids.contains(&member1),
+        "generation 1's member was forked after its tree read: {:?} vs {member1}",
+        spawned1.pids
+    );
     assert_eq!(bounded!(backend.unload()), Ok(()));
     let first = bounded!(backend.exited());
     assert_eq!(first.pid, pid1);
@@ -1038,10 +1059,18 @@ async fn exited_reports_each_end_once_and_ignores_the_previous_process() {
     let fake2 = start(ready());
     let (report, seen) = spawn_report();
     bounded!(backend.start(&spec(fake2.port), Generation(2), report.into_report())).expect("generation 2 starts");
-    let pid2 = seen.try_recv().expect("the second spawn was reported").pids[0];
+    let spawned2 = seen.try_recv().expect("the second spawn was reported");
+    let pid2 = spawned2.pids[0];
     let _guard2 = KillGuard::new(pid2);
     assert_ne!(pid2, pid1, "generation 2 is a new process");
     let member2 = wait_member(&member_of(pid2)).await;
+    let _member_guard2 = KillGuard::new(member2);
+    // Generation 2: same, its own spawn report is the only readable snapshot.
+    assert!(
+        !spawned2.pids.contains(&member2),
+        "generation 2's member was forked after its tree read: {:?} vs {member2}",
+        spawned2.pids
+    );
 
     Command::new("kill")
         .args(["-9", &pid2.to_string()])
