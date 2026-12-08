@@ -90,6 +90,7 @@ routes = ["security"]
 "routes::chat" = ["routes::body", "routes::gates", "security"]
 "routes::control" = ["routes::body", "routes::gates"]
 "routes::status" = ["routes::body", "routes::gates"]
+"routes::util" = ["routes::body", "routes::gates", "security"]
 
 # `gates` is a shared helper (the Python's `_authorized`, `_foreign_page`,
 # `_own_page`, `_control_body` order: key, page, same-origin, body). It reaches
