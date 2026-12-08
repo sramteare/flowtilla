@@ -285,14 +285,71 @@ fn is_no_such_process(error: &io::Error) -> bool {
     error.raw_os_error() == Some(Errno::SRCH.raw_os_error())
 }
 
+/// What the confirmation re-read of [`record_member`] decides (review
+/// F3-2-R): the pin is only as good as the reading that confirms it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Confirm {
+    /// The re-read carries the recorded start time: the pid still names the
+    /// process the descriptor was opened against - keep the member WITH the
+    /// pidfd.
+    Keep,
+    /// The re-read proved nothing - a transient read error, or a line
+    /// without the shape: keep the member, but the pin's identity is
+    /// unconfirmed, so it is recorded WITHOUT the pidfd (the by-number path
+    /// guarded by [`Member::still_there`]) and the just-opened descriptor is
+    /// dropped.
+    KeepWithoutPidfd,
+    /// The process is gone - its entry is missing ([`io::ErrorKind::NotFound`]
+    /// or ESRCH, the two answers [`gone_for_good`] and [`is_no_such_process`]
+    /// read) - or a stranger wears its number (a different start time): drop
+    /// the member.
+    Drop,
+}
+
+/// The decision [`record_member`] makes on the confirmation re-read, pure so
+/// a test can force the errors a `/proc` read answers under load (review
+/// F3-2-R). Only "the process is gone" - [`io::ErrorKind::NotFound`], or
+/// ESRCH - or "a different start time" drops the member; any other read
+/// error - EIO, ENOMEM, EAGAIN - is transient and keeps it. The old reading
+/// dropped on ANY read error (`read_stat(pid)?`), and a live worker whose
+/// confirmation read failed transiently was then in no snapshot at all: the
+/// E2-SNAP harvest records the group's members this way, and nothing ends
+/// one the group `KILL` is refused for. A member kept without its pin takes
+/// the by-number path, which [`Member::still_there`] verifies - start time
+/// and liveness - before any signal goes to it.
+fn confirm_open(first_starttime: u64, reread: io::Result<String>) -> Confirm {
+    match reread {
+        Ok(line) => match parse_identity(&line) {
+            Some((now, _)) if now == first_starttime => Confirm::Keep,
+            // A stranger wearing the number: not this member.
+            Some((_, _)) => Confirm::Drop,
+            // A line without the shape proves nothing: keep, unconfirmed.
+            None => Confirm::KeepWithoutPidfd,
+        },
+        // The entry is gone: reaped, and its number will not come back with
+        // this start time.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Confirm::Drop,
+        // ESRCH: no such process - the answer the pin's own refusal reads
+        // (review F3-2).
+        Err(e) if is_no_such_process(&e) => Confirm::Drop,
+        // A read that failed for any other reason proves nothing (review
+        // F3-1's rule, applied to the confirmation): keep the member, but
+        // the pin is unconfirmed - the by-number path alone.
+        Err(_) => Confirm::KeepWithoutPidfd,
+    }
+}
+
 /// Record `pid` - seen with `(starttime, pgid)` - as a [`Member`] pinned to
 /// a pidfd (review F3): the descriptor names the process and not the number,
 /// so the rung's signal cannot reach a stranger wearing the number. The stat
-/// line is re-read after the pin and must still carry the recorded start
-/// time: a process that died or had its number recycled between the two
-/// reads is dropped, not recorded. A kernel that gives no descriptor
-/// (`pidfd_open` unsupported or refused) records the member with `None` -
-/// the old by-number path.
+/// line is re-read after the pin and decides with [`confirm_open`] (review
+/// F3-2-R): a process that is gone or had its number recycled between the
+/// two reads is dropped, not recorded; a re-read that merely FAILED - a
+/// transient error, or a line without the shape - keeps the member WITHOUT
+/// the pin, whose identity the failed reading left unconfirmed: the
+/// just-opened descriptor is dropped and the member takes the by-number
+/// path. A kernel that gives no descriptor (`pidfd_open` unsupported or
+/// refused) records the member with `None` - the old by-number path.
 ///
 /// Review F3-2: a pin refused with ESRCH is not "the kernel gave no
 /// descriptor" but "the process is already gone", and it is not recorded at
@@ -302,10 +359,16 @@ fn is_no_such_process(error: &io::Error) -> bool {
 /// missing.
 pub(crate) fn record_member(pid: u32, starttime: u64, group: u32) -> Option<Member> {
     let pidfd = match open_pidfd(pid) {
-        Ok(fd) => match parse_identity(&read_stat(pid)?) {
-            Some((now, _)) if now == starttime => Some(Arc::new(fd)),
+        Ok(fd) => match confirm_open(starttime, read_stat_result(pid)) {
+            Confirm::Keep => Some(Arc::new(fd)),
+            // The pin's identity is unconfirmed: the descriptor is dropped
+            // and the member keeps the by-number path (review F3-2-R).
+            Confirm::KeepWithoutPidfd => {
+                drop(fd);
+                None
+            }
             // Gone or a stranger between the two reads: dropped.
-            _ => return None,
+            Confirm::Drop => return None,
         },
         // Review F3-2: already gone - nothing to record.
         Err(e) if is_no_such_process(&e) => return None,
@@ -591,6 +654,51 @@ mod tests {
         assert!(
             !confirm_after_walk("no parens here 1 2", Some(ZOMBIE_STAT)),
             "nothing to confirm"
+        );
+    }
+
+    /// Review F3-2-R: the confirmation re-read's decision, forced - a `/proc`
+    /// read answers EIO or ENOMEM under load, and the old reading dropped the
+    /// member on ANY read error (`read_stat(pid)?`), losing a live worker
+    /// from the snapshot: the E2-SNAP harvest records the group's members
+    /// this way, and nothing ends one the group `KILL` is refused for. Only
+    /// "gone" (`NotFound`, ESRCH) or "a stranger" (a different start time)
+    /// drops; every other read error keeps the member WITHOUT the pidfd -
+    /// the by-number path `still_there` guards - and the just-opened
+    /// descriptor is dropped, its identity unconfirmed.
+    #[test]
+    fn the_confirmation_read_drops_only_gone_and_stranger() {
+        // The start time the recorded lines carry (field 22 of the stat lines).
+        let first = 987_654;
+        // The same start time: the pid still names the process - keep, WITH
+        // the pidfd. The re-read's state is irrelevant, as in the Q1
+        // confirmation above.
+        assert_eq!(confirm_open(first, Ok(ZOMBIE_STAT.to_string())), Confirm::Keep);
+        assert_eq!(confirm_open(first, Ok(LIVE_STAT.to_string())), Confirm::Keep);
+        // A different start time: a stranger wearing the number - drop.
+        assert_eq!(confirm_open(first, Ok(STRANGER_STAT.to_string())), Confirm::Drop);
+        // The entry is gone: reaped - drop.
+        assert_eq!(
+            confirm_open(first, Err(io::Error::from(io::ErrorKind::NotFound))),
+            Confirm::Drop
+        );
+        // ESRCH: no such process - the answer the pin's own refusal reads
+        // (review F3-2).
+        assert_eq!(
+            confirm_open(first, Err(io::Error::from_raw_os_error(Errno::SRCH.raw_os_error()))),
+            Confirm::Drop
+        );
+        // EIO - the transient read error the old reading dropped on: the
+        // member is kept, WITHOUT the pidfd (the by-number path `still_there`
+        // guards), and the just-opened descriptor is dropped.
+        assert_eq!(
+            confirm_open(first, Err(io::Error::from_raw_os_error(Errno::IO.raw_os_error()))),
+            Confirm::KeepWithoutPidfd
+        );
+        // A line without the shape proves nothing either: keep, unconfirmed.
+        assert_eq!(
+            confirm_open(first, Ok("no parens here 1 2".to_string())),
+            Confirm::KeepWithoutPidfd
         );
     }
 
