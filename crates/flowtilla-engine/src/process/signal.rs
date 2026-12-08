@@ -37,7 +37,7 @@ use std::io;
 
 use rustix::fd::OwnedFd;
 use rustix::io::Errno;
-use rustix::process::{kill_process, kill_process_group, pidfd_open, pidfd_send_signal, Pid, PidfdFlags, Signal};
+use rustix::process::{kill_process, kill_process_group, pidfd_send_signal, Pid, Signal};
 
 use crate::process::tree;
 
@@ -91,13 +91,7 @@ pub fn to_process(pid: u32, signal: Signal) -> io::Result<()> {
 /// The kernel refused: a pid that names no process, or a kernel without
 /// `pidfd_open` (Linux 5.1 and later; the supervisor is Linux-only, plan §1).
 pub fn open(pid: u32) -> io::Result<OwnedFd> {
-    let Some(target) = as_pid(pid) else {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "the pid cannot name a process",
-        ));
-    };
-    pidfd_open(target, PidfdFlags::empty()).map_err(Into::into)
+    tree::open_pidfd(pid)
 }
 
 /// A signal to the process a pidfd names: `pidfd_send_signal`. A process that
@@ -122,8 +116,9 @@ pub fn to_pidfd(pidfd: &OwnedFd, signal: Signal) -> io::Result<()> {
 ///   the leader is unreaped its pid, and with it the group id, cannot be
 ///   recycled, and after that only when a member of the snapshot that is
 ///   still the process it was still carries that group id;
-/// - every **member of the snapshot** whose start time still matches, so a
-///   recycled pid is never signalled.
+/// - every **member of the snapshot** whose start time still matches - and
+///   through its pidfd when it has one, so a pid the kernel recycled between
+///   that reading and the signal cannot take it either (review F3).
 ///
 /// Answers the pids that refused the signal. A refusal is recorded and not
 /// fatal: one worker the kernel will not signal is no reason to leave the
@@ -153,9 +148,22 @@ pub fn rung(pidfd: Option<&OwnedFd>, pid: u32, reaped: bool, members: &[tree::Me
         refused.push(pid);
     }
     // Every member the snapshot verified: a worker that left the group with
-    // `setsid` is reached only this way (review B1).
+    // `setsid` is reached only this way (review B1). The signal goes through
+    // the member's pidfd when it has one (review F3): the descriptor names
+    // the process and not the number, so a pid the kernel recycled between
+    // the liveness reading and this signal cannot take it - a descriptor
+    // whose process is gone answers ESRCH, "gone", not a stranger's inbox.
+    // A member recorded where the kernel gave no descriptor keeps the
+    // by-number path.
     for member in members {
-        if member.still_there() && to_process(member.pid, signal).is_err() {
+        if !member.still_there() {
+            continue;
+        }
+        let signalled = match &member.pidfd {
+            Some(pidfd) => to_pidfd(pidfd, signal),
+            None => to_process(member.pid, signal),
+        };
+        if signalled.is_err() {
             refused.push(member.pid);
         }
     }

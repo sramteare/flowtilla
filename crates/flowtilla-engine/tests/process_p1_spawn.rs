@@ -16,14 +16,18 @@
 use std::fs;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use rustix::process::Signal;
+
+use flowtilla_engine::process::signal;
 use flowtilla_engine::process::spawn::{
     pdeathsig_argv, pdeathsig_argv_with, setpriv_available, setpriv_path, spawn, start_argv, start_argv_with,
     SpawnRequest, NO_PDEATHSIG_WARNING,
 };
 use flowtilla_engine::process::stop::{stop, StopBounds, StopOutcome};
-use flowtilla_engine::process::tree::{identity, parse_identity, read_tree};
+use flowtilla_engine::process::tree::{identity, parse_identity, read_tree, Member};
 
 /// The scratch root: `logs/tmp/process_p1` (the task rule: no /tmp, no
 /// /dev/null; `logs/` is git-ignored).
@@ -938,4 +942,96 @@ fn a_double_forked_group_member_is_harvested_into_the_snapshot_at_the_leaders_ex
         "the group KILL ended the harvested worker"
     );
     assert!(wait_until(|| gone(pid), Duration::from_secs(5)), "the leader is reaped");
+}
+
+/// Review F3, the stranger in the gap: `signal::rung`'s member loop reads
+/// the start time and then signals by NUMBER - a member that dies, is reaped
+/// and has its number recycled in that gap takes the signal to a stranger.
+/// The leader already avoids this with its pidfd; a member recorded with one
+/// is signalled through it: the descriptor names the process and not the
+/// number, and a descriptor whose process is gone answers ESRCH, "gone".
+///
+/// Real pid reuse cannot be forced from a test, so the gap is built instead:
+/// the member's liveness reading passes on a fresh child (its own start
+/// time), its `pid` names that fresh child, and its pidfd names a child
+/// that was killed and reaped - the shape pid reuse leaves behind. The rung
+/// must signal the descriptor and not the number: the fresh child survives.
+/// The plant - signalling by number - ends it.
+#[test]
+fn a_member_signalled_through_its_pidfd_never_reaches_a_stranger() {
+    // The original child: recorded with its pidfd, then killed and reaped -
+    // its descriptor outlives the process.
+    let mut original = std::process::Command::new("sleep")
+        .arg("300")
+        .spawn()
+        .expect("the original child spawns");
+    let original_pid = original.id();
+    let _original_guard = KillGuard::new(original_pid);
+    let (original_start, original_group) = identity(original_pid).expect("the original has an identity");
+    let pidfd = signal::open(original_pid).expect("the kernel gives the original a pidfd");
+    let recorded = Member {
+        pid: original_pid,
+        starttime: original_start,
+        pgid: original_group,
+        pidfd: Some(Arc::new(pidfd)),
+    };
+
+    std::process::Command::new("kill")
+        .args(["-9", &original_pid.to_string()])
+        .status()
+        .expect("kill the original");
+    assert_eq!(
+        original.wait().expect("the original reaps").signal(),
+        Some(9),
+        "the original died on the test's KILL"
+    );
+
+    // The fresh child: its own number, its own start time - the stranger the
+    // member's pid field must never reach.
+    let mut fresh = std::process::Command::new("sleep")
+        .arg("300")
+        .spawn()
+        .expect("the fresh child spawns");
+    let fresh_pid = fresh.id();
+    let _fresh_guard = KillGuard::new(fresh_pid);
+    let (fresh_start, fresh_group) = identity(fresh_pid).expect("the fresh child has an identity");
+
+    // The member the rung sees: the liveness reading passes on the fresh
+    // child, the pid names the fresh child, and the pidfd names the dead
+    // original - the shape pid reuse leaves behind.
+    let member = Member {
+        pid: fresh_pid,
+        starttime: fresh_start,
+        pgid: fresh_group,
+        pidfd: recorded.pidfd,
+    };
+
+    // rung(KILL): the member's signal goes through its pidfd - the dead
+    // original - and ESRCH is "gone", not a refusal.
+    let refused = signal::rung(None, original_pid, true, &[member], Signal::KILL);
+    assert!(
+        refused.is_empty(),
+        "a process that is gone is not a refusal: {refused:?}"
+    );
+
+    // The fresh child survives the window: the by-number path would have
+    // ended it. `kill(2)` answers before the target is observably dead, so
+    // the check is a bounded window, as in the review F1 test.
+    let grace_deadline = Instant::now() + Duration::from_secs(3);
+    let mut survived = true;
+    while Instant::now() < grace_deadline {
+        if !alive_as(fresh_pid, (fresh_start, fresh_group)) {
+            survived = false;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        survived,
+        "the member's signal went by number and reached a stranger (review F3)"
+    );
+
+    // The fresh child is ended by the test.
+    assert!(fresh.kill().is_ok(), "the fresh child is killed");
+    assert!(fresh.wait().is_ok(), "the fresh child is reaped");
 }

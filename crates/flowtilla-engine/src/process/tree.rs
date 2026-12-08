@@ -20,6 +20,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
+
+use rustix::fd::OwnedFd;
+use rustix::process::{pidfd_open, Pid, PidfdFlags};
 
 /// The children of one process from its `children` file: whitespace-
 /// separated pids. A token that is not a pid is skipped - the process can
@@ -158,8 +162,8 @@ fn task_states_of(pid: u32) -> Vec<char> {
 }
 
 /// One process of the pid tree as the supervisor saw it: the pid, the start
-/// time that proves the pid is still this process, and the process group it
-/// was in.
+/// time that proves the pid is still this process, the process group it was
+/// in, and the descriptor pinned to it at recording.
 ///
 /// Review R3: once the leader has been reaped its pid and its group id may be
 /// recycled, and a ladder that signals the numbers it remembers signals a
@@ -167,7 +171,14 @@ fn task_states_of(pid: u32) -> Vec<char> {
 /// old process from the new one wearing its number, so no signal goes to a
 /// member unless [`Member::still_there`] says the pid is still the one
 /// recorded.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// Review F3: the start time is a reading of the number, and a reading goes
+/// stale - between it and the signal the member can die, be reaped and have
+/// its number handed to a stranger. A member recorded with a pidfd carries
+/// [`Member::pidfd`]: [`signal::rung`](crate::process::signal::rung) signals
+/// such a member through the descriptor and not the number, so no stranger
+/// takes the signal whatever the gap.
+#[derive(Debug, Clone)]
 pub struct Member {
     /// The pid.
     pub pid: u32,
@@ -175,7 +186,25 @@ pub struct Member {
     pub starttime: u64,
     /// The process group id.
     pub pgid: u32,
+    /// The descriptor pinned to the process at recording (review F3): the
+    /// rung signals the member through it and not through the number. `None`
+    /// when the kernel gave no descriptor (`pidfd_open` unsupported or
+    /// refused) - the member keeps the by-number path and its liveness
+    /// reading alone.
+    pub pidfd: Option<Arc<OwnedFd>>,
 }
+
+/// Two records of one process: the pid, its start time and its group. The
+/// pidfd is an artifact of the record and not part of the process's
+/// identity - a member re-read is the same member whatever descriptor the
+/// second read pinned (review F3).
+impl PartialEq for Member {
+    fn eq(&self, other: &Self) -> bool {
+        self.pid == other.pid && self.starttime == other.starttime && self.pgid == other.pgid
+    }
+}
+
+impl Eq for Member {}
 
 impl Member {
     /// True while `pid` still names the process this member recorded: the
@@ -226,10 +255,51 @@ fn read_stat(pid: u32) -> Option<String> {
     fs::read_to_string(stat).ok()
 }
 
+/// A descriptor pinned to one process: `pidfd_open` (review R3, F3). The
+/// pin the leader carries lives in [`signal::open`](crate::process::signal::open),
+/// which answers with this; the tree records its members with it too, so
+/// one implementation serves both readers of the same safe syscall.
+pub(crate) fn open_pidfd(pid: u32) -> io::Result<OwnedFd> {
+    let Some(target) = i32::try_from(pid).ok().and_then(Pid::from_raw) else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the pid cannot name a process",
+        ));
+    };
+    pidfd_open(target, PidfdFlags::empty()).map_err(Into::into)
+}
+
+/// Record `pid` - seen with `(starttime, pgid)` - as a [`Member`] pinned to
+/// a pidfd (review F3): the descriptor names the process and not the number,
+/// so the rung's signal cannot reach a stranger wearing the number. The stat
+/// line is re-read after the pin and must still carry the recorded start
+/// time: a process that died or had its number recycled between the two
+/// reads is dropped, not recorded. A kernel that gives no descriptor
+/// (`pidfd_open` unsupported or refused) records the member with `None` -
+/// the old by-number path.
+pub(crate) fn record_member(pid: u32, starttime: u64, group: u32) -> Option<Member> {
+    let pidfd = match open_pidfd(pid) {
+        Ok(fd) => match parse_identity(&read_stat(pid)?) {
+            Some((now, _)) if now == starttime => Some(Arc::new(fd)),
+            // Gone or a stranger between the two reads: dropped.
+            _ => return None,
+        },
+        Err(_) => None,
+    };
+    Some(Member {
+        pid,
+        starttime,
+        pgid: group,
+        pidfd,
+    })
+}
+
 /// The pid tree of `root` with each member's identity: `root` first, then
 /// every descendant, each pid once (breadth-first, as [`read_tree`]). A
 /// member whose identity cannot be read - it went away between the walk and
-/// the read - is left out.
+/// the read - is left out. Each member is recorded with the descriptor
+/// pinned to it ([`record_member`], review F3): one that died or had its
+/// number recycled between the read and the pin is left out with it.
 ///
 /// # Errors
 /// As [`read_tree`].
@@ -238,7 +308,7 @@ pub fn read_members(root: u32) -> io::Result<Vec<Member>> {
         .into_iter()
         .filter_map(|pid| {
             let (starttime, pgid) = identity(pid)?;
-            Some(Member { pid, starttime, pgid })
+            record_member(pid, starttime, pgid)
         })
         .collect())
 }
@@ -505,6 +575,7 @@ mod tests {
             pid,
             starttime,
             pgid: group,
+            pidfd: None,
         };
         assert!(
             !member.still_there(),
@@ -579,6 +650,7 @@ mod tests {
             pid,
             starttime,
             pgid: group,
+            pidfd: None,
         };
         assert!(
             member.still_there(),

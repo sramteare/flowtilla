@@ -829,9 +829,10 @@ impl Drop for Supervised {
 /// E2-SNAP): a worker that double-forked after the last tree read is
 /// reparented, the ppid walk never finds it again, and the group `KILL` at
 /// the leader's exit is the only signal that reaches it - so the scan
-/// records what it finds while the zombie still pins the group, and a `KILL`
-/// refused (EPERM) leaves the ladder and `Drop` the verified record to end
-/// it with.
+/// records what it finds while the zombie still pins the group, each with
+/// the descriptor pinned to it ([`tree::record_member`], review F3), and a
+/// `KILL` refused (EPERM) leaves the ladder and `Drop` the verified record
+/// to end it with.
 fn group_holds_members(pid: u32) -> Vec<tree::Member> {
     let mut found = Vec::new();
     let Ok(entries) = fs::read_dir("/proc") else {
@@ -855,11 +856,9 @@ fn group_holds_members(pid: u32) -> Vec<tree::Member> {
             continue;
         };
         if tree::alive_in(entry_pid, &stat) {
-            found.push(tree::Member {
-                pid: entry_pid,
-                starttime,
-                pgid: group,
-            });
+            if let Some(member) = tree::record_member(entry_pid, starttime, group) {
+                found.push(member);
+            }
         }
     }
     found
