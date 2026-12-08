@@ -510,9 +510,11 @@ impl Supervised {
         self.stdin.as_mut()
     }
 
-    /// The pid tree as last seen while the leader was alive: the members the
-    /// stop ladder and [`Drop`](Supervised::drop) signal, each verified by
-    /// its start time before a signal goes to it (review R3).
+    /// The pid tree as last seen while the leader was alive, plus the
+    /// members the exit scan harvested at the leader's exit (review
+    /// E2-SNAP): the members the stop ladder and
+    /// [`Drop`](Supervised::drop) signal, each verified by its start time
+    /// before a signal goes to it (review R3).
     #[must_use]
     pub fn members(&self) -> &[tree::Member] {
         &self.members
@@ -614,33 +616,39 @@ impl Supervised {
     /// VRAM, and because the kernel reparents a dead leader's children at
     /// its exit, not at its reap: a worker forked after the last tree read
     /// is in no snapshot and no later read could find it - only the group
-    /// signal reaches it. The `KILL` goes to the GROUP and nothing else
+    /// signal reaches it. The scan before the `KILL` harvests the group's
+    /// members into the snapshot (review E2-SNAP): a worker the ppid walk
+    /// can never find again - double-forked after the last read,
+    /// reparented, the group still pinned - is recorded while the zombie
+    /// pins the group, so `gone()`, the ladder's rungs and `Drop` all see
+    /// it, and a `KILL` refused with EPERM leaves them the verified record
+    /// to end it with. The `KILL` goes to the GROUP and nothing else
     /// (review F1): a member that left the group with `setsid` is not
     /// signalled here - it gets the stop ladder's TERM and KILL rungs and
     /// their bounds, as the ladder's own docs promise (review B1) - and the
     /// leader, a zombie by now, answers no signal anyway. Before the `KILL`
-    /// the poll records whether a process other than the leader was still
-    /// in the group ([`Supervised::group_killed_on_exit`]), so the stop
-    /// ladder answers `Killed` for an engine whose group outlived its
-    /// leader - and only when the group held one and the `KILL` answered
-    /// Ok: a KILL refused with EPERM left the group alive, the flag would
-    /// claim an end the signal never made, and the stop then answers by its
-    /// own liveness reading (`Stuck` while a member remains, review E2).
-    /// The callers (the stop ladder, the `openai_child` owner thread, the
-    /// liveness poll) all get this through the same poll - `Drop` ends the
-    /// group itself and waits with a plain `try_wait`. `try_wait` runs only
-    /// on the two answers that may reap: after the `KILL` when the `waitid`
+    /// the poll records whether the group held a process other than the
+    /// leader ([`Supervised::group_killed_on_exit`]), so the stop ladder
+    /// answers `Killed` for an engine whose group outlived its leader - and
+    /// only when the group held one and the `KILL` answered Ok: a KILL
+    /// refused with EPERM left the group alive, the flag would claim an end
+    /// the signal never made, and the stop then answers by its own liveness
+    /// reading (`Stuck` while a member remains, review E2). The callers
+    /// (the stop ladder, the `openai_child` owner thread, the liveness
+    /// poll) all get this through the same poll - `Drop` ends the group
+    /// itself and waits with a plain `try_wait`. `try_wait` runs only on
+    /// the two answers that may reap: after the `KILL` when the `waitid`
     /// reported the exit, and as the plain `try_wait` fallback when the
     /// `waitid` fails. When the `waitid` answers that the leader still
     /// runs, the poll answers `None` **without** `try_wait`: a leader that
     /// dies between the two syscalls would be reaped with no `KILL` at all,
     /// and the next poll does the `KILL` before it reaps.
     ///
-    /// What still escapes this `KILL`: a worker that called `setsid`, or
-    /// double-forked, out of the leader's group **after** the last tree read
-    /// belongs to a group the signal never reaches and is held by no snapshot,
-    /// so nothing here ends it - the follow-up is `docs/followups.md`
-    /// (R5: a subreaper or a cgroup per replica).
+    /// What still escapes this `KILL`: a worker that left the leader's
+    /// group **after** the last tree read (`setsid`, or a group of its own)
+    /// belongs to a group the signal never reaches, and the harvest holds
+    /// only the group's members, so nothing here ends it - the follow-up is
+    /// `docs/followups.md` (R5: a subreaper or a cgroup per replica).
     ///
     /// # Errors
     /// The waitpid the poll performs fails.
@@ -668,7 +676,21 @@ impl Supervised {
                 // belonged to the leader). The scan runs only here, on the
                 // exit path, never while the leader runs - and before the
                 // KILL: after it the members are zombies the scan skips.
-                let holds = group_holds_members(self.pid);
+                let found = group_holds_members(self.pid);
+                let holds = !found.is_empty();
+                // The scan harvests the group's members into the snapshot
+                // (review E2-SNAP): a worker no tree read can ever find
+                // again - double-forked after the last read, reparented,
+                // group still pinned - is recorded while the zombie pins
+                // the group, so `gone()`, the ladder's rungs and `Drop` all
+                // see it, and a KILL refused (EPERM) leaves them the
+                // verified record to end it with. Before the KILL: the
+                // record is taken while the member is certainly alive.
+                for member in found {
+                    if !self.members.contains(&member) {
+                        self.members.push(member);
+                    }
+                }
                 // The KILL goes to the GROUP only (review F1): the zombie
                 // leader still pins the pgid, so `-pgid` is the engine's and
                 // reaches only it. A member that left the group with
@@ -791,19 +813,29 @@ impl Drop for Supervised {
     }
 }
 
-/// True while a live process other than `pid` still has `pid` as its process
-/// group id: the scan [`Supervised::reap`] runs once on the leader's exit
-/// path, before its group `KILL`. Only the leader's own group answers true:
-/// a group id the zombie still pins cannot be entered by a stranger (a new
+/// The live members of `pid`'s process group that the scan finds, each with
+/// the start time that proves its pid: the scan [`Supervised::reap`] runs
+/// once on the leader's exit path, before its group `KILL`, while the zombie
+/// leader still pins the group id. Only the leader's own group answers: a
+/// group id the zombie still pins cannot be entered by a stranger (a new
 /// leader cannot be made in a group whose leader has exited), so whoever is
 /// in it is a member of this engine. A zombie is skipped - a dead task holds
 /// no VRAM and a `KILL` cannot reach it any more, so it is not a member the
 /// exit `KILL` ended - but a `Z` leader whose threads still run is a member
 /// (review E3): the process holds VRAM and the group `KILL` reaches it, so
 /// the tree's own liveness reading decides, not the leader's state alone.
-fn group_holds_members(pid: u32) -> bool {
+///
+/// The members are what the exit path harvests into the snapshot (review
+/// E2-SNAP): a worker that double-forked after the last tree read is
+/// reparented, the ppid walk never finds it again, and the group `KILL` at
+/// the leader's exit is the only signal that reaches it - so the scan
+/// records what it finds while the zombie still pins the group, and a `KILL`
+/// refused (EPERM) leaves the ladder and `Drop` the verified record to end
+/// it with.
+fn group_holds_members(pid: u32) -> Vec<tree::Member> {
+    let mut found = Vec::new();
     let Ok(entries) = fs::read_dir("/proc") else {
-        return false;
+        return found;
     };
     for entry in entries.flatten() {
         let entry_pid = entry.file_name().to_string_lossy().parse::<u32>();
@@ -819,11 +851,18 @@ fn group_holds_members(pid: u32) -> bool {
         // The pgid check first: the tree's liveness reading may walk the
         // task directory (a `Z` leader, review E3), and only a member of
         // this engine's group pays for it.
-        if tree::parse_identity(&stat).is_some_and(|(_, pgid)| pgid == pid) && tree::alive_in(entry_pid, &stat) {
-            return true;
+        let Some((starttime, group)) = tree::parse_identity(&stat).filter(|(_, group)| *group == pid) else {
+            continue;
+        };
+        if tree::alive_in(entry_pid, &stat) {
+            found.push(tree::Member {
+                pid: entry_pid,
+                starttime,
+                pgid: group,
+            });
         }
     }
-    false
+    found
 }
 
 /// The PATH the child is spawned with: `env`'s `PATH` when the caller sets

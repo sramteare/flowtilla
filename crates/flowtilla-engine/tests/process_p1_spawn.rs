@@ -855,3 +855,87 @@ fn a_setsid_worker_is_left_to_the_ladders_rungs_by_the_leaders_exit_kill() {
     );
     assert!(wait_until(|| gone(pid), Duration::from_secs(5)), "the leader is gone");
 }
+
+/// Review E2-SNAP, the unrecorded group member at the leader's exit: the
+/// leader double-forks its worker - the subshell dies at once, the worker
+/// reparents, the ppid walk can never find it again - after the snapshot was
+/// read, yet the worker keeps the leader's process group. The exit scan
+/// harvests the group's members into the snapshot before its `KILL`, so
+/// `gone()`, the ladder's rungs and `Drop` all see the worker; before the
+/// harvest the group `KILL` was the only thing that reached it, and a `KILL`
+/// refused (EPERM) left it holding the card with no record of it. The
+/// refusal itself is not testable without a cross-uid target - the
+/// `members()` assertion is the regression guard.
+#[test]
+fn a_double_forked_group_member_is_harvested_into_the_snapshot_at_the_leaders_exit() {
+    let dir = scratch_dir("reap_harvest");
+    let worker_file = dir.join("worker.pid");
+    // The leader double-forks: the subshell dies at once and the worker
+    // reparents, while the leader holds with a `sleep` of its own until the
+    // test kills it.
+    let req = SpawnRequest::new(
+        vec![
+            "sh".to_string(),
+            "-c".to_string(),
+            format!(
+                "(sh -c 'echo $$ > {}; exec sleep 300' &); sleep 300",
+                worker_file.display()
+            ),
+        ],
+        dir.join("logs"),
+        "replica-0",
+    );
+    let mut child = spawn(&req).expect("the forking child spawns");
+    let pid = child.pid();
+    let _leader_guard = KillGuard::new(pid);
+
+    assert!(
+        wait_until(
+            || fs::read_to_string(&worker_file).is_ok_and(|text| text.trim().parse::<u32>().is_ok()),
+            Duration::from_secs(10)
+        ),
+        "the worker records its pid"
+    );
+    let worker = read_pid(&worker_file);
+    let _worker_guard = KillGuard::new(worker);
+
+    // The worker is in no snapshot: it double-forked after the seed read -
+    // reparented, the ppid walk can never find it again.
+    assert!(
+        !child.members().iter().any(|m| m.pid == worker),
+        "the double-forked worker must be in no snapshot - that is the gap case: {:?}",
+        child.members()
+    );
+
+    // The leader is killed from outside: the next poll runs the exit path -
+    // the scan harvests the group's members, then the group `KILL` rings.
+    std::process::Command::new("kill")
+        .args(["-9", &pid.to_string()])
+        .status()
+        .expect("kill the leader from outside");
+    assert!(
+        child
+            .wait_bounded(Duration::from_secs(10))
+            .expect("the wait is bounded")
+            .is_some(),
+        "the leader is reaped"
+    );
+
+    // Review E2-SNAP: the worker no tree read can find is now in the
+    // snapshot, verified by the start time the scan read while it lived -
+    // the old code left it unrecorded, and a refused exit `KILL` would have
+    // left it holding the card with no record of it.
+    assert!(
+        child.members().iter().any(|m| m.pid == worker && m.pgid == pid),
+        "the double-forked group member is harvested into the snapshot at the \
+         leader's exit, with the group it was in: {:?}",
+        child.members()
+    );
+
+    // The exit `KILL` still ends the group (review F1): the worker is gone.
+    assert!(
+        wait_until(|| gone(worker), Duration::from_secs(5)),
+        "the group KILL ended the harvested worker"
+    );
+    assert!(wait_until(|| gone(pid), Duration::from_secs(5)), "the leader is reaped");
+}
