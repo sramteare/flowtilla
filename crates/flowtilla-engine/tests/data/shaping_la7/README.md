@@ -165,10 +165,23 @@ re-implementation; never hand-edit, regenerate.
 conversion to ids, the way `WindowEngine` appends it at `test_budget_wrap.py`
 L52-53, so a Service that closes the generator at the heartbeat (its overflow
 check at S1951-1952, the 400 of that test's L137) leaves no pass at all. Two
-    subclasses differ only in the signature: `Soft` has `stop_soon`, `Hard` has
-  none, which is exactly what `Service.run` branches on at S1897
-  (`"stop_soon" in inspect.signature(...)`). It records per pass the prompt ids
-  it was given, `cap_asked`, the settled values, every id it yielded,
+     subclasses differ only in the signature: `Soft` has `stop_soon`, `Hard` has
+   none, which is exactly what `Service.run` branches on at S1897
+   (`"stop_soon" in inspect.signature(...)`). Run 7f added two more classes for
+   the grammar sessions: `Mock` ports the plain `MockEngine._run` (`serve/engine/mock.py`
+   L63-80) with the corpus record on top - ids converted at L65, the request
+   appended at L66, the script cut to `max_new` at L76, no heartbeat and no
+   `set_counted` - and `Replies` is the `TwoPass`/`WrapPass` of
+   `test_grammar.py` L273-279/L297-303: the next reply encoded `parse_special`
+   plus the end token, with no `max_new` cut (the fake has none). Neither has
+   `takes_text`, so `prepare` hands them ids (service.py L1523) as it does the
+   test's engines. It records per pass the prompt ids
+   it was given, `sampling` - the dict that pass's `generate()` received, copied
+   at the pass start as the Python fakes copy it: `Service.run` never edits that
+   dict in place but rebinds a fresh one per pass (the `_grammar` guard at
+   S1729-1735, the reasoning-ban `_logit_bias` at S2249, the `_reply` offset at
+   S2261, `_gprompt` at S2262-2272), so the copy is what the engine was given -
+   `cap_asked`, the settled values, every id it yielded,
   `drained` (the generator ran to its end rather than being closed), the
   first k at which `stop_soon` was seen set, `heartbeats` (the `None`s it
   yielded: a text prompt gets one right after `ids.set_counted`, before any
@@ -185,8 +198,11 @@ check at S1951-1952, the 400 of that test's L137) leaves no pass at all. Two
   `timings`; a tool call's id (random uuid) is left out. A scenario may also
   return `svc={attr: value}`: `build_session` sets those attributes on the
   `Service` right after constructing it (some tests change `thinking_loop_tokens`
-  or `answer_room` before posting) and records them as `inputs.svc` (an object;
-  `{}` when none, so every session carries the key).
+   or `answer_room` before posting) and records them as `inputs.svc` (an object;
+   `{}` when none, so every session carries the key). A scenario may also give
+   `service={...}`: extra `Service` **constructor** arguments (the grammar option
+   of `test_grammar.py` L257), recorded as `inputs.service` - present only where
+   they were given.
   Run 7a covers 8 scenarios, each named after the Python test and line it
   mirrors (the stop cut and the first of several from `serve/tests/test_server.py`
   L558 and L574, the budget's off-by-default / wrap / capped pass / loop guard /
@@ -242,8 +258,30 @@ check at S1951-1952, the 400 of that test's L137) leaves no pass at all. Two
    `SlowThinker` port with `ask_before`/`live` as the fake's `hook` sets the
    flag; `test_thinking_budget_dialects.py` L116 for its Qwen case only (the
    DeepSeek and GLM cases need their own tokenizer, template and dialect), whose
-   Service is the plain one - `dialect_for(None)` is `Qwen` already. 52 sessions
-   in all.
+    Service is the plain one - `dialect_for(None)` is `Qwen` already. 52 sessions
+    in all. Run 7f is one concern: every pass now records `sampling`, the dict its
+    `generate()` received (keys sorted as JSON) - `Service.run` rebinds a fresh
+    dict per pass (the `_grammar` guard S1729-1735, the reasoning-ban
+    `_logit_bias` S2249, the `_reply` offset S2261, `_gprompt` S2262-2272), so
+    the copy taken at the pass start is exactly what the engine was given. It
+    also adds the three parts of `test_grammar.py` L251
+    `test_gprompt_set_for_forced_tool_without_thinking_and_after_thinking` (one
+    session each, `[forced call, no thinking]`, `[thinking closes itself, second
+    pass forced]`, `[json wrap-up, no force]`): the Service is built with the
+    `grammar=True` constructor argument (service.py L198), recorded as a new
+    optional `inputs.service` object (constructor arguments, unlike `inputs.svc`'s
+    attributes); `grammar_for` (L261, service.py L715-719) puts the request's
+    `_grammar` into the sampling `run` is given, and the check copies each part's
+    own asserts on `_gprompt` (present as the test computes it, absent after a
+    thinking-budget wrap-up). And since `test_tool_choice.py`'s Service (L99)
+    uses the grammar defaults too (`GRAMMAR_DEFAULT` is True, config.py L33;
+    `grammar_engine` defaults True), the handler's own line for its requests
+    (handler.py L1099-1100 with `_explicit_grammar` L1331-1340 handing on
+    `grammar_for`'s value) is ported for the 9 `test_tool_choice.py` sessions:
+    they now carry the `_grammar` their engine really got (the tools grammar; a
+    null `_grammar` for `tool_choice=none`, whose call-forcing leaves no tools),
+    plus the `_gprompt`/`_reply` keys the grammar path sets on their later
+    passes. 55 sessions in all.
 - `shaper_corpus.jsonl` - line 1 is `{"header": {...}}` (the BASALT commit, the
   command, the sources, the session count and the `format` text), then one
   session per line. See the header's `format` line for the exact record shapes;

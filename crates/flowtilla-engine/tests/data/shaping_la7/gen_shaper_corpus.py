@@ -28,14 +28,18 @@ FORMAT_TEXT = (
     "\"inputs\": {...}, \"passes\": [...], \"events\": [...], \"done\": {...}}. "
     "\"inputs\": {\"prompt\": [ids], \"thinking\": bool, \"max_new\": int, \"sampling\": object, "
     "\"tools\": [...], \"force\": null | str, \"svc\": object}. \"svc\" is the Service attributes set on the "
-    "Service right after it is constructed (attr name to value); {} when none. \"engine\" is only "
+    "Service right after it is constructed (attr name to value); {} when none. \"service\" is only "
+    "present where the Service was built with constructor arguments beyond (engine, tokenizer, "
+    "template) - the grammar sessions' grammar option - as the name to value given. \"engine\" is only "
     "present for prompt-adaptive sessions: {\"adapt\": [thought, answer, end_in_thought]} (its 4th field, when "
     "present, is the close that branch tests instead of the model's own), {\"call_adapt\": [thought, answer]} or "
     "{\"slow\": [thought, answer, window]}, the engine option it was built with. A pass is "
-    "{\"cap_asked\": int, \"prompt\": [ids], "
+    "{\"cap_asked\": int, \"prompt\": [ids], \"sampling\": object, "
     "\"yielded\": [ids], \"drained\": bool, \"settled\": null | [int, int], "
     "\"soft_seen_after\": null | int, \"heartbeats\": int, \"held\": int}: the ids the engine was "
-    "given, what it yielded in order, whether its generator ran to the end (drained false = closed "
+    "given, the sampling dict the engine's generate() received for that pass as JSON with keys sorted "
+    "(what Service.run hands it per pass: the _grammar guard, _gprompt, _reply, a _logit_bias), what "
+    "it yielded in order, whether its generator ran to the end (drained false = closed "
     "early), the settled [counted, max_new] of a clipped text prompt, the number of tokens yielded "
     "before stop_soon was first seen set, the number of `None` heartbeats it yielded (a text prompt "
     "gets one right after the settle, before any token; they are not in \"yielded\"), and the "
@@ -74,8 +78,14 @@ def engine_classes():
     `call_adapt=(thought, answer)`: the `CallingEngine` of test_tool_choice.py L24-46 - a prompt-adaptive
     engine too, but one that finishes a call its prompt already opens (run 7e). And
     `slow=(thought, answer, window)`: the `SlowThinker` of test_answer_now.py L25-73 - the thinking one token at
-    a time, a soft stop only ending the pass at one of that engine's WINDOW boundaries (run 7e)."""
+     a time, a soft stop only ending the pass at one of that engine's WINDOW boundaries (run 7e).
+
+    Two more classes came with run 7f for the grammar sessions of test_grammar.py L251-312: `Mock` replays a
+    script the way the plain `MockEngine._run` does (mock.py L63-80, no heartbeat, no settle), and `Replies`
+    is the `TwoPass`/`WrapPass` of test_grammar.py L273-279/L297-303: the next reply encoded as given, then
+    the end token, no `max_new` cut."""
     from serve.engine.mock import MockEngine
+    from serve.prompt import PromptText
 
     class _Engine(MockEngine):
         takes_text = True
@@ -102,9 +112,15 @@ def engine_classes():
         def _gen(self, ids, max_new, sampling, cancel, stop_soon):
             self.in_pass = True
             self.yielded_now = 0
+            # the sampling dict this pass's `generate()` received, copied at its start exactly as the fakes of
+            # test_grammar.py L263/L285 copy it (`dict(sampling)`). `Service.run` never edits that dict in place:
+            # every per-pass change rebinds a fresh one (S1729-1735 the grammar guard, S2249 the reasoning-ban
+            # bias, S2261 the reply offset, S2262-2272 `_gprompt`), so this copy is what the engine was given
+            sampling_rec = dict(sampling or {})
             # the prompt ids of a text prompt are recorded after the pass converts them: `ids.ids()` counts the
             # prompt (sets `n`), and a counting engine must find `n` still None at its first heartbeat
             rec = {"cap_asked": max_new, "prompt": list(ids) if isinstance(ids, list) else None,
+                   "sampling": sampling_rec,
                    "yielded": [], "drained": False, "settled": None, "soft_seen_after": None,
                    "heartbeats": 0, "held": 0}
             if not self.late_record:
@@ -271,7 +287,89 @@ def engine_classes():
         def generate(self, ids, max_new, sampling, cancel, embeddings=None, session=None):
             yield from self._gen(ids, max_new, sampling, cancel, None)
 
-    return Soft, Hard
+    class Mock(MockEngine):
+        """The plain `MockEngine` as test_grammar.py L256 uses it, with only the corpus's per-pass record on top:
+        `generate` ports `MockEngine._run` (mock.py L63-80) line by line - the ids converted at L65 (no
+        heartbeat, no `set_counted`: the plain mock does neither), the request appended at L66, the script cut
+        to `max_new` at L76; the `delay` of L78-79 is the fake's 0. It has no `takes_text`, so `prepare` hands
+        it a plain ids list (service.py L1523), exactly like the test's engine."""
+
+        def __init__(self, tok, script, max_context=CTX):
+            super().__init__(tok, script, max_context=max_context)
+            self.adapt = self.call_adapt = self.slow = None
+            self.passes = []
+            self.live = None
+            self.in_pass = False
+            self.yielded_now = 0
+
+        def generate(self, ids, max_new, sampling, cancel, embeddings=None, session=None):   # mock.py L40
+            self.in_pass = True
+            self.yielded_now = 0
+            rec = {"cap_asked": max_new, "prompt": None, "sampling": dict(sampling or {}),
+                   "yielded": [], "drained": False, "settled": None, "soft_seen_after": None,
+                   "heartbeats": 0, "held": 0}
+            self.passes.append(rec)
+            if isinstance(ids, PromptText):
+                ids = ids.ids()                                     # L65
+            self.requests.append((list(ids), dict(sampling or {})))  # L66
+            self.last_prompt = list(ids)                            # L67
+            rec["prompt"] = list(ids)
+            script = self.script                                    # L69
+            if self.route:                                          # L70-71
+                script = self.scripts[self.route(list(ids))]
+            elif len(self.scripts) > 1:                             # L72-74
+                script = self.scripts[min(self.turns, len(self.scripts) - 1)]
+                self.turns += 1
+            self.script = script                                    # L75
+            try:
+                for t in script[:max_new]:                          # L76
+                    if cancel.is_set():
+                        return                                      # L77
+                    rec["yielded"].append(t)
+                    self.yielded_now = rec["held"] = len(rec["yielded"])
+                    yield t                                         # L80
+                rec["drained"] = True
+            finally:
+                self.in_pass = False
+
+    class Replies(MockEngine):
+        """The `TwoPass` (test_grammar.py L273-279) and `WrapPass` (L297-303), ported line by line: the request
+        appended before any prompt conversion (L275/L299), the next reply encoded `parse_special=True`
+        (L276-278/L300-302), then the end token (L279/L303) - no `max_new` cut (the fake has none) and no
+        `stop_soon` parameter (the `**kw` of L274/L298), so `Service.run` sees the hard-engine case."""
+
+        def __init__(self, tok, replies, eos, max_context=CTX):
+            super().__init__(tok, "", max_context=max_context)      # the fake's unused "" script (L281/L305)
+            self.replies = iter(replies)                            # the test's own iter (L271/L295)
+            self.eos = eos                                          # L270
+            self.adapt = self.call_adapt = self.slow = None
+            self.passes = []
+            self.live = None
+            self.in_pass = False
+            self.yielded_now = 0
+
+        def generate(self, prompt_ids, max_new, sampling, cancel, **kw):    # L274/L298
+            self.in_pass = True
+            self.yielded_now = 0
+            rec = {"cap_asked": max_new, "prompt": list(prompt_ids), "sampling": dict(sampling),
+                   "yielded": [], "drained": False, "settled": None, "soft_seen_after": None,
+                   "heartbeats": 0, "held": 0}
+            self.passes.append(rec)
+            self.requests.append((list(prompt_ids), dict(sampling)))         # L275/L299
+            try:
+                text = next(self.replies)                                    # L276/L300
+                for tid in self.tok.encode(text, parse_special=True):        # L277/L301
+                    rec["yielded"].append(tid)
+                    self.yielded_now = rec["held"] = len(rec["yielded"])
+                    yield tid                                                # L278/L302
+                rec["yielded"].append(self.eos)
+                self.yielded_now = rec["held"] = len(rec["yielded"])
+                yield self.eos                                               # L279/L303
+                rec["drained"] = True
+            finally:
+                self.in_pass = False
+
+    return Soft, Hard, Mock, Replies
 
 
 def strip_timings(d):
@@ -1159,7 +1257,7 @@ def make_scen_forced_after(choice):
         # CallingEngine (L25-50): max_context 32768 (L31), no stop_soon in its signature (L34) -> the Hard engine
         eng = ctx["Hard"](ctx["tok"], None, max_context=32768, call_adapt=(TC_THOUGHT, TC_ANSWER))
         return dict(engine=eng, kwargs={}, messages=TC_MESSAGE, max_new=600, sampling={},
-                    tools=tc_tools(ctx), tool_choice=choice)
+                    tools=tc_tools(ctx), tool_choice=choice, grammar=(choice, TC_FN))
     return scen
 
 
@@ -1194,7 +1292,7 @@ def make_scen_forced_without_thinking(choice):
     def scen(ctx):
         eng = ctx["Hard"](ctx["tok"], None, max_context=32768, call_adapt=(TC_THOUGHT, TC_ANSWER))
         return dict(engine=eng, kwargs={"enable_thinking": False}, messages=TC_MESSAGE, max_new=600, sampling={},
-                    tools=tc_tools(ctx), tool_choice=choice)
+                    tools=tc_tools(ctx), tool_choice=choice, grammar=(choice, TC_FN))
     return scen
 
 
@@ -1225,7 +1323,8 @@ def scen_budget_wrap_opens_call(ctx):
     writes at the budget opens the call, so the second pass finishes it."""
     eng = ctx["Hard"](ctx["tok"], None, max_context=32768, call_adapt=(TC_THOUGHT, TC_ANSWER))
     return dict(engine=eng, kwargs={}, messages=TC_MESSAGE, max_new=600,
-                sampling={"reasoning_budget_tokens": 20}, tools=tc_tools(ctx), tool_choice="required")
+                sampling={"reasoning_budget_tokens": 20}, tools=tc_tools(ctx), tool_choice="required",
+                grammar=("required", TC_FN))
 
 
 def check_budget_wrap_opens_call(ctx, sess):
@@ -1254,7 +1353,7 @@ def make_scen_auto_absent_none(extra):
     def scen(ctx):
         eng = ctx["Hard"](ctx["tok"], None, max_context=32768, call_adapt=(TC_THOUGHT, TC_ANSWER))
         return dict(engine=eng, kwargs={}, messages=TC_MESSAGE, max_new=600, sampling={},
-                    tools=tc_tools(ctx), tool_choice=extra)
+                    tools=tc_tools(ctx), tool_choice=extra, grammar=(extra, TC_FN))
     return scen
 
 
@@ -1288,7 +1387,7 @@ def scen_cut_by_max_tokens(ctx):
     a call at all."""
     eng = ctx["Hard"](ctx["tok"], None, max_context=32768, call_adapt=(TC_THOUGHT, TC_ANSWER))
     return dict(engine=eng, kwargs={"enable_thinking": False}, messages=TC_MESSAGE, max_new=5, sampling={},
-                tools=tc_tools(ctx), tool_choice="required")
+                tools=tc_tools(ctx), tool_choice="required", grammar=("required", TC_FN))
 
 
 def check_cut_by_max_tokens(ctx, sess):
@@ -1400,6 +1499,94 @@ def check_budget_dialect_qwen(ctx, sess):
     return got
 
 
+# --- run 7f: the grammar sessions of test_grammar.py L251-312 ----------------------------------------------------
+
+G_MSG = [{"role": "user", "content": "hi"}]                # test_grammar.py msgs (L258)
+G_FN = {"name": "get_weather", "description": "weather",
+        "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}
+                                                           # test_grammar.py FN (L24)
+G_TOOL = {"type": "function", "function": G_FN}            # test_grammar.py TOOL (L25)
+G_FORCED = {"type": "function", "function": {"name": "get_weather"}}
+                                                           # grammar_for's tool_choice (L261)
+G_CALL = "<parameter=city>\nNYC\n</parameter" + TC_GT + "\n</function" + TC_GT + "\n</tool_call" + TC_GT
+                                                           # L256/L271: how the test's fakes end the forced call
+
+
+def scen_grammar_forced_no_thinking(ctx):
+    """test_grammar.py L255-263, part 1: thinking off, a forced call and a grammar - the plain MockEngine
+    (L256, its end token included), the Service built with the grammar constructor argument (L257), prepare
+    with the forced opening and cap 64 (L259-260), run given the grammar grammar_for builds (L261-263)."""
+    eng = ctx["Mock"](ctx["tok"], G_CALL, max_context=4096)         # L256
+    return dict(engine=eng, service={"grammar": True}, messages=G_MSG, max_new=64,
+                kwargs={"enable_thinking": False}, tools=[G_TOOL], force_tool="get_weather",
+                grammar=(G_FORCED, [G_TOOL]), sampling={})
+
+
+def check_grammar_forced_no_thinking(ctx, sess):
+    """test_grammar.py L264-267: req_samp.get("_gprompt") is not None (L266) and the ids from there on decode
+    to the forced opening (L267)."""
+    tok = ctx["tok"]
+    got = []
+    gp = sess["passes"][0]["sampling"].get(GPROMPT_KEY)             # L264-265
+    if gp is None:                                                  # L266 assertIsNotNone
+        got.append("pass 0 sampling has no _gprompt")
+    elif tok.decode(sess["passes"][0]["prompt"][gp:]) != ctx["svc"].dialect.forced_opening("get_weather"):
+        got.append("the ids from _gprompt on are not the forced opening")   # L267
+    return got
+
+
+def scen_grammar_thinking_second_pass(ctx):
+    """test_grammar.py L269-286, part 2: thinking on and the `TwoPass` fake (L273-281): the reply "hmm</think>"
+    closes the thinking itself, the second reply finishes the forced call; `run` gets the same grammar as in
+    part 1 (L285, the one `grammar_for` of L261 builds - deterministic, so re-calling it gives that value)."""
+    eos = ids_of(ctx["tok"], IM_END)[0]                       # L270
+    eng = ctx["Replies"](ctx["tok"], ["hmm</think>", G_CALL], eos, max_context=4096)   # L271, L281
+    return dict(engine=eng, service={"grammar": True}, messages=G_MSG, max_new=128,
+                kwargs={"enable_thinking": True}, tools=[G_TOOL], force_tool="get_weather",
+                grammar=(G_FORCED, [G_TOOL]), sampling={})
+
+
+def check_grammar_thinking_second_pass(ctx, sess):
+    """test_grammar.py L287-292: two requests (L287), no `_gprompt` in the first one's sampling (L288), and the
+    ids of the second one from its `_gprompt` on hold a `<tool_call>` (L291-292)."""
+    tok = ctx["tok"]
+    got = []
+    ps = sess["passes"]
+    if len(ps) != 2:                                          # L287
+        got.append("passes=%d, want 2" % len(ps))
+        return got
+    if GPROMPT_KEY in ps[0]["sampling"]:                      # L288
+        got.append("pass 0 sampling has _gprompt")
+    gp2 = ps[1]["sampling"].get(GPROMPT_KEY)                  # L289-290
+    if gp2 is None:                                           # L291 assertIsNotNone
+        got.append("pass 1 sampling has no _gprompt")
+    elif CALL_START not in tok.decode(ps[1]["prompt"][gp2:]):    # L292 (frontend L858: CALL_START is that tag)
+        got.append("the ids from _gprompt on hold no tool-call tag")
+    return got
+
+
+def scen_grammar_json_wrap_up(ctx):
+    """test_grammar.py L294-309, part 3: no tools and no force, thinking on, the `WrapPass` fake (L297-305) and
+    the json_object grammar with a reasoning_max_tokens 5 wrap-up that `run` is given as-is (L308-309) - a
+    thinking-budget continuation, so pass 2 must not get a `_gprompt`."""
+    eos = ids_of(ctx["tok"], IM_END)[0]                       # L270 (the part-2 block's eos)
+    eng = ctx["Replies"](ctx["tok"], ["abcde", '{"a": 1}'], eos, max_context=4096)   # L295, L305
+    return dict(engine=eng, service={"grammar": True}, messages=G_MSG, max_new=128,
+                kwargs={"enable_thinking": True}, tools=None,
+                sampling={GRAMMAR_KEY: {"kind": "json_object"}, "reasoning_max_tokens": 5})
+
+
+def check_grammar_json_wrap_up(ctx, sess):
+    """test_grammar.py L310-311: two requests, and the second one's sampling has no `_gprompt`."""
+    got = []
+    ps = sess["passes"]
+    if len(ps) != 2:                                          # L310
+        got.append("passes=%d, want 2" % len(ps))
+    elif GPROMPT_KEY in ps[1]["sampling"]:                    # L311
+        got.append("pass 1 sampling has _gprompt")
+    return got
+
+
 SCENARIOS = [
     ("test_server.py:558 test_cut_at_the_stop_string", scen_cut, check_cut),
     ("test_server.py:574 test_the_first_of_several", scen_first_of_several, check_first_of_several),
@@ -1503,6 +1690,15 @@ SCENARIOS = [
      scen_unasked_reply_is_unchanged, check_unasked_reply_is_unchanged),
     ("test_thinking_budget_dialects.py:116 test_the_budget_caps_the_pass_and_the_dialect_closes_the_thinking [Qwen]",
      scen_budget_dialect_qwen, check_budget_dialect_qwen),
+    ("test_grammar.py:251 test_gprompt_set_for_forced_tool_without_thinking_and_after_thinking "
+     "[forced call, no thinking]",
+     scen_grammar_forced_no_thinking, check_grammar_forced_no_thinking),
+    ("test_grammar.py:251 test_gprompt_set_for_forced_tool_without_thinking_and_after_thinking "
+     "[thinking closes itself, second pass forced]",
+     scen_grammar_thinking_second_pass, check_grammar_thinking_second_pass),
+    ("test_grammar.py:251 test_gprompt_set_for_forced_tool_without_thinking_and_after_thinking "
+     "[json wrap-up, no force]",
+     scen_grammar_json_wrap_up, check_grammar_json_wrap_up),
 ]
 
 
@@ -1513,7 +1709,9 @@ def build_session(ctx, name, scen):
 
     kw = scen(ctx)
     engine = kw["engine"]
-    svc = Service(engine, ctx["tok"], ctx["tmpl"])
+    # a scenario may give `service={...}`: extra Service constructor arguments, the way test_grammar.py L257
+    # builds its grammar Service (`grammar` is service.py L198's constructor argument, not an attribute)
+    svc = Service(engine, ctx["tok"], ctx["tmpl"], **kw.get("service", {}))
     svc_attrs = kw.get("svc", {})
     for attr, value in svc_attrs.items():
         setattr(svc, attr, value)
@@ -1532,6 +1730,17 @@ def build_session(ctx, name, scen):
             # call its reply must make (`frontend.forced_call` L1014-1034 with the Service's own dialect's
             # `forced_opening`). The 400 a bad choice is belongs to the HTTP layer and is not recorded.
             tools, force = forced_call(kw["tool_choice"], tools, svc.dialect.forced_opening)
+        if "force_tool" in kw:
+            # test_grammar.py L259-260/L283-284: the forced opening `svc.dialect.forced_opening(name)` handed
+            # to `prepare` and `run` by hand - the same text frontend.forced_call builds on the handler path
+            force = svc.dialect.forced_opening(kw["force_tool"])
+        if "grammar" in kw:
+            # the `_grammar` `Service.grammar_for` (service.py L715-719) builds for the request: test_grammar.py
+            # L261 puts it into the dict `run` is given (L262/L285), and handler.py L1099-1100 does the same for
+            # every tool_choice request - a request holding no grammar of its own, so `_explicit_grammar`
+            # (handler.py L1331-1340) hands the `own` grammar_for value on unchanged
+            kw["sampling"] = {GRAMMAR_KEY: svc.grammar_for(tools, kw["grammar"][0], kw["grammar"][1], None),
+                              **kw["sampling"]}
         ids, thinking, max_new = svc.prepare(kw.get("messages", [{"role": "user", "content": "two plus two?"}]),
                                             tools, kw["kwargs"], max_new=kw["max_new"], force=force)
     live = LiveRequest("s", None, None) if kw.get("live") else None
@@ -1551,6 +1760,10 @@ def build_session(ctx, name, scen):
     inputs = {"prompt": prompt, "thinking": bool(thinking), "max_new": max_new,
               "sampling": kw["sampling"], "tools": tools, "force": force,
               "svc": svc_attrs}
+    if kw.get("service"):
+        # the Service constructor arguments beyond (engine, tokenizer, template) as given (test_grammar.py
+        # L257's grammar=True); a session built the plain way carries no "service" key
+        inputs["service"] = dict(kw["service"])
     if engine.adapt is not None:
         inputs["engine"] = {"adapt": list(engine.adapt)}
     if engine.call_adapt is not None:
@@ -1568,7 +1781,7 @@ def _quiet():
 
 def main(argv=None):
     global CTX_SLACK, REASONING_CLOSE, REASONING_WRAP_UP, WRAP_SOFT_MAX, Service
-    global CALL_START, forced_call, openai_to_messages
+    global CALL_START, forced_call, openai_to_messages, GRAMMAR_KEY, GPROMPT_KEY
     ap = argparse.ArgumentParser(prog="gen_shaper_corpus.py")
     ap.add_argument("--basalt", required=True)
     ap.add_argument("--check", action="store_true")
@@ -1578,20 +1791,23 @@ def main(argv=None):
     basalt = os.path.abspath(args.basalt)
     sys.path.insert(0, basalt)
     from serve.frontend import CALL_START as CST, ChatTemplate, forced_call as FC, openai_to_messages as O2M
+    from serve.api.grammar import GPROMPT_KEY as GPK, REQUEST_KEY as GK
     from serve.service import CTX_SLACK as CS, REASONING_CLOSE as RC, REASONING_WRAP_UP as RW
     from serve.service import WRAP_SOFT_MAX as WSM     # test_budget_wrap.py L11 imports it the same way
     from serve.service import Service as SVC
     from serve.util.text import ByteTokenizer
     CTX_SLACK, REASONING_CLOSE, REASONING_WRAP_UP, WRAP_SOFT_MAX, Service = CS, RC, RW, WSM, SVC
     CALL_START, forced_call, openai_to_messages = CST, FC, O2M
+    GRAMMAR_KEY, GPROMPT_KEY = GK, GPK
 
-    global Soft, Hard
-    Soft, Hard = engine_classes()
+    global Soft, Hard, Mock, Replies
+    Soft, Hard, Mock, Replies = engine_classes()
     tok = ByteTokenizer()
     ROOT = basalt
     tmpl = ChatTemplate.from_file(os.path.join(ROOT, "serve/chat_template.jinja"))
 
-    ctx = {"tok": tok, "tmpl": tmpl, "Soft": Soft, "Hard": Hard, "basalt": basalt}
+    ctx = {"tok": tok, "tmpl": tmpl, "Soft": Soft, "Hard": Hard, "Mock": Mock, "Replies": Replies,
+           "basalt": basalt}
 
     sessions = []
     for name, scen, check in SCENARIOS:
