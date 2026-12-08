@@ -1,8 +1,9 @@
 //! Regression tests for the generic `OpenAI`-HTTP child stream client's stall
 //! bounds (`openai_child::stream`), one per finding of the pre-PR re-review of
-//! the SSE path (C2 re-review, item S2).
+//! the SSE path (C2 re-review, item S2) and of the fix round after it (item R3).
 //!
-//! What they pin: **a body frame that dispatches no event is not progress.**
+//! What they pin: **a body frame that dispatches no event is not progress - but
+//! after the first event it is still liveness, and a run of them is capped.**
 //!
 //! The stall bound used to restart on every frame the body produced, comments
 //! included. llama.cpp's keep-alive ping is exactly such a frame - the server
@@ -14,11 +15,17 @@
 //! and with the chat route carrying no silence bound of its own (review C2) the
 //! turn and the replica were held for as long as the engine kept talking.
 //!
-//! Now only a dispatched data event counts, and the two bounds are the ones
-//! `bounds.rs` names: until the first one the request's first-token bound
-//! (`FIRST_TOKEN_S`, a long prefill is legitimate), after it the gap between two
-//! data events (`STREAM_STALL_S`). A comment, or bytes that complete no event,
-//! restart neither.
+//! S2 answered that with "only a dispatched data event counts", which was too
+//! far: the server pings *while it holds back output* - a long tool argument it
+//! parses before emitting - so a healthy reply with more than `STREAM_STALL_S` of
+//! pings between two data events was cut with `op: "stream"`. R3 is the rule now,
+//! and the two bounds are the ones `bounds.rs` names: until the first event the
+//! request's first-token bound (`FIRST_TOKEN_S`, a long prefill is legitimate) is
+//! the wait and a ping never counts; after it, **any** frame restarts the gap
+//! (`STREAM_STALL_S`), and a run of frames that dispatch nothing is capped at
+//! `FIRST_TOKEN_S` past the last event - a deadline only a data event resets - so
+//! an engine that pings forever and sends nothing is still ended, after that
+//! budget, with `op: "stream"` and that bound named.
 //!
 //! The fake runs on plain std threads; every test uses the default
 //! current-thread runtime and is bounded by `tokio::time::timeout`.
@@ -99,6 +106,10 @@ const PING: &[u8] = b":\n\n";
 /// One chat chunk carrying the content `a`: an event that *does* dispatch.
 const DATA: &[u8] = b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"a\"}}]}\n\n";
 
+/// The sentinel that ends an `OpenAI` stream: the decoder's `SseEvent::Done`,
+/// which `stream_body` answers with `Done` and not with a timeout.
+const DONE: &[u8] = b"data: [DONE]\n\n";
+
 /// `count` pings `gap` apart: an engine that keeps the connection alive and says
 /// nothing else, which is what llama.cpp does between two results of a slow
 /// decode (`sse_ping_interval`).
@@ -111,10 +122,9 @@ fn pings(count: usize, gap: Duration) -> Vec<Step> {
     steps
 }
 
-/// How long the ping scripts above run: 25 pings 100 ms apart. Every test below
+/// How long the longest ping script runs: 25 pings 100 ms apart. Every test below
 /// bounds the stream well inside it, so a stream that only ends when its script
-/// does - the old behaviour, where every ping restarted the deadline - says so by
-/// ending differently rather than by hanging.
+/// does says so by ending differently rather than by hanging.
 const SCRIPT: Duration = Duration::from_millis(2500);
 
 /// A stream of pings and nothing else: no `data:` ever dispatches, so the
@@ -190,19 +200,37 @@ async fn a_stream_of_pings_is_not_progress() {
     bounded(run).await;
 }
 
-/// The same bound after the first event: one dispatched chunk, then pings every
-/// 100 ms. The first event is progress and the gap bound starts from it; the
-/// pings are not progress and do not restart it, so the stream ends inside the
-/// 300 ms stall the test hands `forward` - the engine talked once and then went
-/// quiet between events, which is what `STREAM_STALL_S` is for.
+/// The bound after the first event, under the rule the fix round's R3 put in
+/// place: a ping **does** restart the gap, and what ends a ping run is the
+/// ping-only cap instead.
+///
+/// One dispatched chunk, then pings 300 ms apart against a 500 ms gap: every ping
+/// lands inside the gap of the one before it, so the gap never runs out while the
+/// engine keeps the connection warm - which is the shape a held-back tool
+/// argument has, llama.cpp parsing it and pinging until it can emit. The run is
+/// capped by the first-token bound instead, and that is the one that ends this
+/// stream: 1 s after the event it dispatched, with `FIRST_TOKEN_S`'s own whole
+/// seconds named and not the gap's. An engine that pings forever and dispatches
+/// nothing is still ended; it is just ended by the bound that says so.
 #[tokio::test]
-async fn pings_after_the_first_event_do_not_restart_the_bound() {
+async fn pings_after_the_first_event_restart_the_gap_until_the_ping_only_cap() {
     let run = async {
+        // 6 pings 300 ms apart: 1.8 s of run, so the 1 s cap is reached inside the
+        // run and not at its end.
         let mut steps = vec![Step::SseHead(200), Step::Chunk(DATA.to_vec())];
-        steps.extend(pings(25, Duration::from_millis(100)));
+        steps.extend(pings(6, Duration::from_millis(300)));
         let f = start(vec![Route::post("/v1/chat/completions", vec![steps])]);
         let (mut stream, producer) = channel();
-        let h = spawn_forward(f.port, &chat_req(), producer, Duration::from_millis(300), EAGER_HEAD);
+        // The gap is twice the ping interval, so a ping always restarts it, and
+        // the head is 1 s - which is also the ping-only cap, short enough to be
+        // reached inside the script through `forward`'s own parameters.
+        let h = spawn_forward(
+            f.port,
+            &chat_req(),
+            producer,
+            Duration::from_millis(500),
+            Duration::from_secs(1),
+        );
         let started = std::time::Instant::now();
         let events = collect_until_terminal(&mut stream).await;
         tokio::time::timeout(Duration::from_secs(5), h)
@@ -217,19 +245,90 @@ async fn pings_after_the_first_event_do_not_restart_the_bound() {
         );
         match events.last().expect("a terminal event") {
             GenEvent::Error(EngineError::TimedOut { op, after_s }) => {
-                assert_eq!(*op, "stream", "the gap between two events: {op}");
-                assert_eq!(*after_s, 0, "300 ms is 0 whole seconds");
+                assert_eq!(*op, "stream", "a ping run is the stream's own: {op}");
+                assert_eq!(
+                    *after_s, 1,
+                    "the ping-only cap is the first-token bound: not the 500 ms gap's 0"
+                );
             }
             GenEvent::Error(EngineError::Failed { message, .. }) => {
                 panic!("the pings ran the script out instead of the bound: {message}");
             }
             other @ (GenEvent::Error(_) | GenEvent::Delta(_) | GenEvent::Done { .. }) => {
-                panic!("not the stall timeout: {other:?}")
+                panic!("not the ping-only cap: {other:?}")
             }
         }
+        // The gap ran out at 500 ms under the old rule; the cap cannot fire before
+        // its own second, so this is the clock's witness that the pings held the
+        // gap open rather than the gap ending the stream.
+        assert!(
+            waited >= Duration::from_secs(1),
+            "the stream ended at {waited:?}, inside the gap and not at the ping-only cap"
+        );
         assert!(
             waited < SCRIPT,
             "the stream ended at {waited:?}, inside the bound and not at the end of the script"
+        );
+        assert!(stream.wait_ended(Duration::from_secs(1)).await, "ended");
+    };
+    bounded(run).await;
+}
+
+/// The other side of the cap, and the reason it is a cap and not the gap: a ping
+/// run **longer than the gap bound but shorter than the cap** is not a cut. 10
+/// pings 100 ms apart are 1 s against a 300 ms gap - over three gap bounds of an
+/// engine that talks to nobody - and inside a 2 s cap; the reply then dispatches
+/// again and ends.
+///
+/// This is llama.cpp's held-back tool argument read straight: the server pings
+/// while it parses, the gap restarts on every ping, and the reply is whole. Under
+/// the rule R3 reverses the 300 ms gap ran out 0.3 s in, and this reply was cut
+/// with `op: "stream"` after its first chunk and before its second.
+#[tokio::test]
+async fn a_ping_run_longer_than_the_gap_still_lets_the_reply_finish() {
+    let run = async {
+        let mut steps = vec![Step::SseHead(200), Step::Chunk(DATA.to_vec())];
+        steps.extend(pings(10, Duration::from_millis(100)));
+        steps.push(Step::Chunk(DATA.to_vec()));
+        steps.push(Step::Chunk(DONE.to_vec()));
+        let f = start(vec![Route::post("/v1/chat/completions", vec![steps])]);
+        let (mut stream, producer) = channel();
+        // A 300 ms gap against a 100 ms ping interval, and a 2 s head: the run is
+        // past the gap and inside the cap.
+        let h = spawn_forward(
+            f.port,
+            &chat_req(),
+            producer,
+            Duration::from_millis(300),
+            Duration::from_secs(2),
+        );
+        let started = std::time::Instant::now();
+        let events = collect_until_terminal(&mut stream).await;
+        h.await.expect("forward returns");
+        let waited = started.elapsed();
+        let content: String = events
+            .iter()
+            .map(|e| match e {
+                GenEvent::Delta(d) => d.content.clone(),
+                GenEvent::Done { .. } | GenEvent::Error(_) => String::new(),
+            })
+            .collect();
+        assert_eq!(content, "aa", "the pings are not content and the reply is whole");
+        assert!(
+            matches!(
+                events.last(),
+                Some(GenEvent::Done {
+                    finish_reason: FinishReason::Stop,
+                    ..
+                })
+            ),
+            "the reply ends done and not on a bound: {:?}",
+            events.last()
+        );
+        // The 1 s of pings were waited through, not skipped to a timeout.
+        assert!(
+            waited >= Duration::from_millis(900),
+            "the stream ended at {waited:?}, inside the ping run and not after it"
         );
         assert!(stream.wait_ended(Duration::from_secs(1)).await, "ended");
     };

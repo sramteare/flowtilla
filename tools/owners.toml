@@ -638,3 +638,13 @@ why = "LA3's tests: SessionCore invariants, property test, transcript replay"
 glob = "crates/flowtilla-engine/tests/data/basalt_session_la3/**"
 owner = "LA3"
 why = "LA3's recorded concurrent transcripts (BYIELD/BWAIT/go-solo) and their generator"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/openai_lc2*.rs"
+owner = "LC2"
+why = "LC2: completions, tokenize/apply-template, props/status/metrics, the 501 list and the shared turn machinery"
+
+[[own]]
+glob = "crates/flowtilla-server/src/routes/turn.rs"
+owner = "LC2"
+why = "LC2: completions, tokenize/apply-template, props/status/metrics, the 501 list and the shared turn machinery"

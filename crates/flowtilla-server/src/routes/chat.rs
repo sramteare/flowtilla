@@ -987,6 +987,13 @@ async fn stream_driver(shared: Shared, ask: Ask, frames: Frames, beat: Duration,
         // The opening chunk: the assistant's role, no content yet
         // (`serve/api/openai.py` 99).
         let opening = chunk(&id, &model, created, r#"{"role": "assistant", "content": ""}"#, "null");
+        // The write bound counts from the opening and not from the body's
+        // birth: nothing could have been pulled before this frame, and a grant
+        // that landed past `WRITE_STALL` of the birth - a `queue_beat` at or
+        // above the bound, or an engine call that took that long - would
+        // otherwise be cut here at once, at a client's own opening
+        // ([`Reading::opened`]).
+        frames.read.opened();
         let mut writing = send_frame(&frames, &opening).await;
         // The instant the client last had something written to it. The quiet
         // bound runs from here and only a frame that reached the client restarts
@@ -1163,8 +1170,20 @@ struct Frames {
 /// only once the channel and the socket buffers behind it were full. The
 /// Python's bound is 60 s on the socket write (`serve/server.py`), so these
 /// counters are how the driver tells "the client is not taking what I write"
-/// from "the client is taking it" and ends a request whose frames have been
-/// waiting for it past `WRITE_STALL`.
+/// from "the client is taking it".
+///
+/// What a **pull** witnesses is narrower than "the client read it", and the
+/// counters must not be read as a 60 s probe of the client's reading pace. hyper
+/// pulls a frame off this channel and writes it to the socket for as long as the
+/// socket accepts it, into hyper's own buffer and then the kernel's send buffer,
+/// so a client that stopped reading keeps being pulled from until those buffers
+/// are full. [`Reading::stalled`] therefore fires only once they are and the
+/// socket has stopped accepting - which is exactly the property of Python's 60 s
+/// `sendall` timeout on the socket write (`serve/server.py`): the write returns
+/// while the kernel takes the bytes, and only a peer that never reads makes it
+/// time out. A client that reads slowly is not cut by this bound however
+/// slowly, and one that stopped reading is cut when its buffers fill, not at
+/// 60 s of silence.
 struct Reading {
     /// When the body was built: the clock the counters below read.
     born: tokio::time::Instant,
@@ -1211,8 +1230,33 @@ impl Reading {
         self.pulled.fetch_add(1, Ordering::SeqCst);
     }
 
+    /// The stream opened: the wait for the client starts here, not at the body's
+    /// birth.
+    ///
+    /// [`Reading::last`] is the birth until hyper takes the first frame, and
+    /// hyper cannot take one before the headers are out - which is the commit
+    /// itself. A grant that lands past [`WRITE_STALL`] of the birth (a
+    /// `queue_beat` at or above the bound, or an engine call that took that
+    /// long) therefore opens a stream whose first frame is already older than
+    /// the bound, and a client that had been given nothing to read - and had
+    /// not refused to read it - is cut at its own opening. The opening is the
+    /// earliest a frame could have been waiting for the client, so the bound
+    /// counts from here.
+    fn opened(&self) {
+        let now = self.age();
+        self.last.store(now, Ordering::SeqCst);
+    }
+
     /// Whether a frame has been waiting for the client with no pull of it for
     /// `bound`: frames are queued and the client has taken none for `bound`.
+    ///
+    /// Not "the client has read nothing for `bound`". A pull is hyper taking the
+    /// frame off the channel to write it to the socket, and it goes on while the
+    /// socket accepts the bytes into hyper's buffer and the kernel's send buffer;
+    /// this is true only once those buffers are full and the socket has stopped
+    /// accepting them. The same property as Python's 60 s `sendall` timeout on the
+    /// socket write (`serve/server.py`), so a client that reads slowly is never
+    /// cut by it - see [`Reading`].
     fn stalled(&self, bound: Duration) -> bool {
         let last = self.last.load(Ordering::SeqCst);
         self.sent.load(Ordering::SeqCst) > self.pulled.load(Ordering::SeqCst)
@@ -1427,11 +1471,20 @@ async fn response_body(answer: Response) -> String {
 ///
 /// Hand-rolled because the workspace carries no `tokio-stream`
 /// (`docs/plan.md` §7.12); this is the whole adapter.
+///
+/// Every poll of it is a **pull**, and the pull is the only witness the driver
+/// has of the client: hyper polls this body as it writes to the socket, so a
+/// poll says the socket took the frame into hyper's buffer or the kernel's send
+/// buffer, not that the client read it. [`Reading`] records it and [`WRITE_STALL`]
+/// runs from the last one, which is why the bound fires when those buffers fill
+/// and the socket stops accepting - Python's 60 s `sendall` timeout on the
+/// socket write (`serve/server.py`) - and not at 60 s of a client reading slowly.
 struct FrameStream {
     /// The driver's frames.
     rx: mpsc::Receiver<Bytes>,
     /// The client's reading: a pull is the one thing that tells the driver the
-    /// client is still there, and [`Reading`] is where it is recorded.
+    /// socket is still taking what it writes, and [`Reading`] is where it is
+    /// recorded.
     read: Arc<Reading>,
 }
 
