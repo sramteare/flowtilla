@@ -23,6 +23,7 @@
 #[path = "fake_openai/fake.rs"]
 mod fake;
 
+use std::io;
 use std::os::fd::OwnedFd;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -165,12 +166,10 @@ struct KillGuard {
 impl KillGuard {
     fn new(pid: u32) -> Self {
         let Some(id) = tree::identity(pid) else {
-            panic!("KillGuard: no process {pid} to guard");
+            panic!("KillGuard: no process {pid} to guard: {:?}", stat_of(pid).err());
         };
-        let pidfd = match signal::open(pid) {
-            Ok(fd) => fd,
-            Err(err) => panic!("KillGuard: pidfd_open({pid}) failed: {err:?}"),
-        };
+        let pidfd = open_retrying(pid, signal::open)
+            .unwrap_or_else(|e| panic!("KillGuard: pidfd_open({pid}) failed ({:?}): {e}", e.kind()));
         assert_eq!(
             tree::identity(pid),
             Some(id),
@@ -183,6 +182,31 @@ impl KillGuard {
 impl Drop for KillGuard {
     fn drop(&mut self) {
         let _ = signal::to_pidfd(&self.pidfd, Signal::KILL);
+    }
+}
+
+/// The raw `/proc/<pid>/stat` line: `Err(NotFound)` only when the process is
+/// gone for good - every other error is a transient read failure and must
+/// never be read as "gone" (review F2).
+fn stat_of(pid: u32) -> io::Result<String> {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+}
+
+/// `signal::open` with the EINTR retry a raw syscall needs: at most 5 attempts
+/// in all, returning the first success, the first non-Interrupted error, or
+/// the last Interrupted error once the attempts are spent. The opener is a
+/// parameter so the tests can feed synthetic errors.
+fn open_retrying(pid: u32, mut open: impl FnMut(u32) -> io::Result<OwnedFd>) -> io::Result<OwnedFd> {
+    let mut attempts = 1;
+    loop {
+        let err = match open(pid) {
+            Ok(fd) => return Ok(fd),
+            Err(err) => err,
+        };
+        if err.kind() != io::ErrorKind::Interrupted || attempts == 5 {
+            return Err(err);
+        }
+        attempts += 1;
     }
 }
 
@@ -1362,4 +1386,37 @@ fn a_killguard_kills_its_live_child() {
             None => std::thread::sleep(Duration::from_millis(50)),
         }
     }
+}
+
+/// Review F1's retry: an EINTR from `pidfd_open` is retried, not panicked -
+/// the opener answers Interrupted twice and the third (real) attempt opens
+/// our own pidfd. A guard that failed on the first EINTR loses the child.
+#[test]
+fn open_retrying_retries_an_interrupted_open() {
+    let mut calls = 0usize;
+    let pidfd = open_retrying(std::process::id(), |pid| {
+        calls += 1;
+        if calls <= 2 {
+            Err(io::Error::from(io::ErrorKind::Interrupted))
+        } else {
+            signal::open(pid)
+        }
+    })
+    .expect("the third attempt opens the pidfd");
+    drop(pidfd);
+    assert_eq!(calls, 3, "the two Interrupted answers were retried");
+}
+
+/// The retry bound's other side: a real error is returned at once, never
+/// retried - EMFILE after exactly one call.
+#[test]
+fn open_retrying_gives_up_on_a_real_error() {
+    let mut calls = 0usize;
+    let err = open_retrying(std::process::id(), |_| {
+        calls += 1;
+        Err(io::Error::from_raw_os_error(24))
+    })
+    .expect_err("EMFILE is not Interrupted, so it is returned as is");
+    assert_eq!(err.raw_os_error(), Some(24), "the EMFILE rides through");
+    assert_eq!(calls, 1, "a real error must not be retried");
 }
