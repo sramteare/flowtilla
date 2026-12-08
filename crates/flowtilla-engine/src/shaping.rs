@@ -36,3 +36,10 @@
 //! No code yet: P0a freezes the interface and names the home; LA7 lands the
 //! logic with the Python behaviours as Rust tests, each citing its Python
 //! lines.
+
+mod budget;
+
+pub use budget::{
+    answer_budget, answer_reserve, reasoning_budget, request_budget, wrap_up_fits, AnswerRoom, RequestBudget,
+    ANSWER_RESERVE_MIN, ANSWER_ROOM_MIN_CAP, WRAP_SOFT_MAX,
+};
