@@ -8,7 +8,8 @@
 //! housekeeping run by `end_run`).  The `continue`s of P1723 and P1732 return to the slot
 //! wait's `while True` through [`BatchCore::resume_admit_loop`]; the run 5a files hold the
 //! loop's other halves.  What P1745+ does with the slot stream - the `phase == "slot"` run -
-//! is run 6; the outer finally's admit drain (P1830-1834) ends in `batch_end`'s
+//! is run 6: `after_admit_ctl` hands `cont` to `batch_slot::enter_slot_stream` (run 6a) and
+//! the outer finally's admit drain (P1830-1834) ends in `batch_end`'s
 //! [`BatchCore::step_final_drain`].
 
 use std::time::Duration;
@@ -17,7 +18,7 @@ use super::super::wire::{Command, Ids};
 use super::allow::HEARTBEAT_S;
 use super::batch::BatchCore;
 use super::batch_admit::hold_prompt_command;
-use super::batch_back::{BatchState, DrainFor, Phase, RUN_6_WHY};
+use super::batch_back::{BatchState, DrainFor, Phase};
 use super::batch_solo::YIELDS_MAX;
 use super::ctl::{CtlEnd, CtlEvent, CtlRun, CTL_SILENT, LOST_STEP};
 use super::drain::DrainCtl;
@@ -196,7 +197,9 @@ impl BatchCore {
             // the solo read, so no batch admission returns this; `None`: the read goes on.
             None | Some(CtlEnd::Done) => {}
             Some(CtlEnd::Bwait) => self.after_bwait(now, board),
-            Some(CtlEnd::Badm { cont, .. }) => self.after_admit_ctl(cont, now, board, out),
+            Some(CtlEnd::Badm { cont, no_token_yet }) => {
+                self.after_admit_ctl(cont, no_token_yet, now, board, out);
+            }
             // P1159-1161: `raise request_err(...)` out of the read.
             Some(CtlEnd::Err(err)) => self.ctl_err_end(err, now, board, out),
             // P1092-1094: the silence allowance ran out: the engine is doomed.
@@ -286,13 +289,21 @@ impl BatchCore {
         self.state = BatchState::Rehold { since: now };
     }
 
-    /// P1724-1733: `BADM` ended the read.  The reuse note and `cont` come from the read's
+    /// P1724-1745: `BADM` ended the read.  The reuse note and `cont` come from the read's
     /// result, `phase` follows it, and the last tokens leave `pending`.  A request that gave
     /// way in its slot (P1731) returns to the loop top, which finds the slot still claimed
     /// and runs the give-way re-ask; every other `BADM` breaks the loop, and the try's
     /// `finally` (P1734-1739) with P1740-1744 run in `end_run`'s housekeeping: `!cont`
-    /// carries the run's counts and ends done, `cont` opens the slot stream - run 6.
-    fn after_admit_ctl(&mut self, cont: bool, now: Now, board: &mut SlotBoard, out: &mut Vec<Output>) {
+    /// carries the run's counts and ends done, `cont` opens the slot stream -
+    /// `enter_slot_stream` (P1745-1751) runs the same housekeeping and takes over.
+    fn after_admit_ctl(
+        &mut self,
+        cont: bool,
+        no_token_yet: bool,
+        now: Now,
+        board: &mut SlotBoard,
+        out: &mut Vec<Output>,
+    ) {
         self.tally.note_first_reused(); // P1724
         self.ctl = None;
         self.phase = if cont { Phase::Slot } else { Phase::None }; // P1726
@@ -314,18 +325,8 @@ impl BatchCore {
             self.end_run(End::Done { last }, true, true, now, board, out); // P1744
             return;
         }
-        // P1745+: with `cont` the slot stream of run 6 takes over in this slot.
-        let why = RUN_6_WHY;
-        self.end_run(
-            End::Error(SessionError::Engine {
-                message: why.to_string(),
-                raw: why.to_string(),
-            }),
-            true,
-            true,
-            now,
-            board,
-            out,
-        );
+        // P1745+: with `cont` the slot stream takes over in this slot (run 6a); `notok` is
+        // the `BADM`'s code 2 (P1745).
+        self.enter_slot_stream(no_token_yet, now, board, out);
     }
 }

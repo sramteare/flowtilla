@@ -16,6 +16,7 @@ mod batch_admit_send;
 mod batch_back;
 mod batch_end;
 mod batch_meet;
+mod batch_slot;
 mod batch_solo;
 pub mod board;
 pub mod ctl;
@@ -265,6 +266,9 @@ pub struct SlotBoard {
     /// `slot_used`: the wall seconds of Python's `time.time()` (P455).
     pub used: Vec<f64>,
     pub cancelled: Vec<bool>,
+    /// `slot_drafts` (P218, P1267-1270): per slot the `(accepted, offered)` draft counts of
+    /// its last `BDONE`, `(None, None)` when it did not carry them.
+    pub drafts: Vec<(Option<i64>, Option<i64>)>,
     /// Python's `slot_thread` (P467, 2003): here the owning session's id.
     pub thread: Vec<Option<u64>>,
     pub waiting: i64,
@@ -302,6 +306,7 @@ impl SlotBoard {
             owner: vec![None; batch],
             used: vec![0.0; batch],
             cancelled: vec![false; batch],
+            drafts: vec![(None, None); batch],
             thread: vec![None; batch],
             waiting: 0,
             wait_lens: Vec::new(),

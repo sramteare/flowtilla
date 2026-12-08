@@ -9,9 +9,6 @@ use flowtilla_engine::basalt::wire::{Command, EngineLine, Ids};
 use super::admit::{badm_done, bgen, pmatch, prompt_and_match, spec_in, step};
 use super::support::{facts, t};
 
-/// The slot-stream end's words (`batch_admit_send`'s `after_admit_ctl`, the P1745+ seam).
-const RUN_6: &str = "the batch slot stream is not ported yet (LA3 run 6)";
-
 /// One solo run parked by a `BYIELD`, its read handed to the continuation (P1560-1562) and
 /// re-asking behind the waiting line (P1643-1652); when the line frees, the re-take falls
 /// through (P1655 `attach(match=False)`, P1660+) to the admission send: slot 1,
@@ -139,35 +136,32 @@ fn a_refused_room_ends_the_request_with_the_tokens_it_has() {
 }
 
 #[test]
-fn a_badm_with_cont_hands_the_slot_to_run_6() {
-    // P1149-1153 with code 1: `cont` true; P1726: `phase = "slot"`; P1745+ is run 6.
-    // P1849-1850: with `phase == "slot"` the end holds the slot for the stream, it does NOT
-    // free it.
+fn a_badm_with_cont_opens_the_slot_stream() {
+    // P1149-1153 with code 1: `cont` true; P1726: `phase = "slot"`; P1734-1741: the try's
+    // `finally` and the release run before the stream; P1745-1751 (run 6a) opens the slot
+    // stream on the claimed slot: nothing ends, nothing goes out, the stream's own `_hold`
+    // (P1800) waits for the `BDONE`.
     let mut board = SlotBoard::new(1);
     let (mut core, _start) = BatchCore::start(&spec_in("hello", 1, "A"), &facts(300.0), t(1.0));
     let out = prompt_and_match(&mut core, &mut board, 2.0);
     assert_eq!(out[1], bgen(0, 1, false), "P1672-1674: the admission went out");
     let out = step(&mut core, &mut board, 2.5, Input::Ctl(EngineLine::parse("BADM 0 1")));
-    assert_eq!(
-        out,
-        vec![
-            Output::Send(Command::PFree { handle: 1 }), // the finally's PFREE (P1436-1441)
-            Output::End(End::Error(SessionError::Engine {
-                message: RUN_6.to_string(),
-                raw: RUN_6.to_string(),
-            })),
-        ],
-        "P1725, P1745+: `cont` opens the run-6 slot stream"
-    );
     assert!(
-        board.busy[0],
-        "P1849: the stream owns the slot, the end does not free it"
+        out.is_empty(),
+        "P1734-1751: the stream opens without an end and without a send: {out:?}"
     );
+    assert!(!core.finished(), "P1752: the stream loop is live");
+    assert!(board.busy[0], "P1607: the stream owns the claimed slot");
     assert_eq!(
-        board.epoch[0], 2,
-        "P1850: `_hold(slot, 0)` for the stream moves the epoch"
+        board.epoch[0], 1,
+        "P1675: only the admission's `_hold(slot, 0)` moved the epoch so far"
     );
-    assert!(board.ctl_free, "P1740: the release before the carry");
+    assert!(board.ctl_free, "P1740: the release before the stream");
+    assert_eq!(board.admitting, 0, "P1740: `_release_control` drops `admitting`");
+    assert!(
+        board.admission.room_empty(),
+        "P1738: the try's `finally` gives the place back"
+    );
 }
 
 #[test]

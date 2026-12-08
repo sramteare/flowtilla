@@ -5,13 +5,14 @@
 //! into `batch`: the impl there already depends on `batch` (module-cycle gate), and a field
 //! type there would close the cycle.
 
-use super::super::wire::EngineLine as L;
+use super::super::wire::{EngineLine as L, Logprobs};
 use super::drain::DrainCtl;
 use super::{Now, WaitTicket};
 
-/// P1745+ - the batch slot stream the `phase == "slot"` ends hand the slot to - is LA3 run
-/// 6: both its seams (`batch_admit_send::after_admit_ctl`, `batch_end::step_final_drain`)
-/// end with these words.
+/// P1745+ - the batch slot stream - is LA3 run 6a at `batch_admit_send`'s seam
+/// (`enter_slot_stream`); the drain seam (`batch_end::step_final_drain`, the consumer-left
+/// admit drain whose drained `BADM 1|2` ends at P1833-1834) still ends with these words,
+/// waiting for run 6b's `_release_slot_when_done` (P1849-1852).
 pub(super) const RUN_6_WHY: &str = "the batch slot stream is not ported yet (LA3 run 6)";
 
 /// Where an `attach` reply lands (the `while True` of P1585 vs part A's straight-on read).
@@ -59,6 +60,9 @@ pub(super) enum BatchState {
     AdmitRead {
         asked: bool,
     },
+    /// The slot stream of `phase == "slot"` (P1745-1818, `batch_slot`): reading this slot's
+    /// lines until its `BDONE`.
+    SlotStream(SlotLocals),
     /// The room wait of a `BWAIT` refusal (P1706-1716): wakes on a board change or the 1 s
     /// poll cap (P1711), beats every 10 s (P1712-1714) and checks the cancel first (P1707).
     RoomWait {
@@ -85,6 +89,22 @@ pub(super) enum BatchState {
         drain_for: DrainFor,
     },
     Ended,
+}
+
+/// The locals of the `phase == "slot"` stream (P1745-1818, the `SlotStream` state): `gen0`
+/// is where the slot's windows begin (P1746), `stop_sent` the one `BSTOP` (P1488 - Python's
+/// is request-wide; the state resets it with the stream, run 6a report), `going_solo` the
+/// go-solo rule (P1747), `slot_lp` the `BP` lines waiting for their `BT` line (P1748),
+/// `heard` and `beat` the poll's silence window and the 10 s heartbeat (P1751).
+#[derive(Clone, Debug)]
+pub(super) struct SlotLocals {
+    pub(super) slot: usize,
+    pub(super) gen0: i64,
+    pub(super) stop_sent: bool,
+    pub(super) going_solo: bool,
+    pub(super) slot_lp: Vec<Option<Logprobs>>,
+    pub(super) heard: Now,
+    pub(super) beat: Now,
 }
 
 /// Which `phase` the consumer-left drain runs for: one `DrainCtl` state carries both the

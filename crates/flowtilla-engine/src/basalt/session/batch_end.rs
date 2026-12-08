@@ -28,6 +28,7 @@ impl BatchCore {
             | BatchState::Matching { .. }
             | BatchState::SoloRun
             | BatchState::AdmitRead { .. }
+            | BatchState::SlotStream(..)
             | BatchState::RoomWait { .. }
             | BatchState::Rehold { .. }
             | BatchState::AdmitTop
@@ -194,7 +195,7 @@ impl BatchCore {
             if slot < board.busy.len() {
                 board.used[slot] = now.0.as_secs_f64(); // P1848 (`time.time()`: the core's `Now` seconds)
                 if self.phase == Phase::Slot {
-                    board.hold(slot, 0, false); // P1849-1850: the stream owns the slot from here (run 6)
+                    board.hold(slot, 0, false); // run 6b: P1849-1852 - `_release_slot_when_done` takes the slot over
                 } else {
                     board.busy[slot] = false; // P1863-1865
                 }
@@ -271,6 +272,7 @@ impl BatchCore {
             | BatchState::Matching { .. }
             | BatchState::SoloRun
             | BatchState::AdmitRead { .. }
+            | BatchState::SlotStream(..)
             | BatchState::RoomWait { .. }
             | BatchState::Rehold { .. }
             | BatchState::DrainCtl { .. }

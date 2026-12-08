@@ -62,6 +62,7 @@ impl BatchCore {
             | BatchState::WaitCtl { .. }
             | BatchState::SoloRun
             | BatchState::AdmitRead { .. }
+            | BatchState::SlotStream(..)
             | BatchState::RoomWait { .. }
             | BatchState::Rehold { .. }
             | BatchState::DrainCtl { .. }

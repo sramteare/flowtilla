@@ -21,6 +21,9 @@
 //! Run 5b2 adds `admit_drain`: the outer finally's admit drain, P1819-1838
 //! (`batch_end::step_final_drain`) - the STOP before the drain, the `BADM`/`BWAIT` wait
 //! and its endings, and the multi-word `until` of the silence message.
+//! Run 6a adds `slot_stream`: the `phase == "slot"` loop, P1745-1818 (`batch_slot.rs`) -
+//! the `BP`/`BT` windows with their logprobs, the cancel and `stop_soon` BSTOP rules, the
+//! silent tick, the `BDONE` hold and the solo return.
 //!
 //! The file splits under the 400-line rule (like `batch_solo.rs` on the src side): the modules
 //! under `tests/data/basalt_session_la3/` are part of this test file.
@@ -41,5 +44,7 @@ mod fix1;
 mod gprompt;
 #[path = "data/basalt_session_la3/replay.rs"]
 mod replay;
+#[path = "data/basalt_session_la3/slot_stream.rs"]
+mod slot_stream;
 #[path = "data/basalt_session_la3/support.rs"]
 mod support;

@@ -105,6 +105,13 @@ pub struct BatchCore {
     pub(super) attach_back: AttachBack,
     /// The polled `cancel`/`stop_soon` events (Python's `cancel.is_set()`, `stop_soon.is_set()`).
     pub(super) events: PollEvents,
+    /// `solo_again` (P1490): times this request returned from a slot to the solo path,
+    /// capped by `SOLO_AGAIN_MAX` inside `_may_go_solo` (P1401, P1816).
+    pub(super) solo_again: i64,
+    /// `_count_window`/`window_stats` (P244-250, P1779): the slot windows and their tokens
+    /// this request read.  Python's counter is the glue's status figure
+    /// (`service.py`'s `run_windows`), never a session-core output (run 6a report).
+    pub windows: (i64, i64),
 }
 
 impl BatchCore {
@@ -144,6 +151,8 @@ impl BatchCore {
             admit_slot: None,
             attach_back: AttachBack::Solo,
             events: PollEvents::default(),
+            solo_again: 0,   // P1490
+            windows: (0, 0), // P1427 `_reset_windows`
         };
         (core, vec![Output::Send(cmd)])
     }
@@ -189,6 +198,7 @@ impl Core for BatchCore {
             BatchState::Matching { .. } => self.step_matching(now, input, board, out),
             BatchState::SoloRun => self.step_solo_run(now, input, board, out),
             BatchState::AdmitRead { .. } => self.step_admit_read(now, input, board, out),
+            BatchState::SlotStream(..) => self.step_slot_stream(now, input, board, out),
             BatchState::RoomWait { .. } => self.step_room_wait(now, &input, board, out),
             BatchState::Rehold { since } => self.step_rehold(now, input, since, board, out),
             BatchState::DrainCtl { .. } => self.step_final_drain(now, input, board, out),
@@ -215,6 +225,17 @@ impl Core for BatchCore {
             BatchState::WaitCtl { beat, .. } => Some(plus(*beat, HEARTBEAT_S)),
             BatchState::Matching { drain, .. } | BatchState::DrainCtl { drain, .. } => drain.deadline(),
             BatchState::SoloRun | BatchState::AdmitRead { .. } => self.ctl.as_ref().and_then(CtlRun::deadline),
+            // the stream's quiet poll (P1757-P1759): the silence expiry (never later than
+            // P1761's `max(heard, batch_progress) + silence`, which only moves back) and
+            // the heartbeat (P1767); the 0.5 s poll itself is event delivery, as in `ctl`.
+            BatchState::SlotStream(l) => {
+                let hb = plus(l.beat, HEARTBEAT_S);
+                if self.facts.silence_s > 0.0 {
+                    Some(plus(l.heard, self.facts.silence_s).min(hb))
+                } else {
+                    Some(hb)
+                }
+            }
             BatchState::AdmitWait { beat } => Some(plus(*beat, SLOT_WAIT_S)), // P1622's 10 s cap
             BatchState::RoomWait { poll, .. } => Some(plus(*poll, ROOM_WAIT_POLL_S)), // P1711's 1 s poll
         }
