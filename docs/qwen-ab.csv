@@ -124,3 +124,4 @@ la5-p3,qwen3.8+qwen4,high,port,~7500,926,~400,n,0,0,2,7,1,0,n,"lane-a: parser+di
 rv-c2b,qwen4-35b-a3b,high,fix,~500,6,~35,y,0,0,0,0,0,0,n,"DeepSeek S2-S4 fixed with plants; found the grant_stream twin gap"
 rv-c2c,qwen4-35b-a3b,high,fix,~300,4,~25,y,0,0,0,0,1,0,n,"R5/R2/R1 r1; R3 correctly stopped at its own earlier pinned test, r2 rewrote it on approval"
 lb4-leak,qwen?+lane-bc,high,fix,~400,6,~90,n,0,1,3,4,1,0,n,"production leak found by the orphan count; zombie-pinned group kill in reap(); decision A"
+rv-e1,qwen4-35b-a3b,high,fix,~700,9,~150,y,0,1,2,14,4,0,n,"E1/E2 r1, F1 r2, E3 r3, Q1 r4 (each from a review of the previous round); plants each round; EPERM not testable"
