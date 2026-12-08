@@ -356,6 +356,7 @@ fn build_config(
                 prompt_len: i64::try_from(prompt_len).unwrap(),
                 max_context: 0, // the corpus does not record the engine's context
                 clip_text_prompt,
+                grammar_at0: 0, // 8a drives no pass end: no offset to seed (S1868-1880)
             },
         },
         tools: inputs.get("tools").filter(|v| !v.is_null()).cloned(),
@@ -626,6 +627,7 @@ fn capped_uses_strict_less_at_begin_pass() {
             prompt_len: 4,
             max_context: 0,
             clip_text_prompt: false,
+            grammar_at0: 0,
         },
     };
     let (mut shaper, opening) = Shaper::new(
@@ -674,6 +676,7 @@ fn budget_truthiness_follows_python_at_begin_pass() {
             prompt_len: 4,
             max_context: 0,
             clip_text_prompt: false,
+            grammar_at0: 0,
         },
     };
     let (mut shaper, _) = Shaper::new(
@@ -915,6 +918,7 @@ fn unit_cfg(thinking: bool) -> ShapeConfig {
             prompt_len: 4,
             max_context: 0,
             clip_text_prompt: false,
+            grammar_at0: 0,
         },
     }
 }
@@ -1056,6 +1060,7 @@ fn a_soft_stop_is_returned_once_per_pass() {
             prompt_len: 4,
             max_context: 0,
             clip_text_prompt: true,
+            grammar_at0: 0,
         },
         ..unit_cfg(true)
     };

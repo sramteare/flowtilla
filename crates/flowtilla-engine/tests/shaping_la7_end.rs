@@ -101,21 +101,14 @@ fn check_plan(
         "line {line} ({name}) pass {k}: reply_at vs _reply"
     );
     // The pass-0 grammar offset rides in from prompt assembly (S1868-S1880,
-    // the driver's template tail), not from the ported pass end: the port's
-    // pass-0 `grammar_at` is Python's initial `None` (0), and `gprompt0`
-    // first moves at a continuation (S2263-S2272).
-    if k == 0 {
-        assert_eq!(
-            plan.grammar_at, 0,
-            "line {line} ({name}) pass 0: no offset before the first continuation"
-        );
-    } else {
-        assert_eq!(
-            plan.grammar_at,
-            sampled(sampled_s, "_gprompt"),
-            "line {line} ({name}) pass {k}: grammar_at vs _gprompt"
-        );
-    }
+    // the driver's `len(ids) - tail_n` as `ShapePrompt.grammar_at0`, mapped
+    // from the recorded pass-0 `_gprompt`); like every later pass it is the
+    // sampling dict's `_gprompt` (0 = the key removed, S2263-S2272).
+    assert_eq!(
+        plan.grammar_at,
+        sampled(sampled_s, "_gprompt"),
+        "line {line} ({name}) pass {k}: grammar_at vs _gprompt"
+    );
 }
 
 /// One pass driven: the yielded tokens through `on_token` - a break in the

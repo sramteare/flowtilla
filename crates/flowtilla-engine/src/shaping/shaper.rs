@@ -102,6 +102,11 @@ pub struct ShapePrompt {
     /// the prompt is a text prompt the engine may clip: Python's
     /// `isinstance(ids, PromptText) and ids.clip` (S1914, S1951, S1962).
     pub clip_text_prompt: bool,
+    /// the grammar's prompt offset the prompt assembly leaves behind
+    /// (`gprompt0`, S1868-1880): the driver passes `len(ids) - tail_n` per
+    /// S1869-1880, or 0 for Python's `None` (S1877-1880 drop it when it is
+    /// not inside the prompt).
+    pub grammar_at0: i64,
 }
 
 /// What `begin_pass` hands the driver for one engine pass.
@@ -344,7 +349,8 @@ pub struct Shaper<'a, T: ShapeTok + ShapeEncode, P: ShapeParser> {
     /// `reply_at` (S1902): the prompt length where the reply begins, 0 for
     /// Python's None.
     pub(crate) reply_at: i64,
-    /// `gprompt0` (S2263): the grammar offset, 0 for Python's None.
+    /// `gprompt0` (S2263): the grammar offset, 0 for Python's None; `new`
+    /// seeds it from `ShapePrompt.grammar_at0` (S1868-1880).
     pub(crate) gprompt0: i64,
     /// the cap of the pass the driver is running (S1920's `cap`, rewritten by
     /// the settle's clip at S1955).
@@ -368,6 +374,10 @@ pub struct Shaper<'a, T: ShapeTok + ShapeEncode, P: ShapeParser> {
     /// the reason the running pass broke, once one did (run 8b; the per-pass
     /// flags of S1929-1937 minus `wrap`, which rides on `reply.budget`).
     pub(crate) pass_break: PassBreak,
+    /// whether the token loop broke this pass (S2094-2095): Python's
+    /// `drained = True` sits in the loop's `else:`, so any `break` leaves the
+    /// pass not drained, whatever the driver's stream-end flag says.
+    pub(crate) broke: bool,
     /// the per-reply flags of S1895-1903 and the loop bookkeeping.
     pub reply: ReplyFlags,
 }

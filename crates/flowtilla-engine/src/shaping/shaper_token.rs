@@ -178,7 +178,7 @@ impl<T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'_, T, P> {
         {
             self.n -= 1; // S1984: the end token is not part of the reply
             self.pass_break = PassBreak::EndedThinking; // S1985
-            return break_step(state); // S1986
+            return self.break_step(state); // S1986
         }
         if self.reply.force.as_deref().is_some_and(|f| !f.is_empty())
             && self.dialect.texts.thinks_in_blocks
@@ -190,7 +190,7 @@ impl<T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'_, T, P> {
             // no ported dialect has thinks_in_blocks (the design's "OUT").
             self.n -= 1; // S1989
             self.pass_break = PassBreak::Opens; // S1990
-            return break_step(state); // S1991
+            return self.break_step(state); // S1991
         }
         if state == PState::Content
             && self.reply.quote.quoted_n < QUOTE_CONTINUE_MAX
@@ -204,11 +204,11 @@ impl<T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'_, T, P> {
             self.reply.quote.quoted = true; // S1998
             self.reply.quote.marker = self.tok.decode(&[t]); // S1998
             self.reply.quote.quoted_n += 1; // S1999
-            return break_step(state); // S2000
+            return self.break_step(state); // S2000
         }
         self.finish = "stop".to_string(); // S2001
         self.raw_ids.push(t); // S2002: the plain stop KEEPS n
-        break_step(state) // S2003
+        self.break_step(state) // S2003
     }
 
     /// S2059-2074: the budget block after the feed. `Some` is the wrap
@@ -257,8 +257,11 @@ impl<T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'_, T, P> {
     }
 
     /// The Step of a break AFTER the feed: the token's cut events, `EndPass`
-    /// and the parser states around this token's feed.
-    fn end_pass_step(&self, events: Vec<Event>, state_before: PState) -> Step {
+    /// and the parser states around this token's feed. The break leaves
+    /// `broke` set (S2094-2095: Python's `drained = True` sits in the loop's
+    /// `else:`, so a broken pass never drained).
+    fn end_pass_step(&mut self, events: Vec<Event>, state_before: PState) -> Step {
+        self.broke = true; // S2094-2095
         Step {
             events,
             action: Action::EndPass,
@@ -266,15 +269,16 @@ impl<T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'_, T, P> {
             state_after: self.parser.state(),
         }
     }
-}
 
-/// The Step of a break before the feed (S1986/S1991/S2000/S2003): no events,
-/// the parser state on both sides.
-fn break_step(state: PState) -> Step {
-    Step {
-        events: Vec::new(),
-        action: Action::EndPass,
-        state_before: state,
-        state_after: state,
+    /// The Step of a break before the feed (S1986/S1991/S2000/S2003): no
+    /// events, the parser state on both sides, and `broke` set (S2094-2095).
+    fn break_step(&mut self, state: PState) -> Step {
+        self.broke = true; // S2094-2095
+        Step {
+            events: Vec::new(),
+            action: Action::EndPass,
+            state_before: state,
+            state_after: state,
+        }
     }
 }

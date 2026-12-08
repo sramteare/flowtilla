@@ -131,6 +131,12 @@ pub fn mapping(line: usize, session: &Map<String, Value>) -> Mapping {
         .is_some_and(|s| as_obj(s, line, "the sampling").contains_key("_grammar"));
     let prompt_len = i64::try_from(as_ids(field(inputs, "prompt", line, "the inputs"), line, "the prompt").len())
         .expect("a prompt length");
+    // Python's initial `gprompt0` (S1869-1880) is prompt assembly: the driver's
+    // `len(ids) - tail_n`, recorded as pass 0's `_gprompt` sampling key; an
+    // absent key is Python's None (0, S1877-1880).
+    let grammar_at0 = p0
+        .get("sampling")
+        .map_or(0, |s| sampled(as_obj(s, line, "the pass sampling"), "_gprompt"));
     Mapping {
         cfg: ShapeConfig {
             thinking,
@@ -152,6 +158,7 @@ pub fn mapping(line: usize, session: &Map<String, Value>) -> Mapping {
                 prompt_len,
                 max_context: 0,
                 clip_text_prompt,
+                grammar_at0,
             },
         },
         tools: inputs.get("tools").filter(|v| !v.is_null()).cloned(),

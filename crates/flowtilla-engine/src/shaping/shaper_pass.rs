@@ -58,6 +58,7 @@ impl<'a, T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'a, T, P> {
         self.reply.budget.wrap = false; // S1929
         self.reply.pass.over = false; // S1930
         self.pass_break = PassBreak::Running; // S1931-S1933, S1936-S1937
+        self.broke = false; // S2094-2095: a fresh token loop drains unless a token breaks it
         let mut ban_ids = Vec::new();
         if self.cfg.caps.ban_allowed && self.reply.pass.ban_next && !self.dialect.reasoning_ban.is_empty() {
             ban_ids = self.tok.encode(&self.dialect.reasoning_ban, true); // S2241-2246
@@ -181,6 +182,7 @@ impl<'a, T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'a, T, P> {
             Some(StopMatcher::new(cfg.stops.clone()))
         };
         let prompt_len0 = cfg.prompt.prompt_len; // S2257: the running `len(prompt)` starts here
+        let gprompt0 = cfg.prompt.grammar_at0; // S1868-1880: the driver's initial grammar offset
         let force = cfg.force.clone();
         let one_call = dialect.forced_call_ends_reply
             && force
@@ -209,7 +211,7 @@ impl<'a, T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'a, T, P> {
                 thinking_n: 0,
                 thought: 0,
                 reply_at: 0,
-                gprompt0: 0,
+                gprompt0, // S1868-1880: pass 0 keeps the offset prompt assembly left (0 = None)
                 cap: 0,
                 n_pass0: 0,
                 pending_ext: Vec::new(),
@@ -218,6 +220,7 @@ impl<'a, T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'a, T, P> {
                 seg: Vec::new(),     // S1929 (the first pass starts empty)
                 tail: String::new(), // S1782
                 pass_break: PassBreak::Running,
+                broke: false,
                 reply: ReplyFlags {
                     one_call,
                     force: live_force,

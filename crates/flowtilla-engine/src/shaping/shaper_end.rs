@@ -16,6 +16,9 @@ impl<T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'_, T, P> {
     /// What follows an ended pass (S2145-2275): the flags the pass and the
     /// token loop left decide whether the reply goes on with a new pass - the
     /// thinking closed, a quote continued, a call opens - or ends here.
+    /// `drained` is true when the engine's stream ended (DONE/BDONE) without
+    /// the Shaper asking to end; a pass whose token loop broke was never
+    /// drained (S2094-2095), whatever the driver's flag says.
     /// The `Vec` is the extras' cut events (S2223-2237), which the driver
     /// yields before its next request: Python yields them even when a stop
     /// hit in the extras ends the reply (S2254-2256). [`Next::Done`] means
@@ -36,6 +39,10 @@ impl<T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'_, T, P> {
     /// None on this path: like [`Shaper::on_token`], `end_pass` reads no
     /// fallible source; the `Result` keeps the seam uniform ([`ShaperError`]).
     pub fn end_pass(&mut self, drained: bool, cancelled: bool) -> Result<(Vec<Event>, Next), ShaperError> {
+        // S2094-2095: Python's `drained = True` sits in the token loop's
+        // `else:` - any `break` leaves it False, and the driver's stream-end
+        // flag cannot make the broken pass drained again.
+        let drained = drained && !self.broke;
         // S2145-2155: the drained pass that ran to its cap, or saw the soft
         // stop, closes the thinking at a clean point or goes on.
         let (resumed, asked_now) = self.drain_flags(drained, cancelled);
