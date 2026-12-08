@@ -52,6 +52,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use rustix::fd::OwnedFd;
+use rustix::io::Errno;
 use rustix::process::{waitid, Pid, Signal, WaitId, WaitIdOptions};
 
 use crate::process::tree;
@@ -660,12 +661,18 @@ impl Supervised {
     /// (the stop ladder, the `openai_child` owner thread, the liveness
     /// poll) all get this through the same poll - `Drop` ends the group
     /// itself and waits with a plain `try_wait`. `try_wait` runs only on
-    /// the two answers that may reap: after the `KILL` when the `waitid`
-    /// reported the exit, and as the plain `try_wait` fallback when the
-    /// `waitid` fails. When the `waitid` answers that the leader still
-    /// runs, the poll answers `None` **without** `try_wait`: a leader that
-    /// dies between the two syscalls would be reaped with no `KILL` at all,
-    /// and the next poll does the `KILL` before it reaps.
+    /// the answers that may reap: after the `KILL` when the `waitid`
+    /// reported the exit, and as the plain `try_wait` fallback on `ECHILD`
+    /// or on a pid no `Pid` can hold - the child is no longer ours to wait
+    /// for, and `try_wait` fails the same way and reports the error. A
+    /// `waitid` that fails with any other error answers `None` - "not
+    /// known to have exited yet" - and the next poll retries the `waitid`
+    /// path: the leader is never reaped blind, with no exit scan and no
+    /// group `KILL` before the reap (review R3-REM-1). When the `waitid`
+    /// answers that the leader still runs, the poll answers `None`
+    /// **without** `try_wait`: a leader that dies between the two syscalls
+    /// would be reaped with no `KILL` at all, and the next poll does the
+    /// `KILL` before it reaps.
     ///
     /// What still escapes this `KILL`: a worker that left the leader's
     /// group **after** the last tree read (`setsid`, or a group of its own)
@@ -734,8 +741,18 @@ impl Supervised {
                     self.group_killed_on_exit = true;
                 }
             }
-            // A failed `waitid` (or a pid the kernel gave us that no `Pid`
-            // can hold) falls back to the plain `try_wait` the poll was.
+            // A failed `waitid` that is not ECHILD answers `None` - not
+            // known to have exited yet - so the next poll retries the
+            // `waitid` path (review R3-REM-1): a blind `try_wait` would
+            // reap the leader with no exit scan and no group `KILL`, and
+            // no group signal is sent after the reap any more, so an
+            // in-group worker the snapshot never saw would get no signal
+            // at all.
+            Some(Err(errno)) if !waitid_falls_through(errno) => return Ok(None),
+            // A failed `waitid` on ECHILD - the child is no longer ours to
+            // wait for, and `try_wait` fails the same way and reports the
+            // error - or a pid the kernel gave us that no `Pid` can hold,
+            // falls back to the plain `try_wait` the poll was.
             Some(Err(_)) | None => {}
         }
         let status = self.child.try_wait()?;
@@ -836,6 +853,18 @@ impl Drop for Supervised {
     }
 }
 
+/// What a failed `waitid` in [`Supervised::reap`] means for the plain
+/// `try_wait` fallback: `true` only on `ECHILD` - the child is no longer
+/// ours to wait for, and `try_wait` fails the same way, so the error is
+/// reported through it. Every other error (`EINTR`, or a failure that says
+/// nothing about the child's state) answers "not known to have exited
+/// yet": the next poll retries the `waitid` path, and the leader is never
+/// reaped blind - with no exit scan and no group `KILL` before the reap,
+/// and no group signal sent after it any more (review R3-REM-1).
+fn waitid_falls_through(errno: Errno) -> bool {
+    errno == Errno::CHILD
+}
+
 /// The live members of `pid`'s process group that the scan finds, each with
 /// the start time that proves its pid: the scan [`Supervised::reap`] runs
 /// once on the leader's exit path, before its group `KILL`, while the zombie
@@ -923,4 +952,33 @@ fn is_executable_file(candidate: &Path) -> bool {
 fn is_executable(meta: &fs::Metadata) -> bool {
     use std::os::unix::fs::PermissionsExt;
     meta.permissions().mode() & 0o111 != 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Review R3-REM-1: the fallback a failed `waitid` gets in
+    /// [`Supervised::reap`] is decided by the errno alone. `ECHILD` says
+    /// the child is no longer ours to wait for - the plain `try_wait`
+    /// fails the same way and reports the error - so the poll falls
+    /// through to it. Every other error answers "not known to have exited
+    /// yet" and the next poll retries the `waitid` path: a blind
+    /// `try_wait` would reap the leader with no exit scan and no group
+    /// `KILL`, and no group signal is sent after the reap any more.
+    #[test]
+    fn a_failed_waitid_falls_through_to_the_reap_only_on_echild() {
+        assert!(
+            waitid_falls_through(Errno::CHILD),
+            "ECHILD: the child is not ours to wait for any more, and try_wait fails the same way"
+        );
+        assert!(
+            !waitid_falls_through(Errno::INTR),
+            "EINTR: not known to have exited yet - the next poll retries the waitid"
+        );
+        assert!(
+            !waitid_falls_through(Errno::INVAL),
+            "EINVAL: not known to have exited yet - the next poll retries the waitid"
+        );
+    }
 }
