@@ -353,6 +353,9 @@ pub struct Shaper<'a, T: ShapeTok + ShapeEncode, P: ShapeParser> {
     pub(crate) n_pass0: i64,
     /// the close's ids `end_pass` queues for the next pass (S2258).
     pub(crate) pending_ext: Vec<u32>,
+    /// the running `len(prompt)` (S2257): starts at the prompt's length and
+    /// grows by every extension `end_pass` hands the next pass.
+    pub(crate) prompt_len: i64,
     /// `raw_ids` (S1786): every generated id, the stop ids included (the
     /// `--debug` raw print S2351-2352; run 8c appends the extras there too).
     pub(crate) raw_ids: Vec<u32>,

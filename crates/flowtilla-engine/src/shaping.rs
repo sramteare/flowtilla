@@ -46,6 +46,7 @@ mod close;
 mod detok;
 mod parse_seam;
 mod shaper;
+mod shaper_end;
 mod shaper_pass;
 mod shaper_token;
 mod stops;

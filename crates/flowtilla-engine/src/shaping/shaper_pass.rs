@@ -148,17 +148,6 @@ impl<'a, T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'a, T, P> {
         self.cfg.max_new
     }
 
-    /// What follows an ended pass: run 8c.
-    ///
-    /// # Errors
-    ///
-    /// Always [`ShaperError::NotYet`] until run 8c lands.
-    pub fn end_pass(&mut self, _drained: bool, _cancelled: bool) -> Result<crate::shaping::shaper::Next, ShaperError> {
-        Err(ShaperError::NotYet {
-            feature: "end_pass (run 8c)",
-        })
-    }
-
     /// `wrap_up_cost` (S390-393): the tokens of the wrap-up the server writes
     /// when the thinking reaches its budget.
     pub(crate) fn wrap_up_cost(&self) -> i64 {
@@ -191,6 +180,7 @@ impl<'a, T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'a, T, P> {
         } else {
             Some(StopMatcher::new(cfg.stops.clone()))
         };
+        let prompt_len0 = cfg.prompt.prompt_len; // S2257: the running `len(prompt)` starts here
         let force = cfg.force.clone();
         let one_call = dialect.forced_call_ends_reply
             && force
@@ -223,6 +213,7 @@ impl<'a, T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'a, T, P> {
                 cap: 0,
                 n_pass0: 0,
                 pending_ext: Vec::new(),
+                prompt_len: prompt_len0,
                 raw_ids: Vec::new(), // S1786
                 seg: Vec::new(),     // S1929 (the first pass starts empty)
                 tail: String::new(), // S1782

@@ -64,10 +64,11 @@ impl<T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'_, T, P> {
         if self.dialect.stop_ids.contains(&t) {
             return Ok(self.stop_id_break(t)); // S1981-2003
         }
-        self.raw_ids.push(t); // S2004
-        self.seg.push(t); // S2005: the stop id never enters seg (returned above)
-                          // S2006-2011: the loop guard's run and `thinking_n` read the parser
-                          // state BEFORE this token's feed.
+        // S2004-2005: `raw_ids` and `seg`; the stop id never enters `seg`.
+        self.raw_ids.push(t);
+        self.seg.push(t);
+        // S2006-2011: the loop guard's run and `thinking_n` read the parser
+        // state BEFORE this token's feed.
         if self.parser.state() == PState::Reasoning {
             self.reply.run_n = if self.reply.run_id == Some(t) {
                 self.reply.run_n + 1 // S2007
@@ -215,11 +216,12 @@ impl<T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'_, T, P> {
     fn budget_gate(&mut self, evs: &[Event], state_before: PState, action: &mut Action) -> Option<Step> {
         let budget = self.budget.unwrap_or(0);
         if budget_truthy(self.budget) && self.parser.state() == PState::Reasoning {
-            self.thought += 1; // S2060: counted after the feed, only while the budget is truthy
-                               // S2063-2064: only at a clean point - no held tag, no split
-                               // character; a pass the budget caps drains to its own DONE/BDONE
-                               // and wraps after it (below, in end_pass): no wrap on a capped
-                               // pass's last token.
+            // S2060: counted after the feed, only while the budget is truthy.
+            self.thought += 1;
+            // S2063-2064: only at a clean point - no held tag, no split
+            // character; a pass the budget caps drains to its own DONE/BDONE
+            // and wraps after it (below, in end_pass): no wrap on a capped
+            // pass's last token.
             if self.thought >= budget
                 && !self.reply.pass.over
                 && self.parser.buf().is_empty()
