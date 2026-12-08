@@ -189,6 +189,11 @@ owner = "LA4"
 why = "BasaltBackend glue"
 
 [[own]]
+glob = "crates/flowtilla-engine/src/basalt/backend/**"
+owner = "LA4"
+why = "BasaltBackend glue (backend/ directory)"
+
+[[own]]
 glob = "crates/flowtilla-engine/src/basalt/suspend.rs"
 owner = "LA4"
 why = "checkpoint sleep"
