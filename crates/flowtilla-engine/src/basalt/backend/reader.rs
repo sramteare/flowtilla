@@ -1,0 +1,245 @@
+//! Where each engine stdout line goes: a pure port of `serve/engine/process.py`
+//! `_pump` (process.py:513-583).  One line in, its destination out - no I/O, no
+//! tasks, no threads.
+//!
+//! The Python re-checks `self.proc is proc` before touching shared state
+//! (process.py:524, 528, 532, 543, 547, 558, 565, 575) so a killed engine's
+//! pump cannot mark its successor; a pure router has no successor to guard
+//! against, so those guards and the terminate/queue puts are the caller's
+//! (the backend glue), and what is left is `route`, the progress and slot-end
+//! stamps, and the EOF fold in [`ReaderState`].
+//!
+//! Line numbers below are process.py lines as read with
+//! basalt @ 0db0a4faa, `serve/engine/process.py` 513-590.
+
+use crate::basalt::wire;
+
+/// `serve/engine/console.py:23` `LINES`, imported as `CONSOLE_LINES` (process.py:60).
+const CONSOLE_LINES: [&str; 3] = ["XSLOT ", "XMAP ", "XGAP "];
+
+/// `PROTOCOL_LINES` (process.py:137-138): the prefixes `log_unparsed` never logs.
+const PROTOCOL_LINES: [&str; 28] = [
+    wire::AUTO_FLAGS,
+    "INFO ",
+    "CONV ",
+    "READY",
+    "T ",
+    "P ",
+    "PP ",
+    "PL ",
+    "PT ",
+    "RESUME ",
+    "REUSED ",
+    "DONE",
+    "ERR",
+    "PROMPT ",
+    "PMATCH ",
+    "BADM ",
+    "BWAIT ",
+    "BT ",
+    "BP ",
+    "BDONE ",
+    "YIELDED ",
+    "VRAM ",
+    "TRACE ",
+    "ENC ",
+    "VIDEO ",
+    "XSLOT ",
+    "XMAP ",
+    "XGAP ",
+];
+
+/// Where a single engine stdout line belongs.  The queue puts and the
+/// terminate on `Fatal` (process.py:546-557) are the caller's; `route` only
+/// names the destination.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Dest {
+    /// `auto flags: ` (process.py:521-522): printed once before READY, never a reply line.
+    Drop,
+    /// `INFO ` (process.py:523-526): the facts as `info_facts` reads them
+    /// (process.py:109-115), values kept as strings as [`wire::facts`] writes them.
+    Info(Vec<(String, String)>),
+    /// A console line, `XSLOT `/`XMAP `/`XGAP ` (process.py:527-530).
+    Console,
+    /// `CONV ` (process.py:531-541).
+    Conv,
+    /// `TRACE ` (process.py:542-545).
+    Trace,
+    /// A `FATAL_PREFIXES` line (process.py:546-554): the reader stops -
+    /// terminate, publish EOF, never the trailing `DONE`.
+    Fatal,
+    /// `PROMPT ` (process.py:555-557): the prompt queue.
+    Prompt,
+    /// A batch slot's own queue, `BT `/`BP `/`BDONE ` with a usable index
+    /// (process.py:560-568).
+    Slot(usize),
+    /// Everything else: the control queue (process.py:571).
+    Ctl,
+}
+
+/// One line's destination and the two side effects `_pump` stamps while
+/// routing it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Routed {
+    /// Where the line goes.
+    pub dest: Dest,
+    /// `self.batch_progress = time.monotonic()` (process.py:558-559): stamped
+    /// for every line that gets past the `PROMPT ` check while the engine is
+    /// batched (`slot_q` non-empty).
+    pub progress: bool,
+    /// `self.slot_ends += 1` (process.py:563-567): set for a `BDONE ` line
+    /// that reached its slot.
+    pub slot_end: bool,
+}
+
+/// `_pump`'s per-line body (process.py:519-571) in Python's statement order.
+/// `line` is one framed line as it comes off stdout; [`wire::unframe`] applies
+/// `engine_line` (process.py:104-106).  `batch_slots` is `len(slot_q)`: 0
+/// means the engine runs solo, so `slot_q` is false and nothing stamps or
+/// routes to a slot (process.py:558, 560).
+#[must_use]
+pub fn route(line: &str, batch_slots: usize) -> Routed {
+    let s = wire::unframe(line);
+    let plain = |dest| Routed {
+        dest,
+        progress: false,
+        slot_end: false,
+    };
+    if s.starts_with(wire::AUTO_FLAGS) {
+        return plain(Dest::Drop);
+    }
+    if s.starts_with("INFO ") {
+        return plain(Dest::Info(wire::facts(s)));
+    }
+    if CONSOLE_LINES.iter().any(|p| s.starts_with(p)) {
+        return plain(Dest::Console);
+    }
+    if s.starts_with("CONV ") {
+        return plain(Dest::Conv);
+    }
+    if s.starts_with("TRACE ") {
+        return plain(Dest::Trace);
+    }
+    if wire::FATAL_PREFIXES.iter().any(|p| s.starts_with(p)) {
+        return plain(Dest::Fatal);
+    }
+    if s.starts_with("PROMPT ") {
+        return plain(Dest::Prompt);
+    }
+    let progress = batch_slots > 0;
+    if batch_slots > 0 && (s.starts_with("BT ") || s.starts_with("BP ") || s.starts_with("BDONE ")) {
+        if let Some(slot) = slot_index(s, batch_slots) {
+            return Routed {
+                dest: Dest::Slot(slot),
+                progress,
+                slot_end: s.starts_with("BDONE "),
+            };
+        }
+    }
+    Routed {
+        dest: Dest::Ctl,
+        progress,
+        slot_end: false,
+    }
+}
+
+/// `slot_q[int(line.split()[1])]` (process.py:562) resolved against `slot_q`.
+/// A missing field is Python's `IndexError`, an unparsable word its
+/// `ValueError` - both let the line fall through, so `None`.  Python indexes
+/// lists from the end with negatives: `slot_q[-k]` is the k-th last slot and
+/// only `|idx| >= len(slot_q)` raises; an index over `i64` bounds is out of
+/// range either way, where Python grows its int and still raises
+/// `IndexError`.
+fn slot_index(line: &str, batch_slots: usize) -> Option<usize> {
+    let word = *wire::py_split(line).get(1)?;
+    let idx = py_int(word)?;
+    let count = i64::try_from(batch_slots).unwrap_or(i64::MAX);
+    if idx < 0 {
+        usize::try_from(count.checked_add(idx)?).ok()
+    } else if idx < count {
+        usize::try_from(idx).ok()
+    } else {
+        None
+    }
+}
+
+/// Python's `int(s)` for the spellings an engine writes: one optional sign,
+/// ASCII digits, and single underscores only between two digits (`int("1_0")`
+/// is 10, `int("_1")`, `int("1_")`, `int("1__0")` and a digit run over
+/// `i64` bounds raise or are out of range, which `slot_index` treats the
+/// same as a fall-through.  A private port mirroring `wire.rs`'s private
+/// helper, written here because that one is not `pub`.
+fn py_int(word: &str) -> Option<i64> {
+    let negative = word.starts_with('-');
+    let digits = word.strip_prefix(['-', '+']).unwrap_or(word);
+    let mut after_digit = false;
+    for c in digits.chars() {
+        after_digit = match c {
+            '_' => {
+                if !after_digit {
+                    return None;
+                }
+                false
+            }
+            '0'..='9' => true,
+            _ => return None,
+        };
+    }
+    if !after_digit {
+        return None;
+    }
+    let plain: String = digits.chars().filter(|&c| c != '_').collect();
+    let value = plain.parse::<i64>().ok()?;
+    if negative {
+        value.checked_neg()
+    } else {
+        Some(value)
+    }
+}
+
+/// What `_pump`'s `finally` (process.py:574-583) knows at EOF: the last line
+/// read, remembered only in the shape EOF needs it (a trailing `ERR`), and
+/// whether the output closed.
+#[derive(Clone, Debug, Default)]
+pub struct ReaderState {
+    last_line_err: Option<String>,
+    ended: bool,
+}
+
+impl ReaderState {
+    /// Note one line as it was read (`engine_line`d, process.py:519).  Like
+    /// Python's `line` variable (process.py:518) each line replaces the last,
+    /// so only a trailing `ERR` survives: `self.last_err = line[4:].strip()`
+    /// when the last line starts with `ERR` (process.py:577-578).
+    pub fn note_line(&mut self, line: &str) {
+        let s = wire::unframe(line);
+        self.last_line_err = s
+            .starts_with("ERR")
+            .then(|| s.chars().skip(4).collect::<String>().trim().to_string());
+    }
+
+    /// EOF: `self.ended = True` (process.py:576) and the answer to
+    /// "why did it exit" - the trailing `ERR` line's text, `None` when the
+    /// last line read was no `ERR` or there was no line at all
+    /// (process.py:575-578).
+    #[must_use]
+    pub fn on_eof(&mut self) -> Option<String> {
+        self.ended = true;
+        self.last_line_err.clone()
+    }
+
+    /// Whether output closed.
+    #[must_use]
+    pub fn ended(&self) -> bool {
+        self.ended
+    }
+}
+
+/// `log_unparsed`'s predicate (process.py:143): an engine line goes to the
+/// engine log unless it starts with a `PROTOCOL_LINES` prefix or strips to
+/// nothing.  The `hasattr(log, "write")` half is the log object's business.
+#[must_use]
+pub fn logged_unparsed(line: &str) -> bool {
+    let s = wire::unframe(line);
+    PROTOCOL_LINES.iter().all(|p| !s.starts_with(p)) && !s.trim().is_empty()
+}
