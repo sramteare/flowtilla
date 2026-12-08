@@ -136,6 +136,12 @@ pub fn mapping(line: usize, session: &Map<String, Value>) -> Mapping {
         .and_then(|e| as_obj(e, line, "the engine").get("soft"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    // The engine's context, recorded on every session (run 8f): the settle's overflow gate (S1950-1951)
+    // and room clip (S1962-1965) read it as `ShapePrompt.max_context`; an absent key keeps it 0.
+    let max_context = inputs
+        .get("engine")
+        .and_then(|e| as_obj(e, line, "the engine").get("max_context"))
+        .map_or(0, |v| as_i64(v, line, "the engine's max_context"));
     let clip_text_prompt = p0.get("settled").is_some_and(|v| !v.is_null());
     // Python's `has_grammar`: the request carries a grammar, recorded as the
     // `_grammar` of its sampling dict.
@@ -169,7 +175,7 @@ pub fn mapping(line: usize, session: &Map<String, Value>) -> Mapping {
             },
             prompt: ShapePrompt {
                 prompt_len,
-                max_context: 0,
+                max_context,
                 clip_text_prompt,
                 grammar_at0,
             },

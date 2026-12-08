@@ -239,7 +239,15 @@ fn shape_gate(name: &str, line: usize, session: &Map<String, Value>) -> Parts {
         let engine = as_obj(engine, line, "the inputs' engine");
         reject_unknown(
             engine,
-            &["adapt", "call_adapt", "slow", "counted", "soft", "ask_before"],
+            &[
+                "adapt",
+                "call_adapt",
+                "slow",
+                "counted",
+                "soft",
+                "ask_before",
+                "max_context",
+            ],
             line,
             "engine",
         );
@@ -332,6 +340,12 @@ fn build_config(
         .and_then(|e| as_obj(e, line, "the inputs' engine").get("soft"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    // The engine's context, recorded on every session (run 8f): the settle's overflow gate (S1950-1951)
+    // and room clip (S1962-1965) read it as `ShapePrompt.max_context`; an absent key keeps it 0.
+    let max_context = inputs
+        .get("engine")
+        .and_then(|e| as_obj(e, line, "the inputs' engine").get("max_context"))
+        .map_or(0, |v| as_i64(v, line, "the engine's max_context"));
     // a PromptText whose engine clips the cap: the corpus records it only by
     // the settle it hands the run loop.
     let clip_text_prompt = p0.is_some_and(|p| p.get("settled").is_some_and(|v| !v.is_null()));
@@ -361,7 +375,7 @@ fn build_config(
             },
             prompt: ShapePrompt {
                 prompt_len: i64::try_from(prompt_len).unwrap(),
-                max_context: 0, // the corpus does not record the engine's context
+                max_context, // the engine's recorded context: S1950-1951 and S1962-1965 read it
                 clip_text_prompt,
                 grammar_at0: 0, // 8a drives no pass end: no offset to seed (S1868-1880)
             },
@@ -414,51 +428,44 @@ fn first_pass_caps_match_the_corpus() {
             continue;
         }
         let Mapping { cfg, tools } = mapping(name, *line, session);
-        let settled = field(session, "passes", *line, "the passes")
+        let passes = field(session, "passes", *line, "the passes")
             .as_array()
-            .expect("the passes array")
-            .first()
-            .and_then(|p| as_obj(p, *line, "pass 0").get("settled"))
-            .filter(|v| !v.is_null())
-            .cloned();
-        let asked = field(
-            as_obj(
-                field(session, "passes", *line, "the passes")
-                    .as_array()
-                    .expect("the passes array")
-                    .first()
-                    .expect("a skipped session has no pass"),
-                *line,
-                "pass 0",
-            ),
-            "cap_asked",
-            *line,
-            "pass 0",
-        );
-        let asked = as_i64(asked, *line, "the cap_asked");
+            .expect("the passes array");
+        let p0 = as_obj(passes.first().expect("a skipped session has no pass"), *line, "pass 0");
+        let settled = p0.get("settled").filter(|v| !v.is_null()).cloned();
+        let asked = as_i64(field(p0, "cap_asked", *line, "pass 0"), *line, "the cap_asked");
         let (mut shaper, _opening) = start(cfg.clone(), &tok, tools.as_ref());
         let plan = shaper.begin_pass();
         match settled {
             Some(v) => {
                 settled_seen += 1;
-                // The text-prompt engine learns its own cap: the Shaper asks
-                // for the full one; the settle must take the clipped one.
+                // The text-prompt engine learns its own cap: the Shaper asks for the full one; the
+                // settle must take the clipped one. Both expected values come from the corpus (run
+                // 8f): the cap is the recorded `cap_asked` - the cap the engine ran with - and the
+                // max_new the settle left is the NEXT pass's recorded cap plus its begin-time `n`,
+                // the growth of its prompt (S1916: `cap = max_new - n`; the settle's clips of
+                // S1954-1955 and S1962-1965 are the only changes between the two passes).
                 let pair = v.as_array().expect("settled is a pair");
                 let (counted, max_new_engine) = (
                     as_i64(&pair[0], *line, "the settled count"),
                     as_i64(&pair[1], *line, "the settled max_new"),
                 );
-                let clip_fires = max_new_engine != 0 && max_new_engine < plan.cap;
-                let want = if clip_fires { max_new_engine } else { plan.cap };
                 let got = shaper
                     .on_settled_cap(counted, max_new_engine)
                     .unwrap_or_else(|e| panic!("line {line} ({name}): the settle: {e}"));
-                assert_eq!(got, want, "line {line} ({name}): the settled cap");
-                let want_new = if clip_fires { max_new_engine } else { cfg.max_new };
+                assert_eq!(got, asked, "line {line} ({name}): the settled cap");
+                let p1 = passes
+                    .get(1)
+                    .unwrap_or_else(|| panic!("line {line} ({name}): a settled pass is followed by a recorded pass"));
+                let p1 = as_obj(p1, *line, "pass 1");
+                let cap1 = as_i64(field(p1, "cap_asked", *line, "pass 1"), *line, "pass 1's cap_asked");
+                let prompt0 = as_ids(field(p0, "prompt", *line, "pass 0's prompt"), *line, "pass 0's prompt");
+                let prompt1 = as_ids(field(p1, "prompt", *line, "pass 1's prompt"), *line, "pass 1's prompt");
+                let want_new = cap1 + i64::try_from(prompt1.len() - prompt0.len()).expect("an append-only prompt");
                 assert_eq!(
                     shaper.max_new(),
                     want_new,
-                    "line {line} ({name}): the cap after the settle"
+                    "line {line} ({name}): the cap after the settle (the next pass's cap plus its begin-time n)"
                 );
             }
             None => {

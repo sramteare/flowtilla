@@ -2120,6 +2120,7 @@ def build_session(ctx, name, scen):
     # (a) every session records the engine's softness, (c) an `ask_before` engine records its k; both go through
     # setdefault so the adapt/call_adapt/slow/counted entries below add to the dict instead of replacing it
     inputs.setdefault("engine", {})["soft"] = getattr(engine, "soft", False)
+    inputs.setdefault("engine", {})["max_context"] = engine.max_context
     if engine.adapt is not None:
         inputs.setdefault("engine", {})["adapt"] = list(engine.adapt)
     if engine.call_adapt is not None:
