@@ -1,17 +1,21 @@
 //! The pre-PR re-review's C2 tests on the chat route's stream driver
 //! (`routes/chat.rs`): the keep-alive timer's restart rule (S3) and what
-//! `WRITE_STALL` bounds (S4).
+//! `WRITE_STALL` bounds (S4). The fix round's R2 and R5 sit on the same bound:
+//! S4 pinned the client that never reads and left the one that reads slowly but
+//! steadily unobserved (R2), and the bound it introduced counted from the body's
+//! birth rather than from the stream's opening, so a grant that landed past it
+//! cut a client at its own opening (R5).
 //!
-//! Both are about the same select loop, and both are read against the Python:
-//! `serve/handler.py` 1068-1070 writes `: keep-alive` for the engine's pings,
-//! and `serve/server.py` puts a 60 s timeout on the socket write.
+//! All of them are about the same select loop, and all are read against the
+//! Python: `serve/handler.py` 1068-1070 writes `: keep-alive` for the engine's
+//! pings, and `serve/server.py` puts a 60 s timeout on the socket write.
 //!
 //! The engines these tests drive are scripted backends of their own (the
 //! lifecycle riding [`FakeBackend`] behind them, as `tests/openai_lc1.rs`'s
-//! `GoldenBackend` and `tests/chat.rs`'s `PromptSpy` do): the two shapes
-//! below are ones the fake engine cannot produce - a tool-call fragment, and a
-//! reply that never comes - and the route's behaviour on them is what is
-//! measured.
+//! `GoldenBackend` and `tests/chat.rs`'s `PromptSpy` do): the shapes below are
+//! ones the fake engine cannot produce - a tool-call fragment, a reply that never
+//! comes, and an engine call that is still running long after the body was built
+//! - and the route's behaviour on them is what is measured.
 //!
 //! Requests run in-process through axum's tower `oneshot` (reqwest is banned
 //! here), and the clocks are paused (`start_paused`) so a minute of silence and
@@ -35,10 +39,11 @@ use flowtilla_engine::backend::{
 use flowtilla_engine::capabilities::Capabilities;
 use flowtilla_engine::fake::FakeBackend;
 use flowtilla_engine::generate::{
-    channel, Delta, FinishReason, GenRequest, GenStream, Lease as EngineLease, Timings, ToolCallDelta, Usage,
+    channel, Delta, FinishReason, GenRequest, GenStream, Lease as EngineLease, Producer, Timings, ToolCallDelta, Usage,
 };
 use flowtilla_engine::outcome::EngineResult;
 use flowtilla_router::api::ReplicaBackend;
+use flowtilla_server::routes::ServerConfig;
 use flowtilla_server::testing::TestServer;
 use serde_json::{json, Value};
 
@@ -60,7 +65,19 @@ fn chat_with(model: &str, extra: &[(&str, Value)]) -> Value {
 /// resident in the core's books but never starts the engine behind them, and a
 /// generation on an engine that is not up is refused.
 async fn raised(models: &[&str], backends: Vec<Arc<dyn ReplicaBackend>>) -> TestServer {
-    let server = TestServer::start(models, backends).await.expect("the server listens");
+    raised_with(models, backends, |_| {}).await
+}
+
+/// [`raised`] with the config the test arms: a beat or an engine call that has
+/// to outlast a figure the test default fixes (`control_wait` is 250 ms here).
+async fn raised_with(
+    models: &[&str],
+    backends: Vec<Arc<dyn ReplicaBackend>>,
+    adjust: impl FnOnce(&mut ServerConfig),
+) -> TestServer {
+    let server = TestServer::start_with(models, backends, adjust)
+        .await
+        .expect("the server listens");
     server.raise().await.expect("the engines start");
     server
 }
@@ -69,12 +86,18 @@ async fn raised(models: &[&str], backends: Vec<Arc<dyn ReplicaBackend>>) -> Test
 /// client's reading is measured against, and holding the response without
 /// polling it is what a client that stopped reading looks like from here.
 async fn stream(server: &TestServer, model: &str) -> axum::response::Response {
+    stream_within(server, model, Duration::from_secs(30)).await
+}
+
+/// [`stream`] with the header wait the test arms: a grant that lands late needs
+/// its headers later than the 30 s a request that is answered at once takes.
+async fn stream_within(server: &TestServer, model: &str, headers: Duration) -> axum::response::Response {
     let req = server.build_post(
         "/v1/chat/completions",
         chat_with(model, &[("stream", json!(true))]).to_string().into_bytes(),
         &[],
     );
-    let answer = tokio::time::timeout(Duration::from_secs(30), server.response(req))
+    let answer = tokio::time::timeout(headers, server.response(req))
         .await
         .expect("the headers come");
     assert_eq!(answer.status(), 200);
@@ -111,6 +134,22 @@ enum Script {
     /// Nothing at all until the route cancels it: a reply held open, as a long
     /// prefill or a wedged engine is from the route's side.
     Held,
+    /// Nothing at all for `delay`, then nothing at all until the route cancels
+    /// it: the engine *call* is still running when `delay` has passed, so the
+    /// grant - and with it the stream's opening frame - lands `delay` after the
+    /// body was built and after every bound the route arms off that birth.
+    Late { delay: Duration },
+}
+
+/// The engine holds the request and reports nothing until it is asked to stop,
+/// then ends the way an engine ends on a cancel: the route's `wait_ended` is
+/// what waits for it.
+async fn hold(producer: Producer) {
+    while !producer.cancelled() {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    producer.done_simple(FinishReason::Cancel);
+    producer.end();
 }
 
 /// A backend that answers every generation with a [`Script`]: the lifecycle
@@ -203,16 +242,14 @@ impl Backend for ScriptedBackend {
                     producer.done(FinishReason::ToolCalls, Usage::default(), Timings::default());
                     producer.end();
                 }),
-                Script::Held => tokio::spawn(async move {
-                    // The engine holds the request and reports nothing until it
-                    // is asked to stop, then ends the way an engine ends on a
-                    // cancel: the route's `wait_ended` is what waits for it.
-                    while !producer.cancelled() {
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                    }
-                    producer.done_simple(FinishReason::Cancel);
-                    producer.end();
-                }),
+                Script::Held => tokio::spawn(hold(producer)),
+                Script::Late { delay } => {
+                    // The delay is in the engine *call*, not in the task behind
+                    // it: the grant - and the stream's opening frame with it -
+                    // is what is late.
+                    tokio::time::sleep(delay).await;
+                    tokio::spawn(hold(producer))
+                }
             };
             Ok(stream)
         }
@@ -306,4 +343,116 @@ async fn a_client_that_stops_reading_is_cut_at_the_write_bound() {
         "a client that stopped reading was never cut: the turn holds its replica"
     );
     drop(answer);
+}
+
+// R2 and R5: the write bound's reading client, and the clock it runs from.
+
+/// The bound is on a client that stopped reading, not on one that reads slowly:
+/// a pull is the one thing that tells the driver the client is taking what it is
+/// given, and `Reading::stalled` reads the last one. A client that pulls a
+/// frame every 20 s - four times `WRITE_STALL` of it, 240 s against a quiet
+/// engine whose keep-alive comments come every 10 s - is never cut, while the
+/// test above that never pulls is.
+///
+/// This is the test gap the pre-PR fix round's R2 names: S4 pinned the side that
+/// is cut and left the side that reads slowly - the shape a real client on a
+/// slow link has - unobserved.
+#[tokio::test(start_paused = true)]
+async fn a_client_that_reads_slowly_but_steadily_is_not_cut() {
+    use futures_util::StreamExt;
+    let backend = ScriptedBackend::new(Script::Held);
+    let server = raised(&["A"], vec![Arc::clone(&backend) as Arc<dyn ReplicaBackend>]).await;
+    let answer = stream(&server, "A").await;
+    let mut frames = answer.into_body().into_data_stream();
+    let mut seen = String::new();
+    let mut ended = false;
+    // Twelve pulls 20 s apart: every one of them a frame the client took, and
+    // 240 s of virtual time - four times the bound.
+    for _ in 0..12 {
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        // A body that ended - the driver cut the request - or a read that did
+        // not come inside its bound both end the test's reading.
+        match tokio::time::timeout(Duration::from_secs(5), frames.next()).await {
+            Ok(Some(Ok(chunk))) => {
+                let text = String::from_utf8_lossy(&chunk).to_string();
+                seen.push_str(&text);
+                ended = text.contains("[DONE]");
+            }
+            Ok(Some(Err(_)) | None) | Err(_) => ended = true,
+        }
+        if ended {
+            break;
+        }
+    }
+    assert!(!ended, "a client that kept reading was cut by the write bound: {seen}");
+    assert!(
+        seen.contains(": keep-alive"),
+        "the quiet engine's comments never reached the client: {seen}"
+    );
+    assert!(
+        !free(&server, "A").await,
+        "the request ended although the client was reading: the turn holds its replica"
+    );
+}
+
+/// The write bound counts from the **opening**, not from the body's birth.
+///
+/// `Reading` is built when the response is built and its last pull is still
+/// the birth until hyper takes the first frame - which cannot happen before the
+/// headers are out. A grant that lands past `WRITE_STALL` of that birth (a
+/// `queue_beat` at or above the bound, or an engine call that took that long)
+/// therefore wrote its opening frame into a record that already read as stalled:
+/// `sent > pulled` and no pull for the whole bound, so the driver cut a client
+/// that had been given nothing to read and had not refused to read it.
+///
+/// 65 s of engine call against a 70 s beat and a 60 s bound: the opening frame
+/// lands with no pull behind it, and a client that reads from there on is not
+/// cut.
+#[tokio::test(start_paused = true)]
+async fn a_grant_that_lands_past_the_write_bound_is_not_cut_at_its_opening() {
+    use futures_util::StreamExt;
+    let backend = ScriptedBackend::new(Script::Late {
+        delay: Duration::from_secs(65),
+    });
+    let server = raised_with(&["A"], vec![Arc::clone(&backend) as Arc<dyn ReplicaBackend>], |cfg| {
+        // The beat at or above the bound, as the review's figure has it, and
+        // a control wait long enough that the 65 s engine call is not
+        // refused by the bound every router answer carries.
+        cfg.queue_beat = Duration::from_secs(70);
+        cfg.control_wait = Duration::from_secs(300);
+    })
+    .await;
+    let answer = stream_within(&server, "A", Duration::from_secs(120)).await;
+    let mut frames = answer.into_body().into_data_stream();
+    let mut seen = String::new();
+    let mut ended = false;
+    // Eight reads of a comment that comes every 10 s: past the opening at 65 s
+    // and past the bound measured from the birth, which is where the cut was.
+    for _ in 0..8 {
+        // A body that ended - the driver cut the request at its opening - or a
+        // read that did not come inside its bound both end the test's reading.
+        match tokio::time::timeout(Duration::from_secs(20), frames.next()).await {
+            Ok(Some(Ok(chunk))) => {
+                let text = String::from_utf8_lossy(&chunk).to_string();
+                seen.push_str(&text);
+                ended = text.contains("[DONE]");
+            }
+            Ok(Some(Err(_)) | None) | Err(_) => ended = true,
+        }
+        if ended {
+            break;
+        }
+    }
+    assert!(
+        !ended,
+        "the opening frame was cut by a bound that ran from the body's birth: {seen}"
+    );
+    assert!(
+        seen.contains(": keep-alive"),
+        "the stream never wrote past its opening: {seen}"
+    );
+    assert!(
+        !free(&server, "A").await,
+        "the request ended at its opening: the turn holds its replica"
+    );
 }

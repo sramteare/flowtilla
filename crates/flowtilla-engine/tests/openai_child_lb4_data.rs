@@ -37,6 +37,7 @@ use flowtilla_engine::generate::{
 use flowtilla_engine::openai_child::backend::{LifeBounds, OpenAiChildBackend};
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_engine::process::stop::StopBounds;
+use flowtilla_engine::process::tree;
 use serde_json::{json, Value};
 
 /// The bound of every await in this file.
@@ -144,18 +145,67 @@ impl SpawnReportIn {
 }
 
 /// The drop guard every started child gets: a failing assertion below still
-/// ends the child on unwind.
-struct KillGuard(u32);
+/// ends the child on unwind. The kill only goes out while the pid still
+/// carries the start-time identity it had at `new`: a pid the kernel
+/// recycled after the test already saw the child reaped is a stranger's
+/// number and must not be signalled.
+struct KillGuard {
+    pid: u32,
+    identity: Option<(u64, u32)>,
+}
 
 impl KillGuard {
     fn new(pid: u32) -> Self {
-        Self(pid)
+        Self {
+            pid,
+            identity: tree::identity(pid),
+        }
     }
 }
 
 impl Drop for KillGuard {
     fn drop(&mut self) {
-        let _ = Command::new("kill").args(["-9", &self.0.to_string()]).status();
+        if self.identity.is_some_and(|id| tree::identity(self.pid) == Some(id)) {
+            let _ = Command::new("kill").args(["-9", &self.pid.to_string()]).status();
+        }
+    }
+}
+
+/// The `sh -c` body of a child that records its forked member: the shell
+/// waits for the test's release file to appear, THEN forks a `sleep`, writes
+/// the member's pid to `member_pid`, then waits on it — the shape of an
+/// engine that forks a worker a moment after it starts, with the fork gated
+/// on the test (the release file appears only after `start` returned, so the
+/// member can never land in the spawn's tree read). A non-interactive `sh`
+/// has no job control, so the `sleep` is NOT put into a group of its own: it
+/// SHARES the leader's process group, which is what makes the leader's exit
+/// KILL able to reach it.
+fn member_argv(member_pid: &Path, release: &Path) -> String {
+    format!(
+        "until [ -f {} ]; do sleep 0.02; done; sleep 600 & echo $! > {}; wait",
+        release.display(),
+        member_pid.display()
+    )
+}
+
+/// The member pid file `sh` writes a moment after the fork: wait (bounded
+/// 5 s, 20 ms steps) until it exists AND parses as a pid, so a kill that
+/// lands before the write cannot leave the later read looking at nothing.
+async fn wait_member(path: &Path) -> u32 {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(pid) = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| text.trim().parse::<u32>().ok())
+        {
+            return pid;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the member pid file {} never held a pid",
+            path.display()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 
@@ -258,6 +308,22 @@ async fn started(
     alias: Option<&str>,
     test: &str,
 ) -> (fake::Fake, OpenAiChildBackend, u32) {
+    let (fake, backend, spawned) = started_spawned(name, argv, extra, routes, bounds, alias, test).await;
+    (fake, backend, spawned.pids[0])
+}
+
+/// `started`, and instead of the root pid the whole `Spawned` the backend
+/// reported: the pid tree it read right after the spawn, which is the only
+/// snapshot a test can read.
+async fn started_spawned(
+    name: &str,
+    argv: &[&str],
+    extra: &Value,
+    routes: Vec<Route>,
+    bounds: LifeBounds,
+    alias: Option<&str>,
+    test: &str,
+) -> (fake::Fake, OpenAiChildBackend, flowtilla_engine::backend::Spawned) {
     let fake = start(routes);
     let dir = scratch(test);
     let backend = OpenAiChildBackend::new(profile(name, argv, extra), dir, "replica").with_bounds(bounds);
@@ -265,8 +331,8 @@ async fn started(
     let mut launch = spec(fake.port);
     launch.alias = alias.map(str::to_string);
     bounded!(backend.start(&launch, Generation(1), report.into_report())).expect("the child reaches ready");
-    let pid = seen.try_recv().expect("the spawn was reported").pids[0];
-    (fake, backend, pid)
+    let spawned = seen.try_recv().expect("the spawn was reported");
+    (fake, backend, spawned)
 }
 
 /// A live child, a ready fake and a request inside the bounds of the test:
@@ -709,9 +775,12 @@ async fn a_wake_after_the_child_died_is_died() {
     let run = async {
         let mut routes = ready();
         routes.push(Route::post("/wake_up", vec![reply(200)]));
-        let (fake, backend, pid) = started(
+        let member = scratch("wake_dead").join("member.pid");
+        let release = member.with_file_name("release.pid");
+        let cmd = member_argv(&member, &release);
+        let (fake, backend, spawned) = started_spawned(
             "lb4d",
-            &["sh", "-c", "sleep 600"],
+            &["sh", "-c", &cmd],
             &json!({"sleep": sleep_calls()}),
             routes,
             bounds(Duration::from_secs(10), Duration::from_secs(10)),
@@ -719,6 +788,19 @@ async fn a_wake_after_the_child_died_is_died() {
             "wake_dead",
         )
         .await;
+        let pid = spawned.pids[0];
+        std::fs::write(&release, b"").expect("the member fork is released");
+        let member_pid = wait_member(&member).await;
+        let _member_guard = KillGuard::new(member_pid);
+        // The spawn report is the only pid snapshot the test can read: the
+        // member was forked a moment after that read, so it is not in the tree
+        // the backend handed back (later reap ticks refresh the owner thread's
+        // own snapshot, which no test can read).
+        assert!(
+            !spawned.pids.contains(&member_pid),
+            "the member was forked after the spawn's tree read: {:?} vs {member_pid}",
+            spawned.pids
+        );
         let killed = Command::new("kill").args(["-9", &pid.to_string()]).status();
         assert!(killed.is_ok_and(|s| s.success()), "kill -9 the child");
         assert!(wait_gone(pid).await, "the child is gone");
@@ -746,6 +828,10 @@ async fn a_wake_after_the_child_died_is_died() {
             "the dead child's port is never woken: {}",
             seen_list(&fake.requests())
         );
+        assert!(
+            wait_gone(member_pid).await,
+            "the reaped leader's group KILL ends the member forked after the last tree read"
+        );
     };
     bounded!(run);
 }
@@ -761,9 +847,12 @@ async fn a_wake_whose_child_dies_mid_the_call_is_died() {
     let run = async {
         let mut routes = ready();
         routes.push(Route::post("/wake_up", vec![vec![Step::Close]]));
-        let (fake, backend, pid) = started(
+        let member = scratch("wake_dies_mid_call").join("member.pid");
+        let release = member.with_file_name("release.pid");
+        let cmd = member_argv(&member, &release);
+        let (fake, backend, spawned) = started_spawned(
             "lb4d",
-            &["sh", "-c", "sleep 600"],
+            &["sh", "-c", &cmd],
             &json!({"sleep": sleep_calls()}),
             routes,
             bounds(Duration::from_secs(10), Duration::from_secs(10)),
@@ -771,6 +860,19 @@ async fn a_wake_whose_child_dies_mid_the_call_is_died() {
             "wake_dies_mid_call",
         )
         .await;
+        let pid = spawned.pids[0];
+        std::fs::write(&release, b"").expect("the member fork is released");
+        let member_pid = wait_member(&member).await;
+        let _member_guard = KillGuard::new(member_pid);
+        // The spawn report is the only pid snapshot the test can read: the
+        // member was forked a moment after that read, so it is not in the tree
+        // the backend handed back (later reap ticks refresh the owner thread's
+        // own snapshot, which no test can read).
+        assert!(
+            !spawned.pids.contains(&member_pid),
+            "the member was forked after the spawn's tree read: {:?} vs {member_pid}",
+            spawned.pids
+        );
         // Polled, not awaited: the kill has to land while the POST is in
         // flight, so the wake and the fake's log are driven together.
         let mut wake = Box::pin(backend.wake_from_sleep());
@@ -807,6 +909,10 @@ async fn a_wake_whose_child_dies_mid_the_call_is_died() {
             "a death during the wake outranks the transport error: {err:?}"
         );
         assert!(wait_gone(pid).await, "the child is gone");
+        assert!(
+            wait_gone(member_pid).await,
+            "the group KILL before the reap ends the member that outlived its leader"
+        );
         let _ = fake;
     };
     bounded!(run);
