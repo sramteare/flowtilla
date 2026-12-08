@@ -618,6 +618,12 @@ impl Supervised {
     /// reaped with no `KILL` at all, and the next poll does the `KILL` before
     /// it reaps.
     ///
+    /// What still escapes this `KILL`: a worker that called `setsid`, or
+    /// double-forked, out of the leader's group **after** the last tree read
+    /// belongs to a group the signal never reaches and is held by no snapshot,
+    /// so nothing here ends it - the follow-up is `docs/followups.md`
+    /// (R5: a subreaper or a cgroup per replica).
+    ///
     /// # Errors
     /// The waitpid the poll performs fails.
     pub fn reap(&mut self) -> io::Result<Option<ExitStatus>> {
