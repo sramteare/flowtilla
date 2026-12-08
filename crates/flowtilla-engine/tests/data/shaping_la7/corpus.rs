@@ -113,16 +113,14 @@ pub fn mapping(line: usize, session: &Map<String, Value>) -> Mapping {
         })
         .unwrap_or_default();
     let force = inputs.get("force").and_then(|v| v.as_str()).map(str::to_string);
-    // The corpus records the `stop_soon` signature only for the prompt-adaptive
-    // classes: the slow thinker has it (`_gen`'s `stop_soon` in the generator),
-    // `ThinkingEngine`/`CallingEngine` and the grammar fakes do not. The fixed
-    // scripts are the followups-la7.md:2 gap: the soft sessions are in the
-    // replay crate's SKIPS, so mapping every unmapped engine as hard drives
-    // exactly what the recorded passes show (a soft-dependent replay cannot
-    // tell hard from soft without the field).
+    // The engine's softness is recorded on every session (`inputs.engine.soft`): a soft engine's generate takes a
+    // `stop_soon` flag and the server signals the close instead of breaking the loop. Absent -> hard (the plain
+    // `MockEngine`/`Replies` sessions, whose generate has no `stop_soon`).
     let soft_stops = inputs
         .get("engine")
-        .is_some_and(|e| as_obj(e, line, "the engine").contains_key("slow"));
+        .and_then(|e| as_obj(e, line, "the engine").get("soft"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let clip_text_prompt = p0.get("settled").is_some_and(|v| !v.is_null());
     // Python's `has_grammar`: the request carries a grammar, recorded as the
     // `_grammar` of its sampling dict.

@@ -31,21 +31,26 @@ FORMAT_TEXT = (
     "\"tools\": [...], \"force\": null | str, \"svc\": object}. \"svc\" is the Service attributes set on the "
     "Service right after it is constructed (attr name to value); {} when none. \"service\" is only "
     "present where the Service was built with constructor arguments beyond (engine, tokenizer, "
-    "template) - the grammar sessions' grammar option - as the name to value given. \"engine\" is only "
-    "present for prompt-adaptive sessions: {\"adapt\": [thought, answer, end_in_thought]} (its 4th field, when "
-    "present, is the close that branch tests instead of the model's own), {\"call_adapt\": [thought, answer]} or "
-    "{\"slow\": [thought, answer, window]}, the engine option it was built with; an adapt engine can additionally "
+    "template) - the grammar sessions' grammar option - as the name to value given. \"engine\" always carries "
+    "\"soft\": the engine's softness (a soft engine's generate takes a `stop_soon` flag, a hard one does not); it "
+    "additionally carries the prompt-adaptive option it was built with: {\"adapt\": [thought, answer, "
+    "end_in_thought]} (its 4th field, when present, is the close that branch tests instead of the model's own), "
+    "{\"call_adapt\": [thought, answer]} or {\"slow\": [thought, answer, window]}; an adapt engine can additionally "
     "carry \"counted\": true, the counted text-prompt wrapper of test_thinking_budget_dialects.py L157-167: it "
-    "counts the prompt, settles it with the cap as asked and heartbeats, and never clips that cap. \"patch\" is "
+    "counts the prompt, settles it with the cap as asked and heartbeats, and never clips that cap; an "
+    "`ask_before` engine carries \"ask_before\": k, the token index at which it sets live.answer_now before "
+    "yielding that token. \"patch\" is "
     "only present where the Python test ran under a unittest.mock.patch: the patched target to the value its mock "
     "returns for the whole run. A pass is "
     "{\"cap_asked\": int, \"prompt\": [ids], \"sampling\": object, "
-    "\"yielded\": [ids], \"drained\": bool, \"settled\": null | [int, int], "
+    "\"yielded\": [ids], \"drained\": bool, \"exhausted\": bool, \"settled\": null | [int, int], "
     "\"soft_seen_after\": null | int, \"heartbeats\": int, \"held\": int}: the ids the engine was "
     "given, the sampling dict the engine's generate() received for that pass as JSON with keys sorted "
     "(what Service.run hands it per pass: the _grammar guard, _gprompt, _reply, a _logit_bias), what "
     "it yielded in order, whether its generator ran to the end (drained false = closed "
-    "early), the settled [counted, max_new] of a clipped text prompt, the number of tokens yielded "
+    "early), `exhausted` being `Service.run`'s for-else drained (S2094-2095: true when the engine's generator was "
+    "exhausted, false when the loop broke and closed it), the settled [counted, max_new] of a clipped text prompt, "
+    "the number of tokens yielded "
     "before stop_soon was first seen set, the number of `None` heartbeats it yielded (a text prompt "
     "gets one right after the settle, before any token; they are not in \"yielded\"), and the "
     "number of tokens the engine HOLDS after the pass: all the tokens of every window it started, a "
@@ -132,6 +137,10 @@ def engine_classes():
             if not self.late_record:
                 self.passes.append(rec)
             k = 0
+            # `exhausted` mirrors `Service.run`'s own `drained` (S2094-2095): true while the pass can still end by
+            # the generator returning (its natural end or a `return`), cleared if it is closed or dies; a `return`
+            # from `stop_soon`/answer_now keeps it true (the token loop's for-else still ran), GeneratorExit false
+            exhausted = True
             try:
                 if not isinstance(ids, list):
                     if self.clip_cap is not None:
@@ -220,8 +229,16 @@ def engine_classes():
                 rec["drained"] = True
             except GeneratorExit:
                 rec["drained"] = False
+                exhausted = False
+                raise
+            except BaseException:      # the engine's own error (the overflow ValueError): the loop never reached
+                exhausted = False      # its for-else, so Service.run's `drained` is false for this pass too
                 raise
             finally:
+                # `exhausted` is `Service.run`'s own `drained` (S2094-2095): true when the generator ended by
+                # returning, false when the loop broke and closed it or an error propagated; it differs from the
+                # engine's `drained` view for a soft-engine pass that winds down on `stop_soon` (it returns there)
+                rec["exhausted"] = exhausted
                 self.in_pass = False
 
         def _adapt_script(self, ids):
@@ -338,6 +355,7 @@ def engine_classes():
                 script = self.scripts[min(self.turns, len(self.scripts) - 1)]
                 self.turns += 1
             self.script = script                                    # L75
+            exhausted = True                                        # Service.run's for-else drained (S2094-2095)
             try:
                 for t in script[:max_new]:                          # L76
                     if cancel.is_set():
@@ -346,7 +364,15 @@ def engine_classes():
                     self.yielded_now = rec["held"] = len(rec["yielded"])
                     yield t                                         # L80
                 rec["drained"] = True
+            except GeneratorExit:
+                rec["drained"] = False
+                exhausted = False
+                raise
+            except BaseException:      # the generator died before its for-else, so Service.run's drained is false
+                exhausted = False
+                raise
             finally:
+                rec["exhausted"] = exhausted
                 self.in_pass = False
 
     class Replies(MockEngine):
@@ -373,6 +399,7 @@ def engine_classes():
                    "heartbeats": 0, "held": 0}
             self.passes.append(rec)
             self.requests.append((list(prompt_ids), dict(sampling)))         # L275/L299
+            exhausted = True                                        # Service.run's for-else drained (S2094-2095)
             try:
                 text = next(self.replies)                                    # L276/L300
                 for tid in self.tok.encode(text, parse_special=True):        # L277/L301
@@ -383,7 +410,15 @@ def engine_classes():
                 self.yielded_now = rec["held"] = len(rec["yielded"])
                 yield self.eos                                               # L279/L303
                 rec["drained"] = True
+            except GeneratorExit:
+                rec["drained"] = False
+                exhausted = False
+                raise
+            except BaseException:      # StopIteration (no reply left) or any error: the loop never hit its for-else
+                exhausted = False
+                raise
             finally:
+                rec["exhausted"] = exhausted
                 self.in_pass = False
 
     return Soft, Hard, Mock, Replies
@@ -2082,16 +2117,21 @@ def build_session(ctx, name, scen):
         # the mock.patch of the Python test (test_marker_in_a_quote.py L142): patched target -> the value its
         # mock returns, recorded so a replay holds that function there for the whole run
         inputs["patch"] = dict(kw["patch"])
+    # (a) every session records the engine's softness, (c) an `ask_before` engine records its k; both go through
+    # setdefault so the adapt/call_adapt/slow/counted entries below add to the dict instead of replacing it
+    inputs.setdefault("engine", {})["soft"] = getattr(engine, "soft", False)
     if engine.adapt is not None:
-        inputs["engine"] = {"adapt": list(engine.adapt)}
+        inputs.setdefault("engine", {})["adapt"] = list(engine.adapt)
     if engine.call_adapt is not None:
-        inputs["engine"] = {"call_adapt": [engine.call_adapt[0], engine.call_adapt[1]]}
+        inputs.setdefault("engine", {})["call_adapt"] = [engine.call_adapt[0], engine.call_adapt[1]]
     if engine.slow is not None:
-        inputs["engine"] = {"slow": [engine.slow[0], engine.slow[1], engine.slow[2]]}
+        inputs.setdefault("engine", {})["slow"] = [engine.slow[0], engine.slow[1], engine.slow[2]]
     if getattr(engine, "counted", False):
         # the `counted` text-prompt wrapper of test_thinking_budget_dialects.py L157-167 (run 7g): it settles the
         # prompt with the cap as asked and heartbeats, never clips it - so a clip=True prompt stays unclipped
         inputs.setdefault("engine", {})["counted"] = True
+    if getattr(engine, "ask_before", None) is not None:
+        inputs.setdefault("engine", {})["ask_before"] = engine.ask_before
     return {"name": name, "inputs": inputs,
             "passes": engine.passes, "events": events, "done": done}
 

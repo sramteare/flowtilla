@@ -237,7 +237,12 @@ fn shape_gate(name: &str, line: usize, session: &Map<String, Value>) -> Parts {
     }
     if let Some(engine) = inputs.get("engine") {
         let engine = as_obj(engine, line, "the inputs' engine");
-        reject_unknown(engine, &["adapt", "call_adapt", "slow", "counted"], line, "engine");
+        reject_unknown(
+            engine,
+            &["adapt", "call_adapt", "slow", "counted", "soft", "ask_before"],
+            line,
+            "engine",
+        );
     }
     let passes = field(session, "passes", line, "a session's passes")
         .as_array()
@@ -253,6 +258,7 @@ fn shape_gate(name: &str, line: usize, session: &Map<String, Value>) -> Parts {
                 "sampling",
                 "yielded",
                 "drained",
+                "exhausted",
                 "settled",
                 "soft_seen_after",
                 "heartbeats",
@@ -319,12 +325,13 @@ fn build_config(
         .get("force")
         .filter(|v| !v.is_null())
         .map(|v| as_str(v, line, "the force").to_string());
-    // The corpus cannot name the engine's `stop_soon` signature for the
-    // non-adaptive fakes (the Soft/Hard pair differ only by signature): only
-    // the prompt-adaptive ones record it, through their `engine` input. The
-    // 8a assertions never read `PassPlan.soft_stop_capable`, so every
-    // `service`-only grammar fake (Mock soft, Replies hard) maps soft here.
-    let soft_stops = inputs.contains_key("engine") || inputs.contains_key("service");
+    // The corpus records the engine's softness on every session (`engine.soft`): a soft engine's generate takes a
+    // `stop_soon` flag, a hard one (the plain `Mock`/`Replies`, the `Hard` pair) does not. Absent -> hard.
+    let soft_stops = inputs
+        .get("engine")
+        .and_then(|e| as_obj(e, line, "the inputs' engine").get("soft"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     // a PromptText whose engine clips the cap: the corpus records it only by
     // the settle it hands the run loop.
     let clip_text_prompt = p0.is_some_and(|p| p.get("settled").is_some_and(|v| !v.is_null()));

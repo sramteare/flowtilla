@@ -22,9 +22,10 @@ use shaping_corpus::{
 mod dialect;
 use dialect::{marks, qwen_dialect};
 
-/// Sessions the replay cannot drive, pinned with the reason (followups:
-/// `inputs` does not record the engine's `stop_soon` signature - the
-/// soft-stop scenarios on the fixed scripts cannot be told hard from soft).
+/// Sessions the replay cannot drive, pinned with the reason. Run 8d records
+/// the engine's `soft` and each pass's `exhausted`, so the soft-engine and
+/// `answer_now` sessions this list used to hold now replay; only the runs whose
+/// driver-side state is not recorded stay here.
 const SKIPS: &[(&str, &str)] = &[
     (
         "test_budget_wrap.py:137 test_a_cap_over_the_context_is_a_400_before_any_token [stream=false]",
@@ -39,30 +40,6 @@ const SKIPS: &[(&str, &str)] = &[
         "the Python ran under unittest.mock.patch; the patched constant is not a ShapeConfig field",
     ),
     (
-        "test_budget_wrap.py:113 test_the_first_pass_stops_on_the_budget_token",
-        "a soft-engine session: the corpus records no stop_soon signature (followups-la7.md:2)",
-    ),
-    (
-        "test_budget_wrap.py:125 test_a_clipped_cap_stops_soon_and_keeps_the_window",
-        "a soft-engine session: the corpus records no stop_soon signature (followups-la7.md:2)",
-    ),
-    (
-        "test_budget_wrap.py:150 test_a_small_answer_room_is_not_spent_on_the_window",
-        "a soft-engine session: the corpus records no stop_soon signature (followups-la7.md:2)",
-    ),
-    (
-        "test_budget_wrap.py:163 test_a_soft_wrap_keeps_at_most_its_bound_past_the_budget",
-        "a soft-engine session: the corpus records no stop_soon signature (followups-la7.md:2)",
-    ),
-    (
-        "test_budget_wrap.py:174 test_soft_stops_need_no_live_tracker",
-        "a soft-engine session: the corpus records no stop_soon signature (followups-la7.md:2)",
-    ),
-    (
-        "test_answer_now.py:203 test_a_window_that_ends_inside_a_character_goes_on_to_a_clean_point",
-        "the soft stop is set by the answer_now request (live.answer_now, the engine hook of the Python test) - no ShapeConfig field",
-    ),
-    (
         "test_thinking_budget_dialects.py:147 test_unset_max_tokens_with_text_prompt_does_not_overflow_on_wrapup [Qwen]",
         "the counted text prompt's room clamp (S1961-S1967, ids.clip) is not recorded (settled stays None)",
     ),
@@ -70,7 +47,7 @@ const SKIPS: &[(&str, &str)] = &[
 
 /// The pinned count of sessions the replay drives (the corpus's 67 minus the
 /// pinned skips).
-const REPLAYED: usize = 57;
+const REPLAYED: usize = 63;
 
 /// One pass's plan against the corpus record: the cap (the settle's answer
 /// for a settled pass, `begin_pass`'s otherwise) and the recorded `_reply` /
@@ -114,21 +91,27 @@ fn check_plan(
 /// One pass driven: the yielded tokens through `on_token` - a break in the
 /// middle of them would be a break Python did not make (its engine stream
 /// would have ended there) - and `end_pass`; every event joins `got` and the
-/// answer comes back. The corpus's `drained` is the engine's own DONE view
-/// (the slow thinker's early window end is not drained while the Service's
-/// `for` ended without a break), so it drives `end_pass` as Python's view of
-/// the run.
+/// answer comes back. `end_pass` takes the pass's `exhausted` - `Service.run`'s
+/// for-else `drained` (S2094-2095), true when the engine's generator ended by
+/// returning - not the engine's own `drained` view, which stays false for a
+/// soft-engine pass that winds down on `stop_soon` (its generator returns, so
+/// the loop drained). When the session records `ask_before`, `answer_now()` is
+/// raised before feeding that pass token, where the engine sets `live.answer_now`.
 fn drive_pass(
     shaper: &mut Shaper<'_, ByteTokenizer, OutputParser>,
     pass: &Map<String, Value>,
     line: usize,
     name: &str,
     k: usize,
+    ask_before: Option<usize>,
     got: &mut Vec<String>,
 ) -> Next {
     let yielded = as_ids(field(pass, "yielded", line, "a pass"), line, "yielded");
-    let drained = field(pass, "drained", line, "a pass").as_bool().expect("drained");
+    let exhausted = field(pass, "exhausted", line, "a pass").as_bool().expect("exhausted");
     for (i, t) in yielded.iter().enumerate() {
+        if ask_before == Some(i) {
+            shaper.answer_now();
+        }
         let step = shaper
             .on_token(*t)
             .unwrap_or_else(|e| panic!("line {line} ({name}): on_token: {e}"));
@@ -142,7 +125,7 @@ fn drive_pass(
         }
     }
     let (evs, next) = shaper
-        .end_pass(drained, false)
+        .end_pass(exhausted, false)
         .unwrap_or_else(|e| panic!("line {line} ({name}) pass {k}: end_pass: {e}"));
     got.extend(evs.iter().map(rust_event_text));
     next
@@ -196,6 +179,12 @@ fn replay(line: usize, session: &Map<String, Value>, tok: ByteTokenizer) {
         "line {line} ({name}): a session with no pass must be in SKIPS"
     );
     let Mapping { cfg, tools } = mapping(line, session);
+    // The token index the engine sets `live.answer_now` before yielding (`ask_before`), 0-based within a pass;
+    // `None` when the engine never asks.
+    let ask_before = inputs
+        .get("engine")
+        .and_then(|e| as_obj(e, line, "the engine").get("ask_before"))
+        .map(|v| usize::try_from(as_i64(v, line, "the ask_before")).expect("an ask_before token index"));
     let parser = OutputParser::new(cfg.thinking, tools.as_ref(), true);
     let (mut shaper, opening) = Shaper::new(cfg, qwen_dialect(tok), &tok, marks(), parser);
     let mut got: Vec<String> = opening.iter().map(rust_event_text).collect();
@@ -223,7 +212,7 @@ fn replay(line: usize, session: &Map<String, Value>, tok: ByteTokenizer) {
             );
         }
         check_plan(&plan, &mut shaper, pass, line, name, k);
-        match drive_pass(&mut shaper, pass, line, name, k, &mut got) {
+        match drive_pass(&mut shaper, pass, line, name, k, ask_before, &mut got) {
             Next::Continue { extra_ids } => prev_extra = Some(extra_ids),
             Next::Done => {
                 assert_eq!(

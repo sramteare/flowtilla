@@ -190,7 +190,23 @@ check at S1951-1952, the 400 of that test's L137) leaves no pass at all. Two
   tokens of every window it started, since a window is decoded before its first
   token is out - with no window, the tokens it yielded). The soft stop is
   checked the `WindowEngine` way: after a whole window has been yielded, never
-  before the first token. Each scenario is run through the
+  before the first token.
+
+  Run 8d records three more facts. Every session's `inputs.engine` now carries
+  `soft`: the engine's softness (`Soft`/`SlowThinker` true, `Hard`/`Mock`/
+  `Replies` false) - the `stop_soon` signature `Service.run` branches on at
+  S1897 - so the replay's `caps.soft_stops` reads it directly instead of guessing
+  it from an absent field. Each pass also records `exhausted`, `Service.run`'s own
+  `drained` (S2094-2095): true when the engine's generator ended by returning,
+  false when the token loop broke and closed it (`GeneratorExit`) or the engine
+  raised. It differs from the pass's own `drained` view exactly for a soft-engine
+  pass that winds down on `stop_soon` - that generator returns, so `exhausted` is
+  true where `drained` stays false. And an `ask_before` engine records
+  `ask_before`: the token index at which it sets `live.answer_now` before yielding
+  it (the fake's `hook` of `test_answer_now.py` L208), so the replay raises
+  `answer_now()` at that same token.
+
+  Each scenario is run through the
   REAL `Service.run` with `ByteTokenizer` and the Qwen template, and every
   yielded item is tagged with the pass and the index of the last engine token
   delivered before it, with `extras` for text the server wrote between passes
