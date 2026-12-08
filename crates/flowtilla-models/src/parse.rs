@@ -2979,7 +2979,7 @@ fn py_float(x: f64, out: &mut String) {
         }
         let _ = write!(out, "{first}");
         if !rest.is_empty() {
-            let _ = write!(out, ".{rest}");
+            let _ = write!(out, "{rest}");
         }
         let _ = write!(out, "e{}{:02}", if exp < 0 { '-' } else { '+' }, exp.unsigned_abs());
     }
