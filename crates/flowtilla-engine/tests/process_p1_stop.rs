@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use flowtilla_engine::bounds;
 use flowtilla_engine::process::spawn::{spawn, SpawnRequest, Stdin};
-use flowtilla_engine::process::stop::{stop, stop_async, StopBounds, StopOutcome};
+use flowtilla_engine::process::stop::{kill_bounded, stop, stop_async, StopBounds, StopOutcome};
 use flowtilla_engine::process::tree::read_tree;
 
 /// The scratch root: `logs/tmp/process_p1` (the task rule: no /tmp, no
@@ -625,6 +625,128 @@ async fn the_async_ladder_answers_and_hands_the_handle_back() {
     assert!(wait_until(|| gone(pid), Duration::from_secs(10)), "the child is gone");
     assert_eq!(child.pid(), pid, "the same engine came back");
 
+    let tree = read_tree(pid).expect("the tree reads");
+    assert_eq!(tree, vec![pid], "the child left no descendants: {tree:?}");
+}
+
+/// The bare KILL runs the last rung alone, so the TERM grace is not spent:
+/// the child that ignores TERM (the same scripted shell as the ladder's
+/// first test) dies on the KILL well under the `TERM_S` rung the full ladder
+/// would wait out first. Python: `discard`'s `proc.kill()` (P697-702) gives
+/// the process nothing to ignore.
+#[test]
+fn kill_bounded_ends_a_term_ignoring_child_well_under_the_term_bound() {
+    let dir = scratch_dir("kill_ignore");
+    let ready = dir.join("ready");
+    let req = SpawnRequest::new(
+        vec![
+            script("ignore_term.sh").to_string_lossy().into_owned(),
+            ready.to_string_lossy().into_owned(),
+        ],
+        dir.join("logs"),
+        "replica-0",
+    );
+    let mut child = spawn(&req).expect("the TERM-ignoring child spawns");
+    let pid = child.pid();
+    assert!(
+        wait_until(|| ready.exists(), Duration::from_secs(10)),
+        "the child installs its TERM trap"
+    );
+
+    let started = Instant::now();
+    let outcome = kill_bounded(&mut child, Duration::from_secs(5)).expect("the bare KILL runs");
+    let elapsed = started.elapsed();
+
+    assert!(
+        matches!(outcome, StopOutcome::Killed { status } if status.signal == Some(9)),
+        "the KILL ends the TERM-ignoring child: {outcome:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(bounds::TERM_S / 2),
+        "no TERM rung runs before the KILL, so the answer comes well under the \
+         {} s TERM rung the full ladder spends first: {elapsed:?}",
+        bounds::TERM_S,
+    );
+    assert!(wait_until(|| gone(pid), Duration::from_secs(10)), "the child is gone");
+    let tree = read_tree(pid).expect("the tree reads");
+    assert_eq!(tree, vec![pid], "the child left no descendants: {tree:?}");
+}
+
+/// The bare KILL of a child that already ended answers its status at once,
+/// exactly as the ladder does there (`an_already_ended_child_answers_its_status`
+/// on the same scripted shell): nothing is signalled and nothing is waited.
+#[test]
+fn kill_bounded_answers_the_status_of_an_already_exited_child() {
+    let dir = scratch_dir("kill_ended");
+    let req = SpawnRequest::new(
+        vec![script("early_exit.sh").to_string_lossy().into_owned(), "5".to_string()],
+        dir.join("logs"),
+        "replica-0",
+    );
+    let mut child = spawn(&req).expect("the child spawns");
+    let pid = child.pid();
+    child
+        .wait_bounded(Duration::from_secs(10))
+        .expect("the wait is bounded")
+        .expect("the child exits early");
+
+    let started = Instant::now();
+    let outcome = kill_bounded(&mut child, Duration::from_secs(5)).expect("the bare KILL runs");
+    let elapsed = started.elapsed();
+
+    assert!(
+        matches!(outcome, StopOutcome::Exited { status } if status.code == Some(5)),
+        "the ended child's status is the answer, as stop() gives it: {outcome:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "an ended child hangs on no rung: {elapsed:?}"
+    );
+    let tree = read_tree(pid).expect("the tree reads");
+    assert_eq!(tree, vec![pid], "the child left no descendants: {tree:?}");
+}
+
+/// The `discard` case (P697-702): the checkpoint driver froze the engine
+/// where it sleeps, so it runs no signal - and SIGKILL reaches a stopped
+/// process too. A TERM rung before the KILL would only leave a TERM pending
+/// for whatever the freeze wakes into (the module doc's reason for the bare
+/// KILL), so this child stops itself and never wakes.
+#[test]
+fn kill_bounded_kills_a_child_frozen_by_sigstop() {
+    let dir = scratch_dir("kill_stopped");
+    let pid_file = dir.join("stopped.pid");
+    // The shell records its pid, then freezes itself: the `sleep 300` is
+    // never reached while the SIGSTOP holds, and KILL ends the shell where
+    // it stands.
+    let cmd = format!("echo $$ > {}; kill -STOP $$; sleep 300", pid_file.display());
+    let req = SpawnRequest::new(
+        vec!["sh".to_string(), "-c".to_string(), cmd],
+        dir.join("logs"),
+        "replica-0",
+    );
+    let mut child = spawn(&req).expect("the frozen child spawns");
+    let pid = child.pid();
+    assert!(
+        wait_until(
+            || fs::read_to_string(&pid_file).is_ok_and(|text| text.trim().parse::<u32>().is_ok()),
+            Duration::from_secs(10)
+        ),
+        "the child records its pid"
+    );
+
+    let started = Instant::now();
+    let outcome = kill_bounded(&mut child, Duration::from_secs(5)).expect("the bare KILL runs");
+    let elapsed = started.elapsed();
+
+    assert!(
+        matches!(outcome, StopOutcome::Killed { status } if status.signal == Some(9)),
+        "SIGKILL ends a stopped process: {outcome:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(bounds::TERM_S / 2),
+        "no TERM waits on a process that cannot run it: {elapsed:?}",
+    );
+    assert!(wait_until(|| gone(pid), Duration::from_secs(10)), "the child is gone");
     let tree = read_tree(pid).expect("the tree reads");
     assert_eq!(tree, vec![pid], "the child left no descendants: {tree:?}");
 }
