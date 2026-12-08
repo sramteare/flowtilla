@@ -20,7 +20,9 @@ use serde_json::{json, Value};
 
 #[path = "data/shaping_la7/corpus.rs"]
 mod shaping_corpus;
-use shaping_corpus::{shape_session, Shaped};
+#[path = "data/shaping_la7/driver.rs"]
+mod shaping_driver;
+use shaping_driver::{shape_session, Shaped};
 
 /// `WindowEngine.THOUGHT` once (`test_budget_wrap.py` L25, 30 tokens per copy).
 const WE: &str = "Weighing each option in turn. ";

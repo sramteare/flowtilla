@@ -24,7 +24,9 @@ use flowtilla_models::byte_tok::ByteTokenizer;
 
 #[path = "data/shaping_la7/corpus.rs"]
 mod shaping_corpus;
-use shaping_corpus::{shape_session, Shaped};
+#[path = "data/shaping_la7/driver.rs"]
+mod shaping_driver;
+use shaping_driver::{shape_session, Shaped};
 
 /// `ThinkingEngine.THOUGHT` once, "one token per byte" (`test_server.py` L3070).
 const TE: &str = "Let me think step by step about two plus two. ";

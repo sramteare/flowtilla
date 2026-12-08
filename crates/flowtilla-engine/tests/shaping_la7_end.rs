@@ -3,8 +3,9 @@
 //! can drive goes `new`/`begin_pass`/`on_token`/`end_pass`/`finish`, and all
 //! the corpus's events and the done dict must match. The corpus reader, the
 //! config mapping and the replay driver are shared (`data/shaping_la7/corpus.rs`,
-//! `data/shaping_la7/dialect.rs`): run 8e moved the driver into the shared
-//! reader, and this crate drives every session through `shape_session` - the
+//! `data/shaping_la7/driver.rs` with its `mapping.rs` and `dialect.rs`): run
+//! 8e moved the driver into the shared reader, run 8g split it into
+//! `driver.rs`, and this crate drives every session through `shape_session` - the
 //! same entry point the named-port crates (`shaping_la7_ports.rs`,
 //! `shaping_la7_ports_2.rs`) use.
 
@@ -12,7 +13,10 @@
 
 #[path = "data/shaping_la7/corpus.rs"]
 mod shaping_corpus;
-use shaping_corpus::{as_str, corpus, field, shape_session};
+use shaping_corpus::{as_str, corpus, field};
+#[path = "data/shaping_la7/driver.rs"]
+mod shaping_driver;
+use shaping_driver::shape_session;
 
 /// Sessions the replay cannot drive, pinned with the reason. Run 8d records
 /// the engine's `soft` and each pass's `exhausted`, so the soft-engine and
@@ -42,7 +46,7 @@ const SKIPS: &[(&str, &str)] = &[
 const REPLAYED: usize = 63;
 
 /// Every corpus session the port can drive, each through the shared `replay`
-/// (in `data/shaping_la7/corpus.rs`): the planned `prompt_extension`/`cap`/
+/// (in `data/shaping_la7/driver.rs`): the planned `prompt_extension`/`cap`/
 /// `reply_at`/`grammar_at` equal the corpus's prompt diffs, `cap_asked`,
 /// `_reply` and `_gprompt`; every event and done match. Every session not
 /// pinned in `SKIPS` replays, and the replayed count is pinned.
