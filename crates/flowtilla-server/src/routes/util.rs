@@ -1,20 +1,30 @@
-//! The unimplemented `OpenAI` families and the fallback answers that hang off
-//! them: the 501 a family path gets on a GET or a POST, and the POST tail that
-//! runs behind it (the body read, the model resolution, the `unknown_url` 404).
+//! The `POST /v1/completions` route, the unimplemented `OpenAI` families and
+//! the fallback answers that hang off them: the 501 a family path gets on a GET
+//! or a POST, and the POST tail that runs behind it (the body read, the model
+//! resolution, the `unknown_url` 404).
 //!
 //! Python: `basalt-live-main @ 0db0a4faa, serve/handler.py:58-69` (the family
 //! table and `unimplemented_family`), 1082-1087 (`_unsupported`), 605-617 (the
 //! `do_GET` tail) and 619-665, 795-812, 843-850 (the `do_POST` tail: body,
-//! model, and only then the family / `unknown_url` answers).
+//! model, and only then the family / `unknown_url` answers); 1381-1481
+//! (`_completions`, over [`super::turn`]'s machinery).
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use axum::body::to_bytes;
-use axum::extract::Request;
+use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
-use flowtilla_api::openai::request::unknown_model_body;
+use flowtilla_api::affinity::{pool_prefix, session_digest, session_key};
+use flowtilla_api::openai::request::{completions_request, py_repr, truthy, unknown_model_body, ChatDefaults};
+use flowtilla_api::openai::response::{openai_finish, Collected};
+use flowtilla_engine::generate::{Delta, FinishReason, Usage};
+use flowtilla_router::api::TurnId;
 use serde_json::{json, Map, Value};
 
-use super::body::{self, err_body, json_response};
+use super::body::{self, err_body, json_response, q};
+use super::turn::{self, Ask, Format, Meta};
 use super::{await_generation_name, gates, shown_model, Shared};
 use crate::security;
 
@@ -192,4 +202,267 @@ pub(crate) async fn post_unmounted(shared: &Shared, req: Request) -> Response {
         return json_response(StatusCode::NOT_FOUND, &body.to_string());
     }
     json_response(StatusCode::NOT_FOUND, &body::msg_body("not found"))
+}
+
+// `POST /v1/completions`: OpenAI's raw text completion.
+
+/// Python: `serve/handler.py:1381-1481` `_completions` - the raw prompt
+/// continues as the model writes it: no chat template, no thinking split, no
+/// tools. The turn itself is [`super::turn`]'s, the same one the chat route
+/// drives; what differs is the [`CompletionsFormat`] it is handed and the model
+/// rule: `/v1/completions` is a `raw_model_optional` route
+/// (`serve/handler.py:798-801`), so a request naming no model is served by the
+/// SHOWN one even where several are configured.
+pub(crate) async fn completions(State(shared): State<Shared>, req: Request) -> Response {
+    let (ask, format, streamed) = match admit(&shared, req).await {
+        Ok(asked) => asked,
+        Err(answer) => return answer,
+    };
+    let format = Arc::new(format);
+    if streamed {
+        turn::sse_response(shared, ask, format).await
+    } else {
+        match turn::generate(&shared, ask, &*format).await {
+            Ok((answer, guard)) => turn::collect_response(answer, guard, &*format).await,
+            Err(answer) => answer,
+        }
+    }
+}
+
+/// Everything before the engine is asked: the gates, the body, the model, the
+/// translation and the three figures the writer needs and the translation did
+/// not keep (`prompt`, `suffix`, `echo`), plus whether the answer is streamed.
+/// `Err` is the answer to send instead.
+///
+/// The order is Python's: the model is resolved in `do_POST` (795-812) before
+/// `_completions` runs, so its 404 outranks the `prompt` 400 the translation
+/// raises (863-867).
+async fn admit(shared: &Shared, req: Request) -> Result<(Ask, CompletionsFormat, bool), Response> {
+    let path = req.uri().path().to_string();
+    let (parts, body) = req.into_parts();
+    gates::api_gates(shared, &path, &parts.headers)?;
+    let headers = turn::header_pairs(&parts.headers);
+    let req = Request::from_parts(parts, body);
+    let fields = turn::json_chat_body(req, shared.cfg.max_payload).await?;
+    // Truthiness, not a strict bool, as the chat route reads it
+    // (`serve/handler.py:1411, 1427` `bool(req.get("stream"))`).
+    let streamed = fields.get("stream").is_some_and(truthy);
+    let model = match fields.get("model") {
+        // `raw_model_optional` with `requested is None` - absent or JSON null -
+        // takes `router.shown()` (`serve/handler.py:801-805`), and with nothing
+        // shown `_unknown_model(None)` says "model is required".
+        None | Some(Value::Null) => {
+            let Some(model) = shown_model(shared) else {
+                return Err(json_response(StatusCode::NOT_FOUND, &unknown_model_body(None)));
+            };
+            model
+        }
+        // `service_for(name)` with the single-model fallback for a non-blank
+        // unknown name (805-807), which is `await_generation_name`; its own 404
+        // becomes `_unknown_model(name)`, and a 503 goes out as it is.
+        Some(Value::String(name)) => await_generation_name(shared, name)
+            .await
+            .map_err(|answer| unknown_model(Some(name), answer))?,
+        // A name that is neither a string nor null resolves to nothing, and the
+        // fallback is `isinstance(requested, str)` only (806), so the 404 names
+        // it the way Python's f-string puts it (`serve/handler.py:1066`).
+        Some(other) => {
+            return Err(json_response(
+                StatusCode::NOT_FOUND,
+                &unknown_model_body(Some(&py_repr(other))),
+            ))
+        }
+    };
+    // The session affinity key, read exactly as the chat route reads it: the
+    // key rides the engine request, the join weighs itself on its digest.
+    let session_key = session_key(
+        &headers,
+        &shared.cfg.session_headers,
+        Some(&Value::Object(fields.clone())),
+    );
+    let session = session_key.as_ref().map(|key| session_digest(key));
+    // The whole translation (`serve/handler.py:1388-1408`); a refusal is the 400
+    // `invalid_request_error` of 863-867, before anything joins or streams.
+    let gen_request = match completions_request(&fields, session_key, &ChatDefaults::default(), shared.cfg.gbnf_grammar)
+    {
+        Ok(request) => request,
+        Err(message) => {
+            return Err(json_response(
+                StatusCode::BAD_REQUEST,
+                &err_body("invalid_request_error", &message),
+            ))
+        }
+    };
+    // The translation has checked these three, so reading them cannot fail:
+    // `prompt` is a string or the one string of a list of one (1388-1394),
+    // `suffix` a string or nothing (1398-1400) and `echo` truthy (1401). The
+    // writer holds them to shape the reply around the prompt.
+    let prompt = match fields.get("prompt") {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(items)) => items.first().and_then(Value::as_str).unwrap_or_default().to_string(),
+        _ => String::new(),
+    };
+    let suffix = fields
+        .get("suffix")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let echo = fields.get("echo").is_some_and(truthy);
+    Ok((
+        Ask {
+            model,
+            // The join is weighed on the raw prompt text, Python's
+            // `_take_turn(..., prompt=prompt)` (`serve/handler.py:1411`).
+            prefix: pool_prefix(None, &prompt),
+            gen_request,
+            session,
+        },
+        CompletionsFormat {
+            prompt,
+            suffix,
+            echo,
+            head_sent: AtomicBool::new(false),
+        },
+        streamed,
+    ))
+}
+
+// The completions format.
+
+/// The `text_completion` shapes a raw turn is answered with: the
+/// `text_completion.chunk` frames of a stream (`serve/handler.py:1455-1474`)
+/// and the `text_completion` body of a collect (1450-1455). The turn is
+/// [`super::turn`]'s; this is only its bytes.
+///
+/// `stop_reason` is always `null`: `GenEvent::Done` carries no stop sequence
+/// yet, while Python reads `d.get("stop_sequence")` into it
+/// (`serve/handler.py:1451, 1470`) - a follow-up once the engine reports it.
+struct CompletionsFormat {
+    /// The prompt, which `echo` puts back in front of the reply.
+    prompt: String,
+    /// The infill suffix the model read after the prompt; `echo` closes the
+    /// reply with it too.
+    suffix: String,
+    /// `echo`: the reply holds the prompt and the suffix around the text.
+    echo: bool,
+    /// Whether the echoed prompt has already led a frame out - Python keeps it
+    /// in `head` and empties it after the first piece (`serve/handler.py:1463-1467`).
+    head_sent: AtomicBool,
+}
+
+impl CompletionsFormat {
+    /// The prompt that still leads the answer under `echo`, once and no more:
+    /// the first frame that carries it spends it.
+    fn head(&self) -> &str {
+        if self.echo && !self.head_sent.swap(true, Ordering::Relaxed) {
+            &self.prompt
+        } else {
+            ""
+        }
+    }
+}
+
+/// The `usage` of a raw answer: the counts and their total, nothing else -
+/// Python builds it inline at `serve/handler.py:1453-1454` and 1472-1473,
+/// without the chat path's `prompt_tokens_details`.
+fn raw_usage(usage: &Usage) -> String {
+    format!(
+        "{{\"prompt_tokens\": {}, \"completion_tokens\": {}, \"total_tokens\": {}}}",
+        usage.prompt_tokens,
+        usage.completion_tokens,
+        u64::from(usage.prompt_tokens) + u64::from(usage.completion_tokens)
+    )
+}
+
+/// One `text_completion.chunk` (`serve/handler.py:1455-1457` `chunk`), built by
+/// hand like [`flowtilla_api::openai::sse::chunk`] is, so the separators and the
+/// key order are Python's. `last` is the `Some` of the frame that ends the
+/// stream, which adds `stop_reason` to the choice and the counts after
+/// `choices` (1469-1473).
+fn chunk_body(meta: &Meta, text: &str, finish: &str, last: Option<&Usage>) -> String {
+    let (stop, usage) = match last {
+        Some(usage) => (
+            ", \"stop_reason\": null".to_string(),
+            format!(", \"usage\": {}", raw_usage(usage)),
+        ),
+        None => (String::new(), String::new()),
+    };
+    format!(
+        "{{\"id\": {}, \"object\": \"text_completion.chunk\", \"created\": {}, \"model\": {}, \"choices\": [{{\"index\": 0, \"text\": {}, \"finish_reason\": {finish}{stop}}}]{usage}}}",
+        q(&meta.id),
+        meta.created,
+        q(&meta.model),
+        q(text),
+    )
+}
+
+/// The body of a collected answer (`serve/handler.py:1450-1455`): the same
+/// shape under the `text_completion` object name, with the finish word of the
+/// whole reply.
+fn collected_body(meta: &Meta, text: &str, finish: &str, usage: &Usage) -> String {
+    format!(
+        "{{\"id\": {}, \"object\": \"text_completion\", \"created\": {}, \"model\": {}, \"choices\": [{{\"index\": 0, \"text\": {}, \"finish_reason\": {}, \"stop_reason\": null}}], \"usage\": {}}}",
+        q(&meta.id),
+        meta.created,
+        q(&meta.model),
+        q(text),
+        q(finish),
+        raw_usage(usage),
+    )
+}
+
+impl Format for CompletionsFormat {
+    /// `self._open_live("cmpl-" + uuid.uuid4().hex[:24], req)`
+    /// (`serve/handler.py:1409`): the raw family's prefix on the same 24 hex
+    /// digits the chat route's id carries.
+    fn id(&self, turn: TurnId) -> String {
+        format!("cmpl-{:024x}", turn.0)
+    }
+
+    /// No role opens a raw stream: the first frame is the first piece
+    /// (`serve/handler.py:1464-1467`).
+    fn opening(&self, _meta: &Meta) -> Option<String> {
+        None
+    }
+
+    /// The thinking and the answer on one frame - `raw` leaves the reply whole,
+    /// so `reasoning` is empty here and the join is a formality - behind the
+    /// echoed prompt while it still leads (`serve/handler.py:1465-1467`). An
+    /// empty piece writes nothing and spends nothing.
+    fn delta(&self, meta: &Meta, delta: &Delta) -> Vec<String> {
+        if delta.reasoning.is_empty() && delta.content.is_empty() {
+            return Vec::new();
+        }
+        let piece = format!("{}{}", delta.reasoning, delta.content);
+        let head = self.head();
+        vec![chunk_body(meta, &format!("{head}{piece}"), "null", None)]
+    }
+
+    /// The frame after the engine's `Done`: whatever the echo still owes - the
+    /// prompt if no piece ever led, and the suffix - with the finish word and
+    /// the counts (`serve/handler.py:1468-1473`). `[DONE]` is the driver's.
+    fn finish(&self, meta: &Meta, finish: FinishReason, usage: &Usage) -> Vec<String> {
+        let head = self.head();
+        let tail = if self.echo { &self.suffix } else { "" };
+        vec![chunk_body(
+            meta,
+            &format!("{head}{tail}"),
+            &q(openai_finish(finish)),
+            Some(usage),
+        )]
+    }
+
+    /// The reply whole: the prompt and the suffix around the text where `echo`
+    /// asks for them (`serve/handler.py:1450`).
+    fn collected(&self, meta: &Meta, collected: &Collected<'_>) -> String {
+        let full = format!("{}{}", collected.reasoning, collected.content);
+        let text = if !self.echo {
+            full
+        } else if self.suffix.is_empty() {
+            format!("{}{full}", self.prompt)
+        } else {
+            format!("{}{full}{}", self.prompt, self.suffix)
+        };
+        collected_body(meta, &text, collected.finish, &collected.usage)
+    }
 }
