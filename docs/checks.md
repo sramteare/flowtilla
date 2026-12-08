@@ -106,6 +106,14 @@ Nothing in this section is wired yet unless it says so. Each line names the plan
   `git mv` are checked; `**` is a whole-segment wildcard (`openai/**` never matches
   `openai_extra.rs`, `a/**/b` always matches `a/b`); `--task integrator` is a human decision
   and requires `FLOWTILLA_INTEGRATOR=1` — never derived from a branch name.
+  **Approved hooks (the documented exemption):** a task sometimes needs a one-line change in a file
+  it does not own (a `pub mod` line, a manifest dependency, a doc line on a shared type, a P1
+  method another task needs). The integrator approves each one in writing; the worker lands it as
+  its own commit titled `hooks (integrator-approved): ...`, and the `owners` step on that task
+  branch FAILS naming exactly those files - expected, and listed in the hand-over. The integrator
+  checks that the listed files equal the approved hooks before merging. On the integration branch
+  (`phase1`, later `main`) the step validates the table and SKIPs the diff check, so it is green
+  there.
   The base is `git merge-base main HEAD`, falling back to
   `git merge-base phase1 HEAD` while `main` is older than `phase1` (phase 1 integrates through
   `phase1` until it merges to `main`, plan §7.10); the run prints which base it chose and why.
