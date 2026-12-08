@@ -58,7 +58,12 @@ impl BatchCore {
         }
         let (end, snap_epoch) = match &mut self.state {
             BatchState::Matching { drain, snap_epoch } => (drain.step(now, input, &mut self.tally), snap_epoch.clone()),
-            BatchState::Holding { .. }
+            // Nothing reads a `_meet` reply: the states of one request that has no control
+            // lines - the release and the ended core first, then the running states.
+            BatchState::SlotRelease(..)
+            | BatchState::SlotReleaseBg(..)
+            | BatchState::Ended
+            | BatchState::Holding { .. }
             | BatchState::WaitCtl { .. }
             | BatchState::SoloRun
             | BatchState::AdmitRead { .. }
@@ -67,8 +72,7 @@ impl BatchCore {
             | BatchState::Rehold { .. }
             | BatchState::DrainCtl { .. }
             | BatchState::AdmitTop
-            | BatchState::AdmitWait { .. }
-            | BatchState::Ended => return,
+            | BatchState::AdmitWait { .. } => return,
         };
         match end {
             None => {}

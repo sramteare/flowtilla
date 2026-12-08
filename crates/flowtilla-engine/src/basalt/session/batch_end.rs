@@ -8,7 +8,7 @@ use std::time::Duration;
 use super::super::wire::{Command, EngineErr, EngineLine};
 use super::allow::HEARTBEAT_S;
 use super::batch::BatchCore;
-use super::batch_back::{BatchState, DrainFor, Phase, RUN_6_WHY};
+use super::batch_back::{BatchState, DrainFor, Phase};
 use super::drain::DrainEnd;
 use super::err_kind::request_or_engine;
 use super::{raw_err_text, End, Input as I, Now, Output, SessionError, SlotBoard, TakeResult};
@@ -33,6 +33,8 @@ impl BatchCore {
             | BatchState::Rehold { .. }
             | BatchState::AdmitTop
             | BatchState::AdmitWait { .. }
+            | BatchState::SlotRelease(..)
+            | BatchState::SlotReleaseBg(..)
             | BatchState::Ended => return,
         };
         match end {
@@ -42,20 +44,12 @@ impl BatchCore {
             {
                 // P1833-1834: the drained `BADM <slot> 1|2` says the admission continues:
                 // `phase = "slot"`, so P1835-1836 carries NOTHING - the slot is held empty
-                // and goes to `_release_slot_when_done` (P1849-1852): run 6's end, as
-                // `after_admit_ctl` ends it.
+                // and `_release_slot_when_done` takes it over (P1849-1852, run 6b): the
+                // `end_run` below starts the release and this `End` is Python's
+                // fallthrough, P1854-P1861 recomputes it from the release's fields.
                 self.phase = Phase::Slot; // P1834
-                self.end_run(
-                    End::Error(SessionError::Engine {
-                        message: RUN_6_WHY.to_string(),
-                        raw: RUN_6_WHY.to_string(),
-                    }),
-                    true,
-                    true,
-                    now,
-                    board,
-                    out,
-                );
+                let last = self.tally.last.clone();
+                self.end_run(End::Done { last }, true, true, now, board, out);
             }
             Some(DrainEnd::Line(_) | DrainEnd::Err(_)) => {
                 // the line that ends either drain: `drained and phase != "slot"`, so the run
@@ -141,6 +135,11 @@ impl BatchCore {
     /// The ends after a run: the `_generate_batched` finally releases the lines (P1861-1862),
     /// frees a `reserved` slot that the after-DONE housekeeping did not hand on or free
     /// (P1855-1860), and `generate_batched`'s finally PFREEs the held prompt (P1436-1441).
+    /// `phase == "slot"` (P1849-1853) ends nothing: it stamps, holds and hands the slot to
+    /// `_release_slot_when_done` (`batch_release`), which ends the request when the slot
+    /// is released: `end_run`'s `end` and `pfree` arguments are not used on this path -
+    /// P1854-P1861 recomputes the end from the release's fields and P1436's `alive()` is
+    /// the release's ending (the `BDONE` and the wait end live, the gone end does not).
     pub(super) fn end_run(
         &mut self,
         end: End,
@@ -190,23 +189,52 @@ impl BatchCore {
         }
         if let Some(slot) = self.admit_slot.take() {
             // P1847-1865: the slot this request claimed (or was handed at P1560) is stamped;
-            // only `phase == "slot"` hands it on to the slot stream with `_hold(slot, 0)`,
-            // every other end frees it.  The `gen == slot_gen` guard is the glue's.
+            // `phase == "slot"` hands it on to `_release_slot_when_done` (run 6b), every
+            // other end frees it.  The `gen == slot_gen` guard is the glue's.
             if slot < board.busy.len() {
                 board.used[slot] = now.0.as_secs_f64(); // P1848 (`time.time()`: the core's `Now` seconds)
                 if self.phase == Phase::Slot {
-                    board.hold(slot, 0, false); // run 6b: P1849-1852 - `_release_slot_when_done` takes the slot over
-                } else {
-                    board.busy[slot] = false; // P1863-1865
+                    // P1849-P1853: the slot stream's handover - `_hold(slot, 0)` with
+                    // Python's default `cancelled=False`, the P1851 `stream` figure and
+                    // `_release_slot_when_done`.  `gen0` is the stream's local: a release
+                    // reached from `SlotStream` has it (the consumer left mid-stream), the
+                    // admit drain never set it (`None`).  The passed `end` is Python's
+                    // fallthrough: P1854-P1861 recomputes it when the release ends.
+                    board.hold(slot, 0, false); // P1850
+                    let gen0 = if let BatchState::SlotStream(l) = &self.state {
+                        Some(l.gen0)
+                    } else {
+                        None // the admit drain's release: P1851's `gen0 is None`
+                    };
+                    let out_len = i64::try_from(self.out.len()).unwrap_or(i64::MAX);
+                    let stream = gen0.filter(|g| out_len > *g).map(|g| self.size() + out_len - g); // P1851
+                    self.enter_slot_release(slot, stream, now, out);
+                    return;
                 }
+                board.busy[slot] = false; // P1863-1865
             }
         }
+        self.finish_run(end, pfree, out);
+    }
+
+    /// The end of every end: the runner goes, the held prompt is `PFREE`d while the
+    /// engine lives (P1436-P1441) and the one `End` goes out (invariant 1).  The slot
+    /// release reaches it through `free_slot`/`pfree_send`/`finish_run` (`batch_release`),
+    /// not through `end_run`.
+    pub(super) fn finish_run(&mut self, end: End, pfree: bool, out: &mut Vec<Output>) {
         self.state = BatchState::Ended;
         self.ctl = None;
+        self.pfree_send(pfree, out);
+        out.push(Output::End(end));
+    }
+
+    /// The `PFREE <handle>` of P1436-P1441: the held prompt goes back while the engine is
+    /// alive - a silent or EOF end passes `pfree = false` (the killed engine fails the
+    /// `alive()` of P1436).
+    pub(super) fn pfree_send(&mut self, pfree: bool, out: &mut Vec<Output>) {
         if pfree && self.held_ok {
             out.push(Output::Send(Command::PFree { handle: self.handle }));
         }
-        out.push(Output::End(end));
     }
 
     /// Python's `request_err` raising out of the run: no STOP, no drain, but the lines go back
@@ -278,6 +306,8 @@ impl BatchCore {
             | BatchState::DrainCtl { .. }
             | BatchState::AdmitTop
             | BatchState::AdmitWait { .. }
+            | BatchState::SlotRelease(..)
+            | BatchState::SlotReleaseBg(..)
             | BatchState::Ended => return,
         };
         if board.try_take(ticket, after_epoch, true) == TakeResult::Taken {

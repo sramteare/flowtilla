@@ -173,7 +173,7 @@ impl BatchCore {
                 // the `GeneratorExit` raised at the read's next suspension (P1687-1694) runs
                 // the outer finally with `phase == "admit"`: STOP - whatever else already
                 // sent one - and drain to the `BADM`/`BWAIT` (P1831-1832); `step_final_drain`
-                // reads the drain's end and ends the request (P1833-1838).
+                // reads the drain's end: `BADM 1|2` releases the slot (P1833-1834, P1849-1852).
                 self.events.left = true;
                 out.push(Output::Send(Command::Stop)); // P1831
                 self.ctl = None;

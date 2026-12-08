@@ -16,14 +16,18 @@ mod batch_admit_send;
 mod batch_back;
 mod batch_end;
 mod batch_meet;
+mod batch_release;
 mod batch_slot;
 mod batch_solo;
 pub mod board;
 pub mod ctl;
 pub mod drain;
 mod err_kind;
+mod ordering;
 pub mod solo;
 pub mod tally;
+
+pub(super) use ordering::first_max;
 
 /// Monotonic time, given by the glue at every [`Core::step`] — the core never reads a clock (design API).
 ///
@@ -363,18 +367,6 @@ pub enum TakeResult {
     /// Not this turn: held lines, an older or much shorter one goes first, the engine is gone or
     /// the ticket is spent — nothing changed (P1352-1378).
     NotYet,
-}
-
-/// The FIRST index `better(candidate, current)` holds for, in pool order — Python's
-/// `max(..., key=...)` keeps the first maximal element.
-pub(super) fn first_max(pool: &[usize], mut better: impl FnMut(usize, usize) -> bool) -> usize {
-    let mut best = pool[0];
-    for &c in &pool[1..] {
-        if better(c, best) {
-            best = c;
-        }
-    }
-    best
 }
 
 /// Requests waiting for a free slot, oldest first — the port of `AdmissionQueue` (slots.py:22-74,

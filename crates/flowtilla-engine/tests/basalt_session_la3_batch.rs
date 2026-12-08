@@ -24,6 +24,9 @@
 //! Run 6a adds `slot_stream`: the `phase == "slot"` loop, P1745-1818 (`batch_slot.rs`) -
 //! the `BP`/`BT` windows with their logprobs, the cancel and `stop_soon` BSTOP rules, the
 //! silent tick, the `BDONE` hold and the solo return.
+//! Run 6b adds `slot_release`: the slot release of the finally, P1847-1862 with
+//! `_release_slot_when_done` P1189-1265 (`batch_release.rs`) - the BSTOP and drain, the
+//! `tail - 1` hold, the cancel's 2.0 s wait with its draft-drop and the background free.
 //!
 //! The file splits under the 400-line rule (like `batch_solo.rs` on the src side): the modules
 //! under `tests/data/basalt_session_la3/` are part of this test file.
@@ -44,6 +47,8 @@ mod fix1;
 mod gprompt;
 #[path = "data/basalt_session_la3/replay.rs"]
 mod replay;
+#[path = "data/basalt_session_la3/slot_release.rs"]
+mod slot_release;
 #[path = "data/basalt_session_la3/slot_stream.rs"]
 mod slot_stream;
 #[path = "data/basalt_session_la3/support.rs"]

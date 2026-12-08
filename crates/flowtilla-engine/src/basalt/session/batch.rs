@@ -199,6 +199,8 @@ impl Core for BatchCore {
             BatchState::SoloRun => self.step_solo_run(now, input, board, out),
             BatchState::AdmitRead { .. } => self.step_admit_read(now, input, board, out),
             BatchState::SlotStream(..) => self.step_slot_stream(now, input, board, out),
+            BatchState::SlotRelease(..) => self.step_slot_release(now, &input, board, out),
+            BatchState::SlotReleaseBg(..) => self.step_slot_release_bg(now, &input, board, out),
             BatchState::RoomWait { .. } => self.step_room_wait(now, &input, board, out),
             BatchState::Rehold { since } => self.step_rehold(now, input, since, board, out),
             BatchState::DrainCtl { .. } => self.step_final_drain(now, input, board, out),
@@ -238,6 +240,29 @@ impl Core for BatchCore {
             }
             BatchState::AdmitWait { beat } => Some(plus(*beat, SLOT_WAIT_S)), // P1622's 10 s cap
             BatchState::RoomWait { poll, .. } => Some(plus(*poll, ROOM_WAIT_POLL_S)), // P1711's 1 s poll
+            // the release's drain (P1209-P1240): the P1218-P1219 silence cap and, when the
+            // drain runs against the set cancel, its P1257 end `until` (the P1255
+            // no-cancel drain has no end - the cancel or the silence stops it).
+            BatchState::SlotRelease(r) => {
+                let silence = if self.facts.silence_s > 0.0 {
+                    Some(plus(r.heard, self.facts.silence_s))
+                } else {
+                    None
+                };
+                match (silence, r.until) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                }
+            }
+            // the background drain (P1261-P1263): P1262's `drain(inf)` with no `stop_ev`,
+            // so the silence cap (P1218-P1219) is the only wake.
+            BatchState::SlotReleaseBg(r) => {
+                if self.facts.silence_s > 0.0 {
+                    Some(plus(r.heard, self.facts.silence_s))
+                } else {
+                    None
+                }
+            }
         }
     }
 
@@ -340,6 +365,6 @@ impl BatchCore {
 }
 
 /// `Now` plus seconds, spelled out (allow.rs's convention for Python's float seconds).
-fn plus(now: Now, secs: f64) -> Now {
+pub(super) fn plus(now: Now, secs: f64) -> Now {
     Now(now.0 + Duration::from_secs_f64(secs))
 }

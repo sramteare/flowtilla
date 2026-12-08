@@ -7,14 +7,11 @@
 
 use flowtilla_engine::basalt::session::batch::BatchCore;
 use flowtilla_engine::basalt::session::drain::drain_silent;
-use flowtilla_engine::basalt::session::{Core, End, Input, Output, SessionError, SlotBoard};
+use flowtilla_engine::basalt::session::{Core, End, Input, Output, SlotBoard};
 use flowtilla_engine::basalt::wire::{Command, EngineLine};
 
 use super::admit::{bgen, prompt_and_match, spec_in, step};
 use super::support::{facts, t};
-
-/// The slot-stream end's words (`batch_admit_send`'s `after_admit_ctl`, the P1745+ seam).
-const RUN_6: &str = "the batch slot stream is not ported yet (LA3 run 6)";
 
 /// A request parked in the admission read on slot 1: `busy[0]` keeps the free-slot solo
 /// sight away (P1499-1503), so the `PMATCH` reply's claim takes slot 1 (P1603-1612) and
@@ -72,33 +69,27 @@ fn a_consumer_leaving_the_admission_read_ends_done_on_badm_zero() {
 }
 
 #[test]
-fn a_badm_one_from_the_admission_drain_holds_the_slot_for_run_6() {
+fn a_badm_one_from_the_admission_drain_releases_the_slot_for_run_6() {
     // P1833-1834: a drained `BADM 1 1` is the "continues" code: `phase = "slot"`, so
-    // P1835-1836 carries NOTHING, and P1849-1852 hands the held-empty slot to the stream
-    // - the end as `after_admit_ctl` ends run 6.
+    // P1835-1836 carries NOTHING, and P1849-1852 stamps and holds the slot for
+    // `_release_slot_when_done` (P1200-P1203): the `BSTOP` goes and the end waits for
+    // the slot's `BDONE` (run 6b, `slot_release.rs`).
     let (mut core, mut board) = admit_read_on_slot_1();
     leave(&mut core, &mut board);
     let out = step(&mut core, &mut board, 3.0, Input::Ctl(EngineLine::parse("BADM 1 1")));
     assert_eq!(
         out,
-        vec![
-            Output::Send(Command::PFree { handle: 1 }), // the finally's PFREE (P1436-1441)
-            Output::End(End::Error(SessionError::Engine {
-                message: RUN_6.to_string(),
-                raw: RUN_6.to_string(),
-            })),
-        ],
-        "P1833-1834, P1849-1852: `BADM 1` ends run 6's way, not the carried Done"
+        vec![Output::Send(Command::BStop { slot: 1 })],
+        "P1852, P1201: the release BSTOPs, the end waits for the slot: {out:?}"
     );
-    assert!(
-        board.busy[1],
-        "P1849: the stream owns the slot, the end does not free it"
-    );
-    assert_eq!(board.held[1], 0, "P1849-1850: the slot stays held empty for the stream");
+    assert_eq!(board.used[1], 3.0, "P1848: the slot is stamped");
+    assert_eq!(board.held[1], 0, "P1850: `_hold(slot, 0)` for the release");
     assert_eq!(
         board.epoch[1], 2,
-        "P1850: `_hold(slot, 0)` for the stream moves the epoch"
+        "P1850: `_hold(slot, 0)` for the release moves the epoch"
     );
+    assert!(board.busy[1], "P1250: the release frees the slot only at the `BDONE`");
+    assert!(!core.finished(), "P1852: the request ends when the release ends");
 }
 
 #[test]

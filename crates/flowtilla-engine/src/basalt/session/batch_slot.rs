@@ -9,8 +9,9 @@
 //! The engine's generation is not modelled (run 4 report): P1809's `self.gen == slot_gen`
 //! always holds, so the stamp-and-free of P1810-1813 has no guard.  Python reads the slot's
 //! lines off `self.slot_q[slot]` (P1749); here they arrive as [`Input::Slot`] and the glue's
-//! demux owns the queue.  A consumer that leaves DURING the stream is not this run: today's
-//! `end_run` holds the slot empty for `_release_slot_when_done` (P1849-1852).
+//! demux owns the queue.  A consumer that leaves DURING the stream (P1826-1838, run 6b)
+//! sends no STOP and drains nothing: `end_run` stamps and holds the slot and
+//! `_release_slot_when_done` (P1849-1862, `batch_release`) takes it over.
 
 use std::time::Duration;
 
@@ -27,8 +28,8 @@ fn slot_silent(slot: usize) -> String {
     format!("the engine stopped answering batch slot {slot}; the server ended the engine")
 }
 
-/// `BSTOP <slot>` (P1754, P1765, P1786, P1792).
-fn bstop(slot: usize) -> Output {
+/// `BSTOP <slot>` (P1754, P1765, P1786, P1792); the release sends its own (P1201).
+pub(super) fn bstop(slot: usize) -> Output {
     Output::Send(Command::BStop {
         slot: i64::try_from(slot).unwrap_or(i64::MAX),
     })
@@ -39,8 +40,9 @@ fn bstop(slot: usize) -> Output {
 /// only behind their own gates - which is exactly what `wire::bdone` kept of the line - then
 /// `finish` and `decode_ms` come from `f[3]` and `f[4]` and `generated` from `f[2]`, `prior`'s
 /// when that field was no digit.  The untouched keys (`prompt_tokens`, `reused`,
-/// `prompt_ms`, ...) stay as `prior` had them.
-fn last_of_bdone(prior: &Last, b: &Bdone) -> Last {
+/// `prompt_ms`, ...) stay as `prior` had them.  The release (run 6b) re-uses it at
+/// P1855.
+pub(super) fn last_of_bdone(prior: &Last, b: &Bdone) -> Last {
     let mut last = prior.clone();
     last.drafts_accepted = b.accepted;
     last.drafts_offered = b.offered;
@@ -133,8 +135,9 @@ impl BatchCore {
             }
             I::ConsumerLeft => {
                 // P1826-1838: `phase == "slot"` sends no STOP and drains nothing; the
-                // finally's P1849-1852 holds the slot empty for `_release_slot_when_done`
-                // - the end_run below is today's path for that hold.
+                // finally's P1849-1852 holds the slot and `_release_slot_when_done`
+                // (P1852-P1862, `batch_release`) takes it over: the `end_run` below
+                // starts the release and its `End` waits for the slot (P1854-P1861).
                 let last = self.tally.last.clone();
                 self.end_run(End::Done { last }, true, true, now, board, out);
                 return;

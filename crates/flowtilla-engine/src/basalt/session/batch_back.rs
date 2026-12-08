@@ -5,15 +5,9 @@
 //! into `batch`: the impl there already depends on `batch` (module-cycle gate), and a field
 //! type there would close the cycle.
 
-use super::super::wire::{EngineLine as L, Logprobs};
+use super::super::wire::{Bdone, EngineLine as L, Logprobs};
 use super::drain::DrainCtl;
 use super::{Now, WaitTicket};
-
-/// P1745+ - the batch slot stream - is LA3 run 6a at `batch_admit_send`'s seam
-/// (`enter_slot_stream`); the drain seam (`batch_end::step_final_drain`, the consumer-left
-/// admit drain whose drained `BADM 1|2` ends at P1833-1834) still ends with these words,
-/// waiting for run 6b's `_release_slot_when_done` (P1849-1852).
-pub(super) const RUN_6_WHY: &str = "the batch slot stream is not ported yet (LA3 run 6)";
 
 /// Where an `attach` reply lands (the `while True` of P1585 vs part A's straight-on read).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +57,15 @@ pub(super) enum BatchState {
     /// The slot stream of `phase == "slot"` (P1745-1818, `batch_slot`): reading this slot's
     /// lines until its `BDONE`.
     SlotStream(SlotLocals),
+    /// The slot release of the consumer-left finally (P1849-1862 with
+    /// `_release_slot_when_done` P1189-1265, `batch_release`): the `BSTOP` went, and the
+    /// slot's lines drain to its `BDONE` (or to EOF/silence) before the request ends.
+    SlotRelease(SlotRelease),
+    /// The background drain of P1261-1265 after the request already ended: Python's daemon
+    /// thread, here a state that reads the slot's lines until `BDONE`/EOF/silence and then
+    /// frees the slot - the one `End` went in [`BatchState::SlotRelease`] (invariant 1),
+    /// and `finished()` waits for this drain.
+    SlotReleaseBg(SlotRelease),
     /// The room wait of a `BWAIT` refusal (P1706-1716): wakes on a board change or the 1 s
     /// poll cap (P1711), beats every 10 s (P1712-1714) and checks the cancel first (P1707).
     RoomWait {
@@ -105,6 +108,36 @@ pub(super) struct SlotLocals {
     pub(super) slot_lp: Vec<Option<Logprobs>>,
     pub(super) heard: Now,
     pub(super) beat: Now,
+}
+
+/// The locals of the slot release (P1849-1862 with `_release_slot_when_done` P1189-1265,
+/// the `SlotRelease`/`SlotReleaseBg` states): `stream` is the P1851 figure (`None` when
+/// `gen0` was never set - the admit drain - or nothing of the stream was out), `tail` the
+/// P1207 count the slot's `BT` lines join (P1236), `heard` the drain's silence window
+/// (P1206, P1223) and `until` the P1257 `now + BDONE_WAIT_S` of a drain started with the
+/// cancel set - `None` for the drain that runs without end until the cancel stops it
+/// (P1255) and for the background drain (P1262, which has no `stop_ev` and no end).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SlotRelease {
+    pub(super) slot: usize,
+    pub(super) stream: Option<i64>,
+    pub(super) tail: i64,
+    pub(super) heard: Now,
+    pub(super) until: Option<Now>,
+}
+
+/// One outcome of the release's drain pass (P1209-P1240, `batch_release`); the enum lives
+/// here like the `SlotRelease` locals, because a `BatchCore` method's return type belongs
+/// to the `batch` module in the module graph (the cycle gate).
+pub(super) enum Drain {
+    /// "done" (P1237-P1239): the `BDONE` came with its fields.
+    Done(Bdone),
+    /// "gone" (P1223-P1233): the engine ended - EOF or the silence kill, tail 0.
+    Gone,
+    /// "wait" (P1214-P1215, P1240): the `stop_ev` fired or the drain ran out.
+    Wait,
+    /// Not yet: keep draining.
+    More,
 }
 
 /// Which `phase` the consumer-left drain runs for: one `DrainCtl` state carries both the
