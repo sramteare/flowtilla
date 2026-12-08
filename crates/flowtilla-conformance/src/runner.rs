@@ -1026,7 +1026,10 @@ mod tests {
         assert_proc_state_zombie(pid)?;
 
         let sent = stop(&mut server);
-        assert!(sent >= 2, "stop sent {sent} signals, expected TERM and KILL even for an exited leader");
+        assert!(
+            sent >= 2,
+            "stop sent {sent} signals, expected TERM and KILL even for an exited leader"
+        );
         assert!(server.reaped, "stop must reap an already exited leader");
         assert_eq!(stop(&mut server), 0, "a stop after the reap sends nothing");
         Ok(())
@@ -1129,7 +1132,10 @@ mod tests {
             r#"{"name": "002-b", "steps": [{"method": "GET", "path": "/x"}]}"#,
         )?;
         let targets = dir.join("targets.json");
-        std::fs::write(&targets, r#"{"crasher": {"cmd": ["sh", "-c", "exit 3"], "cwd": ".", "env": {}}}"#)?;
+        std::fs::write(
+            &targets,
+            r#"{"crasher": {"cmd": ["sh", "-c", "exit 3"], "cwd": ".", "env": {}}}"#,
+        )?;
         let normalize = dir.join("normalize.json");
         std::fs::write(&normalize, r#"{"id_patterns": [], "mask_keys": []}"#)?;
         let out = dir.join("out");

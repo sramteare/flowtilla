@@ -195,9 +195,7 @@ fn swap_golden(golden: &Path, staging: &Path, old: &Path, shutting_down: fn() ->
             std::fs::rename(old, golden)
                 .map_err(|e| format!("cannot restore {} from {}: {e}", golden.display(), old.display()))?;
         }
-        return Err(
-            "shutting down: the golden swap was refused, the previous goldens were left in place".to_string(),
-        );
+        return Err("shutting down: the golden swap was refused, the previous goldens were left in place".to_string());
     }
     match std::fs::rename(staging, golden) {
         Ok(()) => {}
