@@ -113,6 +113,11 @@ pub struct ServerConfig {
     /// request's grammar is then the 400 "start the server with
     /// --gbnf-grammar on" (`serve/handler.py:1261-1262`).
     pub gbnf_grammar: bool,
+    /// Each model's tokenizer and chat template
+    /// ([`crate::model_text::ModelText`]): what `/tokenize`, `/detokenize` and
+    /// `/apply-template` read. Empty by default - LC5 fills it from
+    /// flowtilla-models; a model with none answers those routes 503.
+    pub model_text: std::collections::BTreeMap<ModelId, Arc<dyn crate::model_text::ModelText>>,
 }
 
 impl Default for ServerConfig {
@@ -135,6 +140,7 @@ impl Default for ServerConfig {
             created: 0,
             slot_rows: empty_rows,
             gbnf_grammar: false,
+            model_text: std::collections::BTreeMap::new(),
         }
     }
 }

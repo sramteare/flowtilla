@@ -63,19 +63,20 @@
 # crate's module graph at all.
 #
 # The allowed-edge graph below is acyclic: handlers point at body/gates/security,
-# `routes` points at security, `testing` points at routes, `gates` points at
-# body/security/testing, and no target points back at a handler (`security` and
-# `routes::body` are leaves over this table; the implicit ancestor edges to the
-# `routes` root are not table edges). tests/layers.rs checks acyclicity for this
-# table with NO cycle waivers.
+# `routes` points at security and model_text, `testing` points at routes, `gates`
+# points at body/security/testing, and no target points back at a handler
+# (`security`, `model_text` and `routes::body` are leaves over this table; the
+# implicit ancestor edges to the `routes` root are not table edges).
+# tests/layers.rs checks acyclicity for this table with NO cycle waivers.
 
 [layers]
 # The `routes` root owns the `Shared` handle, `ServerConfig`, the `app` router
-# builder and the model-name helpers every handler reads. Its only table edge is
-# to `security`, where `ServerConfig::default` computes the start-up Host names
-# (helper -> helper). Its handlers are `super`-children that reach it back via
+# builder and the model-name helpers every handler reads. Its table edges are to
+# `security`, where `ServerConfig::default` computes the start-up Host names, and
+# to `model_text`, whose port trait `ServerConfig` holds per model (both helper ->
+# helper / leaf). Its handlers are `super`-children that reach it back via
 # the up-navigation rule, not listed here, so it reaches no handler.
-routes = ["security"]
+routes = ["security", "model_text"]
 
 # `body` is the shared response builder (JSON/text/error bodies, the status and
 # retry-after map onto HTTP). Its only intra-crate edge is up to the `routes`
@@ -86,12 +87,15 @@ routes = ["security"]
 # The handlers. Each reaches the `routes` root implicitly (up-navigation) and the
 # shared helpers `routes::body` and `routes::gates` explicitly. `chat` also
 # reaches the shared turn machinery `routes::turn` - which, like `body` and
-# `gates`, is a helper and not a handler. No handler reaches another handler.
+# `gates`, is a helper and not a handler. `util` also reaches `model_text`, the
+# per-model tokenizer/template port the `/tokenize`, `/detokenize` and
+# `/apply-template` routes it holds read (a helper reaching the leaf). No handler
+# reaches another handler.
 "routes::cards" = ["routes::body", "routes::gates"]
 "routes::chat" = ["routes::body", "routes::gates", "routes::turn"]
 "routes::control" = ["routes::body", "routes::gates"]
 "routes::status" = ["routes::body", "routes::gates"]
-"routes::util" = ["routes::body", "routes::gates", "routes::turn", "security"]
+"routes::util" = ["routes::body", "routes::gates", "routes::turn", "security", "model_text"]
 
 # `gates` is a shared helper (the Python's `_authorized`, `_foreign_page`,
 # `_own_page`, `_control_body` order: key, page, same-origin, body). It reaches
@@ -110,6 +114,10 @@ routes = ["security"]
 # `Shared` handle its helpers take. It reaches no handler and no gates: a route
 # gates its own request before it hands the turn over.
 "routes::turn" = ["routes::body", "security"]
+
+# `model_text` is the per-model tokenizer/chat-template port the three text
+# routes read: a leaf like `security` - the port trait, reaching no other module.
+model_text = []
 
 # `security` is the Host/Origin/api-key name sets - a leaf over this table. It
 # reaches no other server module; helpers reach it, it reaches nothing.

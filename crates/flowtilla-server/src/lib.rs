@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod model_text;
 pub mod routes;
 mod security;
 pub mod testing;
