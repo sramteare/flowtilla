@@ -27,6 +27,8 @@
 //! [`super::body`]'s are, so the key order is the Python's.
 
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -41,7 +43,7 @@ use flowtilla_api::openai::request::{
 };
 use flowtilla_api::openai::response::{completion_body, completion_id, openai_finish, usage_json, Collected};
 use flowtilla_api::openai::sse::{chunk, finish_chunk, usage_chunk, DONE_FRAME};
-use flowtilla_engine::generate::{FinishReason, GenEvent, GenRequest, GenStream, Lease, Timings, Usage};
+use flowtilla_engine::generate::{Delta, FinishReason, GenEvent, GenRequest, GenStream, Lease, Timings, Usage};
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_router::api::{Generation, ModelId, ReplicaId, Reply, ReplyWaiter, RouterError, RouterHandle, TurnId};
 use futures_util::{Stream, TryStreamExt};
@@ -65,9 +67,12 @@ const CHAT_BODY_MAX: usize = 256 << 20;
 /// is taken as gone: the Python's 60 s socket timeout (`serve/server.py`),
 /// which cuts a client whose connection died without a close. It bounds the
 /// route's own writes - [`send_frame`], [`send_comment`] and the refusal body
-/// read - and nothing else (review C2): the engine's silence is the engine's
-/// to bound, and the stream's keep-alive comments ([`KEEPALIVE_S`]) ride
-/// while it is quiet.
+/// read - and the client's **reading** of them ([`Reading`]): the channel's
+/// enqueue is not the client taking what is in it, and a quiet engine's
+/// 15-byte comments fill [`FRAME_CHANNEL`] of them only after minutes. It
+/// bounds nothing of the engine's: the engine's silence is the engine's to
+/// bound, and the stream's keep-alive comments ([`KEEPALIVE_S`]) ride while it
+/// is quiet (review C2).
 const WRITE_STALL: Duration = Duration::from_secs(60);
 /// How long an engine may go quiet before the stream writes its keep-alive
 /// comment: the Python's `KEEPALIVE_S` (`serve/service.py` 73, "a stream
@@ -77,11 +82,13 @@ const WRITE_STALL: Duration = Duration::from_secs(60);
 /// chunk (`serve/api/openai.py` 112-118) and the handler writes as
 /// `: keep-alive` (`serve/handler.py` 1068-1070). The driver's own timer
 /// stands in for the engine's heartbeat - `GenEvent` has no heartbeat variant
-/// (`flowtilla-engine`'s `generate.rs`) - and a truly stalled reply is the
-/// engine's own deadline that ends it: `STREAM_STALL_S`, the per-frame bound
-/// of the child backend's stream forward (`flowtilla-engine`'s `bounds.rs`
-/// 72, applied at `openai_child/backend.rs` 190 and 787). The collect path
-/// has nothing to write and just waits (review C2).
+/// (`flowtilla-engine`'s `generate.rs`) - it runs from the last frame the route
+/// wrote to the client and not from the last event the engine sent (an event
+/// that writes no frame must not hold the comment off), and a truly stalled
+/// reply is the engine's own deadline that ends it: `STREAM_STALL_S`, the bound
+/// of the child backend's stream forward (`flowtilla-engine`'s `bounds.rs` 72,
+/// applied at `openai_child/backend.rs` 190 and 787). The collect path has
+/// nothing to write and just waits (review C2).
 const KEEPALIVE_S: Duration = Duration::from_secs(10);
 /// The Python's `HTTP_BODY_S` (`serve/handler.py` 96): `timeout = HTTP_BODY_S`
 /// (`serve/handler.py` 158) is put on the connection by `setup`, so every
@@ -875,10 +882,18 @@ async fn collect_response(answer: Answer, mut guard: TurnGuard) -> Response {
 async fn sse_response(shared: Shared, ask: Ask) -> Response {
     let beat = shared.cfg.queue_beat;
     let (tx, rx) = mpsc::channel::<Bytes>(FRAME_CHANNEL);
+    // The client's reading, shared by the driver that writes and the adapter
+    // that hands over: what the two halves of the channel cannot see between
+    // them is whether the client is taking what it is given ([`Reading`]).
+    let read = Arc::new(Reading::new());
     let (first_tx, first_rx) = oneshot::channel();
-    tokio::spawn(async move { stream_driver(shared, ask, tx, beat, first_tx).await });
+    let driver = Frames {
+        tx,
+        read: Arc::clone(&read),
+    };
+    tokio::spawn(async move { stream_driver(shared, ask, driver, beat, first_tx).await });
     match tokio::time::timeout(beat + COMMIT_SLACK, first_rx).await {
-        Ok(Ok(First::Commit)) => sse_open(FrameStream { rx }),
+        Ok(Ok(First::Commit)) => sse_open(FrameStream { rx, read }),
         // Refused while it still had no headers on the wire: the real status
         // code, with its `Retry-After` where the refusal asks for a retry.
         Ok(Ok(First::Answer(refusal))) => refusal_answer(refusal.status, &refusal.body, refusal.retry_after),
@@ -929,15 +944,9 @@ fn sse_open(body: FrameStream) -> Response {
 /// this handler's drop (`docs/design.md` §3.2). The driver runs in a task of
 /// its own, so unlike the collect it is never dropped mid-reply; its guard is
 /// there for the exits that end it some other way.
-async fn stream_driver(
-    shared: Shared,
-    ask: Ask,
-    tx: mpsc::Sender<Bytes>,
-    beat: Duration,
-    first: oneshot::Sender<First>,
-) {
+async fn stream_driver(shared: Shared, ask: Ask, frames: Frames, beat: Duration, first: oneshot::Sender<First>) {
     let mut first = Some(first);
-    let (answer, mut guard) = match grant_stream(&shared, &ask, &tx, beat, &mut first).await {
+    let (answer, mut guard) = match grant_stream(&shared, &ask, &frames, beat, &mut first).await {
         Grant::Running { answer, guard } => (answer, guard),
         Grant::Gone => {
             if let Some(sender) = first {
@@ -956,8 +965,8 @@ async fn stream_driver(
             }
             // Mid-stream there is no status code left to answer with: the
             // refusal rides the stream, then `[DONE]`.
-            let _ = send_frame(&tx, &format!("data: {}\n\n", refusal.body)).await;
-            let _ = send_frame(&tx, DONE_FRAME).await;
+            let _ = send_frame(&frames, &format!("data: {}\n\n", refusal.body)).await;
+            let _ = send_frame(&frames, DONE_FRAME).await;
             return;
         }
     };
@@ -978,27 +987,53 @@ async fn stream_driver(
         // The opening chunk: the assistant's role, no content yet
         // (`serve/api/openai.py` 99).
         let opening = chunk(&id, &model, created, r#"{"role": "assistant", "content": ""}"#, "null");
-        let mut writing = send_frame(&tx, &opening).await;
+        // The write bound counts from the opening and not from the body's
+        // birth: nothing could have been pulled before this frame, and a grant
+        // that landed past `WRITE_STALL` of the birth - a `queue_beat` at or
+        // above the bound, or an engine call that took that long - would
+        // otherwise be cut here at once, at a client's own opening
+        // ([`Reading::opened`]).
+        frames.read.opened();
+        let mut writing = send_frame(&frames, &opening).await;
+        // The instant the client last had something written to it. The quiet
+        // bound runs from here and only a frame that reached the client restarts
+        // it: an event that writes no frame - a tool-call fragment, a logprob,
+        // neither of which the route writes yet (S1) - must not hold the comment
+        // off, or a stream of them keeps the client silent for as long as they
+        // keep coming and a proxy's idle timeout cuts a live stream.
+        let mut written = tokio::time::Instant::now();
         while writing {
+            // A frame that has been waiting for the client with no pull of it
+            // for `WRITE_STALL` is a client that stopped reading. The channel's
+            // own enqueue bound would not see it for minutes - 64 comments of a
+            // quiet engine, one every `KEEPALIVE_S`, and the socket buffers
+            // behind them - while Python's bound is 60 s on the socket write
+            // (`serve/server.py`). Ending here ends the request as a stalled
+            // write ends it: the engine is cancelled, released and the turn
+            // ended below.
+            if frames.read.stalled(WRITE_STALL) {
+                break;
+            }
             // The engine's next event, the client's leaving and the quiet
             // beat are waited on together: a driver parked on a held reply
             // still notices a client that went away, as Python's poll loop
             // notices its `cancel` (`serve/handler.py` 353-357). The engine's
-            // silence is not bounded here (review C2): the engine's own
-            // per-frame deadline ends a truly stalled reply (`STREAM_STALL_S`,
-            // the `KEEPALIVE_S` doc above), and while the engine is quiet the
+            // silence is not bounded here (review C2): the engine's own stall
+            // deadline ends a truly stalled reply (`STREAM_STALL_S`, the
+            // `KEEPALIVE_S` doc above), and while the engine is quiet the
             // comment goes out every `KEEPALIVE_S`, as Python's handler writes
             // `: keep-alive` for the engine's pings (`serve/handler.py`
             // 1068-1070).
             let next = tokio::select! {
                 next = guard.next_event() => next,
-                () = tokio::time::sleep(KEEPALIVE_S) => {
-                    if !send_comment(&tx, KEEP_ALIVE).await {
+                () = tokio::time::sleep_until(written + KEEPALIVE_S) => {
+                    if !send_comment(&frames, KEEP_ALIVE).await {
                         break;
                     }
+                    written = tokio::time::Instant::now();
                     continue;
                 }
-                () = tx.closed() => break,
+                () = frames.tx.closed() => break,
             };
             writing = match next {
                 // The engine side went away without ever reporting an end: the
@@ -1009,43 +1044,17 @@ async fn stream_driver(
                     let (_, body) = engine_status_and_body(&EngineError::Died {
                         note: "the engine ended the reply without reporting its end".to_string(),
                     });
-                    let _ = send_frame(&tx, &format!("data: {body}\n\n")).await;
-                    let _ = send_frame(&tx, DONE_FRAME).await;
+                    let _ = send_frame(&frames, &format!("data: {body}\n\n")).await;
+                    let _ = send_frame(&frames, DONE_FRAME).await;
                     false
                 }
-                Some(GenEvent::Delta(delta)) => {
-                    // The thinking rides its own chunks, then the answer's
-                    // (`serve/api/openai.py` 120-127): a delta holds one or the
-                    // other, and either is a chunk of its own.
-                    let mut ok = true;
-                    if !delta.reasoning.is_empty() {
-                        let frame = chunk(
-                            &id,
-                            &model,
-                            created,
-                            &format!("{{\"reasoning_content\": {}}}", q(&delta.reasoning)),
-                            "null",
-                        );
-                        ok = send_frame(&tx, &frame).await;
-                    }
-                    if ok && !delta.content.is_empty() {
-                        let frame = chunk(
-                            &id,
-                            &model,
-                            created,
-                            &format!("{{\"content\": {}}}", q(&delta.content)),
-                            "null",
-                        );
-                        ok = send_frame(&tx, &frame).await;
-                    }
-                    ok
-                }
+                Some(GenEvent::Delta(delta)) => write_delta(&delta, &id, &model, created, &frames, &mut written).await,
                 Some(GenEvent::Done {
                     finish_reason,
                     usage: done_usage,
                     ..
                 }) => {
-                    write_finish(&id, &model, created, finish_reason, done_usage, include_usage, &tx).await;
+                    write_finish(&id, &model, created, finish_reason, done_usage, include_usage, &frames).await;
                     false
                 }
                 Some(GenEvent::Error(err)) => {
@@ -1053,8 +1062,8 @@ async fn stream_driver(
                     // the error rides the stream, then `[DONE]`
                     // (`serve/handler.py` 1078-1083).
                     let (_, body) = engine_status_and_body(&err);
-                    let _ = send_frame(&tx, &format!("data: {body}\n\n")).await;
-                    let _ = send_frame(&tx, DONE_FRAME).await;
+                    let _ = send_frame(&frames, &format!("data: {body}\n\n")).await;
+                    let _ = send_frame(&frames, DONE_FRAME).await;
                     false
                 }
             };
@@ -1065,6 +1074,53 @@ async fn stream_driver(
         guard.end_now(true).await;
     };
     drive.await;
+}
+
+/// One delta as the chunks it carries: the thinking rides its own frame, then
+/// the answer's (`serve/api/openai.py` 120-127), and either is a chunk of its
+/// own. `written` is the instant the client last had something written to it,
+/// and only a frame that went out moves it: a delta that carries neither - a
+/// tool-call fragment, a logprob, neither of which the route writes yet (S1) -
+/// writes nothing, and must not hold the keep-alive comment off.
+///
+/// Returns whether the stream goes on: `false` when a frame would not go
+/// through, which is a gone client as far as this route is concerned.
+async fn write_delta(
+    delta: &Delta,
+    id: &str,
+    model: &str,
+    created: u64,
+    frames: &Frames,
+    written: &mut tokio::time::Instant,
+) -> bool {
+    let mut ok = true;
+    let mut wrote = false;
+    if !delta.reasoning.is_empty() {
+        let frame = chunk(
+            id,
+            model,
+            created,
+            &format!("{{\"reasoning_content\": {}}}", q(&delta.reasoning)),
+            "null",
+        );
+        ok = send_frame(frames, &frame).await;
+        wrote = ok;
+    }
+    if ok && !delta.content.is_empty() {
+        let frame = chunk(
+            id,
+            model,
+            created,
+            &format!("{{\"content\": {}}}", q(&delta.content)),
+            "null",
+        );
+        ok = send_frame(frames, &frame).await;
+        wrote = ok;
+    }
+    if wrote {
+        *written = tokio::time::Instant::now();
+    }
+    ok
 }
 
 /// The finish chunk of a streamed answer, and - with `include_usage` - the
@@ -1078,7 +1134,7 @@ async fn write_finish(
     finish_reason: FinishReason,
     usage: Usage,
     include_usage: bool,
-    tx: &mpsc::Sender<Bytes>,
+    frames: &Frames,
 ) {
     let finish_usage = if include_usage {
         "null".to_string()
@@ -1086,27 +1142,145 @@ async fn write_finish(
         usage_json(&usage)
     };
     let last = finish_chunk(id, model, created, openai_finish(finish_reason), &finish_usage);
-    let _ = send_frame(tx, &last).await;
+    let _ = send_frame(frames, &last).await;
     if include_usage {
         let final_chunk = usage_chunk(id, model, created, &usage_json(&usage));
-        let _ = send_frame(tx, &final_chunk).await;
+        let _ = send_frame(frames, &final_chunk).await;
     }
-    let _ = send_frame(tx, DONE_FRAME).await;
+    let _ = send_frame(frames, DONE_FRAME).await;
+}
+
+/// One streamed answer's frames on their way to the client: the channel the
+/// driver writes into, the body adapter that reads out of it, and what the
+/// client has done with what it was given ([`Reading`]).
+struct Frames {
+    /// The driver's half of the body's channel.
+    tx: mpsc::Sender<Bytes>,
+    /// The client's reading, shared with the body adapter.
+    read: Arc<Reading>,
+}
+
+/// The client's reading of one streamed answer: how many frames the driver
+/// handed the body and how many hyper took out of it, and when the last one
+/// went.
+///
+/// [`WRITE_STALL`] bounds the channel's enqueue, which is not the client
+/// reading: [`FRAME_CHANNEL`] frames of a quiet engine's 15-byte keep-alive
+/// comments take minutes to fill, so a client that stopped reading was found out
+/// only once the channel and the socket buffers behind it were full. The
+/// Python's bound is 60 s on the socket write (`serve/server.py`), so these
+/// counters are how the driver tells "the client is not taking what I write"
+/// from "the client is taking it".
+///
+/// What a **pull** witnesses is narrower than "the client read it", and the
+/// counters must not be read as a 60 s probe of the client's reading pace. hyper
+/// pulls a frame off this channel and writes it to the socket for as long as the
+/// socket accepts it, into hyper's own buffer and then the kernel's send buffer,
+/// so a client that stopped reading keeps being pulled from until those buffers
+/// are full. [`Reading::stalled`] therefore fires only once they are and the
+/// socket has stopped accepting - which is exactly the property of Python's 60 s
+/// `sendall` timeout on the socket write (`serve/server.py`): the write returns
+/// while the kernel takes the bytes, and only a peer that never reads makes it
+/// time out. A client that reads slowly is not cut by this bound however
+/// slowly, and one that stopped reading is cut when its buffers fill, not at
+/// 60 s of silence.
+struct Reading {
+    /// When the body was built: the clock the counters below read.
+    born: tokio::time::Instant,
+    /// Frames handed to the channel.
+    sent: AtomicU64,
+    /// Frames hyper pulled out of it.
+    pulled: AtomicU64,
+    /// The last pull, in nanoseconds since [`Reading::born`].
+    last: AtomicU64,
+}
+
+/// A `Duration`'s nanoseconds as a number an atomic holds: the spans measured
+/// here are a request's own, far inside `u64`'s, so the fallback is never taken.
+fn nanos(span: Duration) -> u64 {
+    u64::try_from(span.as_nanos()).unwrap_or(u64::MAX)
+}
+
+impl Reading {
+    /// A fresh record: the clock starts where the body does.
+    fn new() -> Self {
+        Self {
+            born: tokio::time::Instant::now(),
+            sent: AtomicU64::new(0),
+            pulled: AtomicU64::new(0),
+            last: AtomicU64::new(0),
+        }
+    }
+
+    /// How far [`Reading::born`] is from now.
+    fn age(&self) -> u64 {
+        nanos(self.born.elapsed())
+    }
+
+    /// One frame went into the channel.
+    fn sent(&self) {
+        self.sent.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The adapter pulled one frame out for hyper: the client is reading, so
+    /// the wait for it starts over.
+    fn pulled(&self) {
+        let now = self.age();
+        self.last.store(now, Ordering::SeqCst);
+        self.pulled.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The stream opened: the wait for the client starts here, not at the body's
+    /// birth.
+    ///
+    /// [`Reading::last`] is the birth until hyper takes the first frame, and
+    /// hyper cannot take one before the headers are out - which is the commit
+    /// itself. A grant that lands past [`WRITE_STALL`] of the birth (a
+    /// `queue_beat` at or above the bound, or an engine call that took that
+    /// long) therefore opens a stream whose first frame is already older than
+    /// the bound, and a client that had been given nothing to read - and had
+    /// not refused to read it - is cut at its own opening. The opening is the
+    /// earliest a frame could have been waiting for the client, so the bound
+    /// counts from here.
+    fn opened(&self) {
+        let now = self.age();
+        self.last.store(now, Ordering::SeqCst);
+    }
+
+    /// Whether a frame has been waiting for the client with no pull of it for
+    /// `bound`: frames are queued and the client has taken none for `bound`.
+    ///
+    /// Not "the client has read nothing for `bound`". A pull is hyper taking the
+    /// frame off the channel to write it to the socket, and it goes on while the
+    /// socket accepts the bytes into hyper's buffer and the kernel's send buffer;
+    /// this is true only once those buffers are full and the socket has stopped
+    /// accepting them. The same property as Python's 60 s `sendall` timeout on the
+    /// socket write (`serve/server.py`), so a client that reads slowly is never
+    /// cut by it - see [`Reading`].
+    fn stalled(&self, bound: Duration) -> bool {
+        let last = self.last.load(Ordering::SeqCst);
+        self.sent.load(Ordering::SeqCst) > self.pulled.load(Ordering::SeqCst)
+            && self.age().saturating_sub(last) >= nanos(bound)
+    }
 }
 
 /// One frame into the body's channel: `true` when it was written, `false` when
 /// the client is gone or the write stalled. A stalled write is a gone client as
 /// far as this route is concerned - Python's `OSError` on `wfile.write`.
-async fn send_frame(tx: &mpsc::Sender<Bytes>, text: &str) -> bool {
+async fn send_frame(frames: &Frames, text: &str) -> bool {
     let frame = if text.starts_with("data: ") {
         text.to_string()
     } else {
         format!("data: {text}\n\n")
     };
-    matches!(
-        tokio::time::timeout(WRITE_STALL, tx.send(Bytes::from(frame))).await,
+    let written = matches!(
+        tokio::time::timeout(WRITE_STALL, frames.tx.send(Bytes::from(frame))).await,
         Ok(Ok(()))
-    )
+    );
+    if written {
+        frames.read.sent();
+    }
+    written
 }
 
 /// The queue's keep-alive beat, written verbatim: an SSE **comment** ended by
@@ -1117,11 +1291,15 @@ const KEEP_ALIVE: &str = ": keep-alive\n\n";
 
 /// One comment into the body's channel, raw - no `data: ` prefix, since a
 /// comment is not an event.
-async fn send_comment(tx: &mpsc::Sender<Bytes>, text: &str) -> bool {
-    matches!(
-        tokio::time::timeout(WRITE_STALL, tx.send(Bytes::from(text.to_string()))).await,
+async fn send_comment(frames: &Frames, text: &str) -> bool {
+    let written = matches!(
+        tokio::time::timeout(WRITE_STALL, frames.tx.send(Bytes::from(text.to_string()))).await,
         Ok(Ok(()))
-    )
+    );
+    if written {
+        frames.read.sent();
+    }
+    written
 }
 
 /// What a streamed request got from the router and its engine, or why it got
@@ -1163,7 +1341,7 @@ enum Grant {
 async fn grant_stream(
     shared: &Shared,
     ask: &Ask,
-    tx: &mpsc::Sender<Bytes>,
+    frames: &Frames,
     beat: Duration,
     first: &mut Option<oneshot::Sender<First>>,
 ) -> Grant {
@@ -1184,7 +1362,7 @@ async fn grant_stream(
         tokio::select! {
             biased;
             grant = &mut waiting => return *grant,
-            () = tx.closed() => return Grant::Gone,
+            () = frames.tx.closed() => return Grant::Gone,
             () = tokio::time::sleep(beat) => {
                 // A full beat of waiting: the Python's headers and first
                 // comment go out together here.
@@ -1193,7 +1371,7 @@ async fn grant_stream(
                         return Grant::Gone;
                     }
                 }
-                if !send_comment(tx, KEEP_ALIVE).await {
+                if !send_comment(frames, KEEP_ALIVE).await {
                     return Grant::Gone;
                 }
             }
@@ -1293,15 +1471,37 @@ async fn response_body(answer: Response) -> String {
 ///
 /// Hand-rolled because the workspace carries no `tokio-stream`
 /// (`docs/plan.md` §7.12); this is the whole adapter.
+///
+/// Every poll of it is a **pull**, and the pull is the only witness the driver
+/// has of the client: hyper polls this body as it writes to the socket, so a
+/// poll says the socket took the frame into hyper's buffer or the kernel's send
+/// buffer, not that the client read it. [`Reading`] records it and [`WRITE_STALL`]
+/// runs from the last one, which is why the bound fires when those buffers fill
+/// and the socket stops accepting - Python's 60 s `sendall` timeout on the
+/// socket write (`serve/server.py`) - and not at 60 s of a client reading slowly.
 struct FrameStream {
+    /// The driver's frames.
     rx: mpsc::Receiver<Bytes>,
+    /// The client's reading: a pull is the one thing that tells the driver the
+    /// socket is still taking what it writes, and [`Reading`] is where it is
+    /// recorded.
+    read: Arc<Reading>,
 }
 
 impl Stream for FrameStream {
     type Item = Result<Bytes, std::io::Error>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.rx.poll_recv(cx).map(|frame| frame.map(Ok))
+        match self.rx.poll_recv(cx) {
+            Poll::Ready(Some(frame)) => {
+                // hyper took one: the client is reading, and the driver's wait
+                // for it starts over from here.
+                self.read.pulled();
+                Poll::Ready(Some(Ok(frame)))
+            }
+            Poll::Ready(None) => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        }
     }
 }
 

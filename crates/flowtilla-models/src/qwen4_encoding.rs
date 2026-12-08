@@ -17,6 +17,7 @@ use std::fmt::Write;
 
 use serde_json::{Map, Value};
 
+use crate::parse::{py_lstrip, py_rstrip, py_strip};
 use crate::pyfmt;
 
 // canonical control-token strings (Python 23-35). The tool_response pair is
@@ -127,18 +128,6 @@ fn is_truthy(v: &Value) -> bool {
         Value::Array(a) => !a.is_empty(),
         Value::Object(o) => !o.is_empty(),
     }
-}
-
-/// The Python's `str.isspace()` char set: Rust's `char::is_whitespace` plus
-/// U+001C, U+001D, U+001E and U+001F, which `str.strip`, `str.lstrip` and
-/// `str.rstrip` remove too.
-fn py_is_space(c: char) -> bool {
-    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
-}
-
-/// Python's `str.strip()`: [`py_is_space`] chars trimmed from both ends.
-fn py_strip(s: &str) -> &str {
-    s.trim_matches(py_is_space)
 }
 
 /// A JSON number as Python writes it: ints as ints, floats via `repr`.
@@ -856,8 +845,8 @@ impl Qwen4Encoder {
         // Canonicalize only the outer data-text boundaries of the content
         // field (Python 318-326): lstrip the first non-empty data segment,
         // rstrip the last - each with the Python's whole strip set
-        // (`py_is_space`), one side only - stopping at media/control
-        // segments.
+        // (`py_lstrip`/`py_rstrip`), one side only - stopping at
+        // media/control segments.
         for segment in &mut content_block {
             if segment.text.is_empty() {
                 continue;
@@ -865,7 +854,7 @@ impl Qwen4Encoder {
             if segment.allow_special {
                 break;
             }
-            segment.text = segment.text.trim_start_matches(py_is_space).to_string();
+            segment.text = py_lstrip(&segment.text).to_string();
             if !segment.text.is_empty() {
                 break;
             }
@@ -877,7 +866,7 @@ impl Qwen4Encoder {
             if segment.allow_special {
                 break;
             }
-            segment.text = segment.text.trim_end_matches(py_is_space).to_string();
+            segment.text = py_rstrip(&segment.text).to_string();
             if !segment.text.is_empty() {
                 break;
             }
