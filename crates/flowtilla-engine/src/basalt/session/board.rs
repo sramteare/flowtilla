@@ -322,21 +322,23 @@ impl SlotBoard {
     }
 
     /// The cancelled pass through `_take_control`'s `finally` (P1379-1382): leave the line.
+    /// The `finally` runs ONCE per call and decrements `waiting` only as it removes the entry
+    /// (P1380-1382): the entry of a `Taken` ticket is gone because that call's `finally` already
+    /// ran, so a leave of a spent ticket changes nothing (finding L3a-1).
     pub fn leave_waiting(&mut self, ticket: WaitTicket) {
         if let Some(pos) = self.wait_lens.iter().position(|e| e.id == ticket.0) {
             self.wait_lens.remove(pos);
+            self.waiting = (self.waiting - 1).max(0);
         }
-        self.waiting = (self.waiting - 1).max(0);
     }
 
-    /// `_release_control` (P1390-1394): the admitting count drops and the lines go back to
-    /// whoever waits; `ctl_holder` clears when the holder lets go.
-    pub fn release_control(&mut self, id: Option<&str>) {
+    /// `_release_control` (P1389-1393): unconditional, as Python is - `admitting` drops (floored
+    /// at 0) and `self.ctl.release()` (P1393) runs whoever holds the lines: they go free and the
+    /// holder clears with every release (finding L3a-2).
+    pub fn release_control(&mut self) {
         self.admitting = (self.admitting - 1).max(0);
-        if self.ctl_holder.as_deref() == id {
-            self.ctl_free = true;
-            self.ctl_holder = None;
-        }
+        self.ctl_free = true;
+        self.ctl_holder = None;
     }
 
     /// `_may_go_solo` (P1398-1408): a request alone in a slot back to the solo path — at most

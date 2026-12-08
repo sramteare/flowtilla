@@ -243,7 +243,7 @@ impl BatchCore {
         }
         self.yielded = None; // P1646
         self.yields += 1; // P1647
-        board.release_control(self.spec.session.as_deref()); // P1648 `_release_control`
+        board.release_control(); // P1648 `_release_control`
         self.holding = false; // P1649
         let after_epoch = board.ctl_epoch; // P1650-1651: the epoch read right after the release
         self.attach_back = AttachBack::Admission; // P1656: after the `attach` the admission send

@@ -74,7 +74,7 @@ impl BatchCore {
             board.admission.room_leave(place); // P1738
         }
         self.in_admit_try = None;
-        board.release_control(self.spec.session.as_deref()); // P1740
+        board.release_control(); // P1740
         self.holding = false; // P1741
                               // P1745-P1746: `notok` is the `BADM`'s code 2 (`_ctl_result[2]`, P1153): the
                               // admission's token is in `out` (drained at P1727-1730) only when it came already.
