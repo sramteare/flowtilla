@@ -172,20 +172,34 @@ impl Drop for KillGuard {
 }
 
 /// The `sh -c` body of a child that records its forked member: the shell
-/// forks a `sleep` into its own process group, writes the member's pid to
-/// `member_pid`, then waits on it — the shape of an engine that forks a
-/// worker a moment after it starts.
+/// forks a `sleep`, writes the member's pid to `member_pid`, then waits on
+/// it — the shape of an engine that forks a worker a moment after it starts.
+/// A non-interactive `sh` has no job control, so the `sleep` is NOT put into
+/// a group of its own: it SHARES the leader's process group, which is what
+/// makes the leader's exit KILL able to reach it.
 fn member_argv(member_pid: &Path) -> String {
     format!("sleep 600 & echo $! > {}; wait", member_pid.display())
 }
 
-/// The pid a member recorded into its file, trimmed and parsed.
-fn recorded_member(path: &Path) -> u32 {
-    std::fs::read_to_string(path)
-        .unwrap_or_else(|e| panic!("the member pid file {} reads: {e}", path.display()))
-        .trim()
-        .parse()
-        .unwrap_or_else(|e| panic!("the member pid file holds a pid: {e}"))
+/// The member pid file `sh` writes a moment after the fork: wait (bounded
+/// 5 s, 20 ms steps) until it exists AND parses as a pid, so a kill that
+/// lands before the write cannot leave the later read looking at nothing.
+async fn wait_member(path: &Path) -> u32 {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(pid) = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| text.trim().parse::<u32>().ok())
+        {
+            return pid;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the member pid file {} never held a pid",
+            path.display()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 /// Waits until `/proc/<pid>` is gone, bounded: false when it never went.
@@ -750,6 +764,7 @@ async fn a_wake_after_the_child_died_is_died() {
             "wake_dead",
         )
         .await;
+        let member_pid = wait_member(&member).await;
         let killed = Command::new("kill").args(["-9", &pid.to_string()]).status();
         assert!(killed.is_ok_and(|s| s.success()), "kill -9 the child");
         assert!(wait_gone(pid).await, "the child is gone");
@@ -777,7 +792,6 @@ async fn a_wake_after_the_child_died_is_died() {
             "the dead child's port is never woken: {}",
             seen_list(&fake.requests())
         );
-        let member_pid = recorded_member(&member);
         assert!(
             wait_gone(member_pid).await,
             "the reaped leader's group KILL ends the member forked after the last tree read"
@@ -809,6 +823,7 @@ async fn a_wake_whose_child_dies_mid_the_call_is_died() {
             "wake_dies_mid_call",
         )
         .await;
+        let member_pid = wait_member(&member).await;
         // Polled, not awaited: the kill has to land while the POST is in
         // flight, so the wake and the fake's log are driven together.
         let mut wake = Box::pin(backend.wake_from_sleep());
@@ -845,7 +860,6 @@ async fn a_wake_whose_child_dies_mid_the_call_is_died() {
             "a death during the wake outranks the transport error: {err:?}"
         );
         assert!(wait_gone(pid).await, "the child is gone");
-        let member_pid = recorded_member(&member);
         assert!(
             wait_gone(member_pid).await,
             "the group KILL before the reap ends the member that outlived its leader"
