@@ -1,26 +1,18 @@
 //! Tests for `Shaper::end_pass` (run 8c): the multi-pass replay of
 //! `tests/data/shaping_la7/shaper_corpus.jsonl` - every session the corpus
 //! can drive goes `new`/`begin_pass`/`on_token`/`end_pass`/`finish`, and all
-//! the corpus's events and the done dict must match. The corpus reader and
-//! the config mapping are shared (`data/shaping_la7/corpus.rs`,
-//! `data/shaping_la7/dialect.rs`).
+//! the corpus's events and the done dict must match. The corpus reader, the
+//! config mapping and the replay driver are shared (`data/shaping_la7/corpus.rs`,
+//! `data/shaping_la7/dialect.rs`): run 8e moved the driver into the shared
+//! reader, and this crate drives every session through `shape_session` - the
+//! same entry point the named-port crates (`shaping_la7_ports.rs`,
+//! `shaping_la7_ports_2.rs`) use.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use flowtilla_engine::shaping::{Action, DoneInfo, Next, PassPlan, Shaper};
-use flowtilla_models::byte_tok::ByteTokenizer;
-use flowtilla_models::parse::OutputParser;
-use serde_json::{Map, Value};
-
 #[path = "data/shaping_la7/corpus.rs"]
 mod shaping_corpus;
-use shaping_corpus::{
-    as_i64, as_ids, as_obj, as_str, corpus, expected_events, field, mapping, opt_str, rust_event_text, sampled, Mapping,
-};
-
-#[path = "data/shaping_la7/dialect.rs"]
-mod dialect;
-use dialect::{marks, qwen_dialect};
+use shaping_corpus::{as_str, corpus, field, shape_session};
 
 /// Sessions the replay cannot drive, pinned with the reason. Run 8d records
 /// the engine's `soft` and each pass's `exhausted`, so the soft-engine and
@@ -49,194 +41,13 @@ const SKIPS: &[(&str, &str)] = &[
 /// pinned skips).
 const REPLAYED: usize = 63;
 
-/// One pass's plan against the corpus record: the cap (the settle's answer
-/// for a settled pass, `begin_pass`'s otherwise) and the recorded `_reply` /
-/// `_gprompt` against the planned `reply_at` / `grammar_at`.
-fn check_plan(
-    plan: &PassPlan,
-    shaper: &mut Shaper<'_, ByteTokenizer, OutputParser>,
-    pass: &Map<String, Value>,
-    line: usize,
-    name: &str,
-    k: usize,
-) {
-    let sampled_s = as_obj(field(pass, "sampling", line, "a pass"), line, "the pass sampling");
-    let asked = as_i64(field(pass, "cap_asked", line, "a pass"), line, "cap_asked");
-    match pass.get("settled").filter(|v| !v.is_null()) {
-        Some(v) => {
-            let pair = v.as_array().expect("settled is a pair");
-            let cap = shaper
-                .on_settled_cap(as_i64(&pair[0], line, "settled"), as_i64(&pair[1], line, "settled"))
-                .unwrap_or_else(|e| panic!("line {line} ({name}) pass {k}: the settle: {e}"));
-            assert_eq!(cap, asked, "line {line} ({name}) pass {k}: the settled cap");
-        }
-        None => assert_eq!(plan.cap, asked, "line {line} ({name}) pass {k}: the cap"),
-    }
-    assert_eq!(
-        plan.reply_at,
-        sampled(sampled_s, "_reply"),
-        "line {line} ({name}) pass {k}: reply_at vs _reply"
-    );
-    // The pass-0 grammar offset rides in from prompt assembly (S1868-S1880,
-    // the driver's `len(ids) - tail_n` as `ShapePrompt.grammar_at0`, mapped
-    // from the recorded pass-0 `_gprompt`); like every later pass it is the
-    // sampling dict's `_gprompt` (0 = the key removed, S2263-S2272).
-    assert_eq!(
-        plan.grammar_at,
-        sampled(sampled_s, "_gprompt"),
-        "line {line} ({name}) pass {k}: grammar_at vs _gprompt"
-    );
-}
-
-/// One pass driven: the yielded tokens through `on_token` - a break in the
-/// middle of them would be a break Python did not make (its engine stream
-/// would have ended there) - and `end_pass`; every event joins `got` and the
-/// answer comes back. `end_pass` takes the pass's `exhausted` - `Service.run`'s
-/// for-else `drained` (S2094-2095), true when the engine's generator ended by
-/// returning - not the engine's own `drained` view, which stays false for a
-/// soft-engine pass that winds down on `stop_soon` (its generator returns, so
-/// the loop drained). When the session records `ask_before`, `answer_now()` is
-/// raised before feeding that pass token, where the engine sets `live.answer_now`.
-fn drive_pass(
-    shaper: &mut Shaper<'_, ByteTokenizer, OutputParser>,
-    pass: &Map<String, Value>,
-    line: usize,
-    name: &str,
-    k: usize,
-    ask_before: Option<usize>,
-    got: &mut Vec<String>,
-) -> Next {
-    let yielded = as_ids(field(pass, "yielded", line, "a pass"), line, "yielded");
-    let exhausted = field(pass, "exhausted", line, "a pass").as_bool().expect("exhausted");
-    for (i, t) in yielded.iter().enumerate() {
-        if ask_before == Some(i) {
-            shaper.answer_now();
-        }
-        let step = shaper
-            .on_token(*t)
-            .unwrap_or_else(|e| panic!("line {line} ({name}): on_token: {e}"));
-        got.extend(step.events.iter().map(rust_event_text));
-        if i + 1 < yielded.len() {
-            assert_ne!(
-                step.action,
-                Action::EndPass,
-                "line {line} ({name}) pass {k}: no break at token {i}"
-            );
-        }
-    }
-    let (evs, next) = shaper
-        .end_pass(exhausted, false)
-        .unwrap_or_else(|e| panic!("line {line} ({name}) pass {k}: end_pass: {e}"));
-    got.extend(evs.iter().map(rust_event_text));
-    next
-}
-
-/// The events and the done dict against the session record.
-fn check_finish(session: &Map<String, Value>, line: usize, name: &str, got: &[String], done: &DoneInfo) {
-    let events = field(session, "events", line, "a session").as_array().expect("events");
-    assert_eq!(
-        got,
-        expected_events(events, line),
-        "line {line} ({name}): every event (pass, extras, finish)"
-    );
-    let want = as_obj(field(session, "done", line, "a session"), line, "the done");
-    assert_eq!(
-        done.finish,
-        as_str(field(want, "finish", line, "the done"), line, "f"),
-        "line {line} ({name}): finish"
-    );
-    assert_eq!(
-        (done.completion_tokens, done.reasoning_tokens),
-        (
-            as_i64(field(want, "completion_tokens", line, "the done"), line, "n"),
-            as_i64(field(want, "reasoning_tokens", line, "the done"), line, "thinking_n")
-        ),
-        "line {line} ({name}): completion_tokens / reasoning_tokens"
-    );
-    if let Some(stop) = want.get("stop_sequence") {
-        assert_eq!(done.stop_sequence, opt_str(stop), "line {line} ({name}): stop_sequence");
-    }
-}
-
-/// Every corpus session the port can drive: `new`/`begin_pass` (and
-/// `on_settled_cap` where the pass settled), `on_token` over `yielded`,
-/// `end_pass(drained)` per pass, `finish`. One session: the planned
-/// `prompt_extension`/`cap`/`reply_at`/`grammar_at` equal the corpus's prompt
-/// diffs, `cap_asked`, `_reply` and `_gprompt`; every event and done match.
-fn replay(line: usize, session: &Map<String, Value>, tok: ByteTokenizer) {
-    let name = as_str(field(session, "name", line, "a session"), line, "a name");
-    let inputs = as_obj(field(session, "inputs", line, "a session"), line, "inputs");
-    assert!(
-        !inputs.contains_key("patch"),
-        "line {line} ({name}): a patched session the skip list does not name"
-    );
-    let passes = field(session, "passes", line, "a session")
-        .as_array()
-        .expect("passes")
-        .clone();
-    assert!(
-        !passes.is_empty(),
-        "line {line} ({name}): a session with no pass must be in SKIPS"
-    );
-    let Mapping { cfg, tools } = mapping(line, session);
-    // The token index the engine sets `live.answer_now` before yielding (`ask_before`), 0-based within a pass;
-    // `None` when the engine never asks.
-    let ask_before = inputs
-        .get("engine")
-        .and_then(|e| as_obj(e, line, "the engine").get("ask_before"))
-        .map(|v| usize::try_from(as_i64(v, line, "the ask_before")).expect("an ask_before token index"));
-    let parser = OutputParser::new(cfg.thinking, tools.as_ref(), true);
-    let (mut shaper, opening) = Shaper::new(cfg, qwen_dialect(tok), &tok, marks(), parser);
-    let mut got: Vec<String> = opening.iter().map(rust_event_text).collect();
-    let mut prev_prompt = as_ids(field(inputs, "prompt", line, "the inputs"), line, "the prompt");
-    let mut prev_extra: Option<Vec<u32>> = None;
-    let mut done = None;
-    for (k, pv) in passes.iter().enumerate() {
-        let pass = as_obj(pv, line, "a pass");
-        let plan = shaper.begin_pass();
-        let prompt = as_ids(field(pass, "prompt", line, "a pass"), line, "the pass prompt");
-        let ext = &prompt[prev_prompt.len()..];
-        assert_eq!(
-            plan.prompt_extension, ext,
-            "line {line} ({name}) pass {k}: the extension"
-        );
-        assert_eq!(
-            &prompt[..prev_prompt.len()],
-            &prev_prompt[..],
-            "line {line} ({name}) pass {k}: an append-only prompt"
-        );
-        if let Some(extra) = &prev_extra {
-            assert!(
-                plan.prompt_extension.ends_with(extra),
-                "line {line} ({name}) pass {k}: the close ends the extension"
-            );
-        }
-        check_plan(&plan, &mut shaper, pass, line, name, k);
-        match drive_pass(&mut shaper, pass, line, name, k, ask_before, &mut got) {
-            Next::Continue { extra_ids } => prev_extra = Some(extra_ids),
-            Next::Done => {
-                assert_eq!(
-                    k + 1,
-                    passes.len(),
-                    "line {line} ({name}): Done at pass {k} of {}",
-                    passes.len()
-                );
-                let (evs, d) = shaper.finish();
-                got.extend(evs.iter().map(rust_event_text));
-                done = Some(d);
-                break;
-            }
-        }
-        prev_prompt = prompt;
-    }
-    check_finish(session, line, name, &got, &done.expect("the replay reached Done"));
-}
-
-/// The whole corpus through `end_pass`: every session not pinned in `SKIPS`
-/// replays, and the replayed count is pinned.
+/// Every corpus session the port can drive, each through the shared `replay`
+/// (in `data/shaping_la7/corpus.rs`): the planned `prompt_extension`/`cap`/
+/// `reply_at`/`grammar_at` equal the corpus's prompt diffs, `cap_asked`,
+/// `_reply` and `_gprompt`; every event and done match. Every session not
+/// pinned in `SKIPS` replays, and the replayed count is pinned.
 #[test]
 fn multi_pass_sessions_replay_through_end_pass() {
-    let tok = ByteTokenizer::new();
     let mut replayed = 0;
     let mut skipped: Vec<String> = Vec::new();
     for (line, session) in corpus() {
@@ -245,7 +56,7 @@ fn multi_pass_sessions_replay_through_end_pass() {
             eprintln!("SKIP line {line} ({name}): {reason}");
             skipped.push(name.to_string());
         } else {
-            replay(line, &session, tok);
+            shape_session(name);
             replayed += 1;
         }
     }
