@@ -1,6 +1,8 @@
 //! The spawn: the adapters build the argv; the supervisor runs it - a new
 //! process group, the parent-death signal, `CUDA_VISIBLE_DEVICES` from the
-//! cards in CUDA order, stdout+stderr to the per-replica log file.
+//! cards in CUDA order, stdout+stderr to the per-replica log file - unless
+//! [`SpawnRequest::stdout`] asks for a piped stdout, which the caller reads
+//! while stderr still goes to the log.
 //!
 //! Python: `ProcessEngine.__init__` (`serve/engine/process.py` L297-366:
 //! the log rotated at start (L336-337) and opened append (L338),
@@ -46,7 +48,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -127,6 +129,11 @@ pub struct SpawnRequest {
     /// reads commands on it (`docs/design.md` §5.2), the generic HTTP child
     /// has none (plan §6 P1).
     pub stdin: Stdin,
+    /// Whether the child's stdout is the log (the default, every adapter
+    /// today) or a pipe the caller reads through
+    /// [`Supervised::take_stdout`]; stderr goes to the log either way
+    /// (`process.py` L353-355, where Basalt's stdout is `PIPE`).
+    pub stdout: Stdout,
     /// The working directory the child starts in, `None` = inherit the
     /// router's (plan §6 P1 spawned without one; Maya runs `python maya.py`
     /// from its checkout, so its profile names the directory —
@@ -148,6 +155,7 @@ impl SpawnRequest {
             log_dir,
             log_name: log_name.into(),
             stdin: Stdin::Null,
+            stdout: Stdout::default(),
             cwd: None,
         }
     }
@@ -165,6 +173,19 @@ pub enum Stdin {
     /// rung has nothing to do.
     #[default]
     Null,
+}
+
+/// The child's stdout: to the log (the default, every adapter today) or a
+/// pipe the caller reads (Basalt speaks its protocol on stdout,
+/// `process.py` L353-355); stderr goes to the log either way.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Stdout {
+    /// The child's stdout is the log file, exactly as today.
+    #[default]
+    Log,
+    /// The child's stdout is a pipe the caller reads through
+    /// [`Supervised::take_stdout`]; stderr still goes to the log.
+    Piped,
 }
 
 /// One spawn request: the `Command` to run and the channel its `Child` comes
@@ -341,9 +362,15 @@ pub fn spawn(req: &SpawnRequest) -> io::Result<Supervised> {
             Stdin::Piped => Stdio::piped(),
             Stdin::Null => Stdio::null(),
         })
-        // The two dups share one open file description, so the child's
-        // stdout and stderr interleave in the log as one writer would.
-        .stdout(Stdio::from(log.try_clone()?))
+        // The log default dups the log into stdout and stderr: the two dups
+        // share one open file description, so the child's stdout and stderr
+        // interleave in the log as one writer would. The piped stdout takes
+        // nothing from the log - stderr still lands there, and the caller
+        // reads the pipe through [`Supervised::take_stdout`].
+        .stdout(match req.stdout {
+            Stdout::Log => Stdio::from(log.try_clone()?),
+            Stdout::Piped => Stdio::piped(),
+        })
         .stderr(Stdio::from(log))
         // The child's own process group (docs/design.md §5.1): the stop
         // ladder signals the group, and a terminal Ctrl+C reaches the
@@ -353,6 +380,9 @@ pub fn spawn(req: &SpawnRequest) -> io::Result<Supervised> {
     let mut child = spawn_on_anchor(command)?;
     let pid = child.id();
     let stdin = child.stdin.take();
+    // The piped stdout when [`SpawnRequest::stdout`] asked for one; `None`
+    // when the stdout went to the log, whose descriptor the child holds.
+    let stdout = child.stdout.take();
     // The descriptor pinned to the leader, opened while it is certainly alive
     // (review R3): from here on the ladder can signal the leader without
     // trusting its number. A kernel that refuses `pidfd_open` leaves it
@@ -368,6 +398,7 @@ pub fn spawn(req: &SpawnRequest) -> io::Result<Supervised> {
         pid,
         child,
         stdin,
+        stdout,
         log_path,
         warnings,
         reaped: None,
@@ -432,8 +463,9 @@ fn spawn_on_anchor(command: Command) -> io::Result<Child> {
         .map_err(|e| io::Error::other(format!("the engine could not be started: {e}")))
 }
 
-/// The running engine: the pid, the child, its stdin (when piped), the log
-/// file's path and the warnings of the start.
+/// The running engine: the pid, the child, its stdin (when piped), its
+/// stdout pipe (when piped), the log file's path and the warnings of the
+/// start.
 ///
 /// The handle owns the child until it is reaped: the adapter stops it
 /// through [`stop`](crate::process::stop) before dropping it, as the Python
@@ -454,6 +486,9 @@ pub struct Supervised {
     pid: u32,
     child: Child,
     stdin: Option<ChildStdin>,
+    /// The child's stdout pipe, held until the caller takes it
+    /// ([`Supervised::take_stdout`]); `None` when the stdout went to the log.
+    stdout: Option<ChildStdout>,
     log_path: PathBuf,
     warnings: Vec<String>,
     reaped: Option<ExitStatus>,
@@ -509,6 +544,16 @@ impl Supervised {
     #[must_use]
     pub fn stdin_mut(&mut self) -> Option<&mut ChildStdin> {
         self.stdin.as_mut()
+    }
+
+    /// The child's stdout pipe, taken out to read: the caller of a
+    /// [`Stdout::Piped`] spawn speaks the engine's protocol over it
+    /// (`process.py` L353-355, where Basalt's stdout is a pipe). `None` for
+    /// the [`Stdout::Log`] default - the child holds the log's descriptor -
+    /// and once it has been taken. The stderr of either shape is in the log.
+    #[must_use]
+    pub fn take_stdout(&mut self) -> Option<ChildStdout> {
+        self.stdout.take()
     }
 
     /// The pid tree as last seen while the leader was alive, plus the
