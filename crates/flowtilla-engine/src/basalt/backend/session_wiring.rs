@@ -5,7 +5,9 @@
 //!
 //! [`BasaltBackend`]: super::life::BasaltBackend
 
-use crate::backend::Ready;
+use std::time::Duration;
+
+use crate::backend::{Ready, SlotRow};
 use crate::generate::{channel, GenRequest, GenStream, Lease};
 use crate::outcome::{EngineError, EngineResult};
 
@@ -113,4 +115,48 @@ impl BasaltBackend {
     pub fn attach_session(&self, handle: SessionHandle) {
         self.session.send(Some(handle)).ok();
     }
+
+    /// The body of [`Backend::slots`] (R6): the live session task answers its board back
+    /// over the channel - the same lease rules as [`generate_engine`](Self::generate_engine)
+    /// run first - and a task that took the read and never answered (it is between lines,
+    /// or it died mid-handshake) is a timeout, not a hang.
+    ///
+    /// [`Backend::slots`]: crate::backend::Backend::slots
+    pub(super) async fn slots_engine(&self) -> EngineResult<Vec<SlotRow>> {
+        let running = match self.state() {
+            RunState::Running { generation, .. } => generation.0,
+            RunState::Down | RunState::Starting { .. } | RunState::Exited { .. } => {
+                return Err(EngineError::Died {
+                    note: NOT_SENT.to_string(),
+                });
+            }
+        };
+        // The borrow ends with the statement: no watch borrow may reach the await.
+        let Some(handle) = self.session.borrow().clone() else {
+            return Err(EngineError::Died {
+                note: NOT_SENT.to_string(),
+            });
+        };
+        if handle.generation() != running {
+            return Err(EngineError::Died {
+                note: format!("no session task owns generation {running} of this engine any more"),
+            });
+        }
+        let answered = handle.slots()?;
+        match tokio::time::timeout(SLOTS_REPLY, answered).await {
+            Ok(Ok(rows)) => Ok(rows),
+            // The task dropped its answer: it ended with its engine process.
+            Ok(Err(_)) => Err(EngineError::Died {
+                note: "the session task ended with its engine process".to_string(),
+            }),
+            Err(_) => Err(EngineError::TimedOut {
+                op: "slots",
+                after_s: SLOTS_REPLY.as_secs().max(1),
+            }),
+        }
+    }
 }
+
+/// The bound of the board's slot-table read: the task answers a [`SessionJob::Slots`]
+/// with its next step, so this only bounds a task that is stuck mid-line.
+const SLOTS_REPLY: Duration = Duration::from_secs(10);

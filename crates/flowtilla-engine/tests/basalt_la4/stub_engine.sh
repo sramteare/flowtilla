@@ -9,6 +9,9 @@
 #   --one-token     a solo run answers ONE T line and then goes silent (no DONE): the
 #                   stall-bound shape of the brief's concern 3
 #   --silent        answers nothing after READY: the before-the-first-token shape
+#   --no-quit       ignores QUIT and the EOF behind it (the QUIT rung closes the pipe): the
+#                   shape of an engine that cannot read stdin (frozen)
+#   --ignore-term   ignores SIGTERM: only a KILL ends it, as a frozen process's does
 #   --gap S         seconds between streamed tokens (default 0.02)
 #   --log F         append every stdin line read, one per line, flushed
 #
@@ -21,6 +24,7 @@
 # 65 + n % 26: text bytes the sink decodes.
 import os
 import queue
+import signal
 import sys
 import threading
 import time
@@ -37,6 +41,9 @@ LATE_BDONE = float(word("--late-bdone", "0"))
 GAP = float(word("--gap", "0.02"))
 ONE_TOKEN = "--one-token" in args
 SILENT = "--silent" in args
+NO_QUIT = "--no-quit" in args
+if "--ignore-term" in args:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
 LOG = open(word("--log"), "a") if "--log" in args else None
 _out_lock = threading.Lock()
 
@@ -115,7 +122,9 @@ def stream_run(kind, slot, cap, nids):
 
 while True:
     line = lines.get()
-    if line is None or line == "QUIT":
+    if NO_QUIT and line is None:
+        continue
+    if line is None or (line == "QUIT" and not NO_QUIT):
         os._exit(0)
     if SILENT:
         continue

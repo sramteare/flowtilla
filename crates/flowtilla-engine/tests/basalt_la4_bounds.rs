@@ -161,6 +161,7 @@ impl Engine {
             SilenceBounds {
                 first_token: Duration::from_secs(1),
                 stall: Duration::from_secs(1),
+                engine_silence_s: 300.0,
             },
         )
         .await
@@ -175,6 +176,7 @@ impl Engine {
                 // Long enough that only the STALL bound can fire after the one token.
                 first_token: Duration::from_secs(10),
                 stall: Duration::from_secs(1),
+                engine_silence_s: 300.0,
             },
         )
         .await

@@ -8,12 +8,13 @@
 
 use std::time::Duration;
 
+use crate::backend::SlotRow;
 use crate::basalt::session::Now;
 
 use crate::basalt::wire;
 use crate::outcome::EngineError;
 
-use super::owner;
+use super::owner_send;
 use super::session_run::{Channel, Event, Task};
 use super::session_task::{CtlCommand, CtlOutcome, PendingCtl, SessionJob};
 
@@ -38,6 +39,11 @@ impl Task {
                 self.add(*request).await;
             }
             SessionJob::Ctl(command) => self.ctl_take(command).await,
+            // The slot table read (R6): the board answers as it stands - the
+            // `/slots` view never waits on the run, it reports it.
+            SessionJob::Slots(reply) => {
+                let _ = reply.send(slot_rows(&self.board, self.facts.slot_context));
+            }
         }
     }
 
@@ -84,8 +90,8 @@ impl Task {
             let _ = reply.send(CtlOutcome::Dead("the engine is not running".to_string()));
             return;
         }
-        if !owner::request_write(&self.door, &format!("{line}\n")).await {
-            owner::stop_now(&self.door);
+        if !owner_send::request_write(&self.door, &format!("{line}\n")).await {
+            owner_send::stop_now(&self.door);
             let _ = reply.send(CtlOutcome::Dead(format!("the {what} command failed")));
             return;
         }
@@ -111,7 +117,7 @@ impl Task {
         if !expired {
             return;
         }
-        owner::stop_now(&self.door);
+        owner_send::stop_now(&self.door);
         if let Some(pending) = self.ctl_pending.take() {
             let _ = pending.reply.send(CtlOutcome::Dead(format!(
                 "the engine did not answer the {} command",
@@ -119,6 +125,21 @@ impl Task {
             )));
         }
     }
+}
+
+/// The board as the trait's [`SlotRow`] table (R6): one row per slot the engine
+/// opened - busy as the board holds it, `n_past` the `slot_held` count already
+/// read (never negative), `n_ctx` the slot's context the INFO named (0 without
+/// one); an engine without slots answers the empty table.
+fn slot_rows(board: &crate::basalt::session::SlotBoard, slot_context: Option<i64>) -> Vec<SlotRow> {
+    (0..board.batch)
+        .map(|slot| SlotRow {
+            id: u32::try_from(slot).unwrap_or(u32::MAX),
+            busy: board.busy[slot],
+            n_ctx: u32::try_from(slot_context.unwrap_or(0)).unwrap_or(0),
+            n_past: u32::try_from(board.held[slot]).unwrap_or(0),
+        })
+        .collect()
 }
 
 /// One control line as `_vram_command` reads it (P847-861): the `VRAM k=v` line is

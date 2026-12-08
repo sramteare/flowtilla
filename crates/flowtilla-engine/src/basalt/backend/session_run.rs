@@ -258,7 +258,7 @@ impl Task {
         Self {
             door,
             board,
-            facts: facts_of(ready, can_stop),
+            facts: facts_of(ready, can_stop, bounds.engine_silence_s),
             bounds,
             solo: batch == 0,
             solo_q: VecDeque::new(),

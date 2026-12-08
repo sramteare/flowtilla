@@ -35,6 +35,7 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
 
+use crate::backend::SlotRow;
 use crate::basalt::session::Now;
 use crate::basalt::wire::Logprobs;
 use crate::generate::{Delta, GenRequest, Producer};
@@ -61,16 +62,23 @@ pub struct SilenceBounds {
     pub first_token: Duration,
     /// The bound of one gap between two outputs of a run that has spoken.
     pub stall: Duration,
+    /// The engine-silence bound the cores watch (R6): `ENGINE_SILENCE_S` of
+    /// `serve/engine/process.py` P73-74 (a run whose engine prints nothing this long is out
+    /// of step: the core ends the request and kills the engine, `0.0` waits forever);
+    /// production takes `300.0`, a test shrinks it where a stub goes silent on purpose.
+    pub engine_silence_s: f64,
 }
 
 impl SilenceBounds {
     /// The production bounds: [`crate::bounds::FIRST_TOKEN_S`] and
-    /// [`crate::bounds::STREAM_STALL_S`] - no new constants.
+    /// [`crate::bounds::STREAM_STALL_S`] - no new constants - with Python's `300.0`
+    /// engine silence (P74).
     #[must_use]
     pub fn production() -> Self {
         Self {
             first_token: Duration::from_secs(crate::bounds::FIRST_TOKEN_S),
             stall: Duration::from_secs(crate::bounds::STREAM_STALL_S),
+            engine_silence_s: 300.0,
         }
     }
 }
@@ -153,13 +161,16 @@ pub struct SessionRequest {
     pub producer: Producer,
 }
 
-/// One thing handed to the session task on its channel: a request (R3) or one
-/// control-line command (R4, `logs/briefs/la4-r4-sleep.md`).
+/// One thing handed to the session task on its channel: a request (R3), one
+/// control-line command (R4, `logs/briefs/la4-r4-sleep.md`) or the slot table
+/// read (R6).
 pub enum SessionJob {
     /// A request for one reply (boxed: it dwarfs a control command).
     Request(Box<SessionRequest>),
     /// A `VRAM`/`SLEEP`/`WAKE` command and where its answer goes.
     Ctl(CtlCommand),
+    /// The board's slot rows and where the read goes (R6, `Backend::slots`).
+    Slots(oneshot::Sender<Vec<SlotRow>>),
 }
 
 /// One control-line command for the session task: Python's `_vram_command`
@@ -258,6 +269,19 @@ impl SessionHandle {
         let (reply, answered) = oneshot::channel();
         self.tx
             .send(SessionJob::Ctl(CtlCommand { line, timeout, reply }))
+            .map(|()| answered)
+            .map_err(|_| self.gone())
+    }
+
+    /// Ask the task for its board's slot rows (R6, `Backend::slots`): the
+    /// answer is the board as the task holds it, next thing it handles.
+    ///
+    /// # Errors
+    /// [`EngineError::Died`] with [`NOT_SENT`]: the task ended with its engine process.
+    pub(super) fn slots(&self) -> Result<oneshot::Receiver<Vec<SlotRow>>, EngineError> {
+        let (reply, answered) = oneshot::channel();
+        self.tx
+            .send(SessionJob::Slots(reply))
             .map(|()| answered)
             .map_err(|_| self.gone())
     }

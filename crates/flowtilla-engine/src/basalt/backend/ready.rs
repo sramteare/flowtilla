@@ -22,8 +22,10 @@ use tokio::sync::watch;
 
 use crate::basalt::wire;
 
+use super::facts;
 use super::lines::{deliver, RoutedLine, Sinks};
-use super::owner::{self, Command};
+use super::owner::Command;
+use super::owner_send;
 use super::reader::{self, Dest, ReaderState};
 
 /// How long the handshake waits for the READY pump to hand the pipe back
@@ -226,11 +228,15 @@ pub(crate) fn pump(mut pipe: BufReader<ChildStdout>, sinks: Sinks, batch_slots: 
         let text = wire::unframe(&line).to_string();
         let routed = reader::route(&line, batch_slots);
         let fatal = matches!(routed.dest, Dest::Fatal);
+        // The FATAL branch's `silent_note` (P546, P549), taken before the
+        // text goes into the queue.
+        let note = fatal.then(|| facts::fatal_note(&text));
         deliver(text, routed, &sinks);
-        if fatal {
-            // `_pump`'s terminate branch (process.py:549-554): end the
-            // engine and publish EOF, never a trailing line after it.
-            owner::stop_now(owner_ctl);
+        if let Some(note) = note {
+            // `_pump`'s terminate branch (process.py:549-554): store the
+            // note, end the engine and publish EOF - never a trailing line
+            // after it.
+            owner_send::stop_fatal(owner_ctl, note);
             break;
         }
     }

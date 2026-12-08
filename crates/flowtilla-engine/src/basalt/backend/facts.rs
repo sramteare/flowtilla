@@ -17,9 +17,11 @@
 //! the log in Python's exact order and wording (P627-672).
 //!
 //! `launch_fingerprint`, `capabilities` and `weights_bytes` already follow
-//! the `openai_child` backend and are implemented on [`BasaltBackend`] in
-//! [`life`](super::life); this module adds the two reports the trait was
-//! missing there: [`BasaltBackend::health`] and the held-memory figure.
+//! the `openai_child` backend and are implemented on `BasaltBackend` in
+//! [`life`](super::life); the health and held-memory reports are the free
+//! [`health_of`] and [`held_mib_of`] here (free, not methods: the owner thread
+//! reads the death note through this module too, and a method block would tie
+//! it back into a module cycle).
 
 use std::path::Path;
 
@@ -27,7 +29,6 @@ use crate::backend::Health;
 use crate::process::exit::ExitSummary;
 use crate::process::logs::{read_tail, status_line};
 
-use super::life::BasaltBackend;
 use super::state::RunState;
 
 /// The server's per-engine-line stamp (`serve/util/loglevel.py`
@@ -213,20 +214,12 @@ pub fn death_note_of(log_path: &Path, exit: &ExitSummary, silent_note: Option<&s
     basalt_death_note(silent_note, &String::from_utf8_lossy(&tail), last_err, exit)
 }
 
-impl BasaltBackend {
-    /// The trait's health read of the current [`RunState`] (`health_of`):
-    /// `Loading` before READY, `Ready` while the engine runs, `Failed` (the
-    /// death note) after it ended.
-    #[must_use]
-    pub(super) fn health_of(&self) -> Health {
-        health_of(&self.state())
-    }
-
-    /// Held MiB of the running engine (`RssAnon` + `RssShmem` from its
-    /// `/proc/<pid>/status`), `None` when none runs or `/proc` is unreadable.
-    /// The value R4's park measures with before it holds the state.
-    #[must_use]
-    pub fn held_mib(&self) -> Option<u64> {
-        held_mib_of(&self.state())
-    }
+/// The note the `_pump` FATAL branch stores before it terminates:
+/// `"unrecoverable verification failure: " + line[4:].strip()` (P546, P549) -
+/// the FATAL line's own text after its `ERR `/`FATA` header, the way the
+/// branch strips it.
+#[must_use]
+pub fn fatal_note(line: &str) -> String {
+    let after = line.chars().skip(4).collect::<String>();
+    format!("unrecoverable verification failure: {}", after.trim())
 }

@@ -22,7 +22,8 @@ use crate::basalt::argv::{self, BasaltLaunch};
 
 use super::life::BasaltBackend;
 use super::lines::{self, split_lines};
-use super::owner::{self, Command, Owner, StopOnDrop};
+use super::owner::{self, Command, Owner};
+use super::owner_send::{self as send, StopOnDrop};
 use super::ready::{self, HandshakeFail};
 use super::state::{whole_secs, Bounds, Launch, RunState};
 
@@ -162,6 +163,9 @@ impl BasaltBackend {
         let (reply_tx, reply_rx) = oneshot::channel::<owner::SpawnReply>();
         self.ctl.send(Some(tx.clone())).ok();
         self.stop.send(Some(stop_bounds)).ok();
+        // A fresh process has no silent death yet (Python's `self.silent_note =
+        // None` on the restart, P328).
+        self.silent.send(None).ok();
         let owner = Owner {
             rx,
             reply: reply_tx,
@@ -170,6 +174,7 @@ impl BasaltBackend {
             generation,
             stop_bounds,
             log_path: self.log_path(),
+            silent: self.silent.clone(),
         };
         if let Err(note) = owner::spawn_owner(format!("basalt-{}", self.log_name), owner) {
             // No thread, no child: the state goes back to what the claim
@@ -186,7 +191,8 @@ impl BasaltBackend {
                 let (abandon, _gone) = oneshot::channel();
                 let _ = tx.send(Command::Stop {
                     reply: abandon,
-                    kill_only: false,
+                    bare: false,
+                    silent: None,
                 });
                 self.run.send(RunState::Down).ok();
                 return Err(EngineError::TimedOut {
@@ -227,7 +233,7 @@ impl BasaltBackend {
                 // not held; the ladder's own answer does not change the
                 // start's verdict.
                 guard.armed = false;
-                let _ = owner::request_stop(&guard.tx, bounds.stop()).await;
+                let _ = send::request_stop(&guard.tx, bounds.stop()).await;
                 EngineError::TimedOut {
                     op: "start",
                     after_s: whole_secs(bounds.ready_s),
@@ -289,7 +295,7 @@ impl BasaltBackend {
         let _ = self.lines_tx.send(lines);
         // "the console's figures from now on" (process.py:485-491): a write
         // failure is passed over, exactly like the Python's `except OSError`.
-        owner::request_write(&guard.tx, "STATS\n").await;
+        send::request_write(&guard.tx, "STATS\n").await;
         // (M1) The hand-over is the last thing start does: a start future
         // dropped DURING the STATS write still owes its stop, and gets it.
         guard.armed = false;

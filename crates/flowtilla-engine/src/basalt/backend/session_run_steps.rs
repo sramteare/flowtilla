@@ -16,7 +16,7 @@ use crate::basalt::session::{Core, End, Input, Now, Output};
 use crate::basalt::wire::{Command, EngineLine};
 use crate::generate::Delta;
 
-use super::owner;
+use super::owner_send;
 use super::session_map::{claimed, cost_of, engine_error, spec_of};
 use super::session_run::{Bound, Channel, Event, Live, Mark, Task, SETTLE_ROUNDS};
 use super::session_task::SessionRequest;
@@ -197,9 +197,10 @@ impl Task {
                         live.bound = Bound::Stall { at: stall_at };
                     }
                 }
-                // `_kill_silent` (P2170-2180): the engine that lost step goes, through its owner;
-                // marking it silent so the next request restarts it is R3b.
-                Output::KillEngine { .. } => owner::stop_now(&self.door),
+                // `_mark_silent` + `_kill_silent` (P2165-2180): the reason is stored as the
+                // silent note BEFORE the kill (P2172) and the engine goes at once, through
+                // the BARE KILL - no QUIT and no TERM for an engine that lost step.
+                Output::KillEngine { reason } => owner_send::kill_silent(&self.door, reason),
                 Output::End(end) => self.finish(id, end),
             }
         }
@@ -224,7 +225,7 @@ impl Task {
         if let Some(raw) = body {
             bytes.extend_from_slice(&raw);
         }
-        owner::request_write_bytes(&self.door, &bytes).await;
+        owner_send::request_write_bytes(&self.door, &bytes).await;
     }
 
     /// The `End`: the sink's last text, then the request's end on its own stream - and the engine

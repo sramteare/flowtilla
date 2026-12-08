@@ -10,8 +10,13 @@
 #                like tests/basalt_la4/stub_engine.sh's solo stream
 #   QUIT      -> exit
 #
+# --frozen: after a SLEEP it was taken, the stub plays the driver-frozen engine: QUIT and
+# the closed pipe behind it change nothing and a SIGTERM only logs "TERM" (it cannot run) -
+# only a KILL ends it.
+#
 # solo engine: the INFO carries no batch_slots, so the session task runs SoloCores.
 import os
+import signal
 import sys
 import threading
 import time
@@ -25,6 +30,8 @@ def word(flag, default=None):
 
 GAP = float(word("--gap", "0.02"))
 REFUSE = "--refuse-sleep" in args
+FROZEN = "--frozen" in args
+frozen = False
 LOG = open(word("--log"), "a") if "--log" in args else None
 _out = threading.Lock()
 stop_all = threading.Event()
@@ -57,12 +64,15 @@ for raw in sys.stdin.buffer:
         LOG.flush()
     if not line:
         continue
-    if line == "QUIT":
+    if line == "QUIT" and not frozen:
         os._exit(0)
     f = line.split()
     if line == "STOP":
         stop_all.set()
     elif f[0] == "SLEEP":
+        if FROZEN and not REFUSE:
+            frozen = True
+            signal.signal(signal.SIGTERM, lambda _s, _f: (LOG and (LOG.write("TERM\n"), LOG.flush())))
         emit("ERR no" if REFUSE else "VRAM expert_slots=0 vram_free_mib=900")
     elif f[0] == "WAKE":
         emit("VRAM expert_slots=8 vram_free_mib=100")
@@ -71,3 +81,7 @@ for raw in sys.stdin.buffer:
     elif f[0] == "GEN":
         nids = len([x for x in f[-1].split(",") if x])
         threading.Thread(target=stream, args=(int(f[1]), nids), daemon=True).start()
+
+# a frozen engine cannot even see the QUIT rung close the pipe: it waits for a KILL.
+while frozen:
+    time.sleep(0.05)

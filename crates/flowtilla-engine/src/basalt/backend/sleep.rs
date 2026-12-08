@@ -21,7 +21,7 @@ use crate::outcome::{EngineError, EngineResult, ShortCard};
 use crate::process::stop::StopBounds;
 
 use super::life::BasaltBackend;
-use super::owner;
+use super::owner_send;
 use super::session_task::{CtlOutcome, NOT_SENT};
 use super::sleep_book::ParkedReader;
 use super::state::{whole_secs, RunState};
@@ -218,16 +218,60 @@ impl BasaltBackend {
         self.suspend.driver.resume(pid)
     }
 
-    /// Ends a frozen engine where it sleeps: no QUIT (it could never answer it) and
-    /// no resume - TERM and KILL only, Python's `proc.kill()`, `proc.wait(20)` of
-    /// `discard` (P691-702).
+    /// Ends a frozen engine where it sleeps with the BARE KILL: no QUIT (it could
+    /// never read it), no TERM (it could never run one, and a TERM left pending
+    /// would kill whatever it wakes into) - Python's `proc.kill()`, `proc.wait(20)`
+    /// of `discard` (P691-702) and `_kill_silent` (P2177-2179).
+    ///
+    /// The call order makes the follow-up close safe for the reaped pid: this
+    /// answers only AFTER the owner thread published `Exited` (`stop_owned`
+    /// sends the state before it answers the oneshot, `owner.rs`), so the
+    /// close ladder that [`Backend::evict`] and [`Backend::unload`] run next
+    /// (through `stop_engine`) sees `Exited` and returns `Ok(())` at once
+    /// without ever sending the close command: no QUIT/TERM ladder runs for
+    /// a pid this KILL reaped. A `Stuck` kill answers `Err` and the ladder is not
+    /// reached. The fire-and-forget silent kill (`owner_send::kill_silent`,
+    /// R6) has the same order: it publishes `Exited` on the owner thread too,
+    /// and any later `unload` is a `stop_engine` over that state.
     async fn end_asleep(&self) -> EngineResult<()> {
         let Some(tx) = self.commands() else {
             return Ok(());
         };
         let kill_s = (*self.stop.borrow()).map_or_else(|| StopBounds::from_bounds().kill, |bounds| bounds.kill);
-        let outcome = owner::request_kill(&tx, kill_s).await;
-        owner::end_outcome_to_result(outcome, whole_secs(kill_s))
+        let outcome = owner_send::request_kill(&tx, kill_s).await;
+        owner_send::end_outcome_to_result(outcome, whole_secs(kill_s))
+    }
+
+    /// The close ladder both [`Backend::unload`] and [`Backend::evict`] end the
+    /// process with, once the sleep book has said its piece (R4). A child never
+    /// started or already ended is a success for both: nothing is left to release.
+    pub(super) async fn stop_engine(&self) -> EngineResult<()> {
+        match self.state() {
+            RunState::Running { .. } | RunState::Starting { .. } => {}
+            RunState::Down | RunState::Exited { .. } => return Ok(()),
+        }
+        let Some(tx) = self.commands() else {
+            // The claim has not reached a spawn yet: nothing to stop.
+            return Ok(());
+        };
+        let stop_bounds = (*self.stop.borrow()).unwrap_or_else(StopBounds::from_bounds);
+        let ladder = stop_bounds.quit.unwrap_or(Duration::ZERO) + stop_bounds.term + stop_bounds.kill;
+        match owner_send::request_stop(&tx, stop_bounds).await {
+            None => {
+                // The owner thread is gone (it stops its child on its way
+                // out) or never answered: (F) an outcome that stayed
+                // unknown is a timeout, never a silent Ok.
+                if matches!(self.state(), RunState::Running { .. } | RunState::Starting { .. }) {
+                    Err(EngineError::TimedOut {
+                        op: "unload",
+                        after_s: whole_secs(ladder),
+                    })
+                } else {
+                    Ok(())
+                }
+            }
+            outcome => owner_send::end_outcome_to_result(outcome, whole_secs(ladder)),
+        }
     }
 
     /// One `VRAM`/`SLEEP`/`WAKE` through the session task (P833-865).
@@ -314,5 +358,20 @@ fn refusal(why: String) -> EngineError {
         status: None,
         kind: "engine_error".to_string(),
         message: why,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::backend::Backend;
+
+    use super::BasaltBackend;
+
+    /// `BasaltBackend` must be usable through `&self` everywhere the
+    /// `Backend` trait needs it: the shared state is watch + atomics only.
+    #[test]
+    fn the_backend_is_send_and_sync() {
+        fn assert_backend<B: Backend>() {}
+        assert_backend::<BasaltBackend>();
     }
 }
