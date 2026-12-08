@@ -12,7 +12,6 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use axum::body::to_bytes;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
@@ -29,7 +28,6 @@ use super::body::{self, err_body, json_response, q};
 use super::turn::{self, Ask, Format, Meta};
 use super::{await_generation_name, gates, shown_model, Shared};
 use crate::model_text::ModelText;
-use crate::security;
 
 /// Python: `basalt-live-main @ 0db0a4faa, serve/handler.py:58-69`
 /// `NOT_IMPLEMENTED_FAMILIES`, same order - the `OpenAI` families this server has
@@ -102,40 +100,6 @@ pub(crate) fn get_family(shared: &Shared, path: &str, headers: &HeaderMap) -> Op
     }
 }
 
-/// Python: `serve/handler.py:279-296` `_body` and 843-850 - the POST body of an
-/// unmounted path: at most `cap` bytes (`shared.max_payload`), then `json.loads`,
-/// and anything that is not a JSON object - a parse failure included - is the
-/// 400 `invalid_request_error` "send a JSON object". An empty body is Python's
-/// `b"{}"`: no fields, so the model check decides - the one model on a
-/// one-model server (`serve/router.py:737-741`), "model is required" on a
-/// multi-model one.
-///
-/// The read is `axum`'s bounded `to_bytes`, not the chat route's reader: this
-/// handler may not reach a handler (`tools/server-layers.toml`). It has no
-/// per-chunk idle deadline, so a body that stops arriving is held open until the
-/// client gives up - the known gap of this answer, whose own tests never stall.
-async fn json_v1_body(req: Request, cap: usize) -> Result<Map<String, Value>, Response> {
-    let Ok(bytes) = to_bytes(req.into_body(), cap).await else {
-        return Err(json_response(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            &err_body(
-                "invalid_request_error",
-                &format!("the request body is larger than {}", security::size_text(cap)),
-            ),
-        ));
-    };
-    if bytes.is_empty() {
-        return Ok(Map::new());
-    }
-    match serde_json::from_slice::<Value>(&bytes) {
-        Ok(Value::Object(fields)) => Ok(fields),
-        _ => Err(json_response(
-            StatusCode::BAD_REQUEST,
-            &err_body("invalid_request_error", "send a JSON object"),
-        )),
-    }
-}
-
 /// What a name that resolves to nothing answers, as the generation surface
 /// words it (`serve/handler.py:1006-1019` `_unknown_model`): the `None`-name
 /// body says "model is required" and a named one "The model '<n>' does not
@@ -166,7 +130,7 @@ fn unknown_model(name: Option<&str>, answer: Response) -> Response {
 /// answer alone.
 pub(crate) async fn post_unmounted(shared: &Shared, req: Request) -> Response {
     let path = req.uri().path().to_string();
-    let fields = match json_v1_body(req, shared.cfg.max_payload).await {
+    let fields = match turn::json_chat_body(req, shared.cfg.max_payload).await {
         Ok(fields) => fields,
         Err(answer) => return answer,
     };

@@ -206,6 +206,26 @@ async fn a_family_post_that_is_not_a_json_object_is_the_400() {
     );
 }
 
+/// A body that does not parse at all is the 400 with the DECODER's own text
+/// (`serve/handler.py` 656 `json.loads`, 863-867), not "send a JSON object":
+/// the unmounted POST tail reads through the chat route's reader, and the
+/// "send a JSON object" sentence belongs to a well-formed non-object alone.
+#[tokio::test]
+async fn a_family_post_with_an_unparsable_body_answers_the_decoder_text() {
+    let server = one_model().await;
+    let (status, body) = server.post_json("/v1/embeddings", b"{".to_vec(), &[]).await;
+    assert_eq!(status, 400, "{body}");
+    let decoder_text = serde_json::from_str::<Value>("{").unwrap_err().to_string();
+    assert_eq!(
+        body["error"]["message"], decoder_text,
+        "the decoder's own text (`json.loads` words), not a fixed sentence"
+    );
+    assert_ne!(
+        body["error"]["message"], "send a JSON object",
+        "a parse failure is not the non-object answer"
+    );
+}
+
 /// An unknown `/v1/` path whose model does resolve is `OpenAI`'s own 404, with
 /// `param: null` and the `unknown_url` code (`serve/handler.py:846-849`) - the
 /// shape `err_body` alone does not carry.
