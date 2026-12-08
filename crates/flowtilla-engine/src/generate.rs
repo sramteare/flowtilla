@@ -312,6 +312,11 @@ pub struct ReasoningSpec {
     pub effort: Option<String>,
     /// The thinking budget in tokens; `None` or 0 is no budget.
     pub budget_tokens: Option<u32>,
+    /// The reply is one text, with no thinking split: an engine that splits
+    /// thinking from the answer leaves a `raw` request whole, in
+    /// `Delta::content` (golden 030 carries the `</think>` inside its `text`;
+    /// Python: `serve/handler.py` `_completions`). Default `false`.
+    pub raw: bool,
 }
 
 /// What one request asks the engine to generate.

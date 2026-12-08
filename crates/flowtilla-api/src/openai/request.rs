@@ -44,8 +44,15 @@ pub fn truthy(value: &Value) -> bool {
 /// The checker's own message for a value that is not a whole integer `>= -1`,
 /// which is the 400 `invalid_request_error` the route answers with.
 pub fn max_new_of(fields: &serde_json::Map<String, Value>) -> Result<u32, String> {
+    max_new_of_keys(fields, ["max_completion_tokens", "max_tokens"])
+}
+
+/// [`max_new_of`] with the key order given: `max_tokens` first is the
+/// completions route's `serve/handler.py` 1401
+/// `_checked_max_tokens(req, "max_tokens", "max_completion_tokens")`.
+fn max_new_of_keys(fields: &Map<String, Value>, keys: [&str; 2]) -> Result<u32, String> {
     let mut picked: i64 = 0;
-    for key in ["max_completion_tokens", "max_tokens"] {
+    for key in keys {
         let Some(value) = fields.get(key) else { continue };
         if value.is_null() {
             continue;
@@ -389,6 +396,93 @@ pub fn chat_request(
         grammar,
         session,
         reasoning,
+    })
+}
+
+/// The completions body going down: `POST /v1/completions` as a
+/// [`GenRequest`], every refusal in the Python's own words.
+///
+/// Python: `serve/handler.py` 1381-1411 `_completions` (basalt-live-main @
+/// 0db0a4faa): the raw prompt continues as the model writes it - no thinking
+/// split ([`ReasoningSpec::raw`] names the whole reply), no tools; `suffix`
+/// is the text the model reads after the prompt (an infill), `echo` is the
+/// route's. `session` and `defaults` are as in [`chat_request`], and so is
+/// the horde-samplers gap [`sampling_of`] carries.
+///
+/// # Errors
+///
+/// The Python's own `ValueError` text for every refusal, which is the message
+/// of the 400 `invalid_request_error` the route answers with.
+pub fn completions_request(
+    fields: &Map<String, Value>,
+    session: Option<String>,
+    defaults: &ChatDefaults,
+    gbnf_grammar: bool,
+) -> Result<GenRequest, String> {
+    // 1388-1396: req.get("prompt") - a string, or a list of exactly one.
+    let prompt = match fields.get("prompt") {
+        Some(Value::Array(items)) => {
+            // 1390-1391: not all(isinstance(x, str)).
+            if !items.iter().all(Value::is_string) {
+                return Err(
+                    "prompt: a string or a list of strings (one completion; a list of one is taken)".to_string(),
+                );
+            }
+            // 1392-1393: len(prompt) != 1.
+            if items.len() != 1 {
+                return Err("prompt: a list names exactly one prompt (n is not supported)".to_string());
+            }
+            // 1394: prompt = prompt[0] - the two checks above made the one
+            // item a string, so only its text is ever taken.
+            let Some(Value::String(one)) = items.first() else {
+                return Err("prompt: a list names exactly one prompt (n is not supported)".to_string());
+            };
+            one.clone()
+        }
+        Some(Value::String(text)) => text.clone(),
+        // 1395-1396: not isinstance(prompt, str) - absent and null included.
+        Some(_) | None => return Err("prompt: a string or a list of strings".to_string()),
+    };
+    // 1397: checked_n - one completion per request, as in _openai.
+    checked_n(fields)?;
+    // 1398-1400: the infill suffix - None is no suffix, a non-string is a 400.
+    let suffix = match fields.get("suffix") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(text)) => text.clone(),
+        Some(_) => return Err("suffix: a string".to_string()),
+    };
+    // 1401: echo is the route's (its writer holds the prompt into the reply);
+    // nothing to check here.
+    // 1402: _checked_max_tokens(req, "max_tokens", "max_completion_tokens").
+    let max_new = max_new_of_keys(fields, ["max_tokens", "max_completion_tokens"])?;
+    // 1404: stop_strings - a bad stop is a 400 before streaming, as in _openai.
+    let stop = stop_of(fields)?;
+    // 1405: _sampling_from_raw(kobold=False) - the chat path's samplers.
+    let mut sampling = sampling_of(fields)?;
+    // 1406-1408: _request_grammar - the request's own grammar, GBNF-gated.
+    let grammar = compact(request_grammar(fields, gbnf_grammar)?)?;
+    // 1411: checked_bias - the logit bias, into the sampling.
+    sampling.logit_bias = logit_bias_of(fields)?;
+    // The server's sampling defaults under the request's own values (F2):
+    // Service.with_defaults (serve/service.py 344-354).
+    let sampling = with_defaults(&sampling, &defaults.sampling);
+    // The reply continues the prompt; Python's infill reads the suffix after
+    // it, so the one engine prompt is the two texts joined (`raw: true`
+    // leaves the reply whole - the handler shapes the rest).
+    Ok(GenRequest {
+        input: Prompt::Text(format!("{prompt}{suffix}")),
+        max_new,
+        sampling,
+        stop,
+        logprobs: None,
+        tools: Vec::new(),
+        tool_choice: ToolChoice::Auto,
+        grammar,
+        session,
+        reasoning: ReasoningSpec {
+            raw: true,
+            ..ReasoningSpec::default()
+        },
     })
 }
 
@@ -1634,6 +1728,7 @@ fn reasoning_of(fields: &Map<String, Value>, defaults: &ChatDefaults) -> Result<
     Ok(ReasoningSpec {
         effort,
         budget_tokens: budget,
+        raw: false,
     })
 }
 

@@ -182,6 +182,7 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
         .route("/models/load", post(control::v1_load))
         .route("/models/unload", post(control::v1_unload))
         .route("/v1/chat/completions", post(chat::chat_completions))
+        .route("/v1/completions", post(util::completions))
         .fallback(fallback)
         .layer(axum::middleware::from_fn_with_state(shared.clone(), gates::edge))
         .with_state(shared)
