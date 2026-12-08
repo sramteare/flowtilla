@@ -796,9 +796,11 @@ impl Drop for Supervised {
 /// path, before its group `KILL`. Only the leader's own group answers true:
 /// a group id the zombie still pins cannot be entered by a stranger (a new
 /// leader cannot be made in a group whose leader has exited), so whoever is
-/// in it is a member of this engine. A zombie is skipped: it holds no VRAM
-/// and a `KILL` cannot reach it any more, so it is not a member the exit
-/// `KILL` ended.
+/// in it is a member of this engine. A zombie is skipped - a dead task holds
+/// no VRAM and a `KILL` cannot reach it any more, so it is not a member the
+/// exit `KILL` ended - but a `Z` leader whose threads still run is a member
+/// (review E3): the process holds VRAM and the group `KILL` reaches it, so
+/// the tree's own liveness reading decides, not the leader's state alone.
 fn group_holds_members(pid: u32) -> bool {
     let Ok(entries) = fs::read_dir("/proc") else {
         return false;
@@ -814,10 +816,10 @@ fn group_holds_members(pid: u32) -> bool {
         let Ok(stat) = fs::read_to_string(entry.path().join("stat")) else {
             continue;
         };
-        if tree::stat_state(&stat) == Some('Z') {
-            continue;
-        }
-        if tree::parse_identity(&stat).is_some_and(|(_, pgid)| pgid == pid) {
+        // The pgid check first: the tree's liveness reading may walk the
+        // task directory (a `Z` leader, review E3), and only a member of
+        // this engine's group pays for it.
+        if tree::parse_identity(&stat).is_some_and(|(_, pgid)| pgid == pid) && tree::alive_in(entry_pid, &stat) {
             return true;
         }
     }

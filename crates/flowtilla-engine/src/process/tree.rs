@@ -70,24 +70,72 @@ pub fn parse_identity(text: &str) -> Option<(u64, u32)> {
 
 /// The state letter of a `/proc/<pid>/stat` line: the field right after the
 /// comm, which the last `)` anchors (`man 5 proc`). Lives here, next to the
-/// other readers of the same line, so the tree's liveness reading and the
-/// spawn's group scan read it the one way (review E1).
+/// other readers of the same line, so the tree's liveness reading - and the
+/// spawn's group scan through it - read the state the one way (review E1).
 #[must_use]
-pub(crate) fn stat_state(stat: &str) -> Option<char> {
+fn stat_state(stat: &str) -> Option<char> {
     let close = stat.rfind(')')?;
     stat[close + 1..].split_whitespace().next()?.chars().next()
 }
 
-/// True when the process a `/proc/<pid>/stat` line describes is still alive:
-/// the line has the shape and its state is not `Z`. A zombie has already
-/// exited - it holds no VRAM and answers no signal - so it is no member the
-/// supervisor is still waiting for, and where no init reaps them (a container
-/// without one), the group `KILL` at the leader's exit
+/// True when the process the leader task's `/proc/<pid>/stat` line describes
+/// is still alive: the line has the shape and its state is not `Z` - or its
+/// state is `Z` and one of the process's tasks is not `Z`. A zombie has
+/// already exited - it holds no VRAM and answers no signal - so it is no
+/// member the supervisor is still waiting for, and where no init reaps them
+/// (a container without one), the group `KILL` at the leader's exit
 /// ([`Supervised::reap`](crate::process::spawn::Supervised::reap)) leaves the
 /// engine's workers exactly as such zombies (review E1).
+///
+/// The task states are consulted for a `Z` leader only: every other leader
+/// answers for its own process, and a live engine's members pay no extra
+/// read.
 #[must_use]
-pub(crate) fn alive_in(stat: &str) -> bool {
-    stat_state(stat).is_some_and(|state| state != 'Z')
+fn alive_from(leader_stat: &str, task_states: impl IntoIterator<Item = char>) -> bool {
+    let Some(state) = stat_state(leader_stat) else {
+        return false;
+    };
+    state != 'Z' || task_states.into_iter().any(|task_state| task_state != 'Z')
+}
+
+/// True when the process the `leader_stat` line (`/proc/<pid>/stat` of
+/// `pid`) describes is still alive, read from /proc: [`alive_from`] is the
+/// rule, and this is its reader - the task walk a `Z` leader pays for
+/// (review E3).
+#[must_use]
+pub(crate) fn alive_in(pid: u32, leader_stat: &str) -> bool {
+    let tasks = if stat_state(leader_stat) == Some('Z') {
+        task_states_of(pid)
+    } else {
+        Vec::new()
+    };
+    alive_from(leader_stat, tasks)
+}
+
+/// The state letters of every task of `pid`, read from
+/// `/proc/<pid>/task/*/stat`: `/proc/<pid>/stat` shows the thread-group
+/// leader task's state alone, and a leader that `pthread_exit`ed while its
+/// threads run shows `Z` there while the process lives (`ps` prints `Zl`) -
+/// such a process holds VRAM and is no zombie (review E3). A task that
+/// vanished between the listing and the read is skipped, as [`children_of`]
+/// skips it; a task directory that cannot be read answers no tasks - a
+/// process that died between the leader's read and this one, and a process
+/// gone from the table, both answer no live task.
+fn task_states_of(pid: u32) -> Vec<char> {
+    let task_dir = Path::new("/proc").join(pid.to_string()).join("task");
+    let Ok(tasks) = fs::read_dir(&task_dir) else {
+        return Vec::new();
+    };
+    let mut states = Vec::new();
+    for task in tasks.flatten() {
+        let Ok(text) = fs::read_to_string(task.path().join("stat")) else {
+            continue;
+        };
+        if let Some(state) = stat_state(&text) {
+            states.push(state);
+        }
+    }
+    states
 }
 
 /// One process of the pid tree as the supervisor saw it: the pid, the start
@@ -119,13 +167,17 @@ impl Member {
     /// `KILL` at the leader's exit leaves the engine's workers as zombies
     /// whose start time still matches, so a reading on the start time alone
     /// would hold the stop ladder for its whole TERM and KILL bounds and
-    /// answer `Stuck` for an engine that is gone.
+    /// answer `Stuck` for an engine that is gone. A `Z` line means dead
+    /// only when no task of the process is alive (review E3):
+    /// `/proc/<pid>/stat` shows the thread-group leader's state alone, and
+    /// a leader that `pthread_exit`ed while its threads run shows `Z` there
+    /// yet holds VRAM - such a member is still there.
     #[must_use]
     pub fn still_there(&self) -> bool {
         let Some(stat) = read_stat(self.pid) else {
             return false;
         };
-        parse_identity(&stat).is_some_and(|(starttime, _)| starttime == self.starttime) && alive_in(&stat)
+        parse_identity(&stat).is_some_and(|(starttime, _)| starttime == self.starttime) && alive_in(self.pid, &stat)
     }
 
     /// True while `pid` still names the process this member recorded *and*
@@ -301,16 +353,21 @@ mod tests {
     /// The same process one state earlier, alive: the same line with `S`.
     const LIVE_STAT: &str = "4242 (com with ) parens) S 1 4242 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 987654";
 
-    /// Review E1, the pure helper: a zombie stat line is not alive. The start
+    /// Review E1, the pure rule: a zombie stat line is not alive. The start
     /// time the old reading compared still matches on it - which is what made
     /// the zombie count as a member still there - and the state is the only
-    /// thing that separates the two lines.
+    /// thing that separates the two lines. A `Z` line means dead only when
+    /// no task of the process is alive (review E3, the next test): with no
+    /// tasks to consult, the zombie's line answers dead.
     #[test]
     fn a_zombie_stat_line_is_not_alive() {
         assert_eq!(stat_state(ZOMBIE_STAT), Some('Z'));
         assert_eq!(stat_state(LIVE_STAT), Some('S'));
-        assert!(alive_in(LIVE_STAT), "a running process is there");
-        assert!(!alive_in(ZOMBIE_STAT), "a zombie holds nothing, so it is not there");
+        assert!(alive_from(LIVE_STAT, []), "a running process is there");
+        assert!(
+            !alive_from(ZOMBIE_STAT, []),
+            "a zombie holds nothing, so it is not there"
+        );
         // The start-time half of the reading still matches on the zombie's
         // line: the state is the only thing that separates the two.
         let Some(recorded) = parse_identity(ZOMBIE_STAT) else {
@@ -318,7 +375,29 @@ mod tests {
         };
         assert_eq!(recorded, (987_654, 4242));
         // A line without the shape describes nothing verifiable: not alive.
-        assert!(!alive_in("no parens here 1 2"));
+        assert!(!alive_from("no parens here 1 2", []));
+    }
+
+    /// Review E3, the pure rule's matrix: `/proc/<pid>/stat` shows the state
+    /// of the thread-group LEADER task alone, so a `Z` line means dead only
+    /// when no task of the process is alive. A leader that `pthread_exit`ed
+    /// while one of its threads runs shows `Z` there yet lives - and may
+    /// hold VRAM - so the task states are what tell it from the zombie.
+    #[test]
+    fn a_zombie_leader_is_alive_only_while_a_task_runs() {
+        // Z leader + one task in `S`: the process lives - its threads run.
+        assert!(alive_from(ZOMBIE_STAT, ['S']), "a live thread keeps the process alive");
+        // Z leader + only `Z` tasks: dead - the single-threaded zombie.
+        assert!(!alive_from(ZOMBIE_STAT, ['Z', 'Z']), "a dead task holds nothing");
+        // Z leader + no tasks: dead - no task keeps the process alive.
+        assert!(!alive_from(ZOMBIE_STAT, []), "no task, no process");
+        // S leader: alive - the leader's own state answers, and the tasks
+        // are not consulted.
+        assert!(alive_from(LIVE_STAT, []), "a running leader is there");
+        assert!(
+            alive_from(LIVE_STAT, ['Z']),
+            "a live leader answers even over a dead task"
+        );
     }
 
     /// Review E1 end to end: [`Member::still_there`] answers `false` for a
@@ -377,5 +456,75 @@ mod tests {
             Ok(_) => {}
             Err(e) => panic!("the zombie reaps: {e}"),
         }
+    }
+
+    /// Review E3, the real process: a helper whose main thread
+    /// `pthread_exit`s while one of its threads sleeps shows `Z` in
+    /// `/proc/<pid>/stat` (`ps` prints `Zl`) yet lives, and
+    /// [`Member::still_there`] must answer `true` for it: the member holds
+    /// VRAM, and a ladder counting it gone leaks it - `rung` would skip it,
+    /// `gone` would count it gone and `Drop` would skip it. Skipped when
+    /// `python3` is not on the box.
+    #[test]
+    fn a_zombie_leader_with_a_live_thread_is_still_there() {
+        // The helper: a thread sleeps while the main thread `pthread_exit`s,
+        // so the process outlives its leader task.
+        let Ok(mut helper) = Command::new("python3")
+            .arg("-c")
+            .arg(
+                "import ctypes, threading, time; \
+                 threading.Thread(target=lambda: time.sleep(60), daemon=True).start(); \
+                 ctypes.CDLL(None).pthread_exit(None)",
+            )
+            .spawn()
+        else {
+            eprintln!("python3 is not on the box: the review E3 helper cannot run");
+            return;
+        };
+        let pid = helper.id();
+        // The main thread exits at once: poll /proc until the leader's stat
+        // line says `Z` while the helper's thread keeps the process alive.
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
+                panic!("the helper has a stat line until it is reaped");
+            };
+            if stat_state(&stat) == Some('Z') {
+                break;
+            }
+            assert!(Instant::now() < until, "the helper's leader task died within 10 s");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // The premise, read the way the fix reads it: a task of the process
+        // is still alive.
+        let task_dir = Path::new("/proc").join(pid.to_string()).join("task");
+        let mut live = 0;
+        if let Ok(tasks) = fs::read_dir(&task_dir) {
+            for task in tasks.flatten() {
+                if let Ok(stat) = fs::read_to_string(task.path().join("stat")) {
+                    if stat_state(&stat) != Some('Z') {
+                        live += 1;
+                    }
+                }
+            }
+        }
+        assert!(live > 0, "the helper's thread is alive, or the premise is gone");
+        let Some((starttime, group)) = identity(pid) else {
+            panic!("the helper has an identity");
+        };
+        let member = Member {
+            pid,
+            starttime,
+            pgid: group,
+        };
+        assert!(
+            member.still_there(),
+            "a Z leader with a live thread still holds VRAM: the ladder must \
+             not count it gone (review E3)"
+        );
+        // The helper is ended by the test: the KILL reaches its threads, and
+        // the wait reaps the process once they are gone.
+        assert!(helper.kill().is_ok(), "the helper is killed");
+        assert!(helper.wait().is_ok(), "the helper is reaped");
     }
 }
