@@ -207,6 +207,15 @@ field, event or bound asks for it before the batch starts. After each batch an i
 runs the whole suite and the invariant checker, and fixes conflicts. From the plan review on, ownership is written
 down in `tools/owners.toml`; the `owners` step of `tools/check.sh` checks it (closing task C6, §8a).
 
+**One PR per item (the user, 2026-12-08).** From phase 1's close on, every handed-over item lands in its own small
+pull request: each lane task, fix round, mutants round and review fix. Phase-sized PRs are not used again. The
+integrator may merge an item's PR once it has (1) an independent Claude agent review and a DeepSeek review (short or
+split by area) with no open HIGH or MEDIUM, (2) a passing `tools/check.sh` gate, and (3) a body that lists its known
+LOW gaps, names any item it depends on, and ends with the Claude Code line. Until the `phase1` -> `main` PR merges
+(after mutants task (a) and the user's own go), item PRs target `phase1`, so each diff shows only its own work, and
+none of them merges. After that they are retargeted to `main` and merged one at a time in dependency order (LC4
+before LC2), rebased or re-gated where `main` has moved. A branch someone has reviewed is never force-pushed.
+
 ### Batch A (foundations, parallel)
 
 | # | Task | Ported tests / acceptance | Single source |
@@ -385,7 +394,8 @@ that replays them (there is no Python reference for it); the API, the Python moc
 9. Local models only (`llamacpp/*`), launched via `ocrun`; briefs carry the mistake-log guards (the prompt's first
    line names the first tool call; one concern per run; no /tmp, no /dev/null; read-only git).
 10. The repository is public on GitHub (§12.5). `main` changes only through a pull request; nothing is pushed
-    without the user's go (the `phase1` -> `main` pull request waits for it).
+    without the user's go (the `phase1` -> `main` pull request waits for it). After phase 1 each item has its own
+    pull request (§6, "One PR per item").
 11. Static checks in CI from the first code commit (`tools/check.sh`, the same locally):
     - dependency direction: `tests/deps.rs` asserts only the allowed crate edges from `cargo metadata` (the router
       never depends on the API; the API never reaches router internals); `cargo deny` for licenses, advisories, sources
