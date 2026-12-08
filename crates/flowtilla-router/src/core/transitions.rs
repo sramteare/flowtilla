@@ -46,6 +46,22 @@ pub fn hold_move_allowed(from: &HoldState, to: &HoldState) -> bool {
     }
 }
 
+/// True where a turn has ended for good (T1: `waiting, granted, failed, left` -
+/// `failed` and `left` are the terminal pair).
+///
+/// It lives beside [`hold_is_terminal`] because the two are the one question
+/// each book's terminal states ask. The queue and the running totals never read
+/// a terminal turn, and the worker pass reads it to reclaim the books: an ended
+/// turn leaves [`Core::turns`](crate::core::state::Core::turns) together with
+/// its tombstone once the tombstone's bound has run out (review A1-1: the
+/// Python keeps a Turn only in the queue and the handler's local variable, so
+/// an ended turn is garbage), and a `Queued` or a `Running` turn is never
+/// removed.
+#[must_use]
+pub fn turn_is_terminal(state: &TurnState) -> bool {
+    matches!(state, TurnState::Failed | TurnState::Left)
+}
+
 /// The op a replica's state carries, or `None` where it carries none.
 ///
 /// Python: adapted: `Service.loading` and the engine flags (`serve/service.py`);
