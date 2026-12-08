@@ -11,7 +11,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use flowtilla_config::placements::GpuMode;
 use flowtilla_router::api::{ModelId, ModelStatus, ModelValue, Reply, RequestRecord, Views, RETRY_AFTER_S};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
 use super::body::{await_reply, confused_reply, err_body, json_response, q, refusal_answer, router_error_response};
 use super::gates::check_auth;
@@ -289,18 +289,68 @@ pub(crate) async fn metrics(State(shared): State<Shared>, req: Request) -> Respo
 /// `v1_status()` merged with the model list, the swap and the start-up
 /// registry's status, and `{"service": "basalt"}` alone while no service is up.
 /// The router half is the two words the Python's dict opens with
-/// (`serve/service.py` 1271: `"service"`, `"model"`); the context, the APIs,
-/// the activity and the last timings are the engine session's figures and stay
-/// with the Basalt adapter (phase 2), and `models` is what `/v1/models`
-/// already answers.
+/// (`serve/service.py` 1271: `"service"`, `"model"`), and when the shown model
+/// has engine facts the engine half joins them in the Python's key order
+/// (`serve/service.py` 1297-1330): the core's state words, `auto_load`,
+/// `engine`, `cache_max_tokens`, `context` and `concurrency`. Without facts
+/// the route answers the two words exactly as before the facts.
+///
+/// Deferred with the reason: `load`, `external_sleep` and `structured_output`
+/// (which needs a constrained-decoding fact) stay phase 2; so do the
+/// `started`/`uptime_s` pair, the scheduler keys, the GPU/RAM telemetry and
+/// the timings (the engine session's and the core scheduler's figures), while
+/// `models` is what `/v1/models` already answers and `swap` and `startup`
+/// stand with their own halves.
 pub(crate) async fn v1_status(State(shared): State<Shared>, req: Request) -> Response {
     if let Some(deny) = check_auth(&shared, req.headers()) {
         return deny;
     }
-    let model = shown_alias(&shared).map_or_else(|| "null".to_string(), |name| q(&name));
+    let Some(model) = shown_model(&shared) else {
+        return json_response(StatusCode::OK, "{\"service\": \"flowtilla\", \"model\": null}");
+    };
+    let alias = alias_of(&shared, model);
+    let Some(facts) = (shared.cfg.engine_facts)(model) else {
+        return json_response(
+            StatusCode::OK,
+            &format!("{{\"service\": \"flowtilla\", \"model\": {}}}", q(&alias)),
+        );
+    };
+    // The state words are the core's, from the standing this file already
+    // reads (one metrics read, no new router command); a read that holds no
+    // row leaves all three false.
+    let standing = match model_standing(&shared, &alias).await {
+        Ok(standing) => standing,
+        Err(answer) => return answer,
+    };
+    let (loaded, loading, asleep) = match standing {
+        Some((ModelValue::Loaded, _)) => (true, false, false),
+        Some((ModelValue::Loading, _)) => (false, true, false),
+        Some((ModelValue::Asleep | ModelValue::Parked, _)) => (false, false, true),
+        Some((ModelValue::Unloaded | ModelValue::Failed, _)) | None => (false, false, false),
+    };
+    let serving = facts.batch.max(1);
+    let body = json!({
+        "service": "flowtilla",
+        "model": alias,
+        "loaded": loaded,
+        "loading": loading,
+        "asleep": asleep,
+        "auto_load": facts.autoload,
+        "engine": facts.version,
+        "cache_max_tokens": facts.n_ctx,
+        "context": {
+            "native": facts.n_ctx,
+            "max_positions": facts.n_ctx,
+            "elastic_kv_ceiling": facts.elastic_kv_ceiling,
+        },
+        "concurrency": {
+            "serving": serving,
+            "requested": serving,
+        },
+    });
     json_response(
         StatusCode::OK,
-        &format!("{{\"service\": \"flowtilla\", \"model\": {model}}}"),
+        &serde_json::to_string(&body).unwrap_or_else(|_| "{}".to_string()),
     )
 }
 
@@ -309,10 +359,11 @@ pub(crate) async fn v1_status(State(shared): State<Shared>, req: Request) -> Res
 /// under way is waited for rather than refused (`svc.wait_load()`, L875) - so a
 /// load that fails answers this route its error instead of a body.
 ///
-/// The props themselves - the sampling defaults, the context, the chat template,
-/// the slots, the modalities - are the engine session's figures and stay with
-/// the Basalt adapter (phase 2); what the router answers is the model's name
-/// and whether its engine is up, both of which are the core's books.
+/// The props themselves, where the model has engine facts, are the Python's
+/// dict in the Python's key order (`serve/handler.py` 945-980) - see
+/// [`props_body`]. Without facts the props are what the router already holds:
+/// the model's name and whether its engine is up, both of which are the
+/// core's books.
 pub(crate) async fn props(State(shared): State<Shared>, req: Request) -> Response {
     if let Some(deny) = check_auth(&shared, req.headers()) {
         return deny;
@@ -332,10 +383,86 @@ pub(crate) async fn props(State(shared): State<Shared>, req: Request) -> Respons
         Ok(sleeping) => sleeping,
         Err(answer) => return answer,
     };
-    json_response(
-        StatusCode::OK,
-        &format!("{{\"model_alias\": {}, \"is_sleeping\": {sleeping}}}", q(&alias)),
-    )
+    let Some(facts) = (shared.cfg.engine_facts)(name) else {
+        return json_response(
+            StatusCode::OK,
+            &format!("{{\"model_alias\": {}, \"is_sleeping\": {sleeping}}}", q(&alias)),
+        );
+    };
+    json_response(StatusCode::OK, &props_body(&facts, &alias, sleeping))
+}
+
+/// The `/props` body of a model whose engine has answered: the Python's dict
+/// in the Python's key order (`serve/handler.py` 945-980), `model_path` and
+/// `build_info` appended only where the engine gives them. The `basalt` block
+/// is Basalt's own (engine-agnostic: other engines get none yet - followup).
+fn props_body(facts: &crate::facts::Facts, alias: &str, sleeping: bool) -> String {
+    let mut body = Map::from_iter([
+        (
+            "default_generation_settings".to_string(),
+            json!({"n_ctx": facts.n_ctx, "params": generation_params(facts)}),
+        ),
+        ("total_slots".to_string(), json!(facts.total_slots)),
+        ("model_alias".to_string(), json!(alias)),
+        ("chat_template".to_string(), json!(facts.chat_template)),
+        (
+            "modalities".to_string(),
+            json!({"vision": facts.vision, "video": facts.video}),
+        ),
+        ("models_autoload".to_string(), json!(facts.autoload)),
+        ("is_sleeping".to_string(), json!(sleeping)),
+        ("chat_template_caps".to_string(), json!(facts.dialect_caps)),
+    ]);
+    if let Some(path) = &facts.model_path {
+        body.insert("model_path".to_string(), json!(path));
+    }
+    if let Some(version) = &facts.version {
+        body.insert("build_info".to_string(), json!(format!("{} {}", facts.engine, version)));
+    }
+    if facts.engine == "basalt" {
+        body.insert("basalt".to_string(), basalt_block(facts));
+    }
+    serde_json::to_string(&Value::Object(body)).unwrap_or_else(|_| "{}".to_string())
+}
+
+/// The `params` of `default_generation_settings` (Python `serve/handler.py`
+/// 962-966): the engine's sampling defaults in their own order, kept only
+/// under the names the Python keeps - renamed the way it renames - and
+/// `n_predict` last.
+fn generation_params(facts: &crate::facts::Facts) -> Value {
+    /// The kept names as `(the engine's, the props')`.
+    const KEPT: [(&str, &str); 9] = [
+        ("temperature", "temperature"),
+        ("top_p", "top_p"),
+        ("top_k", "top_k"),
+        ("min_p", "min_p"),
+        ("seed", "seed"),
+        ("repetition_penalty", "repeat_penalty"),
+        ("presence_penalty", "presence_penalty"),
+        ("frequency_penalty", "frequency_penalty"),
+        ("penalty_last_n", "repeat_last_n"),
+    ];
+    let mut params = Map::new();
+    for (name, value) in &facts.sampling_defaults {
+        if let Some(&(_from, into)) = KEPT.iter().find(|(from, _)| *from == name.as_str()) {
+            params.insert(into.to_string(), value.clone());
+        }
+    }
+    params.insert("n_predict".to_string(), json!(-1));
+    Value::Object(params)
+}
+
+/// The `basalt` block: Basalt's version and the Python's fixed capability
+/// list (`serve/handler.py` 971-980) with `video` on top when video is on.
+fn basalt_block(facts: &crate::facts::Facts) -> Value {
+    let mut capabilities = vec![json!("answer_now"), json!("logprobs"), json!("documents")];
+    if facts.video {
+        capabilities.push(json!("video"));
+    }
+    json!({
+        "version": facts.version.clone(),
+        "capabilities": capabilities,
+    })
 }
 
 /// How often the load wait looks at the core again. The Python blocks on
