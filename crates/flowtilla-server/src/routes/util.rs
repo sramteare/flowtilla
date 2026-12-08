@@ -17,15 +17,18 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use flowtilla_api::affinity::{pool_prefix, session_digest, session_key};
-use flowtilla_api::openai::request::{completions_request, py_repr, truthy, unknown_model_body, ChatDefaults};
+use flowtilla_api::openai::request::{
+    completions_request, py_repr, template_request, truthy, unknown_model_body, ChatDefaults,
+};
 use flowtilla_api::openai::response::{openai_finish, Collected};
 use flowtilla_engine::generate::{Delta, FinishReason, Usage};
-use flowtilla_router::api::TurnId;
+use flowtilla_router::api::{ModelId, TurnId};
 use serde_json::{json, Map, Value};
 
 use super::body::{self, err_body, json_response, q};
 use super::turn::{self, Ask, Format, Meta};
 use super::{await_generation_name, gates, shown_model, Shared};
+use crate::model_text::ModelText;
 use crate::security;
 
 /// Python: `basalt-live-main @ 0db0a4faa, serve/handler.py:58-69`
@@ -247,32 +250,7 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, CompletionsFormat,
     // Truthiness, not a strict bool, as the chat route reads it
     // (`serve/handler.py:1411, 1427` `bool(req.get("stream"))`).
     let streamed = fields.get("stream").is_some_and(truthy);
-    let model = match fields.get("model") {
-        // `raw_model_optional` with `requested is None` - absent or JSON null -
-        // takes `router.shown()` (`serve/handler.py:801-805`), and with nothing
-        // shown `_unknown_model(None)` says "model is required".
-        None | Some(Value::Null) => {
-            let Some(model) = shown_model(shared) else {
-                return Err(json_response(StatusCode::NOT_FOUND, &unknown_model_body(None)));
-            };
-            model
-        }
-        // `service_for(name)` with the single-model fallback for a non-blank
-        // unknown name (805-807), which is `await_generation_name`; its own 404
-        // becomes `_unknown_model(name)`, and a 503 goes out as it is.
-        Some(Value::String(name)) => await_generation_name(shared, name)
-            .await
-            .map_err(|answer| unknown_model(Some(name), answer))?,
-        // A name that is neither a string nor null resolves to nothing, and the
-        // fallback is `isinstance(requested, str)` only (806), so the 404 names
-        // it the way Python's f-string puts it (`serve/handler.py:1066`).
-        Some(other) => {
-            return Err(json_response(
-                StatusCode::NOT_FOUND,
-                &unknown_model_body(Some(&py_repr(other))),
-            ))
-        }
-    };
+    let model = raw_optional_model(shared, &fields).await?;
     // The session affinity key, read exactly as the chat route reads it: the
     // key rides the engine request, the join weighs itself on its digest.
     let session_key = session_key(
@@ -464,5 +442,155 @@ impl Format for CompletionsFormat {
             format!("{}{full}{}", self.prompt, self.suffix)
         };
         collected_body(meta, &text, collected.finish, &collected.usage)
+    }
+}
+
+// llama.cpp's text routes: POST /tokenize, /detokenize and /apply-template,
+// each over the resolved model's [`ModelText`] port.
+
+/// The model a `raw_model_optional` route names (`serve/handler.py:798-801`,
+/// whose list holds `/tokenize`, `/detokenize` and `/apply-template` beside
+/// `/v1/completions`): the same rule the completions route runs, shared and not
+/// copied.
+async fn raw_optional_model(shared: &Shared, fields: &Map<String, Value>) -> Result<ModelId, Response> {
+    match fields.get("model") {
+        // `raw_model_optional` with `requested is None` - absent or JSON null -
+        // takes `router.shown()` (`serve/handler.py:801-805`), and with nothing
+        // shown `_unknown_model(None)` says "model is required".
+        None | Some(Value::Null) => {
+            let Some(model) = shown_model(shared) else {
+                return Err(json_response(StatusCode::NOT_FOUND, &unknown_model_body(None)));
+            };
+            Ok(model)
+        }
+        // `service_for(name)` with the single-model fallback for a non-blank
+        // unknown name (805-807), which is `await_generation_name`; its own 404
+        // becomes `_unknown_model(name)`, and a 503 goes out as it is.
+        Some(Value::String(name)) => await_generation_name(shared, name)
+            .await
+            .map_err(|answer| unknown_model(Some(name), answer)),
+        // A name that is neither a string nor null resolves to nothing, and the
+        // fallback is `isinstance(requested, str)` only (806), so the 404 names
+        // it the way Python's f-string puts it (`serve/handler.py:1066`).
+        Some(other) => Err(json_response(
+            StatusCode::NOT_FOUND,
+            &unknown_model_body(Some(&py_repr(other))),
+        )),
+    }
+}
+
+/// The 503 of a model whose tokenizer is not loaded here. `crate::model_text`
+/// is LC5's, filled from flowtilla-models; a model it has no port for answers
+/// the three text routes with this (the integrator's decision), and this is the
+/// ONE writer of it.
+fn port_not_loaded() -> Response {
+    json_response(
+        StatusCode::SERVICE_UNAVAILABLE,
+        &err_body("server_error", "the model's tokenizer is not loaded here"),
+    )
+}
+
+/// What the three text routes share before their own field is read: the gates
+/// ([`gates::api_gates`] runs the foreign-page check for `/tokenize` and
+/// `/detokenize`, as `serve/handler.py:620-627` does, and not for
+/// `/apply-template`), the JSON body, the [`raw_optional_model`] resolution and
+/// the model's [`ModelText`] port - the last being [`port_not_loaded`] when the
+/// model has none. `Err` is the answer to send instead.
+///
+/// The order is Python's `do_POST` (795-812): the model resolves before the
+/// route reads its body field, so a bad model outranks the `content` / `tokens`
+/// / `messages` 400 the route itself raises (863-867).
+async fn text_front(shared: &Shared, req: Request) -> Result<(Arc<dyn ModelText>, Map<String, Value>), Response> {
+    let path = req.uri().path().to_string();
+    let (parts, body) = req.into_parts();
+    gates::api_gates(shared, &path, &parts.headers)?;
+    let req = Request::from_parts(parts, body);
+    let fields = turn::json_chat_body(req, shared.cfg.max_payload).await?;
+    let model = raw_optional_model(shared, &fields).await?;
+    let port = shared.cfg.model_text.get(&model).cloned().ok_or_else(port_not_loaded)?;
+    Ok((port, fields))
+}
+
+/// The 400 `invalid_request_error` of `serve/handler.py:863-867` (`except
+/// ValueError`), which every refusal of the three text routes rides.
+fn text_error(message: &str) -> Response {
+    json_response(StatusCode::BAD_REQUEST, &err_body("invalid_request_error", message))
+}
+
+/// Python: `serve/handler.py:1555-1562` `_tokenize` - the model's token ids for
+/// `content`, special-token text read as its token unless `parse_special` is
+/// false. `content` is checked first (`1558-1559`), then `parse_special`
+/// (1560-1561), and the answer is `{"tokens": [...]}` (1562).
+pub(crate) async fn tokenize(State(shared): State<Shared>, req: Request) -> Response {
+    let (port, fields) = match text_front(&shared, req).await {
+        Ok(front) => front,
+        Err(answer) => return answer,
+    };
+    let Some(content) = fields.get("content").and_then(Value::as_str) else {
+        return text_error("content: a string");
+    };
+    // `req.get("parse_special", True)`: absent is `true`; present and not a
+    // bool - JSON null included, which Python reads as `None` - is the 400.
+    let parse_special = match fields.get("parse_special") {
+        None => true,
+        Some(Value::Bool(value)) => *value,
+        Some(_) => return text_error("parse_special: true or false"),
+    };
+    let tokens = port.tokenize(content, parse_special);
+    json_response(StatusCode::OK, &json!({"tokens": tokens}).to_string())
+}
+
+/// Python: `serve/handler.py:1564-1572` `_detokenize` - the text of `tokens`, a
+/// list of the model's token ids. A figure that is not such a list is the
+/// first `ValueError` (1567); an id the model has no token for - Python's
+/// `decode` raising, or one past what the port can hold - is the second
+/// (1570-1572). The answer is `{"content": ...}` (1572).
+pub(crate) async fn detokenize(State(shared): State<Shared>, req: Request) -> Response {
+    let (port, fields) = match text_front(&shared, req).await {
+        Ok(front) => front,
+        Err(answer) => return answer,
+    };
+    // Python's `isinstance(t, int) and not isinstance(t, bool) and t >= 0`:
+    // `Value::as_u64` is exactly the whole non-negative numbers (a bool is not a
+    // number, and a float or a negative has no `u64`), so a bool, a float, a
+    // negative or a non-number is the list's own 400 - while a whole id over
+    // `u32::MAX`, still a Python `int >= 0`, is the vocabulary 400.
+    let Some(items) = fields.get("tokens").and_then(Value::as_array) else {
+        return text_error("tokens: a list of token ids");
+    };
+    let mut ids: Vec<u32> = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(id) = item.as_u64() else {
+            return text_error("tokens: a list of token ids");
+        };
+        match u32::try_from(id) {
+            Ok(id) => ids.push(id),
+            Err(_) => return text_error("tokens: an id outside the model's vocabulary"),
+        }
+    }
+    match port.detokenize(&ids) {
+        Ok(text) => json_response(StatusCode::OK, &json!({"content": text}).to_string()),
+        Err(_) => text_error("tokens: an id outside the model's vocabulary"),
+    }
+}
+
+/// Python: `serve/handler.py:1574-1581` `_apply_template` - the chat template
+/// rendered for `messages` (and optional `tools`, `reasoning_effort`, ...)
+/// without generating or taking a slot. `template_request` is
+/// `openai_to_messages` + `forced_call` + `thinking_kwargs` (1579-1580) and the
+/// port's `render` is `svc.render_text` (1581); either refusal is the
+/// `invalid_request_error` 400 of 863-867, and the answer is `{"prompt": ...}`.
+pub(crate) async fn apply_template(State(shared): State<Shared>, req: Request) -> Response {
+    let (port, fields) = match text_front(&shared, req).await {
+        Ok(front) => front,
+        Err(answer) => return answer,
+    };
+    let (messages, tools, reasoning) = match template_request(&fields, &ChatDefaults::default()) {
+        Ok(request) => request,
+        Err(message) => return text_error(&message),
+    };
+    match port.render(&messages, &tools, &reasoning) {
+        Ok(prompt) => json_response(StatusCode::OK, &json!({"prompt": prompt}).to_string()),
+        Err(message) => text_error(&message),
     }
 }
