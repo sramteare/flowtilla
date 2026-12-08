@@ -26,9 +26,16 @@
 //!   leader is reaped its workers reparent and the ppid link is lost, so a
 //!   tree read afterwards misses exactly the workers the ladder exists to
 //!   end ([`tree::read_members`]);
-//! - the leader's exit is not the answer: the group and the tree get the
-//!   rest of the rung's bound, and only when both are empty does the ladder
-//!   answer [`StopOutcome::Exited`] or [`StopOutcome::Killed`];
+//! - the TERM grace belongs to the leader, not to its workers: when the
+//!   leader exits, [`Supervised::reap`](crate::process::spawn::Supervised::reap)
+//!   ends its process group at once, because a worker outliving its leader is
+//!   an orphan holding VRAM (`vLLM`/`SGLang` normally end their workers
+//!   before the leader exits, so that `KILL` mostly finds an empty group);
+//!   what no group signal reaches - a worker that left the group (`setsid`) -
+//!   is reached through the verified snapshot and gets the rest of the rung's
+//!   bound, and only when the snapshot is empty does the ladder answer
+//!   [`StopOutcome::Exited`] or [`StopOutcome::Killed`] (`Killed` also when
+//!   the leader's exit found its group still occupied);
 //! - the KILL rung signals the group **and** every tree member, because a
 //!   worker that called `setsid` left the group and a group signal cannot
 //!   reach it;
@@ -140,9 +147,12 @@ pub enum StopOutcome {
 ///
 /// The answer describes the leader, the replica the router tracks: `Exited`
 /// when it ended on QUIT, TERM or before the ladder started, `Killed` when
-/// only KILL ended it. A forked worker that outlived the leader is ended by
-/// the same ladder and is gone before the ladder answers (review B1); the
-/// worker's own status is not the replica's.
+/// only KILL ended it - or when the leader's exit found its process group
+/// still occupied and [`Supervised::reap`](crate::process::spawn::Supervised::reap)
+/// ended the group with it ([`Supervised::group_killed_on_exit`]). A forked
+/// worker that outlived the leader is ended by the same ladder and is gone
+/// before the ladder answers (review B1); the worker's own status is not the
+/// replica's.
 ///
 /// This blocks the calling thread for up to `bounds.quit + bounds.term +
 /// bounds.kill`. An async caller runs it through [`stop_async`].
@@ -172,18 +182,24 @@ pub fn stop(child: &mut Supervised, bounds: &StopBounds) -> io::Result<StopOutco
         }
     }
 
-    // TERM to the group: the forked workers end with the engine. The rung
-    // runs while the engine is not gone, so a leader that ended on QUIT
-    // still leaves its workers a TERM of their own (review B1).
+    // TERM to the group: the TERM grace belongs to the leader. A leader
+    // that ended on QUIT no longer leaves its workers a TERM of their own:
+    // the reap that found the leader's exit ended the group at once
+    // (workers outliving their leader are orphans and hold VRAM). What can
+    // still be waiting here is a worker that left the group, reached as a
+    // verified snapshot member (review B1).
     if !gone(leader.is_some(), &members) {
         refused.extend(child.rung(Signal::TERM));
         let until = deadline(Instant::now(), bounds.term);
         if leader.is_none() {
             leader = child.wait_bounded(bounds.term)?;
         }
-        // The leader's death is not the engine's: a worker stuck in CUDA
-        // teardown ignores TERM, and it gets the rest of the rung's bound
-        // before the KILL (review B1).
+        // What may still be waiting is a worker outside the group: a worker
+        // stuck in CUDA teardown ignores TERM, and it gets the rest of the
+        // rung's bound before the KILL (review B1). Workers inside the group
+        // are gone with the leader's exit, and `vLLM`/`SGLang` normally end
+        // their workers before the leader exits, so that KILL mostly finds
+        // an empty group.
         wait_gone(leader.is_some(), &members, until);
     }
 
@@ -211,7 +227,9 @@ pub fn stop(child: &mut Supervised, bounds: &StopBounds) -> io::Result<StopOutco
     if leader.is_none() {
         leader = child.reap()?;
     }
-    Ok(outcome(leader, by_kill))
+    // The exit `KILL` of `reap` reaching the group is a KILL the leader did
+    // not survive either: the ladder answers Killed (decision A).
+    Ok(outcome(leader, by_kill || child.group_killed_on_exit()))
 }
 
 /// The stop ladder for an async caller (review B8).
