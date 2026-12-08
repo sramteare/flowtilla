@@ -72,11 +72,12 @@
 [layers]
 # The `routes` root owns the `Shared` handle, `ServerConfig`, the `app` router
 # builder and the model-name helpers every handler reads. Its table edges are to
-# `security`, where `ServerConfig::default` computes the start-up Host names, and
-# to `model_text`, whose port trait `ServerConfig` holds per model (both helper ->
-# helper / leaf). Its handlers are `super`-children that reach it back via
-# the up-navigation rule, not listed here, so it reaches no handler.
-routes = ["security", "model_text"]
+# `security`, where `ServerConfig::default` computes the start-up Host names, to
+# `model_text`, whose port trait `ServerConfig` holds per model, and to `facts`,
+# whose `EngineFacts` closure `ServerConfig` holds (all helper -> helper / leaf).
+# Its handlers are `super`-children that reach it back via the up-navigation
+# rule, not listed here, so it reaches no handler.
+routes = ["security", "model_text", "facts"]
 
 # `body` is the shared response builder (JSON/text/error bodies, the status and
 # retry-after map onto HTTP). Its only intra-crate edge is up to the `routes`
@@ -94,7 +95,7 @@ routes = ["security", "model_text"]
 "routes::cards" = ["routes::body", "routes::gates"]
 "routes::chat" = ["routes::body", "routes::gates", "routes::turn"]
 "routes::control" = ["routes::body", "routes::gates"]
-"routes::status" = ["routes::body", "routes::gates"]
+"routes::status" = ["routes::body", "routes::gates", "facts"]
 "routes::util" = [
   "routes::body",
   "routes::gates",
@@ -124,6 +125,10 @@ routes = ["security", "model_text"]
 # `model_text` is the per-model tokenizer/chat-template port the three text
 # routes read: a leaf like `security` - the port trait, reaching no other module.
 model_text = []
+
+# `facts` is one model's engine facts (`Facts`, the `EngineFacts` closure the
+# status routes read): a leaf like `model_text` - plain data, reaching no module.
+facts = []
 
 # `security` is the Host/Origin/api-key name sets - a leaf over this table. It
 # reaches no other server module; helpers reach it, it reaches nothing.

@@ -118,11 +118,17 @@ pub struct ServerConfig {
     /// `/apply-template` read. Empty by default - LC5 fills it from
     /// flowtilla-models; a model with none answers those routes 503.
     pub model_text: std::collections::BTreeMap<ModelId, Arc<dyn crate::model_text::ModelText>>,
+    /// Each model's engine facts ([`crate::facts::Facts`]): what `/props` and
+    /// `/v1/status` add beyond the core's books. `None` for a model is "no
+    /// facts" and both routes answer as without them; the default answers `None`
+    /// for every model - LC5 fills it, as it fills `slot_rows`.
+    pub engine_facts: crate::facts::EngineFacts,
 }
 
 impl Default for ServerConfig {
     fn default() -> Self {
         let empty_rows: SlotRows = Arc::new(|_replica| Vec::new());
+        let no_facts: crate::facts::EngineFacts = Arc::new(|_model| None);
         Self {
             models: Vec::new(),
             api_key: String::new(),
@@ -141,6 +147,7 @@ impl Default for ServerConfig {
             slot_rows: empty_rows,
             gbnf_grammar: false,
             model_text: std::collections::BTreeMap::new(),
+            engine_facts: no_facts,
         }
     }
 }
