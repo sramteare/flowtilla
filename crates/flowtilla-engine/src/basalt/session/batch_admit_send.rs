@@ -229,8 +229,7 @@ impl BatchCore {
             }
         }
         self.ctl = None;
-        board.release_control(); // P1704
-        self.holding = false; // P1705
+        self.release_lines(board); // P1704-P1705
         self.state = BatchState::RoomWait { beat: now, poll: now }; // P1706-1711
         if self.events.left {
             self.generator_exit(now, board, out); // the entry rule of finding 1
