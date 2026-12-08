@@ -24,7 +24,9 @@ use std::time::Duration;
 use tokio::sync::watch;
 
 use crate::backend::{Backend, Exit, Generation, LaunchSpec, ParkCheck, ParkOutcome, Ready, SpawnReport};
+use crate::basalt::backend::session_task::SessionHandle;
 use crate::capabilities::Capabilities;
+use crate::generate::{GenRequest, GenStream, Lease};
 use crate::outcome::{EngineError, EngineResult};
 use crate::process::stop::StopBounds;
 
@@ -67,6 +69,13 @@ pub struct BasaltBackend {
     pub(super) launch: watch::Sender<Option<Launch>>,
     /// The engine's `VIDEO ` line (process.py:380, kept since READY).
     pub(super) video: watch::Sender<Option<String>>,
+    /// The session task of the live process, once the wiring started one (R3):
+    /// [`attach_session`](super::session_task::BasaltBackend::attach_session)
+    /// publishes it and [`Backend::generate`](crate::backend::Backend::generate)
+    /// reads it. A handle of a generation that is no longer running is invisible
+    /// to the request path - the running generation is asked first - so an end
+    /// needs no clear (and a restart's task replaces it).
+    pub(super) session: watch::Sender<Option<SessionHandle>>,
     /// The highest generation [`Backend::exited`] already returned, 0 when
     /// none: a watcher armed before a restart waits for the NEW process.
     last_reported: AtomicU64,
@@ -85,6 +94,8 @@ pub struct BasaltBackend {
     _launch_seen: watch::Receiver<Option<Launch>>,
     /// See [`Self::_run_seen`].
     _video_seen: watch::Receiver<Option<String>>,
+    /// See [`Self::_run_seen`].
+    _session_seen: watch::Receiver<Option<SessionHandle>>,
 }
 
 impl BasaltBackend {
@@ -104,6 +115,7 @@ impl BasaltBackend {
         let (stop, keep_stop) = watch::channel(None);
         let (launch, keep_launch) = watch::channel(None);
         let (video, keep_video) = watch::channel(None);
+        let (session, keep_session) = watch::channel(None);
         let (inbox, lines_tx) = lines::inbox_channel();
         (
             Self {
@@ -118,6 +130,7 @@ impl BasaltBackend {
                 stop,
                 launch,
                 video,
+                session,
                 last_reported: AtomicU64::new(0),
                 last_generation: AtomicU64::new(0),
                 lines_tx,
@@ -126,6 +139,7 @@ impl BasaltBackend {
                 _stop_seen: keep_stop,
                 _launch_seen: keep_launch,
                 _video_seen: keep_video,
+                _session_seen: keep_session,
             },
             inbox,
         )
@@ -160,7 +174,7 @@ impl BasaltBackend {
 
     /// The command sender of the live owner thread, when a child runs or a
     /// start claimed this backend.
-    fn commands(&self) -> Option<Sender<Command>> {
+    pub(super) fn commands(&self) -> Option<Sender<Command>> {
         match self.state() {
             RunState::Running { .. } | RunState::Starting { .. } => self.ctl.borrow().clone(),
             RunState::Down | RunState::Exited { .. } => None,
@@ -305,6 +319,15 @@ impl Backend for BasaltBackend {
     /// ONCE. The one unbounded wait by design.
     fn exited(&self) -> impl Future<Output = Exit> + Send {
         self.exited_engine()
+    }
+
+    /// R3a (generate): the request path. The lease is checked here, as the trait
+    /// asks - a lease of a generation this engine has left or has not reached, or
+    /// one naming another replica, is refused before the engine is touched - and a
+    /// request of the running generation goes to the session task of the live
+    /// process. Dropping the returned stream cancels: R3b.
+    fn generate(&self, lease: Lease, request: GenRequest) -> impl Future<Output = EngineResult<GenStream>> + Send {
+        std::future::ready(self.generate_engine(lease, request))
     }
 
     /// The engine's static face for R1: it can always be unloaded (the

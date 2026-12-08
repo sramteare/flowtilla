@@ -61,13 +61,15 @@ pub(crate) enum Command {
         /// Where the outcome goes: `Err` only when the ladder itself failed.
         reply: oneshot::Sender<Result<StopOutcome, String>>,
     },
-    /// One line to the engine's stdin, the sole writer being this thread
-    /// (R1 sends `STATS`; R3's stdin commands follow the same door). The
-    /// answer is whether the write happened - a closed stdin is not an
-    /// error (Python's `except OSError: pass`, process.py:490-491).
+    /// One write to the engine's stdin, the sole writer being this thread
+    /// (R1 sends `STATS`; R3's stdin commands follow the same door). Raw
+    /// bytes because a `GENT`/`PROMPT` body is bytes and carries no trailing
+    /// newline of its own (process.py:1877-1878). The answer is whether the
+    /// write happened - a closed stdin is not an error (Python's `except
+    /// OSError: pass`, process.py:490-491).
     WriteLine {
-        /// The line to write, newline included.
-        text: String,
+        /// The bytes to write, header newline included when there is a header.
+        bytes: Vec<u8>,
         /// Where the wrote-or-not answer goes.
         reply: oneshot::Sender<bool>,
     },
@@ -165,10 +167,10 @@ impl Owner {
                         return;
                     }
                 }
-                Ok(Command::WriteLine { text, reply: answer }) => {
+                Ok(Command::WriteLine { bytes, reply: answer }) => {
                     let written = child
                         .stdin_mut()
-                        .is_some_and(|stdin| stdin.write_all(text.as_bytes()).and_then(|()| stdin.flush()).is_ok());
+                        .is_some_and(|stdin| stdin.write_all(&bytes).and_then(|()| stdin.flush()).is_ok());
                     let _ = answer.send(written);
                 }
                 Err(RecvTimeoutError::Timeout) => {
@@ -265,10 +267,18 @@ pub(crate) async fn request_stop(tx: &Sender<Command>, stop_bounds: StopBounds) 
 /// owner gone, answer lost): like the Python's STATS write, a failure here
 /// is not an error, only an answer (process.py:485-491).
 pub(crate) async fn request_write(tx: &Sender<Command>, text: &str) -> bool {
+    request_write_bytes(tx, text.as_bytes()).await
+}
+
+/// [`request_write`] for a command whose body is bytes: the header line with
+/// its `\n` and the raw prompt bytes behind it, exactly as
+/// [`Command::to_parts`](crate::basalt::wire::Command::to_parts) renders them
+/// (process.py:1877-1878, 2026-2027).
+pub(crate) async fn request_write_bytes(tx: &Sender<Command>, bytes: &[u8]) -> bool {
     let (reply, answered) = oneshot::channel();
     if tx
         .send(Command::WriteLine {
-            text: text.to_string(),
+            bytes: bytes.to_vec(),
             reply,
         })
         .is_err()

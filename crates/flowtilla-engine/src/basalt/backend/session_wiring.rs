@@ -1,0 +1,100 @@
+//! What [`BasaltBackend`] does with a request (brief `logs/briefs/la4-r3a-session-task.md` item 3,
+//! the 400-line rule split): [`Backend::generate`]'s lease rules and the two ways the wiring hands
+//! a process to its session task. The task itself is [`session_run`](super::session_run), its seam
+//! is [`session_task`](super::session_task).
+//!
+//! [`BasaltBackend`]: super::life::BasaltBackend
+
+use crate::backend::Ready;
+use crate::generate::{channel, GenRequest, GenStream, Lease};
+use crate::outcome::{EngineError, EngineResult};
+
+use super::life::BasaltBackend;
+use super::lines::Lines;
+use super::session_run::SessionTask;
+use super::session_task::{SessionHandle, SessionRequest, SinkMaker, NOT_SENT};
+use super::state::RunState;
+
+impl BasaltBackend {
+    /// The body of [`Backend::generate`] (R3a): the lease rules the trait asks the engine itself
+    /// to check - a lease of a generation this engine has left or has not reached, or one naming
+    /// another replica, is refused before the engine is touched - and then the request goes to the
+    /// session task of the live process. Nothing is awaited: the submit is a channel hand-over.
+    ///
+    /// [`Backend::generate`]: crate::backend::Backend::generate
+    pub(super) fn generate_engine(&self, lease: Lease, request: GenRequest) -> EngineResult<GenStream> {
+        let running = match self.state() {
+            RunState::Running { generation, .. } => generation.0,
+            RunState::Down | RunState::Starting { .. } | RunState::Exited { .. } => {
+                return Err(EngineError::Died {
+                    note: NOT_SENT.to_string(),
+                })
+            }
+        };
+        if lease.generation != running {
+            let left = if lease.generation < running {
+                "has left"
+            } else {
+                "has not reached yet"
+            };
+            return Err(EngineError::Died {
+                note: format!(
+                    "the request's lease names generation {}, which this engine {left}: it runs {running}",
+                    lease.generation
+                ),
+            });
+        }
+        // The borrow is gone at the end of this statement: no watch borrow may reach the submit.
+        let Some(handle) = self.session.borrow().clone() else {
+            return Err(EngineError::Died {
+                note: NOT_SENT.to_string(),
+            });
+        };
+        if handle.generation() != running {
+            return Err(EngineError::Died {
+                note: format!("no session task owns generation {running} of this engine any more"),
+            });
+        }
+        if handle.replica() != lease.replica {
+            return Err(EngineError::Died {
+                note: format!(
+                    "the request's lease names replica {}, which this backend is not: it serves replica {}",
+                    lease.replica,
+                    handle.replica()
+                ),
+            });
+        }
+        // A `Prompt::Messages` is refused once the request is in: the refusal is the request's,
+        // not the launch's, and it goes back on the request's own stream.
+        let (stream, producer) = channel();
+        handle.submit(SessionRequest { request, producer })?;
+        Ok(stream)
+    }
+
+    /// The wiring's way in (R3a): the session task of the process whose [`Lines`] the
+    /// [`LinesInbox`](super::lines::LinesInbox) handed over, started on this backend's stdin door
+    /// and attached with [`BasaltBackend::attach_session`]. `None` when no process runs - the
+    /// [`Lines`] of a process that is not the live one have no task to own them.
+    ///
+    /// `sinks` is the integrator's decision 4: one sink per request, the detokenizer, parser and
+    /// shaper behind it.
+    #[must_use]
+    pub fn spawn_session(&self, lines: Lines, ready: &Ready, replica: u64, sinks: SinkMaker) -> Option<SessionHandle> {
+        let generation = match self.state() {
+            RunState::Running { generation, .. } => generation.0,
+            RunState::Down | RunState::Starting { .. } | RunState::Exited { .. } => return None,
+        };
+        let door = self.commands()?;
+        let handle = SessionTask::spawn(lines, ready, door, replica, generation, sinks);
+        self.attach_session(handle.clone());
+        Some(handle)
+    }
+
+    /// The wiring's hook (R3): a session task started elsewhere, published as the task of this
+    /// backend's live process. A task of a generation that is no longer running is invisible to the
+    /// request path: [`Backend::generate`](crate::backend::Backend::generate) compares the task's
+    /// generation with the live one.
+    pub fn attach_session(&self, handle: SessionHandle) {
+        self.session.send(Some(handle)).ok();
+    }
+}
