@@ -122,3 +122,4 @@ rv-lb3,qwen4-35b-a3b,high,fix,~300,6,~35,y,0,0,0,0,0,0,n,"DeepSeek LB3 1,3,4 fix
 rv-lc3,qwen4-35b-a3b,high,fix,~600,7,~45,y,0,0,0,0,0,0,n,"DeepSeek LC3-1..4 + S1 fixed with plants, no expected value changed; 6 well-reasoned observations"
 la5-p3,qwen3.8+qwen4,high,port,~7500,926,~400,n,0,0,2,7,1,0,n,"lane-a: parser+dialect, corpus 984 sessions from Python, squash-merged 0f9e8a3"
 rv-c2b,qwen4-35b-a3b,high,fix,~500,6,~35,y,0,0,0,0,0,0,n,"DeepSeek S2-S4 fixed with plants; found the grant_stream twin gap"
+rv-c2c,qwen4-35b-a3b,high,fix,~300,4,~25,y,0,0,0,0,1,0,n,"R5/R2/R1 r1; R3 correctly stopped at its own earlier pinned test, r2 rewrote it on approval"
