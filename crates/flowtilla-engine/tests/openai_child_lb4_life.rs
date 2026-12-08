@@ -163,13 +163,20 @@ impl Drop for KillGuard {
 }
 
 /// The `sh -c` body of a child that records its forked member: the shell
-/// forks a `sleep`, writes the member's pid to `member_pid`, then waits on
-/// it — the shape of an engine that forks a worker a moment after it starts.
-/// A non-interactive `sh` has no job control, so the `sleep` is NOT put into
-/// a group of its own: it SHARES the leader's process group, which is what
-/// makes the leader's exit KILL able to reach it.
-fn member_argv(member_pid: &Path) -> String {
-    format!("sleep 600 & echo $! > {}; wait", member_pid.display())
+/// waits for the test's release file to appear, THEN forks a `sleep`, writes
+/// the member's pid to `member_pid`, then waits on it — the shape of an
+/// engine that forks a worker a moment after it starts, with the fork gated
+/// on the test (the release file appears only after `start` returned, so the
+/// member can never land in the spawn's tree read). A non-interactive `sh`
+/// has no job control, so the `sleep` is NOT put into a group of its own: it
+/// SHARES the leader's process group, which is what makes the leader's exit
+/// KILL able to reach it.
+fn member_argv(member_pid: &Path, release: &Path) -> String {
+    format!(
+        "until [ -f {} ]; do sleep 0.02; done; sleep 600 & echo $! > {}; wait",
+        release.display(),
+        member_pid.display()
+    )
 }
 
 /// The member pid file `sh` writes a moment after the fork: wait (bounded
@@ -480,7 +487,8 @@ async fn exited_resolves_when_the_child_is_killed_from_outside() {
     let fake = start(ready());
     let dir = scratch("killed_outside");
     let member = dir.join("member.pid");
-    let cmd = member_argv(&member);
+    let release = dir.join("release.pid");
+    let cmd = member_argv(&member, &release);
     let backend = OpenAiChildBackend::new(profile("lb4", &["sh", "-c", &cmd], false), dir.clone(), "replica")
         .with_bounds(bounds(
             Duration::from_secs(5),
@@ -493,6 +501,7 @@ async fn exited_resolves_when_the_child_is_killed_from_outside() {
     let spawned = seen.try_recv().expect("the spawn was reported");
     let pid = spawned.pids[0];
     let _guard = KillGuard::new(pid);
+    std::fs::write(&release, b"").expect("the member fork is released");
     let member_pid = wait_member(&member).await;
     let _member_guard = KillGuard::new(member_pid);
     // The spawn report is the only pid snapshot the test can read: the member
@@ -1014,9 +1023,16 @@ async fn exited_reports_each_end_once_and_ignores_the_previous_process() {
     // One member pid file PER GENERATION: the leader writes it under its own
     // pid (`$$` differs between generation 1 and generation 2), so the read
     // after generation 2's kill can never look at a file that still holds
-    // generation 1's member.
+    // generation 1's member. The fork gate is per generation too: the shell
+    // waits for `release.<its own pid>`, which each test writes only after
+    // that generation's `start` returned.
     let member_of = |pid: u32| dir.join(format!("member.{pid}.pid"));
-    let cmd = format!("sleep 600 & echo $! > {}/member.$$.pid; wait", dir.display());
+    let release_of = |pid: u32| dir.join(format!("release.{pid}.pid"));
+    let cmd = format!(
+        "until [ -f {}/release.$$.pid ]; do sleep 0.02; done; sleep 600 & echo $! > {}/member.$$.pid; wait",
+        dir.display(),
+        dir.display()
+    );
     let backend = Arc::new(
         OpenAiChildBackend::new(profile("lb4", &["sh", "-c", &cmd], false), dir.clone(), "replica").with_bounds(
             bounds(
@@ -1032,6 +1048,7 @@ async fn exited_reports_each_end_once_and_ignores_the_previous_process() {
     let spawned1 = seen.try_recv().expect("the first spawn was reported");
     let pid1 = spawned1.pids[0];
     let _guard1 = KillGuard::new(pid1);
+    std::fs::write(release_of(pid1), b"").expect("generation 1's member fork is released");
     let member1 = wait_member(&member_of(pid1)).await;
     let _member_guard1 = KillGuard::new(member1);
     // Generation 1: the spawn report is the only pid snapshot the test can read
@@ -1062,6 +1079,7 @@ async fn exited_reports_each_end_once_and_ignores_the_previous_process() {
     let spawned2 = seen.try_recv().expect("the second spawn was reported");
     let pid2 = spawned2.pids[0];
     let _guard2 = KillGuard::new(pid2);
+    std::fs::write(release_of(pid2), b"").expect("generation 2's member fork is released");
     assert_ne!(pid2, pid1, "generation 2 is a new process");
     let member2 = wait_member(&member_of(pid2)).await;
     let _member_guard2 = KillGuard::new(member2);

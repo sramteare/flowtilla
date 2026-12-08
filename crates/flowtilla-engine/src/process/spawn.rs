@@ -52,6 +52,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use rustix::fd::OwnedFd;
+use rustix::io::Errno;
 use rustix::process::{waitid, Pid, Signal, WaitId, WaitIdOptions};
 
 use crate::process::tree;
@@ -510,9 +511,11 @@ impl Supervised {
         self.stdin.as_mut()
     }
 
-    /// The pid tree as last seen while the leader was alive: the members the
-    /// stop ladder and [`Drop`](Supervised::drop) signal, each verified by
-    /// its start time before a signal goes to it (review R3).
+    /// The pid tree as last seen while the leader was alive, plus the
+    /// members the exit scan harvested at the leader's exit (review
+    /// E2-SNAP): the members the stop ladder and
+    /// [`Drop`](Supervised::drop) signal, each verified by its start time
+    /// before a signal goes to it (review R3).
     #[must_use]
     pub fn members(&self) -> &[tree::Member] {
         &self.members
@@ -558,27 +561,50 @@ impl Supervised {
         self.merge_tree();
     }
 
-    /// Merge a fresh tree read into the snapshot. Members already recorded
-    /// stay: a pid the kernel recycled is a different [`tree::Member`], and
-    /// the old one is what the ladder verifies against.
+    /// Merge a fresh tree read into the snapshot, and drop the members that
+    /// are gone for good (review F3-1).
+    ///
+    /// A member the fresh read did not return stays: a pid the kernel recycled
+    /// is a different [`tree::Member`], and the old one is what the ladder
+    /// verifies against. What does **not** stay is a member whose process is
+    /// gone for good - its `/proc` entry missing, or its number now carrying a
+    /// stranger's start time ([`tree::gone_for_good`]). The snapshot only ever
+    /// grew before, and since review F3 every member it holds pins a
+    /// descriptor: a JIT burst (`gcc`, `cc1`, `as`, `ld` - each caught by one
+    /// 250 ms refresh) would be recorded once and held for the whole life of
+    /// the handle, and with the default 1024 soft `RLIMIT_NOFILE` enough
+    /// residents together exhaust the router's descriptors - `accept` fails,
+    /// and a later `pidfd_open` fails and silently falls back to by-number
+    /// signalling. Dropping the member is what releases the descriptor.
+    ///
+    /// A zombie is kept, and so is a member whose `/proc` read fails for a
+    /// reason other than "no such process": both still pin their process
+    /// group, and a read that merely failed is no evidence of absence.
     ///
     /// Nothing is read once the leader is reaped: its pid is free from that
     /// moment, so `read_members(self.pid)` would read whatever process the
     /// kernel gave that number next, and its tree, with valid start times of
     /// their own - and the ladder and `Drop` would then signal a stranger
     /// (re-check N1). The snapshot taken while the leader was alive (or a
-    /// zombie, whose pid cannot be reused) is the last word on the engine.
+    /// zombie, whose pid cannot be reused) is the last word on the engine, so
+    /// neither the merge nor the prune runs after the reap.
     fn merge_tree(&mut self) {
         if self.reaped.is_some() {
             return;
         }
-        if let Ok(more) = tree::read_members(self.pid) {
-            for member in more {
-                if !self.members.contains(&member) {
-                    self.members.push(member);
-                }
+        // The prune rides on a read that answered: when the tree could not be
+        // read at all, /proc is not in a state any member's absence can be
+        // judged from, and dropping the snapshot would lose the last word on
+        // the engine's workers.
+        let Ok(more) = tree::read_members(self.pid) else {
+            return;
+        };
+        for member in more {
+            if !self.members.contains(&member) {
+                self.members.push(member);
             }
         }
+        self.members.retain(|member| !tree::gone_for_good(member));
     }
 
     /// One rung's signal to the engine, through [`signal::rung`]: the leader
@@ -614,33 +640,45 @@ impl Supervised {
     /// VRAM, and because the kernel reparents a dead leader's children at
     /// its exit, not at its reap: a worker forked after the last tree read
     /// is in no snapshot and no later read could find it - only the group
-    /// signal reaches it. The `KILL` goes to the GROUP and nothing else
+    /// signal reaches it. The scan before the `KILL` harvests the group's
+    /// members into the snapshot (review E2-SNAP): a worker the ppid walk
+    /// can never find again - double-forked after the last read,
+    /// reparented, the group still pinned - is recorded while the zombie
+    /// pins the group, so `gone()`, the ladder's rungs and `Drop` all see
+    /// it, and a `KILL` refused with EPERM leaves them the verified record
+    /// to end it with. The `KILL` goes to the GROUP and nothing else
     /// (review F1): a member that left the group with `setsid` is not
     /// signalled here - it gets the stop ladder's TERM and KILL rungs and
     /// their bounds, as the ladder's own docs promise (review B1) - and the
     /// leader, a zombie by now, answers no signal anyway. Before the `KILL`
-    /// the poll records whether a process other than the leader was still
-    /// in the group ([`Supervised::group_killed_on_exit`]), so the stop
-    /// ladder answers `Killed` for an engine whose group outlived its
-    /// leader - and only when the group held one and the `KILL` answered
-    /// Ok: a KILL refused with EPERM left the group alive, the flag would
-    /// claim an end the signal never made, and the stop then answers by its
-    /// own liveness reading (`Stuck` while a member remains, review E2).
-    /// The callers (the stop ladder, the `openai_child` owner thread, the
-    /// liveness poll) all get this through the same poll - `Drop` ends the
-    /// group itself and waits with a plain `try_wait`. `try_wait` runs only
-    /// on the two answers that may reap: after the `KILL` when the `waitid`
-    /// reported the exit, and as the plain `try_wait` fallback when the
-    /// `waitid` fails. When the `waitid` answers that the leader still
-    /// runs, the poll answers `None` **without** `try_wait`: a leader that
-    /// dies between the two syscalls would be reaped with no `KILL` at all,
-    /// and the next poll does the `KILL` before it reaps.
+    /// the poll records whether the group held a process other than the
+    /// leader ([`Supervised::group_killed_on_exit`]), so the stop ladder
+    /// answers `Killed` for an engine whose group outlived its leader - and
+    /// only when the group held one and the `KILL` answered Ok: a KILL
+    /// refused with EPERM left the group alive, the flag would claim an end
+    /// the signal never made, and the stop then answers by its own liveness
+    /// reading (`Stuck` while a member remains, review E2). The callers
+    /// (the stop ladder, the `openai_child` owner thread, the liveness
+    /// poll) all get this through the same poll - `Drop` ends the group
+    /// itself and waits with a plain `try_wait`. `try_wait` runs only on
+    /// the answers that may reap: after the `KILL` when the `waitid`
+    /// reported the exit, and as the plain `try_wait` fallback on `ECHILD`
+    /// or on a pid no `Pid` can hold - the child is no longer ours to wait
+    /// for, and `try_wait` fails the same way and reports the error. A
+    /// `waitid` that fails with any other error answers `None` - "not
+    /// known to have exited yet" - and the next poll retries the `waitid`
+    /// path: the leader is never reaped blind, with no exit scan and no
+    /// group `KILL` before the reap (review R3-REM-1). When the `waitid`
+    /// answers that the leader still runs, the poll answers `None`
+    /// **without** `try_wait`: a leader that dies between the two syscalls
+    /// would be reaped with no `KILL` at all, and the next poll does the
+    /// `KILL` before it reaps.
     ///
-    /// What still escapes this `KILL`: a worker that called `setsid`, or
-    /// double-forked, out of the leader's group **after** the last tree read
-    /// belongs to a group the signal never reaches and is held by no snapshot,
-    /// so nothing here ends it - the follow-up is `docs/followups.md`
-    /// (R5: a subreaper or a cgroup per replica).
+    /// What still escapes this `KILL`: a worker that left the leader's
+    /// group **after** the last tree read (`setsid`, or a group of its own)
+    /// belongs to a group the signal never reaches, and the harvest holds
+    /// only the group's members, so nothing here ends it - the follow-up is
+    /// `docs/followups.md` (R5: a subreaper or a cgroup per replica).
     ///
     /// # Errors
     /// The waitpid the poll performs fails.
@@ -668,7 +706,21 @@ impl Supervised {
                 // belonged to the leader). The scan runs only here, on the
                 // exit path, never while the leader runs - and before the
                 // KILL: after it the members are zombies the scan skips.
-                let holds = group_holds_members(self.pid);
+                let found = group_holds_members(self.pid);
+                let holds = !found.is_empty();
+                // The scan harvests the group's members into the snapshot
+                // (review E2-SNAP): a worker no tree read can ever find
+                // again - double-forked after the last read, reparented,
+                // group still pinned - is recorded while the zombie pins
+                // the group, so `gone()`, the ladder's rungs and `Drop` all
+                // see it, and a KILL refused (EPERM) leaves them the
+                // verified record to end it with. Before the KILL: the
+                // record is taken while the member is certainly alive.
+                for member in found {
+                    if !self.members.contains(&member) {
+                        self.members.push(member);
+                    }
+                }
                 // The KILL goes to the GROUP only (review F1): the zombie
                 // leader still pins the pgid, so `-pgid` is the engine's and
                 // reaches only it. A member that left the group with
@@ -689,8 +741,18 @@ impl Supervised {
                     self.group_killed_on_exit = true;
                 }
             }
-            // A failed `waitid` (or a pid the kernel gave us that no `Pid`
-            // can hold) falls back to the plain `try_wait` the poll was.
+            // A failed `waitid` that is not ECHILD answers `None` - not
+            // known to have exited yet - so the next poll retries the
+            // `waitid` path (review R3-REM-1): a blind `try_wait` would
+            // reap the leader with no exit scan and no group `KILL`, and
+            // no group signal is sent after the reap any more, so an
+            // in-group worker the snapshot never saw would get no signal
+            // at all.
+            Some(Err(errno)) if !waitid_falls_through(errno) => return Ok(None),
+            // A failed `waitid` on ECHILD - the child is no longer ours to
+            // wait for, and `try_wait` fails the same way and reports the
+            // error - or a pid the kernel gave us that no `Pid` can hold,
+            // falls back to the plain `try_wait` the poll was.
             Some(Err(_)) | None => {}
         }
         let status = self.child.try_wait()?;
@@ -791,19 +853,42 @@ impl Drop for Supervised {
     }
 }
 
-/// True while a live process other than `pid` still has `pid` as its process
-/// group id: the scan [`Supervised::reap`] runs once on the leader's exit
-/// path, before its group `KILL`. Only the leader's own group answers true:
-/// a group id the zombie still pins cannot be entered by a stranger (a new
+/// What a failed `waitid` in [`Supervised::reap`] means for the plain
+/// `try_wait` fallback: `true` only on `ECHILD` - the child is no longer
+/// ours to wait for, and `try_wait` fails the same way, so the error is
+/// reported through it. Every other error (`EINTR`, or a failure that says
+/// nothing about the child's state) answers "not known to have exited
+/// yet": the next poll retries the `waitid` path, and the leader is never
+/// reaped blind - with no exit scan and no group `KILL` before the reap,
+/// and no group signal sent after it any more (review R3-REM-1).
+fn waitid_falls_through(errno: Errno) -> bool {
+    errno == Errno::CHILD
+}
+
+/// The live members of `pid`'s process group that the scan finds, each with
+/// the start time that proves its pid: the scan [`Supervised::reap`] runs
+/// once on the leader's exit path, before its group `KILL`, while the zombie
+/// leader still pins the group id. Only the leader's own group answers: a
+/// group id the zombie still pins cannot be entered by a stranger (a new
 /// leader cannot be made in a group whose leader has exited), so whoever is
 /// in it is a member of this engine. A zombie is skipped - a dead task holds
 /// no VRAM and a `KILL` cannot reach it any more, so it is not a member the
 /// exit `KILL` ended - but a `Z` leader whose threads still run is a member
 /// (review E3): the process holds VRAM and the group `KILL` reaches it, so
 /// the tree's own liveness reading decides, not the leader's state alone.
-fn group_holds_members(pid: u32) -> bool {
+///
+/// The members are what the exit path harvests into the snapshot (review
+/// E2-SNAP): a worker that double-forked after the last tree read is
+/// reparented, the ppid walk never finds it again, and the group `KILL` at
+/// the leader's exit is the only signal that reaches it - so the scan
+/// records what it finds while the zombie still pins the group, each with
+/// the descriptor pinned to it ([`tree::record_member`], review F3), and a
+/// `KILL` refused (EPERM) leaves the ladder and `Drop` the verified record
+/// to end it with.
+fn group_holds_members(pid: u32) -> Vec<tree::Member> {
+    let mut found = Vec::new();
     let Ok(entries) = fs::read_dir("/proc") else {
-        return false;
+        return found;
     };
     for entry in entries.flatten() {
         let entry_pid = entry.file_name().to_string_lossy().parse::<u32>();
@@ -819,11 +904,16 @@ fn group_holds_members(pid: u32) -> bool {
         // The pgid check first: the tree's liveness reading may walk the
         // task directory (a `Z` leader, review E3), and only a member of
         // this engine's group pays for it.
-        if tree::parse_identity(&stat).is_some_and(|(_, pgid)| pgid == pid) && tree::alive_in(entry_pid, &stat) {
-            return true;
+        let Some((starttime, group)) = tree::parse_identity(&stat).filter(|(_, group)| *group == pid) else {
+            continue;
+        };
+        if tree::alive_in(entry_pid, &stat) {
+            if let Some(member) = tree::record_member(entry_pid, starttime, group) {
+                found.push(member);
+            }
         }
     }
-    false
+    found
 }
 
 /// The PATH the child is spawned with: `env`'s `PATH` when the caller sets
@@ -862,4 +952,33 @@ fn is_executable_file(candidate: &Path) -> bool {
 fn is_executable(meta: &fs::Metadata) -> bool {
     use std::os::unix::fs::PermissionsExt;
     meta.permissions().mode() & 0o111 != 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Review R3-REM-1: the fallback a failed `waitid` gets in
+    /// [`Supervised::reap`] is decided by the errno alone. `ECHILD` says
+    /// the child is no longer ours to wait for - the plain `try_wait`
+    /// fails the same way and reports the error - so the poll falls
+    /// through to it. Every other error answers "not known to have exited
+    /// yet" and the next poll retries the `waitid` path: a blind
+    /// `try_wait` would reap the leader with no exit scan and no group
+    /// `KILL`, and no group signal is sent after the reap any more.
+    #[test]
+    fn a_failed_waitid_falls_through_to_the_reap_only_on_echild() {
+        assert!(
+            waitid_falls_through(Errno::CHILD),
+            "ECHILD: the child is not ours to wait for any more, and try_wait fails the same way"
+        );
+        assert!(
+            !waitid_falls_through(Errno::INTR),
+            "EINTR: not known to have exited yet - the next poll retries the waitid"
+        );
+        assert!(
+            !waitid_falls_through(Errno::INVAL),
+            "EINVAL: not known to have exited yet - the next poll retries the waitid"
+        );
+    }
 }
