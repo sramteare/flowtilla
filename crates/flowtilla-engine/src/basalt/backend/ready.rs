@@ -1,0 +1,242 @@
+//! The READY handshake and the two stdout reader threads.
+//!
+//! Python: `ProcessEngine.__init__`'s READY loop (`serve/engine/process.py`
+//! P379-399) fed by `_ready_pump` (P496-511), and `_pump` (P513-588) once
+//! READY came. Like the Python, the lines come from a thread up to READY so
+//! the read can time out, and the READY pump hands the still-open pipe to
+//! the pump thread that speaks `reader::route` from there on.
+//!
+//! The EOF reason is the Python's failure half (P406-431): the trailing
+//! `ERR` line's text (`ReaderState::on_eof`), else the words "the engine
+//! exited before it was ready"; the READY bound answers its own reason.
+
+use std::collections::BTreeMap;
+use std::io::BufRead;
+use std::io::BufReader;
+use std::process::ChildStdout;
+use std::sync::mpsc::Sender;
+use std::time::Duration;
+
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio::sync::watch;
+
+use crate::basalt::wire;
+
+use super::lines::{deliver, RoutedLine, Sinks};
+use super::owner::{self, Command};
+use super::reader::{self, Dest, ReaderState};
+
+/// How long the handshake waits for the READY pump to hand the pipe back
+/// after it sent the READY line: the pump sends it right after the line and
+/// does nothing in between, so this only covers a wedged scheduler.
+const PIPE_BACK: Duration = Duration::from_secs(2);
+
+/// What the READY line said.
+pub(crate) struct ReadyOk {
+    /// `READY <ctx>`: `self.max_context` (process.py:383).
+    pub max_context: u32,
+    /// `READY <ctx> [.. stop]`: `self.can_stop` (process.py:384).
+    pub can_stop: bool,
+    /// The `INFO ` facts merged before READY: `self.info` (process.py:381).
+    pub info: BTreeMap<String, String>,
+    /// The stdout pipe, positioned right after the READY line - the pump
+    /// thread's start, where Python starts `self.pump` (process.py:479).
+    pub pipe: BufReader<ChildStdout>,
+    /// The control channel with the handshake's head read off; everything
+    /// after READY is what R3 reads.
+    pub control: UnboundedReceiver<RoutedLine>,
+}
+
+/// Why the handshake did not see READY.
+pub(crate) enum HandshakeFail {
+    /// `READY` never came within `ready_s` (process.py:406-407: the kill
+    /// branch; here the caller runs the stop ladder).
+    TimedOut,
+    /// Output closed before READY: `reason` is the trailing `ERR` line's
+    /// text, `None` when the last line was no `ERR` (process.py:425-429).
+    Died { reason: Option<String> },
+    /// `READY` without a parsable context: Python's `int(f[1])`
+    /// (process.py:383) raises; Rust refuses the start instead.
+    NoContext,
+    /// The READY pump died between its READY line and the pipe hand-back.
+    NoPipe,
+}
+
+/// `_ready_pump` (process.py:496-511): feed the lines up to READY to the
+/// handshake, then hand the pipe back; the EOF reason goes out before the
+/// control channel closes (`out.put(None)` after the last line, P502-511).
+fn ready_pump(
+    mut pipe: BufReader<ChildStdout>,
+    control: UnboundedSender<RoutedLine>,
+    pipe_back: &UnboundedSender<BufReader<ChildStdout>>,
+    eof: &UnboundedSender<Option<String>>,
+) {
+    let mut state = ReaderState::default();
+    let mut raw: Vec<u8> = Vec::new();
+    loop {
+        raw.clear();
+        // The Python reads stdout as text with `encoding="utf-8",
+        // errors="replace"` (process.py:355): lines split at the byte level
+        // (no UTF-8 sequence holds a 0x0A) and decode lossily - an invalid
+        // byte is U+FFFD, never the end of a live engine. EOF is 0 bytes
+        // read; a read error ends the reader as Python's `except (OSError,
+        // ValueError)` does (P507).
+        let read: &[u8] = match pipe.read_until(b'\n', &mut raw) {
+            Ok(_) => &raw,
+            Err(_) => &[],
+        };
+        if read.is_empty() {
+            // The pipe closed under us: the EOF reason first, then close
+            // the queue (the `out.put(None)` of P510-511, as the channel's
+            // EOF).
+            let reason = state.on_eof();
+            drop(control);
+            let _ = eof.send(reason);
+            return;
+        }
+        let line = String::from_utf8_lossy(&raw);
+        state.note_line(&line);
+        let text = wire::unframe(&line).to_string();
+        let is_ready = text.starts_with("READY");
+        // Routed with 0 slots before READY, as the brief asks: nothing can
+        // reach a slot queue that does not exist yet.
+        let routed = reader::route(&line, 0);
+        if control
+            .send(RoutedLine {
+                text,
+                dest: routed.dest,
+            })
+            .is_err()
+        {
+            // The start future is gone; its StopOnDrop ends the child.
+            return;
+        }
+        if is_ready {
+            // Done reading here (P505-506): the pipe's rest belongs to the
+            // pump thread, started by the handshake's caller.
+            let _ = pipe_back.send(pipe);
+            return;
+        }
+    }
+}
+
+/// The handshake: pump thread out, READY facts back. Reads the control
+/// channel until `READY` within `ready_s` (the whole loop shares one
+/// deadline, like `ready_deadline` at process.py:378).
+pub(crate) async fn handshake(
+    stdout: ChildStdout,
+    control_tx: &UnboundedSender<RoutedLine>,
+    mut control_rx: UnboundedReceiver<RoutedLine>,
+    ready_s: Duration,
+    video_state: &watch::Sender<Option<String>>,
+) -> Result<ReadyOk, HandshakeFail> {
+    let (pipe_back_tx, mut pipe_back_rx) = unbounded_channel();
+    let (eof_tx, mut eof_rx) = unbounded_channel();
+    let pump_control = control_tx.clone();
+    // The handle is dropped on purpose: the pump ends when the output ends
+    // or the start future is gone (its StopOnDrop ends the child), exactly
+    // like the Python daemon thread (`_ready_pump`, process.py:495).
+    std::thread::spawn(move || ready_pump(BufReader::new(stdout), pump_control, &pipe_back_tx, &eof_tx));
+    let mut info = BTreeMap::new();
+    let deadline = tokio::time::Instant::now() + ready_s;
+    let (context, can_stop) = loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        // The pump's EOF goes out on `eof` BEFORE its control sender drops,
+        // and the caller's own sender keeps the control channel open, so the
+        // EOF is read from `eof`, not from a closed control channel. `biased`
+        // keeps lines already in flight ahead of the pump's closing.
+        tokio::select! {
+            biased;
+            line = control_rx.recv() => match line {
+                None => return Err(HandshakeFail::Died { reason: None }),
+                Some(line) => {
+                    match line.dest {
+                        // `auto flags:` is skipped here (process.py:377 relay).
+                        Dest::Drop => {}
+                        Dest::Info(facts) => {
+                            for (key, value) in facts {
+                                info.insert(key, value);
+                            }
+                        }
+                        // Everything else is read from the line text, as the
+                        // Python's READY loop does (process.py:379-386): a
+                        // READY ends the wait, a VIDEO is kept, the rest is
+                        // passed over.
+                        Dest::Console | Dest::Conv | Dest::Trace | Dest::Fatal | Dest::Prompt | Dest::Slot(_) | Dest::Ctl => {
+                            if line.text.starts_with("READY") {
+                                // `f = line.split()` (process.py:382): the
+                                // context is the second word, `stop` may
+                                // follow it.
+                                let words = wire::fields(&line.text);
+                                break (
+                                    words.get(1).and_then(|word| word.parse::<u32>().ok()),
+                                    words.iter().skip(2).any(|word| *word == "stop"),
+                                );
+                            }
+                            if line.text.starts_with("VIDEO ") {
+                                // `self.video = line[6:].strip()` (process.py:380).
+                                let kept = line.text["VIDEO ".len()..].trim().to_string();
+                                video_state.send(Some(kept)).ok();
+                            }
+                        }
+                    }
+                }
+            },
+            reason = eof_rx.recv() => return Err(HandshakeFail::Died { reason: reason.flatten() }),
+            () = tokio::time::sleep(left) => return Err(HandshakeFail::TimedOut),
+        }
+    };
+    let Some(max_context) = context else {
+        return Err(HandshakeFail::NoContext);
+    };
+    let Ok(Some(pipe)) = tokio::time::timeout(PIPE_BACK, pipe_back_rx.recv()).await else {
+        return Err(HandshakeFail::NoPipe);
+    };
+    Ok(ReadyOk {
+        max_context,
+        can_stop,
+        info,
+        pipe,
+        control: control_rx,
+    })
+}
+
+/// `_pump` (process.py:513-583) as a thread: route every line with the
+/// engine's real slot count, stamp the two counters, put the line in its
+/// queue, terminate and publish EOF on a fatal line, and close every queue
+/// when the output ends (the `finally` at P574-583 - here: the senders'
+/// drop).
+pub(crate) fn pump(mut pipe: BufReader<ChildStdout>, sinks: Sinks, batch_slots: usize, owner_ctl: &Sender<Command>) {
+    let mut raw: Vec<u8> = Vec::new();
+    loop {
+        raw.clear();
+        // The byte-level line split and lossy decode of process.py:355
+        // (`errors="replace"`): an invalid byte is U+FFFD and the reader
+        // goes on; EOF is 0 bytes, a read error ends the reader as before.
+        let read: &[u8] = match pipe.read_until(b'\n', &mut raw) {
+            Ok(_) => &raw,
+            Err(_) => &[],
+        };
+        if read.is_empty() {
+            // Pipe closed (killed or exited): every queue sees EOF, the
+            // owner thread's reap tick publishes the `Exited` state.
+            break;
+        }
+        let line = String::from_utf8_lossy(&raw);
+        let text = wire::unframe(&line).to_string();
+        let routed = reader::route(&line, batch_slots);
+        let fatal = matches!(routed.dest, Dest::Fatal);
+        deliver(text, routed, &sinks);
+        if fatal {
+            // `_pump`'s terminate branch (process.py:549-554): end the
+            // engine and publish EOF, never a trailing line after it.
+            owner::stop_now(owner_ctl);
+            break;
+        }
+    }
+    // The `finally` half: dropping every sender is Python's `q.put(None)`
+    // for the control, prompt, trace and every slot queue (P579-583) - the
+    // EOF every receiver reads as `recv()` answering `None`. The trailing
+    // `ERR`'s last_err has no consumer before R3.
+    drop(sinks);
+}
