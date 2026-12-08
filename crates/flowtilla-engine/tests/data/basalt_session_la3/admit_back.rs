@@ -5,7 +5,7 @@
 //! report): `slot_gen != born` never holds, so neither re-pick has code.
 
 use flowtilla_engine::basalt::session::batch::BatchCore;
-use flowtilla_engine::basalt::session::{Core, End, Input, Output, SlotBoard, TakeResult, WaitTicket};
+use flowtilla_engine::basalt::session::{Core, End, Input, Output, SessionError, SlotBoard, TakeResult, WaitTicket};
 use flowtilla_engine::basalt::wire::{Command, EngineLine};
 
 use super::admit::{badm_done, bgen, pmatch, prompt_and_match, spec_in, step};
@@ -277,6 +277,42 @@ fn the_free_take_wins_before_the_remembered_cancel() {
         "P1675: the send's `_hold(slot, 0)` overwrites the parked 40"
     );
     assert_eq!(board.epoch[1], 2, "P1644 then P1675: both holds moved the epoch");
+}
+
+#[test]
+fn a_core_that_never_took_the_lines_leaves_the_holders_take_at_its_end() {
+    // `release_lines` frees only what its core took: core B never holds the lines, so its
+    // end through `end_run`'s release (P1355-1357, reached through the public `Core::step`)
+    // leaves core A's take intact - `SlotBoard::release_control` itself would free it, being
+    // unconditional as Python's is (P1389-1393).
+    let mut board = SlotBoard::new(1);
+    let (mut a, _start) = BatchCore::start(&spec_in("hello", 8, "A"), &facts(300.0), t(1.0));
+    step(
+        &mut a,
+        &mut board,
+        2.0,
+        Input::Prompt(EngineLine::PromptHandle { handle: 1, n: 5 }),
+    );
+    assert!(!board.ctl_free, "A took the free lines (P1480)");
+    assert_eq!(board.ctl_holder.as_deref(), Some("A"));
+    let (mut b, _start) = BatchCore::start(&spec_in("hello", 8, "B"), &facts(300.0), t(2.0));
+    step(
+        &mut b,
+        &mut board,
+        3.0,
+        Input::Prompt(EngineLine::PromptHandle { handle: 1, n: 5 }),
+    );
+    assert!(!b.finished(), "B waits: A holds the lines");
+    assert!(!board.ctl_free, "waiting changes nothing: A still holds");
+    let out = step(&mut b, &mut board, 4.0, Input::Eof);
+    assert!(
+        matches!(out.as_slice(), [Output::End(End::Error(SessionError::Died))]),
+        "P1355-1357: B's take loop sees the engine die: {out:?}"
+    );
+    assert!(b.finished());
+    assert!(!board.ctl_free, "B never held the lines: A's take stands");
+    assert_eq!(board.ctl_holder.as_deref(), Some("A"), "B freed nothing of A's");
+    assert_eq!(board.admitting, 1, "P1390: B's end drops no admitting it never raised");
 }
 
 #[test]

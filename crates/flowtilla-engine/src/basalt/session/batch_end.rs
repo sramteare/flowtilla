@@ -181,6 +181,16 @@ impl BatchCore {
             .collect()
     }
 
+    /// The lines go back: `SlotBoard::release_control` (P1389-P1393) releases unconditionally
+    /// because Python only calls it while holding; the guard here keeps a core from freeing
+    /// lines another core holds.
+    pub(super) fn release_lines(&mut self, board: &mut SlotBoard) {
+        if self.holding {
+            board.release_control();
+            self.holding = false;
+        }
+    }
+
     /// The ends after a run: the `_generate_batched` finally releases the lines (P1861-1862),
     /// frees a `reserved` slot that the after-DONE housekeeping did not hand on or free
     /// (P1855-1860), and `generate_batched`'s finally PFREEs the held prompt (P1436-1441).
@@ -211,9 +221,8 @@ impl BatchCore {
             }
             self.in_admit_try = None;
         }
-        if release && self.holding {
-            board.release_control(); // P1736, P1861
-            self.holding = false;
+        if release {
+            self.release_lines(board); // P1736, P1861
         }
         if let Some(reserved) = self.reserved.take() {
             // P1855-1860, on EVERY end of the generator: the reserved slot goes free, with
