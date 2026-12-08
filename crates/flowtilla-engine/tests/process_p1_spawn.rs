@@ -14,6 +14,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fs;
+use std::os::fd::OwnedFd;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -683,30 +684,39 @@ fn a_leader_killed_from_outside_takes_its_unrecorded_worker_with_it() {
 /// The drop guard a test's children carry (the pattern of
 /// `openai_child_lb4_life.rs`'s guard): an assertion failing above still
 /// ends the child on unwind, so a failing test leaves nothing behind. The
-/// kill only goes out while the pid still carries the start-time identity
-/// it had at [`KillGuard::new`]: a pid the kernel recycled after the test
-/// already saw the child reaped is a stranger's number and must not be
-/// signalled.
+/// kill goes through the pidfd opened at [`KillGuard::new`], so a pid the
+/// kernel recycled after the guard was made is never reached - the
+/// descriptor names the process it was opened for, not the number. The fd
+/// is kept only when the start-time identity read before and after the open
+/// agree (the same gate review R3 uses for members), so the fd names the
+/// process the test meant. A guard that could not open a pidfd, or whose
+/// identity moved during the open, kills nothing - the test says so, and
+/// that is the contract: a guard that is not sure of its process leaves it
+/// alone.
 struct KillGuard {
     pid: u32,
-    identity: Option<(u64, u32)>,
+    pidfd: Option<OwnedFd>,
 }
 
 impl KillGuard {
     fn new(pid: u32) -> Self {
+        let id = identity(pid);
+        let pidfd = signal::open(pid).ok();
         Self {
             pid,
-            identity: identity(pid),
+            pidfd: if id.is_some() && identity(pid) == id {
+                pidfd
+            } else {
+                None
+            },
         }
     }
 }
 
 impl Drop for KillGuard {
     fn drop(&mut self) {
-        if self.identity.is_some_and(|id| identity(self.pid) == Some(id)) {
-            let _ = std::process::Command::new("kill")
-                .args(["-9", &self.pid.to_string()])
-                .status();
+        if let Some(fd) = &self.pidfd {
+            let _ = signal::to_pidfd(fd, Signal::KILL);
         }
     }
 }
@@ -1046,6 +1056,78 @@ fn a_member_signalled_through_its_pidfd_never_reaches_a_stranger() {
     );
 
     // The fresh child is ended by the test.
+    assert!(fresh.kill().is_ok(), "the fresh child is killed");
+    assert!(fresh.wait().is_ok(), "the fresh child is reaped");
+}
+
+/// The guard of a test child, against pid reuse: the guard's pidfd names the
+/// original child - the one the guard was made for - so when the kernel
+/// recycles that number onto a fresh child and the guard's `pid` field names
+/// the fresh child (the shape reuse leaves behind), the guard's `Drop` still
+/// signals only the descriptor: the dead, reaped original. The fresh child
+/// survives. The plant - killing by number in `Drop` - ends it.
+#[test]
+fn a_killguard_never_reaches_a_recycled_pid() {
+    // The original: guarded (its pidfd opens at `new`), then killed and
+    // reaped - the descriptor outlives the process, the number is freed.
+    let mut original = std::process::Command::new("sleep")
+        .arg("300")
+        .spawn()
+        .expect("the original child spawns");
+    let original_pid = original.id();
+    let mut guard = KillGuard::new(original_pid);
+    std::process::Command::new("kill")
+        .args(["-9", &original_pid.to_string()])
+        .status()
+        .expect("kill the original");
+    assert_eq!(
+        original.wait().expect("the original reaps").signal(),
+        Some(9),
+        "the original died on the test's KILL"
+    );
+
+    // The fresh child the kernel "recycles" the number onto: it carries its
+    // own guard, so a failing assertion below leaks nothing.
+    let mut fresh = std::process::Command::new("sleep")
+        .arg("300")
+        .spawn()
+        .expect("the fresh child spawns");
+    let fresh_pid = fresh.id();
+    let _fresh_guard = KillGuard::new(fresh_pid);
+
+    // The reuse itself: the guard's pid field now names the fresh child,
+    // while its pidfd still names the reaped original.
+    assert_eq!(guard.pid, original_pid, "the guard names the original");
+    guard.pid = fresh_pid;
+    drop(guard);
+
+    // The fresh child is untouched: the descriptor path signals the dead
+    // original and the recycled number is never signalled. `kill(2)` answers
+    // before the target is observably dead, so the check is a bounded window,
+    // as in the review F1 test: the by-number plant shows up in it.
+    assert!(
+        identity(fresh_pid).is_some(),
+        "the fresh child {fresh_pid} is still there"
+    );
+    let grace_deadline = Instant::now() + Duration::from_secs(3);
+    let mut exited = None;
+    while Instant::now() < grace_deadline {
+        match fresh.try_wait().expect("the fresh child answers try_wait") {
+            None => std::thread::sleep(Duration::from_millis(20)),
+            Some(status) => {
+                exited = Some(status);
+                break;
+            }
+        }
+    }
+    assert!(
+        exited.is_none(),
+        "the fresh child {fresh_pid} has not exited - the by-number plant ends it here"
+    );
+
+    // The fresh child is ended by the test (as in the stranger test above);
+    // `_fresh_guard` dropping here then signals the dead original of its
+    // own fd and answers harmlessly.
     assert!(fresh.kill().is_ok(), "the fresh child is killed");
     assert!(fresh.wait().is_ok(), "the fresh child is reaped");
 }
