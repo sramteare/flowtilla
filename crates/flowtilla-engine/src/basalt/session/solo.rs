@@ -187,7 +187,13 @@ impl SoloCore {
             return;
         }
         match input {
-            I::Cancel => self.cancel_seen = true, // checked at the poll timeout and at T/PP/PL (P2073+)
+            I::Cancel => {
+                // the poll sees the cancel event within 0.5 s (P2073): act at once, the next poll would —
+                // no `Token` after it, the STOP-and-drain `finally` runs now (the T/PP/PL checks stay for
+                // a cancel that arrives while a line is in flight).
+                self.cancel_seen = true;
+                self.enter_drain(now, out);
+            }
             I::StopSoon => {
                 if self.soft == Soft::NotSent {
                     if self.can_stop {

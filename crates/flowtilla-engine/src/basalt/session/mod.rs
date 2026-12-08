@@ -10,6 +10,7 @@ use std::time::Duration;
 use super::wire::{Command, EngineLine, Last, Logprobs};
 
 pub mod allow;
+pub mod board;
 pub mod solo;
 pub mod tally;
 
@@ -232,12 +233,146 @@ pub(crate) fn raw_err_text(e: &super::wire::EngineErr) -> String {
     }
 }
 
-/// The engine's shared slot state, one per engine process, driven by LA4's single engine task (design
-/// "SlotBoard"): `busy`/`held`/`epoch`/`owner`/`used`/`cancelled`, `waiting`/`wait_lens`, `ctl_holder`,
-/// `ctl_epoch`, `admitting`, `slot_ends`, `progress_at`, `gen` and the admission queue.  Run 3 (board.rs)
-/// fills this in.
+/// The engine's shared slot state, one per engine process, driven by LA4's single engine task
+/// (design "SlotBoard"): the tables of `BASALT/serve/engine/process.py` P449-476 — `busy`/`held`/
+/// `epoch`/`owner`/`used`/`cancelled`/`thread` per slot, `waiting`/`wait_lens`/`ctl_holder`/
+/// `ctl_epoch`/`admitting`/`slot_ends`/`progress_at` and the admission queue engine-wide.  Plain
+/// data (this file is the types), and public like Python's attributes: the engine task moves
+/// `busy`/`used`/`slot_ends`/`progress_at` as the engine's lines arrive, exactly as Python
+/// assigns `self.slot_busy[b] = ...`.  Wall times (`slot_used`, Python `time.time()`) and the
+/// monotonic `progress_at` come in as values: the board never reads a clock, a lock or a pipe.
+/// The steps over the data — `pick_slot`, the control-line fairness, the held counts, the
+/// admission order — are the [`board`] ports.  Python's `threading.Lock` for the control lines is
+/// `ctl_free`; [`SlotBoard::try_take`] and [`SlotBoard::release_control`] hand it over.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SlotBoard {
+    /// `self.batch`: the slots the engine actually runs (P447).
+    pub batch: usize,
+    pub busy: Vec<bool>,
+    pub held: Vec<i64>,
+    pub epoch: Vec<i64>,
+    pub owner: Vec<Option<String>>,
+    /// `slot_used`: the wall seconds of Python's `time.time()` (P455).
+    pub used: Vec<f64>,
+    pub cancelled: Vec<bool>,
+    /// Python's `slot_thread` (P467, 2003): here the owning session's id.
+    pub thread: Vec<Option<u64>>,
+    pub waiting: i64,
+    pub wait_lens: Vec<WaitEntry>,
+    pub next_wait: u64,
+    pub ctl_free: bool,
+    pub ctl_holder: Option<String>,
+    pub ctl_epoch: i64,
+    pub admitting: i64,
+    /// `slot_ends`: the BDONE lines so far, the `ends` figure the room waiters compare against
+    /// (P459, 567).
+    pub slot_ends: u64,
+    /// `batch_progress` (P460, 560): the batch silence runs from `max(heard, progress_at)`
+    /// (P1088, P1757).
+    pub progress_at: Option<Now>,
+    pub admission: AdmissionQueue,
+}
+
+impl Default for SlotBoard {
+    fn default() -> Self {
+        Self::new(0)
+    }
+}
+
+impl SlotBoard {
+    /// The tables for an engine running `batch` slots: `slot_order` is `list(range(batch))`
+    /// (P450) and everything starts idle, free and at zero (P451-476).
+    #[must_use]
+    pub fn new(batch: usize) -> Self {
+        Self {
+            batch,
+            busy: vec![false; batch],
+            held: vec![0i64; batch],
+            epoch: vec![0i64; batch],
+            owner: vec![None; batch],
+            used: vec![0.0; batch],
+            cancelled: vec![false; batch],
+            thread: vec![None; batch],
+            waiting: 0,
+            wait_lens: Vec::new(),
+            next_wait: 0,
+            ctl_free: true,
+            ctl_holder: None,
+            ctl_epoch: 0,
+            admitting: 0,
+            slot_ends: 0,
+            progress_at: None,
+            admission: AdmissionQueue::default(),
+        }
+    }
+}
+
+/// One `wait_lens` entry: `[plen]` plus the session for `ctl_holder` (P1349, 1386); the id is
+/// Python's entry-identity (`e is not entry`, P1364) made a number.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WaitEntry {
+    pub id: u64,
+    pub plen: i64,
+    pub session: Option<String>,
+}
+
+/// A request's place in the line for KV room: ordered by arrival, `ends` the slot-end count at
+/// its last ask (`RoomWaiter`, slots.py:14-20).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RoomWaiter {
+    arrival: u64,
+    ends: Option<u64>,
+}
+
+/// A prompt sharing at least this many tokens with an idle slot's conversation goes to that slot
+/// rather than an empty one, though it does not continue all the slot holds (`SHARED_HEAD_MIN`,
+/// process.py:81-84).
+pub const SHARED_HEAD_MIN: i64 = 1024;
+
+/// Times a request alone in a slot returns to the solo path (`SOLO_AGAIN_MAX`, P1396).
+pub const SOLO_AGAIN_MAX: i64 = 2;
+/// ... and only with this many tokens still allowed (`SOLO_AGAIN_MIN_LEFT`, P1397).
+pub const SOLO_AGAIN_MIN_LEFT: i64 = 32;
+
+/// A place in the line for the control lines, as handed back by [`SlotBoard::enter_waiting`]:
+/// Python's `entry` list in `wait_lens`, identified by a number (P1349-1351).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WaitTicket(u64);
+
+/// What one turn at the control lines came to ([`SlotBoard::try_take`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TakeResult {
+    /// The lines are this request's now: the ticket is spent, `admitting` and `ctl_epoch` moved
+    /// (P1366-1368 and the acquired half of the `finally`, P1379-1387).
+    Taken,
+    /// Not this turn: held lines, an older or much shorter one goes first, the engine is gone or
+    /// the ticket is spent — nothing changed (P1352-1378).
+    NotYet,
+}
+
+/// The FIRST index `better(candidate, current)` holds for, in pool order — Python's
+/// `max(..., key=...)` keeps the first maximal element.
+pub(super) fn first_max(pool: &[usize], mut better: impl FnMut(usize, usize) -> bool) -> usize {
+    let mut best = pool[0];
+    for &c in &pool[1..] {
+        if better(c, best) {
+            best = c;
+        }
+    }
+    best
+}
+
+/// Requests waiting for a free slot, oldest first — the port of `AdmissionQueue` (slots.py:22-74,
+/// vLLM's FCFS: no request passes an older one). The tickets (`join`) and the arrival numbers
+/// (`arrive`) are this queue's own counters, standing in for Python's `itertools.count`; the
+/// steps are the [`board`] impl.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct SlotBoard {}
+pub struct AdmissionQueue {
+    waiters: Vec<u64>,
+    next_ticket: u64,
+    room: Vec<RoomWaiter>,
+    next_arrival: u64,
+}
 
 /// A session's pure state machine: hand it every [`Input`] with the current [`Now`], and it fills `out`.
 ///

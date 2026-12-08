@@ -467,6 +467,7 @@ impl Oracle {
             Input::Cancel => {
                 if self.phase == OPhase::Running {
                     self.cancel_seen = true;
+                    self.drain(now, &mut want); // the next poll sees the event (P2073, P2134-2146)
                 }
             }
             Input::StopSoon => {
@@ -1107,10 +1108,15 @@ fn cancel_on_a_t_line_yields_nothing_and_drains() {
     let (mut core, _) = SoloCore::start(&ids_spec(0), &facts(true, 300.0), t(0.0));
     let mut out = Vec::new();
     core.step(t(1.0), Input::Ctl(EngineLine::parse("T 1")), &mut board, &mut out);
+    assert_eq!(out, vec![Output::Token { id: 1, logprobs: None }]);
+    out.clear();
+    // Fix 0 (run 3): the Cancel itself drains — the STOP goes with it (P2073, P2134), no Tick
+    // and no line has to come, and the T that follows the drain goes no further (P2152-2156).
     core.step(t(1.1), Input::Cancel, &mut board, &mut out);
+    assert_eq!(out, vec![Output::Send(Command::Stop)], "the STOP comes with the Cancel");
     out.clear();
     core.step(t(1.2), Input::Ctl(EngineLine::parse("T 2")), &mut board, &mut out);
-    assert_eq!(out, vec![Output::Send(Command::Stop)], "only the STOP, no Token");
+    assert!(out.is_empty(), "the drain reads T 2 and drops it, no Token");
     out.clear();
     core.step(
         t(1.3),
@@ -1232,4 +1238,31 @@ fn deadline_is_the_exact_silence_expiry() {
     ));
     assert_eq!(core.deadline(), None);
     assert!(core.finished());
+}
+
+/// Fix 0 (run 3): on a silent engine the `Cancel` itself sends the STOP in the same step — Python's
+/// loop polls the cancel event every 0.5 s (P2073), so the STOP must not wait for a `Tick`.
+#[test]
+fn cancel_on_a_silent_engine_sends_stop_in_the_same_step() {
+    let mut board = SlotBoard::default();
+    let (mut core, _) = SoloCore::start(&ids_spec(4), &facts(true, 300.0), t(0.0));
+    let mut out = Vec::new();
+    core.step(t(1.0), Input::Cancel, &mut board, &mut out);
+    assert_eq!(out, vec![Output::Send(Command::Stop)], "the STOP goes with the Cancel");
+    assert!(!core.finished(), "the drain is open, not ended");
+    // the drain window runs from the Cancel, not from a later Tick (P2144): its expiry ends Silent.
+    let drain_end = core.deadline().unwrap(); // 1.0 + 300 + 4/50 (P2051, P2141)
+    assert!((secs(drain_end) - 301.08).abs() < 1e-6, "{drain_end:?}");
+    out.clear();
+    core.step(t(301.09), Input::Tick, &mut board, &mut out);
+    assert!(matches!(
+        out.first(),
+        Some(Output::End(End::Error(SessionError::Silent(_))))
+    ));
+    // without the stop word the Cancel still drains at once, and sends nothing (P2060-2061).
+    let (mut core, _) = SoloCore::start(&ids_spec(4), &facts(false, 300.0), t(0.0));
+    let mut out = Vec::new();
+    core.step(t(1.0), Input::Cancel, &mut board, &mut out);
+    assert!(out.is_empty(), "an engine without the word gets no STOP");
+    assert!(!core.finished(), "and it drains per line from the Cancel");
 }
