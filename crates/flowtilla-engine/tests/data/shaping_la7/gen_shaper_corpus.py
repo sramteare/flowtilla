@@ -29,8 +29,9 @@ FORMAT_TEXT = (
     "\"inputs\": {\"prompt\": [ids], \"thinking\": bool, \"max_new\": int, \"sampling\": object, "
     "\"tools\": [...], \"force\": null | str, \"svc\": object}. \"svc\" is the Service attributes set on the "
     "Service right after it is constructed (attr name to value); {} when none. \"engine\" is only "
-    "present for prompt-adaptive sessions: {\"adapt\": [thought, answer, end_in_thought]}, the engine "
-    "option it was built with. A pass is "
+    "present for prompt-adaptive sessions: {\"adapt\": [thought, answer, end_in_thought]} (its 4th field, when "
+    "present, is the close that branch tests instead of the model's own), {\"call_adapt\": [thought, answer]} or "
+    "{\"slow\": [thought, answer, window]}, the engine option it was built with. A pass is "
     "{\"cap_asked\": int, \"prompt\": [ids], "
     "\"yielded\": [ids], \"drained\": bool, \"settled\": null | [int, int], "
     "\"soft_seen_after\": null | int, \"heartbeats\": int, \"held\": int}: the ids the engine was "
@@ -68,7 +69,12 @@ def engine_classes():
     Instead of `scripts` an engine can take `adapt=(thought, answer, end_in_thought)`: a prompt-adaptive
     engine (the `ThinkingEngine` of test_server.py L3068-3092) that builds each pass's tokens from the
     prompt it was given instead of replaying a script. And `clip_cap=N`: the `clipped` wrapper of
-    test_server.py L3388-3399 (L3381), a text prompt's engine cutting the cap it was asked for to N."""
+    test_server.py L3388-3399 (L3381), a text prompt's engine cutting the cap it was asked for to N.
+
+    `call_adapt=(thought, answer)`: the `CallingEngine` of test_tool_choice.py L24-46 - a prompt-adaptive
+    engine too, but one that finishes a call its prompt already opens (run 7e). And
+    `slow=(thought, answer, window)`: the `SlowThinker` of test_answer_now.py L25-73 - the thinking one token at
+    a time, a soft stop only ending the pass at one of that engine's WINDOW boundaries (run 7e)."""
     from serve.engine.mock import MockEngine
 
     class _Engine(MockEngine):
@@ -76,11 +82,13 @@ def engine_classes():
         soft = False
 
         def __init__(self, tok, scripts, max_context=CTX, window=0, ask_before=None, takes_text=False,
-                     adapt=None, clip_cap=None, late_record=False):
+                     adapt=None, clip_cap=None, late_record=False, call_adapt=None, slow=None):
             super().__init__(tok, "x", max_context=max_context)
             self.takes_text = takes_text
             self.scripts_ids = [list(s) for s in scripts] if scripts is not None else []
             self.adapt = adapt
+            self.call_adapt = call_adapt
+            self.slow = slow
             self.clip_cap = clip_cap
             self.window = window
             self.ask_before = ask_before
@@ -137,10 +145,15 @@ def engine_classes():
                         self.passes.append(rec)
                 self.requests.append((list(ids), dict(sampling or {})))
                 self.last_prompt = list(ids)
+                if self.slow is not None:
+                    # the `SlowThinker` engine builds its own two runs of tokens (its `_run`) instead of a script
+                    yield from self._slow_pass(rec, ids, max_new, cancel, stop_soon)
+                    return
                 script = (self._adapt_script(ids) if self.adapt is not None
+                          else self._call_script(ids) if self.call_adapt is not None
                           else self.scripts_ids[min(self.turn, len(self.scripts_ids) - 1)])
                 self.turn += 1
-                toks = script[:max_new]      # ThinkingEngine L3089: the tokens cut to max_new
+                toks = script[:max_new]      # ThinkingEngine L3089 / CallingEngine L45: the tokens cut to max_new
                 step = self.window or (len(toks) or 1)    # no window: the whole script is one window
                 for w in range(0, len(toks), step):
                     window = toks[w:w + step]
@@ -180,16 +193,71 @@ def engine_classes():
 
         def _adapt_script(self, ids):
             """Each pass's tokens the way `ThinkingEngine.generate` builds them (test_server.py L3082-3089):
-            decode the prompt and continue from it; the caller cuts the result to max_new (L3089)."""
-            thought, answer, end_in_thought = self.adapt
+            decode the prompt and continue from it; the caller cuts the result to max_new (L3089). A 4th `adapt`
+            field is the close that branch looks for instead of the model's own one - the `ScriptEngine` of
+            test_thinking_budget_dialects.py L83 tests its dialect's `reasoning_close`."""
+            thought, answer, end_in_thought = self.adapt[:3]
+            close = self.adapt[3] if len(self.adapt) > 3 else "</think>\n\n"
             text = self.tok.decode(ids)                                # L3082
-            if text.endswith("</think>\n\n"):                          # L3083
+            if text.endswith(close):                                   # L3083 / ScriptEngine L83
                 text = answer                                          # L3084
             else:   # L3085: a pass that continues an earlier one picks up where its prompt ends
                 full = thought + ("" if end_in_thought else "</think>\n\n" + answer)   # L3086
                 said = text.split("<think>\n")[-1] if "<think>\n" in text else ""      # L3087
                 text = full[len(said):] if full.startswith(said) else full             # L3088
             return self.tok.encode(text) + self.tok.encode("<|im_end|>", parse_special=True)  # L3089
+
+        def _slow_pass(self, rec, ids, max_new, cancel, stop_soon):
+            """`SlowThinker._run` (test_answer_now.py L49-73): the thinking one token at a time, a set `stop_soon`
+            only ending the pass at the end of its WINDOW (L66-67, counted from the thinking's own start), then the
+            answer (L69-73). Its two sleeps (L64, L72) are what lets the test catch a reply mid-flight and decide
+            nothing the record holds, so they are the one thing here that is not ported."""
+            thought, answer, window = self.slow
+            text = self.tok.decode(ids)                                 # L50
+            done = text.endswith("</think>\n\n")                        # L52
+            mark = self.tok.encode("<think>\n")                         # L53
+            start = max(i + len(mark) for i in range(len(ids) - len(mark) + 1)
+                        if ids[i:i + len(mark)] == mark)                # L54
+            at = len(ids) - start                     # L55: thinking tokens the prompt already carries
+            body = b"" if done else (thought + "</think>\n\n").encode()[at:]        # L56
+            for k, t in enumerate(list(body)[:max_new]):                # L57
+                if cancel.is_set():
+                    return                                              # L58-59
+                if self.ask_before is not None and at + k == self.ask_before and self.live is not None:
+                    self.live.answer_now.set()      # L62-63: the test's `hook` (L208) asks at this token position
+                rec["yielded"].append(t)
+                self.yielded_now = rec["held"] = len(rec["yielded"])    # held: what it has written, no decoded window
+                yield t                                                 # L65
+                if stop_soon is not None and stop_soon.is_set():
+                    if rec["soft_seen_after"] is None:
+                        rec["soft_seen_after"] = self.yielded_now
+                    if (at + k + 1) % window == 0:
+                        return                                          # L66-67
+            for t in (self.tok.encode(answer) + self.tok.encode(IM_END, parse_special=True))[:max_new]:   # L69
+                if cancel.is_set():
+                    return                                              # L70-71
+                rec["yielded"].append(t)
+                self.yielded_now = rec["held"] = len(rec["yielded"])
+                yield t                                                 # L73
+            rec["drained"] = True
+
+        def _call_script(self, ids):
+            """Each pass's tokens the way `CallingEngine.generate` builds them (test_tool_choice.py L36-47): a prompt
+            that already opens a call finishes it, one that ends the thinking answers, any other continues the run
+            from where its prompt leaves it. The caller cuts the result to max_new (L47)."""
+            thought, answer = self.call_adapt
+            prompt = self.tok.decode(ids)                                          # L36
+            if prompt.endswith(CALL_START + "\n"):                                # L37
+                text = "<function=search>\n" + TC_ARGS                             # L38
+            elif prompt.endswith("<function=search>\n"):                           # L39
+                text = TC_ARGS                                                     # L40
+            elif prompt.endswith("</think>\n\n"):                                  # L41
+                text = answer                                                      # L42
+            else:   # L43: a pass that continues an earlier one picks up where its prompt ends
+                full = thought + "</think>\n\n" + answer                           # L44
+                said = prompt.split("<think>\n")[-1] if "<think>\n" in prompt else ""   # L45
+                text = full[len(said):] if said and full.startswith(said) else full     # L46
+            return self.tok.encode(text) + self.tok.encode("<|im_end|>", parse_special=True)   # L47
 
     class Soft(_Engine):
         soft = True
@@ -1046,6 +1114,292 @@ def make_check_keep_budget(default, fields, expected):
     return check
 
 
+# --- run 7e: tool_choice, the answer-now clean point and the Qwen budget dialect ------------------------------------
+
+TC_GT = chr(62)      # ">": a whole tool-call tag is spelled out in parts, so this file's text stays what it means
+TC_ARGS = "<parameter=q>\n2+2\n</parameter" + TC_GT + "\n</function" + TC_GT + "\n</tool_call" + TC_GT
+                                                # test_tool_choice.py ARGS (L22): how the fake finishes a call
+TC_THOUGHT = "I could look this up. " * 8         # CallingEngine.THOUGHT (L27)
+TC_ANSWER = "The answer is 4."                    # CallingEngine.ANSWER (L28)
+TC_NAMED = {"type": "function", "function": {"name": "search"}}       # test_tool_choice.py OpenAI.NAMED (L126)
+TC_FN = [{"type": "function", "function": {"name": "search", "description": "search the web",
+                                           "parameters": {"type": "object",
+                                                          "properties": {"q": {"type": "string"}}}}},
+         {"type": "function", "function": {"name": "done",
+                                           "parameters": {"type": "object", "properties": {}}}}]
+                                                 # test_tool_choice.py FN (L53-55): the request's "tools"
+TC_MESSAGE = [{"role": "user", "content": "2+2?"}]        # test_tool_choice.py OpenAI.chat (L130)
+
+
+def tc_tools(ctx):
+    """`openai_to_messages` (frontend L716-717), the handler's first line (handler L1090): the request's tools as the
+    handler hands them to `prepare` and `run`, each OpenAI wrapper opened."""
+    return openai_to_messages({"messages": [], "tools": TC_FN})[1]
+
+
+def tc_opening(name):
+    """test_tool_choice.py's `Base.opening` (L121-122): the text the server writes to open the call - the same text
+    frontend.forced_call builds with the Qwen dialect's `forced_opening` (models/qwen.py L38-39) out of
+    frontend.CALL_START (L858), the `CALL_START` this file imports."""
+    return CALL_START + "\n" + ("<function=%s>\n" % name if name else "")
+
+
+def calls_of(events):
+    """The tool_call events in the shape the test compares them in: (name, its arguments) - the `calls` of
+    test_tool_choice.py L136-138. `Event.call.arguments` is already the parsed dict (frontend.ToolCall L842-844):
+    the API turns it into JSON text and the test parses that back, so the dict is what it compares."""
+    return [(e["name"], e["arguments"]) for e in events if e.get("event") == "tool_call"]
+
+
+def make_scen_forced_after(choice):
+    """test_tool_choice.py L154 test_forced_after_the_thinking: thinking on, a forced choice, so the server writes the
+    opening of the call where the thinking ended and a second pass finishes it. The subTest loop over (choice, name)
+    is one session each; its inner loop over `stream` is the HTTP framing only (the same Service.run either way)."""
+    def scen(ctx):
+        # CallingEngine (L25-50): max_context 32768 (L31), no stop_soon in its signature (L34) -> the Hard engine
+        eng = ctx["Hard"](ctx["tok"], None, max_context=32768, call_adapt=(TC_THOUGHT, TC_ANSWER))
+        return dict(engine=eng, kwargs={}, messages=TC_MESSAGE, max_new=600, sampling={},
+                    tools=tc_tools(ctx), tool_choice=choice)
+    return scen
+
+
+def make_check_forced_after(name):
+    """test_tool_choice.py L160-165: the call is search with {"q": "2+2"} and the reasoning is the whole THOUGHT
+    (L160-161), and the second prompt is the first plus THOUGHT + the thinking's own end + the opening (L164-165).
+    L160's `finish` is the API's "tool_calls": api/openai.py L150 makes it out of the done's "stop" plus a call that
+    came whole, so the record holds the done's "stop" and the tool_call event."""
+    def check(ctx, sess):
+        tok = ctx["tok"]
+        got = []
+        if finish_of(sess["done"]) != "stop":
+            got.append("finish=%r" % finish_of(sess["done"]))
+        if calls_of(sess["events"]) != [("search", {"q": "2+2"})]:
+            got.append("calls=%r" % calls_of(sess["events"]))
+        if text_of(sess["events"], "reasoning") != TC_THOUGHT:
+            got.append("reasoning=%r" % text_of(sess["events"], "reasoning"))
+        ps = [p["prompt"] for p in sess["passes"]]
+        if len(ps) < 2:
+            got.append("passes=%d, want a second pass finishing the call" % len(ps))
+        elif ps[1] != ps[0] + tok.encode(TC_THOUGHT + "</think>\n\n" + tc_opening(name)):
+            got.append("second prompt is not first + THOUGHT + the close + the opening")
+        return got
+    return check
+
+
+def make_scen_forced_without_thinking(choice):
+    """test_tool_choice.py L167 test_forced_without_thinking_ends_the_prompt: thinking off (NO_THINKING, L127:
+    chat_template_kwargs.enable_thinking false, which openai_to_messages L736-742 hands on as
+    {"enable_thinking": False}), so `prepare` ends the prompt with the forced opening itself (service L1531-1532) and
+    one pass makes the whole call. The inner `stream` loop is HTTP framing only."""
+    def scen(ctx):
+        eng = ctx["Hard"](ctx["tok"], None, max_context=32768, call_adapt=(TC_THOUGHT, TC_ANSWER))
+        return dict(engine=eng, kwargs={"enable_thinking": False}, messages=TC_MESSAGE, max_new=600, sampling={},
+                    tools=tc_tools(ctx), tool_choice=choice)
+    return scen
+
+
+def make_check_forced_without_thinking(name):
+    """test_tool_choice.py L174-177: the call is search with {"q": "2+2"} and no reasoning at all (L174), there is
+    exactly one pass (L175), and the prompt ends with the thinking's end plus the opening (L176-177). L174's
+    "tool_calls" is the API's own finish (api/openai.py L150): the record holds the done's "stop" plus the call."""
+    def check(ctx, sess):
+        tok = ctx["tok"]
+        got = []
+        if finish_of(sess["done"]) != "stop":
+            got.append("finish=%r" % finish_of(sess["done"]))
+        if calls_of(sess["events"]) != [("search", {"q": "2+2"})]:
+            got.append("calls=%r" % calls_of(sess["events"]))
+        if text_of(sess["events"], "reasoning") != "":
+            got.append("reasoning=%r" % text_of(sess["events"], "reasoning"))
+        if len(sess["passes"]) != 1:
+            got.append("passes=%d, want one pass" % len(sess["passes"]))
+        elif not tok.decode(sess["passes"][0]["prompt"]).endswith("</think>\n\n" + tc_opening(name)):
+            got.append("the prompt does not end with the thinking's end + the opening")
+        return got
+    return check
+
+
+def scen_budget_wrap_opens_call(ctx):
+    """test_tool_choice.py L179 test_budget_wrap_up_opens_the_call: a forced call and a thinking budget - the first
+    pass asks for the budget's 20 tokens (L180: reasoning_budget_tokens 20, thinking on), and the wrap-up the server
+    writes at the budget opens the call, so the second pass finishes it."""
+    eng = ctx["Hard"](ctx["tok"], None, max_context=32768, call_adapt=(TC_THOUGHT, TC_ANSWER))
+    return dict(engine=eng, kwargs={}, messages=TC_MESSAGE, max_new=600,
+                sampling={"reasoning_budget_tokens": 20}, tools=tc_tools(ctx), tool_choice="required")
+
+
+def check_budget_wrap_opens_call(ctx, sess):
+    """test_tool_choice.py L181-184: the call is search with {"q": "2+2"} (L181, its "tool_calls" being the API's own
+    finish of api/openai.py L150 out of the done's "stop"), and the second prompt is the first plus THOUGHT[:20] plus
+    the wrap-up with the opening the same text adds (L183-184)."""
+    tok = ctx["tok"]
+    got = []
+    if finish_of(sess["done"]) != "stop":
+        got.append("finish=%r" % finish_of(sess["done"]))
+    if calls_of(sess["events"]) != [("search", {"q": "2+2"})]:
+        got.append("calls=%r" % calls_of(sess["events"]))
+    ps = [p["prompt"] for p in sess["passes"]]
+    if len(ps) < 2:
+        got.append("passes=%d, want a second pass finishing the call" % len(ps))
+    extra = tok.encode(REASONING_WRAP_UP + CALL_START + "\n", parse_special=True)
+    if len(ps) >= 2 and ps[1] != ps[0] + tok.encode(TC_THOUGHT[:20]) + extra:
+        got.append("second prompt is not first + THOUGHT[:20] + the wrap-up + the opening")
+    return got
+
+
+def make_scen_auto_absent_none(extra):
+    """test_tool_choice.py L186 test_auto_absent_and_none_leave_it_to_the_model: no forcing (absent, "auto" or
+    "none"), so the model answers in text. `forced_call` (L1020-1023) hands "none" on as no tools at all and "auto"
+    and the absent choice as the tools with no opening - what `run` gets is recorded in inputs.tools/inputs.force."""
+    def scen(ctx):
+        eng = ctx["Hard"](ctx["tok"], None, max_context=32768, call_adapt=(TC_THOUGHT, TC_ANSWER))
+        return dict(engine=eng, kwargs={}, messages=TC_MESSAGE, max_new=600, sampling={},
+                    tools=tc_tools(ctx), tool_choice=extra)
+    return scen
+
+
+def make_check_auto_absent_none(offered):
+    """test_tool_choice.py L190-197: the content is the ANSWER (L191), every later prompt only extends the first and
+    writes no call opening after it (L193-196), and the prompt offers the tools unless the choice was "none" (L197,
+    `offered()` of L117-118: the description of the tool the template rendered). L190's status code is HTTP-only."""
+    def check(ctx, sess):
+        tok = ctx["tok"]
+        got = []
+        if text_of(sess["events"], "content") != TC_ANSWER:
+            got.append("content=%r" % text_of(sess["events"], "content"))
+        ps = [p["prompt"] for p in sess["passes"]]
+        if not ps:
+            return ["no pass recorded"]
+        first, is_offered = ps[0], "search the web" in tok.decode(ps[0])
+        for later in ps[1:]:
+            if later[:len(first)] != first:
+                got.append("a later prompt does not extend the first")
+            if CALL_START in tok.decode(later[len(first):]):
+                got.append("a later prompt opens a call")
+        if is_offered != offered:
+            got.append("offered=%r, want %r" % (is_offered, offered))
+        return got
+    return check
+
+
+def scen_cut_by_max_tokens(ctx):
+    """test_tool_choice.py L204 test_cut_by_max_tokens_is_not_a_tool_call: a forced call, thinking off and
+    max_tokens 5 - the prompt ends with the opening (service L1531-1532) but the cap cuts the call off before it is
+    a call at all."""
+    eng = ctx["Hard"](ctx["tok"], None, max_context=32768, call_adapt=(TC_THOUGHT, TC_ANSWER))
+    return dict(engine=eng, kwargs={"enable_thinking": False}, messages=TC_MESSAGE, max_new=5, sampling={},
+                tools=tc_tools(ctx), tool_choice="required")
+
+
+def check_cut_by_max_tokens(ctx, sess):
+    """test_tool_choice.py L206: the finish is "length" and there is no call at all - here the API's finish_reason is
+    the done's own (api/openai.py L150 only answers "tool_calls" in place of "stop")."""
+    got = []
+    if finish_of(sess["done"]) != "length":
+        got.append("finish=%r" % finish_of(sess["done"]))
+    if calls_of(sess["events"]) != []:
+        got.append("calls=%r" % calls_of(sess["events"]))
+    return got
+
+
+AN_ANSWER = "The answer is 4."                      # SlowThinker.ANSWER (L31)
+AN_THOUGHT = "Weighing the options one by one. " * 60        # SlowThinker.THOUGHT (L30)
+AN_EUR = "\u20ac" * 600          # test_answer_now.py L206: three bytes a character, so windows of four cut a character
+AN_WINDOW = 3                    # SlowThinker.WINDOW (L34)
+AN_WINDOW_EUR = 4                # test_answer_now.py L206: the same test sets the engine's WINDOW to 4 with its THOUGHT
+AN_MESSAGE = [{"role": "user", "content": "2+2?"}]     # test_answer_now.py AnswerNowServer.chat_body (L107)
+
+
+def scen_window_ends_inside_a_character(ctx):
+    """test_tool_choice.py's sibling test_answer_now.py L203 test_a_window_that_ends_inside_a_character_goes_on_to_a_
+    clean_point: the client asks to answer at thinking token 5 (L208: the fake's `hook`, which our `ask_before` ports
+    with the fake's own position `at + k`), the first window ends at byte 8 - inside a character - so the service
+    waits for a clean point: one window more, and the close follows the fourth character."""
+    eng = ctx["Soft"](ctx["tok"], None, max_context=1 << 16,      # SlowThinker.__init__ (L39): max_context 1 << 16
+                      slow=(AN_EUR, AN_ANSWER, AN_WINDOW_EUR), ask_before=5)
+    return dict(engine=eng, kwargs={}, messages=AN_MESSAGE, max_new=20000, sampling={}, live=True)
+
+
+def check_window_ends_inside_a_character(ctx, sess):
+    """test_answer_now.py L212-215: the reasoning is four characters plus the close and the content the ANSWER
+    (L212), there are three passes (L213) and the last prompt ends with those four characters plus the whole close
+    (L214-215). L211's status code is HTTP-only."""
+    tok = ctx["tok"]
+    close = REASONING_CLOSE.split("</think>")[0]      # test_answer_now.py CLOSE (L20): what the close adds
+    got = []
+    if text_of(sess["events"], "reasoning") != AN_EUR[:4] + close:
+        got.append("reasoning=%r" % text_of(sess["events"], "reasoning"))
+    if text_of(sess["events"], "content") != AN_ANSWER:
+        got.append("content=%r" % text_of(sess["events"], "content"))
+    if len(sess["passes"]) != 3:
+        got.append("passes=%d, want 3" % len(sess["passes"]))
+    elif not tok.decode(sess["passes"][-1]["prompt"]).endswith(AN_EUR[:4] + REASONING_CLOSE):
+        got.append("the last prompt does not end with four characters + the close")
+    return got
+
+
+def scen_unasked_reply_is_unchanged(ctx):
+    """test_answer_now.py L216 test_unasked_reply_is_unchanged: nobody asks, so the SlowThinker thinks its whole
+    THOUGHT (its default, L30) with its default WINDOW of 3 (L34), closes the thinking itself and answers."""
+    eng = ctx["Soft"](ctx["tok"], None, max_context=1 << 16, slow=(AN_THOUGHT, AN_ANSWER, AN_WINDOW))
+    return dict(engine=eng, kwargs={}, messages=AN_MESSAGE, max_new=20000, sampling={})
+
+
+def check_unasked_reply_is_unchanged(ctx, sess):
+    """test_answer_now.py L220-221: the reasoning is the whole THOUGHT and the content the ANSWER (L220), in one pass
+    (L221). L218's status code is HTTP-only."""
+    got = []
+    if text_of(sess["events"], "reasoning") != AN_THOUGHT:
+        got.append("reasoning=%r (len %d)" % (text_of(sess["events"], "reasoning")[:40],
+                                              len(text_of(sess["events"], "reasoning"))))
+    if text_of(sess["events"], "content") != AN_ANSWER:
+        got.append("content=%r" % text_of(sess["events"], "content"))
+    if len(sess["passes"]) != 1:
+        got.append("passes=%d, want 1" % len(sess["passes"]))
+    return got
+
+
+BD_MESSAGE = [{"role": "user", "content": "2+2?"}]      # test_thinking_budget_dialects.py Budget.chat (L106)
+
+
+def scen_budget_dialect_qwen(ctx):
+    """test_thinking_budget_dialects.py L116 test_the_budget_caps_the_pass_and_the_dialect_closes_the_thinking for its
+    Qwen case: `Budget.chat` (L104-114) posts max_tokens 2000 and reasoning_budget_tokens 20, and `Budget.start` (L97-99)
+    builds the Service on the case's own dialect - `Qwen` (L36-38), which the mock Service already is without one
+    (models/__init__.py dialect_for(None) L92-97, service.py L209). The engine is `ScriptEngine` (L70-92): max_context
+    32768 (L75), no stop_soon in its signature (L79), and its branch tests the dialect's `reasoning_close` (L83) - the
+    Qwen one is REASONING_CLOSE's text (models/qwen.py L13). Its `said` (L87) is what follows the last "<think>\n" the
+    prompt holds, which `adapt`'s own split (test_server.py L3087) is for a prompt that holds that marker."""
+    eng = ctx["Hard"](ctx["tok"], None, max_context=32768,
+                      adapt=(TE_THOUGHT, TE_ANSWER, False, REASONING_CLOSE))
+    return dict(engine=eng, kwargs={}, messages=BD_MESSAGE, max_new=2000,
+                sampling={"reasoning_budget_tokens": 20})
+
+
+def check_budget_dialect_qwen(ctx, sess):
+    """test_thinking_budget_dialects.py L120-129: the first pass asks for the budget's 20 tokens (L120, the fake's
+    `caps[0]`), the reasoning is THOUGHT[:20] plus the wrap-up up to its close (L122-123), the content the ANSWER
+    (L124) and the finish "stop" (L125), and the second prompt is the first plus THOUGHT[:20] plus the whole wrap-up
+    (L128-129). L119's status code is HTTP-only."""
+    tok = ctx["tok"]
+    wrap = REASONING_WRAP_UP.split("</think>")[0]        # L122's wrap-up (models/qwen.py L14) split at L123's close
+    got = []
+    if not sess["passes"] or sess["passes"][0]["cap_asked"] != 20:
+        got.append("cap_asked=%r" % (sess["passes"][0]["cap_asked"] if sess["passes"] else None))
+    if text_of(sess["events"], "reasoning") != TE_THOUGHT[:20] + wrap:
+        got.append("reasoning=%r" % text_of(sess["events"], "reasoning"))
+    if text_of(sess["events"], "content") != TE_ANSWER:
+        got.append("content=%r" % text_of(sess["events"], "content"))
+    if finish_of(sess["done"]) != "stop":
+        got.append("finish=%r" % finish_of(sess["done"]))
+    ps = [p["prompt"] for p in sess["passes"]]
+    if len(ps) < 2:
+        got.append("passes=%d" % len(ps))
+    elif ps[1] != ps[0] + tok.encode(TE_THOUGHT[:20]) + tok.encode(REASONING_WRAP_UP, parse_special=True):
+        got.append("second prompt is not first + THOUGHT[:20] + the wrap-up")
+    return got
+
+
 SCENARIOS = [
     ("test_server.py:558 test_cut_at_the_stop_string", scen_cut, check_cut),
     ("test_server.py:574 test_the_first_of_several", scen_first_of_several, check_first_of_several),
@@ -1125,6 +1479,30 @@ SCENARIOS = [
     ("test_server.py:3366 test_answer_room_keeps_smaller_budgets_and_clamps_server_defaults "
      "[default=1000,fields=reasoning_budget_tokens=100]",
      make_scen_keep_budget(*BUDGET_DEFAULTS[3][:2]), make_check_keep_budget(*BUDGET_DEFAULTS[3])),
+    ("test_tool_choice.py:154 test_forced_after_the_thinking [tool_choice=required]",
+     make_scen_forced_after("required"), make_check_forced_after(None)),
+    ("test_tool_choice.py:154 test_forced_after_the_thinking [tool_choice=named search]",
+     make_scen_forced_after(TC_NAMED), make_check_forced_after("search")),
+    ("test_tool_choice.py:167 test_forced_without_thinking_ends_the_prompt [tool_choice=required]",
+     make_scen_forced_without_thinking("required"), make_check_forced_without_thinking(None)),
+    ("test_tool_choice.py:167 test_forced_without_thinking_ends_the_prompt [tool_choice=named search]",
+     make_scen_forced_without_thinking(TC_NAMED), make_check_forced_without_thinking("search")),
+    ("test_tool_choice.py:179 test_budget_wrap_up_opens_the_call",
+     scen_budget_wrap_opens_call, check_budget_wrap_opens_call),
+    ("test_tool_choice.py:186 test_auto_absent_and_none_leave_it_to_the_model [tool_choice=absent]",
+     make_scen_auto_absent_none(None), make_check_auto_absent_none(True)),
+    ("test_tool_choice.py:186 test_auto_absent_and_none_leave_it_to_the_model [tool_choice=auto]",
+     make_scen_auto_absent_none("auto"), make_check_auto_absent_none(True)),
+    ("test_tool_choice.py:186 test_auto_absent_and_none_leave_it_to_the_model [tool_choice=none]",
+     make_scen_auto_absent_none("none"), make_check_auto_absent_none(False)),
+    ("test_tool_choice.py:204 test_cut_by_max_tokens_is_not_a_tool_call",
+     scen_cut_by_max_tokens, check_cut_by_max_tokens),
+    ("test_answer_now.py:203 test_a_window_that_ends_inside_a_character_goes_on_to_a_clean_point",
+     scen_window_ends_inside_a_character, check_window_ends_inside_a_character),
+    ("test_answer_now.py:216 test_unasked_reply_is_unchanged",
+     scen_unasked_reply_is_unchanged, check_unasked_reply_is_unchanged),
+    ("test_thinking_budget_dialects.py:116 test_the_budget_caps_the_pass_and_the_dialect_closes_the_thinking [Qwen]",
+     scen_budget_dialect_qwen, check_budget_dialect_qwen),
 ]
 
 
@@ -1146,10 +1524,16 @@ def build_session(ctx, name, scen):
         ids = PromptText(svc.tok, svc.render_text([{"role": "user", "content": "two plus two?"}], None, {})[0],
                          clip=True)
         thinking, max_new, tools = True, TB_CTX - CTX_SLACK, None
+        force = kw.get("force")
     else:
-        ids, thinking, max_new = svc.prepare([{"role": "user", "content": "two plus two?"}], kw.get("tools", []),
-                                             kw["kwargs"], max_new=kw["max_new"], force=kw.get("force"))
-        tools = kw.get("tools", [])
+        tools, force = kw.get("tools", []), kw.get("force")
+        if "tool_choice" in kw:
+            # handler._openai L1091: the request's own tool_choice into the tools the run offers and the opening of the
+            # call its reply must make (`frontend.forced_call` L1014-1034 with the Service's own dialect's
+            # `forced_opening`). The 400 a bad choice is belongs to the HTTP layer and is not recorded.
+            tools, force = forced_call(kw["tool_choice"], tools, svc.dialect.forced_opening)
+        ids, thinking, max_new = svc.prepare(kw.get("messages", [{"role": "user", "content": "two plus two?"}]),
+                                            tools, kw["kwargs"], max_new=kw["max_new"], force=force)
     live = LiveRequest("s", None, None) if kw.get("live") else None
     with _quiet():
         if kw.get("error"):
@@ -1157,18 +1541,22 @@ def build_session(ctx, name, scen):
             # scenario records that error as its done instead of events.
             try:
                 events, done = record_session(svc, engine, ids, thinking, tools, max_new,
-                                              kw["sampling"], force=kw.get("force"), live=live)
+                                              kw["sampling"], force=force, live=live)
             except Exception as e:  # noqa: BLE001 - the test asserts this very failure (its code==400)
                 events, done = [], {"error": "%s: %s" % (type(e).__name__, e)}
         else:
             events, done = record_session(svc, engine, ids, thinking, tools, max_new,
-                                          kw["sampling"], force=kw.get("force"), live=live)
+                                          kw["sampling"], force=force, live=live)
     prompt = list(ids.ids()) if not isinstance(ids, list) else list(ids)
     inputs = {"prompt": prompt, "thinking": bool(thinking), "max_new": max_new,
-              "sampling": kw["sampling"], "tools": tools, "force": kw.get("force"),
+              "sampling": kw["sampling"], "tools": tools, "force": force,
               "svc": svc_attrs}
     if engine.adapt is not None:
-        inputs["engine"] = {"adapt": [engine.adapt[0], engine.adapt[1], engine.adapt[2]]}
+        inputs["engine"] = {"adapt": list(engine.adapt)}
+    if engine.call_adapt is not None:
+        inputs["engine"] = {"call_adapt": [engine.call_adapt[0], engine.call_adapt[1]]}
+    if engine.slow is not None:
+        inputs["engine"] = {"slow": [engine.slow[0], engine.slow[1], engine.slow[2]]}
     return {"name": name, "inputs": inputs,
             "passes": engine.passes, "events": events, "done": done}
 
@@ -1180,6 +1568,7 @@ def _quiet():
 
 def main(argv=None):
     global CTX_SLACK, REASONING_CLOSE, REASONING_WRAP_UP, WRAP_SOFT_MAX, Service
+    global CALL_START, forced_call, openai_to_messages
     ap = argparse.ArgumentParser(prog="gen_shaper_corpus.py")
     ap.add_argument("--basalt", required=True)
     ap.add_argument("--check", action="store_true")
@@ -1188,12 +1577,13 @@ def main(argv=None):
     sys.dont_write_bytecode = True
     basalt = os.path.abspath(args.basalt)
     sys.path.insert(0, basalt)
-    from serve.frontend import ChatTemplate
+    from serve.frontend import CALL_START as CST, ChatTemplate, forced_call as FC, openai_to_messages as O2M
     from serve.service import CTX_SLACK as CS, REASONING_CLOSE as RC, REASONING_WRAP_UP as RW
     from serve.service import WRAP_SOFT_MAX as WSM     # test_budget_wrap.py L11 imports it the same way
     from serve.service import Service as SVC
     from serve.util.text import ByteTokenizer
     CTX_SLACK, REASONING_CLOSE, REASONING_WRAP_UP, WRAP_SOFT_MAX, Service = CS, RC, RW, WSM, SVC
+    CALL_START, forced_call, openai_to_messages = CST, FC, O2M
 
     global Soft, Hard
     Soft, Hard = engine_classes()

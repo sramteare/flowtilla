@@ -141,7 +141,22 @@ re-implementation; never hand-edit, regenerate.
   gets the answer at once, a continuing pass picks up after the last
   `<think>\n`), then yields the tokens plus `<|im_end|>` cut to `max_new`.
    Adaptive sessions record `inputs.engine = {"adapt": [thought, answer,
-   end_in_thought]}`; fixed-script sessions carry no `engine` key. A text-prompt
+   end_in_thought]}`; fixed-script sessions carry no `engine` key. A 4th `adapt`
+   field is the close that branch tests instead of the model's own `</think>\n\n`
+   (the `ScriptEngine` of `test_thinking_budget_dialects.py` L83 tests its
+   dialect's `reasoning_close`), and is recorded as the 4th element. Two more
+   prompt-adaptive options came with run 7e: `call_adapt=(thought, answer)` is
+   the `CallingEngine` of `test_tool_choice.py` L34-50 (a prompt ending
+   `<tool_call>\n` or `<function=search>\n` finishes that call, one ending
+   `</think>\n\n` answers, any other continues `thought + close + answer` from
+   where its prompt leaves it), recorded as `{"call_adapt": [thought, answer]}`;
+   `slow=(thought, answer, window)` is the `SlowThinker` of
+   `test_answer_now.py` L48-73, which writes the thinking one token at a time and
+   lets a set `stop_soon` end the pass only where `(at + k + 1) % window` is 0,
+   `at` being the thinking tokens its prompt already carries - so its `window`
+   is where a soft stop may bite, not a decoded window, and `held` stays the
+   tokens it yielded. Recorded as `{"slow": [thought, answer, window]}`; its
+   `ask_before` fires at the fake's own token position `at + k`. A text-prompt
    engine can take `clip_cap=N`: the `clipped` wrapper of `test_server.py`
    L3388-3399 - a heartbeat before the count, then `ids.set_counted(n, N)` and
    the pass run with cap N, then the ids to the engine (two heartbeats, `settled`
@@ -208,8 +223,27 @@ check at S1951-1952, the 400 of that test's L137) leaves no pass at all. Two
    `test_server.py`: the explicit 0 that opts the answer room out of a server
    default budget (L3355, three field combos) and budgets kept smaller than
    the room / server defaults clamped to it (L3366, four subtests) - both with
-   their `svc={"reasoning_budget_tokens": ...}` server default. 40 sessions in
-   all.
+   their `svc={"reasoning_budget_tokens": ...}` server default. Run 7e adds 12
+   sessions from 8 tests over three files. `test_tool_choice.py` (L154 forced
+   after the thinking - two subtests, `required` and a named tool, its inner
+   `stream` loop being HTTP framing only; L167 the same forced with thinking off,
+   where `prepare` ends the prompt with the opening itself; L179 a budget wrap-up
+   that opens the call; L186 absent/`auto`/`none` left to the model; L204 a cap of
+   5 that cuts the forced call into no call at all): the scenario gives a
+   `tool_choice` and the request's `tools`, and `build_session` ports the OpenAI
+   handler's own two lines - `openai_to_messages` and `forced_call` with the
+   Service's own `dialect.forced_opening` - so `inputs.tools` and `inputs.force`
+   are what `prepare` and `run` get (`tools` null and `force` null for `none`).
+   The API's `finish_reason` "tool_calls" is not the done's (it is its "stop" plus
+   a whole call, `serve/api/openai.py` L150), so the checks assert the done's
+   "stop" and the tool_call event; the status code and the SSE framing of the
+   stream subtests are HTTP-only and not recorded. `test_answer_now.py` (L203 the
+   window that ends inside a character, L216 the unasked reply) on the
+   `SlowThinker` port with `ask_before`/`live` as the fake's `hook` sets the
+   flag; `test_thinking_budget_dialects.py` L116 for its Qwen case only (the
+   DeepSeek and GLM cases need their own tokenizer, template and dialect), whose
+   Service is the plain one - `dialect_for(None)` is `Qwen` already. 52 sessions
+   in all.
 - `shaper_corpus.jsonl` - line 1 is `{"header": {...}}` (the BASALT commit, the
   command, the sources, the session count and the `format` text), then one
   session per line. See the header's `format` line for the exact record shapes;
