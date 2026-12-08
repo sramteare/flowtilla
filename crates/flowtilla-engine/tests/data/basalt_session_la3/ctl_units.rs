@@ -6,7 +6,10 @@ use flowtilla_engine::basalt::session::tally::Tally;
 use flowtilla_engine::basalt::session::{Input, SlotBoard};
 use flowtilla_engine::basalt::wire::EngineLine;
 
-use super::support::{t, PP_TEST};
+use super::support::t;
+
+/// A well-formed `PP` line for the control-read tests (read 10 of 100, 50 ms, 12.5 tok/s).
+const PP_TEST: &str = "PP 10 100 50 12.5";
 
 fn never(_: &SlotBoard) -> bool {
     false

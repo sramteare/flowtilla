@@ -25,6 +25,10 @@ use flowtilla_engine::basalt::session::{
 };
 use flowtilla_engine::basalt::wire::{Command, EngineLine, Last, Logprobs, REQUEST_ERRS};
 
+#[path = "data/basalt_session_la3/xorshift.rs"]
+mod xorshift;
+use xorshift::XorShift;
+
 fn t(secs: f64) -> Now {
     Now(Duration::from_secs_f64(secs))
 }
@@ -216,28 +220,6 @@ fn transcript_t_ids(text: &str, up_to_cancel: bool) -> Vec<i64> {
 // ---------------------------------------------------------------------------------------------
 // 2. The property test: solo_invariants
 // ---------------------------------------------------------------------------------------------
-
-/// A seeded xorshift (no new dependency).
-struct XorShift(u64);
-
-impl XorShift {
-    fn next(&mut self) -> u64 {
-        let mut x = self.0;
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        self.0 = x;
-        x
-    }
-
-    fn below(&mut self, n: u64) -> u64 {
-        self.next() % n
-    }
-
-    fn flip(&mut self) -> bool {
-        self.below(2) == 0
-    }
-}
 
 /// What one step must emit, by kind (the `Last` payload of a Done is checked on the real output).
 #[derive(Clone, Debug, PartialEq)]

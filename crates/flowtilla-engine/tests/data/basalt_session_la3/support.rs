@@ -22,9 +22,6 @@ pub fn facts(silence_s: f64) -> EngineFacts {
     }
 }
 
-/// A well-formed `PP` line for the control-read tests (read 10 of 100, 50 ms, 12.5 tok/s).
-pub const PP_TEST: &str = "PP 10 100 50 12.5";
-
 /// The ids of an ascii prompt, the way the transcript's `list(b'...')` drive names them.
 pub fn bytes_ids(text: &str) -> Vec<i64> {
     text.as_bytes().iter().map(|&b| i64::from(b)).collect()
