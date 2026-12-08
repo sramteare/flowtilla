@@ -46,7 +46,9 @@ FORMAT_TEXT = (
     "\"name\"/\"arguments\" for a tool_call (the call's id is left out: random uuid). tag {pass, k} "
     "names the engine pass and the index of the last engine token yielded before the event; "
     "\"extras\" is text the SERVER wrote between passes (a close); \"finish\" follows the last "
-    "pass. \"done\" is the run's done dict of S2380-2384 with its \"timings\" field dropped."
+    "pass. \"done\" is the run's done dict of S2380-2384 with its \"timings\" field dropped. A run "
+    "whose first item raises (the 400 the HTTP path answers with) records no events and "
+    "\"done\": {\"error\": \"<ExcType>: <text>\"}. \"tools\" is null for a run called without tools."
 )
 
 
@@ -74,7 +76,7 @@ def engine_classes():
         soft = False
 
         def __init__(self, tok, scripts, max_context=CTX, window=0, ask_before=None, takes_text=False,
-                     adapt=None, clip_cap=None):
+                     adapt=None, clip_cap=None, late_record=False):
             super().__init__(tok, "x", max_context=max_context)
             self.takes_text = takes_text
             self.scripts_ids = [list(s) for s in scripts] if scripts is not None else []
@@ -82,6 +84,7 @@ def engine_classes():
             self.clip_cap = clip_cap
             self.window = window
             self.ask_before = ask_before
+            self.late_record = late_record
             self.passes = []
             self.live = None
             self.in_pass = False
@@ -96,7 +99,8 @@ def engine_classes():
             rec = {"cap_asked": max_new, "prompt": list(ids) if isinstance(ids, list) else None,
                    "yielded": [], "drained": False, "settled": None, "soft_seen_after": None,
                    "heartbeats": 0, "held": 0}
-            self.passes.append(rec)
+            if not self.late_record:
+                self.passes.append(rec)
             k = 0
             try:
                 if not isinstance(ids, list):
@@ -126,6 +130,11 @@ def engine_classes():
                         yield None
                         ids = ids.ids()
                     rec["prompt"] = list(ids)
+                    if self.late_record:
+                        # WindowEngine L52-53: the pass is recorded only after the heartbeat and the conversion to
+                        # ids, so a Service that closes the generator at the heartbeat (its overflow check at
+                        # S1951-1952) leaves no pass at all (test_budget_wrap.py L144).
+                        self.passes.append(rec)
                 self.requests.append((list(ids), dict(sampling or {})))
                 self.last_prompt = list(ids)
                 script = (self._adapt_script(ids) if self.adapt is not None
@@ -808,6 +817,235 @@ def make_check_answer_room_engine_clip(effective_cap):
     return check
 
 
+# --- run 7d: the rest of test_budget_wrap.py and two answer-room tests of test_server.py ----------------------------
+
+TB_CTX = 2048                                               # test_budget_wrap.py CTX (L17)
+
+
+def extends(sess):
+    """test_budget_wrap.py's `assert_extends` (L82-89): every pass after the first starts with all the engine
+    held after the one before (gap >= 0)."""
+    got = []
+    passes = sess["passes"]
+    if len(passes) < 2:
+        got.append("passes=%d, want >= 2 (the budget closed the thinking in a second pass)" % len(passes))
+    for prev, nxt in zip(passes, passes[1:]):
+        held = prev["prompt"] + prev["yielded"][:prev["held"]]
+        if prev["held"] > len(prev["yielded"]):
+            got.append("the recording cannot show what the engine held: held=%d over %d yielded"
+                       % (prev["held"], len(prev["yielded"])))
+        elif len(nxt["prompt"]) - len(held) < 0:
+            got.append("the next prompt is shorter than the engine's state")
+        elif nxt["prompt"][:len(held)] != held:
+            got.append("the next prompt does not extend what the engine holds")
+    return got
+
+
+def scen_clipped_cap_window(ctx):
+    """test_budget_wrap.py L125 test_a_clipped_cap_stops_soon_and_keeps_the_window: no max_tokens (the engine
+    clips the cap to the context's room), THOUGHT * 5, the default WindowEngine (soft, WINDOW 7)."""
+    eng = ctx["Soft"](ctx["tok"], None, max_context=TB_CTX, window=7, takes_text=True,
+                      adapt=(WE_THOUGHT * 5, WE_ANSWER, False))
+    return dict(engine=eng, kwargs={}, max_new=None, sampling={})
+
+
+def check_clipped_cap_window(ctx, sess):
+    """test_budget_wrap.py L131 the content is ANSWER, L132 finish "stop", L133 `assert_extends`."""
+    got = []
+    if sess["done"] is None or "error" in (sess["done"] or {}):
+        got.append("no 200 (done=%r)" % (sess["done"] or {}).get("error"))
+    if text_of(sess["events"], "content") != WE_ANSWER:
+        got.append("content=%r" % text_of(sess["events"], "content"))
+    if finish_of(sess["done"]) != "stop":
+        got.append("finish=%r" % finish_of(sess["done"]))
+    got += extends(sess)
+    return got
+
+
+def make_scen_cap_over_context(stream):
+    """test_budget_wrap.py L137 test_a_cap_over_the_context_is_a_400_before_any_token: max_tokens CTX - 200;
+    the subTest loop over stream False and True is one session each (the HTTP layer is not recorded)."""
+    def scen(ctx):
+        # the default WindowEngine (L139 self.start(WindowEngine)); late_record ports where IT appends its pass
+        # record (L52-53): after the heartbeat the Service raises at, so no pass stands (L144 passes == []).
+        eng = ctx["Soft"](ctx["tok"], None, max_context=TB_CTX, window=7, takes_text=True,
+                          adapt=(WE_THOUGHT, WE_ANSWER, False), late_record=True)
+        return dict(engine=eng, kwargs={}, max_new=TB_CTX - 200, sampling={}, error=True)
+    return scen
+
+
+def make_check_cap_over_context(stream):
+    """test_budget_wrap.py L142 the code is 400, L143 the message says "exceeds the context window",
+    L144 no pass was recorded (no token decoded)."""
+    def check(ctx, sess):
+        got = []
+        err = (sess["done"] or {}).get("error")
+        if err is None or "exceeds the context window" not in err:
+            got.append("error=%r" % err)
+        if sess["events"]:
+            got.append("events=%d, want none before any token" % len(sess["events"]))
+        if sess["passes"]:
+            got.append("passes=%d, want none (no token was decoded)" % len(sess["passes"]))
+        return got
+    return check
+
+
+def clipped_budget(ctx, sess):
+    """test_budget_wrap.py's `clipped_budget` (L148-149): the budget over the CLIPPED cap - CTX - CTX_SLACK
+    minus the prompt the engine counted (its `counted`, L41: the ids of the first pass)."""
+    return ctx["svc"].answer_budget({}, TB_CTX - CTX_SLACK - len(sess["passes"][0]["prompt"]), None)
+
+
+def scen_small_room(ctx):
+    """test_budget_wrap.py L150 test_a_small_answer_room_is_not_spent_on_the_window: a fixed answer_room 40
+    (smaller than what a soft stop may keep), WINDOW 50, THOUGHT * 5, no max_tokens."""
+    eng = ctx["Soft"](ctx["tok"], None, max_context=TB_CTX, window=50, takes_text=True,
+                      adapt=(WE_THOUGHT * 5, WE_ANSWER, False))
+    return dict(engine=eng, kwargs={}, max_new=None, sampling={}, svc={"answer_room": 40})
+
+
+def check_small_room(ctx, sess):
+    """test_budget_wrap.py L157 the thinking is THOUGHT[:clipped_budget()], L158 the content is ANSWER,
+    L159 finish "stop"."""
+    got = []
+    if not sess["passes"]:
+        return ["no pass recorded"]
+    budget = clipped_budget(ctx, sess)
+    if thinking_text(sess) != (WE_THOUGHT * 5)[:budget]:
+        got.append("thinking len=%d, want %d" % (len(thinking_text(sess)), budget))
+    if text_of(sess["events"], "content") != WE_ANSWER:
+        got.append("content=%r" % text_of(sess["events"], "content"))
+    if finish_of(sess["done"]) != "stop":
+        got.append("finish=%r" % finish_of(sess["done"]))
+    return got
+
+
+def scen_soft_wrap_bound(ctx):
+    """test_budget_wrap.py L163 test_a_soft_wrap_keeps_at_most_its_bound_past_the_budget: WINDOW 80 (an engine
+    that stops only after many tokens), THOUGHT * 5, no max_tokens, everything else default."""
+    eng = ctx["Soft"](ctx["tok"], None, max_context=TB_CTX, window=80, takes_text=True,
+                      adapt=(WE_THOUGHT * 5, WE_ANSWER, False))
+    return dict(engine=eng, kwargs={}, max_new=None, sampling={})
+
+
+def check_soft_wrap_bound(ctx, sess):
+    """test_budget_wrap.py L170-171: clipped_budget() < kept <= clipped_budget() + WRAP_SOFT_MAX;
+    L172 the content is ANSWER."""
+    got = []
+    if not sess["passes"]:
+        return ["no pass recorded"]
+    budget = clipped_budget(ctx, sess)
+    kept = len(thinking_text(sess))
+    if not budget < kept <= budget + WRAP_SOFT_MAX:
+        got.append("kept=%d, want %d < kept <= %d" % (kept, budget, budget + WRAP_SOFT_MAX))
+    if text_of(sess["events"], "content") != WE_ANSWER:
+        got.append("content=%r" % text_of(sess["events"], "content"))
+    return got
+
+
+def scen_soft_no_live(ctx):
+    """test_budget_wrap.py L174 test_soft_stops_need_no_live_tracker: Service.run called directly on a
+    PromptText built with clip=True, thinking True, tools None, max_new CTX - CTX_SLACK, no live tracker
+    (L177-180), THOUGHT * 5."""
+    eng = ctx["Soft"](ctx["tok"], None, max_context=TB_CTX, window=7, takes_text=True,
+                      adapt=(WE_THOUGHT * 5, WE_ANSWER, False))
+    return dict(engine=eng, kwargs={}, max_new=None, sampling={}, raw=True)
+
+
+def check_soft_no_live(ctx, sess):
+    """test_budget_wrap.py L181: a done came (any k == "done"); L182 `assert_extends`."""
+    got = []
+    if sess["done"] is None:
+        got.append("no done")
+    got += extends(sess)
+    return got
+
+
+def scen_no_stop_soon_answers(ctx):
+    """test_budget_wrap.py L183 test_without_stop_soon_the_clipped_cap_still_answers: the HardEngine (the
+    signature without stop_soon, L65-68), THOUGHT * 5, no max_tokens."""
+    eng = ctx["Hard"](ctx["tok"], None, max_context=TB_CTX, window=7, takes_text=True,
+                      adapt=(WE_THOUGHT * 5, WE_ANSWER, False))
+    return dict(engine=eng, kwargs={}, max_new=None, sampling={})
+
+
+def check_no_stop_soon_answers(ctx, sess):
+    """test_budget_wrap.py L187 the code is 200 (the run completes), L188 the content is ANSWER."""
+    got = []
+    if sess["done"] is None or "error" in (sess["done"] or {}):
+        got.append("no 200 (done=%r)" % (sess["done"] or {}).get("error"))
+    if text_of(sess["events"], "content") != WE_ANSWER:
+        got.append("content=%r" % text_of(sess["events"], "content"))
+    return got
+
+
+OPT_OUTS = (
+    {"reasoning_budget_tokens": 0, "thinking_budget_tokens": 10},
+    {"thinking_budget_tokens": 0, "thinking": {"budget_tokens": 10}},
+    {"thinking": {"budget_tokens": 0}},
+)
+
+
+def make_scen_opt_outs(fields):
+    """test_server.py L3355 test_answer_room_preserves_explicit_opt_outs_and_budget_precedence: a server default
+    budget of 20 and THOUGHT * 4, one subTest per fields dict; an explicit 0 opts the answer room out
+    (service L408-413), whatever the other budget field says."""
+    def scen(ctx):
+        eng = ctx["Hard"](ctx["tok"], None, adapt=(TE_THOUGHT * 4, TE_ANSWER, False))
+        return dict(engine=eng, kwargs={"enable_thinking": True}, max_new=1024,
+                    sampling=dict(fields), svc={"reasoning_budget_tokens": 20})
+    return scen
+
+
+def make_check_opt_outs(fields):
+    """test_server.py L3364: the reasoning is the whole THOUGHT (no wrap-up was written)."""
+    def check(ctx, sess):
+        got = []
+        if text_of(sess["events"], "reasoning") != TE_THOUGHT * 4:
+            got.append("reasoning=%r (len %d, want %d)" % (text_of(sess["events"], "reasoning")[:40],
+                                                           len(text_of(sess["events"], "reasoning")),
+                                                           len(TE_THOUGHT) * 4))
+        return got
+    return check
+
+
+BUDGET_DEFAULTS = (
+    (0, {"reasoning_budget_tokens": 100}, 100),
+    (100, {}, 100),
+    (1000, {}, None),                                    # expected 512 - wrap_up_cost(): the answer room's half
+    (1000, {"reasoning_budget_tokens": 100}, 100),
+)
+
+
+def make_scen_keep_budget(default, fields):
+    """test_server.py L3366 test_answer_room_keeps_smaller_budgets_and_clamps_server_defaults: THOUGHT * 4, cap
+    1024, one subTest per (default, fields) pair - a budget at or under the room stays, a bigger server
+    default is clamped to the room."""
+    def scen(ctx):
+        eng = ctx["Hard"](ctx["tok"], None, adapt=(TE_THOUGHT * 4, TE_ANSWER, False))
+        return dict(engine=eng, kwargs={"enable_thinking": True}, max_new=1024,
+                    sampling=dict(fields), svc={"reasoning_budget_tokens": default})
+    return scen
+
+
+def make_check_keep_budget(default, fields, expected):
+    """test_server.py L3375-3376: reasoning THOUGHT[:expected] + the wrap-up (None expected: 512 -
+    wrap_up_cost), L3377 the content is ANSWER, L3378 completion_tokens at most 1024."""
+    def check(ctx, sess):
+        wrap = REASONING_WRAP_UP.split("</think>")[0]
+        want = 512 - ctx["svc"].wrap_up_cost() if expected is None else expected
+        got = []
+        if text_of(sess["events"], "reasoning") != (TE_THOUGHT * 4)[:want] + wrap:
+            got.append("reasoning=%r (len %d, want %d)" % (text_of(sess["events"], "reasoning")[:40],
+                                                           len(text_of(sess["events"], "reasoning")), want))
+        if text_of(sess["events"], "content") != TE_ANSWER:
+            got.append("content=%r" % text_of(sess["events"], "content"))
+        if not sess["done"].get("completion_tokens", 0) <= 1024:
+            got.append("completion_tokens=%r" % sess["done"].get("completion_tokens"))
+        return got
+    return check
+
+
 SCENARIOS = [
     ("test_server.py:558 test_cut_at_the_stop_string", scen_cut, check_cut),
     ("test_server.py:574 test_the_first_of_several", scen_first_of_several, check_first_of_several),
@@ -852,12 +1090,48 @@ SCENARIOS = [
      make_scen_answer_room_engine_clip(1024), make_check_answer_room_engine_clip(1024)),
     ("test_server.py:3381 test_answer_room_uses_the_engine_clipped_cap [effective_cap=400]",
      make_scen_answer_room_engine_clip(400), make_check_answer_room_engine_clip(400)),
+    ("test_budget_wrap.py:125 test_a_clipped_cap_stops_soon_and_keeps_the_window",
+     scen_clipped_cap_window, check_clipped_cap_window),
+    ("test_budget_wrap.py:137 test_a_cap_over_the_context_is_a_400_before_any_token [stream=false]",
+     make_scen_cap_over_context(False), make_check_cap_over_context(False)),
+    ("test_budget_wrap.py:137 test_a_cap_over_the_context_is_a_400_before_any_token [stream=true]",
+     make_scen_cap_over_context(True), make_check_cap_over_context(True)),
+    ("test_budget_wrap.py:150 test_a_small_answer_room_is_not_spent_on_the_window",
+     scen_small_room, check_small_room),
+    ("test_budget_wrap.py:163 test_a_soft_wrap_keeps_at_most_its_bound_past_the_budget",
+     scen_soft_wrap_bound, check_soft_wrap_bound),
+    ("test_budget_wrap.py:174 test_soft_stops_need_no_live_tracker",
+     scen_soft_no_live, check_soft_no_live),
+    ("test_budget_wrap.py:183 test_without_stop_soon_the_clipped_cap_still_answers",
+     scen_no_stop_soon_answers, check_no_stop_soon_answers),
+    ("test_server.py:3355 test_answer_room_preserves_explicit_opt_outs_and_budget_precedence "
+     "[reasoning_budget_tokens=0,thinking_budget_tokens=10]",
+     make_scen_opt_outs(OPT_OUTS[0]), make_check_opt_outs(OPT_OUTS[0])),
+    ("test_server.py:3355 test_answer_room_preserves_explicit_opt_outs_and_budget_precedence "
+     "[thinking_budget_tokens=0,thinking.budget_tokens=10]",
+     make_scen_opt_outs(OPT_OUTS[1]), make_check_opt_outs(OPT_OUTS[1])),
+    ("test_server.py:3355 test_answer_room_preserves_explicit_opt_outs_and_budget_precedence "
+     "[thinking.budget_tokens=0]",
+     make_scen_opt_outs(OPT_OUTS[2]), make_check_opt_outs(OPT_OUTS[2])),
+    ("test_server.py:3366 test_answer_room_keeps_smaller_budgets_and_clamps_server_defaults "
+     "[default=0,fields=reasoning_budget_tokens=100]",
+     make_scen_keep_budget(*BUDGET_DEFAULTS[0][:2]), make_check_keep_budget(*BUDGET_DEFAULTS[0])),
+    ("test_server.py:3366 test_answer_room_keeps_smaller_budgets_and_clamps_server_defaults "
+     "[default=100,fields=none]",
+     make_scen_keep_budget(*BUDGET_DEFAULTS[1][:2]), make_check_keep_budget(*BUDGET_DEFAULTS[1])),
+    ("test_server.py:3366 test_answer_room_keeps_smaller_budgets_and_clamps_server_defaults "
+     "[default=1000,fields=none]",
+     make_scen_keep_budget(*BUDGET_DEFAULTS[2][:2]), make_check_keep_budget(*BUDGET_DEFAULTS[2])),
+    ("test_server.py:3366 test_answer_room_keeps_smaller_budgets_and_clamps_server_defaults "
+     "[default=1000,fields=reasoning_budget_tokens=100]",
+     make_scen_keep_budget(*BUDGET_DEFAULTS[3][:2]), make_check_keep_budget(*BUDGET_DEFAULTS[3])),
 ]
 
 
 def build_session(ctx, name, scen):
     """One scenario: build its inputs, run the REAL Service.run, record it."""
     from serve.live import LiveRequest
+    from serve.prompt import PromptText
 
     kw = scen(ctx)
     engine = kw["engine"]
@@ -866,15 +1140,32 @@ def build_session(ctx, name, scen):
     for attr, value in svc_attrs.items():
         setattr(svc, attr, value)
     ctx["svc"] = svc
-    ids, thinking, max_new = svc.prepare([{"role": "user", "content": "two plus two?"}], kw.get("tools", []),
-                                         kw["kwargs"], max_new=kw["max_new"], force=kw.get("force"))
+    if kw.get("raw"):
+        # test_budget_wrap.py L177-180: `run` called directly on a PromptText(clip=True) the test renders itself,
+        # thinking True, tools None, max_new CTX - CTX_SLACK - no prepare, no live tracker, no force.
+        ids = PromptText(svc.tok, svc.render_text([{"role": "user", "content": "two plus two?"}], None, {})[0],
+                         clip=True)
+        thinking, max_new, tools = True, TB_CTX - CTX_SLACK, None
+    else:
+        ids, thinking, max_new = svc.prepare([{"role": "user", "content": "two plus two?"}], kw.get("tools", []),
+                                             kw["kwargs"], max_new=kw["max_new"], force=kw.get("force"))
+        tools = kw.get("tools", [])
     live = LiveRequest("s", None, None) if kw.get("live") else None
     with _quiet():
-        events, done = record_session(svc, engine, ids, thinking, kw.get("tools", []), max_new,
-                                      kw["sampling"], force=kw.get("force"), live=live)
+        if kw.get("error"):
+            # test_budget_wrap.py L137: the Service raises before any token and the HTTP path answers 400 - the
+            # scenario records that error as its done instead of events.
+            try:
+                events, done = record_session(svc, engine, ids, thinking, tools, max_new,
+                                              kw["sampling"], force=kw.get("force"), live=live)
+            except Exception as e:  # noqa: BLE001 - the test asserts this very failure (its code==400)
+                events, done = [], {"error": "%s: %s" % (type(e).__name__, e)}
+        else:
+            events, done = record_session(svc, engine, ids, thinking, tools, max_new,
+                                          kw["sampling"], force=kw.get("force"), live=live)
     prompt = list(ids.ids()) if not isinstance(ids, list) else list(ids)
     inputs = {"prompt": prompt, "thinking": bool(thinking), "max_new": max_new,
-              "sampling": kw["sampling"], "tools": kw.get("tools", []), "force": kw.get("force"),
+              "sampling": kw["sampling"], "tools": tools, "force": kw.get("force"),
               "svc": svc_attrs}
     if engine.adapt is not None:
         inputs["engine"] = {"adapt": [engine.adapt[0], engine.adapt[1], engine.adapt[2]]}
@@ -888,7 +1179,7 @@ def _quiet():
 
 
 def main(argv=None):
-    global CTX_SLACK, REASONING_CLOSE, REASONING_WRAP_UP, Service
+    global CTX_SLACK, REASONING_CLOSE, REASONING_WRAP_UP, WRAP_SOFT_MAX, Service
     ap = argparse.ArgumentParser(prog="gen_shaper_corpus.py")
     ap.add_argument("--basalt", required=True)
     ap.add_argument("--check", action="store_true")
@@ -899,9 +1190,10 @@ def main(argv=None):
     sys.path.insert(0, basalt)
     from serve.frontend import ChatTemplate
     from serve.service import CTX_SLACK as CS, REASONING_CLOSE as RC, REASONING_WRAP_UP as RW
+    from serve.service import WRAP_SOFT_MAX as WSM     # test_budget_wrap.py L11 imports it the same way
     from serve.service import Service as SVC
     from serve.util.text import ByteTokenizer
-    CTX_SLACK, REASONING_CLOSE, REASONING_WRAP_UP, Service = CS, RC, RW, SVC
+    CTX_SLACK, REASONING_CLOSE, REASONING_WRAP_UP, WRAP_SOFT_MAX, Service = CS, RC, RW, WSM, SVC
 
     global Soft, Hard
     Soft, Hard = engine_classes()

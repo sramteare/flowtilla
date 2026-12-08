@@ -145,8 +145,12 @@ re-implementation; never hand-edit, regenerate.
    engine can take `clip_cap=N`: the `clipped` wrapper of `test_server.py`
    L3388-3399 - a heartbeat before the count, then `ids.set_counted(n, N)` and
    the pass run with cap N, then the ids to the engine (two heartbeats, `settled`
-   `[n, N]`). Two
-   subclasses differ only in the signature: `Soft` has `stop_soon`, `Hard` has
+`[n, N]`). A text engine can take
+`late_record`: the pass record is appended only after the heartbeat and the
+conversion to ids, the way `WindowEngine` appends it at `test_budget_wrap.py`
+L52-53, so a Service that closes the generator at the heartbeat (its overflow
+check at S1951-1952, the 400 of that test's L137) leaves no pass at all. Two
+    subclasses differ only in the signature: `Soft` has `stop_soon`, `Hard` has
   none, which is exactly what `Service.run` branches on at S1897
   (`"stop_soon" in inspect.signature(...)`). It records per pass the prompt ids
   it was given, `cap_asked`, the settled values, every id it yielded,
@@ -190,7 +194,22 @@ re-implementation; never hand-edit, regenerate.
    (`[cap=200]`, `[cap=400]`, `[cap=700]`) and L3381's two requests with the
    clip at 1024 and 400 (`[effective_cap=1024]`, `[effective_cap=400]`) - 11
    sessions from the 8 tests, 26 sessions in all. Each check copies its run's
-   asserts.
+   asserts. Run 7d adds 14 more sessions from 8 tests. The rest of
+   `serve/tests/test_budget_wrap.py` on the `WindowEngine`/`HardEngine` port
+   (L125 clipped cap with window kept, L137 a cap over the context answered as
+   the 400 before any token, L150 small answer room, L163 soft wrap bounded by
+   `WRAP_SOFT_MAX`, L174 soft stops without a live tracker - a `raw` scenario
+   whose `run` is called directly on a `PromptText(clip=True)` with `tools`
+   null, no prepare and no live tracker, and L183 the `HardEngine` without
+   `stop_soon`; the L137 subTest loop over stream False/True is two sessions).
+   A scenario may also return `error=True`: the Service's raise before any
+   token is recorded as `done: {"error": "<type>: <text>"}` with no events
+   (the format text describes it). Two answer-room tests join from
+   `test_server.py`: the explicit 0 that opts the answer room out of a server
+   default budget (L3355, three field combos) and budgets kept smaller than
+   the room / server defaults clamped to it (L3366, four subtests) - both with
+   their `svc={"reasoning_budget_tokens": ...}` server default. 40 sessions in
+   all.
 - `shaper_corpus.jsonl` - line 1 is `{"header": {...}}` (the BASALT commit, the
   command, the sources, the session count and the `format` text), then one
   session per line. See the header's `format` line for the exact record shapes;
