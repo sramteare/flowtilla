@@ -327,8 +327,8 @@ fn a_quiet_poll_beats_after_ten_seconds_and_idles() {
 #[test]
 fn a_drain_reads_until_its_word_or_an_err() {
     let mut tally = Tally::default();
-    let mut drain = DrainCtl::new("DONE", 2.0, t(10.0));
-    assert_eq!(drain.until(), "DONE");
+    let mut drain = DrainCtl::new(&["DONE"], 2.0, t(10.0));
+    assert_eq!(drain.until(), &["DONE"][..]);
     assert_eq!(drain.deadline(), Some(t(12.0)));
     assert_eq!(
         drain.step(t(11.9), Input::Tick, &mut tally),
@@ -357,17 +357,17 @@ fn a_drain_reads_until_its_word_or_an_err() {
         Some(1),
         "a DONE on the way is the last (P1183-1185)"
     );
-    let mut drain = DrainCtl::new("DONE", 0.0, t(10.0));
+    let mut drain = DrainCtl::new(&["DONE"], 0.0, t(10.0));
     assert_eq!(drain.deadline(), None, "silence 0 waits forever (P1179-1182)");
     assert_eq!(drain.step(t(1000.0), Input::Tick, &mut tally), None);
-    let mut drain = DrainCtl::new("DONE", 2.0, t(10.0));
+    let mut drain = DrainCtl::new(&["DONE"], 2.0, t(10.0));
     assert_eq!(drain.step(t(12.0), Input::Tick, &mut tally), Some(DrainEnd::Silent));
-    let mut drain = DrainCtl::new("DONE", 2.0, t(10.0));
+    let mut drain = DrainCtl::new(&["DONE"], 2.0, t(10.0));
     assert_eq!(drain.step(t(10.1), Input::Eof, &mut tally), Some(DrainEnd::Eof));
-    let mut drain = DrainCtl::new("DONE", 2.0, t(10.0));
+    let mut drain = DrainCtl::new(&["DONE"], 2.0, t(10.0));
     let end = drain.step(t(10.1), Input::Ctl(EngineLine::parse("ERR nope")), &mut tally);
     assert!(matches!(end, Some(DrainEnd::Err(_))), "{end:?}");
-    let mut drain = DrainCtl::new("DONE", 2.0, t(10.0));
+    let mut drain = DrainCtl::new(&["DONE"], 2.0, t(10.0));
     let end = drain.step(t(10.1), Input::Ctl(EngineLine::parse("DONE junk")), &mut tally);
     assert!(
         matches!(end, Some(DrainEnd::Line(EngineLine::Other(_)))),

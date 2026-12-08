@@ -20,7 +20,7 @@ impl BatchCore {
         }
         out.push(Output::Send(Command::PMatch { handle: self.handle })); // `_meet`'s _send (P1921)
         self.state = BatchState::Matching {
-            drain: DrainCtl::new("PMATCH", self.facts.silence_s, now),
+            drain: DrainCtl::new(&["PMATCH"], self.facts.silence_s, now),
             snap_epoch,
         };
     }
@@ -77,7 +77,7 @@ impl BatchCore {
                 out.push(Output::KillEngine {
                     reason: LOST_STEP.to_string(),
                 });
-                self.silent_end(drain_silent("PMATCH"), now, board, out);
+                self.silent_end(drain_silent(&["PMATCH"]), now, board, out);
             }
             Some(DrainEnd::Eof) => {
                 // `line is None`: `_meet` raises EngineDied (P1925-1926).

@@ -5,21 +5,24 @@
 
 use std::time::Duration;
 
-use super::super::wire::{Command, EngineErr};
+use super::super::wire::{Command, EngineErr, EngineLine};
 use super::allow::HEARTBEAT_S;
 use super::batch::BatchCore;
-use super::batch_back::{BatchState, Phase};
+use super::batch_back::{BatchState, DrainFor, Phase, RUN_6_WHY};
 use super::drain::DrainEnd;
 use super::err_kind::request_or_engine;
 use super::{raw_err_text, End, Input as I, Now, Output, SessionError, SlotBoard, TakeResult};
 
 impl BatchCore {
-    /// The consumer-left finally (P1845-1867): the drained DONE (or an ERR/EOF ending the wait
-    /// quietly) becomes `last` and the request ends done; the swallowed `EngineSilent` kills the
-    /// carry, as Python's `except EngineDied: pass` does (P1857-1858).
+    /// The consumer-left finally (P1819-1836 with the housekeeping of P1839-1865): the solo
+    /// drain's line (a `DONE`, or an `ERR`/EOF ending the wait quietly) becomes `last` and
+    /// the request ends done; the admit drain's `BADM <slot> 1|2` gives the held slot to the
+    /// slot stream instead (P1833-1834) and every other drained line carries the run
+    /// (P1835-1836).  The swallowed silence kills the carry, as Python's
+    /// `except EngineDied: pass` does (P1837-1838).
     pub(super) fn step_final_drain(&mut self, now: Now, input: I, board: &mut SlotBoard, out: &mut Vec<Output>) {
-        let end = match &mut self.state {
-            BatchState::DrainCtl { drain } => drain.step(now, input, &mut self.tally),
+        let (end, drain_for) = match &mut self.state {
+            BatchState::DrainCtl { drain, drain_for } => (drain.step(now, input, &mut self.tally), *drain_for),
             BatchState::Holding { .. }
             | BatchState::WaitCtl { .. }
             | BatchState::Matching { .. }
@@ -33,7 +36,29 @@ impl BatchCore {
         };
         match end {
             None => {}
+            Some(DrainEnd::Line(line))
+                if drain_for == DrainFor::Admit && matches!(line, EngineLine::Badm { code: 1 | 2, .. }) =>
+            {
+                // P1833-1834: the drained `BADM <slot> 1|2` says the admission continues:
+                // `phase = "slot"`, so P1835-1836 carries NOTHING - the slot is held empty
+                // and goes to `_release_slot_when_done` (P1849-1852): run 6's end, as
+                // `after_admit_ctl` ends it.
+                self.phase = Phase::Slot; // P1834
+                self.end_run(
+                    End::Error(SessionError::Engine {
+                        message: RUN_6_WHY.to_string(),
+                        raw: RUN_6_WHY.to_string(),
+                    }),
+                    true,
+                    true,
+                    now,
+                    board,
+                    out,
+                );
+            }
             Some(DrainEnd::Line(_) | DrainEnd::Err(_)) => {
+                // the line that ends either drain: `drained and phase != "slot"`, so the run
+                // is carried (P1835-1836) and the end is `Done` with the drain's `last`.
                 self.tally.carry_run(true);
                 self.end_run(
                     End::Done {
@@ -137,8 +162,6 @@ impl BatchCore {
             }
             self.in_admit_try = None;
         }
-        // run 5b2: the outer finally's admit drain (P1826-1836) goes here: on an end while
-        // `phase` is `admit` it sends the STOP, drains to `BADM`/`BWAIT` and carries final.
         if release && self.holding {
             board.release_control(self.spec.session.as_deref()); // P1736, P1861
             self.holding = false;

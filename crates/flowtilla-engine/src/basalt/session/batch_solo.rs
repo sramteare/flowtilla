@@ -12,7 +12,7 @@
 
 use super::super::wire::{Command, Ids};
 use super::batch::BatchCore;
-use super::batch_back::{BatchState, Phase};
+use super::batch_back::{BatchState, DrainFor, Phase};
 use super::ctl::{CtlEnd, CtlEvent, CtlRun, CTL_SILENT, LOST_STEP};
 use super::drain::DrainCtl;
 use super::{End, Input as I, Now, Output, SessionError, SlotBoard};
@@ -118,12 +118,13 @@ impl BatchCore {
             I::Ctl(_) | I::Slot(_) | I::Prompt(_) | I::Eof | I::Tick | I::ConsumerLeft | I::BoardChanged => {}
         }
         if matches!(input, I::ConsumerLeft) {
-            // the `finally` of a run in flight (P1845-1852): STOP — whatever else already sent
-            // one — and drain to the DONE; the drained DONE becomes `last`.
-            out.push(Output::Send(Command::Stop)); // P1846
+            // the outer finally's solo arm (P1827-1829): STOP - whatever else already sent
+            // one - and drain to the DONE; the drained DONE becomes `last`.
+            out.push(Output::Send(Command::Stop)); // P1828
             self.ctl = None;
             self.state = BatchState::DrainCtl {
-                drain: DrainCtl::new("DONE", self.facts.silence_s, now),
+                drain: DrainCtl::new(&["DONE"], self.facts.silence_s, now), // P1829
+                drain_for: DrainFor::Solo,                                  // P1827
             };
             return;
         }

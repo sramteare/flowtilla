@@ -9,6 +9,11 @@ use super::super::wire::EngineLine as L;
 use super::drain::DrainCtl;
 use super::{Now, WaitTicket};
 
+/// P1745+ - the batch slot stream the `phase == "slot"` ends hand the slot to - is LA3 run
+/// 6: both its seams (`batch_admit_send::after_admit_ctl`, `batch_end::step_final_drain`)
+/// end with these words.
+pub(super) const RUN_6_WHY: &str = "the batch slot stream is not ported yet (LA3 run 6)";
+
 /// Where an `attach` reply lands (the `while True` of P1585 vs part A's straight-on read).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum AttachBack {
@@ -73,16 +78,28 @@ pub(super) enum BatchState {
     AdmitWait {
         beat: Now,
     },
-    /// The consumer-left `finally` (P1845-1852): the STOP went, reading to the `DONE`.
+    /// The consumer-left `finally` (P1826-1836): the STOP went, and the drain reads on to
+    /// the `DONE` (`DrainFor::Solo`, P1827-1829) or to the `BADM`/`BWAIT` (P1830-1832).
     DrainCtl {
         drain: DrainCtl,
+        drain_for: DrainFor,
     },
     Ended,
 }
 
+/// Which `phase` the consumer-left drain runs for: one `DrainCtl` state carries both the
+/// solo run's drain to the `DONE` and the admission's drain to the `BADM`/`BWAIT`
+/// (the outer finally, P1826-1836).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DrainFor {
+    /// `phase == "solo"` (P1827): `STOP`, drain until the `DONE` (P1828-1829).
+    Solo,
+    /// `phase == "admit"` (P1830): `STOP`, drain until `BADM` or `BWAIT` (P1831-1832).
+    Admit,
+}
+
 /// `phase` (P1487): `solo` -> `admit` -> `slot`, `"none"` once the engine is done with the
-/// request; the ends' housekeeping reads it at P1826-1836 (the drain part is run 5b2) and
-/// P1847-1864.
+/// request; the ends' housekeeping reads it at P1826-1836 and P1847-1864.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Phase {
     /// `"none"` (P1487, P1557, P1697, P1726): the engine is done with the request.

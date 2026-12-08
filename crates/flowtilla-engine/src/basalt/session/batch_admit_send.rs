@@ -8,7 +8,8 @@
 //! housekeeping run by `end_run`).  The `continue`s of P1723 and P1732 return to the slot
 //! wait's `while True` through [`BatchCore::resume_admit_loop`]; the run 5a files hold the
 //! loop's other halves.  What P1745+ does with the slot stream - the `phase == "slot"` run -
-//! is run 6, and the outer finally's admit drain (P1830-1834) is run 5b2.
+//! is run 6; the outer finally's admit drain (P1830-1834) ends in `batch_end`'s
+//! [`BatchCore::step_final_drain`].
 
 use std::time::Duration;
 
@@ -16,9 +17,10 @@ use super::super::wire::{Command, Ids};
 use super::allow::HEARTBEAT_S;
 use super::batch::BatchCore;
 use super::batch_admit::hold_prompt_command;
-use super::batch_back::{BatchState, Phase};
+use super::batch_back::{BatchState, DrainFor, Phase, RUN_6_WHY};
 use super::batch_solo::YIELDS_MAX;
 use super::ctl::{CtlEnd, CtlEvent, CtlRun, CTL_SILENT, LOST_STEP};
+use super::drain::DrainCtl;
 use super::{End, Input as I, Now, Output, SessionError, SlotBoard};
 
 /// `SLOT_MARGIN` (P77): tokens the engine keeps free in a slot's context beyond prompt and
@@ -167,9 +169,17 @@ impl BatchCore {
             I::Cancel => self.events.cancel = true,
             I::StopSoon => self.events.stop_soon = true,
             I::ConsumerLeft => {
-                // run 5b2: the `GeneratorExit` raised at the read's next suspension ends the
-                // request through the outer finally's admit drain (P1830-1834).
+                // the `GeneratorExit` raised at the read's next suspension (P1687-1694) runs
+                // the outer finally with `phase == "admit"`: STOP - whatever else already
+                // sent one - and drain to the `BADM`/`BWAIT` (P1831-1832); `step_final_drain`
+                // reads the drain's end and ends the request (P1833-1838).
                 self.events.left = true;
+                out.push(Output::Send(Command::Stop)); // P1831
+                self.ctl = None;
+                self.state = BatchState::DrainCtl {
+                    drain: DrainCtl::new(&["BADM", "BWAIT"], self.facts.silence_s, now), // P1832
+                    drain_for: DrainFor::Admit,
+                };
                 return;
             }
             I::Ctl(_) | I::Slot(_) | I::Prompt(_) | I::Eof | I::Tick | I::BoardChanged => {}
@@ -305,7 +315,7 @@ impl BatchCore {
             return;
         }
         // P1745+: with `cont` the slot stream of run 6 takes over in this slot.
-        let why = "the batch slot stream is not ported yet (LA3 run 6)";
+        let why = RUN_6_WHY;
         self.end_run(
             End::Error(SessionError::Engine {
                 message: why.to_string(),

@@ -6,17 +6,38 @@ use super::super::wire::{EngineErr, EngineLine as L};
 use super::tally::Tally;
 use super::{last_of_done, Input as I, Now};
 
+/// Python's f-string of `_drain_control`'s `until` (P1166, P1179): a `str` prints bare
+/// (`DONE`), a tuple prints its `repr` (`('BADM', 'BWAIT')`) - a multi-word slice is that
+/// tuple, a one-word slice Python's `str`.
+fn until_text(until: &[&str]) -> String {
+    match until {
+        [one] => (*one).to_string(),
+        many => {
+            let inner = many
+                .iter()
+                .map(|w| format!("'{w}'"))
+                .collect::<Vec<String>>()
+                .join(", ");
+            format!("({inner})")
+        }
+    }
+}
+
 /// The silent drain: `_drain_control`'s `_batch_timeout` (P1180-1182) with the
-/// `; the server ended the engine` suffix (P1068).
+/// `; the server ended the engine` suffix (P1068); `until` prints as Python's f-string
+/// prints it (P1179).
 #[must_use]
-pub fn drain_silent(until: &str) -> String {
-    format!("the engine stopped answering while waiting for {until}; the server ended the engine")
+pub fn drain_silent(until: &[&str]) -> String {
+    format!(
+        "the engine stopped answering while waiting for {}; the server ended the engine",
+        until_text(until)
+    )
 }
 
 /// How a [`DrainCtl`] ended.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DrainEnd {
-    /// A line starting with the `until` word: parsed into the tally when it was a DONE.
+    /// A line starting with one of the `until` words: parsed into the tally when it was a DONE.
     Line(L),
     /// An `ERR` line (P1186): it ends the drain too; the caller raises or swallows it.
     Err(EngineErr),
@@ -26,7 +47,7 @@ pub enum DrainEnd {
     Eof,
 }
 
-/// `_drain_control` (P1166-1187): read up to a line starting with `until` or an `ERR`, parsing
+/// `_drain_control` (P1166-1187): read up to a line starting with any `until` word or an `ERR`, parsing
 /// every `DONE` on the way into the tally (P1183-1185).  The window is the per-line `silence`
 /// (not the allowance): timing out is silence, and the engine is doomed.  Python's `born` guard
 /// (P1169-1171) watches the engine generation across a restart — the restart is LA4's glue,
@@ -34,7 +55,7 @@ pub enum DrainEnd {
 /// the `None` the guard also answers.
 #[derive(Clone, Debug)]
 pub struct DrainCtl {
-    until: &'static str,
+    until: &'static [&'static str],
     silence: f64,
     /// `heard`: when the last line (or the start) was seen (P1173, 1186).
     heard: Now,
@@ -43,7 +64,7 @@ pub struct DrainCtl {
 impl DrainCtl {
     /// The drain starts at `now`; `silence_s == 0.0` waits forever (P1172, 1179-1182).
     #[must_use]
-    pub fn new(until: &'static str, silence_s: f64, now: Now) -> Self {
+    pub fn new(until: &'static [&'static str], silence_s: f64, now: Now) -> Self {
         Self {
             until,
             silence: silence_s,
@@ -51,9 +72,9 @@ impl DrainCtl {
         }
     }
 
-    /// The `until` word, for the caller's timeout message.
+    /// The `until` words, for the caller's timeout message.
     #[must_use]
-    pub fn until(&self) -> &'static str {
+    pub fn until(&self) -> &'static [&'static str] {
         self.until
     }
 
@@ -96,20 +117,21 @@ impl DrainCtl {
     }
 }
 
-/// Python's `line.startswith(until)` over a parsed line: the wire parsed the prefix into its
-/// kind, and a line whose kind is known but fields are not kept the raw text in `Other`.
-fn line_starts_with(line: &L, until: &str) -> bool {
+/// Python's `line.startswith(until)` over a parsed line - with a tuple `until`, any of its
+/// words (P1186): the wire parsed the prefix into its kind, and a line whose kind is known
+/// but fields are not kept the raw text in `Other`.
+fn line_starts_with(line: &L, until: &[&str]) -> bool {
     let text = match line {
         L::Done(_) => "DONE",
         L::Pmatch { .. } => "PMATCH",
+        L::Badm { .. } => "BADM",
+        L::Bwait(_) => "BWAIT",
         L::Other(s) => s.as_str(),
         L::Logprobs(_)
         | L::Token(_)
         | L::Pp { .. }
         | L::Pl { .. }
         | L::Resume(_)
-        | L::Badm { .. }
-        | L::Bwait(_)
         | L::Yielded { .. }
         | L::Err(_)
         | L::Pt { .. }
@@ -133,5 +155,5 @@ fn line_starts_with(line: &L, until: &str) -> bool {
         | L::Xgap(_)
         | L::Reused(_) => return false,
     };
-    text.starts_with(until)
+    until.iter().any(|word| text.starts_with(word))
 }

@@ -213,7 +213,7 @@ impl Core for BatchCore {
                 }
             }
             BatchState::WaitCtl { beat, .. } => Some(plus(*beat, HEARTBEAT_S)),
-            BatchState::Matching { drain, .. } | BatchState::DrainCtl { drain } => drain.deadline(),
+            BatchState::Matching { drain, .. } | BatchState::DrainCtl { drain, .. } => drain.deadline(),
             BatchState::SoloRun | BatchState::AdmitRead { .. } => self.ctl.as_ref().and_then(CtlRun::deadline),
             BatchState::AdmitWait { beat } => Some(plus(*beat, SLOT_WAIT_S)), // P1622's 10 s cap
             BatchState::RoomWait { poll, .. } => Some(plus(*poll, ROOM_WAIT_POLL_S)), // P1711's 1 s poll

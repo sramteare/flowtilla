@@ -18,6 +18,9 @@
 //! Run 5b1 adds `admit_send`: the admission send and its control read, P1659-1744
 //! (`batch_admit_send.rs`) - the `BGEN` with the room clamp, the `BADM` endings, `BWAIT`,
 //! and `ask_yield`.
+//! Run 5b2 adds `admit_drain`: the outer finally's admit drain, P1819-1838
+//! (`batch_end::step_final_drain`) - the STOP before the drain, the `BADM`/`BWAIT` wait
+//! and its endings, and the multi-word `until` of the silence message.
 //!
 //! The file splits under the 400-line rule (like `batch_solo.rs` on the src side): the modules
 //! under `tests/data/basalt_session_la3/` are part of this test file.
@@ -26,6 +29,8 @@
 mod admit;
 #[path = "data/basalt_session_la3/admit_back.rs"]
 mod admit_back;
+#[path = "data/basalt_session_la3/admit_drain.rs"]
+mod admit_drain;
 #[path = "data/basalt_session_la3/admit_send.rs"]
 mod admit_send;
 #[path = "data/basalt_session_la3/ctl_units.rs"]
