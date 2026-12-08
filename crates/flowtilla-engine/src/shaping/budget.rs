@@ -50,6 +50,44 @@ pub struct RequestBudget {
     pub explicit: bool,
 }
 
+impl RequestBudget {
+    /// The [`ReasoningSpec`](crate::generate::ReasoningSpec) budget as
+    /// `answer_budget` reads it (S400-423): the request budget and the `budget`
+    /// argument. The spec's convention (`None` no field and no default,
+    /// `Some(0)` the explicit opt-out, `Some(n)` n >= 1 a real budget) maps to
+    /// Python's explicit-and-None opt-out of S412-413:
+    /// - `None` → not explicit, value None; budget None;
+    /// - `Some(0)` → explicit, value None, so `answer_budget` returns the
+    ///   budget unchanged; budget None;
+    /// - `Some(n)` → explicit, value Some(n); budget Some(n).
+    #[must_use]
+    pub fn from_spec(budget_tokens: Option<u32>) -> (Self, Option<i64>) {
+        match budget_tokens {
+            None => (
+                Self {
+                    value: None,
+                    explicit: false,
+                },
+                None,
+            ),
+            Some(0) => (
+                Self {
+                    value: None,
+                    explicit: true,
+                },
+                None,
+            ),
+            Some(n) => (
+                Self {
+                    value: Some(i64::from(n)),
+                    explicit: true,
+                },
+                Some(i64::from(n)),
+            ),
+        }
+    }
+}
+
 /// S380-388: the tokens of a thinking reply's cap `max_new` kept for its answer
 /// (0: none). Python's `//` floors; `div_euclid` follows it where `/` truncates
 /// (reachable only for a negative cap, the branch at S383 takes it first).
@@ -370,6 +408,35 @@ mod tests {
             panic!("a string budget is refused with the default set, too");
         };
         assert_eq!(message, refused("'5'"));
+    }
+
+    #[test]
+    fn from_spec_maps_the_reasoning_spec_budget() {
+        // The LA7 spec convention into answer_budget's two arguments: None is
+        // the absent field, Some(0) the explicit opt-out (S412-413: explicit
+        // and None returns the budget unchanged), Some(n) a real budget.
+        let (req, budget) = RequestBudget::from_spec(None);
+        assert_eq!((req.explicit, req.value, budget), (false, None, None));
+        assert_eq!(
+            answer_budget(AnswerRoom::Auto, 4096, W, &req, budget),
+            Some(3072 - W),
+            "no field: the auto room applies"
+        );
+        let (req, budget) = RequestBudget::from_spec(Some(0));
+        assert_eq!((req.explicit, req.value, budget), (true, None, None));
+        assert_eq!(
+            answer_budget(AnswerRoom::Auto, 4096, W, &req, budget),
+            None,
+            "the opt-out leaves the budget unchanged"
+        );
+        assert_eq!(
+            answer_budget(AnswerRoom::Auto, 4096, W, &req, Some(8192)),
+            Some(8192),
+            "the opt-out leaves any budget unchanged"
+        );
+        let (req, budget) = RequestBudget::from_spec(Some(10));
+        assert_eq!((req.explicit, req.value, budget), (true, Some(10), Some(10)));
+        assert_eq!(answer_budget(AnswerRoom::Auto, 4096, W, &req, budget), Some(10));
     }
 
     #[test]
