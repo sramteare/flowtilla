@@ -101,15 +101,34 @@ fn alive_from(leader_stat: &str, task_states: impl IntoIterator<Item = char>) ->
 /// True when the process the `leader_stat` line (`/proc/<pid>/stat` of
 /// `pid`) describes is still alive, read from /proc: [`alive_from`] is the
 /// rule, and this is its reader - the task walk a `Z` leader pays for
-/// (review E3).
+/// (review E3), and the confirmation that walk's answer pays for (review
+/// Q1): the walk goes by the bare pid number, so between the leader's read
+/// and the walk the zombie can be reaped and its number handed to a
+/// stranger, and the walk then reads the stranger's live tasks. A walk that
+/// answers alive is confirmed against a second read of the leader's stat -
+/// the same start time, or not alive. The fast path is unchanged: a
+/// non-`Z` leader answers from its own state, with no walk and no re-read.
 #[must_use]
 pub(crate) fn alive_in(pid: u32, leader_stat: &str) -> bool {
-    let tasks = if stat_state(leader_stat) == Some('Z') {
-        task_states_of(pid)
-    } else {
-        Vec::new()
+    if stat_state(leader_stat) != Some('Z') {
+        return alive_from(leader_stat, []);
+    }
+    alive_from(leader_stat, task_states_of(pid)) && confirm_after_walk(leader_stat, read_stat(pid).as_deref())
+}
+
+/// The confirmation a task walk's "alive" answer pays for (review Q1): the
+/// walk goes by the bare pid number, and between the leader's stat read and
+/// the walk the zombie can be reaped and its number handed to a stranger -
+/// the walk then reads the stranger's live tasks and would signal it. The
+/// re-read of the leader's stat must still parse to the SAME start time the
+/// decision began with: the pid still names the process, and the walk's
+/// answer stands. A re-read that is gone or a stranger's - a different start
+/// time - answers not alive: not our process.
+fn confirm_after_walk(first_stat: &str, reread: Option<&str>) -> bool {
+    let Some((starttime, _)) = parse_identity(first_stat) else {
+        return false;
     };
-    alive_from(leader_stat, tasks)
+    reread.is_some_and(|line| parse_identity(line).is_some_and(|(now, _)| now == starttime))
 }
 
 /// The state letters of every task of `pid`, read from
@@ -171,7 +190,10 @@ impl Member {
     /// only when no task of the process is alive (review E3):
     /// `/proc/<pid>/stat` shows the thread-group leader's state alone, and
     /// a leader that `pthread_exit`ed while its threads run shows `Z` there
-    /// yet holds VRAM - such a member is still there.
+    /// yet holds VRAM - such a member is still there. The walk's "alive"
+    /// answer is confirmed against a second read of the leader's stat: the
+    /// walk goes by the bare number, and a zombie reaped and recycled
+    /// mid-walk is a stranger, not this member (review Q1).
     #[must_use]
     pub fn still_there(&self) -> bool {
         let Some(stat) = read_stat(self.pid) else {
@@ -353,6 +375,11 @@ mod tests {
     /// The same process one state earlier, alive: the same line with `S`.
     const LIVE_STAT: &str = "4242 (com with ) parens) S 1 4242 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 987654";
 
+    /// A recorded stat line with the same shape but a different start time:
+    /// the stranger that may wear the zombie's number once the kernel hands
+    /// it out again (review Q1).
+    const STRANGER_STAT: &str = "4242 (com with ) parens) Z 1 4242 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 111111";
+
     /// Review E1, the pure rule: a zombie stat line is not alive. The start
     /// time the old reading compared still matches on it - which is what made
     /// the zombie count as a member still there - and the state is the only
@@ -397,6 +424,42 @@ mod tests {
         assert!(
             alive_from(LIVE_STAT, ['Z']),
             "a live leader answers even over a dead task"
+        );
+    }
+
+    /// Review Q1, the confirmation's decision: the task walk goes by the
+    /// bare pid number, so between the leader's stat read and the walk the
+    /// zombie can be reaped and its number handed to a stranger - the walk
+    /// then reads the stranger's live tasks. The walk's "alive" answer is
+    /// confirmed against a second read of the leader's stat: the same start
+    /// time, or not alive. Real pid reuse cannot be forced from a test, so
+    /// the decision is tested on recorded lines.
+    #[test]
+    fn a_walk_answer_is_confirmed_against_the_same_start_time() {
+        // The same start time: the pid still names the process the decision
+        // began with - alive, still `Z` (the review E3 helper) or in any
+        // state.
+        assert!(
+            confirm_after_walk(ZOMBIE_STAT, Some(ZOMBIE_STAT)),
+            "the same process, still Z"
+        );
+        assert!(
+            confirm_after_walk(ZOMBIE_STAT, Some(LIVE_STAT)),
+            "the same start time answers alive whatever the re-read's state"
+        );
+        // A different start time: a stranger wearing the number - not our
+        // process, and no signal goes to it.
+        assert!(
+            !confirm_after_walk(ZOMBIE_STAT, Some(STRANGER_STAT)),
+            "the pid is a stranger's now"
+        );
+        // The re-read is gone: not alive.
+        assert!(!confirm_after_walk(ZOMBIE_STAT, None), "the process is gone");
+        // A first line without the shape has no start time to confirm: not
+        // alive.
+        assert!(
+            !confirm_after_walk("no parens here 1 2", Some(ZOMBIE_STAT)),
+            "nothing to confirm"
         );
     }
 
