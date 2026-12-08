@@ -12,7 +12,7 @@ use crate::outcome::{EngineError, EngineResult};
 use super::life::BasaltBackend;
 use super::lines::Lines;
 use super::session_run::SessionTask;
-use super::session_task::{SessionHandle, SessionRequest, SinkMaker, NOT_SENT};
+use super::session_task::{SessionHandle, SessionRequest, SilenceBounds, SinkMaker, NOT_SENT};
 use super::state::RunState;
 
 impl BasaltBackend {
@@ -80,12 +80,28 @@ impl BasaltBackend {
     /// shaper behind it.
     #[must_use]
     pub fn spawn_session(&self, lines: Lines, ready: &Ready, replica: u64, sinks: SinkMaker) -> Option<SessionHandle> {
+        self.spawn_session_with(lines, ready, replica, sinks, SilenceBounds::production())
+    }
+
+    /// The same with the silence bounds named (R3b concern 3): a test shrinks them where a
+    /// stub engine goes silent on purpose; production takes the [`spawn_session`] defaults.
+    ///
+    /// [`spawn_session`]: Self::spawn_session
+    #[must_use]
+    pub fn spawn_session_with(
+        &self,
+        lines: Lines,
+        ready: &Ready,
+        replica: u64,
+        sinks: SinkMaker,
+        bounds: SilenceBounds,
+    ) -> Option<SessionHandle> {
         let generation = match self.state() {
             RunState::Running { generation, .. } => generation.0,
             RunState::Down | RunState::Starting { .. } | RunState::Exited { .. } => return None,
         };
         let door = self.commands()?;
-        let handle = SessionTask::spawn(lines, ready, door, replica, generation, sinks);
+        let handle = SessionTask::spawn(lines, ready, door, replica, generation, sinks, bounds);
         self.attach_session(handle.clone());
         Some(handle)
     }

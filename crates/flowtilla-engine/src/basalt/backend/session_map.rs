@@ -25,8 +25,9 @@ pub(super) fn facts_of(ready: &Ready, can_stop: bool) -> EngineFacts {
     EngineFacts {
         can_stop,
         // `ENGINE_SILENCE_S` (P74) is the effective value here (`0.0` waits forever); the
-        // injectable silence and the STREAM_STALL_S / FIRST_TOKEN_S bounds are R3b, and with them
-        // the `SlotBoard::progress_at` mirror of `batch_progress` (P558-559, P1757).
+        // per-request STREAM_STALL_S / FIRST_TOKEN_S bounds of R3b stand beside it
+        // (`session_run_bounds`), and the `SlotBoard::progress_at` mirror of `batch_progress`
+        // (P558-559, P1757) is still to come - the stamp is wall-clock microseconds.
         silence_s: 300.0,
         info: InfoFacts {
             text_prompt: on("text_prompt"),

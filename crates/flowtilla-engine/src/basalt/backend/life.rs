@@ -325,7 +325,8 @@ impl Backend for BasaltBackend {
     /// asks - a lease of a generation this engine has left or has not reached, or
     /// one naming another replica, is refused before the engine is touched - and a
     /// request of the running generation goes to the session task of the live
-    /// process. Dropping the returned stream cancels: R3b.
+    /// process. The stream's cancel reaches the core as `Input::Cancel` and
+    /// dropping the stream as `Input::ConsumerLeft` (R3b, `session_run_watch`).
     fn generate(&self, lease: Lease, request: GenRequest) -> impl Future<Output = EngineResult<GenStream>> + Send {
         std::future::ready(self.generate_engine(lease, request))
     }

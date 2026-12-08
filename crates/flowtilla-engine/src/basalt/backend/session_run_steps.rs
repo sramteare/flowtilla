@@ -11,12 +11,14 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use crate::basalt::session::batch::BatchCore;
-use crate::basalt::session::{End, Input, Output};
+use crate::basalt::session::solo::SoloCore;
+use crate::basalt::session::{Core, End, Input, Now, Output};
 use crate::basalt::wire::{Command, EngineLine};
+use crate::generate::Delta;
 
 use super::owner;
 use super::session_map::{claimed, cost_of, engine_error, spec_of};
-use super::session_run::{Channel, Event, Live, Mark, Task, SETTLE_ROUNDS};
+use super::session_run::{Bound, Channel, Event, Live, Mark, Task, SETTLE_ROUNDS};
 use super::session_task::SessionRequest;
 
 impl Task {
@@ -56,9 +58,22 @@ impl Task {
         }
     }
 
-    /// A new request: its `SessionSpec`, its `BatchCore`, and the held prompt the core sends first
-    /// (P1883-1898).
+    /// A new request: its `SessionSpec` and its core. On a batched engine that is the
+    /// `BatchCore` with the held prompt it sends first (P1417-1867, P1883-1898); on a solo one
+    /// the request runs only when the control lines are free (P2017-2033 dispatches to the
+    /// inline solo path, which reads the single `self.lines` queue), so while one core lives the
+    /// request waits in [`Task::solo_q`].
     pub(super) async fn add(&mut self, request: SessionRequest) {
+        if self.solo && self.cores.iter().any(Option::is_some) {
+            self.solo_q.push_back(request);
+            return;
+        }
+        self.start(request).await;
+    }
+
+    /// Start one request's core: batched or solo by the READY slot count, its sink, and the
+    /// first outputs (the held prompt, or the solo `GEN`/`GENI`/`GENT` head, P2034-2047).
+    pub(super) async fn start(&mut self, request: SessionRequest) {
         let SessionRequest { request, producer } = request;
         let spec = match spec_of(&request) {
             Ok(spec) => spec,
@@ -68,21 +83,51 @@ impl Task {
                 return;
             }
         };
-        let (core, start) = BatchCore::start(&spec, &self.facts, self.now());
+        let (core, start) = if self.solo {
+            let (core, start) = SoloCore::start(&spec, &self.facts, self.now());
+            (Box::new(core) as Box<dyn Core + Send>, start)
+        } else {
+            let (core, start) = BatchCore::start(&spec, &self.facts, self.now());
+            (Box::new(core) as Box<dyn Core + Send>, start)
+        };
         // A core's place is its id for its whole life: a free place is taken, else the table grows.
         let free = self.cores.iter().position(Option::is_none);
         let id = free.unwrap_or_else(|| {
             self.cores.push(None);
             self.cores.len() - 1
         });
+        // The silence clock starts with the run: from here the engine owes this request its
+        // first token within `first_token` (R3b concern 3; armed at the START, like Python's
+        // `silence` budget P2050 starting when the request is written - not at the submit,
+        // which on a solo engine may have waited in the queue for another run).
+        let first = Now(self.now().0 + self.bounds.first_token);
         if let Some(empty) = self.cores.get_mut(id) {
             *empty = Some(Live {
-                core: Box::new(core),
+                core,
                 sink: (self.sinks)(),
                 producer,
+                stop_delivered: 0,
+                bound: Bound::First { at: first },
+                stalled: false,
             });
         }
         self.act(id, start).await;
+    }
+
+    /// The solo engine's free control lines: the next queued request takes them (P2017-2033's
+    /// next `generate` starts once the last one's `finally` has read its DONE). Never called on
+    /// a batched engine, whose queue is always empty.
+    pub(super) async fn pump_solo(&mut self) {
+        if !self.solo {
+            return;
+        }
+        // A `start` that refused the request (a message prompt) made no core: take the next.
+        while self.cores.iter().all(Option::is_none) {
+            let Some(request) = self.solo_q.pop_front() else {
+                break;
+            };
+            self.start(request).await;
+        }
     }
 
     /// Feed one input to one core and act on everything it asks for. The core goes when it is
@@ -110,6 +155,7 @@ impl Task {
             .is_some_and(|live| live.core.finished())
         {
             self.drop_core(id);
+            self.pump_solo().await;
         }
     }
 
@@ -119,16 +165,38 @@ impl Task {
             match output {
                 Output::Send(cmd) => self.send(id, cmd).await,
                 Output::Token { id: token, logprobs } => {
+                    // The run speaks: the first-token bound is spent, and from now the gap
+                    // between two outputs carries the stall bound (R3b concern 3).
+                    let stall_at = Now(self.now().0 + self.bounds.stall);
                     if let Some(live) = self.cores.get_mut(id).and_then(Option::as_mut) {
+                        live.bound = Bound::Stall { at: stall_at };
                         let delta = live.sink.push(u32::try_from(token).unwrap_or(u32::MAX), logprobs);
-                        // A cancel and a full channel are R3b: the cancel reaches the core as
-                        // `Input::Cancel`, and the too-slow request is ended as one.
+                        // A full channel is the too-slow request: `Producer::delta` raises the
+                        // cancel itself, the stop watch hands it to the core as `Input::Cancel`,
+                        // and the request ends on the engine's own `DONE` behind the STOP.
                         live.producer.delta(&delta).ok();
                     }
                 }
-                // The heartbeat and the read-progress note are the stream's keepalive and the
-                // request's own display: R3b and R6.
-                Output::Heartbeat | Output::Progress(_) => {}
+                // The heartbeat is Python's `yield None` (P2077-2079, P2090, P2099, P2110): the
+                // stream's keepalive, an empty Delta. The read-progress note is the request's
+                // own display: R6.
+                Output::Heartbeat => {
+                    if let Some(live) = self.cores.get_mut(id).and_then(Option::as_mut) {
+                        // The keepalive goes to the CONSUMER; it is not engine liveness - the
+                        // core emits it precisely because the engine went quiet - so the stall
+                        // bound is not pushed forward by it.
+                        live.producer.delta(&Delta::default()).ok();
+                    }
+                }
+                // The read-progress note is the engine's own note of a window that came: it
+                // pushes the stall bound like a token does (R3b concern 3); the note itself
+                // is the request's own display: R6.
+                Output::Progress(_) => {
+                    let stall_at = Now(self.now().0 + self.bounds.stall);
+                    if let Some(live) = self.cores.get_mut(id).and_then(Option::as_mut) {
+                        live.bound = Bound::Stall { at: stall_at };
+                    }
+                }
                 // `_kill_silent` (P2170-2180): the engine that lost step goes, through its owner;
                 // marking it silent so the next request restarts it is R3b.
                 Output::KillEngine { .. } => owner::stop_now(&self.door),
@@ -168,6 +236,13 @@ impl Task {
         let Some(live) = self.cores.get_mut(id).and_then(Option::as_mut) else {
             return;
         };
+        live.bound = Bound::Over;
+        // A stalled stream already said its last word (the `TimedOut`); the core's drain may
+        // still see the engine's own end, and that is the second terminal event the producer
+        // would refuse anyway - here it is simply nothing.
+        if live.stalled {
+            return;
+        }
         match end {
             End::Done { last } => {
                 let (finish, usage, timings) = cost_of(&last);
@@ -201,13 +276,25 @@ impl Task {
 
     /// The control lines go to their holder and nowhere else (`_control` reads `self.lines` under
     /// the `self.ctl` lock, P1070-1164); a line that came while nobody held them waits for the
-    /// next holder, exactly as it waits in `self.lines`.
+    /// next holder, exactly as it waits in `self.lines`. On a solo engine the holder is the one
+    /// live core: the inline solo path (P2034-2163) reads the single queue with the engine doing
+    /// one request at a time, so there is no `self.ctl` hand-off to model.
     async fn drain_ctl(&mut self) {
-        while let Some(id) = self.ctl_owner {
+        while let Some(id) = self.ctl_holder() {
             let Some(text) = self.pending_ctl.pop_front() else {
                 break;
             };
             self.step(id, Input::Ctl(EngineLine::parse(&text))).await;
+        }
+    }
+
+    /// Whose the control lines are this moment: the board's holder on a batched engine, the
+    /// single live core on a solo one.
+    fn ctl_holder(&self) -> Option<usize> {
+        if self.solo {
+            self.live().first().copied()
+        } else {
+            self.ctl_owner
         }
     }
 
@@ -222,8 +309,22 @@ impl Task {
     }
 
     /// The cores whose wake came: a silence window, a heartbeat, a slot or room wait
-    /// (`Core::deadline()`, invariant 5).
+    /// (`Core::deadline()`, invariant 5) - and the requests whose SILENCE BOUND ran out
+    /// (R3b concern 3), which come first: a request the bound ends is no longer waiting.
     pub(super) async fn tick(&mut self) {
+        let now = self.now();
+        let fired: Vec<usize> = (0..self.cores.len())
+            .filter(|&id| {
+                self.cores
+                    .get(id)
+                    .and_then(Option::as_ref)
+                    .and_then(|live| live.bound.deadline())
+                    .is_some_and(|deadline| now >= deadline)
+            })
+            .collect();
+        for id in fired {
+            self.stall(id).await;
+        }
         for id in 0..self.cores.len() {
             let due = self
                 .cores
@@ -237,14 +338,15 @@ impl Task {
         }
     }
 
-    /// When the soonest core must see its `Tick`; `None` when no core watches a clock.
+    /// When the soonest core must see its `Tick`, or the soonest silence bound must be
+    /// checked; `None` when nothing watches a clock.
     pub(super) fn wake(&self) -> Option<Duration> {
         let now = self.now();
         let earliest = self
             .cores
             .iter()
             .flatten()
-            .filter_map(|live| live.core.deadline())
+            .filter_map(|live| live.core.deadline().into_iter().chain(live.bound.deadline()).min())
             .min()?;
         Some(earliest.0.saturating_sub(now.0))
     }

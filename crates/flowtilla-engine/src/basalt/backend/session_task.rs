@@ -19,20 +19,60 @@
 //!   as the core's `SGEN`/`BGEN` for that slot.
 //!
 //! R3a is the BATCHED engine (`INFO batch_slots` > 0) through
-//! [`BatchCore`](crate::basalt::session::batch::BatchCore). The solo cores, the cancel/drop path
-//! and the silence bounds are R3b, each left as one `// R3b` comment where it goes. What this file
-//! holds is the seam every other module may speak through - the sink, the request, the handle:
-//! starting the task is [`session_run`](super::session_run), what the task does with one event is
+//! [`BatchCore`](crate::basalt::session::batch::BatchCore); R3b added the SOLO engine (an `INFO`
+//! with no `batch_slots`: one `SoloCore` at a time on the control lines, P2017-2163), the
+//! cancel/drop path (the shared [`GenState`] watched by the task) and the per-request silence
+//! bounds ([`SilenceBounds`]). What this file holds is the seam every other module may speak
+//! through - the sink, the request, the handle: starting the task is
+//! [`session_run`](super::session_run), what the task does with one event is
 //! [`session_run_steps`](super::session_run_steps), and what [`Backend::generate`] asks of it is
 //! [`session_wiring`](super::session_wiring).
 //!
 //! [`Backend::generate`]: crate::backend::Backend::generate
+//! [`GenState`]: crate::generate::GenState
+
+use std::time::Duration;
 
 use tokio::sync::mpsc;
 
 use crate::basalt::wire::Logprobs;
 use crate::generate::{Delta, GenRequest, Producer};
 use crate::outcome::EngineError;
+
+/// The per-request silence bounds the task holds its cores to (R3b concern 3, the integrator's
+/// rule at `docs/followups.md:102`: every adapter bounds engine silence itself).
+///
+/// * `first_token` bounds the wait from a run's start to its first token - the
+///   `FIRST_TOKEN_S` of the `openai_child` path is the model
+///   (`openai_child/stream.rs:792-799, 818-825`);
+/// * `stall` bounds the gap between two outputs once the run speaks (`stream.rs:810-813`, "a
+///   read that produces no frame for `stall`").
+///
+/// A bound that runs out ends the request's stream with
+/// [`EngineError::TimedOut`](crate::outcome::EngineError::TimedOut) and hands the core
+/// [`Input::ConsumerLeft`](crate::basalt::session::Input::ConsumerLeft), which stops and drains
+/// it as its phase says. Production takes [`crate::bounds::FIRST_TOKEN_S`] and
+/// [`crate::bounds::STREAM_STALL_S`]; a test shrinks them where the task is spawned
+/// ([`SessionTask::spawn`](super::session_run::SessionTask::spawn)).
+#[derive(Debug, Clone, Copy)]
+pub struct SilenceBounds {
+    /// The bound of the wait for the run's first token.
+    pub first_token: Duration,
+    /// The bound of one gap between two outputs of a run that has spoken.
+    pub stall: Duration,
+}
+
+impl SilenceBounds {
+    /// The production bounds: [`crate::bounds::FIRST_TOKEN_S`] and
+    /// [`crate::bounds::STREAM_STALL_S`] - no new constants.
+    #[must_use]
+    pub fn production() -> Self {
+        Self {
+            first_token: Duration::from_secs(crate::bounds::FIRST_TOKEN_S),
+            stall: Duration::from_secs(crate::bounds::STREAM_STALL_S),
+        }
+    }
+}
 
 /// `raise EngineDied("the engine is unavailable; this request was not sent")` (P2025): the answer
 /// of a `generate` whose engine is not running.
