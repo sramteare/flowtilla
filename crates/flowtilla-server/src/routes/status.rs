@@ -400,57 +400,36 @@ async fn model_standing(shared: &Shared, alias: &str) -> Result<Option<(ModelVal
         .map(|status| (status.value, status.error.clone())))
 }
 
-/// One read of the core's status rows: the command, its bounded await, and the
-/// answer a reply no read asked for owes. `/metrics` answers them and `/props`'
-/// load wait polls them, so the read is one function and not two.
-///
-/// The rows come out of the reply by copy: the reply owns them and its other
-/// variants are what the confused answer names, and a read answers a handful of
-/// models.
-async fn metrics_rows(shared: &Shared, route: &str) -> Result<Vec<ModelStatus>, Response> {
-    let waiter = match shared.handle.views(Views::Metrics) {
+/// One read of the core's `Views`: the command and its bounded await, with the
+/// answer a command that never reached the core, or an await that ran out,
+/// owes. Both row reads of this file are this plus their own short look at the
+/// reply, so the command half is one function and not two.
+async fn view_reply(shared: &Shared, views: Views) -> Result<Reply, Response> {
+    let waiter = match shared.handle.views(views) {
         Ok(waiter) => waiter,
         Err(err) => return Err(router_error_response(err)),
     };
-    let reply = match await_reply(shared, waiter).await {
-        Ok(reply) => reply,
-        Err(answer) => return Err(answer),
-    };
-    let statuses = match &reply {
-        Reply::Metrics(statuses) => statuses.clone(),
-        Reply::Granted { .. }
-        | Reply::Failed { .. }
-        | Reply::Turn { .. }
-        | Reply::Preloaded { .. }
-        | Reply::Unloaded { .. }
-        | Reply::Reserved { .. }
-        | Reply::Released { .. }
-        | Reply::Slept { .. }
-        | Reply::Cards(_)
-        | Reply::Slots(_)
-        | Reply::History(_)
-        | Reply::Stopped
-        | Reply::Error { .. } => return Err(confused_reply(route, &reply)),
-    };
-    Ok(statuses)
+    await_reply(shared, waiter).await
 }
 
-/// One read of the core's per-model request history: the command, its bounded
-/// await, and the answer a reply no read asked for owes - as [`metrics_rows`]
-/// is for the status rows. The records are the core's own (F3's `requests`
-/// row); the engine figures a record's full Python form carries are the
-/// adapter's and stay phase 2.
-async fn history_rows(shared: &Shared, model: ModelId, route: &str) -> Result<Vec<RequestRecord>, Response> {
-    let waiter = match shared.handle.views(Views::History(model)) {
-        Ok(waiter) => waiter,
-        Err(err) => return Err(router_error_response(err)),
-    };
-    let reply = match await_reply(shared, waiter).await {
-        Ok(reply) => reply,
-        Err(answer) => return Err(answer),
-    };
-    let records = match &reply {
-        Reply::History(records) => records.clone(),
+/// The rows of the reads that ask for rows, or [`ViewRows::Other`] for a reply
+/// no read asked for: the reads match on this instead of each spelling out the
+/// core's whole `Reply` variant list (which is [`view_rows`]' job, once).
+enum ViewRows {
+    /// The status rows `/metrics` answers and `/props`' load wait polls.
+    Metrics(Vec<ModelStatus>),
+    /// One model's finished requests (F3's `requests` row).
+    History(Vec<RequestRecord>),
+    /// A reply no row read asked for: the confused answer names it.
+    Other,
+}
+
+/// The [`ViewRows`] of one reply. The rows come out by copy: the reply owns
+/// them, and a read answers a handful of models or requests.
+fn view_rows(reply: &Reply) -> ViewRows {
+    match reply {
+        Reply::Metrics(statuses) => ViewRows::Metrics(statuses.clone()),
+        Reply::History(records) => ViewRows::History(records.clone()),
         Reply::Granted { .. }
         | Reply::Failed { .. }
         | Reply::Turn { .. }
@@ -461,11 +440,32 @@ async fn history_rows(shared: &Shared, model: ModelId, route: &str) -> Result<Ve
         | Reply::Slept { .. }
         | Reply::Cards(_)
         | Reply::Slots(_)
-        | Reply::Metrics(_)
         | Reply::Stopped
-        | Reply::Error { .. } => return Err(confused_reply(route, &reply)),
-    };
-    Ok(records)
+        | Reply::Error { .. } => ViewRows::Other,
+    }
+}
+
+/// One read of the core's status rows: [`view_reply`]'s command and await, and
+/// the answer a reply no read asked for owes. `/metrics` answers them and
+/// `/props`' load wait polls them, so the read is one function and not two.
+async fn metrics_rows(shared: &Shared, route: &str) -> Result<Vec<ModelStatus>, Response> {
+    let reply = view_reply(shared, Views::Metrics).await?;
+    match view_rows(&reply) {
+        ViewRows::Metrics(statuses) => Ok(statuses),
+        ViewRows::History(_) | ViewRows::Other => Err(confused_reply(route, &reply)),
+    }
+}
+
+/// One read of the core's per-model request history: as [`metrics_rows`] is
+/// for the status rows. The records are the core's own (F3's `requests` row);
+/// the engine figures a record's full Python form carries are the adapter's
+/// and stay phase 2.
+async fn history_rows(shared: &Shared, model: ModelId, route: &str) -> Result<Vec<RequestRecord>, Response> {
+    let reply = view_reply(shared, Views::History(model)).await?;
+    match view_rows(&reply) {
+        ViewRows::History(records) => Ok(records),
+        ViewRows::Metrics(_) | ViewRows::Other => Err(confused_reply(route, &reply)),
+    }
 }
 
 /// R5.4: every row gets `resident` (the alias), `cards` (sorted; `null`
