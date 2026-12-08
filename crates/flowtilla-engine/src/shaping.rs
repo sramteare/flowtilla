@@ -44,6 +44,9 @@
 mod budget;
 mod close;
 mod detok;
+mod parse_seam;
+mod shaper;
+mod shaper_pass;
 mod stops;
 
 pub use budget::{
@@ -52,4 +55,9 @@ pub use budget::{
 };
 pub use close::{plan_close, CloseOutcome, DialectTexts, PassEnd, ShapeEncode};
 pub use detok::{Detokenizer, ShapeTok, Utf8Inc};
+pub use parse_seam::{PState, ShapeParser};
+pub use shaper::{
+    Action, BudgetFlags, DoneInfo, Next, OnceFlags, PassFlags, PassPlan, QuoteFlags, ReplyFlags, ShapeCaps,
+    ShapeConfig, ShapeDialect, ShapePrompt, Shaper, ShaperError, Step, CTX_SLACK,
+};
 pub use stops::{cut, finish_stops, StopMatcher};
