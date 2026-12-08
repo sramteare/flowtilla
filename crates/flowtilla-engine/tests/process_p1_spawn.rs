@@ -14,6 +14,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fs;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -22,7 +23,7 @@ use flowtilla_engine::process::spawn::{
     SpawnRequest, NO_PDEATHSIG_WARNING,
 };
 use flowtilla_engine::process::stop::{stop, StopBounds, StopOutcome};
-use flowtilla_engine::process::tree::read_tree;
+use flowtilla_engine::process::tree::{identity, parse_identity, read_tree};
 
 /// The scratch root: `logs/tmp/process_p1` (the task rule: no /tmp, no
 /// /dev/null; `logs/` is git-ignored).
@@ -673,4 +674,184 @@ fn a_leader_killed_from_outside_takes_its_unrecorded_worker_with_it() {
          a worker outliving its leader holds the VRAM (the LB4 leak)"
     );
     assert!(wait_until(|| gone(pid), Duration::from_secs(5)), "the leader is reaped");
+}
+
+/// The drop guard a test's children carry (the pattern of
+/// `openai_child_lb4_life.rs`'s guard): an assertion failing above still
+/// ends the child on unwind, so a failing test leaves nothing behind. The
+/// kill only goes out while the pid still carries the start-time identity
+/// it had at [`KillGuard::new`]: a pid the kernel recycled after the test
+/// already saw the child reaped is a stranger's number and must not be
+/// signalled.
+struct KillGuard {
+    pid: u32,
+    identity: Option<(u64, u32)>,
+}
+
+impl KillGuard {
+    fn new(pid: u32) -> Self {
+        Self {
+            pid,
+            identity: identity(pid),
+        }
+    }
+}
+
+impl Drop for KillGuard {
+    fn drop(&mut self) {
+        if self.identity.is_some_and(|id| identity(self.pid) == Some(id)) {
+            let _ = std::process::Command::new("kill")
+                .args(["-9", &self.pid.to_string()])
+                .status();
+        }
+    }
+}
+
+/// True while `pid` still is the process `recorded` names - its start time
+/// and group still match - and is not a zombie: a zombie has already
+/// exited, so the stop ladder does not wait for it (the reading review E1
+/// fixed in the engine, made here on the recorded line because the
+/// engine's state reader is crate-internal).
+fn alive_as(pid: u32, recorded: (u64, u32)) -> bool {
+    let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    let Some(close) = stat.rfind(')') else {
+        return false;
+    };
+    let state: Option<char> = stat[close + 1..]
+        .split_whitespace()
+        .next()
+        .and_then(|word| word.chars().next());
+    state != Some('Z') && parse_identity(&stat) == Some(recorded)
+}
+
+/// Review F1, the setsid worker of the leader's exit: the exit `KILL` goes
+/// to the process GROUP only. A worker that left the group with `setsid`
+/// and sits in the snapshot is not signalled at the leader's exit - it gets
+/// the stop ladder's TERM and KILL rungs and their bounds, as the ladder's
+/// own docs promise (review B1) - and `group_killed_on_exit` stays false,
+/// because the group never held it. The in-group half of the story is
+/// `a_leader_killed_from_outside_takes_its_unrecorded_worker_with_it`
+/// above: the group `KILL` ends the worker the group holds, snapshot or no
+/// snapshot.
+#[test]
+fn a_setsid_worker_is_left_to_the_ladders_rungs_by_the_leaders_exit_kill() {
+    let dir = scratch_dir("reap_setsid_exit");
+    let worker_file = dir.join("worker.pid");
+    // The leader holds while its worker - which leaves the group with
+    // `setsid` and ends on TERM, being a `sleep` - records its pid: `wait`
+    // keeps the leader alive until the test kills it, so the tree can be
+    // read while the leader is still the worker's parent.
+    let req = SpawnRequest::new(
+        vec![
+            "sh".to_string(),
+            "-c".to_string(),
+            format!(
+                "setsid sh -c 'echo $$ > {}; exec sleep 300' & wait",
+                worker_file.display()
+            ),
+        ],
+        dir.join("logs"),
+        "replica-0",
+    );
+    let mut child = spawn(&req).expect("the forking child spawns");
+    let pid = child.pid();
+    let _leader_guard = KillGuard::new(pid);
+
+    assert!(
+        wait_until(
+            || fs::read_to_string(&worker_file).is_ok_and(|text| text.trim().parse::<u32>().is_ok()),
+            Duration::from_secs(10)
+        ),
+        "the worker records its pid"
+    );
+    let worker = read_pid(&worker_file);
+    let _worker_guard = KillGuard::new(worker);
+    let recorded = identity(worker).expect("the worker has an identity");
+
+    // The worker is in the snapshot while the leader lives: once the leader
+    // is dead its children reparent and the tree cannot be read again.
+    let snapshot_deadline = Instant::now() + Duration::from_secs(10);
+    let in_snapshot = loop {
+        child.refresh_tree();
+        if child.members().iter().any(|m| m.pid == worker) {
+            break true;
+        }
+        if Instant::now() >= snapshot_deadline {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(
+        in_snapshot,
+        "the setsid worker is in the snapshot: {:?}",
+        child.members()
+    );
+
+    // The leader is killed from outside: the next poll finds its exit and
+    // runs the exit path's group `KILL` while the zombie leader pins the
+    // pgid.
+    std::process::Command::new("kill")
+        .args(["-9", &pid.to_string()])
+        .status()
+        .expect("kill the leader from outside");
+    let status = child
+        .wait_bounded(Duration::from_secs(10))
+        .expect("the wait is bounded")
+        .expect("the leader is reaped");
+    assert_eq!(
+        status.signal(),
+        Some(9),
+        "the leader died on the test's KILL: {status:?}"
+    );
+
+    // Review F1: the setsid worker is STILL ALIVE after the reap - the exit
+    // `KILL` went to the group only, and the group never held it. The old
+    // reading signalled every verified snapshot member at the leader's
+    // exit, ending this worker with no TERM grace of its own. `kill(2)`
+    // answers before the target is observably dead, so a single reading
+    // right after the reap cannot tell the two apart: the check is a
+    // bounded window instead - a worker that dies within it was signalled
+    // by the exit path (the plant), and a worker still alive past it was
+    // left to the ladder (the fix). `sleep 300` answers no signal of its
+    // own, so the green path is alive for the whole window.
+    let grace_deadline = Instant::now() + Duration::from_secs(3);
+    let mut left_alone = true;
+    while Instant::now() < grace_deadline {
+        if !alive_as(worker, recorded) {
+            left_alone = false;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        left_alone,
+        "the setsid worker was ended at the leader's exit: the exit KILL \
+         belongs to the group only (review F1)"
+    );
+    assert!(
+        !child.group_killed_on_exit(),
+        "the group never held the setsid worker, so the exit flag is no claim on it"
+    );
+
+    // The stop ladder's rungs end it: the TERM rung signals the verified
+    // snapshot member (review B1), and the worker - a `sleep` - ends on
+    // TERM. The leader died before the ladder, so its own status is the
+    // answer.
+    let bounds = StopBounds {
+        quit: None,
+        term: Duration::from_secs(5),
+        kill: Duration::from_secs(5),
+    };
+    let outcome = stop(&mut child, &bounds).expect("the stop ladder runs");
+    assert!(
+        matches!(outcome, StopOutcome::Exited { .. }),
+        "the leader died before the ladder, so its own status is the answer: {outcome:?}"
+    );
+    assert!(
+        wait_until(|| gone(worker), Duration::from_secs(10)),
+        "the ladder's rungs end the setsid worker, or it keeps the card forever (review B1)"
+    );
+    assert!(wait_until(|| gone(pid), Duration::from_secs(5)), "the leader is gone");
 }
