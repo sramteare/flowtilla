@@ -10,7 +10,14 @@ use std::time::Duration;
 use super::wire::{Command, EngineLine, Last, Logprobs};
 
 pub mod allow;
+pub mod batch;
+mod batch_end;
+mod batch_meet;
+mod batch_solo;
 pub mod board;
+pub mod ctl;
+pub mod drain;
+mod err_kind;
 pub mod solo;
 pub mod tally;
 

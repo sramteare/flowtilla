@@ -1,0 +1,225 @@
+//! The ends of the batch core (part A): the consumer-left `finally` (P1845-1867), the meet
+//! notes (P1466-1470) and the housekeeping every end shares — release the lines (P1861-1862),
+//! `PFREE` the held prompt (P1436-1441), then the end
+//! (design `logs/briefs/DESIGN-session-core.md`).
+
+use std::time::Duration;
+
+use super::super::wire::{Command, EngineErr};
+use super::allow::HEARTBEAT_S;
+use super::batch::{BatchCore, BatchState};
+use super::drain::DrainEnd;
+use super::err_kind::request_or_engine;
+use super::{raw_err_text, End, Input as I, Now, Output, SessionError, SlotBoard, TakeResult};
+
+impl BatchCore {
+    /// The consumer-left finally (P1845-1867): the drained DONE (or an ERR/EOF ending the wait
+    /// quietly) becomes `last` and the request ends done; the swallowed `EngineSilent` kills the
+    /// carry, as Python's `except EngineDied: pass` does (P1857-1858).
+    pub(super) fn step_final_drain(&mut self, now: Now, input: I, board: &mut SlotBoard, out: &mut Vec<Output>) {
+        let end = match &mut self.state {
+            BatchState::DrainCtl { drain } => drain.step(now, input, &mut self.tally),
+            BatchState::Holding { .. }
+            | BatchState::WaitCtl { .. }
+            | BatchState::Matching { .. }
+            | BatchState::SoloRun
+            | BatchState::Ended => return,
+        };
+        match end {
+            None => {}
+            Some(DrainEnd::Line(_) | DrainEnd::Err(_)) => {
+                self.tally.carry_run(true);
+                self.end_run(
+                    End::Done {
+                        last: self.tally.last.clone(),
+                    },
+                    true,
+                    true,
+                    now,
+                    board,
+                    out,
+                );
+            }
+            Some(DrainEnd::Eof) => {
+                self.tally.carry_run(true);
+                self.end_run(
+                    End::Done {
+                        last: self.tally.last.clone(),
+                    },
+                    false,
+                    true,
+                    now,
+                    board,
+                    out,
+                );
+            }
+            Some(DrainEnd::Silent) => {
+                out.push(Output::KillEngine {
+                    reason: super::ctl::LOST_STEP.to_string(),
+                });
+                self.end_run(
+                    End::Done {
+                        last: self.tally.last.clone(),
+                    },
+                    false,
+                    true,
+                    now,
+                    board,
+                    out,
+                );
+            }
+        }
+    }
+
+    /// `note(slot)` (P1466-1468): the slot now holds a start of the prompt — its own run's
+    /// tokens — at its current epoch.
+    pub(super) fn note(&mut self, slot: usize, board: &SlotBoard) {
+        let (Some(&m), Some(&e)) = (board.held.get(slot), board.epoch.get(slot)) else {
+            return;
+        };
+        let want = board.batch.max(slot + 1);
+        if self.meet.len() < want {
+            self.meet.resize(want, 0);
+        }
+        if self.epoch.len() < want {
+            self.epoch.resize(want, 0);
+        }
+        if let (Some(slot_meet), Some(slot_epoch)) = (self.meet.get_mut(slot), self.epoch.get_mut(slot)) {
+            *slot_meet = m;
+            *slot_epoch = e;
+        }
+    }
+
+    /// `meets()` (P1469-1470): what each slot still covers of the prompt — nothing once its
+    /// epoch moved.
+    pub(super) fn meets(&self, board: &SlotBoard) -> Vec<i64> {
+        (0..board.batch)
+            .map(|b| {
+                let m = self.meet.get(b).copied().unwrap_or(0);
+                let e = self.epoch.get(b).copied().unwrap_or(0);
+                if e == board.epoch.get(b).copied().unwrap_or(0) {
+                    m
+                } else {
+                    0
+                }
+            })
+            .collect()
+    }
+
+    /// The ends after a run: the `_generate_batched` finally releases the lines (P1861-1862),
+    /// frees a `reserved` slot that the after-DONE housekeeping did not hand on or free
+    /// (P1855-1860), and `generate_batched`'s finally PFREEs the held prompt (P1436-1441).
+    pub(super) fn end_run(
+        &mut self,
+        end: End,
+        pfree: bool,
+        release: bool,
+        now: Now,
+        board: &mut SlotBoard,
+        out: &mut Vec<Output>,
+    ) {
+        if release && self.holding {
+            board.release_control(self.spec.session.as_deref()); // P1736, P1861
+            self.holding = false;
+        }
+        if let Some(reserved) = self.reserved.take() {
+            // P1855-1860, on EVERY end of the generator: the reserved slot goes free, with
+            // `_solo_kept` only when it is the solo slot (P1856-1857).  The give-way handoff
+            // cleared `reserved` before continuing (P1560-1562), so a run that parked its read
+            // and continues in it keeps its slot; the after-DONE housekeeping (P1563-1570)
+            // cleared it too, so this fires at most once.  The `gen == reserved_gen` guard is
+            // LA4's glue: a restart ends or restarts the core, so it holds here.
+            if self.solo_slot == Some(reserved) {
+                let gen_len = i64::try_from(self.out.len() - self.run0).unwrap_or(i64::MAX);
+                board.solo_kept(
+                    self.solo_slot,
+                    self.run_size,
+                    gen_len,
+                    self.events.cancel,
+                    now.0.as_secs_f64(),
+                );
+            }
+            if reserved < board.busy.len() {
+                board.busy[reserved] = false; // P1858-1859: the room waiters wake via the engine task
+            }
+        }
+        self.state = BatchState::Ended;
+        self.ctl = None;
+        if pfree && self.held_ok {
+            out.push(Output::Send(Command::PFree { handle: self.handle }));
+        }
+        out.push(Output::End(end));
+    }
+
+    /// Python's `request_err` raising out of the run: no STOP, no drain, but the lines go back
+    /// and a live engine still gets the PFREE (P1154-1156, P1861, P1436).
+    pub(super) fn ctl_err_end(&mut self, err: EngineErr, now: Now, board: &mut SlotBoard, out: &mut Vec<Output>) {
+        let raw = raw_err_text(&err);
+        let (message, raw) = (err.message, raw);
+        let end = request_or_engine(err.request, message, raw);
+        self.end_run(End::Error(end), true, true, now, board, out);
+    }
+
+    /// A silent end: the kill note went out before the call (Python kills inside
+    /// `_batch_timeout`), no PFREE (the killed engine fails the finally's `alive()`, P1436).
+    pub(super) fn silent_end(&mut self, why: String, now: Now, board: &mut SlotBoard, out: &mut Vec<Output>) {
+        self.end_run(End::Error(SessionError::Silent(why)), false, true, now, board, out);
+    }
+
+    /// The held-prompt wait for the lines (P1345-1387): stored flags at the loop top, the
+    /// take, the 10 s heartbeat, and the three ends of the wait - each of them the finally's
+    /// housekeeping with no run ever sent.
+    pub(super) fn step_wait_ctl(&mut self, now: Now, input: &I, board: &mut SlotBoard, out: &mut Vec<Output>) {
+        match input {
+            I::Cancel => {
+                self.events.cancel = true;
+                // the poll sees it: leave the line and `return` (P1477-1479) - no run ever
+                // started, so End(Done) and no run command; the finally still PFREEs the held
+                // prompt (P1436-1441).
+                self.leave_wait_ctl(board);
+                let last = self.tally.last.clone();
+                self.end_run(End::Done { last }, true, true, now, board, out);
+            }
+            I::Eof => {
+                // `_take_control`'s alive() raise (P1355-1357): the request was not sent.
+                self.leave_wait_ctl(board);
+                self.end_run(End::Error(SessionError::Died), false, true, now, board, out);
+            }
+            I::ConsumerLeft => {
+                self.leave_wait_ctl(board);
+                let last = self.tally.last.clone();
+                self.end_run(End::Done { last }, true, true, now, board, out);
+            }
+            I::Tick => {
+                self.on_wait_ctl_top(now, board, out); // flags first, then the take (P1360-1385)
+                if let BatchState::WaitCtl { beat, .. } = &mut self.state {
+                    if now.0 >= beat.0 + Duration::from_secs_f64(HEARTBEAT_S) {
+                        *beat = now;
+                        out.push(Output::Heartbeat); // P1383-1385
+                    }
+                }
+            }
+            I::BoardChanged => self.try_hold_ctl(now, board, out),
+            I::StopSoon => self.events.stop_soon = true,
+            I::Ctl(_) | I::Slot(_) | I::Prompt(_) => {}
+        }
+    }
+
+    /// One turn at the lines (P1360-1366); taken means attached (P1480-1492).
+    pub(super) fn try_hold_ctl(&mut self, now: Now, board: &mut SlotBoard, out: &mut Vec<Output>) {
+        let (ticket, after_epoch) = match self.state {
+            BatchState::WaitCtl {
+                ticket, after_epoch, ..
+            } => (ticket, after_epoch),
+            BatchState::Holding { .. }
+            | BatchState::Matching { .. }
+            | BatchState::SoloRun
+            | BatchState::DrainCtl { .. }
+            | BatchState::Ended => return,
+        };
+        if board.try_take(ticket, after_epoch, true) == TakeResult::Taken {
+            self.holding = true; // P1480
+            self.attach(now, board, out);
+        }
+    }
+}
