@@ -28,7 +28,9 @@ FORMAT_TEXT = (
     "\"inputs\": {...}, \"passes\": [...], \"events\": [...], \"done\": {...}}. "
     "\"inputs\": {\"prompt\": [ids], \"thinking\": bool, \"max_new\": int, \"sampling\": object, "
     "\"tools\": [...], \"force\": null | str, \"svc\": object}. \"svc\" is the Service attributes set on the "
-    "Service right after it is constructed (attr name to value); {} when none. A pass is "
+    "Service right after it is constructed (attr name to value); {} when none. \"engine\" is only "
+    "present for prompt-adaptive sessions: {\"adapt\": [thought, answer, end_in_thought]}, the engine "
+    "option it was built with. A pass is "
     "{\"cap_asked\": int, \"prompt\": [ids], "
     "\"yielded\": [ids], \"drained\": bool, \"settled\": null | [int, int], "
     "\"soft_seen_after\": null | int, \"heartbeats\": int, \"held\": int}: the ids the engine was "
@@ -59,17 +61,25 @@ def engine_classes():
     ids, `cap_asked`, the settled values, every id yielded, `drained` and `soft_seen_after`.
 
     Two classes, identical but for the signature: `Soft` has `stop_soon` (the soft-stop case), `Hard`
-    has none (the `HardEngine` case of test_budget_wrap.py L183)."""
+    has none (the `HardEngine` case of test_budget_wrap.py L183).
+
+    Instead of `scripts` an engine can take `adapt=(thought, answer, end_in_thought)`: a prompt-adaptive
+    engine (the `ThinkingEngine` of test_server.py L3068-3092) that builds each pass's tokens from the
+    prompt it was given instead of replaying a script. And `clip_cap=N`: the `clipped` wrapper of
+    test_server.py L3388-3399 (L3381), a text prompt's engine cutting the cap it was asked for to N."""
     from serve.engine.mock import MockEngine
 
     class _Engine(MockEngine):
         takes_text = True
         soft = False
 
-        def __init__(self, tok, scripts, max_context=CTX, window=0, ask_before=None, takes_text=False):
+        def __init__(self, tok, scripts, max_context=CTX, window=0, ask_before=None, takes_text=False,
+                     adapt=None, clip_cap=None):
             super().__init__(tok, "x", max_context=max_context)
             self.takes_text = takes_text
-            self.scripts_ids = [list(s) for s in scripts]
+            self.scripts_ids = [list(s) for s in scripts] if scripts is not None else []
+            self.adapt = adapt
+            self.clip_cap = clip_cap
             self.window = window
             self.ask_before = ask_before
             self.passes = []
@@ -79,35 +89,49 @@ def engine_classes():
             self.yielded_now = 0
 
         def _gen(self, ids, max_new, sampling, cancel, stop_soon):
-            settled = None
-            if not isinstance(ids, list):
-                n = len(ids.ids())
-                if ids.clip:
-                    if max_new > self.max_context - CTX_SLACK - n:
-                        max_new = self.max_context - CTX_SLACK - n
-                    settled = [n, max_new]
-                    ids.set_counted(n, max_new)
-                elif max_new > self.max_context - CTX_SLACK - n:
-                    raise ValueError(ids.explain(
-                        "context_overflow prompt=%d max_new=%d context=%d: too long"
-                        % (n, max_new, self.max_context)))
             self.in_pass = True
             self.yielded_now = 0
-            rec = {"cap_asked": max_new, "prompt": list(ids) if isinstance(ids, list) else list(ids.ids()),
-                   "yielded": [], "drained": False, "settled": settled, "soft_seen_after": None,
+            # the prompt ids of a text prompt are recorded after the pass converts them: `ids.ids()` counts the
+            # prompt (sets `n`), and a counting engine must find `n` still None at its first heartbeat
+            rec = {"cap_asked": max_new, "prompt": list(ids) if isinstance(ids, list) else None,
+                   "yielded": [], "drained": False, "settled": None, "soft_seen_after": None,
                    "heartbeats": 0, "held": 0}
             self.passes.append(rec)
             k = 0
             try:
                 if not isinstance(ids, list):
-                    rec["heartbeats"] = 1     # WindowEngine L45: the heartbeat right after the settle, no token yet
-                    yield None
-                    ids = ids.ids()
+                    if self.clip_cap is not None:
+                        # the `clipped` wrapper of test_server.py L3392-3398 (L3381): a heartbeat first (BEFORE
+                        # the count: ids.n is still None), then the count and the engine's own cap, then the ids
+                        yield None                              # L3394: waiting for the engine's prompt count
+                        n = len(ids.ids())                      # L3395
+                        ids.set_counted(n, self.clip_cap)       # L3395: the service learns count and cap
+                        max_new = rec["cap_asked"] = self.clip_cap   # L3396: the pass runs with the clipped cap
+                        rec["settled"] = [n, self.clip_cap]
+                        yield None                              # L3397: the PT heartbeat
+                        rec["heartbeats"] = 2
+                        ids = ids.ids()                         # L3398: the original generate gets the ids list
+                    else:
+                        n = len(ids.ids())
+                        if ids.clip:
+                            if max_new > self.max_context - CTX_SLACK - n:
+                                max_new = rec["cap_asked"] = self.max_context - CTX_SLACK - n
+                            rec["settled"] = [n, max_new]
+                            ids.set_counted(n, max_new)
+                        elif max_new > self.max_context - CTX_SLACK - n:
+                            raise ValueError(ids.explain(
+                                "context_overflow prompt=%d max_new=%d context=%d: too long"
+                                % (n, max_new, self.max_context)))
+                        rec["heartbeats"] = 1     # WindowEngine L45: the heartbeat right after the settle, no token yet
+                        yield None
+                        ids = ids.ids()
+                    rec["prompt"] = list(ids)
                 self.requests.append((list(ids), dict(sampling or {})))
                 self.last_prompt = list(ids)
-                script = self.scripts_ids[min(self.turn, len(self.scripts_ids) - 1)]
+                script = (self._adapt_script(ids) if self.adapt is not None
+                          else self.scripts_ids[min(self.turn, len(self.scripts_ids) - 1)])
                 self.turn += 1
-                toks = script[:max_new]
+                toks = script[:max_new]      # ThinkingEngine L3089: the tokens cut to max_new
                 step = self.window or (len(toks) or 1)    # no window: the whole script is one window
                 for w in range(0, len(toks), step):
                     window = toks[w:w + step]
@@ -144,6 +168,19 @@ def engine_classes():
                 raise
             finally:
                 self.in_pass = False
+
+        def _adapt_script(self, ids):
+            """Each pass's tokens the way `ThinkingEngine.generate` builds them (test_server.py L3082-3089):
+            decode the prompt and continue from it; the caller cuts the result to max_new (L3089)."""
+            thought, answer, end_in_thought = self.adapt
+            text = self.tok.decode(ids)                                # L3082
+            if text.endswith("</think>\n\n"):                          # L3083
+                text = answer                                          # L3084
+            else:   # L3085: a pass that continues an earlier one picks up where its prompt ends
+                full = thought + ("" if end_in_thought else "</think>\n\n" + answer)   # L3086
+                said = text.split("<think>\n")[-1] if "<think>\n" in text else ""      # L3087
+                text = full[len(said):] if full.startswith(said) else full             # L3088
+            return self.tok.encode(text) + self.tok.encode("<|im_end|>", parse_special=True)  # L3089
 
     class Soft(_Engine):
         soft = True
@@ -591,6 +628,186 @@ def check_answer_room_wraps(ctx, sess):
     return got
 
 
+# --- prompt-adaptive scenarios: the engine is built with `adapt` (ThinkingEngine), not with a script ---------------
+
+
+def scen_thinking_shorter_than_budget(ctx):
+    """test_server.py L3216 test_a_thinking_shorter_than_the_budget_answers_as_one_reply: the thinking ends
+    inside the capped pass, so the answer goes on in a further pass, unchanged."""
+    eng = ctx["Hard"](ctx["tok"], None, adapt=(TE_THOUGHT, TE_ANSWER, False))
+    return dict(engine=eng, kwargs={"enable_thinking": True}, max_new=600,
+                sampling={"reasoning_budget_tokens": len(TE_THOUGHT) + 5})
+
+
+def check_thinking_shorter_than_budget(ctx, sess):
+    """test_server.py L3221-3224: reasoning the THOUGHT, content the ANSWER, the first cap the budget,
+    finish_reason "stop"."""
+    got = []
+    if text_of(sess["events"], "reasoning") != TE_THOUGHT:
+        got.append("reasoning=%r" % text_of(sess["events"], "reasoning"))
+    if text_of(sess["events"], "content") != TE_ANSWER:
+        got.append("content=%r" % text_of(sess["events"], "content"))
+    if sess["passes"][0]["cap_asked"] != len(TE_THOUGHT) + 5:
+        got.append("cap_asked=%r" % sess["passes"][0]["cap_asked"])
+    if finish_of(sess["done"]) != "stop":
+        got.append("finish=%r" % finish_of(sess["done"]))
+    return got
+
+
+def scen_answer_room_cuts_budget(ctx):
+    """test_server.py L3295 test_answer_room_cuts_a_budget_at_or_near_max_tokens: THOUGHT * 4, budget 1000,
+    cap 1024 - the answer room cuts the budget, the thinking wraps at the room's limit."""
+    eng = ctx["Hard"](ctx["tok"], None, adapt=(TE_THOUGHT * 4, TE_ANSWER, False))
+    return dict(engine=eng, kwargs={"enable_thinking": True}, max_new=1024,
+                sampling={"reasoning_budget_tokens": 1000})
+
+
+def check_answer_room_cuts_budget(ctx, sess):
+    """test_server.py L3300-3301: reasoning THOUGHT[:512 - wrap_cost] + the wrap-up, content the ANSWER."""
+    wrap = REASONING_WRAP_UP.split("</think>")[0]
+    got = []
+    if text_of(sess["events"], "reasoning") != (TE_THOUGHT * 4)[:512 - ctx["svc"].wrap_up_cost()] + wrap:
+        got.append("reasoning=%r (len %d)" % (text_of(sess["events"], "reasoning")[:40],
+                                              len(text_of(sess["events"], "reasoning"))))
+    if text_of(sess["events"], "content") != TE_ANSWER:
+        got.append("content=%r" % text_of(sess["events"], "content"))
+    return got
+
+
+def scen_answer_keeps_reserve(ctx):
+    """test_server.py L3304 test_the_answer_keeps_its_whole_reserve_after_the_wrap_up: THOUGHT * 8, an ANSWER of
+    511 fours, no budget, cap 1024 - the wrap-up at the room's limit does not cut the answer's reserve."""
+    eng = ctx["Hard"](ctx["tok"], None, adapt=(TE_THOUGHT * 8, "4" * 511, False))
+    return dict(engine=eng, kwargs={"enable_thinking": True}, max_new=1024, sampling={})
+
+
+def check_answer_keeps_reserve(ctx, sess):
+    """test_server.py L3313-3315: reasoning ends with the wrap-up, content the ANSWER, finish "stop",
+    completion_tokens 1024 (usage's is the done dict's n)."""
+    wrap = REASONING_WRAP_UP.split("</think>")[0]
+    got = []
+    if not text_of(sess["events"], "reasoning").endswith(wrap):
+        got.append("reasoning does not end with the wrap-up")
+    if text_of(sess["events"], "content") != "4" * 511:
+        got.append("content len=%d" % len(text_of(sess["events"], "content")))
+    if finish_of(sess["done"]) != "stop":
+        got.append("finish=%r" % finish_of(sess["done"]))
+    if sess["done"].get("completion_tokens") != 1024:
+        got.append("completion_tokens=%r" % sess["done"].get("completion_tokens"))
+    return got
+
+
+def scen_cap_too_small_for_wrapup(ctx):
+    """test_server.py L3317 test_a_cap_too_small_for_the_wrap_up_closes_the_thinking_plainly: THOUGHT * 4 and a
+    cap of 2 * wrap_up_cost - the reserve is half, no room for the wrap-up past it, so the bare close ends it."""
+    eng = ctx["Hard"](ctx["tok"], None, adapt=(TE_THOUGHT * 4, TE_ANSWER, False))
+    cost = Service(eng, ctx["tok"], ctx["tmpl"]).wrap_up_cost()
+    return dict(engine=eng, kwargs={"enable_thinking": True}, max_new=2 * cost, sampling={})
+
+
+def check_cap_too_small_for_wrapup(ctx, sess):
+    """test_server.py L3323-3327: the cap does not fit the wrap-up, reasoning THOUGHT[:cap//2] + the bare
+    close, content the ANSWER."""
+    cap = sess["inputs"]["max_new"]
+    got = []
+    if ctx["svc"].wrap_up_fits(cap):
+        got.append("the cap fits the wrap-up")
+    if text_of(sess["events"], "reasoning") != (TE_THOUGHT * 4)[:cap // 2] + REASONING_CLOSE.split("</think>")[0]:
+        got.append("reasoning=%r (len %d)" % (text_of(sess["events"], "reasoning")[:40],
+                                              len(text_of(sess["events"], "reasoning"))))
+    if text_of(sess["events"], "content") != TE_ANSWER:
+        got.append("content=%r" % text_of(sess["events"], "content"))
+    return got
+
+
+def scen_answer_room_zero(ctx):
+    """test_server.py L3330 test_answer_room_zero_reserves_nothing: THOUGHT * 4, answer_room 0, cap 1024 -
+    nothing is reserved and the thinking ends on its own."""
+    eng = ctx["Hard"](ctx["tok"], None, adapt=(TE_THOUGHT * 4, TE_ANSWER, False))
+    return dict(engine=eng, kwargs={"enable_thinking": True}, max_new=1024, sampling={},
+                svc={"answer_room": 0})
+
+
+def check_answer_room_zero(ctx, sess):
+    """test_server.py L3335: reasoning is the whole THOUGHT."""
+    got = []
+    if text_of(sess["events"], "reasoning") != TE_THOUGHT * 4:
+        got.append("reasoning=%r (len %d)" % (text_of(sess["events"], "reasoning")[:40],
+                                              len(text_of(sess["events"], "reasoning"))))
+    return got
+
+
+def make_scen_answer_room_auto_halves(cap):
+    """test_server.py L3337 test_answer_room_auto_halves_small_caps_without_a_budget: THOUGHT * 4 and a small
+    cap (the test loops 200, 400, 700) - without a budget the room halves the cap."""
+    def scen(ctx):
+        eng = ctx["Hard"](ctx["tok"], None, adapt=(TE_THOUGHT * 4, TE_ANSWER, False))
+        return dict(engine=eng, kwargs={"enable_thinking": True}, max_new=cap, sampling={})
+    return scen
+
+
+def make_check_answer_room_auto_halves(cap):
+    """test_server.py L3345-3346: reasoning THOUGHT[:cap//2 - wrap_cost] + the wrap-up, content the ANSWER."""
+    def check(ctx, sess):
+        wrap = REASONING_WRAP_UP.split("</think>")[0]
+        got = []
+        want = (TE_THOUGHT * 4)[:cap // 2 - ctx["svc"].wrap_up_cost()] + wrap
+        if text_of(sess["events"], "reasoning") != want:
+            got.append("reasoning=%r (len %d)" % (text_of(sess["events"], "reasoning")[:40],
+                                                  len(text_of(sess["events"], "reasoning"))))
+        if text_of(sess["events"], "content") != TE_ANSWER:
+            got.append("content=%r" % text_of(sess["events"], "content"))
+        return got
+    return check
+
+
+def scen_answer_room_fixed(ctx):
+    """test_server.py L3348 test_answer_room_fixed_reserve_lets_the_model_think_more: THOUGHT * 4, a fixed
+    answer_room of 100 (auto would keep 512 at cap 1024) - the thinking ends on its own."""
+    eng = ctx["Hard"](ctx["tok"], None, adapt=(TE_THOUGHT * 4, TE_ANSWER, False))
+    return dict(engine=eng, kwargs={"enable_thinking": True}, max_new=1024, sampling={},
+                svc={"answer_room": 100})
+
+
+def check_answer_room_fixed(ctx, sess):
+    """test_server.py L3353: reasoning is the whole THOUGHT (924 allowed, 736 used)."""
+    got = []
+    if text_of(sess["events"], "reasoning") != TE_THOUGHT * 4:
+        got.append("reasoning=%r (len %d)" % (text_of(sess["events"], "reasoning")[:40],
+                                              len(text_of(sess["events"], "reasoning"))))
+    return got
+
+
+def make_scen_answer_room_engine_clip(effective_cap):
+    """test_server.py L3381 test_answer_room_uses_the_engine_clipped_cap: THOUGHT * 4, a text-prompt engine
+    with fit_max_tokens whose `clipped` wrapper (the `clip_cap` option) cuts the asked cap to effective_cap -
+    the answer room uses the clipped cap. The test loops effective_cap 1024 and 400."""
+    def scen(ctx):
+        eng = ctx["Hard"](ctx["tok"], None, adapt=(TE_THOUGHT * 4, TE_ANSWER, False),
+                          clip_cap=effective_cap, takes_text=True)
+        return dict(engine=eng, kwargs={"enable_thinking": True}, max_new=8192, sampling={},
+                    svc={"fit_max_tokens": True})
+    return scen
+
+
+def make_check_answer_room_engine_clip(effective_cap):
+    """test_server.py L3400-3403 (1024: also completion_tokens at most 1024) and L3408-3411 (400): reasoning
+    THOUGHT[effective_cap//2 - wrap_cost] + the wrap-up, content the ANSWER."""
+    def check(ctx, sess):
+        wrap = REASONING_WRAP_UP.split("</think>")[0]
+        got = []
+        want = (TE_THOUGHT * 4)[:effective_cap // 2 - ctx["svc"].wrap_up_cost()] + wrap
+        if text_of(sess["events"], "reasoning") != want:
+            got.append("reasoning=%r (len %d)" % (text_of(sess["events"], "reasoning")[:40],
+                                                  len(text_of(sess["events"], "reasoning"))))
+        if text_of(sess["events"], "content") != TE_ANSWER:
+            got.append("content=%r" % text_of(sess["events"], "content"))
+        if effective_cap == 1024 and not sess["done"].get("completion_tokens", 0) <= 1024:
+            got.append("completion_tokens=%r" % sess["done"].get("completion_tokens"))
+        return got
+    return check
+
+
 SCENARIOS = [
     ("test_server.py:558 test_cut_at_the_stop_string", scen_cut, check_cut),
     ("test_server.py:574 test_the_first_of_several", scen_first_of_several, check_first_of_several),
@@ -613,6 +830,28 @@ SCENARIOS = [
      scen_answer_stop_after_wrapup, check_answer_stop_after_wrapup),
     ("test_server.py:3284 test_answer_room_wraps_up_long_thinking_without_a_budget",
      scen_answer_room_wraps, check_answer_room_wraps),
+    ("test_server.py:3216 test_a_thinking_shorter_than_the_budget_answers_as_one_reply",
+     scen_thinking_shorter_than_budget, check_thinking_shorter_than_budget),
+    ("test_server.py:3295 test_answer_room_cuts_a_budget_at_or_near_max_tokens",
+     scen_answer_room_cuts_budget, check_answer_room_cuts_budget),
+    ("test_server.py:3304 test_the_answer_keeps_its_whole_reserve_after_the_wrap_up",
+     scen_answer_keeps_reserve, check_answer_keeps_reserve),
+    ("test_server.py:3317 test_a_cap_too_small_for_the_wrap_up_closes_the_thinking_plainly",
+     scen_cap_too_small_for_wrapup, check_cap_too_small_for_wrapup),
+    ("test_server.py:3330 test_answer_room_zero_reserves_nothing",
+     scen_answer_room_zero, check_answer_room_zero),
+    ("test_server.py:3337 test_answer_room_auto_halves_small_caps_without_a_budget [cap=200]",
+     make_scen_answer_room_auto_halves(200), make_check_answer_room_auto_halves(200)),
+    ("test_server.py:3337 test_answer_room_auto_halves_small_caps_without_a_budget [cap=400]",
+     make_scen_answer_room_auto_halves(400), make_check_answer_room_auto_halves(400)),
+    ("test_server.py:3337 test_answer_room_auto_halves_small_caps_without_a_budget [cap=700]",
+     make_scen_answer_room_auto_halves(700), make_check_answer_room_auto_halves(700)),
+    ("test_server.py:3348 test_answer_room_fixed_reserve_lets_the_model_think_more",
+     scen_answer_room_fixed, check_answer_room_fixed),
+    ("test_server.py:3381 test_answer_room_uses_the_engine_clipped_cap [effective_cap=1024]",
+     make_scen_answer_room_engine_clip(1024), make_check_answer_room_engine_clip(1024)),
+    ("test_server.py:3381 test_answer_room_uses_the_engine_clipped_cap [effective_cap=400]",
+     make_scen_answer_room_engine_clip(400), make_check_answer_room_engine_clip(400)),
 ]
 
 
@@ -634,10 +873,12 @@ def build_session(ctx, name, scen):
         events, done = record_session(svc, engine, ids, thinking, kw.get("tools", []), max_new,
                                       kw["sampling"], force=kw.get("force"), live=live)
     prompt = list(ids.ids()) if not isinstance(ids, list) else list(ids)
-    return {"name": name,
-            "inputs": {"prompt": prompt, "thinking": bool(thinking), "max_new": max_new,
-                       "sampling": kw["sampling"], "tools": kw.get("tools", []), "force": kw.get("force"),
-                       "svc": svc_attrs},
+    inputs = {"prompt": prompt, "thinking": bool(thinking), "max_new": max_new,
+              "sampling": kw["sampling"], "tools": kw.get("tools", []), "force": kw.get("force"),
+              "svc": svc_attrs}
+    if engine.adapt is not None:
+        inputs["engine"] = {"adapt": [engine.adapt[0], engine.adapt[1], engine.adapt[2]]}
+    return {"name": name, "inputs": inputs,
             "passes": engine.passes, "events": events, "done": done}
 
 

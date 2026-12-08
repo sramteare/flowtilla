@@ -134,9 +134,20 @@ re-implementation; never hand-edit, regenerate.
   `serve.engine.mock.MockEngine` with per-pass scripts of token ids, an
   optional `window` so a soft stop lands on a window end, the settled cap of a
   clipped text prompt (`ids.set_counted`) and an optional `ask_before` k that
-  sets `live.answer_now` before the k-th token. Two subclasses differ only in
-  the signature: `Soft` has `stop_soon`, `Hard` has none, which is exactly what
-  `Service.run` branches on at S1897
+  sets `live.answer_now` before the k-th token. Instead of `scripts` it can
+  take `adapt=(thought, answer, end_in_thought)`, a prompt-adaptive engine
+  (the Python `ThinkingEngine`, `test_server.py` L3068-3092): each pass decodes
+  the prompt it was given and continues from it (a prompt ending `</think>\n\n`
+  gets the answer at once, a continuing pass picks up after the last
+  `<think>\n`), then yields the tokens plus `<|im_end|>` cut to `max_new`.
+   Adaptive sessions record `inputs.engine = {"adapt": [thought, answer,
+   end_in_thought]}`; fixed-script sessions carry no `engine` key. A text-prompt
+   engine can take `clip_cap=N`: the `clipped` wrapper of `test_server.py`
+   L3388-3399 - a heartbeat before the count, then `ids.set_counted(n, N)` and
+   the pass run with cap N, then the ids to the engine (two heartbeats, `settled`
+   `[n, N]`). Two
+   subclasses differ only in the signature: `Soft` has `stop_soon`, `Hard` has
+  none, which is exactly what `Service.run` branches on at S1897
   (`"stop_soon" in inspect.signature(...)`). It records per pass the prompt ids
   it was given, `cap_asked`, the settled values, every id it yielded,
   `drained` (the generator ran to its end rather than being closed), the
@@ -166,12 +177,20 @@ re-implementation; never hand-edit, regenerate.
   that test asserts. Run 7b adds 7 more: the not-a-stop prefix and the stop hit
   during the parser's finish (L587, L624), the short run that stays, the loop
   safeguard turned off, the looped thinking that fills the cap, the stop found
-  in the answer after the wrap-up, and answer room wrapping long thinking without
-  a budget (L3239, L3248, L3256, L3277 and L3284). One candidate,
-  `test_a_thinking_shorter_than_the_budget_answers_as_one_reply` (L3216), is left
-  out: its Python `ThinkingEngine` re-derives each pass from the prompt to finish
-  the `</think>` across the pass boundary, which a fixed per-pass script cannot
-  reproduce without a wrap-up.
+   in the answer after the wrap-up, and answer room wrapping long thinking without
+   a budget (L3239, L3248, L3256, L3277 and L3284). Run 7c adds 8 more, all on
+   the adaptive engine: a thinking shorter than the budget (the L3216 candidate
+   of run 7b, which the fixed script could not reproduce), the answer room
+   cutting a budget at or near `max_tokens` and keeping the answer its whole
+   reserve, the cap too small for the wrap-up, room zero reserving nothing, the
+   auto half of a small cap, a fixed reserve, and the room off the engine's
+   clipped cap (L3216, L3295, L3304, L3317, L3330, L3337, L3348 and L3381). Two
+   of those tests run more than one request and every run is its own session,
+   named `<file>:<line> <test> [<what>]`: L3337's loop of caps 200/400/700
+   (`[cap=200]`, `[cap=400]`, `[cap=700]`) and L3381's two requests with the
+   clip at 1024 and 400 (`[effective_cap=1024]`, `[effective_cap=400]`) - 11
+   sessions from the 8 tests, 26 sessions in all. Each check copies its run's
+   asserts.
 - `shaper_corpus.jsonl` - line 1 is `{"header": {...}}` (the BASALT commit, the
   command, the sources, the session count and the `format` text), then one
   session per line. See the header's `format` line for the exact record shapes;
