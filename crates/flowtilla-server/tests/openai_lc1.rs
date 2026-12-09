@@ -516,7 +516,7 @@ async fn golden_013_chat_max_tokens() {
         usage: Usage {
             prompt_tokens: 246,
             completion_tokens: 5,
-            cached_tokens: 0,
+            ..Usage::default()
         },
         finish: FinishReason::Length,
     }]);
@@ -543,7 +543,7 @@ async fn golden_014_chat_script() {
             usage: Usage {
                 prompt_tokens: 249,
                 completion_tokens: 39,
-                cached_tokens: 0,
+                ..Usage::default()
             },
             finish: FinishReason::Stop,
         },
@@ -553,7 +553,7 @@ async fn golden_014_chat_script() {
             usage: Usage {
                 prompt_tokens: 250,
                 completion_tokens: 40,
-                cached_tokens: 0,
+                ..Usage::default()
             },
             finish: FinishReason::Stop,
         },
