@@ -47,6 +47,22 @@ pub fn cuda_indices(addresses: &[PciAddress]) -> Vec<u32> {
     cuda_of
 }
 
+/// The CUDA index of every card, by possibly-unknown PCI address: if any card's
+/// address is unknown, every card's index is `None`; only when every address is
+/// known are the cards ranked by [`cuda_indices`]. Ranking the known subset
+/// among itself would be wrong for every card after an unknown one: the subset's
+/// ranks ignore the missing cards, so a card whose true rank is shifted by an
+/// unknown neighbour before it would be published too low. A partial ranking is
+/// therefore never published (fix round 1, A8-1).
+#[must_use]
+pub fn cuda_indices_of(addresses: &[Option<PciAddress>]) -> Vec<Option<u32>> {
+    if addresses.iter().any(Option::is_none) {
+        return vec![None; addresses.len()];
+    }
+    let known: Vec<PciAddress> = addresses.iter().copied().flatten().collect();
+    cuda_indices(&known).into_iter().map(Some).collect()
+}
+
 /// The NVML reader: cards, their VRAM and the processes holding them.
 pub struct Nvml {
     nvml: NvmlLib,
@@ -133,18 +149,11 @@ impl Hardware for Nvml {
                 processes,
             });
         }
-        // The cards whose PCI address NVML cannot read get no CUDA index; the
-        // rest are ranked by [`cuda_indices`].
-        let known: Vec<(usize, PciAddress)> = addresses
-            .iter()
-            .enumerate()
-            .filter_map(|(index, address)| address.map(|address| (index, address)))
-            .collect();
-        let known_addresses: Vec<PciAddress> = known.iter().map(|&(_, address)| address).collect();
-        for (cuda_index, (index, _)) in cuda_indices(&known_addresses).into_iter().zip(known) {
-            if let Some(reading) = readings.get_mut(index) {
-                reading.cuda_index = Some(cuda_index);
-            }
+        // If any card's PCI address is unknown, no card gets a CUDA index -
+        // ranking the known subset would be wrong for every card after the
+        // unknown one ([`cuda_indices_of`]).
+        for (reading, cuda_index) in readings.iter_mut().zip(cuda_indices_of(&addresses)) {
+            reading.cuda_index = cuda_index;
         }
         Ok(readings)
     }

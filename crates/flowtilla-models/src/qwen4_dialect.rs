@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 
 use serde_json::{Map, Value};
 
-use crate::parse::{Event, OutputParser, ParserConfig};
+use crate::parse::{Event, OutputParser, ParserConfig, ParserState};
 
 /// The mark of `<think>`: `frontend.py:258` (`THINK_TAGS`).
 pub const THINK_OPEN_MARK: char = '\u{F0E01}';
@@ -149,6 +149,45 @@ impl Qwen4Parser {
     /// The `buf` property's setter, passed through: it returns no events.
     pub fn set_buf(&mut self, value: String) {
         self.inner.set_buf(value);
+    }
+
+    /// The parser's state, passed through: Python's `self.state`
+    /// (`BASALT/serve/frontend.py:1469`).
+    #[must_use]
+    pub fn state(&self) -> ParserState {
+        self.inner.state()
+    }
+
+    /// The `buf` property's getter, passed through. It keeps `&mut self`
+    /// only because `OutputParser::buf` takes it: reading the buffer
+    /// materializes the buffered call parts into it, as Python's property
+    /// does.
+    pub fn buf(&mut self) -> &str {
+        self.inner.buf()
+    }
+
+    /// The code tracker's current, unfinished line, passed through: Python
+    /// `self.line` of the `CodeTracker` mixin,
+    /// `BASALT/serve/frontend.py:1334`.
+    #[must_use]
+    pub fn code_line(&self) -> &str {
+        self.inner.code_line()
+    }
+
+    /// The unescaped double quotes on the finished lines, passed through:
+    /// Python `self.dquotes` of the `CodeTracker` mixin,
+    /// `BASALT/serve/frontend.py:1337`.
+    #[must_use]
+    pub fn code_dquotes(&self) -> usize {
+        self.inner.code_dquotes()
+    }
+
+    /// The answer so far ends just inside a quote the model opened, passed
+    /// through: Python `ends_in_a_quote(parser)`
+    /// (`BASALT/serve/frontend.py:1444`).
+    #[must_use]
+    pub fn ends_in_a_quote(&self) -> bool {
+        self.inner.ends_in_a_quote()
     }
 }
 
