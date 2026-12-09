@@ -26,6 +26,9 @@ use flowtilla_engine::basalt::backend::session_task::{ByteSink, SinkMaker};
 use flowtilla_engine::basalt::backend::state::Bounds;
 use flowtilla_engine::process::tree;
 
+#[path = "basalt_la4/write_stub.rs"]
+mod write_stub;
+
 /// The bound of every await in this file.
 const WAIT: Duration = Duration::from_secs(25);
 
@@ -72,11 +75,10 @@ fn bounds() -> Bounds {
 /// The stub: two slots under `READY 262144`, the INFO's `slot_context` word exactly as the
 /// test asks for it (absent with no argument), and a stdin loop so QUIT ends it.
 fn stub(dir: &Path) -> String {
-    let path = dir.join("slot_ctx_engine.py");
-    std::fs::write(
-        &path,
-        r"#!/usr/bin/env python3
-import os, sys
+    write_stub::write_stub(
+        dir,
+        "slot_ctx_engine.py",
+        r"import os, sys
 args = sys.argv[1:]
 ctx = args[args.index('--slot-context') + 1] if '--slot-context' in args else None
 info = 'INFO engine=slot-stub batch_slots=2 slot_cache=1 continuous=1'
@@ -89,13 +91,6 @@ for raw in sys.stdin.buffer:
         os._exit(0)
 ",
     )
-    .expect("the stub script writes");
-    std::fs::set_permissions(
-        &path,
-        <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
-    )
-    .expect("the stub script is executable");
-    path.display().to_string()
 }
 
 struct KillGuard {
@@ -133,7 +128,13 @@ async fn start_one(dir: &Path, slot_context: Option<&str>) -> (BasaltBackend, Li
         words.extend(["--slot-context".to_string(), ctx.to_string()]);
     }
     let spec = LaunchSpec::new("A", "/packs/A.basalt").with_engine_words(words);
-    let ready = bounded!(backend.start(&spec, Generation(1), report)).expect("the stub reaches READY");
+    let ready = match bounded!(backend.start(&spec, Generation(1), report)) {
+        Ok(ready) => ready,
+        Err(e) => panic!(
+            "{}",
+            write_stub::start_failure(&e, &backend.state(), &dir.join("engine.log"))
+        ),
+    };
     let spawned = seen.try_recv().expect("on_spawn ran before start returned");
     let guard = KillGuard::new(spawned.pids[0]);
     let lines: Lines = inbox.try_recv().expect("the Lines were handed out");

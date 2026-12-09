@@ -17,6 +17,9 @@ use flowtilla_engine::basalt::argv::{BasaltOptions, Vision};
 use flowtilla_engine::basalt::backend::life::BasaltBackend;
 use flowtilla_engine::process::tree;
 
+#[path = "basalt_la4/write_stub.rs"]
+mod write_stub;
+
 /// The bound of every await in this file.
 const WAIT: Duration = Duration::from_secs(25);
 
@@ -50,14 +53,7 @@ fn options(dir: &Path) -> BasaltOptions {
 
 /// An inline engine stub, executable, as the absolute `engine_bin` a [`BasaltBackend`] starts.
 fn stub_script(dir: &Path, name: &str, body: &str) -> String {
-    let path = dir.join(name);
-    std::fs::write(&path, format!("#!/usr/bin/env python3\n{body}")).expect("the stub script writes");
-    std::fs::set_permissions(
-        &path,
-        <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
-    )
-    .expect("the stub script is executable");
-    path.display().to_string()
+    write_stub::write_stub(dir, name, body)
 }
 
 fn backend(bin: String, dir: &Path) -> BasaltBackend {
@@ -115,8 +111,13 @@ sys.exit(3)
     );
     let backend = backend(bin, &dir);
     let (report, seen) = spawn_report();
-    let _ready = bounded!(backend.start(&LaunchSpec::new("A", "/packs/A.basalt"), Generation(1), report))
-        .expect("the stub reaches READY before its ERR");
+    let _ready = match bounded!(backend.start(&LaunchSpec::new("A", "/packs/A.basalt"), Generation(1), report)) {
+        Ok(ready) => ready,
+        Err(e) => panic!(
+            "{}",
+            write_stub::start_failure(&e, &backend.state(), &dir.join("engine.log"))
+        ),
+    };
     let spawned = seen.try_recv().expect("the pid was reported");
     let _guard = KillGuard::new(spawned.pids[0]);
     let exit = bounded!(backend.exited());

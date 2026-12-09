@@ -28,6 +28,9 @@ use flowtilla_engine::basalt::backend::state::{Bounds, RunState};
 use flowtilla_engine::generate::{GenRequest, GenStream, Lease};
 use flowtilla_engine::process::tree;
 
+#[path = "basalt_la4/write_stub.rs"]
+mod write_stub;
+
 /// The bound of every await: the silent-kill test's watchdog fires seconds into the run
 /// (the session task's own write waits are bounded), and the unload's ladder runs short rungs.
 const WAIT: Duration = Duration::from_secs(30);
@@ -69,24 +72,16 @@ fn options(dir: &Path) -> BasaltOptions {
 /// makes it a batched engine (two requests can be live at once), and `text_prompt=1` lets
 /// a text prompt go out as `PROMPT`/`GENT` raw bytes, so one body rides one stdin write.
 fn blind_stub(dir: &Path, slots: &str) -> String {
-    let path = dir.join("blind_engine.py");
-    std::fs::write(
-        &path,
-        format!(
-            "#!/usr/bin/env python3\n\
-             import time\n\
+    write_stub::write_stub(
+        dir,
+        "blind_engine.py",
+        &format!(
+            "import time\n\
              print('INFO engine=stub batch_slots={slots} text_prompt=1 slot_cache=1 continuous=1', flush=True)\n\
              print('READY 4096 stop', flush=True)\n\
              time.sleep(600)\n"
         ),
     )
-    .expect("the stub script writes");
-    std::fs::set_permissions(
-        &path,
-        <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
-    )
-    .expect("the stub script is executable");
-    path.display().to_string()
 }
 
 /// Test deadlines: a ready bound the stub beats at once, and a stop ladder short enough that
@@ -163,8 +158,13 @@ impl Engine {
         let (report, seen) = spawn_report();
         let spec =
             LaunchSpec::new("A", "/packs/A.basalt").with_engine_words(vec!["--slots".to_string(), "1".to_string()]);
-        let ready = bounded!(backend.start(&spec, Generation(1), report))
-            .expect("the stub reaches READY before anything is written to it");
+        let ready = match bounded!(backend.start(&spec, Generation(1), report)) {
+            Ok(ready) => ready,
+            Err(e) => panic!(
+                "{}",
+                write_stub::start_failure(&e, &backend.state(), &dir.join("engine.log"))
+            ),
+        };
         assert_eq!(ready.slots, 1);
         let spawned = seen.try_recv().expect("on_spawn ran before start returned");
         let guard = KillGuard::new(spawned.pids[0]);
