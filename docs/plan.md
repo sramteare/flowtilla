@@ -196,7 +196,7 @@ Each task: one run of a local model in its own git worktree with its own `CARGO_
 concern, tests first. Acceptance = its ported tests green; one representative planted bug per behaviour shown to make
 them fail (a per-task mutation list), plus a time-boxed `cargo-mutants` pass on the functions it changed; clippy and
 rustfmt clean. A task above ~25 ported tests or ~400 new lines is split. Phase 1 was planned at about 34 runs; it took
-74 (`docs/qwen-ab.csv`), because this list had no lines for the integration and fix rounds (M-B1/B2, M-C1..C4, F9,
+74, because this list had no lines for the integration and fix rounds (M-B1/B2, M-C1..C4, F9,
 6b-1..3, 15a-d, HS and about 20 fix runs). Budget about one integration or fix run per port run. Python classes are
 from CC tests/test_router.py unless a file is named.
 
@@ -281,9 +281,6 @@ before LC2), rebased or re-gated where `main` has moved. A branch someone has re
 Engine flag probes (`--list-flags`, `--gpu-plan`, `check_placements`) and the probe tests of test_startup.py move to the
 Basalt adapter in phase 2.
 
-Model per task (§8): batch tasks alternate between the two Qwen models by kind and size, recorded in
-`docs/qwen-ab.csv`; a paired benchmark set runs both. From the plan review on, model choice follows §8a.
-
 ### Phase-1 closing tasks
 
 From the plan review of 2026-12-07 (§14, items A and C). **Phase 1 closes when every task below is done.** Phase-2
@@ -356,8 +353,6 @@ trial gate on the current `phase1` tip: #26-#42.
 
 Phase 2 is not done until its "done when" (§5) holds: the real-GPU smoke run per adapter via GPU-QUEUE is still OPEN
 (llama-server through the generic adapter = LS1, after LC5a; Basalt with Qwen4-35B-A3B = LC5b).
-
-Open deviation: the Qwen A/B paired set (§8) never ran; see §8.
 
 ### Phase-2 task table (proposed)
 
@@ -558,31 +553,7 @@ jobs run machine-wide (planned; `docs/checks.md`).
 Who writes code: opencode on the local models by default. When the same item fails twice (two fix rounds that do not
 converge, or the model keeps misreading the brief; a stall counts as a round, §8a), Claude may write that item itself, low-level modules included,
 scoped to the failing item; tests first and proven to fail, the same reviews and the diff read before commit still
-apply. Each such step-in is recorded in the model's ledger and in `docs/qwen-ab.csv`, and counts against that model.
-
-## 8. Qwen A/B (the user's ask)
-
-Both local Qwen models write tasks: `llamacpp/qwen4-35b-a3b` and `llamacpp/qwen3.8-flash-next`.
-
-- Paired benchmark: a fixed set of about 10 phase-1 tasks of different kinds (pure logic, state machine, async,
-  tests-only, config) runs on BOTH models, each in its own worktree, in random order, with the same brief. Reviews are
-  blind: the reviewer sees "A" and "B", not the model. Results are paired deltas per task, not averages. This set is
-  kept out of the ledgers' training records so it measures the models, not their feedback.
-- The other tasks alternate between the models, balanced by kind; they add data but are not the comparison.
-- Recorded per run (`docs/qwen-ab.csv` and the plan doc's table): model, effort, sampling, quantisation, context
-  size, task id and kind, tokens in/out, lines changed, ported tests, wall minutes (from the first request to the
-  report, excluding a model swap on the router), first-try `cargo test` pass, compile-error rounds, review findings
-  (HIGH/MEDIUM/LOW), fix rounds until accepted, regressions found later in its code, stopped mid-task or ran out of
-  output, and the router's load at the time.
-- The :8000 router runs one model per card: both Qwen models at once need two free cards (not while DeepSeek is
-  resident), so "parallel" means queued runs on the shared server: see §8a; a DeepSeek load can end Qwen3.8
-  outright (a 19-26 s cold reload).
-- After about 20 runs per model, an assessment of which model for which kind of task, re-checked as the project goes
-  on. Mistakes go to the per-model mistake ledgers (kept outside the repo).
-- OPEN DEVIATION (2026-12-09): the paired set has never run, although it was written as a gate into phase 2 (§8a,
-  model choice), and phase 2 is nearly done. `docs/qwen-ab.csv` holds 124 unpaired single-model runs (65 Qwen4-35B-A3B, 59
-  Qwen3.8 Flash Next) plus 2 mixed. Whether to run the paired set now or drop it as a gate is the user's decision; until then this
-  plan does not count it as met.
+apply. Each such step-in is recorded in the model's mistake ledger.
 
 ## 8a. Parallel operation
 
@@ -639,17 +610,6 @@ go (§7.10).
 - Guards: no git writes, no /tmp, no /dev/null, pinned dependencies, no `_` arms.
 - Gates to run, under the memory cap.
 - Estimate in minutes; report format.
-
-**Model choice (G7).** Qwen3.8 is the default for ports, fixes, tests and diagnosis. Qwen4-35B-A3B takes integration,
-with the write-first guard. Phase-1 record (`docs/qwen-ab.csv`):
-
-| Model | Tasks | Without a HIGH or MEDIUM | Needed more than one run | HIGH |
-| --- | --- | --- | --- | --- |
-| Qwen3.8-Flash-Next | 41 | 78% | 1 | 2 |
-| Qwen4-35B-A3B | 33 | 73% | 7 | 5 |
-
-The gap is confounded: Qwen4-35B-A3B got the harder tasks (the interface task, all integrations, the scheduler
-failure paths) and ran at high effort. The paired set of §8 runs at equal effort as a gate into phase 2.
 
 ## 9. Conformance and testing
 
@@ -720,11 +680,11 @@ The cutover target is the MVP cutover milestone (§5), not the end of phase 4.
 | Three reference trees, never merged in Python | phase 1 ported the union and tested interactions in Rust; since 2026-12-07 the pin is the live tree, which has them merged (§1a) |
 | design.md §4 drifting from the Python tests | the tests are the spec; corrections recorded (§13) |
 | Behaviour drift while the Python router keeps changing | pinned commits; re-sync the parity table when they move; a drift log for APIs and dialects, goldens re-pinned before the shadow (§10.1) |
-| Local models' churn on a large Rust port | small tasks, tests first, A/B measurement, reviews |
+| Local models' churn on a large Rust port | small tasks, tests first, reviews |
 | Python tests built on threads and timing | port the scenario through the actor under a paused clock |
 | Byte parity with Python (jinja2, float repr) | parity corpora (template, floats, sampling) |
 | Backends without memory reporting, mmap'd weights | per-pid anonymous memory from hw; memory model in capabilities |
-| Shared :8000 capacity (A/B runs, DeepSeek reviews, other sessions) | pace runs, check `/v1/cards` and `free -g` before DeepSeek |
+| Shared :8000 capacity (DeepSeek reviews, other sessions) | pace runs, check `/v1/cards` and `free -g` before DeepSeek |
 
 ## 12. Decisions (the user, 2026-12-07)
 
@@ -763,7 +723,7 @@ correctness; (c) DeepSeek on feasibility. Reports in `logs/reviews/plan-*.md` an
   at Core level; the FakeBackend has a test API (held replies, event log, hooks, faults); one planted bug per
   behaviour plus time-boxed `cargo-mutants`, not one hand-written mutation per test; Rust-only guarantees get their
   own rows; the fuzz is redesigned, not translated; shape and probe tests moved to config and the Basalt adapter;
-  the A/B is a paired, blind benchmark; cutover has a runbook and needs a Python reference branch.
+  cutover has a runbook and needs a Python reference branch.
 - design.md §4 corrected where it contradicted Python tests: a hold waits untouched until no old turn runs, then
   drains its olds together, with its own drain bound, and a released hold cancels the drain; a blocked wake keeps the
   model parked; the RAM guard refuses before ending anything and an unmeasured model ends nothing; a choice whose own
@@ -792,7 +752,7 @@ architecture and guardrails; parallel process) and one consolidated change list.
   "MVP cutover" milestone and §10; F4: §10.2 and the inventory's `/health` row; F5: §10.1 and §10.3; F6 (proposed):
   §10.6.
 - **G. Parallel operation.** §8a (G1-G7), with `tools/owners.toml` for G5; G2 also in §7 and `docs/checks.md`; G3 in
-  §7.7; G7 in §8.
+  §7.7. G7 (model choice) was dropped from the plan on 2026-12-09: the plan covers the router only.
 
 What the reviews found to hold: the crate edges match §3; the engine does no scheduling; the router uses no HTTP
 crates and talks to engines only through `Backend`; the actor single-owner design.
