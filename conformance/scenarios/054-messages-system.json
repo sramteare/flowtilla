@@ -1,0 +1,11 @@
+{
+  "name": "054-messages-system",
+  "steps": [
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "headers": {"content-type": "application/json"},
+      "body": {"model": "basalt", "system": "You are terse.", "messages": [{"role": "user", "content": "hi"}]}
+    }
+  ]
+}

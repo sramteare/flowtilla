@@ -1,0 +1,429 @@
+{
+  "_reference": "basalt-live-main @ 0db0a4faa",
+  "steps": [
+    {
+      "body": {
+        "background": false,
+        "completed_at": "<masked:number>",
+        "created_at": "<masked:number>",
+        "error": null,
+        "id": "<id:1>",
+        "incomplete_details": null,
+        "instructions": null,
+        "max_output_tokens": null,
+        "metadata": {},
+        "model": "basalt",
+        "object": "response",
+        "output": [
+          {
+            "arguments": "{\"city\":\"Paris\"}",
+            "call_id": "<id:2>",
+            "id": "<id:3>",
+            "name": "get_weather",
+            "status": "completed",
+            "type": "function_call"
+          }
+        ],
+        "parallel_tool_calls": true,
+        "previous_response_id": null,
+        "reasoning": {
+          "effort": null,
+          "summary": null
+        },
+        "status": "completed",
+        "store": false,
+        "temperature": null,
+        "text": {
+          "format": {
+            "type": "text"
+          }
+        },
+        "tool_choice": "auto",
+        "tools": [
+          {
+            "description": "weather in a city",
+            "name": "get_weather",
+            "parameters": {
+              "properties": {
+                "city": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "city"
+              ],
+              "type": "object"
+            },
+            "type": "function"
+          }
+        ],
+        "top_logprobs": null,
+        "top_p": null,
+        "truncation": "disabled",
+        "usage": {
+          "input_tokens": 1301,
+          "input_tokens_details": {
+            "cached_tokens": 0
+          },
+          "output_tokens": 96,
+          "output_tokens_details": {
+            "reasoning_tokens": 22
+          },
+          "total_tokens": 1397
+        },
+        "user": null
+      },
+      "headers": {
+        "content-type": "application/json"
+      },
+      "status": 200
+    },
+    {
+      "body": [
+        {
+          "data": {
+            "response": {
+              "background": false,
+              "created_at": "<masked:number>",
+              "error": null,
+              "id": "<id:4>",
+              "incomplete_details": null,
+              "instructions": null,
+              "max_output_tokens": null,
+              "metadata": {},
+              "model": "basalt",
+              "object": "response",
+              "output": [],
+              "parallel_tool_calls": true,
+              "previous_response_id": null,
+              "reasoning": {
+                "effort": null,
+                "summary": null
+              },
+              "status": "in_progress",
+              "store": false,
+              "temperature": null,
+              "text": {
+                "format": {
+                  "type": "text"
+                }
+              },
+              "tool_choice": "auto",
+              "tools": [
+                {
+                  "description": "weather in a city",
+                  "name": "get_weather",
+                  "parameters": {
+                    "properties": {
+                      "city": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "city"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "function"
+                }
+              ],
+              "top_logprobs": null,
+              "top_p": null,
+              "truncation": "disabled",
+              "usage": null,
+              "user": null
+            },
+            "sequence_number": 0,
+            "type": "response.created"
+          },
+          "event": "response.created"
+        },
+        {
+          "data": {
+            "response": {
+              "background": false,
+              "created_at": "<masked:number>",
+              "error": null,
+              "id": "<id:4>",
+              "incomplete_details": null,
+              "instructions": null,
+              "max_output_tokens": null,
+              "metadata": {},
+              "model": "basalt",
+              "object": "response",
+              "output": [],
+              "parallel_tool_calls": true,
+              "previous_response_id": null,
+              "reasoning": {
+                "effort": null,
+                "summary": null
+              },
+              "status": "in_progress",
+              "store": false,
+              "temperature": null,
+              "text": {
+                "format": {
+                  "type": "text"
+                }
+              },
+              "tool_choice": "auto",
+              "tools": [
+                {
+                  "description": "weather in a city",
+                  "name": "get_weather",
+                  "parameters": {
+                    "properties": {
+                      "city": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "city"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "function"
+                }
+              ],
+              "top_logprobs": null,
+              "top_p": null,
+              "truncation": "disabled",
+              "usage": null,
+              "user": null
+            },
+            "sequence_number": 1,
+            "type": "response.in_progress"
+          },
+          "event": "response.in_progress"
+        },
+        {
+          "data": {
+            "item": {
+              "arguments": "",
+              "call_id": "<id:5>",
+              "id": "<id:6>",
+              "name": "get_weather",
+              "status": "in_progress",
+              "type": "function_call"
+            },
+            "output_index": 0,
+            "sequence_number": 2,
+            "type": "response.output_item.added"
+          },
+          "event": "response.output_item.added"
+        },
+        {
+          "data": {
+            "delta": "{",
+            "item_id": "<id:6>",
+            "output_index": 0,
+            "sequence_number": 3,
+            "type": "response.function_call_arguments.delta"
+          },
+          "event": "response.function_call_arguments.delta"
+        },
+        {
+          "data": {
+            "delta": "\"city\":",
+            "item_id": "<id:6>",
+            "output_index": 0,
+            "sequence_number": 4,
+            "type": "response.function_call_arguments.delta"
+          },
+          "event": "response.function_call_arguments.delta"
+        },
+        {
+          "data": {
+            "delta": "\"",
+            "item_id": "<id:6>",
+            "output_index": 0,
+            "sequence_number": 5,
+            "type": "response.function_call_arguments.delta"
+          },
+          "event": "response.function_call_arguments.delta"
+        },
+        {
+          "data": {
+            "delta": "P",
+            "item_id": "<id:6>",
+            "output_index": 0,
+            "sequence_number": 6,
+            "type": "response.function_call_arguments.delta"
+          },
+          "event": "response.function_call_arguments.delta"
+        },
+        {
+          "data": {
+            "delta": "a",
+            "item_id": "<id:6>",
+            "output_index": 0,
+            "sequence_number": 7,
+            "type": "response.function_call_arguments.delta"
+          },
+          "event": "response.function_call_arguments.delta"
+        },
+        {
+          "data": {
+            "delta": "r",
+            "item_id": "<id:6>",
+            "output_index": 0,
+            "sequence_number": 8,
+            "type": "response.function_call_arguments.delta"
+          },
+          "event": "response.function_call_arguments.delta"
+        },
+        {
+          "data": {
+            "delta": "i",
+            "item_id": "<id:6>",
+            "output_index": 0,
+            "sequence_number": 9,
+            "type": "response.function_call_arguments.delta"
+          },
+          "event": "response.function_call_arguments.delta"
+        },
+        {
+          "data": {
+            "delta": "s",
+            "item_id": "<id:6>",
+            "output_index": 0,
+            "sequence_number": 10,
+            "type": "response.function_call_arguments.delta"
+          },
+          "event": "response.function_call_arguments.delta"
+        },
+        {
+          "data": {
+            "delta": "\"",
+            "item_id": "<id:6>",
+            "output_index": 0,
+            "sequence_number": 11,
+            "type": "response.function_call_arguments.delta"
+          },
+          "event": "response.function_call_arguments.delta"
+        },
+        {
+          "data": {
+            "delta": "}",
+            "item_id": "<id:6>",
+            "output_index": 0,
+            "sequence_number": 12,
+            "type": "response.function_call_arguments.delta"
+          },
+          "event": "response.function_call_arguments.delta"
+        },
+        {
+          "data": {
+            "arguments": "{\"city\":\"Paris\"}",
+            "item_id": "<id:6>",
+            "name": "get_weather",
+            "output_index": 0,
+            "sequence_number": 13,
+            "type": "response.function_call_arguments.done"
+          },
+          "event": "response.function_call_arguments.done"
+        },
+        {
+          "data": {
+            "item": {
+              "arguments": "{\"city\":\"Paris\"}",
+              "call_id": "<id:5>",
+              "id": "<id:6>",
+              "name": "get_weather",
+              "status": "completed",
+              "type": "function_call"
+            },
+            "output_index": 0,
+            "sequence_number": 14,
+            "type": "response.output_item.done"
+          },
+          "event": "response.output_item.done"
+        },
+        {
+          "data": {
+            "response": {
+              "background": false,
+              "completed_at": "<masked:number>",
+              "created_at": "<masked:number>",
+              "error": null,
+              "id": "<id:4>",
+              "incomplete_details": null,
+              "instructions": null,
+              "max_output_tokens": null,
+              "metadata": {},
+              "model": "basalt",
+              "object": "response",
+              "output": [
+                {
+                  "arguments": "{\"city\":\"Paris\"}",
+                  "call_id": "<id:5>",
+                  "id": "<id:6>",
+                  "name": "get_weather",
+                  "status": "completed",
+                  "type": "function_call"
+                }
+              ],
+              "parallel_tool_calls": true,
+              "previous_response_id": null,
+              "reasoning": {
+                "effort": null,
+                "summary": null
+              },
+              "status": "completed",
+              "store": false,
+              "temperature": null,
+              "text": {
+                "format": {
+                  "type": "text"
+                }
+              },
+              "tool_choice": "auto",
+              "tools": [
+                {
+                  "description": "weather in a city",
+                  "name": "get_weather",
+                  "parameters": {
+                    "properties": {
+                      "city": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "city"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "function"
+                }
+              ],
+              "top_logprobs": null,
+              "top_p": null,
+              "truncation": "disabled",
+              "usage": {
+                "input_tokens": 1301,
+                "input_tokens_details": {
+                  "cached_tokens": 0
+                },
+                "output_tokens": 96,
+                "output_tokens_details": {
+                  "reasoning_tokens": 22
+                },
+                "total_tokens": 1397
+              },
+              "user": null
+            },
+            "sequence_number": 15,
+            "type": "response.completed"
+          },
+          "event": "response.completed"
+        }
+      ],
+      "headers": {
+        "cache-control": "no-cache",
+        "content-type": "text/event-stream",
+        "x-accel-buffering": "no"
+      },
+      "status": 200
+    }
+  ]
+}

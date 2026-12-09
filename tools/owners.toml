@@ -781,6 +781,26 @@ owner = "LD7"
 why = "Responses Python mock goldens"
 
 [[own]]
+glob = "conformance/scenarios/07*-*.json"
+owner = "LD7"
+why = "Anthropic messages conformance scenarios (continued from 05x)"
+
+[[own]]
+glob = "conformance/scenarios/08*-*.json"
+owner = "LD7"
+why = "Responses conformance scenarios (continued from 06x)"
+
+[[own]]
+glob = "conformance/golden/python/07*"
+owner = "LD7"
+why = "Anthropic messages Python mock goldens (continued from 05x)"
+
+[[own]]
+glob = "conformance/golden/python/08*"
+owner = "LD7"
+why = "Responses Python mock goldens (continued from 06x)"
+
+[[own]]
 glob = "crates/flowtilla-api/src/anthropic/mod.rs"
 owner = "LD1"
 why = "Anthropic module root"

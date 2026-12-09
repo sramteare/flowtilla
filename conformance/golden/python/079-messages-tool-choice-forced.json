@@ -1,0 +1,72 @@
+{
+  "_reference": "basalt-live-main @ 0db0a4faa",
+  "steps": [
+    {
+      "body": {
+        "content": [
+          {
+            "signature": "",
+            "thinking": "I will check the weather now.\n",
+            "type": "thinking"
+          },
+          {
+            "text": "<tool_call>\n<function=get_weather>\nI will check the weather now.",
+            "type": "text"
+          }
+        ],
+        "id": "<id:1>",
+        "model": "basalt",
+        "role": "assistant",
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_read_input_tokens": 0,
+          "input_tokens": 1301,
+          "output_tokens": 105
+        }
+      },
+      "headers": {
+        "content-type": "application/json"
+      },
+      "status": 200
+    },
+    {
+      "body": {
+        "content": [
+          {
+            "text": "<tool_call>\n<function=get_weather>\nI will check the weather now.",
+            "type": "text"
+          }
+        ],
+        "id": "<id:2>",
+        "model": "basalt",
+        "role": "assistant",
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_read_input_tokens": 0,
+          "input_tokens": 1138,
+          "output_tokens": 30
+        }
+      },
+      "headers": {
+        "content-type": "application/json"
+      },
+      "status": 200
+    },
+    {
+      "body": {
+        "error": {
+          "message": "tool_choice: the request has no tool named 'no_such_tool'",
+          "type": "invalid_request_error"
+        }
+      },
+      "headers": {
+        "content-type": "application/json"
+      },
+      "status": 400
+    }
+  ]
+}
