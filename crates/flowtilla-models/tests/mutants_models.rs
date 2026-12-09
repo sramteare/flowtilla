@@ -8,7 +8,7 @@
 
 use flowtilla_models::byte_tok::ByteTokenizer;
 use flowtilla_models::jinja::{ChatTemplate, TemplateError};
-use flowtilla_models::parse::EventKind;
+use flowtilla_models::parse::{EventKind, ParserState};
 use flowtilla_models::qwen4_dialect::{
     tag_of, Qwen4Parser, THINK_CLOSE_MARK, THINK_OPEN_MARK, TOOL_CALL_CLOSE_MARK, TOOL_CALL_OPEN_MARK,
 };
@@ -168,13 +168,44 @@ fn finish_flushes_what_is_held() {
 #[test]
 fn set_buf_replaces_the_buffer() {
     // Python's `buf` setter (frontend.py:1529-1544): the new text replaces the
-    // held text, and `finish` reads what the buffer holds now.
-    let mut parser = Qwen4Parser::new(false, None, false);
+    // held text, and `finish` reads what the buffer holds now. A fresh parser
+    // holds nothing, so the buffer has to be filled by a `feed` first: with
+    // `thinking` on, a `<tool_call>` whose `<function=` name has not arrived
+    // is held (frontend.py:1830-1852), and that held text is what the setter
+    // has to throw away.
+    let mut parser = Qwen4Parser::new(true, None, false);
+    assert!(
+        parser
+            .feed(&format!("{TOOL_CALL_OPEN_MARK}<function"), false)
+            .is_empty(),
+        "the parser holds the partial name"
+    );
+    assert_eq!(parser.state(), ParserState::Reasoning);
+    assert_ne!(parser.buf(), "", "the feed left text in the buffer");
     parser.set_buf("held".to_string());
+    assert_eq!(parser.buf(), "held", "the setter replaces the text the parser held");
     let events = parser.finish();
     assert_eq!(events.len(), 1, "the buffer's text is what finish flushes");
-    assert_eq!(events[0].kind, EventKind::Content);
+    assert_eq!(events[0].kind, EventKind::Reasoning);
     assert_eq!(events[0].text, "held");
+
+    // Inside a tool call the setter re-derives its scans from the new buffer
+    // (frontend.py:1533-1543): the buffer now carries the close tag, so the
+    // next feed closes the call from it. An empty delta is the point — nothing
+    // in the delta can produce an event here, only the re-scan can.
+    let mut parser = Qwen4Parser::new(false, None, false);
+    assert!(
+        parser
+            .feed(&format!("{TOOL_CALL_OPEN_MARK}\n<function=bash>"), false)
+            .is_empty(),
+        "the open call holds its body"
+    );
+    assert_eq!(parser.state(), ParserState::Call);
+    parser.set_buf(format!("\n<function=bash>{TOOL_CALL_CLOSE_MARK}"));
+    let events = parser.feed("", false);
+    assert_eq!(events.len(), 1, "the re-scan finds the close tag the setter stored");
+    assert_eq!(events[0].kind, EventKind::ToolCall);
+    assert_eq!(events[0].call.as_ref().map(|c| c.name.as_str()), Some("bash"));
 }
 
 // ------------------------------------------------------- qwen4_encoding.rs
@@ -208,9 +239,23 @@ fn a_negative_int_is_an_int_in_the_refusal() {
 #[test]
 fn falsy_tool_calls_are_no_calls() {
     // Python 304: `tool_calls = m.get("tool_calls") or []` — a falsy value
-    // (JSON null included) becomes `[]`, never a refusal.
-    let msgs = json!([{"role": "assistant", "content": "a", "tool_calls": null}]);
-    assert!(qwen4_encoding::encode(&msgs, None, &opts()).is_ok());
+    // (JSON null included) becomes `[]`, never a refusal: the prompt is the
+    // very one the same messages render with no tool calls at all.
+    let without = prompt(&json!([{"role": "assistant", "content": "a"}]), None, &opts());
+    for falsy in [Value::Null, json!(0), json!(""), json!([]), json!({}), json!(false)] {
+        let msgs = json!([{"role": "assistant", "content": "a", "tool_calls": falsy.clone()}]);
+        assert_eq!(prompt(&msgs, None, &opts()), without, "tool_calls={falsy:?}");
+    }
+    // a real call list renders a different prompt, so that equality is not
+    // vacuous
+    let real = json!([
+        {
+            "role": "assistant",
+            "content": "a",
+            "tool_calls": [{"id": "1", "function": {"name": "f", "arguments": "{}"}}]
+        }
+    ]);
+    assert_ne!(prompt(&real, None, &opts()), without);
 }
 
 #[test]
@@ -225,11 +270,31 @@ fn a_truthy_string_tool_calls_is_a_refusal() {
 #[test]
 fn falsy_text_parts_are_skipped() {
     // Python 601-606: a text part's falsy non-str (`[]`, `{}`) is skipped by
-    // the `"".join` guard — no segment, no error.
-    let msgs = json!([
+    // the `"".join` guard — no segment, no error. `_dt`'s `if not text` is
+    // what skips it, so the prompt is the one the same messages render with
+    // those parts gone.
+    let empty = prompt(&json!([{"role": "user", "content": []}]), None, &opts());
+    let only_falsy = json!([
         {"role": "user", "content": [{"type": "text", "text": []}, {"type": "text", "text": {}}]}
     ]);
-    assert!(qwen4_encoding::encode(&msgs, None, &opts()).is_ok());
+    assert_eq!(prompt(&only_falsy, None, &opts()), empty);
+    // a truthy part between two falsy ones still renders, and only it does
+    let kept = prompt(
+        &json!([{"role": "user", "content": [{"type": "text", "text": "real"}]}]),
+        None,
+        &opts(),
+    );
+    let mixed = json!([
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": []},
+                {"type": "text", "text": "real"},
+                {"type": "text", "text": {}}
+            ]
+        }
+    ]);
+    assert_eq!(prompt(&mixed, None, &opts()), kept);
 }
 
 #[test]
@@ -273,18 +338,45 @@ fn the_reasoning_key_is_renamed_to_reasoning_content() {
 #[test]
 fn preserve_thinking_false_clears_only_what_precedes_the_last_user() {
     // Python 173-183: only assistant turns before the last user turn lose
-    // their reasoning; an assistant turn after it keeps its own.
-    let opts = EncodeOptions {
+    // their reasoning; an assistant turn after it keeps its own. The turn that
+    // is cleared has to be *before* the last user message, or the clearing
+    // branch never runs at all.
+    let opts_off = EncodeOptions {
         add_generation_prompt: false,
         enable_thinking: None,
         reasoning_effort: None,
         preserve_thinking: Some(false),
     };
+    let opts_on = EncodeOptions {
+        add_generation_prompt: false,
+        enable_thinking: None,
+        reasoning_effort: None,
+        preserve_thinking: Some(true),
+    };
     let msgs = json!([
+        {"role": "user", "content": "first"},
+        {"role": "assistant", "content": "a", "reasoning_content": "SECRET_EARLY"},
         {"role": "user", "content": "hi"},
-        {"role": "assistant", "content": "a", "reasoning_content": "secret"}
+        {"role": "assistant", "content": "b", "reasoning_content": "SECRET_LATE"}
     ]);
-    assert!(prompt(&msgs, None, &opts).contains("secret"));
+    let cleared = prompt(&msgs, None, &opts_off);
+    // the reasoning of the assistant turn before the last user turn is dropped
+    assert!(!cleared.contains("SECRET_EARLY"), "{cleared}");
+    // the one after it is not
+    assert!(cleared.contains("SECRET_LATE"), "{cleared}");
+    // with `preserve_thinking` both are kept
+    let kept = prompt(&msgs, None, &opts_on);
+    assert!(kept.contains("SECRET_EARLY"), "{kept}");
+    assert!(kept.contains("SECRET_LATE"), "{kept}");
+    // clearing writes `[]` (Python 183), which renders exactly what that turn
+    // renders with the reasoning emptied — not merely "somewhere else"
+    let emptied = json!([
+        {"role": "user", "content": "first"},
+        {"role": "assistant", "content": "a", "reasoning_content": []},
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "b", "reasoning_content": "SECRET_LATE"}
+    ]);
+    assert_eq!(cleared, prompt(&emptied, None, &opts_off));
 }
 
 #[test]
@@ -344,9 +436,18 @@ fn normalize_tools_wraps_and_keeps_the_schemas() {
 #[test]
 fn falsy_tools_are_no_tools() {
     // Python 575-576: `if not tools: return []` — a falsy tools value (0
-    // included) renders no tools block and refuses nothing.
+    // included) is no tools at all: the prompt is the very one the same
+    // messages render with `tools` absent, not merely one that happens to be
+    // accepted.
     let msgs = json!([{"role": "user", "content": "hi"}]);
-    assert!(qwen4_encoding::encode(&msgs, Some(&json!(0)), &opts()).is_ok());
+    let without = prompt(&msgs, None, &opts());
+    for falsy in [json!(0), json!(""), json!([]), json!({}), json!(false), Value::Null] {
+        assert_eq!(prompt(&msgs, Some(&falsy), &opts()), without, "tools={falsy:?}");
+    }
+    // a truthy tools value renders a different prompt, so that equality is not
+    // vacuous
+    let tools = json!([{"type": "function", "function": {"name": "f"}}]);
+    assert_ne!(prompt(&msgs, Some(&tools), &opts()), without);
 }
 
 #[test]
