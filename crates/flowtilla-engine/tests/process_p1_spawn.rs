@@ -732,6 +732,10 @@ fn a_leader_killed_from_outside_takes_its_unrecorded_worker_with_it() {
     req.stdin = Stdin::Piped;
     let mut child = spawn(&req).expect("the forking child spawns");
     let pid = child.pid();
+    // The guard opens its pidfd now, while the spawned process is certainly
+    // alive and ours: every signal the test sends goes through that
+    // descriptor, never through the bare number.
+    let leader_guard = KillGuard::new(pid);
 
     // `spawn` has taken its seed tree read by now, so release the fork: the
     // member can only enter the tree after the seed. A short write to a
@@ -754,10 +758,9 @@ fn a_leader_killed_from_outside_takes_its_unrecorded_worker_with_it() {
         child.members()
     );
 
-    std::process::Command::new("kill")
-        .args(["-9", &pid.to_string()])
-        .status()
-        .expect("kill the leader from outside");
+    // KILL through the guard's verified pidfd - the descriptor names this
+    // process, a pid the kernel recycled can never be reached.
+    signal::to_pidfd(&leader_guard.pidfd, Signal::KILL).expect("kill the leader from outside");
 
     let mut reaped = false;
     let poll_deadline = Instant::now() + Duration::from_secs(5);
@@ -946,7 +949,7 @@ fn a_setsid_worker_is_left_to_the_ladders_rungs_by_the_leaders_exit_kill() {
     );
     let mut child = spawn(&req).expect("the forking child spawns");
     let pid = child.pid();
-    let _leader_guard = KillGuard::new(pid);
+    let leader_guard = KillGuard::new(pid);
 
     assert!(
         wait_until(
@@ -978,13 +981,11 @@ fn a_setsid_worker_is_left_to_the_ladders_rungs_by_the_leaders_exit_kill() {
         child.members()
     );
 
-    // The leader is killed from outside: the next poll finds its exit and
-    // runs the exit path's group `KILL` while the zombie leader pins the
-    // pgid.
-    std::process::Command::new("kill")
-        .args(["-9", &pid.to_string()])
-        .status()
-        .expect("kill the leader from outside");
+    // The leader is killed from outside - through the guard's pidfd, so a
+    // pid the kernel recycled is never reached - and the next poll finds
+    // its exit and runs the exit path's group `KILL` while the zombie
+    // leader pins the pgid.
+    signal::to_pidfd(&leader_guard.pidfd, Signal::KILL).expect("kill the leader from outside");
     let status = child
         .wait_bounded(Duration::from_secs(10))
         .expect("the wait is bounded")
@@ -1084,7 +1085,7 @@ fn a_double_forked_group_member_is_harvested_into_the_snapshot_at_the_leaders_ex
     req.stdin = Stdin::Piped;
     let mut child = spawn(&req).expect("the forking child spawns");
     let pid = child.pid();
-    let _leader_guard = KillGuard::new(pid);
+    let leader_guard = KillGuard::new(pid);
 
     // `spawn` has taken its seed tree read by now, so release the double fork.
     // A short write to a fresh pipe does not block.
@@ -1110,12 +1111,11 @@ fn a_double_forked_group_member_is_harvested_into_the_snapshot_at_the_leaders_ex
         child.members()
     );
 
-    // The leader is killed from outside: the next poll runs the exit path -
-    // the scan harvests the group's members, then the group `KILL` rings.
-    std::process::Command::new("kill")
-        .args(["-9", &pid.to_string()])
-        .status()
-        .expect("kill the leader from outside");
+    // The leader is killed from outside - through the guard's pidfd, so a
+    // pid the kernel recycled is never reached - and the next poll runs the
+    // exit path: the scan harvests the group's members, then the group
+    // `KILL` rings.
+    signal::to_pidfd(&leader_guard.pidfd, Signal::KILL).expect("kill the leader from outside");
     assert!(
         child
             .wait_bounded(Duration::from_secs(10))
@@ -1165,7 +1165,7 @@ fn a_member_signalled_through_its_pidfd_never_reaches_a_stranger() {
         .spawn()
         .expect("the original child spawns");
     let original_pid = original.id();
-    let _original_guard = KillGuard::new(original_pid);
+    let original_guard = KillGuard::new(original_pid);
     let (original_start, original_group) = identity(original_pid).expect("the original has an identity");
     let pidfd = signal::open(original_pid).expect("the kernel gives the original a pidfd");
     let recorded = Member {
@@ -1175,10 +1175,8 @@ fn a_member_signalled_through_its_pidfd_never_reaches_a_stranger() {
         pidfd: Some(Arc::new(pidfd)),
     };
 
-    std::process::Command::new("kill")
-        .args(["-9", &original_pid.to_string()])
-        .status()
-        .expect("kill the original");
+    // KILL through the guard's verified pidfd, never the bare number.
+    signal::to_pidfd(&original_guard.pidfd, Signal::KILL).expect("kill the original");
     assert_eq!(
         original.wait().expect("the original reaps").signal(),
         Some(9),
@@ -1251,10 +1249,8 @@ fn a_killguard_never_reaches_a_recycled_pid() {
         .expect("the original child spawns");
     let original_pid = original.id();
     let mut guard = KillGuard::new(original_pid);
-    std::process::Command::new("kill")
-        .args(["-9", &original_pid.to_string()])
-        .status()
-        .expect("kill the original");
+    // KILL through the guard's own verified pidfd, never the bare number.
+    signal::to_pidfd(&guard.pidfd, Signal::KILL).expect("kill the original");
     assert_eq!(
         original.wait().expect("the original reaps").signal(),
         Some(9),

@@ -609,7 +609,7 @@ async fn exited_resolves_when_the_child_is_killed_from_outside() {
     bounded!(backend.start(&spec(fake.port), Generation(4), report.into_report())).expect("the child starts");
     let spawned = seen.try_recv().expect("the spawn was reported");
     let pid = spawned.pids[0];
-    let _guard = KillGuard::new(pid);
+    let guard = KillGuard::new(pid);
     std::fs::write(&release, b"").expect("the member fork is released");
     let member_pid = wait_member(&member).await;
     let _member_guard = KillGuard::new(member_pid);
@@ -623,10 +623,9 @@ async fn exited_resolves_when_the_child_is_killed_from_outside() {
         spawned.pids
     );
 
-    Command::new("kill")
-        .args(["-9", &pid.to_string()])
-        .status()
-        .expect("kill the child from outside");
+    // KILL through the guard's verified pidfd, opened while the spawn report
+    // still named a live child: a pid the kernel recycled is never reached.
+    signal::to_pidfd(&guard.pidfd, Signal::KILL).expect("kill the child from outside");
 
     let exit = bounded!(backend.exited());
     assert_eq!(exit.pid, pid);
@@ -1187,7 +1186,7 @@ async fn exited_reports_each_end_once_and_ignores_the_previous_process() {
     bounded!(backend.start(&spec(fake2.port), Generation(2), report.into_report())).expect("generation 2 starts");
     let spawned2 = seen.try_recv().expect("the second spawn was reported");
     let pid2 = spawned2.pids[0];
-    let _guard2 = KillGuard::new(pid2);
+    let guard2 = KillGuard::new(pid2);
     std::fs::write(release_of(pid2), b"").expect("generation 2's member fork is released");
     assert_ne!(pid2, pid1, "generation 2 is a new process");
     let member2 = wait_member(&member_of(pid2)).await;
@@ -1199,10 +1198,8 @@ async fn exited_reports_each_end_once_and_ignores_the_previous_process() {
         spawned2.pids
     );
 
-    Command::new("kill")
-        .args(["-9", &pid2.to_string()])
-        .status()
-        .expect("kill generation 2 from outside");
+    // KILL through generation 2's guard pidfd, never the bare number.
+    signal::to_pidfd(&guard2.pidfd, Signal::KILL).expect("kill generation 2 from outside");
     let second = bounded!(waiter).expect("the watcher resolves");
     assert_eq!(second.pid, pid2, "the armed watcher waited for the new process");
     assert_eq!(second.generation, Generation(2));
@@ -1386,10 +1383,8 @@ fn a_killguard_never_reaches_a_recycled_pid() {
         .expect("the original child spawns");
     let original_pid = original.id();
     let mut guard = KillGuard::new(original_pid);
-    Command::new("kill")
-        .args(["-9", &original_pid.to_string()])
-        .status()
-        .expect("kill the original");
+    // KILL through the guard's own verified pidfd, never the bare number.
+    signal::to_pidfd(&guard.pidfd, Signal::KILL).expect("kill the original");
     assert_eq!(
         original.wait().expect("the original reaps").signal(),
         Some(9),
@@ -1579,10 +1574,10 @@ fn if_alive_panics_on_a_transient_stat_error() {
 fn if_alive_of_a_reaped_child_is_none() {
     let mut child = Command::new("sleep").arg("300").spawn().expect("the child spawns");
     let pid = child.id();
-    Command::new("kill")
-        .args(["-9", &pid.to_string()])
-        .status()
-        .expect("kill the child");
+    // The test owns this `Child` and has not waited on it, so the pid is
+    // still its own until the `wait` below reaps it: `Child::kill` (the
+    // same KILL the `kill -9` sent) can never reach a recycled pid here.
+    child.kill().expect("kill the child");
     assert_eq!(
         child.wait().expect("the child reaps").signal(),
         Some(9),
