@@ -1,4 +1,5 @@
 {
+  "_reference": "basalt-live-main @ 0db0a4faa",
   "steps": [
     {
       "body": [
@@ -11,7 +12,7 @@
                 "text": "T"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -27,7 +28,7 @@
                 "text": "h"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -43,7 +44,7 @@
                 "text": "i"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -59,7 +60,7 @@
                 "text": "n"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -75,7 +76,7 @@
                 "text": "k"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -91,7 +92,7 @@
                 "text": "i"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -107,7 +108,7 @@
                 "text": "n"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -123,7 +124,7 @@
                 "text": "g"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -139,7 +140,7 @@
                 "text": " "
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -155,7 +156,7 @@
                 "text": "a"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -171,7 +172,7 @@
                 "text": "b"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -187,7 +188,7 @@
                 "text": "o"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -203,7 +204,7 @@
                 "text": "u"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -219,7 +220,7 @@
                 "text": "t"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -235,7 +236,7 @@
                 "text": " "
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -251,7 +252,7 @@
                 "text": "i"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -267,7 +268,7 @@
                 "text": "t"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -283,7 +284,7 @@
                 "text": "."
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -299,7 +300,7 @@
                 "text": "<"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -315,7 +316,7 @@
                 "text": "/"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -331,7 +332,7 @@
                 "text": "t"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -347,7 +348,7 @@
                 "text": "h"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -363,7 +364,7 @@
                 "text": "i"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -379,7 +380,7 @@
                 "text": "n"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -395,7 +396,7 @@
                 "text": "k"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -411,7 +412,7 @@
                 "text": ">"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -427,7 +428,7 @@
                 "text": "\n"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -443,7 +444,7 @@
                 "text": "\n"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -459,7 +460,7 @@
                 "text": "H"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -475,7 +476,7 @@
                 "text": "e"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -491,7 +492,7 @@
                 "text": "l"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -507,7 +508,7 @@
                 "text": "l"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -523,7 +524,7 @@
                 "text": "o"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -539,7 +540,7 @@
                 "text": " "
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -555,7 +556,7 @@
                 "text": "f"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -571,7 +572,7 @@
                 "text": "r"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -587,7 +588,7 @@
                 "text": "o"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -603,7 +604,7 @@
                 "text": "m"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -619,7 +620,7 @@
                 "text": " "
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -635,7 +636,7 @@
                 "text": "t"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -651,7 +652,7 @@
                 "text": "h"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -667,7 +668,7 @@
                 "text": "e"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -683,7 +684,7 @@
                 "text": " "
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -699,7 +700,7 @@
                 "text": "m"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -715,7 +716,7 @@
                 "text": "o"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -731,7 +732,7 @@
                 "text": "c"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -747,7 +748,7 @@
                 "text": "k"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -763,7 +764,7 @@
                 "text": " "
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -779,7 +780,7 @@
                 "text": "e"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -795,7 +796,7 @@
                 "text": "n"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -811,7 +812,7 @@
                 "text": "g"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -827,7 +828,7 @@
                 "text": "i"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -843,7 +844,7 @@
                 "text": "n"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -859,7 +860,7 @@
                 "text": "e"
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -875,7 +876,7 @@
                 "text": "."
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk"
@@ -892,7 +893,7 @@
                 "text": ""
               }
             ],
-            "created": "<masked>",
+            "created": "<masked:number>",
             "id": "<id:1>",
             "model": "basalt",
             "object": "text_completion.chunk",

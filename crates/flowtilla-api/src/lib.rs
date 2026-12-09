@@ -4,5 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub mod affinity;
+pub mod anthropic;
 pub mod errors;
 pub mod openai;
+pub mod responses;

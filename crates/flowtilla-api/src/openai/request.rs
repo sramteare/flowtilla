@@ -790,7 +790,7 @@ fn role_of(message: &Value) -> Result<Role, String> {
 ///
 /// `content must be a string, list, or object` and `content text must be a
 /// string`, the Python's own.
-fn parts_of(content: Option<&Value>) -> Result<Vec<ContentPart>, String> {
+pub(crate) fn parts_of(content: Option<&Value>) -> Result<Vec<ContentPart>, String> {
     let content = match content {
         None | Some(Value::Null) => return Ok(Vec::new()),
         Some(value) => value,
@@ -886,7 +886,7 @@ fn image_source(part: &Map<String, Value>) -> String {
 /// `tool_calls must be a list of objects`,
 /// `tool_calls must be a list of objects (each with a "function" object)` and
 /// `each tool call must have a string name`, the Python's own.
-fn tool_calls_of(value: &Value) -> Result<Vec<ToolCall>, String> {
+pub(crate) fn tool_calls_of(value: &Value) -> Result<Vec<ToolCall>, String> {
     let items = match value {
         Value::Array(items) => items.clone(),
         Value::String(text) => match serde_json::from_str::<Value>(text) {
@@ -941,7 +941,7 @@ fn tool_calls_of(value: &Value) -> Result<Vec<ToolCall>, String> {
 /// `tools must be a list of tool objects, each {shape}`,
 /// `tools[i] has no name: each tool must be {shape}` and
 /// `tools[i] (name): "parameters" must be an object ...`, the Python's own.
-fn tools_of(fields: &Map<String, Value>) -> Result<Vec<ToolSpec>, String> {
+pub(crate) fn tools_of(fields: &Map<String, Value>) -> Result<Vec<ToolSpec>, String> {
     const SHAPE: &str = r#"{"type": "function", "function": {"name": ..., "parameters": {...}}}"#;
     let Some(value) = fields.get("tools") else {
         return Ok(Vec::new());
@@ -1033,7 +1033,7 @@ fn py_type_name(value: &Value) -> &'static str {
 /// `tool_choice: unsupported value ...`, `tool_choice: a named choice needs the
 /// tool's name`, `tool_choice: required needs at least one tool in the request`
 /// and `tool_choice: the request has no tool named ...`, the Python's own.
-fn tool_choice_of(fields: &Map<String, Value>, tools: &[ToolSpec]) -> Result<ToolChoice, String> {
+pub(crate) fn tool_choice_of(fields: &Map<String, Value>, tools: &[ToolSpec]) -> Result<ToolChoice, String> {
     let Some(choice) = fields.get("tool_choice") else {
         return Ok(ToolChoice::Auto);
     };
@@ -1134,7 +1134,7 @@ fn truncate_json(value: &Value) -> String {
 /// The chat path's `response_format` (`serve/api/structured.py` 5-39
 /// `check_format`): plain text, a JSON object, or a JSON schema.
 #[derive(Debug, Clone, PartialEq)]
-enum ResponseFormat {
+pub(crate) enum ResponseFormat {
     /// Absent, `null` or `{"type": "text"}`.
     None,
     /// `{"type": "json_object"}`.
@@ -1162,7 +1162,7 @@ enum ResponseFormat {
 /// `response_format.json_schema.strict must be boolean`,
 /// `response_format schema must have type object at its root` and
 /// `response_format supports only local schema references (#...)`.
-fn check_format(value: Option<&Value>) -> Result<ResponseFormat, String> {
+pub(crate) fn check_format(value: Option<&Value>) -> Result<ResponseFormat, String> {
     let Some(value) = value else {
         return Ok(ResponseFormat::None);
     };
@@ -1244,7 +1244,7 @@ fn check_refs(node: &Value) -> Result<(), String> {
 /// `response_format json_schema and json_object (structured output) need
 /// grammar enabled on this server; start it without --no-grammar, or send
 /// strict: true`.
-fn require_grammar(format: &ResponseFormat, grammar_enabled: bool) -> Result<(), String> {
+pub(crate) fn require_grammar(format: &ResponseFormat, grammar_enabled: bool) -> Result<(), String> {
     let unenforced = match format {
         ResponseFormat::None => false,
         ResponseFormat::JsonObject => !grammar_enabled,
@@ -1273,7 +1273,7 @@ fn require_grammar(format: &ResponseFormat, grammar_enabled: bool) -> Result<(),
 /// `grammar: a GBNF string`, `grammar_schema: a JSON object, or a string
 /// holding one` and `grammar, grammar_schema: a request cannot hold both tools
 /// and a grammar`, the Python's own.
-fn grammar_of(
+pub(crate) fn grammar_of(
     fields: &Map<String, Value>,
     tools: &[ToolSpec],
     tool_choice: &ToolChoice,
@@ -1473,7 +1473,7 @@ fn with_think_false(spec: &Value) -> Value {
 ///
 /// `{key}: expected {expected}, not {value!r}` for the first named key out of
 /// range, and `mirostat: not supported ...` for a mirostat above zero.
-fn sampling_of(fields: &Map<String, Value>) -> Result<Sampling, String> {
+pub(crate) fn sampling_of(fields: &Map<String, Value>) -> Result<Sampling, String> {
     let mut s = Sampling::default();
     // (key, expected, check, store) in SAMPLING_KEYS' order.
     let temperature = number_field(fields, "temperature", "a number >= 0 (0 = greedy)", |v| v >= 0.0)?;
@@ -1649,7 +1649,7 @@ fn whole(value: &Value) -> Option<i64> {
 /// defaults under the request's own values - `{**defaults, **req_values}`, the
 /// request's words winning - and a greedy request (temperature 0) takes no
 /// default penalty (`GREEDY_DROPS`, `serve/service.py` 64).
-fn with_defaults(request: &Sampling, defaults: &Sampling) -> Sampling {
+pub(crate) fn with_defaults(request: &Sampling, defaults: &Sampling) -> Sampling {
     let mut out = defaults.clone();
     // A greedy request drops the defaults' penalties; its own (if any) are
     // overlaid below.
@@ -1747,7 +1747,7 @@ fn token_id_beyond(key: &str) -> &str {
 /// `logit_bias: token id {token} is outside the model's vocabulary`,
 /// `logit_bias: the bias of token {token} must be a number from -100 to 100`
 /// and `logit_bias: token id {token} appears twice`, the Python's own.
-fn logit_bias_of(fields: &Map<String, Value>) -> Result<Vec<(u32, f64)>, String> {
+pub(crate) fn logit_bias_of(fields: &Map<String, Value>) -> Result<Vec<(u32, f64)>, String> {
     let Some(value) = fields.get("logit_bias") else {
         return Ok(Vec::new());
     };
@@ -1819,7 +1819,7 @@ fn logit_bias_of(fields: &Map<String, Value>) -> Result<Vec<(u32, f64)>, String>
 /// {value!r}`, `reasoning_budget_tokens: expected a whole number (0 = none),
 /// not {value!r}` and `chat_template_kwargs must be an object`, the Python's
 /// own.
-fn reasoning_of(fields: &Map<String, Value>, defaults: &ChatDefaults) -> Result<ReasoningSpec, String> {
+pub(crate) fn reasoning_of(fields: &Map<String, Value>, defaults: &ChatDefaults) -> Result<ReasoningSpec, String> {
     // `chat_template_kwargs` (`serve/frontend.py` 717-719): an object.
     let template_kw = match fields.get("chat_template_kwargs") {
         None | Some(Value::Null) => Map::new(),
@@ -1900,7 +1900,7 @@ fn reasoning_of(fields: &Map<String, Value>, defaults: &ChatDefaults) -> Result<
 /// # Errors
 ///
 /// `unknown reasoning effort {value!r}: use none, low, medium, high or max`.
-fn effort_kind(value: Option<&Value>) -> Result<Option<(Option<String>, bool)>, String> {
+pub(crate) fn effort_kind(value: Option<&Value>) -> Result<Option<(Option<String>, bool)>, String> {
     let Some(value) = value else { return Ok(None) };
     if value.is_null() {
         return Ok(None);
@@ -1995,7 +1995,7 @@ fn llama_budget(value: Option<&Value>) -> Result<Option<(Option<String>, bool)>,
 /// `reasoning_budget_tokens: expected a whole number (0 = none), not {value!r}`
 /// (and llama.cpp's `reasoning_budget: expected a whole number (0 = off, -1 =
 /// unbounded), not {value!r}` for that key).
-fn budget_tokens(fields: &Map<String, Value>) -> Result<Option<u32>, String> {
+pub(crate) fn budget_tokens(fields: &Map<String, Value>) -> Result<Option<u32>, String> {
     for (key, llama) in [
         ("reasoning_budget_tokens", false),
         ("thinking_budget_tokens", false),
