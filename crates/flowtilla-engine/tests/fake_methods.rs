@@ -152,14 +152,6 @@ async fn a_request_carrying_every_field_answers_content_deltas_and_done_usage() 
     let mut extra = BTreeMap::new();
     extra.insert("tfs".to_string(), SamplingValue::Decimal(0.95));
     let request = GenRequest {
-        input: Prompt::Messages(vec![flowtilla_engine::generate::ChatMessage {
-            role: Role::User,
-            content: vec![ContentPart::Text("hi".to_string())],
-            tool_calls: Vec::new(),
-            tool_call_id: None,
-            name: None,
-        }]),
-        max_new: 0,
         sampling: Sampling {
             temperature: Some(0.7),
             top_p: Some(0.9),
@@ -176,19 +168,23 @@ async fn a_request_carrying_every_field_answers_content_deltas_and_done_usage() 
         stop: vec!["</think>".to_string()],
         logprobs: Some(3),
         tools: vec![ToolSpec {
-            name: "now".to_string(),
             description: Some("answer now".to_string()),
-            parameters_json: "{}".to_string(),
+            ..ToolSpec::new("now".to_string(), "{}".to_string())
         }],
-        tool_choice: ToolChoice::Auto,
         grammar: Some("{\"type\": \"object\"}".to_string()),
         session: Some("sess-1".to_string()),
         reasoning: flowtilla_engine::generate::ReasoningSpec {
             effort: Some("low".to_string()),
             budget_tokens: Some(512),
-            thinking: true,
-            raw: false,
+            ..flowtilla_engine::generate::ReasoningSpec::default()
         },
+        ..GenRequest::new(
+            Prompt::Messages(vec![flowtilla_engine::generate::ChatMessage::new(
+                Role::User,
+                vec![ContentPart::Text("hi".to_string())],
+            )]),
+            0,
+        )
     };
     let mut stream = be
         .generate(
@@ -405,21 +401,19 @@ fn a_tool_call_rides_a_message() {
         arguments: "{}".to_string(),
     };
     let message = flowtilla_engine::generate::ChatMessage {
-        role: Role::Assistant,
-        content: vec![ContentPart::Text("done".to_string())],
         tool_calls: vec![call.clone()],
-        tool_call_id: None,
-        name: None,
+        ..flowtilla_engine::generate::ChatMessage::new(Role::Assistant, vec![ContentPart::Text("done".to_string())])
     };
     assert_eq!(message.tool_calls, vec![call]);
     let result = flowtilla_engine::generate::ChatMessage {
-        role: Role::Tool,
-        content: vec![ContentPart::Image {
-            url: "http://x/y.png".to_string(),
-        }],
-        tool_calls: Vec::new(),
         tool_call_id: Some("call-1".to_string()),
         name: Some("now".to_string()),
+        ..flowtilla_engine::generate::ChatMessage::new(
+            Role::Tool,
+            vec![ContentPart::Image {
+                url: "http://x/y.png".to_string(),
+            }],
+        )
     };
     assert_eq!(result.role, Role::Tool);
 }
