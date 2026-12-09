@@ -21,8 +21,8 @@ Every case is recorded with `req["stream"]` true, and false gives the same: the 
 
 `events` is the script as the Rust test turns it into engine `Delta`s: one event per delta, `tool_start` opening the
 call's block (its `arguments` are never sent by a `tool_start`), `tool_args` feeding the pieces, and a `tool_call`
-either whole - with `arguments_json`, the `json.dumps(..., ensure_ascii=False)` text the engine's `ToolCallDelta`
-carries - or swallowed, when a `tool_start` already streamed that id.
+either whole - with `arguments_json`, the compact text of its arguments as a real engine's `ToolCallDelta` carries
+them, the model's own characters standing as they are - or swallowed, when a `tool_start` already streamed that id.
 
 `done` is the engine's end as `Service.run` yields it: the keys `anthropic_events` reads. `timings` is the engine's
 two figures (`prompt_ms`, `generate_ms`), the shape `crates/flowtilla-api/src/openai/response.rs` writes and the
@@ -95,9 +95,11 @@ TIMED_LAST = {"prompt_ms": 12.5, "decode_ms": 34.0, "reused": 0, "generated": 12
 
 # Cases the Rust side cannot match, and why. The test that pins this list names them, so a case cannot quietly drop
 # out of the comparisons.
+WHOLE_CALL = "whole-call partial_json is the engine's raw text (Python re-dumps it)"
 RUST_DIFFERS = {
     "timings-present": "IR-7 timings shape (Rust Timings has prompt_ms and generate_ms only)",
-    "tool-whole": "whole-call partial_json is the engine's raw text (Python re-dumps it)",
+    "tool-whole": WHOLE_CALL,
+    "tool-whole-non-ascii": WHOLE_CALL,
 }
 
 
@@ -168,6 +170,12 @@ CASES = [
      done(completion=9)),
     # A whole call the engine never streamed: one block, one `input_json_delta` holding all of it.
     ("tool-whole", [ev("tool_call", call=call("call_b", "get_time", {"zone": "CET"}))], done(completion=6)),
+    # The same, with an argument no ASCII escape stands for: the engine's raw text keeps the character as the model
+    # wrote it, and basalt re-dumps the call's arguments with spaces between them, so the frames differ and the case
+    # carries `tool-whole`'s mark. The collected body is the same either way - both sides parse the text and dump the
+    # value - so the body is still compared.
+    ("tool-whole-non-ascii",
+     [ev("tool_call", call=call("call_g", "get_weather", {"city": "Z\u00fcrich"}))], done(completion=8)),
     # A call announced and never fed: the output ended inside the call markup before any argument
     # (`serve/frontend.py` 1959-1961 leaves an announced call unfinished, with no `tool_call`). The block
     # collects with the empty input it was opened with.
@@ -230,8 +238,8 @@ CASES = [
 
 def script(events):
     """The scripted events as the golden records them: the kind, the text, the call and - for a whole call - the JSON
-    text of its arguments as a real engine sends it, compact, which is what the engine's `ToolCallDelta.arguments`
-    carries."""
+    text of its arguments as a real engine sends it, compact and with the model's own characters standing as they are,
+    which is what the engine's `ToolCallDelta.arguments` carries."""
     rows = []
     for event in events:
         row = {"kind": event.kind, "text": event.text,
@@ -240,9 +248,10 @@ def script(events):
         if event.kind in ("tool_start", "tool_call"):
             row["index"] = event.index
         if event.kind == "tool_call" and event.call is not None:
-            # The engine sends the model's raw text, compact: basalt re-dumps it
-            # (`serve/api/anthropic.py` 89-90), so the two differ and the case is marked.
-            row["arguments_json"] = json.dumps(event.call.arguments, separators=(",", ":"))
+            # The engine sends the model's raw text: compact, and the characters the model wrote standing as they
+            # are, with no `\u` escape. Basalt re-dumps the call's arguments instead, with the default separators
+            # (`serve/api/anthropic.py` 91-92), so the two differ and the case is marked.
+            row["arguments_json"] = json.dumps(event.call.arguments, separators=(",", ":"), ensure_ascii=False)
         rows.append(row)
     return rows
 

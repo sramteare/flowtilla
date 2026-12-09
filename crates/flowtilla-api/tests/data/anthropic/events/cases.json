@@ -574,6 +574,72 @@
    "rust_differs": "whole-call partial_json is the engine's raw text (Python re-dumps it)"
   },
   {
+   "name": "tool-whole-non-ascii",
+   "model": "stub-model",
+   "ids": [
+    7,
+    11,
+    13,
+    17,
+    19,
+    23,
+    29,
+    31,
+    37,
+    41
+   ],
+   "events": [
+    {
+     "kind": "tool_call",
+     "text": "",
+     "call": {
+      "id": "call_g",
+      "name": "get_weather",
+      "arguments": {
+       "city": "Z\u00fcrich"
+      }
+     },
+     "index": null,
+     "arguments_json": "{\"city\":\"Z\u00fcrich\"}"
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 8,
+    "reused": 0,
+    "timings": null
+   },
+   "rust_reason": "Stop",
+   "frames": [
+    [
+     "message_start",
+     "{\"type\": \"message_start\", \"message\": {\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 0}}}"
+    ],
+    [
+     "content_block_start",
+     "{\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"tool_use\", \"id\": \"call_g\", \"name\": \"get_weather\", \"input\": {}}}"
+    ],
+    [
+     "content_block_delta",
+     "{\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"{\\\"city\\\": \\\"Z\u00fcrich\\\"}\"}}"
+    ],
+    [
+     "content_block_stop",
+     "{\"type\": \"content_block_stop\", \"index\": 0}"
+    ],
+    [
+     "message_delta",
+     "{\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"tool_use\", \"stop_sequence\": null}, \"usage\": {\"input_tokens\": 10, \"cache_read_input_tokens\": 0, \"output_tokens\": 8}}"
+    ],
+    [
+     "message_stop",
+     "{\"type\": \"message_stop\"}"
+    ]
+   ],
+   "collected": "{\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [{\"type\": \"tool_use\", \"id\": \"call_g\", \"name\": \"get_weather\", \"input\": {\"city\": \"Z\u00fcrich\"}}], \"stop_reason\": \"tool_use\", \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 8, \"cache_read_input_tokens\": 0}}",
+   "rust_differs": "whole-call partial_json is the engine's raw text (Python re-dumps it)"
+  },
+  {
    "name": "tool-open",
    "model": "stub-model",
    "ids": [
@@ -782,7 +848,7 @@
       }
      },
      "index": null,
-     "arguments_json": "{\"tags\":[\"a\",\"b\"],\"n\":1,\"ok\":true,\"none\":null,\"nested\":{\"z\":1,\"a\":[2]},\"s\":\"x\\u00e9\"}"
+     "arguments_json": "{\"tags\":[\"a\",\"b\"],\"n\":1,\"ok\":true,\"none\":null,\"nested\":{\"z\":1,\"a\":[2]},\"s\":\"x\u00e9\"}"
     }
    ],
    "done": {

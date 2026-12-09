@@ -16,7 +16,7 @@
 //! | `reasoning` text | a `thinking` block, opened when the kind switches, and a `thinking_delta` |
 //! | `content` text | a `text` block, opened when the kind switches, and a `text_delta` |
 //! | an empty text | nothing at all (`serve/api/anthropic.py` 67-68) |
-//! | a `ToolCallDelta` naming a call other than the one open at its index | a `tool_start`: a `tool_use` block opened with its id and name |
+//! | a `ToolCallDelta` that brings a name | a `tool_start`: a `tool_use` block opened with its id and name |
 //! | its `arguments`, when not empty | a `tool_args` piece: an `input_json_delta` |
 //! | a later fragment of the same call, by its id or by carrying none | a `tool_args` piece |
 //!
@@ -24,12 +24,22 @@
 //! tool calls in index order - the order the engine decoded them in. A
 //! `tool_use` always gets a block of its own, so a second call closes the first
 //! (`serve/api/anthropic.py` 72: `if open_kind != want or want == "tool_use"`).
-//! The call is the id, not the index: the engine defaults a chunk's missing
-//! index to 0 and may repeat the id on every chunk, so two calls can arrive at one
-//! index and only their ids tell them apart - which is what basalt keys on too
-//! (`serve/api/anthropic.py` 66-67 and 72). A fragment with an id continues the
-//! call of that id wherever its index says; one with no id continues the last call
-//! opened at its index.
+//! The call is not the index: the engine numbers a chunk that carries no index 0
+//! (`crates/flowtilla-engine/src/openai_child/stream.rs` `as_u32`), so with an
+//! upstream that sends none every call lands at index 0 and only the fragments' own
+//! fields tell them apart. A fragment that brings a name is a call's first fragment
+//! and opens a call of its own; one that brings no name continues a call - the one
+//! of its id, wherever its index says, else the last opened at its index, which is
+//! what basalt keys on too (`serve/api/anthropic.py` 66-67 and 72). An id no call
+//! carries yet adopts the call still waiting for one at its index whose block is
+//! open - the engine sends a call's name and its first piece before its id - and
+//! that call's block keeps the id it was opened with, a frame already on the wire
+//! not being something to rewrite.
+//!
+//! A call the engine gave no id gets a minted one on the wire ([`minted_id`]):
+//! Python always writes the call's real id there (`serve/api/anthropic.py` 79) and
+//! a client echoes it back as a `tool_result`'s `tool_use_id`, so an empty one
+//! breaks a multi-call tool loop.
 //!
 //! A piece feeds the block of the call it continues, and only while that block is
 //! the one open: a fragment continuing a call whose block has since been closed
@@ -42,6 +52,10 @@
 //! from [`End::calls`] - the calls the reply opened and the arguments each
 //! gathered - which stands for basalt's `streamed <= finished`
 //! (`serve/api/anthropic.py` 97) until IR-5 gives the engine a per-call mark.
+//! Neither engine word proves a call closed - the child engine maps an upstream's
+//! own `finish_reason` straight to [`FinishReason::ToolCalls`]
+//! (`crates/flowtilla-engine/src/openai_child/stream.rs` `finish_of`) - so the
+//! gathered text is read per call, and [`stop_reason`] says how.
 //!
 //! The one frame that is not part of a reply: [`error_frame`], for a failure
 //! after the stream's headers went out (`serve/handler.py` 418-429).
@@ -205,20 +219,41 @@ impl EventWriter {
             });
         }
         for tool in &delta.tool_calls {
-            // A fragment with an id continues the call of that id, wherever its
-            // index says; one with no id continues the last call opened at its
-            // index. Neither found, the fragment opens a call of its own.
-            let found = match &tool.id {
-                Some(id) => self.streamed.iter().position(|call| call.id.as_ref() == Some(id)),
-                None => self.streamed.iter().rposition(|call| call.index == tool.index),
+            // A fragment that brings a name is a call's first fragment, so it opens
+            // a call of its own: the engine's `ToolCallDelta` sets the id and the
+            // name on the first fragment only
+            // (`crates/flowtilla-engine/src/generate.rs` 168-177), and a chunk that
+            // carries no index is numbered 0
+            // (`crates/flowtilla-engine/src/openai_child/stream.rs` `as_u32`), so
+            // with an upstream that sends none every call lands at index 0. One that
+            // brings no name continues a call: the one of its id, wherever its index
+            // says; one with no id, the last call opened at its index. An id no call
+            // carries yet adopts the call still waiting for one at its index, and
+            // neither found, the fragment opens a call of its own.
+            let found = match (&tool.id, &tool.name) {
+                (_, Some(_)) => None,
+                (Some(id), None) => match self.streamed.iter().position(|call| call.id.as_ref() == Some(id)) {
+                    Some(at) => Some(at),
+                    None => self.adopting(tool.index, id),
+                },
+                (None, None) => self.streamed.iter().rposition(|call| call.index == tool.index),
             };
             let at = if let Some(at) = found {
                 at
             } else {
+                // The id the block is opened with: the engine's when it gave one, a
+                // minted one when it did not. The engine's id, when it arrives later
+                // and the call adopts it, is what later fragments match on; the
+                // block keeps the id it was opened with, a frame already on the wire
+                // not being something to rewrite.
+                let opened = tool
+                    .id
+                    .clone()
+                    .unwrap_or_else(|| minted_id(&self.id, self.streamed.len()));
                 self.open_block(
                     &mut out,
                     Kind::ToolUse,
-                    tool.id.as_deref().unwrap_or_default(),
+                    &opened,
                     tool.name.as_deref().unwrap_or_default(),
                 );
                 self.streamed.push(OpenCall {
@@ -248,6 +283,23 @@ impl EventWriter {
             });
         }
         out
+    }
+
+    /// The call an id no call carries yet adopts: the last one opened at its index
+    /// that is still waiting for an id and whose block is the one open. The engine
+    /// sends a call's name and its first piece before its id, so the fragment that
+    /// brings the id belongs to that call rather than opening a block of its own -
+    /// and the block keeps the minted id it was written with, a frame already on the
+    /// wire not being something to rewrite; the engine's id only matches later pieces. None when no call is waiting: the
+    /// fragment then opens a call of its own, as basalt opens a block per id it has
+    /// not streamed (`serve/api/anthropic.py` 63-65 and 72).
+    fn adopting(&mut self, index: u32, id: &str) -> Option<usize> {
+        let at = self
+            .streamed
+            .iter()
+            .rposition(|call| call.id.is_none() && call.index == index && call.block == self.index)?;
+        self.streamed[at].id = Some(id.to_owned());
+        Some(at)
     }
 
     /// The argument text of every call the reply opened, its pieces joined, in the
@@ -319,30 +371,61 @@ impl EventWriter {
 /// `tool_use` is basalt's `used_tool and streamed <= finished and
 /// x["finish"] == "stop"` (basalt @ 0db0a4faa `serve/api/anthropic.py` 96-98):
 /// a call was opened, and every one of them closed. The engine's [`Delta`]
-/// carries no per-call mark until IR-5, so [`End::calls`] stands in for it - the
-/// joined argument text of every call the reply opened, tested the way `collect`
-/// keeps a block: text that is not one JSON value is a call the output ended
-/// inside. [`FinishReason::ToolCalls`] - which the engine session reports only
-/// after its dialect's parser closed the last call
-/// (`crates/flowtilla-engine/src/generate.rs` 393-400) - and [`FinishReason::Stop`]
-/// both answer it; an end on any other word does not.
+/// carries no per-call mark until IR-5, so the two engine words stand in for the
+/// second half, and [`End::calls`] - the joined argument text of every call the
+/// reply opened - answers the first.
+///
+/// [`FinishReason::ToolCalls`] is no proof that every call closed, whatever its name
+/// and whatever `crates/flowtilla-engine/src/generate.rs` 393-400 says of it: the
+/// OpenAI-compatible child engine maps an upstream's own `finish_reason` word
+/// straight to it (`crates/flowtilla-engine/src/openai_child/stream.rs` `finish_of`),
+/// so a cut call arrives under it too. The one thing it may say alone is that a call
+/// which gathered no text at all gathered a zero-argument one that closed - an empty
+/// or whitespace-only text is whole under it and not under [`FinishReason::Stop`],
+/// where it is a call announced and never fed, the golden's `tool-open`, whose
+/// `tool_call` never came so basalt's `streamed <= finished` fails and the stream
+/// ends `end_turn` (basalt @ 0db0a4faa `serve/api/anthropic.py` 96-98). LD4's
+/// Responses side reads the same two words together (`parse || ToolCalls`), so both
+/// routes agree.
+///
+/// [`whole_call`] reads the rest per call: a text that parses as a JSON OBJECT is
+/// whole under either word - that is the shape a `tool_use`'s `input` has - and
+/// anything else is not, a cut prefix or a text that parses as some other JSON value
+/// being a call whose `tool_call` never came. An end on any word but the two is
+/// never `tool_use`.
 #[must_use]
 pub fn stop_reason(end: &End<'_>) -> &'static str {
     if end.stop_sequence.is_some() {
         return "stop_sequence";
     }
     let whole = !end.calls.is_empty()
-        && end
-            .calls
-            .iter()
-            .all(|arguments| serde_json::from_str::<Value>(arguments).is_ok());
-    if whole && matches!(end.reason, FinishReason::Stop | FinishReason::ToolCalls) {
+        && matches!(end.reason, FinishReason::Stop | FinishReason::ToolCalls)
+        && end.calls.iter().all(|arguments| whole_call(arguments, end.reason));
+    if whole {
         return "tool_use";
     }
     match end.reason {
         FinishReason::Length => "max_tokens",
         FinishReason::Stop | FinishReason::Cancel | FinishReason::Error | FinishReason::ToolCalls => "end_turn",
     }
+}
+
+/// One call's gathered text, read as the report of whether the call closed.
+///
+/// A text that parses as a JSON OBJECT is a call that closed: that is the shape a
+/// `tool_use`'s `input` has, and [`stop_reason`] accepts it under either engine word.
+/// An empty or whitespace-only text is a call that closed on no arguments at all,
+/// which only [`FinishReason::ToolCalls`] may say - under [`FinishReason::Stop`] it
+/// is a call announced and never fed, the golden's `tool-open`, whose `tool_call`
+/// never came (basalt @ 0db0a4faa `serve/api/anthropic.py` 96-98). Anything else is a
+/// call the output ended inside, or one whose arguments are no object: the `tool_call`
+/// that would have put its id in basalt's `finished` never came either way, and a
+/// text that parses as some other JSON value is no `input` a client can use.
+fn whole_call(arguments: &str, reason: FinishReason) -> bool {
+    if arguments.trim().is_empty() {
+        return matches!(reason, FinishReason::ToolCalls);
+    }
+    serde_json::from_str::<Value>(arguments).is_ok_and(|value| value.is_object())
 }
 
 /// The frame for a failure after the stream's headers went out
@@ -371,9 +454,25 @@ pub fn error_frame(body: &Value) -> Frame {
     }
 }
 
+/// The id a `tool_use` block gets when the engine gave the call none: `"toolu_"`,
+/// then the message id's own suffix and the call's ordinal in the reply. Python
+/// writes the call's real id here - its `ToolCall` always carries one, the parser's
+/// (`serve/api/anthropic.py` 79) - and a client echoes that id back as a
+/// `tool_result`'s `tool_use_id`, so an empty one breaks a multi-call tool loop.
+/// The message id is a fresh uuid per reply (`serve/api/anthropic.py` 15), so its
+/// suffix tells one reply's calls from another's and the ordinal tells them apart
+/// within it, and the same reply mints the same ids on every run, which is what a
+/// test can pin. There is no uuid crate here to draw a second one from, so the
+/// reply's own suffix stands in for it.
+fn minted_id(message_id: &str, ordinal: usize) -> String {
+    let suffix = message_id.split_once('_').map_or(message_id, |(_, rest)| rest);
+    format!("toolu_{suffix}_{ordinal}")
+}
+
 /// The `content_block_start` of one kind: the block empty, as basalt opens it
 /// (`serve/api/anthropic.py` 77-80). A `tool_use`'s `input` stays empty here -
-/// the call's arguments ride as pieces.
+/// the call's arguments ride as pieces - and `id` is the id the block is opened
+/// with, the engine's or [`minted_id`]'s.
 fn block_start(index: i64, kind: Kind, id: &str, name: &str) -> String {
     let block = match kind {
         Kind::Thinking => THINKING_BLOCK.to_owned(),

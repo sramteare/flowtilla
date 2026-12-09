@@ -34,6 +34,14 @@ const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/anthropic/
 /// two are compared by shape and not by value.
 const MID: &str = "msg_0123456789abcdef01234567";
 
+/// The id a block gets when the engine gave the call none: `"toolu_"`, the message
+/// id's own suffix and the call's ordinal - the derivation `events.rs`'s
+/// `minted_id` writes, spelled out here so a test pins it.
+fn minted(ordinal: usize) -> String {
+    let suffix = MID.split_once('_').map_or(MID, |(_, rest)| rest);
+    format!("toolu_{suffix}_{ordinal}")
+}
+
 /// The golden table as `tools/ld2_fixtures.py` wrote it.
 fn golden() -> Value {
     let path = GOLDEN;
@@ -72,6 +80,12 @@ fn marked(case: &Value) -> Option<&str> {
 /// either way and the case's body is still compared.
 const TIMINGS_MARK: &str = "IR-7 timings shape (Rust Timings has prompt_ms and generate_ms only)";
 
+/// The mark a whole call carries: the piece holds the engine's raw argument text,
+/// and Python re-dumps the call's arguments with spaces between them. The collected
+/// body is the same either way - both sides parse the text and dump the value - so
+/// such a case's body is still compared.
+const WHOLE_CALL_MARK: &str = "whole-call partial_json is the engine's raw text (Python re-dumps it)";
+
 /// Whether a mark passes the collected body as well as the frames.
 fn covers_body(reason: &str) -> bool {
     reason == TIMINGS_MARK
@@ -85,9 +99,9 @@ fn covers_body(reason: &str) -> bool {
 /// basalt swallows it (`serve/api/anthropic.py` 63-65, `ev.call.id in
 /// streamed`) and only counts the call as finished, which is what the engine's
 /// [`FinishReason::ToolCalls`] says here. A `tool_call` that was never streamed
-/// carries its arguments as the JSON text the engine's `ToolCallDelta` would:
-/// the golden's `arguments_json`, which is the Python's own
-/// `json.dumps(arguments, ensure_ascii=False)`.
+/// carries its arguments as the JSON text the engine's `ToolCallDelta` would: the
+/// golden's `arguments_json`, compact, with the model's own characters standing as
+/// they are.
 fn deltas(events: &[Value]) -> Vec<Delta> {
     let mut next = 0_u32; // the index the next new call takes
     let mut streamed: Vec<String> = Vec::new(); // the ids a `tool_start` opened
@@ -452,8 +466,8 @@ fn no_call_never_stops_the_turn_as_tool_use() {
 }
 
 /// A call whose arguments are a whole JSON object followed by a cut: the joined
-/// text is not one JSON value, so the call did not close and the end is
-/// `end_turn` under `Stop` - the proxy rejects it, as `collect` drops the block.
+/// text is not one JSON value, so the call did not close and the end is `end_turn`
+/// under `Stop`. The proxy rejects it, as `collect` drops the block.
 #[test]
 fn a_whole_object_followed_by_a_cut_is_not_whole() {
     let calls = ["{\"a\":1}{\"b\""];
@@ -502,9 +516,11 @@ fn an_unknown_prompt_count_starts_at_zero() {
     );
 }
 
-/// A tool fragment that carries no id and no name: the block opens with the two
-/// empty strings basalt writes for a call it has none of
-/// (`serve/api/anthropic.py` 79-80: `ev.call.id if ev.call else ""`).
+/// A tool fragment that carries no id and no name: the block opens with the empty
+/// name basalt writes for a call it has none of
+/// (`serve/api/anthropic.py` 80: `ev.call.name if ev.call else ""`), and with a
+/// minted id rather than an empty one - `a_call_the_engine_gave_no_id_gets_a_minted_one`
+/// is what pins that.
 #[test]
 fn a_tool_block_opens_with_what_the_call_carries() {
     let mut writer = EventWriter::new(MID.to_owned(), "stub-model".to_owned(), Some(1));
@@ -543,7 +559,7 @@ fn a_tool_block_opens_with_what_the_call_carries() {
     let start = parse(&frames[1].data, "content_block_start");
     assert_eq!(
         start["content_block"],
-        json!({"type": "tool_use", "id": "", "name": "", "input": {}}),
+        json!({"type": "tool_use", "id": minted(0), "name": "", "input": {}}),
         "the block of a call with no id and no name"
     );
 }
@@ -601,10 +617,8 @@ fn the_rust_differs_cases_are_pinned() {
         marks,
         vec![
             ("timings-present", TIMINGS_MARK),
-            (
-                "tool-whole",
-                "whole-call partial_json is the engine's raw text (Python re-dumps it)"
-            ),
+            ("tool-whole", WHOLE_CALL_MARK),
+            ("tool-whole-non-ascii", WHOLE_CALL_MARK),
         ],
         "the marked cases and their reasons"
     );
@@ -737,6 +751,306 @@ fn a_repeated_id_continues_its_own_call() {
         "tool_use",
         "the calls the writer gathered are both whole, on a Stop: {calls:?}"
     );
+}
+
+/// A call whose id arrives after its name and its first piece: the engine's first
+/// chunk for the call carries the name and no id, and the next carries the id with
+/// the rest of the arguments. The second fragment's id matches no call yet opened,
+/// so it adopts the one open at its index instead of opening a block of its own -
+/// one call is one block, and the block keeps the minted id it was written with,
+/// since a frame already on the wire cannot be rewritten; the engine's id is what
+/// later fragments match on.
+#[test]
+fn a_later_id_adopts_the_call_open_at_its_index() {
+    let mut writer = EventWriter::new(MID.to_owned(), "stub-model".to_owned(), Some(1));
+    let mut frames = writer.opening();
+    for tool in [
+        ToolCallDelta {
+            index: 0,
+            id: None,
+            name: Some("get_weather".to_owned()),
+            arguments: "{\"city\":".to_owned(),
+        },
+        ToolCallDelta {
+            index: 0,
+            id: Some("toolu_1".to_owned()),
+            name: None,
+            arguments: "\"Paris\"}".to_owned(),
+        },
+    ] {
+        frames.extend(writer.delta(&Delta {
+            tool_calls: vec![tool],
+            ..Delta::default()
+        }));
+    }
+    let calls = writer.calls();
+    assert_eq!(
+        calls,
+        vec!["{\"city\":\"Paris\"}"],
+        "one call, and both of its pieces gathered into it"
+    );
+    let blocks: Vec<Value> = frames
+        .iter()
+        .filter(|f| f.event == "content_block_start")
+        .map(|f| parse(&f.data, "content_block_start")["content_block"].clone())
+        .collect();
+    assert_eq!(blocks.len(), 1, "one call, one block: {frames:?}");
+    assert_eq!(
+        (blocks[0]["id"].clone(), blocks[0]["name"].clone()),
+        (json!(minted(0)), json!("get_weather")),
+        "the block was written before the id arrived, so it keeps the minted id the engine's later one does not replace"
+    );
+    let pieces: Vec<Value> = frames
+        .iter()
+        .filter(|f| f.event == "content_block_delta")
+        .map(|f| parse(&f.data, "content_block_delta")["delta"]["partial_json"].clone())
+        .collect();
+    assert_eq!(
+        pieces,
+        vec![json!("{\"city\":"), json!("\"Paris\"}")],
+        "both pieces ride the one block: {frames:?}"
+    );
+}
+
+/// A piece for a call whose block is no longer open writes no frame and gathers
+/// nothing, and that is meant rather than an accident of the loop: the engine
+/// numbers a chunk that carries no index 0 and may repeat a call's id, so a
+/// fragment can arrive after another kind of block took the place its call's block
+/// held, and writing it would put one call's arguments into another's block.
+/// Basalt cannot produce that - its `tool_args` always feed the block open
+/// (basalt @ 0db0a4faa serve/api/anthropic.py 60-62) - so this is the writer's own
+/// rule, pinned here.
+#[test]
+fn a_piece_for_a_call_whose_block_is_gone_is_dropped() {
+    let mut writer = EventWriter::new(MID.to_owned(), "stub-model".to_owned(), Some(1));
+    let mut frames = writer.opening();
+    frames.extend(writer.delta(&Delta {
+        tool_calls: vec![ToolCallDelta {
+            index: 0,
+            id: Some("c1".to_owned()),
+            name: Some("f".to_owned()),
+            arguments: "{\"x\":1}".to_owned(),
+        }],
+        ..Delta::default()
+    }));
+    // Another kind of block takes the place the call's block held.
+    frames.extend(writer.delta(&Delta {
+        content: "and then".to_owned(),
+        ..Delta::default()
+    }));
+    let before = frames.len();
+    frames.extend(writer.delta(&Delta {
+        tool_calls: vec![ToolCallDelta {
+            index: 0,
+            id: Some("c1".to_owned()),
+            name: None,
+            arguments: "{\"y\":2}".to_owned(),
+        }],
+        ..Delta::default()
+    }));
+    assert_eq!(
+        frames.len(),
+        before,
+        "the fragment wrote no frame at all: {:?}",
+        &frames[before..]
+    );
+    assert_eq!(
+        writer.calls(),
+        vec!["{\"x\":1}"],
+        "and gathered nothing into the call either: {frames:?}"
+    );
+}
+
+/// The stop word one call's gathered text buys, per call and under the engine word.
+///
+/// A text that parses as a JSON OBJECT is a call that closed: that is the shape a
+/// `tool_use`'s `input` has, and both words answer it. An empty or whitespace-only
+/// text is a call that closed on no arguments at all, which only
+/// [`FinishReason::ToolCalls`] may say - under [`FinishReason::Stop`] it is a call
+/// announced and never fed, the golden's `tool-open`, whose `tool_call` never came,
+/// so basalt's `streamed <= finished` fails and the stream ends `end_turn`
+/// (basalt @ 0db0a4faa `serve/api/anthropic.py` 96-98). Anything else - a cut
+/// prefix, or a text that parses as some other JSON value - is a call the output
+/// ended inside, and the `tool_call` that would have put its id in `finished` never
+/// came: basalt's `json.loads` would take `1`, but the rule reads the stream's own
+/// condition, not the parser's.
+///
+/// A dependency the empty-under-`Stop` row pins: on phase1 only the
+/// OpenAI-compatible child engine reports [`FinishReason::ToolCalls`]
+/// (`crates/flowtilla-engine/src/openai_child/stream.rs` 267). The Basalt side
+/// never does yet, though `generate.rs`'s doc on the variant says the session
+/// reports it once its dialect's parser closed the last call. So under Basalt a
+/// real zero-argument call ends `end_turn` here until lane A's Basalt shaping
+/// reports `ToolCalls` (an LA7 followup, filed by the integrator); nothing in this
+/// route changes for it.
+#[test]
+fn a_call_is_whole_only_on_what_a_closed_call_looks_like() {
+    for (reason, text, want) in [
+        (FinishReason::ToolCalls, "", "tool_use"),
+        (FinishReason::ToolCalls, "  ", "tool_use"),
+        (FinishReason::ToolCalls, "{}", "tool_use"),
+        (FinishReason::ToolCalls, "{\"a\":1}", "tool_use"),
+        (FinishReason::ToolCalls, "1", "end_turn"),
+        (FinishReason::ToolCalls, "\"x\"", "end_turn"),
+        (FinishReason::ToolCalls, "[1]", "end_turn"),
+        (FinishReason::ToolCalls, "true", "end_turn"),
+        (FinishReason::ToolCalls, "null", "end_turn"),
+        (FinishReason::ToolCalls, "{}{}", "end_turn"),
+        (FinishReason::Stop, "{}", "tool_use"),
+        (FinishReason::Stop, "{\"a\":1}", "tool_use"),
+        (FinishReason::Stop, "", "end_turn"),
+        (FinishReason::Stop, "  ", "end_turn"),
+        (FinishReason::Stop, "1", "end_turn"),
+        (FinishReason::Stop, "\"x\"", "end_turn"),
+        (FinishReason::Stop, "[1]", "end_turn"),
+        (FinishReason::Stop, "true", "end_turn"),
+        (FinishReason::Stop, "null", "end_turn"),
+        (FinishReason::Stop, "{}{}", "end_turn"),
+    ] {
+        let calls = [text];
+        let end = end_with(reason, &calls);
+        assert_eq!(stop_reason(&end), want, "{text:?} under {reason:?}");
+    }
+}
+
+/// Two calls, one whole and one cut, under `ToolCalls`: the cut call's text is not a
+/// JSON object, so the reply did not end on whole calls and the end is `end_turn`.
+/// `ToolCalls` is no proof that every call closed - the `generate.rs` doc says the
+/// engine session reports it after its dialect's parser closed the last call
+/// (393-400), but the OpenAI-compatible child engine maps an upstream's own
+/// `finish_reason` word straight to it
+/// (`crates/flowtilla-engine/src/openai_child/stream.rs` `finish_of`) - and Python
+/// answers `end_turn` the same way, the cut call never having reached `finished`
+/// (basalt @ 0db0a4faa `serve/api/anthropic.py` 96-98).
+#[test]
+fn a_cut_call_among_whole_ones_is_not_whole() {
+    let calls = ["{\"a\":1}", "{\"b\":"];
+    for reason in [FinishReason::Stop, FinishReason::ToolCalls] {
+        let end = end_with(reason, &calls);
+        assert_eq!(stop_reason(&end), "end_turn", "{reason:?}");
+    }
+}
+
+/// A fragment that brings a name is a call's first fragment, so it opens a call of
+/// its own even at an index another call is already open at: the OpenAI-compatible
+/// child engine maps a chunk that carries no `index` to 0
+/// (`crates/flowtilla-engine/src/openai_child/stream.rs` `as_u32`), so with an
+/// upstream that sends none every call lands at index 0 and only the name tells the
+/// calls apart (`crates/flowtilla-engine/src/generate.rs`'s [`ToolCallDelta`]: the
+/// id and the name are "set on the call's first fragment").
+#[test]
+fn a_fragment_that_brings_a_name_is_a_new_call() {
+    let mut writer = EventWriter::new(MID.to_owned(), "stub-model".to_owned(), Some(1));
+    let mut frames = writer.opening();
+    for tool in [
+        ToolCallDelta {
+            index: 0,
+            id: None,
+            name: Some("f".to_owned()),
+            arguments: "{}".to_owned(),
+        },
+        ToolCallDelta {
+            index: 0,
+            id: Some("b".to_owned()),
+            name: Some("g".to_owned()),
+            arguments: "{\"q\":1}".to_owned(),
+        },
+    ] {
+        frames.extend(writer.delta(&Delta {
+            tool_calls: vec![tool],
+            ..Delta::default()
+        }));
+    }
+    let blocks: Vec<Value> = frames
+        .iter()
+        .filter(|f| f.event == "content_block_start")
+        .map(|f| parse(&f.data, "content_block_start")["content_block"].clone())
+        .collect();
+    assert_eq!(
+        blocks.iter().map(|b| &b["name"]).collect::<Vec<_>>(),
+        vec![&json!("f"), &json!("g")],
+        "two blocks, each named by the fragment that opened it: {frames:?}"
+    );
+    let pieces: Vec<(Value, Value)> = frames
+        .iter()
+        .filter(|f| f.event == "content_block_delta")
+        .map(|f| {
+            let event = parse(&f.data, "content_block_delta");
+            (event["index"].clone(), event["delta"]["partial_json"].clone())
+        })
+        .collect();
+    assert_eq!(
+        pieces,
+        vec![(json!(0), json!("{}")), (json!(1), json!("{\"q\":1}"))],
+        "every piece rides the block of the call it belongs to: {frames:?}"
+    );
+    assert_eq!(
+        writer.calls(),
+        vec!["{}", "{\"q\":1}"],
+        "each call gathered its own arguments, and neither was lost"
+    );
+}
+
+/// A call the engine gave no id: the block still gets one. Python writes the call's
+/// real id here - its `ToolCall` always carries one, the parser's (basalt @ 0db0a4faa
+/// `serve/api/anthropic.py` 79) - and a client echoes that id back as a
+/// `tool_result`'s `tool_use_id`, so an empty one breaks a multi-call tool loop. The
+/// minted id is the message id's own suffix and the call's ordinal in the reply, so
+/// it tells the calls of one reply from those of another and the calls of one reply
+/// from each other, and the same reply mints the same ids every run.
+#[test]
+fn a_call_the_engine_gave_no_id_gets_a_minted_one() {
+    let mut writer = EventWriter::new(MID.to_owned(), "stub-model".to_owned(), Some(1));
+    let mut frames = writer.opening();
+    for name in ["f", "g"] {
+        frames.extend(writer.delta(&Delta {
+            tool_calls: vec![ToolCallDelta {
+                index: 0,
+                id: None,
+                name: Some(name.to_owned()),
+                arguments: String::new(),
+            }],
+            ..Delta::default()
+        }));
+    }
+    let calls = writer.calls();
+    let arguments: Vec<&str> = calls.iter().map(String::as_str).collect();
+    frames.extend(writer.finish(&end_with(FinishReason::Stop, &arguments)));
+    let ids: Vec<Value> = frames
+        .iter()
+        .filter(|f| f.event == "content_block_start")
+        .map(|f| parse(&f.data, "content_block_start")["content_block"]["id"].clone())
+        .collect();
+    assert_eq!(ids.len(), 2, "two calls, two blocks: {frames:?}");
+    for id in &ids {
+        let text = id
+            .as_str()
+            .unwrap_or_else(|| panic!("the block's id is not a string: {id}"));
+        assert!(
+            !text.is_empty(),
+            "the block carries an id, not an empty one: {frames:?}"
+        );
+        assert!(
+            text.starts_with("toolu_"),
+            "the block's id is minted in the toolu_ shape: {text}"
+        );
+    }
+    assert_eq!(
+        ids,
+        vec![json!(minted(0)), json!(minted(1))],
+        "the minted id is the message id's own suffix and the call's ordinal, so the two calls of one reply are told apart"
+    );
+    let body = parse(&collect(&frames), "the collected body");
+    let content = body["content"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the body holds no content: {body}"));
+    assert_eq!(content.len(), 2, "both calls collected: {body}");
+    for (i, block) in content.iter().enumerate() {
+        assert_eq!(
+            block["id"], ids[i],
+            "the collected block carries the id the stream wrote it"
+        );
+    }
 }
 
 /// One frame from a JSON value, for the frames no writer produces.
