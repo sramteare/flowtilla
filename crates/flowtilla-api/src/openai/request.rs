@@ -483,6 +483,9 @@ pub fn completions_request(
         session,
         reasoning: ReasoningSpec {
             raw: true,
+            // Python's completions run raw (`run_raw`), with no thinking at
+            // all (serve/handler.py 1430).
+            thinking: false,
             ..ReasoningSpec::default()
         },
     })
@@ -1861,14 +1864,19 @@ pub(crate) fn reasoning_of(fields: &Map<String, Value>, defaults: &ChatDefaults)
             }
         }
     }
-    // The off switches (721-733): reasoning.enabled, the top-level
-    // enable_thinking, the template's enable_thinking / thinking.
+    // The off switches (721-733): reasoning.enabled and the top-level
+    // enable_thinking. The template's own words (737-740) are read below:
+    // `thinking` is Qwen4's name for `enable_thinking` and wins over it, so
+    // `enable_thinking` counts only when `thinking` is absent.
     let is_false = |v: Option<&Value>| v.and_then(Value::as_bool) == Some(false);
+    let template_off = match template_kw.get("thinking") {
+        Some(thinking) => is_false(Some(thinking)),
+        None => is_false(template_kw.get("enable_thinking")),
+    };
     off = off
         || is_false(reasoning.and_then(|r| r.get("enabled")))
         || is_false(fields.get("enable_thinking"))
-        || is_false(template_kw.get("enable_thinking"))
-        || is_false(template_kw.get("thinking"));
+        || template_off;
     // 734-735: an off wins, so the server's default fills only a request that
     // is on and names no level of its own.
     if off {
@@ -1882,13 +1890,14 @@ pub(crate) fn reasoning_of(fields: &Map<String, Value>, defaults: &ChatDefaults)
     // budget at all (S345-373 return None, `explicit` false), not an opt-out, so
     // the filter drops it and the answer room stays.
     let budget = budget_tokens(fields)?.or(defaults.reasoning_budget_tokens.filter(|d| *d > 0));
-    // P0a's `ReasoningSpec` carries the effort word and the budget; a thinking
-    // switch off has no field of its own here, so it leaves the effort unset
-    // (the dialect/shaping layer, LA7, reads the switch - a follow-up names the
-    // gap).
+    // The switch itself: `thinking_on` (serve/service.py 1388) reads
+    // `kwargs.get("enable_thinking", True) is not False`, so an off names the
+    // field false and everything else leaves thinking on. The engine side
+    // still combines it with the dialect's own `none` level.
     Ok(ReasoningSpec {
         effort,
         budget_tokens: budget,
+        thinking: !off,
         raw: false,
     })
 }
@@ -2255,5 +2264,73 @@ mod tests {
             reasoning_spec(json!({"reasoning_budget_tokens": 0}), &zero_default).budget_tokens,
             Some(0)
         );
+    }
+
+    #[test]
+    fn each_off_switch_alone_turns_thinking_off() {
+        // frontend.py 726-740: every off switch alone - the top-level
+        // enable_thinking, reasoning.enabled, the template's enable_thinking /
+        // thinking, an effort that means off - turns thinking off (IR-6 r1).
+        for (what, body) in [
+            ("enable_thinking", json!({"enable_thinking": false})),
+            ("reasoning.enabled", json!({"reasoning": {"enabled": false}})),
+            (
+                "chat_template_kwargs.enable_thinking",
+                json!({"chat_template_kwargs": {"enable_thinking": false}}),
+            ),
+            (
+                "chat_template_kwargs.thinking",
+                json!({"chat_template_kwargs": {"thinking": false}}),
+            ),
+            ("reasoning_effort none", json!({"reasoning_effort": "none"})),
+        ] {
+            assert!(
+                !reasoning_spec(body, &ChatDefaults::default()).thinking,
+                "{what} must turn thinking off"
+            );
+        }
+    }
+
+    #[test]
+    fn a_request_naming_no_off_switch_leaves_thinking_on() {
+        // service.py 1388: `kwargs.get("enable_thinking", True) is not False` -
+        // no switch and an explicit true both leave thinking on (IR-6 r1).
+        assert!(reasoning_spec(json!({}), &ChatDefaults::default()).thinking);
+        assert!(reasoning_spec(json!({"enable_thinking": true}), &ChatDefaults::default()).thinking);
+    }
+
+    #[test]
+    fn the_templates_thinking_word_beats_its_enable_thinking() {
+        // frontend.py 736-740: chat_template_kwargs.thinking is Qwen4's own
+        // name for enable_thinking and wins over it, so `{"thinking": true,
+        // "enable_thinking": false}` stays on (IR-6 r1).
+        let got = reasoning_spec(
+            json!({"chat_template_kwargs": {"thinking": true, "enable_thinking": false}}),
+            &ChatDefaults::default(),
+        );
+        assert!(
+            got.thinking,
+            "the template's thinking true wins over its enable_thinking false"
+        );
+    }
+
+    #[test]
+    fn a_completions_request_leaves_thinking_off() {
+        // handler.py 1430: the completions route runs `run_raw` - the raw
+        // prompt continues with no template and no thinking, so the spec
+        // leaves thinking off (IR-6 r1).
+        let req = match completions_request(&obj(json!({"prompt": "hi"})), None, &ChatDefaults::default(), false) {
+            Ok(req) => req,
+            Err(e) => panic!("a valid completion must translate: {e}"),
+        };
+        assert!(req.reasoning.raw);
+        assert!(!req.reasoning.thinking, "a raw completion has no thinking");
+    }
+
+    #[test]
+    fn the_default_spec_leaves_thinking_on() {
+        // thinking defaults ON: a request that says nothing leaves the
+        // template's thinking as it is (IR-6 r1).
+        assert!(ReasoningSpec::default().thinking);
     }
 }
