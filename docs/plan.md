@@ -346,7 +346,7 @@ each reviewed by a model that did not write it: DeepSeek for seven areas, Qwen3.
 supervisor. Findings that survived a Claude skeptic check were fixed in their own PRs into phase1 and merged: #5
 (A3-1 HIGH, A2-2 MEDIUM), #6 (A1-1/A2-1 HIGH, one finding), #7 (A7-1 MEDIUM), #8 (A8-1, rated LOW and fixed anyway),
 #9 (PF-1 MEDIUM, from the mutants work). T2 (#3), LA7 (#10) and LA3 (#11) were merged the same day. Each PR was gated,
-and the combined merge passed fmt through doctest before it landed; the full gate on the phase1 tip is still to run.
+and the combined merge passed fmt through doctest before it landed; full gate (minus mutants) green on 4bf4209 (2026-12-08).
 Still blocking the merge into main:
 - the boot tests' G1 (the generic adapter fills its argv before it picks the child port, so no generic-adapter engine
   starts) and G2 (a start-up preload never ends, so its model can never be unloaded): each gets its own fix PR into
@@ -354,7 +354,7 @@ Still blocking the merge into main:
 - mutants task (a) is not complete: the m1 and m3 tests were never committed and the m2a/m2b branches are empty, so
   they are being recovered; m2c (parse.rs), m4 (server and router), mto (timeouts) and seckey (security.rs) each get
   a DeepSeek check and their own PR;
-- the full gate (minus mutants) on the phase1 tip;
+- the full gate re-run on the final phase1 tip once these land;
 - the user's go.
 
 Phase 2: P0a, P0b, P1, LA1, LA2, LA3, LA5, LA6, LA7, LB0-LB4, LC1 and LC3 are done. LC2 and LC4 are handed over and
