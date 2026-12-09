@@ -186,6 +186,7 @@ async fn a_request_carrying_every_field_answers_content_deltas_and_done_usage() 
         reasoning: flowtilla_engine::generate::ReasoningSpec {
             effort: Some("low".to_string()),
             budget_tokens: Some(512),
+            raw: false,
         },
     };
     let mut stream = be

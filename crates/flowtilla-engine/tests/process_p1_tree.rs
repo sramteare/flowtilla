@@ -107,6 +107,11 @@ fn descendants_in_walks_the_tree() {
 /// is in the pid tree - the stand-in for `vLLM`'s and `SGLang`'s forked
 /// VRAM-holding workers - and dies with the group when the stop ladder
 /// signals it.
+///
+/// `fork_sleep.sh` writes the grandchild's pid to a temp file and renames it
+/// into place, so the `exists()` wait below vouches for a whole file: a plain
+/// `> FILE` creates the file before the pid is in it, and the read under load
+/// could be empty.
 #[test]
 fn the_forked_grandchild_is_in_the_tree_and_dies_with_the_group() {
     let dir = scratch_dir("tree_fork");
