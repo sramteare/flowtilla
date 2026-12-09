@@ -1356,21 +1356,23 @@ fn sampling_of(fields: &Map<String, Value>) -> Result<Sampling, String> {
     // the speculative windows cannot follow, so anything above zero is refused.
     if let Some(m) = fields.get("mirostat") {
         if !m.is_null() {
-            let num = number(m).ok_or_else(|| mirostat_message(m))?;
+            let num = number(m).ok_or_else(mirostat_message)?;
             if num > 0.0 {
-                return Err(mirostat_message(m));
+                return Err(mirostat_message());
             }
         }
     }
     Ok(s)
 }
 
-fn mirostat_message(value: &Value) -> String {
-    format!(
-        "mirostat: not supported (its state spans the reply, which the speculative windows cannot \
-         follow); use top_k/top_p/min_p or the horde list filters, not {}",
-        py_repr(value)
-    )
+/// The `mirostat` refusal, byte for byte Python's (basalt @ 0db0a4faa,
+/// `serve/config.py` 585-587): `checked_sampling` raises this one text for
+/// every `mirostat` above zero, so it names no value and carries no
+/// ", not {value}" tail - the value is not part of the message on either side.
+fn mirostat_message() -> String {
+    "mirostat: not supported (its state spans the reply, which the speculative windows cannot \
+     follow); use top_k/top_p/min_p or the horde list filters"
+        .to_string()
 }
 
 /// A named float sampling field: `_num` and the key's range, or the 400.
@@ -1413,11 +1415,16 @@ fn whole_field(
     Ok(Some(whole))
 }
 
-/// Python's `_num` (`serve/config.py` 511-516): an int or a finite float, no
-/// bool.
+/// Python's `_num` (basalt @ 0db0a4faa, `serve/config.py` 511-516): an int or a
+/// finite float, no bool. Python's ints are unbounded, so a JSON integer past
+/// `i64::MAX` is a number here too - `serde_json` holds it as a `u64`, which is
+/// neither `is_i64` nor `is_f64`, so the `u64` arm is what lets
+/// `18446744073709551615` through where Python's `_num` lets it through. It
+/// arrives as the `f64` it rounds to, the number Python's `float(v)`
+/// converters read of the same int.
 fn number(value: &Value) -> Option<f64> {
     match value {
-        Value::Number(n) if n.is_i64() || n.is_f64() => {
+        Value::Number(n) if n.is_i64() || n.is_u64() || n.is_f64() => {
             let num = n.as_f64()?;
             if num.is_finite() {
                 Some(num)
@@ -1429,13 +1436,22 @@ fn number(value: &Value) -> Option<f64> {
     }
 }
 
-/// Python's `_whole` (`serve/config.py` 519-524): `_num` and a whole value. A
-/// whole float (`256.0`) is the integer it is; the conversion goes through the
-/// decimal text so no `f64 as i64` cast (and its lint) is needed.
+/// Python's `_whole` (basalt @ 0db0a4faa, `serve/config.py` 519-524): `_num`
+/// and a whole value. A whole float (`256.0`) is the integer it is; the
+/// conversion goes through the decimal text so no `f64 as i64` cast (and its
+/// lint) is needed.
+///
+/// Python's ints are unbounded and `_whole` takes any of them, so a JSON
+/// integer past `i64::MAX` is whole here too. It rides as the largest `i64` the
+/// field can carry - [`max_new_of`]'s `u64` arm, because [`Sampling::seed`] is
+/// an `i64` - and each key's own range still judges it: `penalty_last_n`'s
+/// `0..4096` refuses it, while `seed`'s Python range `-2**63 <= v < 2**64`
+/// allows `2**64 - 1` and so lets it through.
 fn whole(value: &Value) -> Option<i64> {
     match value {
         Value::Number(n) => n
             .as_i64()
+            .or_else(|| n.as_u64().map(|big| i64::try_from(big).unwrap_or(i64::MAX)))
             .or_else(|| n.as_f64().and_then(|num| num.to_string().parse::<i64>().ok())),
         Value::Null | Value::Bool(_) | Value::String(_) | Value::Array(_) | Value::Object(_) => None,
     }
@@ -1493,9 +1509,26 @@ fn with_defaults(request: &Sampling, defaults: &Sampling) -> Sampling {
     out
 }
 
+/// A `logit_bias` key as a token id: Python's `re.fullmatch(r"[0-9]+", str(key))`
+/// and `int(key)` (basalt @ 0db0a4faa, `serve/api/logit_bias.py` 20-22), so the
+/// key is its digits and nothing else - leading zeros are zeros and `"007"` is
+/// token 7, as `int("007")` is. `None` is the refusal: an empty key, a sign
+/// (`"+7"`, `"-1"`), a space, a non-digit (`"7a"`, `"1.5"`, `"0x7"`), a digit
+/// outside ASCII (Python's `[0-9]` is ASCII only) and a run of digits too long
+/// for the id type.
+fn token_id_of(key: &str) -> Option<u64> {
+    if key.is_empty() || !key.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    // Digits only, so the parse sees no sign and no separator; a run past `u64`
+    // fails here and stays the refusal above.
+    key.parse::<u64>().ok()
+}
+
 /// The request's `logit_bias` (`serve/api/logit_bias.py` 11-40 `normalize`,
 /// without the engine's vocabulary): {token id: bias}, each bias -100..100 and
-/// each id a non-negative whole number.
+/// each id a non-negative whole number - a run of ASCII digits, its leading
+/// zeros included ([`token_id_of`]).
 ///
 /// # Errors
 ///
@@ -1517,14 +1550,11 @@ fn logit_bias_of(fields: &Map<String, Value>) -> Result<Vec<(u32, f64)>, String>
     let mut seen: std::collections::BTreeSet<u64> = std::collections::BTreeSet::new();
     for (key, bias) in map {
         // The id: a non-negative whole number (a JSON object key is a string).
-        let token: u64 = match key.parse::<u64>() {
-            Ok(token) if token.to_string() == *key => token,
-            _ => {
-                return Err(format!(
-                    "logit_bias: {} is not a token id (a non-negative whole number)",
-                    py_repr(&Value::String(key.clone()))
-                ))
-            }
+        let Some(token) = token_id_of(key) else {
+            return Err(format!(
+                "logit_bias: {} is not a token id (a non-negative whole number)",
+                py_repr(&Value::String(key.clone()))
+            ));
         };
         // Python's bound (`serve/api/logit_bias.py` 23): an id above 2**31 - 1
         // is outside the model's vocabulary; the conversion cannot fail after it.
