@@ -624,29 +624,50 @@ fn a_working_directory_that_is_a_file_says_it_is_not_a_directory() {
 }
 
 /// A leader killed from outside must take with it the worker it forked
-/// after the last tree read (the LB4 VRAM leak): the child `sh` forks a
-/// `sleep` and the test kills the leader before any poll has read the tree,
-/// so the worker is in no snapshot and the reparenting at the leader's exit
-/// makes it unreadable; only the group KILL `reap` fires while the zombie
-/// still pins the pgid reaches it.
+/// after the last tree read (the LB4 VRAM leak): the child `sh` reads one
+/// line from its piped stdin before forking the `sleep`, and the test writes
+/// that line only after `spawn` returned - so the fork lands strictly after
+/// the seed read `spawn` takes at the fork (ungated, the child forked before
+/// that read under load and the precondition below was a coin flip). The
+/// test then kills the leader before any poll has read the tree, so the
+/// worker is in no snapshot and the reparenting at the leader's exit makes
+/// it unreadable; only the group KILL `reap` fires while the zombie still
+/// pins the pgid reaches it. The pid reaches the file by a rename, so the
+/// file never exists half-written and the exists wait alone is sound.
 #[test]
 fn a_leader_killed_from_outside_takes_its_unrecorded_worker_with_it() {
+    use flowtilla_engine::process::spawn::Stdin;
+    use std::io::Write as _;
+
     let dir = scratch_dir("reap_group_kill");
     let member_file = dir.join("member.pid");
-    let req = SpawnRequest::new(
+    let mut req = SpawnRequest::new(
         vec![
             "sh".to_string(),
             "-c".to_string(),
-            format!("sleep 300 & echo $! > {}; wait", member_file.display()),
+            // The pid lands through a `mv`: rename is atomic, so `FILE`
+            // appears whole or not at all, never truncated-but-there.
+            format!(
+                "read _go; sleep 300 & echo $! > {file}.tmp && mv {file}.tmp {file}; wait",
+                file = member_file.display()
+            ),
         ],
         dir.join("logs"),
         "replica-0",
     );
+    req.stdin = Stdin::Piped;
     let mut child = spawn(&req).expect("the forking child spawns");
     let pid = child.pid();
 
+    // `spawn` has taken its seed tree read by now, so release the fork: the
+    // member can only enter the tree after the seed. A short write to a
+    // fresh pipe does not block.
+    let stdin = child.stdin_mut().expect("the child's stdin is piped");
+    stdin.write_all(b"go\n").expect("three bytes do not fill a fresh pipe");
+    stdin.flush().expect("the flush flushes");
+
     // No poll and no refresh in between: the member records itself while the
-    // snapshot is still only the (empty) seed `spawn` took at the fork.
+    // snapshot is still only the seed `spawn` took before the fork.
     assert!(
         wait_until(|| member_file.exists(), Duration::from_secs(10)),
         "the member records its pid"
