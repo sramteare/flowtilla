@@ -5,6 +5,7 @@
 
 pub mod conv;
 mod conv_read;
+mod drop;
 pub mod facts;
 pub mod folders;
 pub mod life;

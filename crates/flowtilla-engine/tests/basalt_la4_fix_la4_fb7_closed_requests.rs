@@ -7,10 +7,11 @@
 //!
 //! The solo stub answers one token and then goes silent (no `DONE`), so a live core
 //! waits on its stream-stall bound (engine silence disabled: only the bound can end
-//! it). Dropping the backend does not bring the child down (the owner thread sees
-//! `Disconnected` on its door only when every `Sender<Command>` is gone, and the task
-//! keeps one in its own door), so with every `SessionHandle` dropped the request
-//! channel closes while the control stream stays open. A task that then stops polling
+//! it). Since fix run fa4 a dropped backend ENDS its child, so the request channel is
+//! closed with the backend alive instead: `attach_session` swaps the backend's watch
+//! over to a DECOY task's handle (another channel), and dropping the returned handle
+//! removes the last sender of the live task's channel - the request channel closes
+//! while the engine and its control stream stay open. A task that then stops polling
 //! the closed channel keeps the stall bound armed and the live stream ends `TimedOut`;
 //! a task that busy-loops on the closed channel never reaches its clock branch, so the
 //! bound never fires and the stream just hangs (caught by a bounded read, not a hang).
@@ -115,14 +116,48 @@ impl Drop for KillGuard {
 }
 
 struct Engine {
-    backend: Option<BasaltBackend>,
+    backend: BasaltBackend,
     handle: Option<SessionHandle>,
+    /// The decoy task's handle, swapped into the backend's watch by
+    /// [`close_request_channel`](Self::close_request_channel).
+    decoy: Option<SessionHandle>,
     dir: PathBuf,
     _guard: KillGuard,
+    /// Ends the decoy child a pre-fa4 build leaves running (fa4's `Drop` stops it).
+    _decoy_guard: KillGuard,
+}
+
+/// A `SessionHandle` of ANOTHER engine's session task. [`attach_session`] moves it into
+/// the live backend's watch, so the live task's request channel loses its last watch
+/// sender when the test drops its own handle - the channel closes while the live backend
+/// (and its engine) stays alive, which since fa4 a dropped backend no longer allows.
+/// The decoy engine is ended at once (its own `Drop`, guarded below); its handle and
+/// channel outlive it.
+///
+/// [`attach_session`]: BasaltBackend::attach_session
+async fn decoy_handle(name: &str) -> (SessionHandle, KillGuard) {
+    let dir = scratch(&format!("{name}-decoy"));
+    let (backend, inbox) = BasaltBackend::new(stub_bin(), dir.clone(), "decoy", None, options(&dir));
+    let (tx, seen) = std::sync::mpsc::channel::<Spawned>();
+    let report: SpawnReport = Box::new(move |spawned| {
+        let _ = tx.send(spawned);
+    });
+    let spec = LaunchSpec::new("D", "/packs/D.basalt");
+    let ready = bounded!(backend.start(&spec, Generation(1), report)).expect("the decoy stub reaches READY");
+    let spawned = seen.try_recv().expect("on_spawn ran before start returned");
+    let guard = KillGuard::new(spawned.pids[0]);
+    let lines: Lines = inbox.try_recv().expect("the decoy Lines were handed out");
+    let handle = backend
+        .spawn_session_with(lines, &ready, REPLICA, sinks(), silence_bounds())
+        .expect("the decoy task attaches to its running process");
+    drop(backend);
+    (handle, guard)
 }
 
 impl Engine {
-    /// A solo `--one-token` engine with a live session task under the stall-only bounds.
+    /// A solo `--one-token` engine with a live session task under the stall-only
+    /// bounds, plus the decoy handle the watch is swapped to when the request channel
+    /// must close.
     async fn start(name: &str) -> Self {
         let dir = scratch(name);
         let log = dir.join("stdin.log");
@@ -144,17 +179,19 @@ impl Engine {
         let handle = backend
             .spawn_session_with(lines, &ready, REPLICA, sinks(), silence_bounds())
             .expect("the task attaches to the running process");
+        let (decoy, decoy_guard) = decoy_handle(name).await;
         Self {
-            backend: Some(backend),
+            backend,
             handle: Some(handle),
+            decoy: Some(decoy),
             dir,
             _guard: guard,
+            _decoy_guard: decoy_guard,
         }
     }
 
     async fn generate(&self, prompt: &str, cap: u32) -> GenStream {
-        let backend = self.backend.as_ref().expect("the backend is still live");
-        bounded!(backend.generate(
+        bounded!(self.backend.generate(
             Lease {
                 replica: REPLICA,
                 generation: 1,
@@ -167,13 +204,14 @@ impl Engine {
         .expect("a lease of the running generation is taken")
     }
 
-    /// Drop every `SessionHandle` (the returned one and the backend's watch), closing the
-    /// request channel. The owner thread keeps its own door sender (the task holds one
-    /// too), so the child and its control stream stay open - only the request channel
-    /// closes. The live core must keep being served.
+    /// Close the request channel while the engine, its control stream and its task stay
+    /// alive: the watch is swapped to the decoy task's handle (another channel) and the
+    /// returned handle is dropped, so every sender of the live task's request channel
+    /// is gone. The live core must keep being served.
     fn close_request_channel(&mut self) {
+        let decoy = self.decoy.take().expect("the decoy handle is still held");
+        self.backend.attach_session(decoy);
         drop(self.handle.take());
-        drop(self.backend.take());
     }
 }
 
