@@ -39,6 +39,13 @@ impl<T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'_, T, P> {
     /// None on this path: like [`Shaper::on_token`], `end_pass` reads no
     /// fallible source; the `Result` keeps the seam uniform ([`ShaperError`]).
     pub fn end_pass(&mut self, drained: bool, cancelled: bool) -> Result<(Vec<Event>, Next), ShaperError> {
+        let (events, next) = self.end_pass_inner(drained, cancelled);
+        self.tally.note(&events); // openai.py 131-144: the extras' events are counted too
+        Ok((events, next))
+    }
+
+    /// The pass-end block of S2145-2275 (`end_pass` notes its events).
+    fn end_pass_inner(&mut self, drained: bool, cancelled: bool) -> (Vec<Event>, Next) {
         // S2094-2095: Python's `drained = True` sits in the token loop's
         // `else:` - any `break` leaves it False, and the driver's stream-end
         // flag cannot make the broken pass drained again.
@@ -52,7 +59,7 @@ impl<T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'_, T, P> {
         // S2156-2157: nothing to close and no cancel - the reply ends with the
         // finish it has (S2274-2275 relabels a cancelled reply).
         if !(wrap || opens || ended || resumed || self.reply.quote.quoted) || cancelled {
-            return Ok((Vec::new(), self.done_after_pass(cancelled, false)));
+            return (Vec::new(), self.done_after_pass(cancelled, false));
         }
         // S2160: a forced call rides on the close of the thinking.
         let forced_here = self.reply.force.as_deref().is_some_and(|f| !f.is_empty()) && (ended || wrap);
@@ -103,9 +110,9 @@ impl<T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'_, T, P> {
         let (extra, close_n) = match outcome {
             CloseOutcome::Write { extra, close_n, .. } => (extra, close_n),
             // S2172-2174 / S2206-2208: no room to answer - "stop".
-            CloseOutcome::Stop => return Ok((Vec::new(), self.done_after_pass(cancelled, true))),
+            CloseOutcome::Stop => return (Vec::new(), self.done_after_pass(cancelled, true)),
             // S2191-2192 / S2221-2222: no room to answer - "length" stays.
-            CloseOutcome::Length => return Ok((Vec::new(), self.done_after_pass(cancelled, false))),
+            CloseOutcome::Length => return (Vec::new(), self.done_after_pass(cancelled, false)),
         };
         let events = self.feed_extras(&extra);
         // S2241-2249: the forced close opened the answer block, but the model
@@ -120,12 +127,12 @@ impl<T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'_, T, P> {
         // S2254-2256: a stop hit in the extras ends the reply - and the
         // driver still yields the extras' events.
         if self.stops.as_ref().is_some_and(|s| s.hit().is_some()) {
-            return Ok((events, self.done_after_pass(cancelled, true)));
+            return (events, self.done_after_pass(cancelled, true));
         }
         self.extend_prompt(&extra, close_n, resumed, opens, forced_here);
         // S2273: one continuation per marker, not one per pass.
         self.reply.quote.quoted = false;
-        Ok((events, Next::Continue { extra_ids: extra }))
+        (events, Next::Continue { extra_ids: extra })
     }
 
     /// S2145-2155: what a drained pass leaves - `resumed` and, for the soft
