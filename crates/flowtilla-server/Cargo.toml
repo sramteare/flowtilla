@@ -14,13 +14,25 @@ path = "src/main.rs"
 
 [dependencies]
 flowtilla-config = { path = "../flowtilla-config" }
-flowtilla-hw = { path = "../flowtilla-hw" }
+# Task LC5 (plan §12 item 5): the binary reads the cards through NVML at
+# start-up (`Nvml::new`), falling back to `ProcFs` alone when there is no
+# driver.
+flowtilla-hw = { path = "../flowtilla-hw", features = ["nvml"] }
 flowtilla-engine = { path = "../flowtilla-engine" }
 flowtilla-models = { path = "../flowtilla-models" }
 flowtilla-router = { path = "../flowtilla-router" }
 flowtilla-api = { path = "../flowtilla-api" }
 axum = "0.8"
-tokio = { version = "1", features = ["rt", "net", "time", "sync"] }
+# Task LC5: `rt-multi-thread` for the binary's runtime, `signal` for the
+# SIGINT/SIGTERM shutdown (`tokio::signal::unix`).
+tokio = { version = "1", features = [
+  "rt",
+  "rt-multi-thread",
+  "net",
+  "time",
+  "sync",
+  "signal",
+] }
 serde_json = "1"
 # Task LC5 (plan §12 item 5): `startup.rs`'s `KillTree` ends a process with
 # SIGKILL through `flowtilla_engine::process::signal`'s safe rustix wrappers
