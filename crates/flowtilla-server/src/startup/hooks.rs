@@ -27,12 +27,14 @@ use rustix::process::Signal;
 /// SIGKILL. The hook therefore opens the pidfd FIRST
 /// ([`flowtilla_engine::process::signal::open_target`]), and only then walks
 /// the pid's parent chain up to this process through `/proc`
-/// ([`is_descendant`]): a descriptor holds a reference to the process, and the
-/// kernel hands the number out again only once the last reference is gone, so
-/// the chain and the SIGKILL name the very process the descriptor names - or
-/// no process at all, which reads ESRCH and `Ok`. A pid that is gone, recycled
-/// under another tree, or reparented away answers `false` and gets one
-/// `tracing::warn!` and no signal at all.
+/// ([`is_descendant`]). The descriptor pins the PROCESS, not the number: the
+/// number can be handed out again once the process is reaped, descriptor
+/// still open. What keeps a stranger out is the pin itself: a SIGKILL through
+/// the descriptor can only ever reach the pinned process - reaped already, it
+/// reads ESRCH and `Ok` - never whoever holds the number now, and the `/proc`
+/// chain refuses a number that no longer names a live descendant of ours. A
+/// pid that is gone, recycled under another tree, or reparented away answers
+/// `false` and gets one `tracing::warn!` and no signal at all.
 ///
 /// What the descriptor does NOT pin is the GROUP, which is why the group kill
 /// still goes by number: a process group has no pidfd. The known LOW of this
@@ -51,10 +53,12 @@ pub struct KillTree;
 
 impl KillHook for KillTree {
     fn kill(&self, pid: u32) {
-        // The pidfd before the check: from here on the number cannot be
-        // recycled, so the `is_descendant` answer below is about the process
-        // this descriptor names and not about a number the kernel may already
-        // have handed to somebody else. `Ok(None)` is the engine's own refusal
+        // The pidfd before the check: from here on the process the number
+        // named at the open is pinned, so the `to_pidfd` kill below can only
+        // reach that process - never a stranger the number moves to once the
+        // process is reaped, which the descriptor answers with ESRCH - and the
+        // `is_descendant` answer is taken now, while the number still stands
+        // for it. `Ok(None)` is the engine's own refusal
         // (`0` - which `pidfd_open` reads as THIS process - `1`, this process'
         // pid or process group, an id that fits no `i32`): nothing was opened
         // and nothing is signalled.
