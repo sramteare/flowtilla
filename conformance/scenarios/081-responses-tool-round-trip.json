@@ -1,0 +1,20 @@
+{
+  "name": "081-responses-tool-round-trip",
+  "server_args": ["--script", "Done.</think>\n\nSunny and 21C in Paris."],
+  "steps": [
+    {
+      "method": "POST",
+      "path": "/v1/responses",
+      "headers": {"content-type": "application/json"},
+      "body": {
+        "model": "basalt",
+        "input": [
+          {"role": "user", "content": [{"type": "input_text", "text": "weather?"}]},
+          {"type": "function_call", "call_id": "call_0123456789abcdef0123456789", "name": "get_weather", "arguments": "{\"city\": \"Paris\"}"},
+          {"type": "function_call_output", "call_id": "call_0123456789abcdef0123456789", "output": "Sunny and 21C."}
+        ],
+        "tools": [{"type": "function", "name": "get_weather", "description": "weather in a city", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}]
+      }
+    }
+  ]
+}

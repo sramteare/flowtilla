@@ -781,6 +781,26 @@ owner = "LD7"
 why = "Responses Python mock goldens"
 
 [[own]]
+glob = "conformance/scenarios/07*-*.json"
+owner = "LD7"
+why = "Anthropic messages conformance scenarios (continued from 05x)"
+
+[[own]]
+glob = "conformance/scenarios/08*-*.json"
+owner = "LD7"
+why = "Responses conformance scenarios (continued from 06x)"
+
+[[own]]
+glob = "conformance/golden/python/07*"
+owner = "LD7"
+why = "Anthropic messages Python mock goldens (continued from 05x)"
+
+[[own]]
+glob = "conformance/golden/python/08*"
+owner = "LD7"
+why = "Responses Python mock goldens (continued from 06x)"
+
+[[own]]
 glob = "crates/flowtilla-api/src/anthropic/mod.rs"
 owner = "LD1"
 why = "Anthropic module root"
@@ -909,6 +929,21 @@ why = "sanitized live Anthropic request shapes"
 glob = "crates/flowtilla-api/tests/data/responses/live/**"
 owner = "LD8"
 why = "sanitized live Responses request shapes"
+
+[[own]]
+glob = "crates/flowtilla-api/tests/anthropic_ld8_live.rs"
+owner = "LD8"
+why = "the captured Anthropic shapes translate as the Python does"
+
+[[own]]
+glob = "crates/flowtilla-api/tests/responses_ld8_live.rs"
+owner = "LD8"
+why = "the captured Responses shapes translate as the Python does"
+
+[[own]]
+glob = "tools/ld8_fixtures.py"
+owner = "LD8"
+why = "generator: the real Python translation of each captured shape"
 
 [[own]]
 glob = "crates/flowtilla-api/tests/live_shapes_ld8*.rs"

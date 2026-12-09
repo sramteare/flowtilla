@@ -1,0 +1,7313 @@
+{
+ "files": {
+  "anthropic-claude-code": {
+   "name": "anthropic-claude-code",
+   "req": {
+    "model": "model0",
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "s1"
+       },
+       {
+        "type": "text",
+        "text": "s2"
+       },
+       {
+        "type": "text",
+        "text": "s3"
+       },
+       {
+        "type": "text",
+        "text": "s4"
+       }
+      ]
+     },
+     {
+      "role": "system",
+      "content": [
+       {
+        "type": "text",
+        "text": "s5",
+        "cache_control": {
+         "type": "ephemeral",
+         "ttl": "s6"
+        }
+       }
+      ],
+      "output_config": {
+       "effort": "medium"
+      }
+     }
+    ],
+    "system": [
+     {
+      "type": "text",
+      "text": "s7"
+     },
+     {
+      "type": "text",
+      "text": "s8",
+      "cache_control": {
+       "type": "ephemeral",
+       "ttl": "s6"
+      }
+     },
+     {
+      "type": "text",
+      "text": "s9",
+      "cache_control": {
+       "type": "ephemeral",
+       "ttl": "s6"
+      }
+     }
+    ],
+    "tools": [
+     {
+      "name": "name10",
+      "description": "s11",
+      "input_schema": {
+       "$schema": "s12",
+       "type": "object",
+       "properties": {
+        "k13": {
+         "description": "s14",
+         "type": "string"
+        },
+        "k15": {
+         "description": "s16",
+         "type": "string"
+        },
+        "k17": {
+         "description": "s18",
+         "type": "string"
+        },
+        "k19": {
+         "description": "s20",
+         "type": "string",
+         "enum": [
+          "s21",
+          "s22",
+          "s23",
+          "s24"
+         ]
+        },
+        "k25": {
+         "description": "s26",
+         "type": "string",
+         "enum": [
+          "s27",
+          "s28",
+          "s29",
+          "s30",
+          "s31"
+         ]
+        },
+        "k32": {
+         "description": "s33",
+         "type": "boolean"
+        },
+        "k34": {
+         "description": "s35",
+         "type": "string",
+         "enum": [
+          "s36",
+          "s37"
+         ]
+        }
+       },
+       "required": [
+        "k13",
+        "k15"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "name38",
+      "description": "s39",
+      "input_schema": {
+       "$schema": "s12",
+       "type": "object",
+       "properties": {
+        "k40": {
+         "description": "s41",
+         "type": "string"
+        },
+        "k42": {
+         "description": "s43",
+         "type": "number"
+        },
+        "k13": {
+         "description": "s44",
+         "type": "string"
+        },
+        "k32": {
+         "description": "s45",
+         "type": "boolean"
+        },
+        "k46": {
+         "description": "s47",
+         "type": "boolean"
+        }
+       },
+       "required": [
+        "k40"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "name48",
+      "description": "s49",
+      "input_schema": {
+       "$schema": "s12",
+       "type": "object",
+       "properties": {
+        "k50": {
+         "description": "s51",
+         "type": "string"
+        },
+        "k52": {
+         "description": "s53",
+         "type": "string"
+        },
+        "k54": {
+         "description": "s55",
+         "type": "string"
+        },
+        "k56": {
+         "description": "s57",
+         "default": false,
+         "type": "boolean"
+        }
+       },
+       "required": [
+        "k50",
+        "k52",
+        "k54"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "name58",
+      "description": "s59",
+      "input_schema": {
+       "$schema": "s12",
+       "type": "object",
+       "properties": {
+        "k60": {
+         "description": "s61",
+         "type": "string",
+         "maxLength": 256
+        },
+        "k62": {
+         "description": "s61",
+         "type": "string",
+         "maxLength": 256
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "name63",
+      "description": "s64",
+      "input_schema": {
+       "$schema": "s12",
+       "type": "object",
+       "properties": {
+        "k50": {
+         "description": "s65",
+         "type": "string"
+        },
+        "k66": {
+         "description": "s67",
+         "type": "integer",
+         "minimum": 0,
+         "maximum": 9007199254740991
+        },
+        "k68": {
+         "description": "s69",
+         "type": "integer",
+         "exclusiveMinimum": 0,
+         "maximum": 9007199254740991
+        },
+        "k70": {
+         "description": "s71",
+         "type": "string"
+        },
+        "k72": {
+         "description": "s73",
+         "type": "boolean"
+        }
+       },
+       "required": [
+        "k50"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "name74",
+      "description": "s75",
+      "input_schema": {
+       "$schema": "s12",
+       "type": "object",
+       "properties": {
+        "k76": {
+         "description": "s77",
+         "type": "string",
+         "enum": [
+          "s27",
+          "s28",
+          "s29",
+          "s30",
+          "s31"
+         ]
+        },
+        "k78": {
+         "description": "s79",
+         "maxItems": 32,
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "k80": {
+            "description": "s81",
+            "type": "string"
+           },
+           "k82": {
+            "description": "s83",
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+           },
+           "k84": {
+            "description": "s85",
+            "type": "string"
+           },
+           "k86": {
+            "description": "s87",
+            "type": "string",
+            "maxLength": 60
+           },
+           "k88": {
+            "description": "s89",
+            "type": "string"
+           },
+           "k90": {
+            "description": "s91",
+            "type": "string",
+            "maxLength": 40
+           },
+           "k92": {
+            "description": "s93",
+            "type": "string",
+            "enum": [
+             "s94",
+             "s95"
+            ]
+           },
+           "k96": {
+            "description": "s97",
+            "type": "string",
+            "enum": [
+             "s98",
+             "s99",
+             "s100"
+            ]
+           }
+          },
+          "required": [
+           "k80",
+           "k84",
+           "k88"
+          ],
+          "additionalProperties": false
+         }
+        }
+       },
+       "required": [
+        "k78"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "name101",
+      "description": "s102",
+      "input_schema": {
+       "$schema": "s12",
+       "type": "object",
+       "properties": {
+        "k103": {
+         "description": "s104",
+         "type": "number"
+        },
+        "k105": {
+         "description": "s106",
+         "type": "string"
+        },
+        "k15": {
+         "description": "s107",
+         "type": "string"
+        },
+        "k108": {
+         "description": "s109",
+         "type": "boolean"
+        },
+        "k110": {
+         "description": "s111",
+         "type": "boolean"
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "name112",
+      "description": "s113",
+      "input_schema": {
+       "$schema": "s12",
+       "type": "object",
+       "properties": {
+        "k114": {
+         "description": "s115",
+         "type": "string"
+        },
+        "k116": {
+         "description": "s117",
+         "type": "string"
+        }
+       },
+       "required": [
+        "k114"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "name118",
+      "description": "s119",
+      "input_schema": {
+       "$schema": "s12",
+       "type": "object",
+       "properties": {
+        "k120": {
+         "description": "s121",
+         "type": "string"
+        },
+        "k122": {
+         "description": "s123",
+         "default": 5,
+         "type": "number"
+        }
+       },
+       "required": [
+        "k120",
+        "k122"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "name124",
+      "description": "s125",
+      "input_schema": {
+       "$schema": "s12",
+       "type": "object",
+       "properties": {
+        "k126": {
+         "description": "s127",
+         "type": "string",
+         "maxLength": 524288
+        },
+        "k128": {
+         "description": "s129",
+         "type": "string"
+        },
+        "k13": {
+         "description": "s130",
+         "type": "string"
+        },
+        "k131": {
+         "description": "s132",
+         "type": "string"
+        },
+        "k116": {
+         "description": "s133"
+        },
+        "k134": {
+         "description": "s135",
+         "type": "string"
+        },
+        "k136": {
+         "description": "s137",
+         "type": "string",
+         "pattern": "s138"
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "name139",
+      "description": "s140",
+      "input_schema": {
+       "type": "object",
+       "properties": {}
+      },
+      "defer_loading": true
+     },
+     {
+      "name": "name141",
+      "description": "s142",
+      "input_schema": {
+       "$schema": "s12",
+       "type": "object",
+       "properties": {
+        "k50": {
+         "description": "s143",
+         "type": "string"
+        },
+        "k144": {
+         "description": "s145",
+         "type": "string"
+        }
+       },
+       "required": [
+        "k50",
+        "k144"
+       ],
+       "additionalProperties": false
+      }
+     }
+    ],
+    "metadata": {
+     "k146": "id147"
+    },
+    "max_tokens": 128000,
+    "thinking": {
+     "type": "adaptive",
+     "display": "s148"
+    },
+    "context_management": {
+     "edits": [
+      {
+       "type": "clear_thinking_20251015",
+       "keep": "s149"
+      }
+     ]
+    },
+    "output_config": {
+     "effort": "medium"
+    },
+    "stream": true
+   },
+   "grammar_on": true,
+   "default_effort": null,
+   "on": {
+    "messages": [
+     {
+      "role": "system",
+      "content": [
+       {
+        "type": "text",
+        "text": "s7s8s9"
+       }
+      ],
+      "tool_calls": [],
+      "tool_call_id": null
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "s1s2s3s4"
+       }
+      ],
+      "tool_calls": [],
+      "tool_call_id": null
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "s5"
+       }
+      ],
+      "tool_calls": [],
+      "tool_call_id": null
+     }
+    ],
+    "tools": [
+     {
+      "name": "name10",
+      "description": "s11",
+      "parameters": {
+       "$schema": "s12",
+       "type": "object",
+       "properties": {
+        "k13": {
+         "description": "s14",
+         "type": "string"
+        },
+        "k15": {
+         "description": "s16",
+         "type": "string"
+        },
+        "k17": {
+         "description": "s18",
+         "type": "string"
+        },
+        "k19": {
+         "description": "s20",
+         "type": "string",
+         "enum": [
+          "s21",
+          "s22",
+          "s23",
+          "s24"
+         ]
+        },
+        "k25": {
+         "description": "s26",
+         "type": "string",
+         "enum": [
+          "s27",
+          "s28",
+          "s29",
+          "s30",
+          "s31"
+         ]
+        },
+        "k32": {
+         "description": "s33",
+         "type": "boolean"
+        },
+        "k34": {
+         "description": "s35",
+         "type": "string",
+         "enum": [
+          "s36",
+          "s37"
+         ]
+        }
+       },
+       "required": [
+        "k13",
+        "k15"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "name38",
+      "description": "s39",
+      "parameters": {
+       "$schema": "s12",
+       "type": "object",
+       "properties": {
+        "k40": {
+         "description": "s41",
+         "type": "string"
+        },
+        "k42": {
+         "description": "s43",
+         "type": "number"
+        },
+        "k13": {
+         "description": "s44",
+         "type": "string"
+        },
+        "k32": {
+         "description": "s45",
+         "type": "boolean"
+        },
+        "k46": {
+         "description": "s47",
+         "type": "boolean"
+        }
+       },
+       "required": [
+        "k40"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "name48",
+      "description": "s49",
+      "parameters": {
+       "$schema": "s12",
+       "type": "object",
+       "properties": {
+        "k50": {
+         "description": "s51",
+         "type": "string"
+        },
+        "k52": {
+         "description": "s53",
+         "type": "string"
+        },
+        "k54": {
+         "description": "s55",
+         "type": "string"
+        },
+        "k56": {
+         "description": "s57",
+         "default": false,
+         "type": "boolean"
+        }
+       },
+       "required": [
+        "k50",
+        "k52",
+        "k54"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "name58",
+      "description": "s59",
+      "parameters": {
+       "$schema": "s12",
+       "type": "object",
+       "properties": {
+        "k60": {
+         "description": "s61",
+         "type": "string",
+         "maxLength": 256
+        },
+        "k62": {
+         "description": "s61",
+         "type": "string",
+         "maxLength": 256
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "name63",
+      "description": "s64",
+      "parameters": {
+       "$schema": "s12",
+       "type": "object",
+       "properties": {
+        "k50": {
+         "description": "s65",
+         "type": "string"
+        },
+        "k66": {
+         "description": "s67",
+         "type": "integer",
+         "minimum": 0,
+         "maximum": 9007199254740991
+        },
+        "k68": {
+         "description": "s69",
+         "type": "integer",
+         "exclusiveMinimum": 0,
+         "maximum": 9007199254740991
+        },
+        "k70": {
+         "description": "s71",
+         "type": "string"
+        },
+        "k72": {
+         "description": "s73",
+         "type": "boolean"
+        }
+       },
+       "required": [
+        "k50"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "name74",
+      "description": "s75",
+      "parameters": {
+       "$schema": "s12",
+       "type": "object",
+       "properties": {
+        "k76": {
+         "description": "s77",
+         "type": "string",
+         "enum": [
+          "s27",
+          "s28",
+          "s29",
+          "s30",
+          "s31"
+         ]
+        },
+        "k78": {
+         "description": "s79",
+         "maxItems": 32,
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "k80": {
+            "description": "s81",
+            "type": "string"
+           },
+           "k82": {
+            "description": "s83",
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+           },
+           "k84": {
+            "description": "s85",
+            "type": "string"
+           },
+           "k86": {
+            "description": "s87",
+            "type": "string",
+            "maxLength": 60
+           },
+           "k88": {
+            "description": "s89",
+            "type": "string"
+           },
+           "k90": {
+            "description": "s91",
+            "type": "string",
+            "maxLength": 40
+           },
+           "k92": {
+            "description": "s93",
+            "type": "string",
+            "enum": [
+             "s94",
+             "s95"
+            ]
+           },
+           "k96": {
+            "description": "s97",
+            "type": "string",
+            "enum": [
+             "s98",
+             "s99",
+             "s100"
+            ]
+           }
+          },
+          "required": [
+           "k80",
+           "k84",
+           "k88"
+          ],
+          "additionalProperties": false
+         }
+        }
+       },
+       "required": [
+        "k78"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "name101",
+      "description": "s102",
+      "parameters": {
+       "$schema": "s12",
+       "type": "object",
+       "properties": {
+        "k103": {
+         "description": "s104",
+         "type": "number"
+        },
+        "k105": {
+         "description": "s106",
+         "type": "string"
+        },
+        "k15": {
+         "description": "s107",
+         "type": "string"
+        },
+        "k108": {
+         "description": "s109",
+         "type": "boolean"
+        },
+        "k110": {
+         "description": "s111",
+         "type": "boolean"
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "name112",
+      "description": "s113",
+      "parameters": {
+       "$schema": "s12",
+       "type": "object",
+       "properties": {
+        "k114": {
+         "description": "s115",
+         "type": "string"
+        },
+        "k116": {
+         "description": "s117",
+         "type": "string"
+        }
+       },
+       "required": [
+        "k114"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "name118",
+      "description": "s119",
+      "parameters": {
+       "$schema": "s12",
+       "type": "object",
+       "properties": {
+        "k120": {
+         "description": "s121",
+         "type": "string"
+        },
+        "k122": {
+         "description": "s123",
+         "default": 5,
+         "type": "number"
+        }
+       },
+       "required": [
+        "k120",
+        "k122"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "name124",
+      "description": "s125",
+      "parameters": {
+       "$schema": "s12",
+       "type": "object",
+       "properties": {
+        "k126": {
+         "description": "s127",
+         "type": "string",
+         "maxLength": 524288
+        },
+        "k128": {
+         "description": "s129",
+         "type": "string"
+        },
+        "k13": {
+         "description": "s130",
+         "type": "string"
+        },
+        "k131": {
+         "description": "s132",
+         "type": "string"
+        },
+        "k116": {
+         "description": "s133"
+        },
+        "k134": {
+         "description": "s135",
+         "type": "string"
+        },
+        "k136": {
+         "description": "s137",
+         "type": "string",
+         "pattern": "s138"
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "name139",
+      "description": "s140",
+      "parameters": {
+       "type": "object",
+       "properties": {}
+      }
+     },
+     {
+      "name": "name141",
+      "description": "s142",
+      "parameters": {
+       "$schema": "s12",
+       "type": "object",
+       "properties": {
+        "k50": {
+         "description": "s143",
+         "type": "string"
+        },
+        "k144": {
+         "description": "s145",
+         "type": "string"
+        }
+       },
+       "required": [
+        "k50",
+        "k144"
+       ],
+       "additionalProperties": false
+      }
+     }
+    ],
+    "kwargs": {
+     "reasoning_effort": "medium"
+    }
+   },
+   "off": {
+    "messages": [
+     {
+      "role": "system",
+      "content": [
+       {
+        "type": "text",
+        "text": "s7s8s9"
+       }
+      ],
+      "tool_calls": [],
+      "tool_call_id": null
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "s1s2s3s4"
+       }
+      ],
+      "tool_calls": [],
+      "tool_call_id": null
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "s5"
+       }
+      ],
+      "tool_calls": [],
+      "tool_call_id": null
+     }
+    ],
+    "tools": [
+     {
+      "name": "name10",
+      "description": "s11",
+      "parameters": {
+       "$schema": "s12",
+       "type": "object",
+       "properties": {
+        "k13": {
+         "description": "s14",
+         "type": "string"
+        },
+        "k15": {
+         "description": "s16",
+         "type": "string"
+        },
+        "k17": {
+         "description": "s18",
+         "type": "string"
+        },
+        "k19": {
+         "description": "s20",
+         "type": "string",
+         "enum": [
+          "s21",
+          "s22",
+          "s23",
+          "s24"
+         ]
+        },
+        "k25": {
+         "description": "s26",
+         "type": "string",
+         "enum": [
+          "s27",
+          "s28",
+          "s29",
+          "s30",
+          "s31"
+         ]
+        },
+        "k32": {
+         "description": "s33",
+         "type": "boolean"
+        },
+        "k34": {
+         "description": "s35",
+         "type": "string",
+         "enum": [
+          "s36",
+          "s37"
+         ]
+        }
+       },
+       "required": [
+        "k13",
+        "k15"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "name38",
+      "description": "s39",
+      "parameters": {
+       "$schema": "s12",
+       "type": "object",
+       "properties": {
+        "k40": {
+         "description": "s41",
+         "type": "string"
+        },
+        "k42": {
+         "description": "s43",
+         "type": "number"
+        },
+        "k13": {
+         "description": "s44",
+         "type": "string"
+        },
+        "k32": {
+         "description": "s45",
+         "type": "boolean"
+        },
+        "k46": {
+         "description": "s47",
+         "type": "boolean"
+        }
+       },
+       "required": [
+        "k40"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "name48",
+      "description": "s49",
+      "parameters": {
+       "$schema": "s12",
+       "type": "object",
+       "properties": {
+        "k50": {
+         "description": "s51",
+         "type": "string"
+        },
+        "k52": {
+         "description": "s53",
+         "type": "string"
+        },
+        "k54": {
+         "description": "s55",
+         "type": "string"
+        },
+        "k56": {
+         "description": "s57",
+         "default": false,
+         "type": "boolean"
+        }
+       },
+       "required": [
+        "k50",
+        "k52",
+        "k54"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "name58",
+      "description": "s59",
+      "parameters": {
+       "$schema": "s12",
+       "type": "object",
+       "properties": {
+        "k60": {
+         "description": "s61",
+         "type": "string",
+         "maxLength": 256
+        },
+        "k62": {
+         "description": "s61",
+         "type": "string",
+         "maxLength": 256
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "name63",
+      "description": "s64",
+      "parameters": {
+       "$schema": "s12",
+       "type": "object",
+       "properties": {
+        "k50": {
+         "description": "s65",
+         "type": "string"
+        },
+        "k66": {
+         "description": "s67",
+         "type": "integer",
+         "minimum": 0,
+         "maximum": 9007199254740991
+        },
+        "k68": {
+         "description": "s69",
+         "type": "integer",
+         "exclusiveMinimum": 0,
+         "maximum": 9007199254740991
+        },
+        "k70": {
+         "description": "s71",
+         "type": "string"
+        },
+        "k72": {
+         "description": "s73",
+         "type": "boolean"
+        }
+       },
+       "required": [
+        "k50"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "name74",
+      "description": "s75",
+      "parameters": {
+       "$schema": "s12",
+       "type": "object",
+       "properties": {
+        "k76": {
+         "description": "s77",
+         "type": "string",
+         "enum": [
+          "s27",
+          "s28",
+          "s29",
+          "s30",
+          "s31"
+         ]
+        },
+        "k78": {
+         "description": "s79",
+         "maxItems": 32,
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "k80": {
+            "description": "s81",
+            "type": "string"
+           },
+           "k82": {
+            "description": "s83",
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+           },
+           "k84": {
+            "description": "s85",
+            "type": "string"
+           },
+           "k86": {
+            "description": "s87",
+            "type": "string",
+            "maxLength": 60
+           },
+           "k88": {
+            "description": "s89",
+            "type": "string"
+           },
+           "k90": {
+            "description": "s91",
+            "type": "string",
+            "maxLength": 40
+           },
+           "k92": {
+            "description": "s93",
+            "type": "string",
+            "enum": [
+             "s94",
+             "s95"
+            ]
+           },
+           "k96": {
+            "description": "s97",
+            "type": "string",
+            "enum": [
+             "s98",
+             "s99",
+             "s100"
+            ]
+           }
+          },
+          "required": [
+           "k80",
+           "k84",
+           "k88"
+          ],
+          "additionalProperties": false
+         }
+        }
+       },
+       "required": [
+        "k78"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "name101",
+      "description": "s102",
+      "parameters": {
+       "$schema": "s12",
+       "type": "object",
+       "properties": {
+        "k103": {
+         "description": "s104",
+         "type": "number"
+        },
+        "k105": {
+         "description": "s106",
+         "type": "string"
+        },
+        "k15": {
+         "description": "s107",
+         "type": "string"
+        },
+        "k108": {
+         "description": "s109",
+         "type": "boolean"
+        },
+        "k110": {
+         "description": "s111",
+         "type": "boolean"
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "name112",
+      "description": "s113",
+      "parameters": {
+       "$schema": "s12",
+       "type": "object",
+       "properties": {
+        "k114": {
+         "description": "s115",
+         "type": "string"
+        },
+        "k116": {
+         "description": "s117",
+         "type": "string"
+        }
+       },
+       "required": [
+        "k114"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "name118",
+      "description": "s119",
+      "parameters": {
+       "$schema": "s12",
+       "type": "object",
+       "properties": {
+        "k120": {
+         "description": "s121",
+         "type": "string"
+        },
+        "k122": {
+         "description": "s123",
+         "default": 5,
+         "type": "number"
+        }
+       },
+       "required": [
+        "k120",
+        "k122"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "name124",
+      "description": "s125",
+      "parameters": {
+       "$schema": "s12",
+       "type": "object",
+       "properties": {
+        "k126": {
+         "description": "s127",
+         "type": "string",
+         "maxLength": 524288
+        },
+        "k128": {
+         "description": "s129",
+         "type": "string"
+        },
+        "k13": {
+         "description": "s130",
+         "type": "string"
+        },
+        "k131": {
+         "description": "s132",
+         "type": "string"
+        },
+        "k116": {
+         "description": "s133"
+        },
+        "k134": {
+         "description": "s135",
+         "type": "string"
+        },
+        "k136": {
+         "description": "s137",
+         "type": "string",
+         "pattern": "s138"
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "name139",
+      "description": "s140",
+      "parameters": {
+       "type": "object",
+       "properties": {}
+      }
+     },
+     {
+      "name": "name141",
+      "description": "s142",
+      "parameters": {
+       "$schema": "s12",
+       "type": "object",
+       "properties": {
+        "k50": {
+         "description": "s143",
+         "type": "string"
+        },
+        "k144": {
+         "description": "s145",
+         "type": "string"
+        }
+       },
+       "required": [
+        "k50",
+        "k144"
+       ],
+       "additionalProperties": false
+      }
+     }
+    ],
+    "kwargs": {
+     "reasoning_effort": "medium"
+    }
+   },
+   "choice": {
+    "value": {
+     "kind": "auto",
+     "name": null
+    }
+   },
+   "forced": {
+    "value": {
+     "tools": [
+      {
+       "name": "name10",
+       "description": "s11",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k13": {
+          "description": "s14",
+          "type": "string"
+         },
+         "k15": {
+          "description": "s16",
+          "type": "string"
+         },
+         "k17": {
+          "description": "s18",
+          "type": "string"
+         },
+         "k19": {
+          "description": "s20",
+          "type": "string",
+          "enum": [
+           "s21",
+           "s22",
+           "s23",
+           "s24"
+          ]
+         },
+         "k25": {
+          "description": "s26",
+          "type": "string",
+          "enum": [
+           "s27",
+           "s28",
+           "s29",
+           "s30",
+           "s31"
+          ]
+         },
+         "k32": {
+          "description": "s33",
+          "type": "boolean"
+         },
+         "k34": {
+          "description": "s35",
+          "type": "string",
+          "enum": [
+           "s36",
+           "s37"
+          ]
+         }
+        },
+        "required": [
+         "k13",
+         "k15"
+        ],
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name38",
+       "description": "s39",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k40": {
+          "description": "s41",
+          "type": "string"
+         },
+         "k42": {
+          "description": "s43",
+          "type": "number"
+         },
+         "k13": {
+          "description": "s44",
+          "type": "string"
+         },
+         "k32": {
+          "description": "s45",
+          "type": "boolean"
+         },
+         "k46": {
+          "description": "s47",
+          "type": "boolean"
+         }
+        },
+        "required": [
+         "k40"
+        ],
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name48",
+       "description": "s49",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k50": {
+          "description": "s51",
+          "type": "string"
+         },
+         "k52": {
+          "description": "s53",
+          "type": "string"
+         },
+         "k54": {
+          "description": "s55",
+          "type": "string"
+         },
+         "k56": {
+          "description": "s57",
+          "default": false,
+          "type": "boolean"
+         }
+        },
+        "required": [
+         "k50",
+         "k52",
+         "k54"
+        ],
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name58",
+       "description": "s59",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k60": {
+          "description": "s61",
+          "type": "string",
+          "maxLength": 256
+         },
+         "k62": {
+          "description": "s61",
+          "type": "string",
+          "maxLength": 256
+         }
+        },
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name63",
+       "description": "s64",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k50": {
+          "description": "s65",
+          "type": "string"
+         },
+         "k66": {
+          "description": "s67",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+         },
+         "k68": {
+          "description": "s69",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+         },
+         "k70": {
+          "description": "s71",
+          "type": "string"
+         },
+         "k72": {
+          "description": "s73",
+          "type": "boolean"
+         }
+        },
+        "required": [
+         "k50"
+        ],
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name74",
+       "description": "s75",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k76": {
+          "description": "s77",
+          "type": "string",
+          "enum": [
+           "s27",
+           "s28",
+           "s29",
+           "s30",
+           "s31"
+          ]
+         },
+         "k78": {
+          "description": "s79",
+          "maxItems": 32,
+          "type": "array",
+          "items": {
+           "type": "object",
+           "properties": {
+            "k80": {
+             "description": "s81",
+             "type": "string"
+            },
+            "k82": {
+             "description": "s83",
+             "type": "integer",
+             "minimum": -9007199254740991,
+             "maximum": 9007199254740991
+            },
+            "k84": {
+             "description": "s85",
+             "type": "string"
+            },
+            "k86": {
+             "description": "s87",
+             "type": "string",
+             "maxLength": 60
+            },
+            "k88": {
+             "description": "s89",
+             "type": "string"
+            },
+            "k90": {
+             "description": "s91",
+             "type": "string",
+             "maxLength": 40
+            },
+            "k92": {
+             "description": "s93",
+             "type": "string",
+             "enum": [
+              "s94",
+              "s95"
+             ]
+            },
+            "k96": {
+             "description": "s97",
+             "type": "string",
+             "enum": [
+              "s98",
+              "s99",
+              "s100"
+             ]
+            }
+           },
+           "required": [
+            "k80",
+            "k84",
+            "k88"
+           ],
+           "additionalProperties": false
+          }
+         }
+        },
+        "required": [
+         "k78"
+        ],
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name101",
+       "description": "s102",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k103": {
+          "description": "s104",
+          "type": "number"
+         },
+         "k105": {
+          "description": "s106",
+          "type": "string"
+         },
+         "k15": {
+          "description": "s107",
+          "type": "string"
+         },
+         "k108": {
+          "description": "s109",
+          "type": "boolean"
+         },
+         "k110": {
+          "description": "s111",
+          "type": "boolean"
+         }
+        },
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name112",
+       "description": "s113",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k114": {
+          "description": "s115",
+          "type": "string"
+         },
+         "k116": {
+          "description": "s117",
+          "type": "string"
+         }
+        },
+        "required": [
+         "k114"
+        ],
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name118",
+       "description": "s119",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k120": {
+          "description": "s121",
+          "type": "string"
+         },
+         "k122": {
+          "description": "s123",
+          "default": 5,
+          "type": "number"
+         }
+        },
+        "required": [
+         "k120",
+         "k122"
+        ],
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name124",
+       "description": "s125",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k126": {
+          "description": "s127",
+          "type": "string",
+          "maxLength": 524288
+         },
+         "k128": {
+          "description": "s129",
+          "type": "string"
+         },
+         "k13": {
+          "description": "s130",
+          "type": "string"
+         },
+         "k131": {
+          "description": "s132",
+          "type": "string"
+         },
+         "k116": {
+          "description": "s133"
+         },
+         "k134": {
+          "description": "s135",
+          "type": "string"
+         },
+         "k136": {
+          "description": "s137",
+          "type": "string",
+          "pattern": "s138"
+         }
+        },
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name139",
+       "description": "s140",
+       "parameters": {
+        "type": "object",
+        "properties": {}
+       }
+      },
+      {
+       "name": "name141",
+       "description": "s142",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k50": {
+          "description": "s143",
+          "type": "string"
+         },
+         "k144": {
+          "description": "s145",
+          "type": "string"
+         }
+        },
+        "required": [
+         "k50",
+         "k144"
+        ],
+        "additionalProperties": false
+       }
+      }
+     ],
+     "force": null
+    }
+   },
+   "max_tokens": {
+    "value": 128000
+   },
+   "format": {
+    "value": null
+   },
+   "grammar": {
+    "value": null
+   },
+   "budget": {
+    "value": null
+   },
+   "sampling": {
+    "value": null
+   },
+   "logprobs": {
+    "value": null
+   },
+   "stop": {
+    "value": []
+   },
+   "grammar_for": {
+    "kind": "tools",
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "name10",
+       "description": "s11",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k13": {
+          "description": "s14",
+          "type": "string"
+         },
+         "k15": {
+          "description": "s16",
+          "type": "string"
+         },
+         "k17": {
+          "description": "s18",
+          "type": "string"
+         },
+         "k19": {
+          "description": "s20",
+          "type": "string",
+          "enum": [
+           "s21",
+           "s22",
+           "s23",
+           "s24"
+          ]
+         },
+         "k25": {
+          "description": "s26",
+          "type": "string",
+          "enum": [
+           "s27",
+           "s28",
+           "s29",
+           "s30",
+           "s31"
+          ]
+         },
+         "k32": {
+          "description": "s33",
+          "type": "boolean"
+         },
+         "k34": {
+          "description": "s35",
+          "type": "string",
+          "enum": [
+           "s36",
+           "s37"
+          ]
+         }
+        },
+        "required": [
+         "k13",
+         "k15"
+        ],
+        "additionalProperties": false
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "name38",
+       "description": "s39",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k40": {
+          "description": "s41",
+          "type": "string"
+         },
+         "k42": {
+          "description": "s43",
+          "type": "number"
+         },
+         "k13": {
+          "description": "s44",
+          "type": "string"
+         },
+         "k32": {
+          "description": "s45",
+          "type": "boolean"
+         },
+         "k46": {
+          "description": "s47",
+          "type": "boolean"
+         }
+        },
+        "required": [
+         "k40"
+        ],
+        "additionalProperties": false
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "name48",
+       "description": "s49",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k50": {
+          "description": "s51",
+          "type": "string"
+         },
+         "k52": {
+          "description": "s53",
+          "type": "string"
+         },
+         "k54": {
+          "description": "s55",
+          "type": "string"
+         },
+         "k56": {
+          "description": "s57",
+          "default": false,
+          "type": "boolean"
+         }
+        },
+        "required": [
+         "k50",
+         "k52",
+         "k54"
+        ],
+        "additionalProperties": false
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "name58",
+       "description": "s59",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k60": {
+          "description": "s61",
+          "type": "string",
+          "maxLength": 256
+         },
+         "k62": {
+          "description": "s61",
+          "type": "string",
+          "maxLength": 256
+         }
+        },
+        "additionalProperties": false
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "name63",
+       "description": "s64",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k50": {
+          "description": "s65",
+          "type": "string"
+         },
+         "k66": {
+          "description": "s67",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+         },
+         "k68": {
+          "description": "s69",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+         },
+         "k70": {
+          "description": "s71",
+          "type": "string"
+         },
+         "k72": {
+          "description": "s73",
+          "type": "boolean"
+         }
+        },
+        "required": [
+         "k50"
+        ],
+        "additionalProperties": false
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "name74",
+       "description": "s75",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k76": {
+          "description": "s77",
+          "type": "string",
+          "enum": [
+           "s27",
+           "s28",
+           "s29",
+           "s30",
+           "s31"
+          ]
+         },
+         "k78": {
+          "description": "s79",
+          "maxItems": 32,
+          "type": "array",
+          "items": {
+           "type": "object",
+           "properties": {
+            "k80": {
+             "description": "s81",
+             "type": "string"
+            },
+            "k82": {
+             "description": "s83",
+             "type": "integer",
+             "minimum": -9007199254740991,
+             "maximum": 9007199254740991
+            },
+            "k84": {
+             "description": "s85",
+             "type": "string"
+            },
+            "k86": {
+             "description": "s87",
+             "type": "string",
+             "maxLength": 60
+            },
+            "k88": {
+             "description": "s89",
+             "type": "string"
+            },
+            "k90": {
+             "description": "s91",
+             "type": "string",
+             "maxLength": 40
+            },
+            "k92": {
+             "description": "s93",
+             "type": "string",
+             "enum": [
+              "s94",
+              "s95"
+             ]
+            },
+            "k96": {
+             "description": "s97",
+             "type": "string",
+             "enum": [
+              "s98",
+              "s99",
+              "s100"
+             ]
+            }
+           },
+           "required": [
+            "k80",
+            "k84",
+            "k88"
+           ],
+           "additionalProperties": false
+          }
+         }
+        },
+        "required": [
+         "k78"
+        ],
+        "additionalProperties": false
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "name101",
+       "description": "s102",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k103": {
+          "description": "s104",
+          "type": "number"
+         },
+         "k105": {
+          "description": "s106",
+          "type": "string"
+         },
+         "k15": {
+          "description": "s107",
+          "type": "string"
+         },
+         "k108": {
+          "description": "s109",
+          "type": "boolean"
+         },
+         "k110": {
+          "description": "s111",
+          "type": "boolean"
+         }
+        },
+        "additionalProperties": false
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "name112",
+       "description": "s113",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k114": {
+          "description": "s115",
+          "type": "string"
+         },
+         "k116": {
+          "description": "s117",
+          "type": "string"
+         }
+        },
+        "required": [
+         "k114"
+        ],
+        "additionalProperties": false
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "name118",
+       "description": "s119",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k120": {
+          "description": "s121",
+          "type": "string"
+         },
+         "k122": {
+          "description": "s123",
+          "default": 5,
+          "type": "number"
+         }
+        },
+        "required": [
+         "k120",
+         "k122"
+        ],
+        "additionalProperties": false
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "name124",
+       "description": "s125",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k126": {
+          "description": "s127",
+          "type": "string",
+          "maxLength": 524288
+         },
+         "k128": {
+          "description": "s129",
+          "type": "string"
+         },
+         "k13": {
+          "description": "s130",
+          "type": "string"
+         },
+         "k131": {
+          "description": "s132",
+          "type": "string"
+         },
+         "k116": {
+          "description": "s133"
+         },
+         "k134": {
+          "description": "s135",
+          "type": "string"
+         },
+         "k136": {
+          "description": "s137",
+          "type": "string",
+          "pattern": "s138"
+         }
+        },
+        "additionalProperties": false
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "name139",
+       "description": "s140",
+       "parameters": {
+        "type": "object",
+        "properties": {}
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "name141",
+       "description": "s142",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k50": {
+          "description": "s143",
+          "type": "string"
+         },
+         "k144": {
+          "description": "s145",
+          "type": "string"
+         }
+        },
+        "required": [
+         "k50",
+         "k144"
+        ],
+        "additionalProperties": false
+       }
+      }
+     }
+    ],
+    "tool_choice": "auto"
+   },
+   "high": {
+    "name": "anthropic-claude-code",
+    "req": {
+     "model": "model0",
+     "messages": [
+      {
+       "role": "user",
+       "content": [
+        {
+         "type": "text",
+         "text": "s1"
+        },
+        {
+         "type": "text",
+         "text": "s2"
+        },
+        {
+         "type": "text",
+         "text": "s3"
+        },
+        {
+         "type": "text",
+         "text": "s4"
+        }
+       ]
+      },
+      {
+       "role": "system",
+       "content": [
+        {
+         "type": "text",
+         "text": "s5",
+         "cache_control": {
+          "type": "ephemeral",
+          "ttl": "s6"
+         }
+        }
+       ],
+       "output_config": {
+        "effort": "medium"
+       }
+      }
+     ],
+     "system": [
+      {
+       "type": "text",
+       "text": "s7"
+      },
+      {
+       "type": "text",
+       "text": "s8",
+       "cache_control": {
+        "type": "ephemeral",
+        "ttl": "s6"
+       }
+      },
+      {
+       "type": "text",
+       "text": "s9",
+       "cache_control": {
+        "type": "ephemeral",
+        "ttl": "s6"
+       }
+      }
+     ],
+     "tools": [
+      {
+       "name": "name10",
+       "description": "s11",
+       "input_schema": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k13": {
+          "description": "s14",
+          "type": "string"
+         },
+         "k15": {
+          "description": "s16",
+          "type": "string"
+         },
+         "k17": {
+          "description": "s18",
+          "type": "string"
+         },
+         "k19": {
+          "description": "s20",
+          "type": "string",
+          "enum": [
+           "s21",
+           "s22",
+           "s23",
+           "s24"
+          ]
+         },
+         "k25": {
+          "description": "s26",
+          "type": "string",
+          "enum": [
+           "s27",
+           "s28",
+           "s29",
+           "s30",
+           "s31"
+          ]
+         },
+         "k32": {
+          "description": "s33",
+          "type": "boolean"
+         },
+         "k34": {
+          "description": "s35",
+          "type": "string",
+          "enum": [
+           "s36",
+           "s37"
+          ]
+         }
+        },
+        "required": [
+         "k13",
+         "k15"
+        ],
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name38",
+       "description": "s39",
+       "input_schema": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k40": {
+          "description": "s41",
+          "type": "string"
+         },
+         "k42": {
+          "description": "s43",
+          "type": "number"
+         },
+         "k13": {
+          "description": "s44",
+          "type": "string"
+         },
+         "k32": {
+          "description": "s45",
+          "type": "boolean"
+         },
+         "k46": {
+          "description": "s47",
+          "type": "boolean"
+         }
+        },
+        "required": [
+         "k40"
+        ],
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name48",
+       "description": "s49",
+       "input_schema": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k50": {
+          "description": "s51",
+          "type": "string"
+         },
+         "k52": {
+          "description": "s53",
+          "type": "string"
+         },
+         "k54": {
+          "description": "s55",
+          "type": "string"
+         },
+         "k56": {
+          "description": "s57",
+          "default": false,
+          "type": "boolean"
+         }
+        },
+        "required": [
+         "k50",
+         "k52",
+         "k54"
+        ],
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name58",
+       "description": "s59",
+       "input_schema": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k60": {
+          "description": "s61",
+          "type": "string",
+          "maxLength": 256
+         },
+         "k62": {
+          "description": "s61",
+          "type": "string",
+          "maxLength": 256
+         }
+        },
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name63",
+       "description": "s64",
+       "input_schema": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k50": {
+          "description": "s65",
+          "type": "string"
+         },
+         "k66": {
+          "description": "s67",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+         },
+         "k68": {
+          "description": "s69",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+         },
+         "k70": {
+          "description": "s71",
+          "type": "string"
+         },
+         "k72": {
+          "description": "s73",
+          "type": "boolean"
+         }
+        },
+        "required": [
+         "k50"
+        ],
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name74",
+       "description": "s75",
+       "input_schema": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k76": {
+          "description": "s77",
+          "type": "string",
+          "enum": [
+           "s27",
+           "s28",
+           "s29",
+           "s30",
+           "s31"
+          ]
+         },
+         "k78": {
+          "description": "s79",
+          "maxItems": 32,
+          "type": "array",
+          "items": {
+           "type": "object",
+           "properties": {
+            "k80": {
+             "description": "s81",
+             "type": "string"
+            },
+            "k82": {
+             "description": "s83",
+             "type": "integer",
+             "minimum": -9007199254740991,
+             "maximum": 9007199254740991
+            },
+            "k84": {
+             "description": "s85",
+             "type": "string"
+            },
+            "k86": {
+             "description": "s87",
+             "type": "string",
+             "maxLength": 60
+            },
+            "k88": {
+             "description": "s89",
+             "type": "string"
+            },
+            "k90": {
+             "description": "s91",
+             "type": "string",
+             "maxLength": 40
+            },
+            "k92": {
+             "description": "s93",
+             "type": "string",
+             "enum": [
+              "s94",
+              "s95"
+             ]
+            },
+            "k96": {
+             "description": "s97",
+             "type": "string",
+             "enum": [
+              "s98",
+              "s99",
+              "s100"
+             ]
+            }
+           },
+           "required": [
+            "k80",
+            "k84",
+            "k88"
+           ],
+           "additionalProperties": false
+          }
+         }
+        },
+        "required": [
+         "k78"
+        ],
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name101",
+       "description": "s102",
+       "input_schema": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k103": {
+          "description": "s104",
+          "type": "number"
+         },
+         "k105": {
+          "description": "s106",
+          "type": "string"
+         },
+         "k15": {
+          "description": "s107",
+          "type": "string"
+         },
+         "k108": {
+          "description": "s109",
+          "type": "boolean"
+         },
+         "k110": {
+          "description": "s111",
+          "type": "boolean"
+         }
+        },
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name112",
+       "description": "s113",
+       "input_schema": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k114": {
+          "description": "s115",
+          "type": "string"
+         },
+         "k116": {
+          "description": "s117",
+          "type": "string"
+         }
+        },
+        "required": [
+         "k114"
+        ],
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name118",
+       "description": "s119",
+       "input_schema": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k120": {
+          "description": "s121",
+          "type": "string"
+         },
+         "k122": {
+          "description": "s123",
+          "default": 5,
+          "type": "number"
+         }
+        },
+        "required": [
+         "k120",
+         "k122"
+        ],
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name124",
+       "description": "s125",
+       "input_schema": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k126": {
+          "description": "s127",
+          "type": "string",
+          "maxLength": 524288
+         },
+         "k128": {
+          "description": "s129",
+          "type": "string"
+         },
+         "k13": {
+          "description": "s130",
+          "type": "string"
+         },
+         "k131": {
+          "description": "s132",
+          "type": "string"
+         },
+         "k116": {
+          "description": "s133"
+         },
+         "k134": {
+          "description": "s135",
+          "type": "string"
+         },
+         "k136": {
+          "description": "s137",
+          "type": "string",
+          "pattern": "s138"
+         }
+        },
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name139",
+       "description": "s140",
+       "input_schema": {
+        "type": "object",
+        "properties": {}
+       },
+       "defer_loading": true
+      },
+      {
+       "name": "name141",
+       "description": "s142",
+       "input_schema": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k50": {
+          "description": "s143",
+          "type": "string"
+         },
+         "k144": {
+          "description": "s145",
+          "type": "string"
+         }
+        },
+        "required": [
+         "k50",
+         "k144"
+        ],
+        "additionalProperties": false
+       }
+      }
+     ],
+     "metadata": {
+      "k146": "id147"
+     },
+     "max_tokens": 128000,
+     "thinking": {
+      "type": "adaptive",
+      "display": "s148"
+     },
+     "context_management": {
+      "edits": [
+       {
+        "type": "clear_thinking_20251015",
+        "keep": "s149"
+       }
+      ]
+     },
+     "output_config": {
+      "effort": "medium"
+     },
+     "stream": true
+    },
+    "grammar_on": true,
+    "default_effort": "high",
+    "on": {
+     "messages": [
+      {
+       "role": "system",
+       "content": [
+        {
+         "type": "text",
+         "text": "s7s8s9"
+        }
+       ],
+       "tool_calls": [],
+       "tool_call_id": null
+      },
+      {
+       "role": "user",
+       "content": [
+        {
+         "type": "text",
+         "text": "s1s2s3s4"
+        }
+       ],
+       "tool_calls": [],
+       "tool_call_id": null
+      },
+      {
+       "role": "user",
+       "content": [
+        {
+         "type": "text",
+         "text": "s5"
+        }
+       ],
+       "tool_calls": [],
+       "tool_call_id": null
+      }
+     ],
+     "tools": [
+      {
+       "name": "name10",
+       "description": "s11",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k13": {
+          "description": "s14",
+          "type": "string"
+         },
+         "k15": {
+          "description": "s16",
+          "type": "string"
+         },
+         "k17": {
+          "description": "s18",
+          "type": "string"
+         },
+         "k19": {
+          "description": "s20",
+          "type": "string",
+          "enum": [
+           "s21",
+           "s22",
+           "s23",
+           "s24"
+          ]
+         },
+         "k25": {
+          "description": "s26",
+          "type": "string",
+          "enum": [
+           "s27",
+           "s28",
+           "s29",
+           "s30",
+           "s31"
+          ]
+         },
+         "k32": {
+          "description": "s33",
+          "type": "boolean"
+         },
+         "k34": {
+          "description": "s35",
+          "type": "string",
+          "enum": [
+           "s36",
+           "s37"
+          ]
+         }
+        },
+        "required": [
+         "k13",
+         "k15"
+        ],
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name38",
+       "description": "s39",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k40": {
+          "description": "s41",
+          "type": "string"
+         },
+         "k42": {
+          "description": "s43",
+          "type": "number"
+         },
+         "k13": {
+          "description": "s44",
+          "type": "string"
+         },
+         "k32": {
+          "description": "s45",
+          "type": "boolean"
+         },
+         "k46": {
+          "description": "s47",
+          "type": "boolean"
+         }
+        },
+        "required": [
+         "k40"
+        ],
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name48",
+       "description": "s49",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k50": {
+          "description": "s51",
+          "type": "string"
+         },
+         "k52": {
+          "description": "s53",
+          "type": "string"
+         },
+         "k54": {
+          "description": "s55",
+          "type": "string"
+         },
+         "k56": {
+          "description": "s57",
+          "default": false,
+          "type": "boolean"
+         }
+        },
+        "required": [
+         "k50",
+         "k52",
+         "k54"
+        ],
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name58",
+       "description": "s59",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k60": {
+          "description": "s61",
+          "type": "string",
+          "maxLength": 256
+         },
+         "k62": {
+          "description": "s61",
+          "type": "string",
+          "maxLength": 256
+         }
+        },
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name63",
+       "description": "s64",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k50": {
+          "description": "s65",
+          "type": "string"
+         },
+         "k66": {
+          "description": "s67",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+         },
+         "k68": {
+          "description": "s69",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+         },
+         "k70": {
+          "description": "s71",
+          "type": "string"
+         },
+         "k72": {
+          "description": "s73",
+          "type": "boolean"
+         }
+        },
+        "required": [
+         "k50"
+        ],
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name74",
+       "description": "s75",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k76": {
+          "description": "s77",
+          "type": "string",
+          "enum": [
+           "s27",
+           "s28",
+           "s29",
+           "s30",
+           "s31"
+          ]
+         },
+         "k78": {
+          "description": "s79",
+          "maxItems": 32,
+          "type": "array",
+          "items": {
+           "type": "object",
+           "properties": {
+            "k80": {
+             "description": "s81",
+             "type": "string"
+            },
+            "k82": {
+             "description": "s83",
+             "type": "integer",
+             "minimum": -9007199254740991,
+             "maximum": 9007199254740991
+            },
+            "k84": {
+             "description": "s85",
+             "type": "string"
+            },
+            "k86": {
+             "description": "s87",
+             "type": "string",
+             "maxLength": 60
+            },
+            "k88": {
+             "description": "s89",
+             "type": "string"
+            },
+            "k90": {
+             "description": "s91",
+             "type": "string",
+             "maxLength": 40
+            },
+            "k92": {
+             "description": "s93",
+             "type": "string",
+             "enum": [
+              "s94",
+              "s95"
+             ]
+            },
+            "k96": {
+             "description": "s97",
+             "type": "string",
+             "enum": [
+              "s98",
+              "s99",
+              "s100"
+             ]
+            }
+           },
+           "required": [
+            "k80",
+            "k84",
+            "k88"
+           ],
+           "additionalProperties": false
+          }
+         }
+        },
+        "required": [
+         "k78"
+        ],
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name101",
+       "description": "s102",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k103": {
+          "description": "s104",
+          "type": "number"
+         },
+         "k105": {
+          "description": "s106",
+          "type": "string"
+         },
+         "k15": {
+          "description": "s107",
+          "type": "string"
+         },
+         "k108": {
+          "description": "s109",
+          "type": "boolean"
+         },
+         "k110": {
+          "description": "s111",
+          "type": "boolean"
+         }
+        },
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name112",
+       "description": "s113",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k114": {
+          "description": "s115",
+          "type": "string"
+         },
+         "k116": {
+          "description": "s117",
+          "type": "string"
+         }
+        },
+        "required": [
+         "k114"
+        ],
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name118",
+       "description": "s119",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k120": {
+          "description": "s121",
+          "type": "string"
+         },
+         "k122": {
+          "description": "s123",
+          "default": 5,
+          "type": "number"
+         }
+        },
+        "required": [
+         "k120",
+         "k122"
+        ],
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name124",
+       "description": "s125",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k126": {
+          "description": "s127",
+          "type": "string",
+          "maxLength": 524288
+         },
+         "k128": {
+          "description": "s129",
+          "type": "string"
+         },
+         "k13": {
+          "description": "s130",
+          "type": "string"
+         },
+         "k131": {
+          "description": "s132",
+          "type": "string"
+         },
+         "k116": {
+          "description": "s133"
+         },
+         "k134": {
+          "description": "s135",
+          "type": "string"
+         },
+         "k136": {
+          "description": "s137",
+          "type": "string",
+          "pattern": "s138"
+         }
+        },
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name139",
+       "description": "s140",
+       "parameters": {
+        "type": "object",
+        "properties": {}
+       }
+      },
+      {
+       "name": "name141",
+       "description": "s142",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k50": {
+          "description": "s143",
+          "type": "string"
+         },
+         "k144": {
+          "description": "s145",
+          "type": "string"
+         }
+        },
+        "required": [
+         "k50",
+         "k144"
+        ],
+        "additionalProperties": false
+       }
+      }
+     ],
+     "kwargs": {
+      "reasoning_effort": "medium"
+     }
+    },
+    "off": {
+     "messages": [
+      {
+       "role": "system",
+       "content": [
+        {
+         "type": "text",
+         "text": "s7s8s9"
+        }
+       ],
+       "tool_calls": [],
+       "tool_call_id": null
+      },
+      {
+       "role": "user",
+       "content": [
+        {
+         "type": "text",
+         "text": "s1s2s3s4"
+        }
+       ],
+       "tool_calls": [],
+       "tool_call_id": null
+      },
+      {
+       "role": "user",
+       "content": [
+        {
+         "type": "text",
+         "text": "s5"
+        }
+       ],
+       "tool_calls": [],
+       "tool_call_id": null
+      }
+     ],
+     "tools": [
+      {
+       "name": "name10",
+       "description": "s11",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k13": {
+          "description": "s14",
+          "type": "string"
+         },
+         "k15": {
+          "description": "s16",
+          "type": "string"
+         },
+         "k17": {
+          "description": "s18",
+          "type": "string"
+         },
+         "k19": {
+          "description": "s20",
+          "type": "string",
+          "enum": [
+           "s21",
+           "s22",
+           "s23",
+           "s24"
+          ]
+         },
+         "k25": {
+          "description": "s26",
+          "type": "string",
+          "enum": [
+           "s27",
+           "s28",
+           "s29",
+           "s30",
+           "s31"
+          ]
+         },
+         "k32": {
+          "description": "s33",
+          "type": "boolean"
+         },
+         "k34": {
+          "description": "s35",
+          "type": "string",
+          "enum": [
+           "s36",
+           "s37"
+          ]
+         }
+        },
+        "required": [
+         "k13",
+         "k15"
+        ],
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name38",
+       "description": "s39",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k40": {
+          "description": "s41",
+          "type": "string"
+         },
+         "k42": {
+          "description": "s43",
+          "type": "number"
+         },
+         "k13": {
+          "description": "s44",
+          "type": "string"
+         },
+         "k32": {
+          "description": "s45",
+          "type": "boolean"
+         },
+         "k46": {
+          "description": "s47",
+          "type": "boolean"
+         }
+        },
+        "required": [
+         "k40"
+        ],
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name48",
+       "description": "s49",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k50": {
+          "description": "s51",
+          "type": "string"
+         },
+         "k52": {
+          "description": "s53",
+          "type": "string"
+         },
+         "k54": {
+          "description": "s55",
+          "type": "string"
+         },
+         "k56": {
+          "description": "s57",
+          "default": false,
+          "type": "boolean"
+         }
+        },
+        "required": [
+         "k50",
+         "k52",
+         "k54"
+        ],
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name58",
+       "description": "s59",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k60": {
+          "description": "s61",
+          "type": "string",
+          "maxLength": 256
+         },
+         "k62": {
+          "description": "s61",
+          "type": "string",
+          "maxLength": 256
+         }
+        },
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name63",
+       "description": "s64",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k50": {
+          "description": "s65",
+          "type": "string"
+         },
+         "k66": {
+          "description": "s67",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+         },
+         "k68": {
+          "description": "s69",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+         },
+         "k70": {
+          "description": "s71",
+          "type": "string"
+         },
+         "k72": {
+          "description": "s73",
+          "type": "boolean"
+         }
+        },
+        "required": [
+         "k50"
+        ],
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name74",
+       "description": "s75",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k76": {
+          "description": "s77",
+          "type": "string",
+          "enum": [
+           "s27",
+           "s28",
+           "s29",
+           "s30",
+           "s31"
+          ]
+         },
+         "k78": {
+          "description": "s79",
+          "maxItems": 32,
+          "type": "array",
+          "items": {
+           "type": "object",
+           "properties": {
+            "k80": {
+             "description": "s81",
+             "type": "string"
+            },
+            "k82": {
+             "description": "s83",
+             "type": "integer",
+             "minimum": -9007199254740991,
+             "maximum": 9007199254740991
+            },
+            "k84": {
+             "description": "s85",
+             "type": "string"
+            },
+            "k86": {
+             "description": "s87",
+             "type": "string",
+             "maxLength": 60
+            },
+            "k88": {
+             "description": "s89",
+             "type": "string"
+            },
+            "k90": {
+             "description": "s91",
+             "type": "string",
+             "maxLength": 40
+            },
+            "k92": {
+             "description": "s93",
+             "type": "string",
+             "enum": [
+              "s94",
+              "s95"
+             ]
+            },
+            "k96": {
+             "description": "s97",
+             "type": "string",
+             "enum": [
+              "s98",
+              "s99",
+              "s100"
+             ]
+            }
+           },
+           "required": [
+            "k80",
+            "k84",
+            "k88"
+           ],
+           "additionalProperties": false
+          }
+         }
+        },
+        "required": [
+         "k78"
+        ],
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name101",
+       "description": "s102",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k103": {
+          "description": "s104",
+          "type": "number"
+         },
+         "k105": {
+          "description": "s106",
+          "type": "string"
+         },
+         "k15": {
+          "description": "s107",
+          "type": "string"
+         },
+         "k108": {
+          "description": "s109",
+          "type": "boolean"
+         },
+         "k110": {
+          "description": "s111",
+          "type": "boolean"
+         }
+        },
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name112",
+       "description": "s113",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k114": {
+          "description": "s115",
+          "type": "string"
+         },
+         "k116": {
+          "description": "s117",
+          "type": "string"
+         }
+        },
+        "required": [
+         "k114"
+        ],
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name118",
+       "description": "s119",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k120": {
+          "description": "s121",
+          "type": "string"
+         },
+         "k122": {
+          "description": "s123",
+          "default": 5,
+          "type": "number"
+         }
+        },
+        "required": [
+         "k120",
+         "k122"
+        ],
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name124",
+       "description": "s125",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k126": {
+          "description": "s127",
+          "type": "string",
+          "maxLength": 524288
+         },
+         "k128": {
+          "description": "s129",
+          "type": "string"
+         },
+         "k13": {
+          "description": "s130",
+          "type": "string"
+         },
+         "k131": {
+          "description": "s132",
+          "type": "string"
+         },
+         "k116": {
+          "description": "s133"
+         },
+         "k134": {
+          "description": "s135",
+          "type": "string"
+         },
+         "k136": {
+          "description": "s137",
+          "type": "string",
+          "pattern": "s138"
+         }
+        },
+        "additionalProperties": false
+       }
+      },
+      {
+       "name": "name139",
+       "description": "s140",
+       "parameters": {
+        "type": "object",
+        "properties": {}
+       }
+      },
+      {
+       "name": "name141",
+       "description": "s142",
+       "parameters": {
+        "$schema": "s12",
+        "type": "object",
+        "properties": {
+         "k50": {
+          "description": "s143",
+          "type": "string"
+         },
+         "k144": {
+          "description": "s145",
+          "type": "string"
+         }
+        },
+        "required": [
+         "k50",
+         "k144"
+        ],
+        "additionalProperties": false
+       }
+      }
+     ],
+     "kwargs": {
+      "reasoning_effort": "medium"
+     }
+    },
+    "choice": {
+     "value": {
+      "kind": "auto",
+      "name": null
+     }
+    },
+    "forced": {
+     "value": {
+      "tools": [
+       {
+        "name": "name10",
+        "description": "s11",
+        "parameters": {
+         "$schema": "s12",
+         "type": "object",
+         "properties": {
+          "k13": {
+           "description": "s14",
+           "type": "string"
+          },
+          "k15": {
+           "description": "s16",
+           "type": "string"
+          },
+          "k17": {
+           "description": "s18",
+           "type": "string"
+          },
+          "k19": {
+           "description": "s20",
+           "type": "string",
+           "enum": [
+            "s21",
+            "s22",
+            "s23",
+            "s24"
+           ]
+          },
+          "k25": {
+           "description": "s26",
+           "type": "string",
+           "enum": [
+            "s27",
+            "s28",
+            "s29",
+            "s30",
+            "s31"
+           ]
+          },
+          "k32": {
+           "description": "s33",
+           "type": "boolean"
+          },
+          "k34": {
+           "description": "s35",
+           "type": "string",
+           "enum": [
+            "s36",
+            "s37"
+           ]
+          }
+         },
+         "required": [
+          "k13",
+          "k15"
+         ],
+         "additionalProperties": false
+        }
+       },
+       {
+        "name": "name38",
+        "description": "s39",
+        "parameters": {
+         "$schema": "s12",
+         "type": "object",
+         "properties": {
+          "k40": {
+           "description": "s41",
+           "type": "string"
+          },
+          "k42": {
+           "description": "s43",
+           "type": "number"
+          },
+          "k13": {
+           "description": "s44",
+           "type": "string"
+          },
+          "k32": {
+           "description": "s45",
+           "type": "boolean"
+          },
+          "k46": {
+           "description": "s47",
+           "type": "boolean"
+          }
+         },
+         "required": [
+          "k40"
+         ],
+         "additionalProperties": false
+        }
+       },
+       {
+        "name": "name48",
+        "description": "s49",
+        "parameters": {
+         "$schema": "s12",
+         "type": "object",
+         "properties": {
+          "k50": {
+           "description": "s51",
+           "type": "string"
+          },
+          "k52": {
+           "description": "s53",
+           "type": "string"
+          },
+          "k54": {
+           "description": "s55",
+           "type": "string"
+          },
+          "k56": {
+           "description": "s57",
+           "default": false,
+           "type": "boolean"
+          }
+         },
+         "required": [
+          "k50",
+          "k52",
+          "k54"
+         ],
+         "additionalProperties": false
+        }
+       },
+       {
+        "name": "name58",
+        "description": "s59",
+        "parameters": {
+         "$schema": "s12",
+         "type": "object",
+         "properties": {
+          "k60": {
+           "description": "s61",
+           "type": "string",
+           "maxLength": 256
+          },
+          "k62": {
+           "description": "s61",
+           "type": "string",
+           "maxLength": 256
+          }
+         },
+         "additionalProperties": false
+        }
+       },
+       {
+        "name": "name63",
+        "description": "s64",
+        "parameters": {
+         "$schema": "s12",
+         "type": "object",
+         "properties": {
+          "k50": {
+           "description": "s65",
+           "type": "string"
+          },
+          "k66": {
+           "description": "s67",
+           "type": "integer",
+           "minimum": 0,
+           "maximum": 9007199254740991
+          },
+          "k68": {
+           "description": "s69",
+           "type": "integer",
+           "exclusiveMinimum": 0,
+           "maximum": 9007199254740991
+          },
+          "k70": {
+           "description": "s71",
+           "type": "string"
+          },
+          "k72": {
+           "description": "s73",
+           "type": "boolean"
+          }
+         },
+         "required": [
+          "k50"
+         ],
+         "additionalProperties": false
+        }
+       },
+       {
+        "name": "name74",
+        "description": "s75",
+        "parameters": {
+         "$schema": "s12",
+         "type": "object",
+         "properties": {
+          "k76": {
+           "description": "s77",
+           "type": "string",
+           "enum": [
+            "s27",
+            "s28",
+            "s29",
+            "s30",
+            "s31"
+           ]
+          },
+          "k78": {
+           "description": "s79",
+           "maxItems": 32,
+           "type": "array",
+           "items": {
+            "type": "object",
+            "properties": {
+             "k80": {
+              "description": "s81",
+              "type": "string"
+             },
+             "k82": {
+              "description": "s83",
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+             },
+             "k84": {
+              "description": "s85",
+              "type": "string"
+             },
+             "k86": {
+              "description": "s87",
+              "type": "string",
+              "maxLength": 60
+             },
+             "k88": {
+              "description": "s89",
+              "type": "string"
+             },
+             "k90": {
+              "description": "s91",
+              "type": "string",
+              "maxLength": 40
+             },
+             "k92": {
+              "description": "s93",
+              "type": "string",
+              "enum": [
+               "s94",
+               "s95"
+              ]
+             },
+             "k96": {
+              "description": "s97",
+              "type": "string",
+              "enum": [
+               "s98",
+               "s99",
+               "s100"
+              ]
+             }
+            },
+            "required": [
+             "k80",
+             "k84",
+             "k88"
+            ],
+            "additionalProperties": false
+           }
+          }
+         },
+         "required": [
+          "k78"
+         ],
+         "additionalProperties": false
+        }
+       },
+       {
+        "name": "name101",
+        "description": "s102",
+        "parameters": {
+         "$schema": "s12",
+         "type": "object",
+         "properties": {
+          "k103": {
+           "description": "s104",
+           "type": "number"
+          },
+          "k105": {
+           "description": "s106",
+           "type": "string"
+          },
+          "k15": {
+           "description": "s107",
+           "type": "string"
+          },
+          "k108": {
+           "description": "s109",
+           "type": "boolean"
+          },
+          "k110": {
+           "description": "s111",
+           "type": "boolean"
+          }
+         },
+         "additionalProperties": false
+        }
+       },
+       {
+        "name": "name112",
+        "description": "s113",
+        "parameters": {
+         "$schema": "s12",
+         "type": "object",
+         "properties": {
+          "k114": {
+           "description": "s115",
+           "type": "string"
+          },
+          "k116": {
+           "description": "s117",
+           "type": "string"
+          }
+         },
+         "required": [
+          "k114"
+         ],
+         "additionalProperties": false
+        }
+       },
+       {
+        "name": "name118",
+        "description": "s119",
+        "parameters": {
+         "$schema": "s12",
+         "type": "object",
+         "properties": {
+          "k120": {
+           "description": "s121",
+           "type": "string"
+          },
+          "k122": {
+           "description": "s123",
+           "default": 5,
+           "type": "number"
+          }
+         },
+         "required": [
+          "k120",
+          "k122"
+         ],
+         "additionalProperties": false
+        }
+       },
+       {
+        "name": "name124",
+        "description": "s125",
+        "parameters": {
+         "$schema": "s12",
+         "type": "object",
+         "properties": {
+          "k126": {
+           "description": "s127",
+           "type": "string",
+           "maxLength": 524288
+          },
+          "k128": {
+           "description": "s129",
+           "type": "string"
+          },
+          "k13": {
+           "description": "s130",
+           "type": "string"
+          },
+          "k131": {
+           "description": "s132",
+           "type": "string"
+          },
+          "k116": {
+           "description": "s133"
+          },
+          "k134": {
+           "description": "s135",
+           "type": "string"
+          },
+          "k136": {
+           "description": "s137",
+           "type": "string",
+           "pattern": "s138"
+          }
+         },
+         "additionalProperties": false
+        }
+       },
+       {
+        "name": "name139",
+        "description": "s140",
+        "parameters": {
+         "type": "object",
+         "properties": {}
+        }
+       },
+       {
+        "name": "name141",
+        "description": "s142",
+        "parameters": {
+         "$schema": "s12",
+         "type": "object",
+         "properties": {
+          "k50": {
+           "description": "s143",
+           "type": "string"
+          },
+          "k144": {
+           "description": "s145",
+           "type": "string"
+          }
+         },
+         "required": [
+          "k50",
+          "k144"
+         ],
+         "additionalProperties": false
+        }
+       }
+      ],
+      "force": null
+     }
+    },
+    "max_tokens": {
+     "value": 128000
+    },
+    "format": {
+     "value": null
+    },
+    "grammar": {
+     "value": null
+    },
+    "budget": {
+     "value": null
+    },
+    "sampling": {
+     "value": null
+    },
+    "logprobs": {
+     "value": null
+    },
+    "stop": {
+     "value": []
+    }
+   }
+  },
+  "anthropic-opencode-title": {
+   "name": "anthropic-opencode-title",
+   "req": {
+    "model": "model0",
+    "max_tokens": 8192,
+    "system": [
+     {
+      "type": "text",
+      "text": "s1",
+      "cache_control": {
+       "type": "ephemeral"
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "s2",
+        "cache_control": {
+         "type": "ephemeral"
+        }
+       },
+       {
+        "type": "text",
+        "text": "s3",
+        "cache_control": {
+         "type": "ephemeral"
+        }
+       }
+      ]
+     }
+    ],
+    "stream": true
+   },
+   "grammar_on": true,
+   "default_effort": null,
+   "on": {
+    "messages": [
+     {
+      "role": "system",
+      "content": [
+       {
+        "type": "text",
+        "text": "s1"
+       }
+      ],
+      "tool_calls": [],
+      "tool_call_id": null
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "s2s3"
+       }
+      ],
+      "tool_calls": [],
+      "tool_call_id": null
+     }
+    ],
+    "tools": null,
+    "kwargs": {}
+   },
+   "off": {
+    "messages": [
+     {
+      "role": "system",
+      "content": [
+       {
+        "type": "text",
+        "text": "s1"
+       }
+      ],
+      "tool_calls": [],
+      "tool_call_id": null
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "s2s3"
+       }
+      ],
+      "tool_calls": [],
+      "tool_call_id": null
+     }
+    ],
+    "tools": null,
+    "kwargs": {
+     "enable_thinking": false
+    }
+   },
+   "choice": {
+    "value": {
+     "kind": "auto",
+     "name": null
+    }
+   },
+   "forced": {
+    "value": {
+     "tools": null,
+     "force": null
+    }
+   },
+   "max_tokens": {
+    "value": 8192
+   },
+   "format": {
+    "value": null
+   },
+   "grammar": {
+    "value": null
+   },
+   "budget": {
+    "value": null
+   },
+   "sampling": {
+    "value": null
+   },
+   "logprobs": {
+    "value": null
+   },
+   "stop": {
+    "value": []
+   },
+   "grammar_for": null,
+   "high": {
+    "name": "anthropic-opencode-title",
+    "req": {
+     "model": "model0",
+     "max_tokens": 8192,
+     "system": [
+      {
+       "type": "text",
+       "text": "s1",
+       "cache_control": {
+        "type": "ephemeral"
+       }
+      }
+     ],
+     "messages": [
+      {
+       "role": "user",
+       "content": [
+        {
+         "type": "text",
+         "text": "s2",
+         "cache_control": {
+          "type": "ephemeral"
+         }
+        },
+        {
+         "type": "text",
+         "text": "s3",
+         "cache_control": {
+          "type": "ephemeral"
+         }
+        }
+       ]
+      }
+     ],
+     "stream": true
+    },
+    "grammar_on": true,
+    "default_effort": "high",
+    "on": {
+     "messages": [
+      {
+       "role": "system",
+       "content": [
+        {
+         "type": "text",
+         "text": "s1"
+        }
+       ],
+       "tool_calls": [],
+       "tool_call_id": null
+      },
+      {
+       "role": "user",
+       "content": [
+        {
+         "type": "text",
+         "text": "s2s3"
+        }
+       ],
+       "tool_calls": [],
+       "tool_call_id": null
+      }
+     ],
+     "tools": null,
+     "kwargs": {}
+    },
+    "off": {
+     "messages": [
+      {
+       "role": "system",
+       "content": [
+        {
+         "type": "text",
+         "text": "s1"
+        }
+       ],
+       "tool_calls": [],
+       "tool_call_id": null
+      },
+      {
+       "role": "user",
+       "content": [
+        {
+         "type": "text",
+         "text": "s2s3"
+        }
+       ],
+       "tool_calls": [],
+       "tool_call_id": null
+      }
+     ],
+     "tools": null,
+     "kwargs": {
+      "enable_thinking": false
+     }
+    },
+    "choice": {
+     "value": {
+      "kind": "auto",
+      "name": null
+     }
+    },
+    "forced": {
+     "value": {
+      "tools": null,
+      "force": null
+     }
+    },
+    "max_tokens": {
+     "value": 8192
+    },
+    "format": {
+     "value": null
+    },
+    "grammar": {
+     "value": null
+    },
+    "budget": {
+     "value": null
+    },
+    "sampling": {
+     "value": null
+    },
+    "logprobs": {
+     "value": null
+    },
+    "stop": {
+     "value": []
+    }
+   }
+  },
+  "anthropic-opencode": {
+   "name": "anthropic-opencode",
+   "req": {
+    "model": "model0",
+    "max_tokens": 8192,
+    "system": [
+     {
+      "type": "text",
+      "text": "s1",
+      "cache_control": {
+       "type": "ephemeral"
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "s2",
+        "cache_control": {
+         "type": "ephemeral"
+        }
+       }
+      ]
+     }
+    ],
+    "tools": [
+     {
+      "name": "name3",
+      "description": "s4",
+      "input_schema": {
+       "$schema": "s5",
+       "type": "object",
+       "properties": {
+        "k6": {
+         "type": "string",
+         "description": "s7"
+        },
+        "k8": {
+         "minimum": -9007199254740991,
+         "exclusiveMinimum": 0,
+         "type": "integer",
+         "maximum": 9007199254740991,
+         "description": "s9"
+        },
+        "k10": {
+         "type": "string",
+         "description": "s11"
+        }
+       },
+       "required": [
+        "k6"
+       ]
+      }
+     },
+     {
+      "name": "name12",
+      "description": "s13",
+      "input_schema": {
+       "$schema": "s5",
+       "type": "object",
+       "properties": {
+        "k14": {
+         "type": "string",
+         "description": "s15"
+        },
+        "k16": {
+         "type": "string",
+         "description": "s17"
+        },
+        "k18": {
+         "type": "string",
+         "description": "s19"
+        },
+        "k20": {
+         "type": "boolean",
+         "description": "s21"
+        }
+       },
+       "required": [
+        "k14",
+        "k16",
+        "k18"
+       ]
+      }
+     },
+     {
+      "name": "name22",
+      "description": "s23",
+      "input_schema": {
+       "$schema": "s5",
+       "type": "object",
+       "properties": {
+        "k24": {
+         "type": "string",
+         "description": "s25"
+        },
+        "k26": {
+         "type": "string",
+         "description": "s27"
+        }
+       },
+       "required": [
+        "k24"
+       ]
+      }
+     },
+     {
+      "name": "name28",
+      "description": "s29",
+      "input_schema": {
+       "$schema": "s5",
+       "type": "object",
+       "properties": {
+        "k24": {
+         "type": "string",
+         "description": "s30"
+        },
+        "k26": {
+         "type": "string",
+         "description": "s31"
+        },
+        "k32": {
+         "type": "string",
+         "description": "s33"
+        }
+       },
+       "required": [
+        "k24"
+       ]
+      }
+     },
+     {
+      "name": "name34",
+      "description": "s35",
+      "input_schema": {
+       "$schema": "s5",
+       "type": "object",
+       "properties": {
+        "k14": {
+         "type": "string",
+         "description": "s36"
+        },
+        "k37": {
+         "minimum": 0,
+         "type": "integer",
+         "maximum": 9007199254740991,
+         "description": "s38"
+        },
+        "k39": {
+         "minimum": 0,
+         "type": "integer",
+         "maximum": 9007199254740991,
+         "description": "s40"
+        }
+       },
+       "required": [
+        "k14"
+       ]
+      }
+     },
+     {
+      "name": "name41",
+      "description": "s42",
+      "input_schema": {
+       "$schema": "s5",
+       "type": "object",
+       "properties": {
+        "k43": {
+         "type": "string",
+         "description": "s44"
+        }
+       },
+       "required": [
+        "k43"
+       ]
+      }
+     },
+     {
+      "name": "name45",
+      "description": "s46",
+      "input_schema": {
+       "$schema": "s5",
+       "type": "object",
+       "properties": {
+        "k47": {
+         "type": "string",
+         "description": "s48"
+        },
+        "k49": {
+         "type": "string",
+         "description": "s50"
+        },
+        "k51": {
+         "type": "string",
+         "description": "s52"
+        },
+        "k53": {
+         "type": "string",
+         "description": "s54"
+        },
+        "k6": {
+         "type": "string",
+         "description": "s55"
+        }
+       },
+       "required": [
+        "k47",
+        "k49",
+        "k51"
+       ]
+      }
+     },
+     {
+      "name": "name56",
+      "description": "s57",
+      "input_schema": {
+       "$schema": "s5",
+       "type": "object",
+       "properties": {
+        "k58": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "k59": {
+            "type": "string",
+            "description": "s60"
+           },
+           "k61": {
+            "type": "string",
+            "description": "s62"
+           },
+           "k63": {
+            "type": "string",
+            "description": "s64"
+           }
+          },
+          "required": [
+           "k59",
+           "k61",
+           "k63"
+          ]
+         },
+         "description": "s65"
+        }
+       },
+       "required": [
+        "k58"
+       ]
+      }
+     },
+     {
+      "name": "name66",
+      "description": "s67",
+      "input_schema": {
+       "$schema": "s5",
+       "type": "object",
+       "properties": {
+        "k68": {
+         "type": "string",
+         "description": "s69"
+        },
+        "k70": {
+         "type": "string",
+         "enum": [
+          "s71",
+          "s72",
+          "s73"
+         ],
+         "description": "s74",
+         "default": "s72"
+        },
+        "k8": {
+         "type": "number",
+         "description": "s75"
+        }
+       },
+       "required": [
+        "k68"
+       ]
+      }
+     },
+     {
+      "name": "name76",
+      "description": "s77",
+      "input_schema": {
+       "$schema": "s5",
+       "type": "object",
+       "properties": {
+        "k59": {
+         "type": "string",
+         "description": "s78"
+        },
+        "k14": {
+         "type": "string",
+         "description": "s79"
+        }
+       },
+       "required": [
+        "k59",
+        "k14"
+       ]
+      }
+     }
+    ],
+    "tool_choice": {
+     "type": "auto"
+    },
+    "stream": true
+   },
+   "grammar_on": true,
+   "default_effort": null,
+   "on": {
+    "messages": [
+     {
+      "role": "system",
+      "content": [
+       {
+        "type": "text",
+        "text": "s1"
+       }
+      ],
+      "tool_calls": [],
+      "tool_call_id": null
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "s2"
+       }
+      ],
+      "tool_calls": [],
+      "tool_call_id": null
+     }
+    ],
+    "tools": [
+     {
+      "name": "name3",
+      "description": "s4",
+      "parameters": {
+       "$schema": "s5",
+       "type": "object",
+       "properties": {
+        "k6": {
+         "type": "string",
+         "description": "s7"
+        },
+        "k8": {
+         "minimum": -9007199254740991,
+         "exclusiveMinimum": 0,
+         "type": "integer",
+         "maximum": 9007199254740991,
+         "description": "s9"
+        },
+        "k10": {
+         "type": "string",
+         "description": "s11"
+        }
+       },
+       "required": [
+        "k6"
+       ]
+      }
+     },
+     {
+      "name": "name12",
+      "description": "s13",
+      "parameters": {
+       "$schema": "s5",
+       "type": "object",
+       "properties": {
+        "k14": {
+         "type": "string",
+         "description": "s15"
+        },
+        "k16": {
+         "type": "string",
+         "description": "s17"
+        },
+        "k18": {
+         "type": "string",
+         "description": "s19"
+        },
+        "k20": {
+         "type": "boolean",
+         "description": "s21"
+        }
+       },
+       "required": [
+        "k14",
+        "k16",
+        "k18"
+       ]
+      }
+     },
+     {
+      "name": "name22",
+      "description": "s23",
+      "parameters": {
+       "$schema": "s5",
+       "type": "object",
+       "properties": {
+        "k24": {
+         "type": "string",
+         "description": "s25"
+        },
+        "k26": {
+         "type": "string",
+         "description": "s27"
+        }
+       },
+       "required": [
+        "k24"
+       ]
+      }
+     },
+     {
+      "name": "name28",
+      "description": "s29",
+      "parameters": {
+       "$schema": "s5",
+       "type": "object",
+       "properties": {
+        "k24": {
+         "type": "string",
+         "description": "s30"
+        },
+        "k26": {
+         "type": "string",
+         "description": "s31"
+        },
+        "k32": {
+         "type": "string",
+         "description": "s33"
+        }
+       },
+       "required": [
+        "k24"
+       ]
+      }
+     },
+     {
+      "name": "name34",
+      "description": "s35",
+      "parameters": {
+       "$schema": "s5",
+       "type": "object",
+       "properties": {
+        "k14": {
+         "type": "string",
+         "description": "s36"
+        },
+        "k37": {
+         "minimum": 0,
+         "type": "integer",
+         "maximum": 9007199254740991,
+         "description": "s38"
+        },
+        "k39": {
+         "minimum": 0,
+         "type": "integer",
+         "maximum": 9007199254740991,
+         "description": "s40"
+        }
+       },
+       "required": [
+        "k14"
+       ]
+      }
+     },
+     {
+      "name": "name41",
+      "description": "s42",
+      "parameters": {
+       "$schema": "s5",
+       "type": "object",
+       "properties": {
+        "k43": {
+         "type": "string",
+         "description": "s44"
+        }
+       },
+       "required": [
+        "k43"
+       ]
+      }
+     },
+     {
+      "name": "name45",
+      "description": "s46",
+      "parameters": {
+       "$schema": "s5",
+       "type": "object",
+       "properties": {
+        "k47": {
+         "type": "string",
+         "description": "s48"
+        },
+        "k49": {
+         "type": "string",
+         "description": "s50"
+        },
+        "k51": {
+         "type": "string",
+         "description": "s52"
+        },
+        "k53": {
+         "type": "string",
+         "description": "s54"
+        },
+        "k6": {
+         "type": "string",
+         "description": "s55"
+        }
+       },
+       "required": [
+        "k47",
+        "k49",
+        "k51"
+       ]
+      }
+     },
+     {
+      "name": "name56",
+      "description": "s57",
+      "parameters": {
+       "$schema": "s5",
+       "type": "object",
+       "properties": {
+        "k58": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "k59": {
+            "type": "string",
+            "description": "s60"
+           },
+           "k61": {
+            "type": "string",
+            "description": "s62"
+           },
+           "k63": {
+            "type": "string",
+            "description": "s64"
+           }
+          },
+          "required": [
+           "k59",
+           "k61",
+           "k63"
+          ]
+         },
+         "description": "s65"
+        }
+       },
+       "required": [
+        "k58"
+       ]
+      }
+     },
+     {
+      "name": "name66",
+      "description": "s67",
+      "parameters": {
+       "$schema": "s5",
+       "type": "object",
+       "properties": {
+        "k68": {
+         "type": "string",
+         "description": "s69"
+        },
+        "k70": {
+         "type": "string",
+         "enum": [
+          "s71",
+          "s72",
+          "s73"
+         ],
+         "description": "s74",
+         "default": "s72"
+        },
+        "k8": {
+         "type": "number",
+         "description": "s75"
+        }
+       },
+       "required": [
+        "k68"
+       ]
+      }
+     },
+     {
+      "name": "name76",
+      "description": "s77",
+      "parameters": {
+       "$schema": "s5",
+       "type": "object",
+       "properties": {
+        "k59": {
+         "type": "string",
+         "description": "s78"
+        },
+        "k14": {
+         "type": "string",
+         "description": "s79"
+        }
+       },
+       "required": [
+        "k59",
+        "k14"
+       ]
+      }
+     }
+    ],
+    "kwargs": {}
+   },
+   "off": {
+    "messages": [
+     {
+      "role": "system",
+      "content": [
+       {
+        "type": "text",
+        "text": "s1"
+       }
+      ],
+      "tool_calls": [],
+      "tool_call_id": null
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "s2"
+       }
+      ],
+      "tool_calls": [],
+      "tool_call_id": null
+     }
+    ],
+    "tools": [
+     {
+      "name": "name3",
+      "description": "s4",
+      "parameters": {
+       "$schema": "s5",
+       "type": "object",
+       "properties": {
+        "k6": {
+         "type": "string",
+         "description": "s7"
+        },
+        "k8": {
+         "minimum": -9007199254740991,
+         "exclusiveMinimum": 0,
+         "type": "integer",
+         "maximum": 9007199254740991,
+         "description": "s9"
+        },
+        "k10": {
+         "type": "string",
+         "description": "s11"
+        }
+       },
+       "required": [
+        "k6"
+       ]
+      }
+     },
+     {
+      "name": "name12",
+      "description": "s13",
+      "parameters": {
+       "$schema": "s5",
+       "type": "object",
+       "properties": {
+        "k14": {
+         "type": "string",
+         "description": "s15"
+        },
+        "k16": {
+         "type": "string",
+         "description": "s17"
+        },
+        "k18": {
+         "type": "string",
+         "description": "s19"
+        },
+        "k20": {
+         "type": "boolean",
+         "description": "s21"
+        }
+       },
+       "required": [
+        "k14",
+        "k16",
+        "k18"
+       ]
+      }
+     },
+     {
+      "name": "name22",
+      "description": "s23",
+      "parameters": {
+       "$schema": "s5",
+       "type": "object",
+       "properties": {
+        "k24": {
+         "type": "string",
+         "description": "s25"
+        },
+        "k26": {
+         "type": "string",
+         "description": "s27"
+        }
+       },
+       "required": [
+        "k24"
+       ]
+      }
+     },
+     {
+      "name": "name28",
+      "description": "s29",
+      "parameters": {
+       "$schema": "s5",
+       "type": "object",
+       "properties": {
+        "k24": {
+         "type": "string",
+         "description": "s30"
+        },
+        "k26": {
+         "type": "string",
+         "description": "s31"
+        },
+        "k32": {
+         "type": "string",
+         "description": "s33"
+        }
+       },
+       "required": [
+        "k24"
+       ]
+      }
+     },
+     {
+      "name": "name34",
+      "description": "s35",
+      "parameters": {
+       "$schema": "s5",
+       "type": "object",
+       "properties": {
+        "k14": {
+         "type": "string",
+         "description": "s36"
+        },
+        "k37": {
+         "minimum": 0,
+         "type": "integer",
+         "maximum": 9007199254740991,
+         "description": "s38"
+        },
+        "k39": {
+         "minimum": 0,
+         "type": "integer",
+         "maximum": 9007199254740991,
+         "description": "s40"
+        }
+       },
+       "required": [
+        "k14"
+       ]
+      }
+     },
+     {
+      "name": "name41",
+      "description": "s42",
+      "parameters": {
+       "$schema": "s5",
+       "type": "object",
+       "properties": {
+        "k43": {
+         "type": "string",
+         "description": "s44"
+        }
+       },
+       "required": [
+        "k43"
+       ]
+      }
+     },
+     {
+      "name": "name45",
+      "description": "s46",
+      "parameters": {
+       "$schema": "s5",
+       "type": "object",
+       "properties": {
+        "k47": {
+         "type": "string",
+         "description": "s48"
+        },
+        "k49": {
+         "type": "string",
+         "description": "s50"
+        },
+        "k51": {
+         "type": "string",
+         "description": "s52"
+        },
+        "k53": {
+         "type": "string",
+         "description": "s54"
+        },
+        "k6": {
+         "type": "string",
+         "description": "s55"
+        }
+       },
+       "required": [
+        "k47",
+        "k49",
+        "k51"
+       ]
+      }
+     },
+     {
+      "name": "name56",
+      "description": "s57",
+      "parameters": {
+       "$schema": "s5",
+       "type": "object",
+       "properties": {
+        "k58": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "k59": {
+            "type": "string",
+            "description": "s60"
+           },
+           "k61": {
+            "type": "string",
+            "description": "s62"
+           },
+           "k63": {
+            "type": "string",
+            "description": "s64"
+           }
+          },
+          "required": [
+           "k59",
+           "k61",
+           "k63"
+          ]
+         },
+         "description": "s65"
+        }
+       },
+       "required": [
+        "k58"
+       ]
+      }
+     },
+     {
+      "name": "name66",
+      "description": "s67",
+      "parameters": {
+       "$schema": "s5",
+       "type": "object",
+       "properties": {
+        "k68": {
+         "type": "string",
+         "description": "s69"
+        },
+        "k70": {
+         "type": "string",
+         "enum": [
+          "s71",
+          "s72",
+          "s73"
+         ],
+         "description": "s74",
+         "default": "s72"
+        },
+        "k8": {
+         "type": "number",
+         "description": "s75"
+        }
+       },
+       "required": [
+        "k68"
+       ]
+      }
+     },
+     {
+      "name": "name76",
+      "description": "s77",
+      "parameters": {
+       "$schema": "s5",
+       "type": "object",
+       "properties": {
+        "k59": {
+         "type": "string",
+         "description": "s78"
+        },
+        "k14": {
+         "type": "string",
+         "description": "s79"
+        }
+       },
+       "required": [
+        "k59",
+        "k14"
+       ]
+      }
+     }
+    ],
+    "kwargs": {
+     "enable_thinking": false
+    }
+   },
+   "choice": {
+    "value": {
+     "kind": "auto",
+     "name": null
+    }
+   },
+   "forced": {
+    "value": {
+     "tools": [
+      {
+       "name": "name3",
+       "description": "s4",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k6": {
+          "type": "string",
+          "description": "s7"
+         },
+         "k8": {
+          "minimum": -9007199254740991,
+          "exclusiveMinimum": 0,
+          "type": "integer",
+          "maximum": 9007199254740991,
+          "description": "s9"
+         },
+         "k10": {
+          "type": "string",
+          "description": "s11"
+         }
+        },
+        "required": [
+         "k6"
+        ]
+       }
+      },
+      {
+       "name": "name12",
+       "description": "s13",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k14": {
+          "type": "string",
+          "description": "s15"
+         },
+         "k16": {
+          "type": "string",
+          "description": "s17"
+         },
+         "k18": {
+          "type": "string",
+          "description": "s19"
+         },
+         "k20": {
+          "type": "boolean",
+          "description": "s21"
+         }
+        },
+        "required": [
+         "k14",
+         "k16",
+         "k18"
+        ]
+       }
+      },
+      {
+       "name": "name22",
+       "description": "s23",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k24": {
+          "type": "string",
+          "description": "s25"
+         },
+         "k26": {
+          "type": "string",
+          "description": "s27"
+         }
+        },
+        "required": [
+         "k24"
+        ]
+       }
+      },
+      {
+       "name": "name28",
+       "description": "s29",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k24": {
+          "type": "string",
+          "description": "s30"
+         },
+         "k26": {
+          "type": "string",
+          "description": "s31"
+         },
+         "k32": {
+          "type": "string",
+          "description": "s33"
+         }
+        },
+        "required": [
+         "k24"
+        ]
+       }
+      },
+      {
+       "name": "name34",
+       "description": "s35",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k14": {
+          "type": "string",
+          "description": "s36"
+         },
+         "k37": {
+          "minimum": 0,
+          "type": "integer",
+          "maximum": 9007199254740991,
+          "description": "s38"
+         },
+         "k39": {
+          "minimum": 0,
+          "type": "integer",
+          "maximum": 9007199254740991,
+          "description": "s40"
+         }
+        },
+        "required": [
+         "k14"
+        ]
+       }
+      },
+      {
+       "name": "name41",
+       "description": "s42",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k43": {
+          "type": "string",
+          "description": "s44"
+         }
+        },
+        "required": [
+         "k43"
+        ]
+       }
+      },
+      {
+       "name": "name45",
+       "description": "s46",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k47": {
+          "type": "string",
+          "description": "s48"
+         },
+         "k49": {
+          "type": "string",
+          "description": "s50"
+         },
+         "k51": {
+          "type": "string",
+          "description": "s52"
+         },
+         "k53": {
+          "type": "string",
+          "description": "s54"
+         },
+         "k6": {
+          "type": "string",
+          "description": "s55"
+         }
+        },
+        "required": [
+         "k47",
+         "k49",
+         "k51"
+        ]
+       }
+      },
+      {
+       "name": "name56",
+       "description": "s57",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k58": {
+          "type": "array",
+          "items": {
+           "type": "object",
+           "properties": {
+            "k59": {
+             "type": "string",
+             "description": "s60"
+            },
+            "k61": {
+             "type": "string",
+             "description": "s62"
+            },
+            "k63": {
+             "type": "string",
+             "description": "s64"
+            }
+           },
+           "required": [
+            "k59",
+            "k61",
+            "k63"
+           ]
+          },
+          "description": "s65"
+         }
+        },
+        "required": [
+         "k58"
+        ]
+       }
+      },
+      {
+       "name": "name66",
+       "description": "s67",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k68": {
+          "type": "string",
+          "description": "s69"
+         },
+         "k70": {
+          "type": "string",
+          "enum": [
+           "s71",
+           "s72",
+           "s73"
+          ],
+          "description": "s74",
+          "default": "s72"
+         },
+         "k8": {
+          "type": "number",
+          "description": "s75"
+         }
+        },
+        "required": [
+         "k68"
+        ]
+       }
+      },
+      {
+       "name": "name76",
+       "description": "s77",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k59": {
+          "type": "string",
+          "description": "s78"
+         },
+         "k14": {
+          "type": "string",
+          "description": "s79"
+         }
+        },
+        "required": [
+         "k59",
+         "k14"
+        ]
+       }
+      }
+     ],
+     "force": null
+    }
+   },
+   "max_tokens": {
+    "value": 8192
+   },
+   "format": {
+    "value": null
+   },
+   "grammar": {
+    "value": null
+   },
+   "budget": {
+    "value": null
+   },
+   "sampling": {
+    "value": null
+   },
+   "logprobs": {
+    "value": null
+   },
+   "stop": {
+    "value": []
+   },
+   "grammar_for": {
+    "kind": "tools",
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "name3",
+       "description": "s4",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k6": {
+          "type": "string",
+          "description": "s7"
+         },
+         "k8": {
+          "minimum": -9007199254740991,
+          "exclusiveMinimum": 0,
+          "type": "integer",
+          "maximum": 9007199254740991,
+          "description": "s9"
+         },
+         "k10": {
+          "type": "string",
+          "description": "s11"
+         }
+        },
+        "required": [
+         "k6"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "name12",
+       "description": "s13",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k14": {
+          "type": "string",
+          "description": "s15"
+         },
+         "k16": {
+          "type": "string",
+          "description": "s17"
+         },
+         "k18": {
+          "type": "string",
+          "description": "s19"
+         },
+         "k20": {
+          "type": "boolean",
+          "description": "s21"
+         }
+        },
+        "required": [
+         "k14",
+         "k16",
+         "k18"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "name22",
+       "description": "s23",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k24": {
+          "type": "string",
+          "description": "s25"
+         },
+         "k26": {
+          "type": "string",
+          "description": "s27"
+         }
+        },
+        "required": [
+         "k24"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "name28",
+       "description": "s29",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k24": {
+          "type": "string",
+          "description": "s30"
+         },
+         "k26": {
+          "type": "string",
+          "description": "s31"
+         },
+         "k32": {
+          "type": "string",
+          "description": "s33"
+         }
+        },
+        "required": [
+         "k24"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "name34",
+       "description": "s35",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k14": {
+          "type": "string",
+          "description": "s36"
+         },
+         "k37": {
+          "minimum": 0,
+          "type": "integer",
+          "maximum": 9007199254740991,
+          "description": "s38"
+         },
+         "k39": {
+          "minimum": 0,
+          "type": "integer",
+          "maximum": 9007199254740991,
+          "description": "s40"
+         }
+        },
+        "required": [
+         "k14"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "name41",
+       "description": "s42",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k43": {
+          "type": "string",
+          "description": "s44"
+         }
+        },
+        "required": [
+         "k43"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "name45",
+       "description": "s46",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k47": {
+          "type": "string",
+          "description": "s48"
+         },
+         "k49": {
+          "type": "string",
+          "description": "s50"
+         },
+         "k51": {
+          "type": "string",
+          "description": "s52"
+         },
+         "k53": {
+          "type": "string",
+          "description": "s54"
+         },
+         "k6": {
+          "type": "string",
+          "description": "s55"
+         }
+        },
+        "required": [
+         "k47",
+         "k49",
+         "k51"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "name56",
+       "description": "s57",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k58": {
+          "type": "array",
+          "items": {
+           "type": "object",
+           "properties": {
+            "k59": {
+             "type": "string",
+             "description": "s60"
+            },
+            "k61": {
+             "type": "string",
+             "description": "s62"
+            },
+            "k63": {
+             "type": "string",
+             "description": "s64"
+            }
+           },
+           "required": [
+            "k59",
+            "k61",
+            "k63"
+           ]
+          },
+          "description": "s65"
+         }
+        },
+        "required": [
+         "k58"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "name66",
+       "description": "s67",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k68": {
+          "type": "string",
+          "description": "s69"
+         },
+         "k70": {
+          "type": "string",
+          "enum": [
+           "s71",
+           "s72",
+           "s73"
+          ],
+          "description": "s74",
+          "default": "s72"
+         },
+         "k8": {
+          "type": "number",
+          "description": "s75"
+         }
+        },
+        "required": [
+         "k68"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "name76",
+       "description": "s77",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k59": {
+          "type": "string",
+          "description": "s78"
+         },
+         "k14": {
+          "type": "string",
+          "description": "s79"
+         }
+        },
+        "required": [
+         "k59",
+         "k14"
+        ]
+       }
+      }
+     }
+    ],
+    "tool_choice": {
+     "type": "auto"
+    }
+   },
+   "high": {
+    "name": "anthropic-opencode",
+    "req": {
+     "model": "model0",
+     "max_tokens": 8192,
+     "system": [
+      {
+       "type": "text",
+       "text": "s1",
+       "cache_control": {
+        "type": "ephemeral"
+       }
+      }
+     ],
+     "messages": [
+      {
+       "role": "user",
+       "content": [
+        {
+         "type": "text",
+         "text": "s2",
+         "cache_control": {
+          "type": "ephemeral"
+         }
+        }
+       ]
+      }
+     ],
+     "tools": [
+      {
+       "name": "name3",
+       "description": "s4",
+       "input_schema": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k6": {
+          "type": "string",
+          "description": "s7"
+         },
+         "k8": {
+          "minimum": -9007199254740991,
+          "exclusiveMinimum": 0,
+          "type": "integer",
+          "maximum": 9007199254740991,
+          "description": "s9"
+         },
+         "k10": {
+          "type": "string",
+          "description": "s11"
+         }
+        },
+        "required": [
+         "k6"
+        ]
+       }
+      },
+      {
+       "name": "name12",
+       "description": "s13",
+       "input_schema": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k14": {
+          "type": "string",
+          "description": "s15"
+         },
+         "k16": {
+          "type": "string",
+          "description": "s17"
+         },
+         "k18": {
+          "type": "string",
+          "description": "s19"
+         },
+         "k20": {
+          "type": "boolean",
+          "description": "s21"
+         }
+        },
+        "required": [
+         "k14",
+         "k16",
+         "k18"
+        ]
+       }
+      },
+      {
+       "name": "name22",
+       "description": "s23",
+       "input_schema": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k24": {
+          "type": "string",
+          "description": "s25"
+         },
+         "k26": {
+          "type": "string",
+          "description": "s27"
+         }
+        },
+        "required": [
+         "k24"
+        ]
+       }
+      },
+      {
+       "name": "name28",
+       "description": "s29",
+       "input_schema": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k24": {
+          "type": "string",
+          "description": "s30"
+         },
+         "k26": {
+          "type": "string",
+          "description": "s31"
+         },
+         "k32": {
+          "type": "string",
+          "description": "s33"
+         }
+        },
+        "required": [
+         "k24"
+        ]
+       }
+      },
+      {
+       "name": "name34",
+       "description": "s35",
+       "input_schema": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k14": {
+          "type": "string",
+          "description": "s36"
+         },
+         "k37": {
+          "minimum": 0,
+          "type": "integer",
+          "maximum": 9007199254740991,
+          "description": "s38"
+         },
+         "k39": {
+          "minimum": 0,
+          "type": "integer",
+          "maximum": 9007199254740991,
+          "description": "s40"
+         }
+        },
+        "required": [
+         "k14"
+        ]
+       }
+      },
+      {
+       "name": "name41",
+       "description": "s42",
+       "input_schema": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k43": {
+          "type": "string",
+          "description": "s44"
+         }
+        },
+        "required": [
+         "k43"
+        ]
+       }
+      },
+      {
+       "name": "name45",
+       "description": "s46",
+       "input_schema": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k47": {
+          "type": "string",
+          "description": "s48"
+         },
+         "k49": {
+          "type": "string",
+          "description": "s50"
+         },
+         "k51": {
+          "type": "string",
+          "description": "s52"
+         },
+         "k53": {
+          "type": "string",
+          "description": "s54"
+         },
+         "k6": {
+          "type": "string",
+          "description": "s55"
+         }
+        },
+        "required": [
+         "k47",
+         "k49",
+         "k51"
+        ]
+       }
+      },
+      {
+       "name": "name56",
+       "description": "s57",
+       "input_schema": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k58": {
+          "type": "array",
+          "items": {
+           "type": "object",
+           "properties": {
+            "k59": {
+             "type": "string",
+             "description": "s60"
+            },
+            "k61": {
+             "type": "string",
+             "description": "s62"
+            },
+            "k63": {
+             "type": "string",
+             "description": "s64"
+            }
+           },
+           "required": [
+            "k59",
+            "k61",
+            "k63"
+           ]
+          },
+          "description": "s65"
+         }
+        },
+        "required": [
+         "k58"
+        ]
+       }
+      },
+      {
+       "name": "name66",
+       "description": "s67",
+       "input_schema": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k68": {
+          "type": "string",
+          "description": "s69"
+         },
+         "k70": {
+          "type": "string",
+          "enum": [
+           "s71",
+           "s72",
+           "s73"
+          ],
+          "description": "s74",
+          "default": "s72"
+         },
+         "k8": {
+          "type": "number",
+          "description": "s75"
+         }
+        },
+        "required": [
+         "k68"
+        ]
+       }
+      },
+      {
+       "name": "name76",
+       "description": "s77",
+       "input_schema": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k59": {
+          "type": "string",
+          "description": "s78"
+         },
+         "k14": {
+          "type": "string",
+          "description": "s79"
+         }
+        },
+        "required": [
+         "k59",
+         "k14"
+        ]
+       }
+      }
+     ],
+     "tool_choice": {
+      "type": "auto"
+     },
+     "stream": true
+    },
+    "grammar_on": true,
+    "default_effort": "high",
+    "on": {
+     "messages": [
+      {
+       "role": "system",
+       "content": [
+        {
+         "type": "text",
+         "text": "s1"
+        }
+       ],
+       "tool_calls": [],
+       "tool_call_id": null
+      },
+      {
+       "role": "user",
+       "content": [
+        {
+         "type": "text",
+         "text": "s2"
+        }
+       ],
+       "tool_calls": [],
+       "tool_call_id": null
+      }
+     ],
+     "tools": [
+      {
+       "name": "name3",
+       "description": "s4",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k6": {
+          "type": "string",
+          "description": "s7"
+         },
+         "k8": {
+          "minimum": -9007199254740991,
+          "exclusiveMinimum": 0,
+          "type": "integer",
+          "maximum": 9007199254740991,
+          "description": "s9"
+         },
+         "k10": {
+          "type": "string",
+          "description": "s11"
+         }
+        },
+        "required": [
+         "k6"
+        ]
+       }
+      },
+      {
+       "name": "name12",
+       "description": "s13",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k14": {
+          "type": "string",
+          "description": "s15"
+         },
+         "k16": {
+          "type": "string",
+          "description": "s17"
+         },
+         "k18": {
+          "type": "string",
+          "description": "s19"
+         },
+         "k20": {
+          "type": "boolean",
+          "description": "s21"
+         }
+        },
+        "required": [
+         "k14",
+         "k16",
+         "k18"
+        ]
+       }
+      },
+      {
+       "name": "name22",
+       "description": "s23",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k24": {
+          "type": "string",
+          "description": "s25"
+         },
+         "k26": {
+          "type": "string",
+          "description": "s27"
+         }
+        },
+        "required": [
+         "k24"
+        ]
+       }
+      },
+      {
+       "name": "name28",
+       "description": "s29",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k24": {
+          "type": "string",
+          "description": "s30"
+         },
+         "k26": {
+          "type": "string",
+          "description": "s31"
+         },
+         "k32": {
+          "type": "string",
+          "description": "s33"
+         }
+        },
+        "required": [
+         "k24"
+        ]
+       }
+      },
+      {
+       "name": "name34",
+       "description": "s35",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k14": {
+          "type": "string",
+          "description": "s36"
+         },
+         "k37": {
+          "minimum": 0,
+          "type": "integer",
+          "maximum": 9007199254740991,
+          "description": "s38"
+         },
+         "k39": {
+          "minimum": 0,
+          "type": "integer",
+          "maximum": 9007199254740991,
+          "description": "s40"
+         }
+        },
+        "required": [
+         "k14"
+        ]
+       }
+      },
+      {
+       "name": "name41",
+       "description": "s42",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k43": {
+          "type": "string",
+          "description": "s44"
+         }
+        },
+        "required": [
+         "k43"
+        ]
+       }
+      },
+      {
+       "name": "name45",
+       "description": "s46",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k47": {
+          "type": "string",
+          "description": "s48"
+         },
+         "k49": {
+          "type": "string",
+          "description": "s50"
+         },
+         "k51": {
+          "type": "string",
+          "description": "s52"
+         },
+         "k53": {
+          "type": "string",
+          "description": "s54"
+         },
+         "k6": {
+          "type": "string",
+          "description": "s55"
+         }
+        },
+        "required": [
+         "k47",
+         "k49",
+         "k51"
+        ]
+       }
+      },
+      {
+       "name": "name56",
+       "description": "s57",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k58": {
+          "type": "array",
+          "items": {
+           "type": "object",
+           "properties": {
+            "k59": {
+             "type": "string",
+             "description": "s60"
+            },
+            "k61": {
+             "type": "string",
+             "description": "s62"
+            },
+            "k63": {
+             "type": "string",
+             "description": "s64"
+            }
+           },
+           "required": [
+            "k59",
+            "k61",
+            "k63"
+           ]
+          },
+          "description": "s65"
+         }
+        },
+        "required": [
+         "k58"
+        ]
+       }
+      },
+      {
+       "name": "name66",
+       "description": "s67",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k68": {
+          "type": "string",
+          "description": "s69"
+         },
+         "k70": {
+          "type": "string",
+          "enum": [
+           "s71",
+           "s72",
+           "s73"
+          ],
+          "description": "s74",
+          "default": "s72"
+         },
+         "k8": {
+          "type": "number",
+          "description": "s75"
+         }
+        },
+        "required": [
+         "k68"
+        ]
+       }
+      },
+      {
+       "name": "name76",
+       "description": "s77",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k59": {
+          "type": "string",
+          "description": "s78"
+         },
+         "k14": {
+          "type": "string",
+          "description": "s79"
+         }
+        },
+        "required": [
+         "k59",
+         "k14"
+        ]
+       }
+      }
+     ],
+     "kwargs": {}
+    },
+    "off": {
+     "messages": [
+      {
+       "role": "system",
+       "content": [
+        {
+         "type": "text",
+         "text": "s1"
+        }
+       ],
+       "tool_calls": [],
+       "tool_call_id": null
+      },
+      {
+       "role": "user",
+       "content": [
+        {
+         "type": "text",
+         "text": "s2"
+        }
+       ],
+       "tool_calls": [],
+       "tool_call_id": null
+      }
+     ],
+     "tools": [
+      {
+       "name": "name3",
+       "description": "s4",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k6": {
+          "type": "string",
+          "description": "s7"
+         },
+         "k8": {
+          "minimum": -9007199254740991,
+          "exclusiveMinimum": 0,
+          "type": "integer",
+          "maximum": 9007199254740991,
+          "description": "s9"
+         },
+         "k10": {
+          "type": "string",
+          "description": "s11"
+         }
+        },
+        "required": [
+         "k6"
+        ]
+       }
+      },
+      {
+       "name": "name12",
+       "description": "s13",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k14": {
+          "type": "string",
+          "description": "s15"
+         },
+         "k16": {
+          "type": "string",
+          "description": "s17"
+         },
+         "k18": {
+          "type": "string",
+          "description": "s19"
+         },
+         "k20": {
+          "type": "boolean",
+          "description": "s21"
+         }
+        },
+        "required": [
+         "k14",
+         "k16",
+         "k18"
+        ]
+       }
+      },
+      {
+       "name": "name22",
+       "description": "s23",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k24": {
+          "type": "string",
+          "description": "s25"
+         },
+         "k26": {
+          "type": "string",
+          "description": "s27"
+         }
+        },
+        "required": [
+         "k24"
+        ]
+       }
+      },
+      {
+       "name": "name28",
+       "description": "s29",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k24": {
+          "type": "string",
+          "description": "s30"
+         },
+         "k26": {
+          "type": "string",
+          "description": "s31"
+         },
+         "k32": {
+          "type": "string",
+          "description": "s33"
+         }
+        },
+        "required": [
+         "k24"
+        ]
+       }
+      },
+      {
+       "name": "name34",
+       "description": "s35",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k14": {
+          "type": "string",
+          "description": "s36"
+         },
+         "k37": {
+          "minimum": 0,
+          "type": "integer",
+          "maximum": 9007199254740991,
+          "description": "s38"
+         },
+         "k39": {
+          "minimum": 0,
+          "type": "integer",
+          "maximum": 9007199254740991,
+          "description": "s40"
+         }
+        },
+        "required": [
+         "k14"
+        ]
+       }
+      },
+      {
+       "name": "name41",
+       "description": "s42",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k43": {
+          "type": "string",
+          "description": "s44"
+         }
+        },
+        "required": [
+         "k43"
+        ]
+       }
+      },
+      {
+       "name": "name45",
+       "description": "s46",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k47": {
+          "type": "string",
+          "description": "s48"
+         },
+         "k49": {
+          "type": "string",
+          "description": "s50"
+         },
+         "k51": {
+          "type": "string",
+          "description": "s52"
+         },
+         "k53": {
+          "type": "string",
+          "description": "s54"
+         },
+         "k6": {
+          "type": "string",
+          "description": "s55"
+         }
+        },
+        "required": [
+         "k47",
+         "k49",
+         "k51"
+        ]
+       }
+      },
+      {
+       "name": "name56",
+       "description": "s57",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k58": {
+          "type": "array",
+          "items": {
+           "type": "object",
+           "properties": {
+            "k59": {
+             "type": "string",
+             "description": "s60"
+            },
+            "k61": {
+             "type": "string",
+             "description": "s62"
+            },
+            "k63": {
+             "type": "string",
+             "description": "s64"
+            }
+           },
+           "required": [
+            "k59",
+            "k61",
+            "k63"
+           ]
+          },
+          "description": "s65"
+         }
+        },
+        "required": [
+         "k58"
+        ]
+       }
+      },
+      {
+       "name": "name66",
+       "description": "s67",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k68": {
+          "type": "string",
+          "description": "s69"
+         },
+         "k70": {
+          "type": "string",
+          "enum": [
+           "s71",
+           "s72",
+           "s73"
+          ],
+          "description": "s74",
+          "default": "s72"
+         },
+         "k8": {
+          "type": "number",
+          "description": "s75"
+         }
+        },
+        "required": [
+         "k68"
+        ]
+       }
+      },
+      {
+       "name": "name76",
+       "description": "s77",
+       "parameters": {
+        "$schema": "s5",
+        "type": "object",
+        "properties": {
+         "k59": {
+          "type": "string",
+          "description": "s78"
+         },
+         "k14": {
+          "type": "string",
+          "description": "s79"
+         }
+        },
+        "required": [
+         "k59",
+         "k14"
+        ]
+       }
+      }
+     ],
+     "kwargs": {
+      "enable_thinking": false
+     }
+    },
+    "choice": {
+     "value": {
+      "kind": "auto",
+      "name": null
+     }
+    },
+    "forced": {
+     "value": {
+      "tools": [
+       {
+        "name": "name3",
+        "description": "s4",
+        "parameters": {
+         "$schema": "s5",
+         "type": "object",
+         "properties": {
+          "k6": {
+           "type": "string",
+           "description": "s7"
+          },
+          "k8": {
+           "minimum": -9007199254740991,
+           "exclusiveMinimum": 0,
+           "type": "integer",
+           "maximum": 9007199254740991,
+           "description": "s9"
+          },
+          "k10": {
+           "type": "string",
+           "description": "s11"
+          }
+         },
+         "required": [
+          "k6"
+         ]
+        }
+       },
+       {
+        "name": "name12",
+        "description": "s13",
+        "parameters": {
+         "$schema": "s5",
+         "type": "object",
+         "properties": {
+          "k14": {
+           "type": "string",
+           "description": "s15"
+          },
+          "k16": {
+           "type": "string",
+           "description": "s17"
+          },
+          "k18": {
+           "type": "string",
+           "description": "s19"
+          },
+          "k20": {
+           "type": "boolean",
+           "description": "s21"
+          }
+         },
+         "required": [
+          "k14",
+          "k16",
+          "k18"
+         ]
+        }
+       },
+       {
+        "name": "name22",
+        "description": "s23",
+        "parameters": {
+         "$schema": "s5",
+         "type": "object",
+         "properties": {
+          "k24": {
+           "type": "string",
+           "description": "s25"
+          },
+          "k26": {
+           "type": "string",
+           "description": "s27"
+          }
+         },
+         "required": [
+          "k24"
+         ]
+        }
+       },
+       {
+        "name": "name28",
+        "description": "s29",
+        "parameters": {
+         "$schema": "s5",
+         "type": "object",
+         "properties": {
+          "k24": {
+           "type": "string",
+           "description": "s30"
+          },
+          "k26": {
+           "type": "string",
+           "description": "s31"
+          },
+          "k32": {
+           "type": "string",
+           "description": "s33"
+          }
+         },
+         "required": [
+          "k24"
+         ]
+        }
+       },
+       {
+        "name": "name34",
+        "description": "s35",
+        "parameters": {
+         "$schema": "s5",
+         "type": "object",
+         "properties": {
+          "k14": {
+           "type": "string",
+           "description": "s36"
+          },
+          "k37": {
+           "minimum": 0,
+           "type": "integer",
+           "maximum": 9007199254740991,
+           "description": "s38"
+          },
+          "k39": {
+           "minimum": 0,
+           "type": "integer",
+           "maximum": 9007199254740991,
+           "description": "s40"
+          }
+         },
+         "required": [
+          "k14"
+         ]
+        }
+       },
+       {
+        "name": "name41",
+        "description": "s42",
+        "parameters": {
+         "$schema": "s5",
+         "type": "object",
+         "properties": {
+          "k43": {
+           "type": "string",
+           "description": "s44"
+          }
+         },
+         "required": [
+          "k43"
+         ]
+        }
+       },
+       {
+        "name": "name45",
+        "description": "s46",
+        "parameters": {
+         "$schema": "s5",
+         "type": "object",
+         "properties": {
+          "k47": {
+           "type": "string",
+           "description": "s48"
+          },
+          "k49": {
+           "type": "string",
+           "description": "s50"
+          },
+          "k51": {
+           "type": "string",
+           "description": "s52"
+          },
+          "k53": {
+           "type": "string",
+           "description": "s54"
+          },
+          "k6": {
+           "type": "string",
+           "description": "s55"
+          }
+         },
+         "required": [
+          "k47",
+          "k49",
+          "k51"
+         ]
+        }
+       },
+       {
+        "name": "name56",
+        "description": "s57",
+        "parameters": {
+         "$schema": "s5",
+         "type": "object",
+         "properties": {
+          "k58": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "properties": {
+             "k59": {
+              "type": "string",
+              "description": "s60"
+             },
+             "k61": {
+              "type": "string",
+              "description": "s62"
+             },
+             "k63": {
+              "type": "string",
+              "description": "s64"
+             }
+            },
+            "required": [
+             "k59",
+             "k61",
+             "k63"
+            ]
+           },
+           "description": "s65"
+          }
+         },
+         "required": [
+          "k58"
+         ]
+        }
+       },
+       {
+        "name": "name66",
+        "description": "s67",
+        "parameters": {
+         "$schema": "s5",
+         "type": "object",
+         "properties": {
+          "k68": {
+           "type": "string",
+           "description": "s69"
+          },
+          "k70": {
+           "type": "string",
+           "enum": [
+            "s71",
+            "s72",
+            "s73"
+           ],
+           "description": "s74",
+           "default": "s72"
+          },
+          "k8": {
+           "type": "number",
+           "description": "s75"
+          }
+         },
+         "required": [
+          "k68"
+         ]
+        }
+       },
+       {
+        "name": "name76",
+        "description": "s77",
+        "parameters": {
+         "$schema": "s5",
+         "type": "object",
+         "properties": {
+          "k59": {
+           "type": "string",
+           "description": "s78"
+          },
+          "k14": {
+           "type": "string",
+           "description": "s79"
+          }
+         },
+         "required": [
+          "k59",
+          "k14"
+         ]
+        }
+       }
+      ],
+      "force": null
+     }
+    },
+    "max_tokens": {
+     "value": 8192
+    },
+    "format": {
+     "value": null
+    },
+    "grammar": {
+     "value": null
+    },
+    "budget": {
+     "value": null
+    },
+    "sampling": {
+     "value": null
+    },
+    "logprobs": {
+     "value": null
+    },
+    "stop": {
+     "value": []
+    }
+   }
+  }
+ }
+}
