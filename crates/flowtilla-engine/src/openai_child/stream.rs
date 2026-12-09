@@ -435,8 +435,9 @@ pub fn parse_chunk(data: &str) -> Result<Chunk, EngineError> {
 /// when nothing was sent there yet, or its `id` is set and differs from the
 /// id last sent there, or its `id` is absent, its `name` is set and differs
 /// from the name last sent there; such a fragment keeps its `id` and `name`
-/// and becomes the stored pair (a field it does not carry keeps its stored
-/// value). Every other fragment - `id` absent or equal to the stored one,
+/// and becomes the stored pair as the fragment carries it - only a new call
+/// opened by a name with no id inherits the stored id (the same call's late
+/// name, or an id-less call). Every other fragment - `id` absent or equal to the stored one,
 /// `name` absent or equal - repeats the current call (or carries only
 /// argument text) and loses both. The test is per fragment, not per field:
 /// an upstream that omits `index` puts every call at index 0 (`as_u32`'s
@@ -451,9 +452,8 @@ pub fn keep_firsts_only(last: &mut BTreeMap<u32, (Option<String>, Option<String>
             || (call.id.is_some() && call.id != last_id)
             || (call.id.is_none() && call.name.is_some() && call.name != last_name);
         if new_call {
-            let stored_id = call.id.clone().or(last_id);
-            let stored_name = call.name.clone().or(last_name);
-            last.insert(call.index, (stored_id, stored_name));
+            let stored_id = if call.id.is_some() { call.id.clone() } else { last_id };
+            last.insert(call.index, (stored_id, call.name.clone()));
         } else {
             call.id = None;
             call.name = None;

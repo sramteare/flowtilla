@@ -148,6 +148,17 @@ fn unnamed(index: u32, name: &str, arguments: &str) -> ToolCallDelta {
     }
 }
 
+/// A fragment that carries an id but no name: the call's name arrives on a
+/// later fragment.
+fn id_only(index: u32, id: &str, arguments: &str) -> ToolCallDelta {
+    ToolCallDelta {
+        index,
+        id: Some(id.to_string()),
+        name: None,
+        arguments: arguments.to_string(),
+    }
+}
+
 type LastPairs = BTreeMap<u32, (Option<String>, Option<String>)>;
 
 fn last_pairs() -> LastPairs {
@@ -250,6 +261,32 @@ fn keep_firsts_only_opens_calls_by_name_when_no_ids_are_sent() {
             vec![unnamed(0, "g", "[]")],
         ],
         "without ids: f kept, its repeat cleared, g kept"
+    );
+}
+
+#[test]
+fn keep_firsts_only_gives_a_late_name_to_the_call_whose_id_opened_it() {
+    // (c1,"f") -> (c2,no name) -> (no id,"f") at index 0: c2 is a new call
+    // by its id, and "f" is c2's own name arriving one fragment late. The
+    // pair stored for c2 must NOT inherit c1's name, or the late "f" equals
+    // the stored name and is cleared, leaving c2 unnamed.
+    let mut last = last_pairs();
+    let mut chunks = vec![
+        vec![call(0, "c1", "f", "{}")],
+        vec![id_only(0, "c2", "{}")],
+        vec![unnamed(0, "f", "")],
+    ];
+    for c in &mut chunks {
+        keep_firsts_only(&mut last, c);
+    }
+    assert_eq!(
+        chunks,
+        vec![
+            vec![call(0, "c1", "f", "{}")],
+            vec![id_only(0, "c2", "{}")],
+            vec![unnamed(0, "f", "")],
+        ],
+        "c1 keeps both, c2 keeps its id, the late name f reaches c2"
     );
 }
 
