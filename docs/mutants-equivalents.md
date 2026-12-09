@@ -51,6 +51,36 @@ crates/flowtilla-api/src/openai/request.rs:1874:18: replace > with >= in budget_
 
 crates/flowtilla-api/src/openai/request.rs:1889:37: replace > with >= in budget_tokens -- the same boundary in Anthropic's `thinking.budget_tokens` arm: at `whole == 0` the mutant's `>=` arm computes `u32::try_from(0).unwrap_or(u32::MAX)` = 0, the `else` arm's own 0, so both give `Some(0)`, and `whole > 0` and `whole < 0` pick the same arm in both. Asserted by `thinking_budgets_are_read`'s `thinking.budget_tokens: 0` giving `Some(0)`.
 
+## Round m2a: `crates/flowtilla-models/src/parse.rs` (part 1 of its survivors)
+
+Ran on the phase1 tip (4bf4209) from the first phase1-close cut. Of the part's 55 survivors, 43 are killed by `crates/flowtilla-models/tests/mutants_parse_a.rs`, and no bug was found. The other 12 are equivalent:
+
+### Equivalent
+
+crates/flowtilla-models/src/parse.rs:173:27: replace match guard `f <= t` with `true` in slice_between -- with the guard gone the arm still calls `text.get(f..t)`, and `str::get` on a `Range` returns `None` whenever `start > end` (verified: `"abc".get(5..2) == None`), so `map_or("", ..)` yields `""` exactly as the guard's `_ => ""` arm did; the two agree for every `from`/`to`.
+
+crates/flowtilla-models/src/parse.rs:290:39: replace `<` with `<=` in closes_again -- the two differ only when `at == opens`, i.e. the first `</parameter` and the first `<tool_call` start at the same byte; they cannot, since the two literals already differ at index 1 (`/` vs `t`), so `at <= opens` and `at < opens` select the same iterations for every `rest`.
+
+crates/flowtilla-models/src/parse.rs:341:19: replace `<` with `<=` in param_end_info -- `gt` is `find_char_from(after, '>', 0)` inside the arm guarded by `after.starts_with(PARAM_START)`, so `after[0]` is `<` and the first `>` is never at index 0; `gt` is `-1` or `>= 1`, for which `gt <= 0` and `gt < 0` pick the same branch.
+
+crates/flowtilla-models/src/parse.rs:381:25: replace `<` with `<=` in param_end_info -- `fallback` is only ever set to an `at` in the `else` of `quoted <= closed`, so `quoted >= 1` and at least one whole `_QUOTED_OPEN` match lies inside `text[..at]`; the shortest such match (`<function=` + one name char + `>` + `<parameter=`) is 23 bytes, so `at >= 23` and `fallback` is never `0`, where `<=` would differ from `<`.
+
+crates/flowtilla-models/src/parse.rs:422:11: replace `<` with `<=` in call_end -- `gt` is the first `>` at or after `pos`, where `text[pos..]` starts with `<function=` (no `>` in it), so `gt` is `-1` or `>= pos + 10 >= 10`, never `0`.
+
+crates/flowtilla-models/src/parse.rs:422:11: replace `<` with `==` in call_end -- differs only for `gt == -1` (no `>` anywhere after the tag start, hence no `</tool_call>` either): the mutant sets `pos = 0`, the loop's `s` starts with `<function=`, which takes the last `else` arm `find_from(text, CALL_END, pos)` = -1, the same -1 the original returns.
+
+crates/flowtilla-models/src/parse.rs:432:19: replace `<` with `<=` in call_end -- `gt` is the first `>` at or after `pos`, where `text[pos..]` starts with `<parameter=`, so `gt` is `-1` or `>= pos + 11 >= 23`, never `0`. (The `==` mutant at the same spot loops forever on a `final` body ending in an unclosed second `<parameter=` tag and is caught as a timeout by `call_end_of_parameter_tags_whole_empty_and_unfinished`.)
+
+crates/flowtilla-models/src/parse.rs:442:45: replace `+` with `-` in call_end -- at `pos` stands `</function>`; with `rest` read from `pos - 11` its stripped `s` starts with the 11 bytes before the `</function>` and never with `</tool_call>` nor is a prefix of it (it contains `</function>`), so the mutant always takes `find_from(text, CALL_END, pos)`, which is the same value: the start of the `</tool_call>` right after `</function>` and whitespace when the original returns that, and -1 when the original's `s` is a (possibly empty) prefix of `</tool_call>`, since the text then holds no whole `</tool_call>` after `pos`.
+
+crates/flowtilla-models/src/parse.rs:451:32: replace `||` with `&&` in call_end -- every `s` the original sends to this `return -1` (empty, or a prefix of `<parameter=` or `</function>`) is the whole stripped rest of the text and so holds no `</tool_call>`; the mutant sends some of them to the final `else`, whose `find_from(text, CALL_END, pos)` is then also -1.
+
+crates/flowtilla-models/src/parse.rs:451:62: replace `||` with `&&` in call_end -- same as 451:32: the arms it reroutes reach `find_from(text, CALL_END, pos)` on a rest holding no `</tool_call>`, which is -1 like the original's `return -1`.
+
+crates/flowtilla-models/src/parse.rs:777:20: replace match guard `tool.is_object() && truthy(p)` with `true` in tool_properties -- `Value::get("parameters")` is `None` for a non-object `tool`, so only a falsy `p` changes arm: `null`/`false`/`0`/`""`/`[]` are not objects and return `{}` through `!params.is_object()`, and `{}` is the same empty object the default arm uses; either way `{}`, as Python's `or {}` gives. (The 2026-12-08 re-check marked it caught only because the timing test `test_stream_tools_event_by_event_parity_and_linear_scaling` failed at 23:59:23 during another lane's CPU burn; its `&&`->`||` twin 777:37 is MISSED.)
+
+crates/flowtilla-models/src/parse.rs:777:37: replace `&&` with `||` in tool_properties -- `Value::get("parameters")` is `Some` only when `tool` is an object, so `tool.is_object()` is always true in this arm and both guards are `true`: the arm is taken exactly when the original takes it.
+
 ## Round m2b: `crates/flowtilla-models/src/parse.rs` (part 2 of its survivors)
 
 Ran on the phase1 tip (4bf4209) from the first phase1-close cut. Of the part's 51 survivors, 36 are killed by `crates/flowtilla-models/tests/mutants_parse_b.rs`, and no bug was found. The other 15 are equivalent:
