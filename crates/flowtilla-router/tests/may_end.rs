@@ -14,9 +14,14 @@
     clippy::unwrap_used
 )]
 
-use flowtilla_router::core::state::Config;
+use std::collections::BTreeSet;
+
+use flowtilla_router::bounds::OP_DEADLINE;
+use flowtilla_router::core::state::{Config, Replica};
 use flowtilla_router::core::transitions::{may_end, may_end_model};
-use flowtilla_router::core::types::{Event, ModelId, Preload, ReplicaState, TurnState};
+use flowtilla_router::core::types::{
+    Event, Load, LoadKind, ModelId, Need, Op, OpKind, ReplicaId, ReplicaState, TurnId, TurnState,
+};
 use flowtilla_router::driver::Driver;
 
 mod common;
@@ -28,31 +33,97 @@ fn driver() -> Driver {
     Driver::new(Config::default())
 }
 
-/// A granted preload turn runs on its engine and holds nothing (T1, F8), so no
-/// running total counts it - yet the gate reads it: ending the engine under it
-/// would take the replica out of `Resident` under a `Running` turn
+/// A granted `/v1/load` turn (F9) runs on the model's up engine over a load
+/// still under way on its second engine, and holds nothing (T1), so no running
+/// total counts it - yet the gate reads it: ending the engine under it would
+/// take the replica out of `Resident` under a `Running` turn
 /// (`RunningTurnNotResident`).
-#[test]
-fn a_running_preload_blocks_the_end() {
-    let mut driver = driver();
-    let (model, replica) = resident(driver.core_mut(), "m", cards(&[0]));
+///
+/// The loading second engine is the hand-built claim `core_driver.rs` builds
+/// (the `Loading` state carrying its op, the table its record); it is withdrawn
+/// once the grant stands, leaving the single engine the gate is asked on.
+///
+/// returns the running turn and the engine it runs on.
+fn load_turn_running_on(driver: &mut Driver, model: ModelId, replica: ReplicaId) -> TurnId {
+    let loading = driver.core_mut().next_replica();
+    let op = driver.core_mut().next_op();
+    let generation = driver.core_mut().next_generation();
+    driver.core_mut().replicas.insert(
+        loading,
+        Replica {
+            model,
+            state: ReplicaState::Loading {
+                op,
+                placement: None,
+                generation,
+                pid: None,
+                kind: LoadKind::Weights,
+            },
+            ram_need: Need::Unmeasured,
+            size_bytes: None,
+            // off the card the gate is asked on (card 0 is the resident's).
+            cards: Some(BTreeSet::from([1])),
+        },
+    );
+    driver
+        .core_mut()
+        .models
+        .get_mut(&model)
+        .expect("the model")
+        .replicas
+        .push(loading);
+    let deadline = driver.now() + OP_DEADLINE;
+    driver.core_mut().ops.insert(
+        op,
+        Op {
+            target: loading,
+            kind: OpKind::Load,
+            deadline,
+        },
+    );
     let turn = driver.core().next_turn();
-    driver.step(Event::Preload(Preload { turn, model }));
+    driver.step(Event::Load(Load { turn, model }));
     assert!(
         matches!(
             driver.core().turns.get(&turn),
-            Some(entry) if matches!(entry.state, TurnState::Running { .. })
+            Some(entry) if matches!(entry.state, TurnState::Running { replica: at, .. } if at == replica)
         ),
-        "the resident's engine is up: the preload is granted"
+        "the `/v1/load` turn is granted on the up engine over the load under way (F9)"
     );
     assert_eq!(
         driver.core().running_by.get(&model).copied().unwrap_or(0),
         0,
-        "a preload turn holds nothing, so no running total counts it"
+        "a Load turn holds nothing, so no running total counts it (T1)"
     );
+    // Withdraw the load under way: what remains is the one engine the gate
+    // reads, with a running turn on it that holds nothing.
+    driver.core_mut().ops.remove(&op);
+    driver.core_mut().replicas.remove(&loading);
+    driver
+        .core_mut()
+        .models
+        .get_mut(&model)
+        .expect("the model")
+        .replicas
+        .retain(|one| *one != loading);
+    turn
+}
+
+/// A granted `/v1/load` turn runs on its engine and holds nothing (T1, F9), so
+/// no running total counts it - yet the gate reads it: ending the engine under
+/// it would take the replica out of `Resident` under a `Running` turn
+/// (`RunningTurnNotResident`).
+///
+/// was a running preload until Q11(b); a granted Load turn is the hold-nothing
+/// running turn now.
+#[test]
+fn a_running_load_turn_blocks_the_end() {
+    let mut driver = driver();
+    let (model, replica) = resident(driver.core_mut(), "m", cards(&[0]));
+    load_turn_running_on(&mut driver, model, replica);
     assert!(
         !may_end(driver.core(), replica),
-        "a running preload blocks the end of its engine"
+        "a running `/v1/load` turn blocks the end of its engine"
     );
 }
 
@@ -107,23 +178,25 @@ fn an_op_standing_blocks_the_end() {
 }
 
 /// The model-level read of the gate: it is false while any engine of the model
-/// holds a running turn (a preload included), and true once none does. A model
-/// the core does not know - a hold's stand-in (R2.1) - has no engine, so there
-/// is nothing to wait for and it may be ended.
+/// holds a running turn (a hold-nothing one included), and true once none does.
+/// A model the core does not know - a hold's stand-in (R2.1) - has no engine, so
+/// there is nothing to wait for and it may be ended.
+///
+/// was a running preload until Q11(b); a granted Load turn is the hold-nothing
+/// running turn now.
 #[test]
 fn the_model_gate_reads_every_engine_of_the_model() {
     let mut driver = driver();
-    let (model, _replica) = resident(driver.core_mut(), "m", cards(&[0]));
-    let turn = driver.core().next_turn();
-    driver.step(Event::Preload(Preload { turn, model }));
+    let (model, replica) = resident(driver.core_mut(), "m", cards(&[0]));
+    let turn = load_turn_running_on(&mut driver, model, replica);
     assert!(
         !may_end_model(driver.core(), model),
-        "a running preload on the model's engine holds the model's end"
+        "a running `/v1/load` turn on the model's engine holds the model's end"
     );
     driver.step(Event::Leave(turn));
     assert!(
         may_end_model(driver.core(), model),
-        "with the preload gone the model may be ended"
+        "with the running turn gone the model may be ended"
     );
     assert!(
         may_end_model(driver.core(), ModelId(999)),
