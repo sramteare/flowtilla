@@ -4,4 +4,5 @@
 pub mod argv;
 pub mod probe;
 pub mod sampling;
+pub mod session;
 pub mod wire;

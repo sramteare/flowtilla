@@ -132,7 +132,7 @@ pub(crate) async fn slots(State(shared): State<Shared>, req: Request) -> Respons
     }
     // `parse_qs(...).get("model")`: the first `model=` of the query.
     let name = query_model(&req);
-    let wanted = match name {
+    let wanted = match &name {
         None => None,
         Some(given) => match await_name(&shared, given).await {
             Ok(id) => Some(id),
@@ -221,7 +221,7 @@ pub(crate) async fn metrics(State(shared): State<Shared>, req: Request) -> Respo
     // itself is the core's per-model history (F3).
     let named = match query_model(&req) {
         None => None,
-        Some(given) => match await_name(&shared, given).await {
+        Some(given) => match await_name(&shared, &given).await {
             Ok(id) => Some(id),
             Err(answer) => return answer,
         },
@@ -322,7 +322,7 @@ pub(crate) async fn props(State(shared): State<Shared>, req: Request) -> Respons
             Ok(model) => model,
             Err(answer) => return answer,
         },
-        Some(given) => match await_name(&shared, given).await {
+        Some(given) => match await_name(&shared, &given).await {
             Ok(model) => model,
             Err(answer) => return answer,
         },

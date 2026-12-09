@@ -18,21 +18,48 @@
 //! `basalt-live-main` 0db0a4faa):
 //!
 //! - **stop strings**: the answer cut at the first one and the held tail
-//!   released only when it is not a stop (`Service.run`'s `stops` handling,
-//!   L1709-1721 and L2328-2337; a stop string does not span a tool call or
-//!   thinking, L1721);
-//! - **answer room**: `answer_reserve` (L355-364) - a thinking reply's cap
+//!   released only when it is not a stop (`cut`, S1747-1764 and S2367-2383;
+//!   `StopMatcher`, `serve/util/text.py` T108-140);
+//! - **answer room**: `answer_reserve` (S380-388) - a thinking reply's cap
 //!   keeps `max(512, cap // 4)` tokens for the answer, at most half the cap,
-//!   and a cap below `ANSWER_ROOM_MIN_CAP` (32, L65) is left as it is;
-//! - **thinking budget and wrap-up**: `reasoning_budget` (L321-341),
-//!   `wrap_up_cost`/`wrap_up_fits`/`answer_budget` (L367-397), the wrap-up
+//!   and a cap below `ANSWER_ROOM_MIN_CAP` (32, S65) is left as it is;
+//! - **thinking budget and wrap-up**: `reasoning_budget` (S345-373),
+//!   `wrap_up_cost`/`wrap_up_fits`/`answer_budget` (S390-423), the wrap-up
 //!   text `REASONING_WRAP_UP` (L61) and the wrap the run loop writes when the
-//!   budget is reached (L2010-2032: the engine stops soon, the overshoot is
-//!   not re-read through the prompt path);
-//! - **thinking-loop guard**: `thinking_loop_tokens` (L253, default 256) -
+//!   budget is reached (the budget check S2057-2078, after the pass
+//!   S2140-2151, choosing the close S2168-2200, writing it S2223-2236: the
+//!   engine stops soon, the overshoot is not re-read through the prompt
+//!   path); a wrap that stops the engine softly may keep `WRAP_SOFT_MAX`
+//!   (S67) tokens past the budget;
+//! - **thinking-loop guard**: `thinking_loop_tokens` (S277, default 256) -
 //!   one token repeated that often in the thinking ends it with the repeated-
-//!   token wrap (`run_id`/`run_n`, L1860, L1999-2155).
+//!   token wrap (`run_id`, S1901).
 //!
-//! No code yet: P0a freezes the interface and names the home; LA7 lands the
-//! logic with the Python behaviours as Rust tests, each citing its Python
-//! lines.
+//! `budget.rs` is landed: the pure half of the answer room and the thinking
+//! budget. The shaping counts token ids. Engines that return only text use
+//! the model's local tokenizer when there is one; otherwise the id-counted
+//! guards are off, with a one-time log line, wired by LC5 or the LB
+//! adapters.
+
+mod budget;
+mod close;
+mod detok;
+mod parse_seam;
+mod shaper;
+mod shaper_end;
+mod shaper_pass;
+mod shaper_token;
+mod stops;
+
+pub use budget::{
+    answer_budget, answer_reserve, reasoning_budget, request_budget, wrap_up_fits, AnswerRoom, RequestBudget,
+    ANSWER_RESERVE_MIN, ANSWER_ROOM_MIN_CAP, WRAP_SOFT_MAX,
+};
+pub use close::{plan_close, CloseOutcome, DialectTexts, PassEnd, ShapeEncode};
+pub use detok::{Detokenizer, ShapeTok, Utf8Inc};
+pub use parse_seam::{PState, ShapeParser};
+pub use shaper::{
+    Action, BudgetFlags, DoneInfo, Next, OnceFlags, PassFlags, PassPlan, QuoteFlags, ReplyFlags, ShapeCaps,
+    ShapeConfig, ShapeDialect, ShapePrompt, Shaper, ShaperError, Step, CTX_SLACK,
+};
+pub use stops::{cut, finish_stops, StopMatcher};
