@@ -1,0 +1,986 @@
+{
+ "files": {
+  "responses-opencode-title": {
+   "name": "responses-opencode-title",
+   "request": {
+    "model": "model0",
+    "input": [
+     {
+      "role": "system",
+      "content": "s1"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "s2"
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "s3"
+       }
+      ]
+     }
+    ],
+    "store": false,
+    "stream": true
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "system",
+     "content": "s1"
+    },
+    {
+     "role": "user",
+     "content": "s2"
+    },
+    {
+     "role": "user",
+     "content": "s3"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  "responses-opencode": {
+   "name": "responses-opencode",
+   "request": {
+    "model": "model0",
+    "input": [
+     {
+      "role": "system",
+      "content": "s1"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "s2"
+       }
+      ]
+     }
+    ],
+    "store": false,
+    "prompt_cache_key": "s3",
+    "tools": [
+     {
+      "type": "function",
+      "name": "name4",
+      "description": "s5",
+      "parameters": {
+       "properties": {
+        "k6": {
+         "description": "s7",
+         "type": "string"
+        },
+        "k8": {
+         "description": "s9",
+         "type": "integer"
+        },
+        "k10": {
+         "description": "s11",
+         "type": "string"
+        }
+       },
+       "required": [
+        "k6"
+       ],
+       "type": "object"
+      },
+      "strict": false
+     },
+     {
+      "type": "function",
+      "name": "name12",
+      "description": "s13",
+      "parameters": {
+       "properties": {
+        "k14": {
+         "description": "s15",
+         "type": "string"
+        },
+        "k16": {
+         "description": "s17",
+         "type": "string"
+        },
+        "k18": {
+         "description": "s19",
+         "type": "string"
+        },
+        "k20": {
+         "description": "s21",
+         "type": "boolean"
+        }
+       },
+       "required": [
+        "k14",
+        "k16",
+        "k18"
+       ],
+       "type": "object"
+      },
+      "strict": false
+     },
+     {
+      "type": "function",
+      "name": "name22",
+      "description": "s23",
+      "parameters": {
+       "properties": {
+        "k24": {
+         "description": "s25",
+         "type": "string"
+        },
+        "k26": {
+         "description": "s27",
+         "type": "string"
+        }
+       },
+       "required": [
+        "k24"
+       ],
+       "type": "object"
+      },
+      "strict": false
+     },
+     {
+      "type": "function",
+      "name": "name28",
+      "description": "s29",
+      "parameters": {
+       "properties": {
+        "k24": {
+         "description": "s30",
+         "type": "string"
+        },
+        "k26": {
+         "description": "s31",
+         "type": "string"
+        },
+        "k32": {
+         "description": "s33",
+         "type": "string"
+        }
+       },
+       "required": [
+        "k24"
+       ],
+       "type": "object"
+      },
+      "strict": false
+     },
+     {
+      "type": "function",
+      "name": "name34",
+      "description": "s35",
+      "parameters": {
+       "properties": {
+        "k14": {
+         "description": "s36",
+         "type": "string"
+        },
+        "k37": {
+         "description": "s38",
+         "type": "integer"
+        },
+        "k39": {
+         "description": "s40",
+         "type": "integer"
+        }
+       },
+       "required": [
+        "k14"
+       ],
+       "type": "object"
+      },
+      "strict": false
+     },
+     {
+      "type": "function",
+      "name": "name41",
+      "description": "s42",
+      "parameters": {
+       "properties": {
+        "k43": {
+         "description": "s44",
+         "type": "string"
+        }
+       },
+       "required": [
+        "k43"
+       ],
+       "type": "object"
+      },
+      "strict": false
+     },
+     {
+      "type": "function",
+      "name": "name45",
+      "description": "s46",
+      "parameters": {
+       "properties": {
+        "k47": {
+         "description": "s48",
+         "type": "string"
+        },
+        "k49": {
+         "description": "s50",
+         "type": "string"
+        },
+        "k51": {
+         "description": "s52",
+         "type": "string"
+        },
+        "k53": {
+         "description": "s54",
+         "type": "string"
+        },
+        "k6": {
+         "description": "s55",
+         "type": "string"
+        }
+       },
+       "required": [
+        "k47",
+        "k49",
+        "k51"
+       ],
+       "type": "object"
+      },
+      "strict": false
+     },
+     {
+      "type": "function",
+      "name": "name56",
+      "description": "s57",
+      "parameters": {
+       "properties": {
+        "k58": {
+         "description": "s59",
+         "items": {
+          "properties": {
+           "k60": {
+            "description": "s61",
+            "type": "string"
+           },
+           "k62": {
+            "description": "s63",
+            "type": "string"
+           },
+           "k64": {
+            "description": "s65",
+            "type": "string"
+           }
+          },
+          "required": [
+           "k60",
+           "k62",
+           "k64"
+          ],
+          "type": "object"
+         },
+         "type": "array"
+        }
+       },
+       "required": [
+        "k58"
+       ],
+       "type": "object"
+      },
+      "strict": false
+     },
+     {
+      "type": "function",
+      "name": "name66",
+      "description": "s67",
+      "parameters": {
+       "properties": {
+        "k68": {
+         "description": "s69",
+         "type": "string"
+        },
+        "k70": {
+         "description": "s71",
+         "enum": [
+          "s72",
+          "s73",
+          "s74"
+         ],
+         "type": "string"
+        },
+        "k8": {
+         "description": "s75",
+         "type": "number"
+        }
+       },
+       "required": [
+        "k68"
+       ],
+       "type": "object"
+      },
+      "strict": false
+     },
+     {
+      "type": "function",
+      "name": "name76",
+      "description": "s77",
+      "parameters": {
+       "properties": {
+        "k60": {
+         "description": "s78",
+         "type": "string"
+        },
+        "k14": {
+         "description": "s79",
+         "type": "string"
+        }
+       },
+       "required": [
+        "k60",
+        "k14"
+       ],
+       "type": "object"
+      },
+      "strict": false
+     }
+    ],
+    "tool_choice": "auto",
+    "stream": true
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "system",
+     "content": "s1"
+    },
+    {
+     "role": "user",
+     "content": "s2"
+    }
+   ],
+   "messages_error": null,
+   "tools": [
+    {
+     "name": "name4",
+     "description": "s5",
+     "parameters": {
+      "properties": {
+       "k6": {
+        "description": "s7",
+        "type": "string"
+       },
+       "k8": {
+        "description": "s9",
+        "type": "integer"
+       },
+       "k10": {
+        "description": "s11",
+        "type": "string"
+       }
+      },
+      "required": [
+       "k6"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "name12",
+     "description": "s13",
+     "parameters": {
+      "properties": {
+       "k14": {
+        "description": "s15",
+        "type": "string"
+       },
+       "k16": {
+        "description": "s17",
+        "type": "string"
+       },
+       "k18": {
+        "description": "s19",
+        "type": "string"
+       },
+       "k20": {
+        "description": "s21",
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "k14",
+       "k16",
+       "k18"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "name22",
+     "description": "s23",
+     "parameters": {
+      "properties": {
+       "k24": {
+        "description": "s25",
+        "type": "string"
+       },
+       "k26": {
+        "description": "s27",
+        "type": "string"
+       }
+      },
+      "required": [
+       "k24"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "name28",
+     "description": "s29",
+     "parameters": {
+      "properties": {
+       "k24": {
+        "description": "s30",
+        "type": "string"
+       },
+       "k26": {
+        "description": "s31",
+        "type": "string"
+       },
+       "k32": {
+        "description": "s33",
+        "type": "string"
+       }
+      },
+      "required": [
+       "k24"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "name34",
+     "description": "s35",
+     "parameters": {
+      "properties": {
+       "k14": {
+        "description": "s36",
+        "type": "string"
+       },
+       "k37": {
+        "description": "s38",
+        "type": "integer"
+       },
+       "k39": {
+        "description": "s40",
+        "type": "integer"
+       }
+      },
+      "required": [
+       "k14"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "name41",
+     "description": "s42",
+     "parameters": {
+      "properties": {
+       "k43": {
+        "description": "s44",
+        "type": "string"
+       }
+      },
+      "required": [
+       "k43"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "name45",
+     "description": "s46",
+     "parameters": {
+      "properties": {
+       "k47": {
+        "description": "s48",
+        "type": "string"
+       },
+       "k49": {
+        "description": "s50",
+        "type": "string"
+       },
+       "k51": {
+        "description": "s52",
+        "type": "string"
+       },
+       "k53": {
+        "description": "s54",
+        "type": "string"
+       },
+       "k6": {
+        "description": "s55",
+        "type": "string"
+       }
+      },
+      "required": [
+       "k47",
+       "k49",
+       "k51"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "name56",
+     "description": "s57",
+     "parameters": {
+      "properties": {
+       "k58": {
+        "description": "s59",
+        "items": {
+         "properties": {
+          "k60": {
+           "description": "s61",
+           "type": "string"
+          },
+          "k62": {
+           "description": "s63",
+           "type": "string"
+          },
+          "k64": {
+           "description": "s65",
+           "type": "string"
+          }
+         },
+         "required": [
+          "k60",
+          "k62",
+          "k64"
+         ],
+         "type": "object"
+        },
+        "type": "array"
+       }
+      },
+      "required": [
+       "k58"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "name66",
+     "description": "s67",
+     "parameters": {
+      "properties": {
+       "k68": {
+        "description": "s69",
+        "type": "string"
+       },
+       "k70": {
+        "description": "s71",
+        "enum": [
+         "s72",
+         "s73",
+         "s74"
+        ],
+        "type": "string"
+       },
+       "k8": {
+        "description": "s75",
+        "type": "number"
+       }
+      },
+      "required": [
+       "k68"
+      ],
+      "type": "object"
+     }
+    },
+    {
+     "name": "name76",
+     "description": "s77",
+     "parameters": {
+      "properties": {
+       "k60": {
+        "description": "s78",
+        "type": "string"
+       },
+       "k14": {
+        "description": "s79",
+        "type": "string"
+       }
+      },
+      "required": [
+       "k60",
+       "k14"
+      ],
+      "type": "object"
+     }
+    }
+   ],
+   "names": {
+    "name4": [
+     null,
+     "name4",
+     "function"
+    ],
+    "name12": [
+     null,
+     "name12",
+     "function"
+    ],
+    "name22": [
+     null,
+     "name22",
+     "function"
+    ],
+    "name28": [
+     null,
+     "name28",
+     "function"
+    ],
+    "name34": [
+     null,
+     "name34",
+     "function"
+    ],
+    "name41": [
+     null,
+     "name41",
+     "function"
+    ],
+    "name45": [
+     null,
+     "name45",
+     "function"
+    ],
+    "name56": [
+     null,
+     "name56",
+     "function"
+    ],
+    "name66": [
+     null,
+     "name66",
+     "function"
+    ],
+    "name76": [
+     null,
+     "name76",
+     "function"
+    ]
+   },
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": [
+     {
+      "name": "name4",
+      "description": "s5",
+      "parameters": {
+       "properties": {
+        "k6": {
+         "description": "s7",
+         "type": "string"
+        },
+        "k8": {
+         "description": "s9",
+         "type": "integer"
+        },
+        "k10": {
+         "description": "s11",
+         "type": "string"
+        }
+       },
+       "required": [
+        "k6"
+       ],
+       "type": "object"
+      }
+     },
+     {
+      "name": "name12",
+      "description": "s13",
+      "parameters": {
+       "properties": {
+        "k14": {
+         "description": "s15",
+         "type": "string"
+        },
+        "k16": {
+         "description": "s17",
+         "type": "string"
+        },
+        "k18": {
+         "description": "s19",
+         "type": "string"
+        },
+        "k20": {
+         "description": "s21",
+         "type": "boolean"
+        }
+       },
+       "required": [
+        "k14",
+        "k16",
+        "k18"
+       ],
+       "type": "object"
+      }
+     },
+     {
+      "name": "name22",
+      "description": "s23",
+      "parameters": {
+       "properties": {
+        "k24": {
+         "description": "s25",
+         "type": "string"
+        },
+        "k26": {
+         "description": "s27",
+         "type": "string"
+        }
+       },
+       "required": [
+        "k24"
+       ],
+       "type": "object"
+      }
+     },
+     {
+      "name": "name28",
+      "description": "s29",
+      "parameters": {
+       "properties": {
+        "k24": {
+         "description": "s30",
+         "type": "string"
+        },
+        "k26": {
+         "description": "s31",
+         "type": "string"
+        },
+        "k32": {
+         "description": "s33",
+         "type": "string"
+        }
+       },
+       "required": [
+        "k24"
+       ],
+       "type": "object"
+      }
+     },
+     {
+      "name": "name34",
+      "description": "s35",
+      "parameters": {
+       "properties": {
+        "k14": {
+         "description": "s36",
+         "type": "string"
+        },
+        "k37": {
+         "description": "s38",
+         "type": "integer"
+        },
+        "k39": {
+         "description": "s40",
+         "type": "integer"
+        }
+       },
+       "required": [
+        "k14"
+       ],
+       "type": "object"
+      }
+     },
+     {
+      "name": "name41",
+      "description": "s42",
+      "parameters": {
+       "properties": {
+        "k43": {
+         "description": "s44",
+         "type": "string"
+        }
+       },
+       "required": [
+        "k43"
+       ],
+       "type": "object"
+      }
+     },
+     {
+      "name": "name45",
+      "description": "s46",
+      "parameters": {
+       "properties": {
+        "k47": {
+         "description": "s48",
+         "type": "string"
+        },
+        "k49": {
+         "description": "s50",
+         "type": "string"
+        },
+        "k51": {
+         "description": "s52",
+         "type": "string"
+        },
+        "k53": {
+         "description": "s54",
+         "type": "string"
+        },
+        "k6": {
+         "description": "s55",
+         "type": "string"
+        }
+       },
+       "required": [
+        "k47",
+        "k49",
+        "k51"
+       ],
+       "type": "object"
+      }
+     },
+     {
+      "name": "name56",
+      "description": "s57",
+      "parameters": {
+       "properties": {
+        "k58": {
+         "description": "s59",
+         "items": {
+          "properties": {
+           "k60": {
+            "description": "s61",
+            "type": "string"
+           },
+           "k62": {
+            "description": "s63",
+            "type": "string"
+           },
+           "k64": {
+            "description": "s65",
+            "type": "string"
+           }
+          },
+          "required": [
+           "k60",
+           "k62",
+           "k64"
+          ],
+          "type": "object"
+         },
+         "type": "array"
+        }
+       },
+       "required": [
+        "k58"
+       ],
+       "type": "object"
+      }
+     },
+     {
+      "name": "name66",
+      "description": "s67",
+      "parameters": {
+       "properties": {
+        "k68": {
+         "description": "s69",
+         "type": "string"
+        },
+        "k70": {
+         "description": "s71",
+         "enum": [
+          "s72",
+          "s73",
+          "s74"
+         ],
+         "type": "string"
+        },
+        "k8": {
+         "description": "s75",
+         "type": "number"
+        }
+       },
+       "required": [
+        "k68"
+       ],
+       "type": "object"
+      }
+     },
+     {
+      "name": "name76",
+      "description": "s77",
+      "parameters": {
+       "properties": {
+        "k60": {
+         "description": "s78",
+         "type": "string"
+        },
+        "k14": {
+         "description": "s79",
+         "type": "string"
+        }
+       },
+       "required": [
+        "k60",
+        "k14"
+       ],
+       "type": "object"
+      }
+     }
+    ],
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  }
+ }
+}
