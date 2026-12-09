@@ -309,7 +309,8 @@ pub struct Sampling {
 /// `thinking_budget_tokens`, llama.cpp's `reasoning_budget`, Anthropic's
 /// `thinking.budget_tokens`; 0 or less is none) and the effort
 /// (L1344-1404, `template_args` to `thinking_kwargs`: the request's `reasoning_effort` or the server's default,
-/// `EFFORT_TEXT` L55-58).
+/// `EFFORT_TEXT` L55-58), the thinking switch (`thinking`: the request's explicit off, `thinking_on` L1383-1389)
+/// and `raw` (a completions request's one text, no thinking split).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReasoningSpec {
     /// The reasoning effort (`"low"`, `"medium"`, ...; the template's words).
@@ -339,7 +340,10 @@ pub struct ReasoningSpec {
 }
 
 impl Default for ReasoningSpec {
-    // thinking defaults ON: a request that says nothing leaves the template's thinking as it is.
+    // `thinking: true` is Python's `thinking_on` default (serve/service.py 1387: `enable_thinking` absent counts as
+    // on): it means "the request did not turn thinking off", NOT "force thinking on". The template keeps its own
+    // default, and nothing in this crate or the API layer sends `enable_thinking: true` because of it - the field
+    // is only read to decide whether a reply may open a thinking block.
     fn default() -> Self {
         Self {
             effort: None,
