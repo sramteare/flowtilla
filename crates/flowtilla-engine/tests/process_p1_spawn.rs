@@ -1057,26 +1057,40 @@ fn a_setsid_worker_is_left_to_the_ladders_rungs_by_the_leaders_exit_kill() {
 /// `members()` assertion is the regression guard.
 #[test]
 fn a_double_forked_group_member_is_harvested_into_the_snapshot_at_the_leaders_exit() {
+    use flowtilla_engine::process::spawn::Stdin;
+    use std::io::Write as _;
+
     let dir = scratch_dir("reap_harvest");
     let worker_file = dir.join("worker.pid");
     // The leader double-forks: the subshell dies at once and the worker
     // reparents, while the leader holds with a `sleep` of its own until the
-    // test kills it.
-    let req = SpawnRequest::new(
+    // test kills it. The double fork is gated on one stdin line, which the
+    // test writes only after `spawn` returned, so it lands strictly after the
+    // seed tree read `spawn` takes: ungated it ran at once and under load the
+    // seed read caught the subshell and the worker, which made the "in no
+    // snapshot" precondition below a coin flip.
+    let mut req = SpawnRequest::new(
         vec![
             "sh".to_string(),
             "-c".to_string(),
             format!(
-                "(sh -c 'echo $$ > {}; exec sleep 300' &); sleep 300",
+                "read _go; (sh -c 'echo $$ > {}; exec sleep 300' &); sleep 300",
                 worker_file.display()
             ),
         ],
         dir.join("logs"),
         "replica-0",
     );
+    req.stdin = Stdin::Piped;
     let mut child = spawn(&req).expect("the forking child spawns");
     let pid = child.pid();
     let _leader_guard = KillGuard::new(pid);
+
+    // `spawn` has taken its seed tree read by now, so release the double fork.
+    // A short write to a fresh pipe does not block.
+    let stdin = child.stdin_mut().expect("the child's stdin is piped");
+    stdin.write_all(b"go\n").expect("three bytes do not fill a fresh pipe");
+    stdin.flush().expect("the flush flushes");
 
     assert!(
         wait_until(
@@ -1484,23 +1498,31 @@ fn new_panics_with_the_open_error() {
 /// `accept` fails, and a later `pidfd_open` fails and silently falls back to
 /// by-number signalling.
 ///
-/// The member here is short-lived: recorded by a refresh while it runs, then it
-/// exits and its leader's `wait` reaps it, so /proc has no entry for it any
-/// more. The next refresh must drop it - dropping the member is what releases
-/// the descriptor.
+/// The member here lives until the test ends it: recorded by a refresh while
+/// it runs, the test then signals it through the pidfd its guard opened, and
+/// the leader's `wait` reaps it, so /proc has no entry for it any more. The
+/// next refresh must drop it - dropping the member is what releases the
+/// descriptor. A member whose life was a short timer made the recording a race
+/// with that timer, and a busy box lost it.
 #[test]
 fn a_reaped_member_leaves_the_snapshot_on_the_next_refresh() {
     let dir = scratch_dir("spawn_prune_reaped");
     let member_file = dir.join("member.pid");
     // The leader forks a member and waits for it - so the member is REAPED,
     // not left a zombie - and then holds with a sleep of its own, keeping the
-    // tree readable and the leader's pid unpinned. The three seconds are the
-    // window in which the test records the member while it is still alive.
+    // tree readable and the leader's pid unpinned. The member is a `sleep 300`:
+    // it outlives the test's recording of it, and the test ends it below.
     let req = SpawnRequest::new(
         vec![
             "sh".to_string(),
             "-c".to_string(),
-            format!("sleep 3 & echo $! > {}; wait; exec sleep 300", member_file.display()),
+            // The pid lands through a `mv`: rename is atomic, so `FILE`
+            // appears whole or not at all, never truncated-but-there, and the
+            // `exists()` wait below vouches for a readable pid.
+            format!(
+                "sleep 300 & echo $! > {file}.tmp && mv {file}.tmp {file}; wait; exec sleep 300",
+                file = member_file.display()
+            ),
         ],
         dir.join("logs"),
         "replica-0",
@@ -1515,8 +1537,9 @@ fn a_reaped_member_leaves_the_snapshot_on_the_next_refresh() {
     );
     let member = read_pid(&member_file);
     // Identity-checked, so a number the kernel recycled after the member was
-    // reaped is never signalled.
-    let _member_guard = KillGuard::new(member);
+    // reaped is never signalled - and the pidfd it holds is how the test ends
+    // the member below, rather than a by-number kill.
+    let member_guard = KillGuard::new(member);
 
     // Recorded while it runs.
     child.refresh_tree();
@@ -1526,14 +1549,16 @@ fn a_reaped_member_leaves_the_snapshot_on_the_next_refresh() {
         child.members()
     );
 
-    // It exits on its own and the leader's `wait` reaps it: /proc has no entry
-    // for it any more, and a reaped number does not come back with the same
-    // start time. `reaped`, not `gone`: a zombie - exited but not yet waited
-    // for - is exactly what the refresh below must KEEP (review F3-1), so this
-    // wait has to see the entry, not merely the exit.
+    // The test ends the member it owns - it answers no signal of its own, so
+    // nothing else moves it - and the leader's `wait` reaps it: /proc has no
+    // entry for it any more, and a reaped number does not come back with the
+    // same start time. `reaped`, not `gone`: a zombie - exited but not yet
+    // waited for - is exactly what the refresh below must KEEP (review F3-1),
+    // so this wait has to see the entry, not merely the exit.
+    signal::to_pidfd(&member_guard.pidfd, Signal::KILL).expect("the member takes the test's KILL");
     assert!(
         wait_until(|| reaped(member), Duration::from_secs(10)),
-        "the member exits and its leader reaps it (pid {member})"
+        "the member dies and its leader reaps it (pid {member})"
     );
 
     // Review F3-1: the next refresh drops it. With no prune the member stays
@@ -1563,12 +1588,20 @@ fn a_zombie_member_is_not_pruned() {
     let member_file = dir.join("member.pid");
     // The leader forks a member and execs into a sleeper WITHOUT waiting for
     // it: when the member exits, nobody reaps it, and it stays a zombie for as
-    // long as the leader lives.
+    // long as the leader lives. The member is a `sleep 300`, so it outlives the
+    // refresh that records it and the test ends it below - a `sleep 1` raced
+    // both, and a busy box lost the recording.
     let req = SpawnRequest::new(
         vec![
             "sh".to_string(),
             "-c".to_string(),
-            format!("sleep 1 & echo $! > {}; exec sleep 300", member_file.display()),
+            // The pid lands through a `mv`: rename is atomic, so `FILE`
+            // appears whole or not at all, never truncated-but-there, and the
+            // `exists()` wait below vouches for a readable pid.
+            format!(
+                "sleep 300 & echo $! > {file}.tmp && mv {file}.tmp {file}; exec sleep 300",
+                file = member_file.display()
+            ),
         ],
         dir.join("logs"),
         "replica-0",
@@ -1583,7 +1616,8 @@ fn a_zombie_member_is_not_pruned() {
     );
     let member = read_pid(&member_file);
     let recorded = identity(member).expect("the member has an identity");
-    let _member_guard = KillGuard::new(member);
+    // Identity-checked, and its pidfd is how the test ends the member below.
+    let member_guard = KillGuard::new(member);
 
     // Recorded while it runs...
     child.refresh_tree();
@@ -1593,8 +1627,11 @@ fn a_zombie_member_is_not_pruned() {
         child.members()
     );
 
-    // ...then it exits and stays a zombie: its /proc entry is still there, with
-    // the start time recorded here, so the prune has nothing to judge it by.
+    // ...then the test ends the member it owns (a `sleep 300` answers no signal
+    // of its own) and it stays a zombie: its leader execed into a sleeper
+    // without waiting, so its /proc entry is still there, with the start time
+    // recorded here, and the prune has nothing to judge it by.
+    signal::to_pidfd(&member_guard.pidfd, Signal::KILL).expect("the member takes the test's KILL");
     assert!(
         wait_until(|| state_of(member) == Some('Z'), Duration::from_secs(10)),
         "the member becomes a zombie nobody reaps (pid {member})"
