@@ -9,18 +9,21 @@
 //! the config, the router books, the bind (`serve/server.py:660-663
 //! @ basalt 0db0a4faa`: a taken port fails before anything starts), the actor,
 //! serving, the eager first load (`serve/server.py:824-834
-//! @ basalt 0db0a4faa`), and the stop (`serve/server.py:847-905
-//! @ basalt 0db0a4faa`: the first signal stops, the second leaves at once).
+//! @ basalt 0db0a4faa`), and the stop (`serve/server.py:847-909
+//! @ basalt 0db0a4faa`: the first signal stops the router beside the HTTP
+//! drain, a second TERM is ignored (857-860), a second INT forces (888-894),
+//! and a 10 s timer takes whatever a late task still holds (905-909)).
 //! Basalt's `[server]` console lines are not kept (`docs/design.md` line 87):
 //! every line here is a `tracing` event.
 
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
+use std::future::{Future, IntoFuture};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::{Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use flowtilla_config::cli::{model_settings, parse_server_cli, Cli, ModelSettings};
 use flowtilla_config::profile::BackendKind;
@@ -38,9 +41,18 @@ use tokio::signal::unix::{signal, Signal, SignalKind};
 /// The refused-start-up exit code (the Python's `SystemExit` texts).
 const REFUSED: u8 = 2;
 
-/// The exit code of a process the second signal ended, the shell's 128+SIGINT
-/// (`serve/server.py:847-905 @ basalt 0db0a4faa` re-raises the second one).
-const SIGNALLED: u8 = 130;
+/// The bound of the HTTP drain once the router stop has ended: the Python's
+/// `__main__` gives a stopped server ten seconds at most before `os._exit`
+/// takes it (`serve/server.py:905-909 @ basalt 0db0a4faa`) - "a thread still
+/// busy with a late request must not keep a server that has stopped alive",
+/// here: a late connection must not keep the drain from ending.
+const DRAIN_GRACE: Duration = Duration::from_secs(10);
+
+/// The hard backstop of `fn main` once it has decided its exit code: the
+/// same ten seconds as the Python's exit timer (`serve/server.py:905-909
+/// @ basalt 0db0a4faa`), a detached thread that ends the process with the
+/// decided code in case a runtime task still holds the process.
+const EXIT_BACKSTOP: Duration = Duration::from_secs(10);
 
 /// The steps of `fn main`, in the Python's order (`serve/server.py
 /// @ basalt 0db0a4faa`): telemetry, the command line, the start-up refusals
@@ -88,12 +100,33 @@ fn main() -> ExitCode {
             return ExitCode::from(REFUSED);
         }
     };
-    runtime.block_on(run(&cli, Path::new(&config_path)))
+    let code = runtime.block_on(run(&cli, Path::new(&config_path)));
+    // The hard backstop, armed once the exit code is decided: the Python's
+    // `__main__` timer (`serve/server.py:905-909 @ basalt 0db0a4faa`) calls
+    // `os._exit(code)` ten seconds after `main` returns, because "a thread
+    // still busy with a late request must not keep a server that has stopped
+    // alive". Here the same ten seconds guard the runtime's drop, which a
+    // task that outlived the stop could stall: the detached thread ends the
+    // process with the decided code if `main` cannot get back itself.
+    if std::thread::Builder::new()
+        .name("exit-backstop".to_owned())
+        .spawn(move || {
+            std::thread::sleep(EXIT_BACKSTOP);
+            std::process::exit(i32::from(code));
+        })
+        .is_err()
+    {
+        tracing::warn!("no exit backstop timer: a task that outlives the stop could hold the process");
+    }
+    ExitCode::from(code)
 }
 
 /// The runtime-side steps (task LC5 e-l): the machine, the config, the router
 /// books, the bind, the actor, serving, the eager first load and the stop.
-async fn run(cli: &Cli, config_path: &Path) -> ExitCode {
+/// The answer is the exit code: the Python's `rc` - 2 for a refused start-up,
+/// 0 once the server ran and stopped (`serve/server.py:868-901
+/// @ basalt 0db0a4faa`).
+async fn run(cli: &Cli, config_path: &Path) -> u8 {
     // e. the machine: NVML for the cards, `/proc` for the RAM (docs/plan.md
     // §12a); without NVML there are no cards to assume, `/proc` alone.
     let hardware: Arc<dyn Hardware> = match Nvml::new() {
@@ -110,18 +143,18 @@ async fn run(cli: &Cli, config_path: &Path) -> ExitCode {
         Ok(models) => models,
         Err(line) => {
             tracing::error!("{line}");
-            return ExitCode::from(REFUSED);
+            return REFUSED;
         }
     };
     let Some(first) = settings.first() else {
         tracing::error!("--config: {} gives no models", config_path.display());
-        return ExitCode::from(REFUSED);
+        return REFUSED;
     };
     let mut cfg = match startup::server_config(cli, first) {
         Ok(cfg) => cfg,
         Err(err) => {
             tracing::error!("{err}");
-            return ExitCode::from(REFUSED);
+            return REFUSED;
         }
     };
     // g. the router's books. Only the two `Config` fields a `ServerArgs` field
@@ -148,7 +181,7 @@ async fn run(cli: &Cli, config_path: &Path) -> ExitCode {
     let mut backends: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>> = BTreeMap::new();
     if let Err(line) = book_models(&mut setup, &mut cfg, &mut backends, &loaded, &settings, &log_dir) {
         tracing::error!("{line}");
-        return ExitCode::from(REFUSED);
+        return REFUSED;
     }
     let first_model: Option<ModelId> = cfg.models.first().map(|(model, _)| *model);
     cfg.card_count = card_count;
@@ -161,7 +194,7 @@ async fn run(cli: &Cli, config_path: &Path) -> ExitCode {
         Ok(listener) => listener,
         Err(_err) => {
             tracing::error!("port {port} is in use (--port {port})");
-            return ExitCode::from(REFUSED);
+            return REFUSED;
         }
     };
     // i. the actor, and one machine reading pushed before the first request
@@ -172,11 +205,16 @@ async fn run(cli: &Cli, config_path: &Path) -> ExitCode {
     }
     // j. serve (`serve/server.py:690-692 @ basalt 0db0a4faa`; the `[ready]`
     // console line is a `tracing` event instead: docs/design.md line 87).
-    let signals = match signal_pair() {
+    // The signal pair is made once here and lives to the end of the stop:
+    // the Python arms its handlers once (`serve/server.py:858-865
+    // @ basalt 0db0a4faa`), and the second of each signal is answered by
+    // this same pair, never by a fresh listener that a dropped first one
+    // left behind.
+    let (mut sigint, mut sigterm) = match signal_pair() {
         Ok(signals) => signals,
         Err(err) => {
             tracing::error!("cannot install the stop signal handlers: {err}");
-            return ExitCode::from(REFUSED);
+            return REFUSED;
         }
     };
     let api_key = cfg.api_key.clone();
@@ -190,13 +228,12 @@ async fn run(cli: &Cli, config_path: &Path) -> ExitCode {
     if flowtilla_config::cli::exposed_without_key(&host, &api_key) {
         tracing::warn!("no api key, open to the network (--api-key KEY)");
     }
-    let (mut sigint, mut sigterm) = signals;
-    let served = axum::serve(listener, app).with_graceful_shutdown(async move {
-        tokio::select! {
-            Some(_info) = sigint.recv() => tracing::info!("SIGINT: stopping"),
-            Some(_info) = sigterm.recv() => tracing::info!("SIGTERM: stopping"),
-        }
-    });
+    // The first signal opens this gate beside the router stop - the Python's
+    // `router.stop` runs before `httpd.shutdown` (`serve/server.py:885
+    // @ basalt 0db0a4faa`): the HTTP drain begins with the stop, it never
+    // has to finish before it.
+    let (drain_tx, served) = drain_gate(listener, app);
+    tokio::pin!(served);
     // k. the eager first load unless the first model's settings say `--lazy`
     // (`serve/server.py:824-834 @ basalt 0db0a4faa`).
     if !first.lazy() {
@@ -204,11 +241,166 @@ async fn run(cli: &Cli, config_path: &Path) -> ExitCode {
             spawn_eager_load(&handle, model);
         }
     }
-    if let Err(err) = served.await {
-        tracing::error!("the HTTP server ended ({err})");
+    // l. the stop: the one signal pair and the served future go to
+    // `stop_after_first` whole - the listeners live as long as the stop.
+    let first = tokio::select! {
+        biased;
+        _ = sigint.recv() => First::Interrupt,
+        _ = sigterm.recv() => First::Terminate,
+        ended = served.as_mut() => First::Ended(ended),
+    };
+    stop_after_first(handle, sigint, sigterm, drain_tx, first, served.as_mut()).await
+}
+
+/// How the wait for the first stop ended: one of the two signals, or a
+/// `served` that ended on its own - the Python's serve loop dying is no
+/// reason to leave the engines up, and the next signal then finds the stop
+/// already begun.
+enum First {
+    Interrupt,
+    Terminate,
+    Ended(Result<(), std::io::Error>),
+}
+
+/// The served future with its drain gate: axum's graceful shutdown waits on
+/// the watch's `true`, which the first signal sends - the Python arms
+/// `httpd.shutdown` beside `router.stop` (`serve/server.py:885
+/// @ basalt 0db0a4faa`), and the gate is that beside.
+fn drain_gate(
+    listener: tokio::net::TcpListener,
+    app: axum::Router,
+) -> (
+    tokio::sync::watch::Sender<bool>,
+    impl Future<Output = Result<(), std::io::Error>>,
+) {
+    let (drain_tx, drain_rx) = tokio::sync::watch::channel(false);
+    let served = axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            let mut gate = drain_rx;
+            loop {
+                if *gate.borrow_and_update() {
+                    return;
+                }
+                if gate.changed().await.is_err() {
+                    return;
+                }
+            }
+        })
+        .into_future();
+    (drain_tx, served)
+}
+
+/// Step l: the stop (`serve/server.py:847-909 @ basalt 0db0a4faa`). The first
+/// signal - of either kind, the TERM takes Ctrl+C's path
+/// (`server.py:857-860 @ basalt 0db0a4faa`) - logs the Python's line (883),
+/// runs `handle.stop()` right away and opens the HTTP drain in parallel:
+/// the router stop never waits for the drain, a held stream or a queued
+/// request included. A second TERM is ignored (859: `SIG_IGN`, "a later TERM
+/// must not cut the engine's QUIT short"); a second INT forces like the
+/// Python's close loop (888-894): the engine processes end and the stop
+/// returns - the exit code is the Python's rc: 0, never the signal's 130.
+/// Once the router stop has ended, the drain may hold for `DRAIN_GRACE` at
+/// most, the figure of the Python's exit timer (905-909).
+async fn stop_after_first<S>(
+    handle: RouterHandle,
+    mut sigint: Signal,
+    mut sigterm: Signal,
+    drain_tx: tokio::sync::watch::Sender<bool>,
+    first: First,
+    mut served: std::pin::Pin<&mut S>,
+) -> u8
+where
+    S: Future<Output = Result<(), std::io::Error>>,
+{
+    let mut drain_done = matches!(first, First::Ended(_));
+    let mut stop_begun = false;
+    let mut term_disarmed = false;
+    let mut term_ignored_logged = false;
+    match first {
+        First::Interrupt => {
+            tracing::info!("stopping (Ctrl+C again to force)");
+            stop_begun = true;
+        }
+        First::Terminate => {
+            tracing::info!("stopping (Ctrl+C again to force)");
+            stop_begun = true;
+            term_disarmed = true;
+        }
+        First::Ended(Err(err)) => tracing::error!("the HTTP server ended ({err})"),
+        First::Ended(Ok(())) => {}
     }
-    // l. the stop.
-    stop_router(handle).await
+    let stop = handle.stop();
+    tokio::pin!(stop);
+    drain_tx.send_replace(true);
+    let mut stop_done = false;
+    // A `Sleep` starts counting at its first poll, so the drain's bound
+    // runs from the moment the router stop ends, as the Python's timer runs
+    // from the moment `main` returns (`serve/server.py:905-909
+    // @ basalt 0db0a4faa`).
+    let drain_timer = tokio::time::sleep(DRAIN_GRACE);
+    tokio::pin!(drain_timer);
+    loop {
+        tokio::select! {
+            biased;
+            _ = sigint.recv() => {
+                if stop_begun {
+                    // The second Ctrl+C: the Python's close loop catches it,
+                    // `kill()`s the engines and returns rc
+                    // (`serve/server.py:888-894 @ basalt 0db0a4faa`). The
+                    // router API has no forced engine end to call:
+                    // `RegistryCtl::abort` (`actor/handles.rs:207-214`) is
+                    // the registration pass's whole-start failure report
+                    // (rule 12c) and ends no process. So the forced leave
+                    // returns from the stop and lets the process exit; the
+                    // engines still standing go with their parent-death
+                    // signal - the `setpriv --pdeathsig TERM --` prefix of
+                    // the spawn (`flowtilla-engine/src/process/spawn.rs`
+                    // header), armed from the long-lived anchor thread.
+                    tracing::warn!("second SIGINT: forcing the exit");
+                    return 0;
+                }
+                tracing::info!("stopping (Ctrl+C again to force)");
+                stop_begun = true;
+            }
+            _ = sigterm.recv() => {
+                if term_disarmed {
+                    if !term_ignored_logged {
+                        term_ignored_logged = true;
+                        tracing::info!(
+                            "second SIGTERM ignored: the stop runs on \
+             (`serve/server.py:857-860 @ basalt 0db0a4faa`)"
+                        );
+                    }
+                } else {
+                    term_disarmed = true;
+                    tracing::info!("stopping (Ctrl+C again to force)");
+                    stop_begun = true;
+                }
+            }
+            stopped = stop.as_mut(), if !stop_done => {
+                stop_done = true;
+                if let Err(err) = stopped {
+                    tracing::warn!("the router did not stop cleanly ({err})");
+                }
+            }
+            ended = served.as_mut(), if !drain_done => {
+                drain_done = true;
+                if let Err(err) = ended {
+                    tracing::error!("the HTTP server ended ({err})");
+                }
+            }
+            () = drain_timer.as_mut(), if stop_done && !drain_done => {
+                tracing::warn!(
+                    "the HTTP drain overran the {} s bound: leaving with the connections it holds",
+                    DRAIN_GRACE.as_secs()
+                );
+                return 0;
+            }
+        }
+        if stop_done && drain_done {
+            return 0;
+        }
+    }
 }
 
 /// Step f: the `--config` file and the merged per-model settings, the two
@@ -305,44 +497,11 @@ fn spawn_eager_load(handle: &RouterHandle, model: ModelId) {
     });
 }
 
-/// Step l: the stop (`serve/server.py:847-905 @ basalt 0db0a4faa`): `Stop` to
-/// the router and the wait for its end; a second SIGINT/SIGTERM while it stops
-/// leaves at once with the signal's code (the Python re-raises it, the shell
-/// sees 128+SIGINT).
-async fn stop_router(handle: RouterHandle) -> ExitCode {
-    let stop = handle.stop();
-    match signal_pair() {
-        Ok((mut sigint, mut sigterm)) => {
-            tokio::select! {
-                stopped = stop => {
-                    if let Err(err) = stopped {
-                        tracing::warn!("the router did not stop cleanly ({err})");
-                    }
-                }
-                _ = async {
-                    tokio::select! {
-                        info = sigint.recv() => info,
-                        info = sigterm.recv() => info,
-                    }
-                } => {
-                    tracing::error!("another stop signal: leaving now");
-                    return ExitCode::from(SIGNALLED);
-                }
-            }
-        }
-        Err(err) => {
-            tracing::warn!("no second stop-signal listener ({err}); waiting for the stop");
-            if let Err(err) = stop.await {
-                tracing::warn!("the router did not stop cleanly ({err})");
-            }
-        }
-    }
-    ExitCode::SUCCESS
-}
-
-/// The SIGINT and SIGTERM listeners (`tokio::signal::unix`): the graceful
-/// shutdown waits on the first of the pair, and the stop waits on a fresh pair
-/// for the second one.
+/// The one SIGINT and SIGTERM listener pair (`tokio::signal::unix`), made
+/// before serving and kept for the whole run - the Python arms its handlers
+/// once (`serve/server.py:858-865 @ basalt 0db0a4faa`) and answers the
+/// second signal from the same arm, so no listener is created anew and none
+/// is dropped after the first signal.
 ///
 /// # Errors
 ///
