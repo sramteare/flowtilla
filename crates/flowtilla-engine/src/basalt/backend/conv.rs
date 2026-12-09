@@ -2,8 +2,8 @@
 //!
 //! Pure port of the Python `ProcessEngine` bookkeeping in
 //! `serve/engine/process.py`: `conversation_facts` (91-101), the CONV
-//! reader branch (532-541), the per-spawn reset (`new_process`, 483) and
-//! the close reset (`clear`, 2240).
+//! reader branch (532-541), the per-spawn reset (`__init__`'s P324-325,
+//! re-run by every process start, P468) and the close reset (2240).
 
 use std::sync::Arc;
 
@@ -97,10 +97,12 @@ impl ConvFigures {
         self.totals = None;
     }
 
-    /// The per-spawn reset (P483): a new engine process starts its restore
-    /// totals fresh; the figures themselves survive (Python resets only
-    /// `conversation_totals`).
+    /// The per-spawn reset: a new engine process starts its figures AND its
+    /// restore totals fresh - Python's `__init__`, which every engine process
+    /// start re-runs (P468), sets `conversation = {}` (P324) as well as
+    /// `conversation_totals = None` (P325).
     pub fn new_process(&mut self) {
+        self.conversation.clear();
         self.totals = None;
     }
 }

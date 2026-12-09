@@ -1,10 +1,12 @@
 //! The sleep family of [`BasaltBackend`] (R4, `logs/briefs/la4-r4-sleep.md`): the
 //! `VRAM`/`SLEEP`/`WAKE` commands through the session task (which owns stdin and the
 //! control lines, as Python's caller holds the FIFO and the control lines, P788-805),
-//! the park/sleep with the fits check and the driver's suspend (P788-805), the wake
-//! with the VRAM room check FIRST and the driver's resume (P807-827), and the two
-//! ends of a sleeping engine: `discard` kills it where it sleeps (P691-702) while
-//! `close` resumes it first and kills it when the resume fails (P2196-2205).
+//! the wake with the VRAM room check FIRST and the driver's resume (P807-827), and
+//! the two ends of a sleeping engine: `discard` kills it where it sleeps (P691-702)
+//! while `close` resumes it first and kills it when the resume fails (P2196-2205).
+//! The park/sleep half - the SLEEP command, the fits check and the driver's
+//! suspend - lives in [`sleep_park`](super::sleep_park) (the fix run fc split it
+//! out under the 400-line rule).
 //!
 //! The parked per-card footprint comes from the injected reader fn (integrator
 //! decision 3: the engine crate may not read the hardware, so the wiring hands in
@@ -15,7 +17,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::backend::{ParkCheck, ParkOutcome, Parked};
+use crate::backend::Parked;
 use crate::basalt::suspend::CheckpointDriver;
 use crate::outcome::{EngineError, EngineResult, ShortCard};
 use crate::process::stop::StopBounds;
@@ -24,7 +26,7 @@ use super::conv::ConvFigures;
 use super::life::BasaltBackend;
 use super::owner_send;
 use super::session_task::{CtlOutcome, NOT_SENT};
-use super::sleep_book::ParkedReader;
+use super::sleep_book::{ParkedReader, SuspendState, WakeClaim};
 use super::state::{whole_secs, RunState};
 
 impl BasaltBackend {
@@ -62,80 +64,47 @@ impl BasaltBackend {
 
     /// Whether the engine sleeps, and what the park measured (Python's
     /// `self.asleep`/`self.parked`).
-    fn asleep_state(&self) -> Option<Parked> {
+    pub(super) fn asleep_state(&self) -> Option<Parked> {
         self.suspend.asleep.borrow().clone()
     }
 
-    fn set_asleep(&self, parked: Option<Parked>) {
+    pub(super) fn set_asleep(&self, parked: Option<Parked>) {
         self.suspend.asleep.send(parked).ok();
     }
 
-    /// The body of [`Backend::park`] and [`Backend::sleep`] (`process.py` P788-805):
-    /// the SLEEP command, the fits check asked with what the park measured once the
-    /// cache is down, and the driver's suspend - any refusal sends WAKE and leaves
-    /// the engine as it was.
-    pub(super) async fn sleep_engine(&self, fits: ParkCheck, park: bool) -> EngineResult<ParkOutcome> {
-        let op = if park { "park" } else { "sleep" };
-        let driver = Arc::clone(&self.suspend.driver);
-        if !driver.available() {
-            return Err(EngineError::Unsupported(op));
-        }
-        let pid = match self.state() {
-            RunState::Running { pid, .. } => pid,
-            RunState::Down | RunState::Starting { .. } | RunState::Exited { .. } => {
-                return Err(EngineError::Died {
-                    note: NOT_SENT.to_string(),
-                });
-            }
-        };
-        match self.ctl("SLEEP".to_string()).await {
-            // The FIFO holds the requests back while a sleep runs (P788-805).
-            CtlOutcome::Busy => return Ok(ParkOutcome::Busy),
-            // ValueError on SLEEP (P796): not asleep, the engine is as it was.
-            CtlOutcome::Refused(why) => return Err(refusal(why)),
-            CtlOutcome::Dead(note) => return Err(EngineError::Died { note }),
-            CtlOutcome::Figures(figures) => self.note_figures(&figures),
-        }
-        let parked = Parked {
-            ram_mib: self.held_mib(),
-            footprint_mib: (self.suspend.parked_reader)(pid),
-        };
-        if !fits(parked.clone()) {
-            // Python's `ram_check()` answering why (P794-800): the VRAM goes back
-            // and the sleep is refused with nothing changed.
-            self.wake_back().await?;
-            return Ok(ParkOutcome::Refused);
-        }
-        if let Some(why) = driver.suspend(pid) {
-            self.wake_back().await?;
-            return Err(refusal(why));
-        }
-        self.set_asleep(Some(parked.clone()));
-        Ok(if park {
-            ParkOutcome::Parked(parked)
-        } else {
-            ParkOutcome::Slept
-        })
-    }
-
     /// The body of [`Backend::wake`] and [`Backend::wake_from_sleep`] (`process.py`
-    /// P807-827): the VRAM room check FIRST (`WakeBlocked`, the engine untouched and
-    /// still asleep), then the driver's resume, then the WAKE command. A resume or a
-    /// WAKE that fails ends the engine: its GPU state cannot come back, so the next
-    /// request must start a fresh one. `wake_from_sleep` has no free figures, so -
-    /// as Python's default `vram_check=None` - its check asks nothing.
+    /// P807-827): the claim of the wake, the VRAM room check FIRST (`WakeBlocked`,
+    /// the engine untouched and still asleep), then the driver's resume, then the
+    /// WAKE command. A resume or a WAKE that fails ends the engine: its GPU state
+    /// cannot come back, so the next request must start a fresh one.
+    /// `wake_from_sleep` has no free figures, so - as Python's default
+    /// `vram_check=None` - its check asks nothing.
     pub(super) async fn wake_engine(&self, free_mib: Option<Vec<(u32, u64)>>) -> EngineResult<()> {
-        let Some(parked) = self.asleep_state() else {
-            // Not asleep: nothing to wake.
-            return Ok(());
-        };
+        // S1/L14: `Asleep` -> `Waking` claimed before the driver is touched; a
+        // sleep or wake in progress is waited out, never interleaved with
+        // (Python's `sleep_lock` across the whole wake, P812).
+        loop {
+            match self.suspend.claim_wake() {
+                WakeClaim::Claimed => break,
+                // Not asleep: nothing to wake (Python: no resume, no WAKE).
+                WakeClaim::Awake => return Ok(()),
+                WakeClaim::InProgress => self.suspend.wait_settled().await,
+            }
+        }
+        // Claimed: `Waking`. Every way out lands either back on `Asleep`
+        // (nothing was touched) or on `Awake` (woke, or the engine ends).
+        let footprint = self.asleep_state().map_or_else(Vec::new, |parked| parked.footprint_mib);
         let driver = Arc::clone(&self.suspend.driver);
         if !driver.available() {
+            self.suspend.to_asleep();
             return Err(EngineError::Unsupported("wake"));
         }
         let pid = match self.state() {
             RunState::Running { pid, .. } => pid,
             RunState::Down | RunState::Starting { .. } | RunState::Exited { .. } => {
+                // The sleeping process is gone: its GPU state is gone with it,
+                // and the book is as fresh as a new process starts with.
+                self.suspend.reset_for_spawn();
                 return Err(EngineError::Died {
                     note: NOT_SENT.to_string(),
                 });
@@ -143,30 +112,34 @@ impl BasaltBackend {
         };
         // P812-814: `vram_check(self.parked)` first - the refusal never reaches the
         // driver, and the engine stays asleep.
-        let short = free_mib.map_or_else(Vec::new, |free| short_cards(&parked.footprint_mib, &free));
+        let short = free_mib.map_or_else(Vec::new, |free| short_cards(&footprint, &free));
         if !short.is_empty() {
+            self.suspend.to_asleep();
             return Err(EngineError::WakeBlocked { short });
         }
         if let Some(why) = driver.resume(pid) {
             // P816-827 and P2196-2205: the state cannot come back and a frozen
             // process would never answer QUIT - it ends where it sleeps, and the
             // caller gets `EngineDied`.
-            let _ = self.end_asleep().await;
-            return Err(EngineError::Died { note: why });
+            return Err(self.wake_over(why).await);
         }
-        self.set_asleep(None);
+        // The book stays `Waking` across the WAKE (fix run fc M8): Python sends
+        // it under `sleep_lock` with the FIFO held (P812, P819-822), so it is
+        // never busy, and no retry may find this engine "awake" before the WAKE
+        // has answered. Only its VRAM line may end the wake awake.
         match self.ctl("WAKE".to_string()).await {
             CtlOutcome::Figures(figures) => {
                 self.note_figures(&figures);
+                self.suspend.reset_for_spawn();
                 Ok(())
             }
-            // Its caches could not come back: `_silent` and `EngineDied` (P824-827).
-            CtlOutcome::Refused(why) => {
-                let _ = self.end_asleep().await;
-                Err(EngineError::Died { note: why })
-            }
-            CtlOutcome::Dead(note) => Err(EngineError::Died { note }),
-            CtlOutcome::Busy => Err(EngineError::Busy),
+            // Anything but the VRAM line - the refusal, the death, and the Busy
+            // that cannot happen in Python - is its ValueError of P822-826: the
+            // caches could not come back, so asleep is cleared, the engine goes
+            // silent, and the answer is `EngineDied`.
+            CtlOutcome::Refused(why) => Err(self.wake_over(why).await),
+            CtlOutcome::Dead(note) => Err(self.wake_over(note).await),
+            CtlOutcome::Busy => Err(self.wake_over(EngineError::Busy.to_string()).await),
         }
     }
 
@@ -189,8 +162,11 @@ impl BasaltBackend {
     /// sleeps (Python's `discard`, P691-702 - the VRAM it left is another model's
     /// now, and its RAM-only conversations are lost), and then unloaded as ever.
     pub(super) async fn evict_engine(&self) -> EngineResult<()> {
-        if self.asleep_state().is_some() {
-            self.set_asleep(None);
+        // A sleep or wake in progress ends first (Python's `with self.sleep_lock:`,
+        // P691-702 as much as P2196).
+        self.suspend.wait_settled().await;
+        if self.suspend.state() == SuspendState::Asleep {
+            self.suspend.reset_for_spawn();
             self.end_asleep().await?;
         }
         self.stop_engine().await
@@ -201,8 +177,10 @@ impl BasaltBackend {
     /// when the resume fails (P2196-2205: it cannot run, so QUIT would never be
     /// answered).
     pub(super) async fn close_engine(&self) -> EngineResult<()> {
-        if self.asleep_state().is_some() {
-            self.set_asleep(None);
+        // A sleep in progress ends first (Python's `with self.sleep_lock:`, P2196).
+        self.suspend.wait_settled().await;
+        if self.suspend.state() == SuspendState::Asleep {
+            self.suspend.reset_for_spawn();
             if self.resume_before_quit().is_some() {
                 self.end_asleep().await?;
             }
@@ -217,6 +195,19 @@ impl BasaltBackend {
             RunState::Down | RunState::Starting { .. } | RunState::Exited { .. } => return None,
         };
         self.suspend.driver.resume(pid)
+    }
+
+    /// The close of a failed wake (fix run fc S6/M8), Python's P825-827:
+    /// `asleep = False` FIRST (the retry must find "nothing to wake", never an
+    /// engine believed asleep), then the silent note (P826 - stored before the
+    /// kill, the R6 shape of `_mark_silent` + `_kill_silent`), then the bare
+    /// KILL of the engine whose GPU state cannot come back (it could never
+    /// answer QUIT, P2196-2205) - and `EngineDied` carrying the why.
+    async fn wake_over(&self, why: String) -> EngineError {
+        self.suspend.reset_for_spawn();
+        self.silent.send(Some(why.clone())).ok();
+        let _ = self.end_asleep().await;
+        EngineError::Died { note: why }
     }
 
     /// Ends a frozen engine where it sleeps with the BARE KILL: no QUIT (it could
@@ -249,10 +240,17 @@ impl BasaltBackend {
     pub(super) async fn stop_engine(&self) -> EngineResult<()> {
         match self.state() {
             RunState::Running { .. } | RunState::Starting { .. } => {}
-            RunState::Down | RunState::Exited { .. } => return Ok(()),
+            RunState::Down => return Ok(()),
+            // The process was there and is gone: Python's close skips the ladder
+            // but still reaches the figures' reset in its `finally` (P2224, P2240).
+            RunState::Exited { .. } => {
+                self.conv_figures.send_modify(ConvFigures::clear);
+                return Ok(());
+            }
         }
         let Some(tx) = self.commands() else {
-            // The claim has not reached a spawn yet: nothing to stop.
+            // The claim has not reached a spawn yet: nothing to stop (Python's
+            // `close` with `proc is None` returns without the reset, P2194-2195).
             return Ok(());
         };
         let stop_bounds = (*self.stop.borrow()).unwrap_or_else(StopBounds::from_bounds);
@@ -273,15 +271,20 @@ impl BasaltBackend {
             }
             outcome => owner_send::end_outcome_to_result(outcome, whole_secs(ladder)),
         };
-        // P2240 (R5a): the close ends with `conversation = {}` and
-        // `conversation_totals = None`; `send_modify` answers in place, so
-        // nothing is held across an await.
-        self.conv_figures.send_modify(ConvFigures::clear);
+        // P2240 (R5a, the fix run fc L13): the close ends with `conversation = {}`
+        // and `conversation_totals = None` - but only when the process ended:
+        // Python's `finally` clears under `if self.proc is not None and
+        // self.proc.poll() is not None` (P2224), so a `Stuck` or a timed-out
+        // ladder that left the engine running keeps its figures for the retry.
+        // `send_modify` answers in place, so nothing is held across an await.
+        if outcome.is_ok() {
+            self.conv_figures.send_modify(ConvFigures::clear);
+        }
         outcome
     }
 
     /// One `VRAM`/`SLEEP`/`WAKE` through the session task (P833-865).
-    async fn ctl(&self, line: String) -> CtlOutcome {
+    pub(super) async fn ctl(&self, line: String) -> CtlOutcome {
         // `_vram_command`'s first line: `if not self.alive()` (P840).
         if !matches!(self.state(), RunState::Running { .. }) {
             return CtlOutcome::Dead("the engine is not running".to_string());
@@ -300,25 +303,10 @@ impl BasaltBackend {
             .unwrap_or_else(|_| CtlOutcome::Dead("the engine ended".to_string()))
     }
 
-    /// The WAKE that undoes a refused sleep (P799): Python's raising
-    /// `_vram_command("WAKE")` fails the whole sleep when the engine does not come
-    /// back awake, so neither may this.
-    async fn wake_back(&self) -> EngineResult<()> {
-        match self.ctl("WAKE".to_string()).await {
-            CtlOutcome::Figures(figures) => {
-                self.note_figures(&figures);
-                Ok(())
-            }
-            CtlOutcome::Refused(why) => Err(refusal(why)),
-            CtlOutcome::Dead(note) => Err(EngineError::Died { note }),
-            CtlOutcome::Busy => Err(EngineError::Busy),
-        }
-    }
-
     /// `self.info.update(...)` and `self.info["vram"] = out` (P852-853): the two
     /// figures the `VRAM` line carries join the info map, and the whole line goes
     /// under `vram` - the Python's nested dict, flattened here.
-    fn note_figures(&self, figures: &[(String, String)]) {
+    pub(super) fn note_figures(&self, figures: &[(String, String)]) {
         let joined = figures
             .iter()
             .map(|(k, v)| format!("{k}={v}"))
@@ -336,9 +324,14 @@ impl BasaltBackend {
 }
 
 /// Python's `Service._wake_vram_check` books, from the parked footprint and the
-/// free MiB the wake may use: every card whose need passes its free is short (a
-/// card the reader does not name has nothing free). The holders are the wiring's to
-/// add (`vram.holders`); the engine crate cannot name them.
+/// free MiB the wake may use: every card whose need passes its free is short,
+/// and a card the free list does not name books 0 MiB free - short too. That
+/// is an INTENTIONAL DIVERGENCE from `basalt @ 0db0a4faa, serve/service.py`
+/// 853-855, kept by the integrator's decision (the fix run fc review, round
+/// 2): there a `vram.free_mib` that answers `None` is not short, while here
+/// refusing a wake beats risking an OOM and the `Backend` trait's free list
+/// carries no "unknown free" value. The holders are the wiring's to add
+/// (`vram.holders`); the engine crate cannot name them.
 fn short_cards(parked: &[(u32, u64)], free: &[(u32, u64)]) -> Vec<ShortCard> {
     parked
         .iter()
@@ -359,7 +352,7 @@ fn short_cards(parked: &[(u32, u64)], free: &[(u32, u64)]) -> Vec<ShortCard> {
 
 /// The engine's `ValueError` of a refused control command, alive as it stands:
 /// `EngineError::Failed` carries its text (a `Died` is only for the process ending).
-fn refusal(why: String) -> EngineError {
+pub(super) fn refusal(why: String) -> EngineError {
     EngineError::Failed {
         status: None,
         kind: "engine_error".to_string(),
