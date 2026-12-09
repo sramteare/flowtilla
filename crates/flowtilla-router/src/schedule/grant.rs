@@ -73,7 +73,16 @@ pub(crate) enum Grant {
     /// A request's grant (T7, T10): `Reply::Granted` names the replica it runs on.
     Requested(Effect),
     /// A preload's grant (F8): the turn runs, holds nothing, and is answered
-    /// nothing more.
+    /// nothing more. Morning question 11 (b): the turn ENDS at its grant - the
+    /// batch that takes this variant hands the turn to the leave (T11) in
+    /// `schedule`'s worker pass, so no preload stands `Running` on its engine
+    /// once the pass step that granted it is over. Python: `Router.preload`
+    /// (`serve/router.py` L882-889 @ basalt 0db0a4faa) makes a
+    /// `Turn(svc, holds=False)` that blocks nothing once granted; a `Running`
+    /// Rust one would instead hold the unload gate (option (a)'s
+    /// `may_end_model` busy check) on the server's eager start-up load
+    /// (`serve/server.py` L824-834 @ basalt 0db0a4faa) forever, and
+    /// `/v1/unload` would answer `model_busy` for good.
     Preloaded,
     /// A load's grant (F9) over an engine that is loading: the turn runs, holds
     /// nothing, and carries no answer of its own - the load's own end answers
@@ -130,7 +139,10 @@ pub(crate) fn grant(core: &mut Core, turn: TurnId, now: Instant) -> Option<Grant
     }
     if preload {
         // F8: "once granted it holds nothing", and the turn's own answer went out
-        // with its command.
+        // with its command. Morning question 11 (b): the turn also ENDS here -
+        // the caller (the worker pass) leaves it through T11 as soon as the
+        // grant's own bookkeeping is done; this module has no edge back to the
+        // `schedule` root where the leave lives (`tools/router-layers.toml`).
         return Some(Grant::Preloaded);
     }
     if load {
@@ -234,7 +246,19 @@ fn grantable_replica(
 ///
 /// Returns how many went. A turn whose model has no resident engine stays
 /// queued and stops the batch, so the pass ends in a wait instead of spinning.
-pub(crate) fn grant_batch(core: &mut Core, model: ModelId, now: Instant, effects: &mut Vec<Effect>) -> usize {
+///
+/// A granted `Preload` turn is collected into `preloaded` rather than left
+/// standing: morning question 11 (b) ends it at its grant, and the leave (T11)
+/// lives in the `schedule` root, which this module may not reach back into
+/// (`tools/router-layers.toml`) - so the pass that called this ends each one
+/// there right after the batch, through `on_leave`.
+pub(crate) fn grant_batch(
+    core: &mut Core,
+    model: ModelId,
+    now: Instant,
+    effects: &mut Vec<Effect>,
+    preloaded: &mut Vec<TurnId>,
+) -> usize {
     let queued: Vec<TurnId> = core
         .queue
         .iter()
@@ -248,9 +272,13 @@ pub(crate) fn grant_batch(core: &mut Core, model: ModelId, now: Instant, effects
         };
         core.queue.retain(|kept| *kept != turn);
         // F8: a preload turn runs and is answered nothing more; its own answer went
-        // out with its command.
-        if let Grant::Requested(effect) = left {
-            effects.push(effect);
+        // out with its command - and (morning question 11 (b)) it is handed to the
+        // pass's leave, as a turn that holds nothing and answers nothing has no
+        // reason to stand `Running` on its engine.
+        match left {
+            Grant::Requested(effect) => effects.push(effect),
+            Grant::Preloaded => preloaded.push(turn),
+            Grant::Load => {}
         }
         granted += 1;
     }
@@ -267,10 +295,13 @@ pub(crate) fn grant_batch(core: &mut Core, model: ModelId, now: Instant, effects
 /// step 9, which the pass runs once the swap's record is gone), so the turns that
 /// made a model load and the residents' own turns both go on that wake.
 ///
+/// A granted `Preload` turn is collected into `preloaded` for the pass to end
+/// through the leave, exactly as in [`grant_batch`] (morning question 11 (b)).
+///
 /// Tests: `CoResident::test_a_turn_held_behind_a_waiting_model_is_not_granted_by_a_load_beside`,
 /// `CoResident::test_a_held_turn_goes_once_the_model_blocking_it_leaves_the_queue`,
 /// `CoResident::test_a_new_turn_does_not_pass_the_one_already_queued_for_its_model`.
-pub(crate) fn admit_residents(core: &mut Core, now: Instant, effects: &mut Vec<Effect>) {
+pub(crate) fn admit_residents(core: &mut Core, now: Instant, effects: &mut Vec<Effect>, preloaded: &mut Vec<TurnId>) {
     // A copy of the queue: a grant takes its turn out of it while the walk goes
     // on, and the walk is over models queued before it, not over the queue itself.
     let queued: Vec<TurnId> = core.queue.iter().copied().collect();
@@ -294,9 +325,12 @@ pub(crate) fn admit_residents(core: &mut Core, now: Instant, effects: &mut Vec<E
             continue;
         };
         core.queue.retain(|kept| *kept != turn);
-        // F8: a preload turn runs and is answered nothing more.
-        if let Grant::Requested(effect) = left {
-            effects.push(effect);
+        // F8: a preload turn runs and is answered nothing more - and (morning
+        // question 11 (b)) goes to the pass's leave, as in `grant_batch`.
+        match left {
+            Grant::Requested(effect) => effects.push(effect),
+            Grant::Preloaded => preloaded.push(turn),
+            Grant::Load => {}
         }
     }
 }

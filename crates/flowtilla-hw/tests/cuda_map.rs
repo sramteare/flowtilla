@@ -7,7 +7,7 @@
 #![cfg(feature = "nvml")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use flowtilla_hw::nvml::{cuda_indices, PciAddress};
+use flowtilla_hw::nvml::{cuda_indices, cuda_indices_of, PciAddress};
 
 fn address(domain: u32, bus: u32, device: u32, function: u32) -> PciAddress {
     PciAddress {
@@ -57,4 +57,45 @@ fn identical_addresses_keep_input_order() {
 fn empty_and_single_lists() {
     assert_eq!(cuda_indices(&[]), Vec::new());
     assert_eq!(cuda_indices(&[address(0, 0x1A, 0, 0)]), vec![0]);
+}
+
+/// adapted: if the first card's PCI address is unknown, the ranking of the
+/// remaining cards among themselves is wrong for all of them - a card that
+/// really sits behind the unknown one is ranked too low - so no card gets an
+/// index (fix round 1, A8-1).
+#[test]
+fn an_unknown_first_address_ranks_nothing() {
+    let addresses = vec![None, Some(address(0, 0x02, 0, 0)), Some(address(0, 0x03, 0, 0))];
+    assert_eq!(cuda_indices_of(&addresses), vec![None, None, None]);
+}
+
+/// adapted: as for `an_unknown_first_address_ranks_nothing`, but the unknown
+/// address is in the middle - the card after it is still ranked too low, so
+/// every card's index is None (fix round 1, A8-1).
+#[test]
+fn an_unknown_address_anywhere_ranks_nothing() {
+    let addresses = vec![Some(address(0, 0x03, 0, 0)), None, Some(address(0, 0x01, 0, 0))];
+    assert_eq!(cuda_indices_of(&addresses), vec![None, None, None]);
+}
+
+/// adapted: with every address known, `cuda_indices_of` is exactly
+/// `cuda_indices` wrapped in `Some` - the known subset ranks the same as the
+/// whole list (fix round 1, A8-1).
+#[test]
+fn all_known_addresses_rank_as_cuda_indices() {
+    let addresses = vec![
+        Some(address(0, 0x3E, 0, 0)),
+        Some(address(0, 0x1A, 0, 0)),
+        Some(address(0, 0x10, 0, 0)),
+    ];
+    let known: Vec<PciAddress> = addresses.iter().copied().flatten().collect();
+    let expected: Vec<Option<u32>> = cuda_indices(&known).into_iter().map(Some).collect();
+    assert_eq!(cuda_indices_of(&addresses), expected);
+}
+
+/// adapted: no cards, no indices - an empty list answers an empty list
+/// (fix round 1, A8-1).
+#[test]
+fn empty_address_list_ranks_nothing() {
+    assert_eq!(cuda_indices_of(&[]), Vec::new());
 }

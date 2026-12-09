@@ -1553,7 +1553,7 @@ fn logit_bias_of(fields: &Map<String, Value>) -> Result<Vec<(u32, f64)>, String>
 
 // The reasoning words (task LC1 step 2): `effort_kwargs`/`llama_budget`
 // (`serve/frontend.py` 104-141) and the thinking budget
-// (`serve/service.py` 321-341) as a [`ReasoningSpec`].
+// (`serve/service.py` S345-373) as a [`ReasoningSpec`].
 
 /// The request's reasoning words as a [`ReasoningSpec`]: the effort
 /// (`reasoning_effort`, `reasoning.effort`, `chat_template_kwargs`) and the
@@ -1625,8 +1625,12 @@ fn reasoning_of(fields: &Map<String, Value>, defaults: &ChatDefaults) -> Result<
     } else if effort.is_none() {
         effort.clone_from(&defaults.reasoning_effort);
     }
-    // The raw cap (serve/service.py 321-341), the request's then the server's.
-    let budget = budget_tokens(fields)?.or(defaults.reasoning_budget_tokens);
+    // The raw cap (serve/service.py S345-373), the request's then the server's.
+    // An explicit `Some(0)` opt-out is left alone by `.or`, so a request that
+    // named 0 or less gets no default. And a server default of 0 or less is no
+    // budget at all (S345-373 return None, `explicit` false), not an opt-out, so
+    // the filter drops it and the answer room stays.
+    let budget = budget_tokens(fields)?.or(defaults.reasoning_budget_tokens.filter(|d| *d > 0));
     // P0a's `ReasoningSpec` carries the effort word and the budget; a thinking
     // switch off has no field of its own here, so it leaves the effort unset
     // (the dialect/shaping layer, LA7, reads the switch - a follow-up names the
@@ -1726,10 +1730,13 @@ fn llama_budget(value: Option<&Value>) -> Result<Option<(Option<String>, bool)>,
     Ok(Some((Some(level.to_string()), false)))
 }
 
-/// The thinking budget in tokens (`serve/service.py` 321-341
+/// The thinking budget in tokens (`serve/service.py` S345-373
 /// `reasoning_budget`): `reasoning_budget_tokens`, `thinking_budget_tokens`,
 /// llama.cpp's `reasoning_budget`, then Anthropic's `thinking.budget_tokens`;
-/// 0 or less is none, a non-integer is the 400.
+/// an explicit 0 or less is the opt-out `Some(0)` - Python returns None for it
+/// and does NOT fall back to the server default, which `reasoning_of`'s
+/// `.or(defaults)` reproduces by leaving `Some(0)` alone; a value above
+/// `u32::MAX` saturates (Python keeps the large int), a non-integer is the 400.
 ///
 /// # Errors
 ///
@@ -1760,11 +1767,12 @@ fn budget_tokens(fields: &Map<String, Value>) -> Result<Option<u32>, String> {
                 )
             });
         };
-        // 0 or less is none.
+        // An explicit 0 or less is the opt-out, Some(0), not None: the default
+        // is read only when no field is present.
         if whole > 0 {
-            return Ok(u32::try_from(whole).ok());
+            return Ok(Some(u32::try_from(whole).unwrap_or(u32::MAX)));
         }
-        return Ok(None);
+        return Ok(Some(0));
     }
     // Anthropic's `thinking.budget_tokens`.
     if let Some(Value::Object(thinking)) = fields.get("thinking") {
@@ -1776,9 +1784,11 @@ fn budget_tokens(fields: &Map<String, Value>) -> Result<Option<u32>, String> {
                     py_repr(&value)
                 ));
             };
-            if whole > 0 {
-                return Ok(u32::try_from(whole).ok());
-            }
+            return Ok(Some(if whole > 0 {
+                u32::try_from(whole).unwrap_or(u32::MAX)
+            } else {
+                0
+            }));
         }
     }
     Ok(None)
@@ -1942,5 +1952,56 @@ mod tests {
             &ChatDefaults::default(),
         );
         assert_eq!(got.effort.as_deref(), Some("low"));
+    }
+
+    #[test]
+    fn budget_opt_out_is_some_zero() {
+        // service.py S345-373: an explicit 0 or less returns None and does NOT
+        // fall back to the server default (the default is read only when no
+        // field is present); the spec carries that opt-out as Some(0), so the
+        // `.or(defaults)` in reasoning_of leaves it alone. A value above
+        // u32::MAX saturates where Python keeps the large int.
+        let defaults = ChatDefaults {
+            reasoning_budget_tokens: Some(500),
+            ..Default::default()
+        };
+        assert_eq!(reasoning_spec(json!({}), &defaults).budget_tokens, Some(500));
+        assert_eq!(
+            reasoning_spec(json!({"reasoning_budget_tokens": 0}), &defaults).budget_tokens,
+            Some(0)
+        );
+        assert_eq!(
+            reasoning_spec(json!({"thinking_budget_tokens": -3}), &defaults).budget_tokens,
+            Some(0)
+        );
+        assert_eq!(
+            reasoning_spec(json!({"thinking": {"budget_tokens": 0}}), &defaults).budget_tokens,
+            Some(0)
+        );
+        assert_eq!(
+            reasoning_spec(json!({"reasoning_budget_tokens": 300}), &defaults).budget_tokens,
+            Some(300)
+        );
+        assert_eq!(
+            reasoning_spec(json!({"reasoning_budget_tokens": 5_000_000_000i64}), &defaults).budget_tokens,
+            Some(u32::MAX)
+        );
+        // reasoning_budget 0 also turns thinking off through llama_budget: both
+        // effects stay (frontend.py 137-138).
+        let got = reasoning_spec(json!({"reasoning_budget": 0}), &defaults);
+        assert_eq!(got.budget_tokens, Some(0));
+        assert_eq!(got.effort, None);
+        // A server default of 0 is no budget, not an opt-out (S345-373 return
+        // None, `explicit` false), so a request naming no field stays None while
+        // an explicit 0 still reads as the Some(0) opt-out.
+        let zero_default = ChatDefaults {
+            reasoning_budget_tokens: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(reasoning_spec(json!({}), &zero_default).budget_tokens, None);
+        assert_eq!(
+            reasoning_spec(json!({"reasoning_budget_tokens": 0}), &zero_default).budget_tokens,
+            Some(0)
+        );
     }
 }

@@ -775,3 +775,48 @@ fn fn_records() {
     assert_eq!(effort_records, 9, "the corpus holds 9 effort_level records");
     assert_eq!(as_text_records, 10, "the corpus holds 10 _as_text records");
 }
+
+/// The read-only code-tracker getters of `OutputParser` (the Shaper's hook):
+/// these values come from the real Python `OutputParser`/`Qwen4Parser`, the
+/// `ends_in_a_quote(parser)` reading of `parser.line` and `parser.dquotes`
+/// (`BASALT/serve/frontend.py:1444`): each feed is `final=false` and the
+/// asserts follow it - the lone open quote ends the answer inside itself,
+/// the closing quote does not, and the newline finishes the line and counts
+/// its two quotes.
+#[test]
+fn code_track_getters_on_output_parser() {
+    let mut parser = OutputParser::new(false, None, false);
+    parser.feed("say \"", false);
+    assert_eq!(parser.code_line(), "say \"");
+    assert_eq!(parser.code_dquotes(), 0);
+    assert!(parser.ends_in_a_quote(), "the lone quote is an open quote");
+    parser.feed("hi\"", false);
+    assert_eq!(parser.code_line(), "say \"hi\"");
+    assert_eq!(parser.code_dquotes(), 0);
+    assert!(!parser.ends_in_a_quote(), "the closing quote opens nothing");
+    parser.feed("\nnext ", false);
+    assert_eq!(parser.code_line(), "next ");
+    assert_eq!(parser.code_dquotes(), 2);
+    assert!(!parser.ends_in_a_quote(), "the line ends on a space");
+}
+
+/// The same, through the `Qwen4Parser` pass-throughs: these values come from
+/// the real Python `OutputParser`/`Qwen4Parser` at
+/// `BASALT/serve/frontend.py:1444`, each feed `final=false` with the asserts
+/// after it.
+#[test]
+fn code_track_getters_on_qwen4_parser() {
+    let mut parser = Qwen4Parser::new(false, None, false);
+    parser.feed("say \"", false);
+    assert_eq!(parser.code_line(), "say \"");
+    assert_eq!(parser.code_dquotes(), 0);
+    assert!(parser.ends_in_a_quote(), "the lone quote is an open quote");
+    parser.feed("hi\"", false);
+    assert_eq!(parser.code_line(), "say \"hi\"");
+    assert_eq!(parser.code_dquotes(), 0);
+    assert!(!parser.ends_in_a_quote(), "the closing quote opens nothing");
+    parser.feed("\nnext ", false);
+    assert_eq!(parser.code_line(), "next ");
+    assert_eq!(parser.code_dquotes(), 2);
+    assert!(!parser.ends_in_a_quote(), "the line ends on a space");
+}

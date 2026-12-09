@@ -304,21 +304,54 @@ pub(crate) fn ending(core: &Core, old: ModelId) -> bool {
         .any(|replica| !crate::core::transitions::may_end(core, *replica))
 }
 
-/// Whether the old is out without having ended: its engine is parked in the books
-/// (S7, R3.2). `crate::schedule::swap::ended_old` takes the ended ones - a Cold
-/// engine leaves `residents` on its own - and a parked engine never does, so the
-/// drain folds this one itself (`serve/router.py` L1483-1487: each old leaves
-/// `residents` as it goes).
+/// Whether the old is out without having ended: **every** engine of it is parked in
+/// the books (S7, R3.2) or down, and at least one of them is parked - an old whose
+/// engines are all gone is [`gone`]'s. `crate::schedule::swap::ended_old` takes the
+/// ended ones - a Cold engine leaves `residents` on its own - and a parked engine
+/// never does, so the drain folds this one itself (`serve/router.py` L1483-1487:
+/// each old leaves `residents` as it goes).
+///
+/// A3-1 (PR #2 review, HIGH): a POOL's old is every one of its replicas (P1) and
+/// the drain's endings run on them one at a time (`crate::schedule::swap`'s
+/// `open_ending` picks `pool::next_up`), so the FIRST parked copy is not the old
+/// out: Python parks every replica of the old before it removes the old from
+/// `residents`, and a drain that read the first alone retired the old with another
+/// replica of it still `Resident` on a card the hold had just taken - `land` then
+/// made the hold `Resident` over an engine it owed nothing (the invariant
+/// `OrphanResident`, and `ResidentOnHeldCard` as soon as the old is counted).
+///
+/// The rule is `crate::schedule::pool::all_parked_or_down`'s - a replica the core no
+/// longer carries or that is `Cold` counts as down, `Parked` as parked, a model with
+/// no replicas is not out - written here rather than reused because `holds::drain`
+/// may not reach `schedule` (`tools/router-layers.toml`: a drain is not a
+/// `Core::swap`, so the worker pass in `schedule` opens the olds' endings and owns
+/// the fold; the same edge is why `core::invariants`'s `engine_up` writes
+/// `pool::next_up`'s reading out too). The one conjunct more than that rule is the
+/// branch's own: reading "every replica is parked or down" alone claims an old whose
+/// engines are ALL gone here and `retire`s it, which leaves a dead resident standing
+/// on a placement the hold has just taken and says no line for it (measured:
+/// `active` stays `Some` and the "ended: its engine is gone" line goes), while
+/// [`gone`] - "gone, **not parked**" - hands it to `end_gone`, which ends its
+/// placement and its pick too.
+///
+/// Tests: `holds_drain_pool::a_hold_waits_for_the_last_replica_of_a_parked_pool_old`.
+/// The swap's own old is [`crate::schedule::swap`]'s `out_old`, which reads the one
+/// in `pool`.
 #[must_use]
 pub(crate) fn parked_out(core: &Core, old: ModelId) -> bool {
-    core.models.get(&old).is_some_and(|entry| {
-        entry.replicas.iter().any(|replica| {
+    if gone(core, old) {
+        return false;
+    }
+    let Some(entry) = core.models.get(&old) else {
+        return false;
+    };
+    !entry.replicas.is_empty()
+        && entry.replicas.iter().all(|replica| {
             matches!(
                 core.replicas.get(replica).map(|one| &one.state),
-                Some(ReplicaState::Parked { .. })
+                None | Some(ReplicaState::Cold | ReplicaState::Parked { .. })
             )
         })
-    })
 }
 
 /// Whether the old is out without having ended because its engines are gone, not
