@@ -552,26 +552,6 @@ glob = "crates/flowtilla-engine/tests/basalt_le1*.rs"
 owner = "LE1"
 why = "LE1's session-hook tests (SinkFacts, wants_stop, finish) against the basalt_la4 fakes"
 
-[[own]]
-glob = "crates/flowtilla-engine/src/shaping/sink.rs"
-owner = "LE1"
-why = "ShaperSink: the production TokenSink over LA7's Shaper"
-
-[[own]]
-glob = "crates/flowtilla-engine/src/shaping/sink/*.rs"
-owner = "LE1"
-why = "ShaperSink's submodules (config, deltas, raw)"
-
-[[own]]
-glob = "crates/flowtilla-engine/tests/shaping_le1_*.rs"
-owner = "LE1"
-why = "LE1's ShaperSink tests"
-
-[[own]]
-glob = "crates/flowtilla-engine/tests/data/shaping_le1/**"
-owner = "LE1"
-why = "LE1's test helpers"
-
 # LE1 (ShaperSink: the production TokenSink over LA7's Shaper).
 [[own]]
 glob = "crates/flowtilla-engine/src/shaping/sink.rs"
