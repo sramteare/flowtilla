@@ -350,11 +350,15 @@ impl OpenAiChildBackend {
         }
     }
 
-    /// Render argv/env, pick the port, build the fingerprint — every refusal
-    /// here happens before the fork, so a failure needs to clean nothing up.
+    /// Pick the port, then render argv/env from it and build the fingerprint —
+    /// every refusal here happens before the fork, so a failure needs to clean
+    /// nothing up. The port is settled FIRST because `{port}` renders FROM the
+    /// spec: a launch the router gave no port gets the picked one rendered
+    /// into argv/env, so the child, the readiness poll and the fingerprint
+    /// all name the same port. No EADDRINUSE retry calls this yet
+    /// (`process::port::is_address_in_use` has no caller); a picked port taken
+    /// between the pick and the child's bind fails the start.
     fn plan_launch(&self, spec: &LaunchSpec) -> LaunchPlan {
-        let argv = render_argv(&self.profile, spec)?;
-        let env = render_env(&self.profile, spec)?;
         let port = match spec.port {
             Some(port) => {
                 if is_reserved(port) {
@@ -367,6 +371,9 @@ impl OpenAiChildBackend {
             }
             None => pick_port().map_err(|e| format!("no free port for the engine: {e}"))?,
         };
+        let planned = spec.clone().with_port(Some(port));
+        let argv = render_argv(&self.profile, &planned)?;
+        let env = render_env(&self.profile, &planned)?;
         let fingerprint = fingerprint_of(&argv, &env, launch_cwd(&self.profile).as_deref());
         Ok((argv, env, port, fingerprint))
     }
@@ -1256,11 +1263,12 @@ fn whole_secs(bound: Duration) -> u64 {
 
 impl Backend for OpenAiChildBackend {
     /// Start the engine: atomically claim this backend (`Starting`), refuse a
-    /// second process, a concurrent start and a reused generation, render the
-    /// profile's argv/env, pick a port the router did not name, hand the
-    /// launch to a dedicated owner thread (the one that forks), report the
-    /// pid tree, and poll the profile's health endpoint until the engine says
-    /// ready. A future dropped after the fork stops its child; the failed
+    /// second process, a concurrent start and a reused generation, pick the
+    /// port the router did not name and render the profile's argv/env from it
+    /// ([`Self::plan_launch`]), hand the launch to a dedicated owner thread
+    /// (the one that forks), report the pid tree, and poll the profile's
+    /// health endpoint until the engine says ready. A future dropped after the
+    /// fork stops its child; the failed
     /// start's state is `Exited` when a process ended and `Down` when none
     /// ever existed.
     fn start(
