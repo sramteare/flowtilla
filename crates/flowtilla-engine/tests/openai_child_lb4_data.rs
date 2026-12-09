@@ -335,17 +335,13 @@ fn lease(generation: u64) -> Lease {
 
 /// A chat request whose served-name assertion reads back the JSON body.
 fn chat_req() -> GenRequest {
-    GenRequest {
-        input: Prompt::Messages(vec![ChatMessage {
-            role: Role::User,
-            content: vec![ContentPart::Text("hi".to_string())],
-            tool_calls: Vec::new(),
-            tool_call_id: None,
-            name: None,
-        }]),
-        max_new: 16,
-        ..GenRequest::text(String::new(), 0)
-    }
+    GenRequest::new(
+        Prompt::Messages(vec![ChatMessage::new(
+            Role::User,
+            vec![ContentPart::Text("hi".to_string())],
+        )]),
+        16,
+    )
 }
 
 /// Reads the stream to its terminal event.
@@ -448,7 +444,7 @@ async fn generate_streams_the_recorded_reply_to_done() {
                     Usage {
                         prompt_tokens: 12,
                         completion_tokens: 4,
-                        cached_tokens: 0
+                        ..Usage::default()
                     },
                     "the fixture's usage on the Done"
                 );
