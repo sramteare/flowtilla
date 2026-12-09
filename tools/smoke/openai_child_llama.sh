@@ -56,10 +56,10 @@
 # builds nothing and takes the binaries as they come. It needs python3, curl
 # and nvidia-smi on PATH, reads the cards nvidia-smi lists (no card count,
 # index or device is assumed - `--gpu` is only checked against that list), and
-# talks to flowtilla on one free loopback port picked at run time - never 8000
-# and never 8013, which belong to other things on the host. llama-server's own
-# port is not picked here: the profile's `{port}` is filled by flowtilla's
-# launcher.
+# talks to flowtilla on one free loopback port picked at run time. Binding port
+# 0 gets a port nothing listens on; --avoid-port lets a caller rule out ports it
+# wants kept free, e.g. ones a server may bind later. llama-server's own port is
+# not picked here: the profile's `{port}` is filled by flowtilla's launcher.
 # =============================================================================
 
 set -euo pipefail
@@ -76,6 +76,7 @@ usage: openai_child_llama.sh --gpu CARD
                              --model <path to a .gguf>
                              [--alias NAME (default: smoke)]
                              [--work DIR (default: logs/tmp/smoke-<date>)]
+                             [--avoid-port N (repeatable, default: none)]
 
 The real-GPU smoke test of the openai_child adapter on llama-server. Run it on
 the GPU host through the job queue (it loads a model onto a card), and give the
@@ -93,7 +94,9 @@ the openai_child adapter sets no cards itself. A CUDA_VISIBLE_DEVICES already
 set in this script's environment must be empty or exactly CARD.
 
 Needs python3, curl and nvidia-smi on PATH. Builds nothing. flowtilla listens
-on a free loopback port chosen at run time; 8000 and 8013 are never used.
+on a free loopback port picked at run time: binding port 0 gets a port nothing
+listens on, and --avoid-port lets a caller rule out ports it wants kept free,
+e.g. ones a server may bind later.
 EOF
 }
 
@@ -103,6 +106,7 @@ MODEL=""
 GPU=""
 ALIAS="smoke"
 WORK=""
+AVOID_PORTS=()
 
 while (($# > 0)); do
   case "$1" in
@@ -112,6 +116,16 @@ while (($# > 0)); do
     --gpu) GPU=${2-}; shift 2 ;;
     --alias) ALIAS=${2-}; shift 2 ;;
     --work) WORK=${2-}; shift 2 ;;
+    --avoid-port)
+      avoid_port=${2-}
+      if [[ ! $avoid_port =~ ^[0-9]+$ ]] || ((10#$avoid_port < 1 || 10#$avoid_port > 65535)); then
+        printf -- '--avoid-port %s: expected a port number, 1-65535\n\n' "$avoid_port" >&2
+        usage >&2
+        exit 2
+      fi
+      AVOID_PORTS+=("$avoid_port")
+      shift 2
+      ;;
     -h | --help)
       usage
       exit 0
@@ -319,16 +333,18 @@ else
   pass prereq
 fi
 
-# A free loopback port, and never the two ports of this host's other servers.
+# A free loopback port: binding port 0 gets one nothing listens on, and a port
+# on the --avoid-port list is picked over.
 pick_port() {
-  python3 - <<'PY'
-import socket
-while True:
+  AVOID_PORTS="${AVOID_PORTS[*]-}" python3 - <<'PY'
+import os, socket
+avoid = {int(word) for word in os.environ["AVOID_PORTS"].split()}
+for _ in range(20):
     probe = socket.socket()
     probe.bind(("127.0.0.1", 0))
     port = probe.getsockname()[1]
     probe.close()
-    if port not in (8000, 8013):
+    if port not in avoid:
         print(port)
         break
 PY
@@ -337,7 +353,11 @@ PY
 PORT=""
 if ((FAILED == 0)); then
   PORT=$(pick_port)
-  pass port
+  if [[ -n $PORT ]]; then
+    pass port
+  else
+    fail port "no loopback port outside --avoid-port in 20 tries"
+  fi
 else
   fail port "not reached"
 fi
