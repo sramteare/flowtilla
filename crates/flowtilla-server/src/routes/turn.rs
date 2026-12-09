@@ -28,7 +28,7 @@ use futures_util::{Stream, TryStreamExt};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
-use super::body::{err_body, json_response, refusal_answer};
+use super::body::{confused_sentence, err_body, json_response, refusal_answer, AWAIT_BOUND, AWAIT_CLOSED};
 #[cfg(test)]
 use super::ServerConfig;
 use super::Shared;
@@ -291,15 +291,11 @@ fn engine_error(error: &EngineError) -> Error {
 /// as data. The figures and the words are `routes::body`'s.
 async fn bounded_reply(shared: &Shared, waiter: ReplyWaiter) -> Result<Reply, Error> {
     match tokio::time::timeout(shared.cfg.control_wait, waiter).await {
-        Err(_) => Err(Error::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "server_error",
-            "the router did not answer within its bound",
-        )),
+        Err(_) => Err(Error::new(StatusCode::SERVICE_UNAVAILABLE, "server_error", AWAIT_BOUND)),
         Ok(Err(RouterError::Closed)) => Err(Error::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "server_error",
-            "the router ended the command without an answer",
+            AWAIT_CLOSED,
         )),
         Ok(Err(err)) => Err(Error::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -308,13 +304,6 @@ async fn bounded_reply(shared: &Shared, waiter: ReplyWaiter) -> Result<Reply, Er
         )),
         Ok(Ok(reply)) => Ok(reply),
     }
-}
-
-/// The sentence of a `Reply` no route asked for: the router answered another
-/// command's shape. One source for both ways a generation is answered, as
-/// `routes::body`'s `confused_reply` is for the control routes.
-fn confused_sentence(route: &str, reply: &Reply) -> String {
-    format!("the router answered {reply} to a {route}")
 }
 
 /// Why a request never reached its engine, in the two shapes a route answers

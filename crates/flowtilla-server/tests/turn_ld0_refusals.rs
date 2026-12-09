@@ -219,7 +219,6 @@ fn cases() -> Vec<(&'static str, Value, Want)> {
     ]
 }
 
-///
 /// A collected request the router refuses answers with the route's own
 /// `error_body` bytes, its status, and the `Retry-After` the `Outcome` carries:
 /// the RAM refusal of rule R4.10 with its header, and the bare 503 beside it.
