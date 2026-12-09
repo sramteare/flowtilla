@@ -20,17 +20,15 @@ use axum::body::{Body, Bytes};
 use axum::extract::Request;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
-use flowtilla_api::errors::retry_after_secs;
+use flowtilla_api::errors::{engine_error_data, outcome_error_data, retry_after_secs, ErrorData};
 use flowtilla_engine::generate::{Delta, FinishReason, GenEvent, GenRequest, GenStream, Lease, Timings, Usage};
 use flowtilla_engine::outcome::EngineError;
-use flowtilla_router::api::{
-    Generation, ModelId, Outcome, ReplicaId, Reply, ReplyWaiter, RouterError, RouterHandle, TurnId,
-};
+use flowtilla_router::api::{Generation, ModelId, ReplicaId, Reply, ReplyWaiter, RouterError, RouterHandle, TurnId};
 use futures_util::{Stream, TryStreamExt};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
-use super::body::{err_body, json_response, outcome_response, refusal_answer, router_error_response};
+use super::body::{err_body, json_response, refusal_answer};
 #[cfg(test)]
 use super::ServerConfig;
 use super::Shared;
@@ -248,101 +246,38 @@ impl Error {
         }
     }
 
+    /// `flowtilla-api`'s data for an error, as this file's: the status becomes
+    /// this crate's `StatusCode`, and the body is the format's to write.
+    fn from_data(data: ErrorData) -> Self {
+        Self {
+            status: status_of(data.status),
+            kind: data.kind,
+            message: data.message,
+        }
+    }
+
     /// The body this error is answered with: the format's [`Format::error_body`].
     fn render(&self, format: &dyn Format) -> String {
         format.error_body(self.status, &self.kind, &self.message)
     }
 }
 
-/// The restart hint `flowtilla-api`'s `errors.rs` puts behind an error the
-/// engine died of (`DIED_HINT`, private there): while the server runs, an error
-/// the engine died of promises the next request starts it again.
-const DIED_HINT: &str = "; the next request restarts it";
-
-/// The wrapper `flowtilla-api`'s `errors.rs` puts in front of a refused wake's
-/// reason (`WAKE_PREFIX`, private there): Python raises the refusal as a
-/// `GpuBusy` carrying the VRAM check's text behind this prefix.
-const WAKE_PREFIX: &str = "the model cannot wake: ";
-
-/// An [`EngineError`] as data: the status, the error `type` and the message.
+/// An [`EngineError`] as this file's [`Error`]: `flowtilla-api`'s one table of
+/// engine errors with the rendering taken off, so a lane D format answers an
+/// engine failure in its own words.
 ///
-/// `flowtilla-api`'s `engine_status_and_body` is the one mapping of an engine
-/// error to an `OpenAI` status and body, and it renders. This is the same table
-/// with the rendering left out, so that a lane D format can answer an engine
-/// failure in its own words. The `OpenAI` bytes do not move: every arm is that
-/// function's arm with `err_body` taken off, and `turn_ld0_snapshot` pins the
-/// bytes on both routes.
-///
-/// A followup for whoever owns `flowtilla-api`: export this half of the table
-/// (or the two figures above) and the copies here go away.
+/// [`EngineError::Unsupported`] is the one variant with no error object - the
+/// control routes answer it `501 {"status": "unsupported"}`, and
+/// [`engine_error_data`] says so with its `None` - and no generation can produce
+/// it: `Backend::generate` never raises it, and the backends raise it for sleep,
+/// wake, slots, metrics and park only. A generation that somehow did has no
+/// `OpenAI` `type` to answer with, so it gets the server's own and the engine's
+/// own words.
 fn engine_error(error: &EngineError) -> Error {
-    match error {
-        // A live engine's own 4xx: its status, its `type` and its message go
-        // straight to the client, and the engine is alive so there is no
-        // restart hint to add.
-        EngineError::Failed {
-            status: Some(s @ 400..=499),
-            kind,
-            message,
-        } => Error::new(status_of(*s), kind, message.clone()),
-        // Every other `Failed` - a 5xx, no status, a malformed or cut-short
-        // stream - is a server-side failure of an engine that is still alive.
-        EngineError::Failed { message, .. } => {
-            Error::new(StatusCode::SERVICE_UNAVAILABLE, "server_error", message.clone())
-        }
-        // An engine that never reached READY or died mid-request: 503 with the
-        // restart hint.
-        EngineError::Start(message) | EngineError::Died { note: message } => {
-            Error::new(StatusCode::SERVICE_UNAVAILABLE, "server_error", died(message))
-        }
-        // An operation that ran out its bound ends the engine, so the same.
-        EngineError::TimedOut { .. } => Error::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "server_error",
-            died(&error.to_string()),
-        ),
-        // An engine that will not end, is busy or is asleep: its own text and
-        // no hint - the engine is alive and wakes.
-        EngineError::Stuck { .. } | EngineError::Busy | EngineError::Asleep => {
-            Error::new(StatusCode::SERVICE_UNAVAILABLE, "server_error", error.to_string())
-        }
-        // A refused wake carries the VRAM check's reason behind the wrapper.
-        EngineError::WakeBlocked { .. } => Error::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "server_error",
-            format!("{WAKE_PREFIX}{error}"),
-        ),
-        // The one variant whose `OpenAI` answer is not an error object - the
-        // control routes' 501 `{"status": "unsupported"}` - and one no
-        // generation can produce: `Backend::generate` never raises it, and the
-        // backends raise it for sleep, wake, slots, metrics and park only.
-        EngineError::Unsupported(op) => Error::new(StatusCode::NOT_IMPLEMENTED, "unsupported", *op),
+    match engine_error_data(error) {
+        Some(data) => Error::from_data(data),
+        None => Error::new(StatusCode::NOT_IMPLEMENTED, "server_error", error.to_string()),
     }
-}
-
-/// An [`Outcome`] as data: the status, the error `type` and the message. The
-/// data half of `flowtilla-api`'s `status_and_body`, for the reason above.
-fn outcome_error(outcome: &Outcome) -> Error {
-    match outcome {
-        // Python: `handler.py:868-869` -> 409 with its own error type.
-        Outcome::ModelBusy { message } => Error::new(StatusCode::CONFLICT, "model_busy", message.clone()),
-        // Python: `handler.py:845-846` catches `RamShort` before `GpuBusy` and
-        // answers the start-up 503, whose body names the model twice.
-        Outcome::RamShort { .. } => Error::new(StatusCode::SERVICE_UNAVAILABLE, "server_error", outcome.to_string()),
-        // Python: `handler.py:874-875` -> 503 with `_died`'s restart hint.
-        Outcome::EngineDied { message } => Error::new(StatusCode::SERVICE_UNAVAILABLE, "server_error", died(message)),
-        // Python: `handler.py:872-873` for the first two and `876-877` for the
-        // last, all 503 `server_error` and none of them a death.
-        Outcome::GpuBusy { message, .. } | Outcome::ModelUnavailable { message } | Outcome::EngineStuck { message } => {
-            Error::new(StatusCode::SERVICE_UNAVAILABLE, "server_error", message.clone())
-        }
-    }
-}
-
-/// An error the engine died of, with the restart hint behind it - `flowtilla-api`'s
-/// `errors.rs::died`, whose figure is private there.
-fn died(message: &str) -> String {
-    format!("{message}{DIED_HINT}")
 }
 
 /// The router's answer to a request's command, within the bound, as data: the
@@ -481,7 +416,15 @@ pub(super) async fn generate(shared: &Shared, ask: Ask, format: &dyn Format) -> 
     } = ask;
     let waiter = match join_command(shared, model, prefix, session) {
         Ok(waiter) => waiter,
-        Err(err) => return Err(router_error_response(err)),
+        // A command that never reached the actor (a full channel, a gone actor):
+        // the 503 `server_error` the Python's `_nowhere` answers with, built here
+        // as data so the format writes the body. `routes::body`'s
+        // `router_error_response` writes `OpenAI`'s for every route, which is
+        // right for the control routes and wrong for a lane D one.
+        Err(err) => {
+            let error = Error::new(StatusCode::SERVICE_UNAVAILABLE, "server_error", err.to_string());
+            return Err(json_response(error.status, &error.render(format)));
+        }
     };
     // The turn of a request that never reaches its grant is left on every
     // exit without one - a client that left, a wait that ran out (review C1,
@@ -500,7 +443,19 @@ pub(super) async fn generate(shared: &Shared, ask: Ask, format: &dyn Format) -> 
             pending.granted();
             (*turn, *replica)
         }
-        Reply::Failed { error, .. } | Reply::Error { error } => return Err(outcome_response(error)),
+        Reply::Failed { error, .. } | Reply::Error { error } => {
+            // The router's refusal as data: `flowtilla-api`'s one table of
+            // `Outcome`s, rendered by the format, with the `Retry-After` the
+            // refusal carries kept (rule R4.10) through `refusal_answer`, the one
+            // place the header goes onto a response. `routes::body`'s
+            // `outcome_response` writes `OpenAI`'s for every route.
+            let refused = Error::from_data(outcome_error_data(error));
+            return Err(refusal_answer(
+                refused.status,
+                &refused.render(format),
+                retry_after_secs(error),
+            ));
+        }
         Reply::Turn { .. }
         | Reply::Preloaded { .. }
         | Reply::Unloaded { .. }
@@ -1687,7 +1642,7 @@ async fn grant_and_start(shared: &Shared, ask: &Ask, format: &dyn Format, waiter
             }
             Reply::Failed { error, .. } | Reply::Error { error } => {
                 Grant::Refused(Refusal {
-                    error: outcome_error(error),
+                    error: Error::from_data(outcome_error_data(error)),
                     // The RAM refusal's 503 asks for a retry (rule R4.10);
                     // every other answers bare.
                     retry_after: retry_after_secs(error),
@@ -1783,7 +1738,7 @@ mod writer_tests {
     use flowtilla_engine::generate::{channel, Producer};
     use flowtilla_engine::outcome::{EngineError, EngineResult};
     use flowtilla_hw::hardware::{CardReading, Snapshot};
-    use flowtilla_router::api::{Config, Hooks, ReplicaBackend, Setup};
+    use flowtilla_router::api::{Config, Hooks, Outcome, ReplicaBackend, Setup, RAM_FLOOR_DEFAULT_MIB};
 
     /// The model the rig serves: the one a single-model server serves.
     const MODEL: &str = "basalt";
@@ -2039,6 +1994,57 @@ mod writer_tests {
             ..ServerConfig::default()
         };
         adjust(&mut cfg);
+        let startup = handle.startup();
+        (
+            Shared {
+                handle,
+                cfg: Arc::new(cfg),
+                startup,
+            },
+            model,
+        )
+    }
+
+    /// The RAM the room check refuses on: a need a previous start measured for
+    /// the model, and a machine reading under the floor - `tests/refusals.rs`'s
+    /// own figures, which are the Python's.
+    const NEED_MIB: u64 = 60_000;
+    const AVAILABLE_MIB: u64 = 1_000;
+
+    /// One card of a machine with [`AVAILABLE_MIB`] available: under the floor
+    /// the room check refuses on, so a load of a model whose need was measured
+    /// is refused at once.
+    fn starved() -> Snapshot {
+        Snapshot {
+            taken_at: std::time::Instant::now(),
+            cards: vec![CardReading {
+                nvml_index: 0,
+                cuda_index: Some(0),
+                total_mib: Some(16_384),
+                free_mib: Some(12_000),
+                processes: Some(Vec::new()),
+            }],
+            available_ram_mib: Some(AVAILABLE_MIB),
+        }
+    }
+
+    /// A server of one **cold** model whose need a previous start measured, on a
+    /// machine under the RAM floor: a generation for it is refused at the
+    /// router's own load, which is the refusal `generate` answers - the one a
+    /// collected request meets before any engine is asked.
+    fn refusal_rig() -> (Shared, ModelId) {
+        let mut setup = Setup::new(Config::default());
+        let (model, replica) = setup.model(MODEL, 0, Vec::new());
+        setup.measured_need(replica, NEED_MIB);
+        let backend: Arc<dyn ReplicaBackend> = Arc::new(FakeBackend::builder(MODEL).build());
+        let handle = setup.spawn(BTreeMap::from([(replica, backend)]), None, Hooks::logging());
+        handle.hw(starved()).expect("the reading reaches the actor");
+        let cfg = ServerConfig {
+            models: vec![(model, MODEL.to_string())],
+            card_count: 1,
+            control_wait: Duration::from_secs(5),
+            ..ServerConfig::default()
+        };
         let startup = handle.startup();
         (
             Shared {
@@ -2316,7 +2322,7 @@ mod writer_tests {
     /// A collected refusal is this format's [`Format::error_body`] too: the
     /// request the engine never took is answered as a 503 carrying the format's
     /// own body, and the router's own refusal - an `Outcome` - is the same once
-    /// [`outcome_error`] has kept it as data.
+    /// [`outcome_error_data`] has kept it as data.
     #[tokio::test]
     async fn a_collected_refusal_answers_in_this_formats_error_body() {
         let backend = Scripted::new(Reply::Late {
@@ -2341,14 +2347,46 @@ mod writer_tests {
         );
 
         // The router's own refusal, as data: an `Outcome` a format renders.
-        let busy = outcome_error(&Outcome::ModelBusy {
+        let busy = Error::from_data(outcome_error_data(&Outcome::ModelBusy {
             message: "the model is busy".to_string(),
-        });
+        }));
         assert_eq!(busy.status, StatusCode::CONFLICT, "a busy model is a 409");
         assert_eq!(
             busy.render(&EventFormat),
             "{\"type\":\"error\",\"error\":{\"type\":\"model_busy\",\"message\":\"the model is busy\"}}",
             "the router's refusal is this format's error body and not OpenAI's"
+        );
+    }
+
+    /// A refusal the **router** answers - the room check refusing a cold model's
+    /// load - reaches a collected request as this format's [`Format::error_body`]
+    /// and the `Outcome`'s own status and `Retry-After`, and not as `OpenAI`'s:
+    /// `generate` builds the error as data and lets the format render it.
+    #[tokio::test]
+    async fn a_refusal_of_the_router_answers_in_this_formats_error_body() {
+        let (shared, model) = refusal_rig();
+        let Err(response) = generate(&shared, ask(model), &EventFormat).await else {
+            panic!("the router refuses a cold model on a machine under the floor");
+        };
+        assert_eq!(
+            response.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "a RAM refusal is a 503"
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get(axum::http::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok()),
+            Some("5"),
+            "the RAM refusal asks for a retry (rule R4.10)"
+        );
+        assert_eq!(
+            body_of(response).await,
+            format!(
+                "{{\"type\":\"error\",\"error\":{{\"type\":\"server_error\",\"message\":\"{MODEL} did not load: {MODEL} needs {NEED_MIB} MiB of RAM, {AVAILABLE_MIB} MiB available (floor {RAM_FLOOR_DEFAULT_MIB} MiB): not loaded\"}}}}"
+            ),
+            "the refusal is this format's error body and not OpenAI's"
         );
     }
 
