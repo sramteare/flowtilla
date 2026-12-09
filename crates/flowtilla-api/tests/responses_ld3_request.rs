@@ -1301,8 +1301,9 @@ const DIFFERS_IR6: &str = "IR-6 thinking off (filed by the integrator)";
 const DIFFERS_PART: &str = "deliberate refusal: the engine has no file or video part";
 const DIFFERS_SAMPLERS: &str = "more-samplers gate (known gap, LC5 config)";
 
-/// The two refusals a [`DIFFERS_PART`] case must answer with: the mark says the
-/// Rust refuses on purpose, so it must refuse with the refusal it designed.
+/// The two refusals a [`DIFFERS_PART`] case must answer with: the mark says the Rust
+/// refuses on purpose, so it must refuse with the refusal it designed - and with the
+/// one for the part its request leads with, which [`expected_part_refusal`] names.
 const REFUSAL_FILE: &str = "input_file content parts are not supported yet";
 const REFUSAL_VIDEO: &str = "video content parts are not supported yet";
 
@@ -1347,6 +1348,114 @@ fn first_error_is_the_part(case: &Value) -> bool {
     case["first_error"].is_null()
 }
 
+/// The part types that are videos, as the Python names them (basalt @ 0db0a4faa
+/// `serve/frontend.py` 106). An image is a part the frozen [`ContentPart`] carries,
+/// so only these and a document are the ones it cannot.
+const VIDEO_PART_KINDS: [&str; 3] = ["video_url", "input_video", "video"];
+
+/// Whether a part field carries a value, as Python's truthiness does for the data URLs
+/// and flags the corpus puts there: missing, null, the empty string and `false` are not.
+fn carries(value: Option<&Value>) -> bool {
+    let Some(value) = value else { return false };
+    if value.is_null() {
+        return false;
+    }
+    if let Some(text) = value.as_str() {
+        return !text.is_empty();
+    }
+    if let Some(flag) = value.as_bool() {
+        return flag;
+    }
+    true
+}
+
+/// The refusal for one content part the engine cannot carry: the video one for a video,
+/// the file one for a document carrying its bytes or a URL, and None for a part the
+/// frozen [`ContentPart`] can hold.
+fn refusal_of(part: &Map<String, Value>) -> Option<&'static str> {
+    let kind = part.get("type").and_then(Value::as_str)?;
+    if VIDEO_PART_KINDS.contains(&kind) {
+        return Some(REFUSAL_VIDEO);
+    }
+    if kind == "input_file" && (carries(part.get("file_data")) || carries(part.get("file_url"))) {
+        return Some(REFUSAL_FILE);
+    }
+    None
+}
+
+/// The refusal for the first unfreezable part of `parts`, in order, or None.
+fn refusal_in(parts: &[Value]) -> Option<&'static str> {
+    parts.iter().filter_map(Value::as_object).find_map(refusal_of)
+}
+
+/// Whether `input_messages` reads this item as a message, and so reads its `content`
+/// (basalt @ 0db0a4faa `serve/api/responses.py` 186-188). The kind it computes is
+/// `item.get("type") or ("message" if "role" in item else None)` and it reads content
+/// only for `"message"`, so the type is that string, or it is falsy - missing, null or
+/// empty - and the item carries a `role`. An item of any other kind is not read for
+/// content at all, however much content it carries.
+fn is_message_item(item: &Map<String, Value>) -> bool {
+    let declared = item.get("type");
+    if declared.is_none_or(|value| value.is_null() || value.as_str() == Some("")) {
+        return item.contains_key("role");
+    }
+    if let Some(text) = declared.and_then(Value::as_str) {
+        return text == "message";
+    }
+    // A type that is neither null nor a string is truthy to Python and is not "message".
+    false
+}
+
+/// The refusal a [`DIFFERS_PART`] case with no Python `first_error` must give: the one
+/// for the FIRST unfreezable part of its request, in the order the translation meets
+/// them - the instructions, then the input items in order, and within an item its parts
+/// in order, a tool output's where the item sits.
+///
+/// Read off the case's recorded request and not off the Rust, so the assertion says
+/// which part the request leads with rather than which one the translation happened to
+/// reach: refusing a later part, or the other kind of part, is a bug this catches. The
+/// shapes it walks are the ones the Python reads - a field is content only when it is a
+/// list, since `_content` refuses anything else, and a tool output's bare object is a
+/// part only where `_tool_output` wraps one (basalt @ 0db0a4faa `serve/api/responses.py`
+/// 58-64 and 150-156); an image or a non-media object refuses nothing either way.
+fn expected_part_refusal(case: &Value) -> Option<&'static str> {
+    let request = &case["request"];
+    if let Some(Value::Array(parts)) = request.get("instructions") {
+        if let Some(refusal) = refusal_in(parts) {
+            return Some(refusal);
+        }
+    }
+    let Some(Value::Array(items)) = request.get("input") else {
+        return None;
+    };
+    for item in items {
+        let Some(item) = item.as_object() else { continue };
+        if is_message_item(item) {
+            if let Some(Value::Array(parts)) = item.get("content") {
+                if let Some(refusal) = refusal_in(parts) {
+                    return Some(refusal);
+                }
+            }
+        } else if item
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|kind| kind == "function_call_output" || kind == "custom_tool_call_output")
+        {
+            if let Some(Value::Array(parts)) = item.get("output") {
+                if let Some(refusal) = refusal_in(parts) {
+                    return Some(refusal);
+                }
+            }
+            if let Some(Value::Object(out)) = item.get("output") {
+                if let Some(refusal) = refusal_of(out) {
+                    return Some(refusal);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// One corpus case's `forced_call` against the tool choice the translation sent.
 ///
 /// Python: `forced_call` (basalt @ 0db0a4faa `serve/frontend.py` 1014-1034) answers
@@ -1374,6 +1483,9 @@ fn check_forced(name: &str, case: &Value, ask: &ResponsesAsk, out: &mut Vec<Diff
         // `first_error` carries.
         return;
     };
+    // The name the fixture says `forced_call` chose, checked against the opening it
+    // wrote before either is used - see `chosen_name` for why the check is needed.
+    let chosen = chosen_name(name, forced);
     let expected = match case["request"].get("tool_choice") {
         None | Some(Value::Null) => ToolChoice::Auto,
         Some(Value::String(word)) => match word.as_str() {
@@ -1382,15 +1494,11 @@ fn check_forced(name: &str, case: &Value, ask: &ResponsesAsk, out: &mut Vec<Diff
             "required" => ToolChoice::Required,
             other => panic!("{name}: the fixture's request names an unknown tool_choice {other:?}"),
         },
-        Some(asked) if asked.is_object() => {
-            let named = forced["name"]
-                .as_str()
-                .unwrap_or_else(|| panic!("{name}: a named choice forced no name"));
-            // The same fixture-side check the `required` branch makes: the recorded
-            // opening must be the one that names this tool.
-            assert_opening_names(name, forced, named);
-            ToolChoice::Named(named.to_string())
-        }
+        Some(asked) if asked.is_object() => ToolChoice::Named(
+            chosen
+                .clone()
+                .unwrap_or_else(|| panic!("{name}: a named choice forced no name")),
+        ),
         Some(other) => panic!("{name}: the fixture's request names a tool_choice of an unknown shape {other}"),
     };
     differs(
@@ -1402,11 +1510,11 @@ fn check_forced(name: &str, case: &Value, ask: &ResponsesAsk, out: &mut Vec<Diff
     );
     // `required` over a single tool: Python's `forced_call` names that tool in the
     // opening it writes, and the name is what makes `Required` the same ask. So the
-    // names the Rust offered are compared against the one it named - which checks the
+    // names the Rust offered are compared against the one it chose - which checks the
     // count and the name at once, since a second tool, no tool or another name all
-    // differ. With no name in the opening (more than one tool) there is nothing extra.
+    // differ. With nothing chosen (more than one tool) there is nothing extra.
     if case["request"]["tool_choice"].as_str() == Some("required") {
-        if let Some(named) = forced["name"].as_str() {
+        if let Some(named) = chosen.as_deref() {
             let offered: Vec<&str> = ask.gen.tools.iter().map(|tool| tool.name.as_str()).collect();
             let named_only: Vec<&str> = vec![named];
             differs(
@@ -1416,31 +1524,40 @@ fn check_forced(name: &str, case: &Value, ask: &ResponsesAsk, out: &mut Vec<Diff
                 &offered,
                 &named_only,
             );
-            // The fixture-side half of the same name: `forced.name` is read back out
-            // of the opening the generator recorded, so the opening must be the one
-            // that names this tool. Without it a name invented by the reader would
-            // agree with itself and the check above would pass on a fixture that never
-            // recorded one.
-            assert_opening_names(name, forced, named);
         }
     }
 }
 
-/// The fixture-side check on a name the generator read out of the opening it
-/// recorded: the opening must be the one that names this tool.
+/// The name the fixture says `forced_call` chose, with the two checks that make it
+/// worth comparing against the translation.
 ///
-/// `forced_call` returns `(tools, opening)` and nothing else, so `forced.name` is
-/// parsed back out of that opening - `CALL_START + "\n<function={name}>\n"`,
-/// basalt @ 0db0a4faa `serve/frontend.py` 858 and 1034. Asserting the opening still
-/// contains it is what keeps that parse honest: a name the reader invented would
-/// agree with itself, and the comparison built on it would pass against a fixture
-/// that never recorded an opening naming the tool.
-fn assert_opening_names(case: &str, forced: &Map<String, Value>, named: &str) {
+/// `forced.name` is read back out of the opening the generator recorded, and the
+/// opening is built from that very name (`CALL_START + "\n<function={name}>\n"`,
+/// basalt @ 0db0a4faa `serve/frontend.py` 858 and 1022-1034), so comparing the
+/// opening against `forced.name` alone is circular - the two agree whatever the
+/// translation did, and a name the reader invented would agree with itself.
+/// `forced.chosen` is worked out from the REQUEST instead, by the same
+/// `tool_choice_of` `forced_call` calls (serve/frontend.py 987-1009): the name a
+/// named choice asked for, namespace and all, or the one tool a `required` forces.
+/// So these two checks say something - the name read back out of the opening must be
+/// the name the request forced, and the opening must still contain it.
+///
+/// None when the request forces no name - auto, none, or a `required` over several
+/// tools - which is also when the opening carries none.
+fn chosen_name(case: &str, forced: &Map<String, Value>) -> Option<String> {
+    let chosen = forced["chosen"].as_str();
+    let name = forced["name"].as_str();
+    assert_eq!(
+        name, chosen,
+        "{case}: the name read back out of the opening ({name:?}) is not the name the request forced ({chosen:?})"
+    );
+    let chosen = chosen?;
     let opening = forced["opening"].as_str().unwrap_or("");
     assert!(
-        opening.contains(&format!("<function={named}>")),
-        "{case}: the recorded opening {opening:?} does not name {named:?}"
+        opening.contains(&format!("<function={chosen}>")),
+        "{case}: the recorded opening {opening:?} does not name {chosen:?}"
     );
+    Some(chosen.to_string())
 }
 
 /// One corpus case's refusal against the route's `first_error`, field for field.
@@ -1594,6 +1711,7 @@ fn the_corpus_translates_as_python_does() {
         "the corpus must cover at least 50 requests, has {}",
         cases.len()
     );
+    let mut wrong_refusals: Vec<String> = Vec::new();
     for case in cases {
         let name = case["name"].as_str().unwrap_or("?");
         let diffs = differences(&case);
@@ -1608,19 +1726,34 @@ fn the_corpus_translates_as_python_does() {
                 }
                 if mark == DIFFERS_PART && case["first_error"].is_null() {
                     // The Python translated this request, so the only refusal the Rust
-                    // can give is the one it designed for the part. Where the Python
+                    // can give is the one it designed for the part - and it must be the
+                    // refusal for the part the request leads with, not for whichever
+                    // unfreezable part the translation reached first. Where the Python
                     // refused for something else first, the Rust must give that same
                     // error and the part is never reached - `covered` compares it.
                     let error = refuses(case["request"].clone());
-                    assert!(
-                        error.message == REFUSAL_FILE || error.message == REFUSAL_VIDEO,
-                        "{name}: the marked refusal is {:?}, neither designed refusal",
-                        error.message
-                    );
+                    let expected = expected_part_refusal(&case).unwrap_or_else(|| {
+                        panic!("{name}: marked as a part refusal, but no unfreezable part in its request")
+                    });
+                    if error.message != expected {
+                        // Collected rather than asserted here, so one run names every
+                        // marked case whose refusal does not match its request - both
+                        // kinds at once, instead of the first alone.
+                        wrong_refusals.push(format!(
+                            "{name}: the request leads with a part the engine cannot carry and the Rust refused \
+                             with {:?}, not the {:?} that part's",
+                            error.message, expected
+                        ));
+                    }
                 }
             }
         }
     }
+    assert!(
+        wrong_refusals.is_empty(),
+        "the marked refusals do not name the part each request leads with:\n{}",
+        wrong_refusals.join("\n")
+    );
 }
 
 /// The full list of cases the Rust cannot match by design, and why.

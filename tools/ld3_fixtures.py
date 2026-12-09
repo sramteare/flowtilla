@@ -12,7 +12,7 @@ Writes crates/flowtilla-api/tests/data/responses/request/translate.json:
     {"cases": [{"name": <str>, "request": {...}, "first_error": <err|null>, "rust_differs": <str|null>,
                 "messages": <[msg]|null>, "tools": <[tool]|null>, "names": {...}|null,
                 "skipped": [...]|null, "text_format": <...|null>, "logprobs": <...|null>,
-                "kwargs": {...}|null, "forced": {"tools":..., "opening":..., "name":...}|null,
+                "kwargs": {...}|null, "forced": {"tools":..., "opening":..., "name":..., "chosen":...}|null,
                 "check_request": ..., "messages_error": ..., "tools_error": ..., "kwargs_error": ...,
                 "text_format_error": ..., "logprobs_error": ...}, ...]}
 
@@ -477,6 +477,27 @@ def _forced_name(opening):
     return rest.partition(">")[0]
 
 
+def _forced_chosen(req, tools):
+    """The name `forced_call` must have chosen, worked out from the REQUEST and not from the opening it wrote.
+
+    `forced_call` takes its name from `tool_choice_of` (basalt @ 0db0a4faa serve/frontend.py 987-1009): a named
+    choice reads `function.name` when that is a dict holding a name, else the flat `name`, and prefixes `namespace`
+    when it is a non-empty string. "required" over exactly one tool takes that one tool's flat name from the tools
+    the request offers (serve/frontend.py 1022-1026). Anything else - auto, none, or a required over several tools -
+    forces no name, so there is nothing chosen.
+
+    This is what makes the recorded opening checkable. `_forced_name` reads a name back out of the opening, and the
+    opening is built from that very name, so comparing the two only proves the parse round-trips. `chosen` comes
+    from the request instead, so the test can ask whether the opening really names it."""
+    kind, name = frontend.tool_choice_of(req.get("tool_choice"))
+    if kind == "named":
+        return name
+    if kind == "required":
+        names = [t.get("name") for t in tools or []]
+        return names[0] if len(names) == 1 else None
+    return None
+
+
 def _content_parts_of(value):
     """The content parts of a field `_content` reads: the dicts of a list, and nothing else.
 
@@ -617,9 +638,11 @@ def run_case(name, req):
         case["tools_error"] = tools_result
 
     # `forced_call` (serve/frontend.py 1014-1034) on the tools the request offers: the tools to offer, the text that
-    # opens the call the reply must make, and the name it wrote into that opening.
+    # opens the call the reply must make, the name it wrote into that opening, and - worked out from the request
+    # rather than from that opening - the name it must have chosen.
     ok, forced = call(forced_call, req.get("tool_choice"), template_tools, None)
-    case["forced"] = None if not ok else {"tools": forced[0], "opening": forced[1], "name": _forced_name(forced[1])}
+    case["forced"] = None if not ok else {"tools": forced[0], "opening": forced[1], "name": _forced_name(forced[1]),
+                                          "chosen": _forced_chosen(req, template_tools)}
     case["forced_error"] = None if ok else forced
 
     ok, kwargs = call(ra.template_kwargs, req)
