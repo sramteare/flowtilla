@@ -307,6 +307,7 @@ dependencies = [
 name = "flowtilla-api"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "flowtilla-engine",
  "flowtilla-router",
  "serde_json",
