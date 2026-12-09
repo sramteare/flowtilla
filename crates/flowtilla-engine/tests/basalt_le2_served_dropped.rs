@@ -160,6 +160,11 @@ async fn a_start_dropped_after_ready_never_leaves_an_engine_without_a_session() 
     let started = Instant::now();
     let mut guards: Vec<KillGuard> = Vec::new();
     let completed = loop {
+        // Every iteration first collects a forked child (review finding 5), so no exit path - the
+        // give-up below, an `Err` start - leaves one unguarded.
+        if let Ok(spawned) = seen.try_recv() {
+            guards.push(KillGuard::new(spawned.pids[0]));
+        }
         assert!(
             started.elapsed() < POLL_GIVE_UP,
             "the start neither completed nor let the test drop it inside {POLL_GIVE_UP:?}"
@@ -172,12 +177,12 @@ async fn a_start_dropped_after_ready_never_leaves_an_engine_without_a_session() 
         {
             Poll::Ready(result) => {
                 drop(start.take());
-                break Some(result.unwrap_or_else(|err| panic!("the fake's start answers Ok: {err:?}")));
-            }
-            Poll::Pending => {
                 if let Ok(spawned) = seen.try_recv() {
                     guards.push(KillGuard::new(spawned.pids[0]));
                 }
+                break Some(result.unwrap_or_else(|err| panic!("the fake's start answers Ok: {err:?}")));
+            }
+            Poll::Pending => {
                 if matches!(served.backend().state(), RunState::Running { .. }) {
                     // The caller's timeout lands HERE: the engine runs, the future goes.
                     drop(start.take());
