@@ -415,8 +415,13 @@ fn a_dropped_handle_ends_the_child_it_owns() {
     // Dropped, never stopped: no `stop`, no `reap`.
     drop(child);
 
+    // `reaped`, not `gone`: this leader's reaper is the TEST PROCESS, through
+    // the handle - no one else ever waits for it. A Drop that signalled but did
+    // not reap would leave the pid a zombie for the whole life of the test
+    // process, and `gone` (a zombie is gone: it runs nothing and holds no VRAM)
+    // would read that zombie as the end - the exact leak this message names.
     assert!(
-        wait_until(|| gone(pid), Duration::from_secs(10)),
+        wait_until(|| reaped(pid), Duration::from_secs(10)),
         "the handle's Drop ends the engine and reaps it, or the card stays held \
          and the pid stays a zombie (review B7)"
     );
@@ -454,7 +459,7 @@ fn a_dropped_handle_ends_the_workers_of_a_reaped_leader() {
             script("fork_crash_setsid.sh").to_string_lossy().into_owned(),
             pid_file.to_string_lossy().into_owned(),
             ready.to_string_lossy().into_owned(),
-            "3".to_string(),
+            "10".to_string(),
         ],
         dir.join("logs"),
         "replica-0",
@@ -482,17 +487,21 @@ fn a_dropped_handle_ends_the_workers_of_a_reaped_leader() {
          the leader's: {:?}",
         child.members()
     );
-    // The pid the script wrote is the sleeper's own: `setsid` without `-f` did
-    // not fork (a fork would have written the number still in the leader's
-    // group, and the exit `KILL` would reach a stranger's group instead).
+    // What the assert guards: the number in the pid file names a process that
+    // is its OWN group leader, i.e. it left the leader's group - so the exit
+    // `KILL`, which is a group signal, cannot reach it and the member rung of
+    // `Drop` is the only thing that can. (The worker writes its own `$$` after
+    // `setsid(2)` ran, so this is not a check that `setsid` did not fork.)
     assert_eq!(
         process_group(worker),
         Some(worker),
         "the worker is its own process group leader"
     );
 
-    // The leader holds its 3 s: the exit below is the script's own `sleep`
-    // ending, not a signal from the test.
+    // The leader holds its 10 s: the exit below is the script's own `sleep`
+    // ending, not a signal from the test, and the window is wide enough that
+    // CPU load cannot make the leader exit before the snapshot above was read
+    // (the wait below allows 20 s).
     assert!(
         child.reap().expect("the poll is bounded").is_none(),
         "the leader is still holding"
