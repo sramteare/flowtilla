@@ -1,0 +1,199 @@
+//! The session task's control-line book (R4, `logs/briefs/la4-r4-sleep.md`): the
+//! one `VRAM`/`SLEEP`/`WAKE` command in flight and its answer bound, run from the
+//! [`session_run`](super::session_run) loop - the run half of the split, as
+//! [`session_run_steps`](super::session_run_steps) is the steps' half. It lives
+//! apart from [`session_task`](super::session_task) because the task type is the
+//! [`session_run`](super::session_run)'s and a module pair may only depend on each
+//! other one way (the cycles test).
+
+use std::time::Duration;
+
+use crate::backend::SlotRow;
+use crate::basalt::session::Now;
+
+use crate::basalt::wire;
+use crate::outcome::EngineError;
+
+use super::owner_send;
+use super::session_run::{Channel, Event, Task};
+use super::session_task::{CtlCommand, CtlOutcome, PendingCtl, SessionJob};
+use super::sleep_book::SuspendState;
+
+// Every method here is an `impl Task` one, like `session_run_steps`: cargo-modules
+// attributes impl methods to the type's module, so an `impl` on a
+// [`session_task`](super::session_task) type living here would draw the cycle edge
+// the cycles test forbids.
+impl Task {
+    /// One job off the channel: a request starts unless the sleep book has left `Awake` (the fix
+    /// run fe3 NEW-1) or a command holds the lines, and a command runs only over an idle engine -
+    /// the Python holds the FIFO and the lines around a VRAM/SLEEP/WAKE (P788-805), so what it
+    /// would have held back answers the retryable `Busy` (the router retries for
+    /// `PARK_BUSY_WAIT_S`).
+    pub(super) async fn ctl_job(&mut self, job: SessionJob) {
+        self.ctl_timeout();
+        match job {
+            SessionJob::Request(request) => {
+                // `generate`'s first act is the `alive()` check (P2020,2024): over closed
+                // control lines the request was not sent, and it must not create a core or
+                // write GEN/PROMPT to a dead door.
+                if self.ctl_closed {
+                    request.producer.error(EngineError::Died {
+                        note: super::session_task::NOT_SENT.to_string(),
+                    });
+                    request.producer.end();
+                    return;
+                }
+                // The second, ORDERED sleep check (fix run fe3, DS re-check b NEW-1): the
+                // `accepts_requests` gate of `generate_engine` and `SuspendBook::claim_sleep`
+                // are not one step, so a request can pass that gate on the book `Awake`, the
+                // sleep claim and its `SLEEP` can go out, the answer can clear `ctl_pending`
+                // below, and only then may this task take the request. This is the one place
+                // requests and control commands pass in order, so the state goes here too, at
+                // the moment the core would start: a request taken over anything but `Awake`
+                // answers the same `Asleep` as the early gate and opens no core. Python: the
+                // service holds its FIFO across the whole sleep and `ProcessEngine.sleep` runs
+                // inside one `sleep_lock` (`basalt @ 0db0a4faa, serve/engine/process.py`
+                // P788-805, `sleep_lock` P793), so no request is ever dispatched to an engine
+                // between its `SLEEP` and the driver's suspend. A request taken while `Awake`
+                // has a core by the time the `SLEEP` arrives, and answers `Busy` as ever.
+                // The state is copied out: no watch borrow may reach an await.
+                let book = *self.suspend.borrow();
+                if book != SuspendState::Awake {
+                    request.producer.error(EngineError::Asleep);
+                    request.producer.end();
+                    return;
+                }
+                if self.ctl_pending.is_some() {
+                    request.producer.error(EngineError::Busy);
+                    request.producer.end();
+                    return;
+                }
+                self.add(*request).await;
+            }
+            SessionJob::Ctl(command) => self.ctl_take(command).await,
+            // The slot table read (R6): the board answers as it stands - the
+            // `/slots` view never waits on the run, it reports it.
+            SessionJob::Slots(reply) => {
+                let _ = reply.send(slot_rows(&self.board, self.facts.slot_context));
+            }
+        }
+    }
+
+    /// One engine line: while a command is in flight the control lines are its reply,
+    /// as `_control` reads `self.lines` only holding the `ctl` lock (P1070-1164).
+    pub(super) async fn ctl_event(&mut self, event: Event) {
+        self.ctl_timeout();
+        let Some(what) = self.ctl_pending.as_ref().map(|pending| pending.what.clone()) else {
+            self.on_event(event).await;
+            return;
+        };
+        match &event {
+            Event::Ctl(line) => {
+                if let Some(outcome) = ctl_answer(line.text.trim(), &what) {
+                    if let Some(pending) = self.ctl_pending.take() {
+                        let _ = pending.reply.send(outcome);
+                    }
+                    return;
+                }
+                // A line that is neither this command's `VRAM ` answer nor an `ERR` is
+                // `_vram_command`'s to read past and drop (P847-861: the loop has no `else`,
+                // it just reads on): it must NOT fall through to `pending_ctl`, where the
+                // next request would take it as its own control line.
+                return;
+            }
+            // EOF is Python's `line is None`: the `EngineDied("the engine ended")`
+            // of `_vram_command` (P858); the cores' Eof routing goes on as ever.
+            Event::Closed(Channel::Ctl) => {
+                if let Some(pending) = self.ctl_pending.take() {
+                    let _ = pending.reply.send(CtlOutcome::Dead("the engine ended".to_string()));
+                }
+            }
+            Event::Slot(..) | Event::Prompt(_) | Event::Closed(_) => {}
+        }
+        self.on_event(event).await;
+    }
+
+    /// Accept one command: `Busy` over live work, `Dead` over closed lines or a
+    /// failed write (Python retires the engine when its `_send` raises, P842-844).
+    async fn ctl_take(&mut self, command: CtlCommand) {
+        let CtlCommand { line, timeout, reply } = command;
+        let what = line.split(' ').next().unwrap_or(line.as_str()).to_string();
+        if self.ctl_pending.is_some() || self.cores.iter().any(Option::is_some) || !self.solo_q.is_empty() {
+            let _ = reply.send(CtlOutcome::Busy);
+            return;
+        }
+        // `_vram_command`'s first line: `if not self.alive()` (P840).
+        if self.ctl_closed {
+            let _ = reply.send(CtlOutcome::Dead("the engine is not running".to_string()));
+            return;
+        }
+        if !owner_send::request_write(&self.door, &format!("{line}\n")).await {
+            owner_send::stop_now(&self.door);
+            let _ = reply.send(CtlOutcome::Dead(format!("the {what} command failed")));
+            return;
+        }
+        let deadline = Now(self.now().0 + timeout);
+        self.ctl_pending = Some(PendingCtl { what, deadline, reply });
+    }
+
+    /// The task's next wake: the soonest of the cores' deadlines and the command's
+    /// answer bound (`_vram_command`'s `timeout`, P845-849).
+    pub(super) fn ctl_wake(&self, next: Option<Duration>) -> Option<Duration> {
+        let Some(pending) = &self.ctl_pending else { return next };
+        let left = pending.deadline.0.saturating_sub(self.now().0);
+        Some(next.map_or(left, |next| next.min(left)))
+    }
+
+    /// Python's `_retire` of a timed-out command (P860-865): the engine that did
+    /// not answer goes, and the wait loses to its death.
+    pub(super) fn ctl_timeout(&mut self) {
+        let expired = self
+            .ctl_pending
+            .as_ref()
+            .is_some_and(|pending| self.now() >= pending.deadline);
+        if !expired {
+            return;
+        }
+        owner_send::stop_now(&self.door);
+        if let Some(pending) = self.ctl_pending.take() {
+            let _ = pending.reply.send(CtlOutcome::Dead(format!(
+                "the engine did not answer the {} command",
+                pending.what
+            )));
+        }
+    }
+}
+
+/// The board as the trait's [`SlotRow`] table (R6): one row per slot the engine
+/// opened - busy as the board holds it, `n_past` the `slot_held` count already
+/// read (never negative), `n_ctx` the slot's context the INFO named (0 without
+/// one); an engine without slots answers the empty table.
+fn slot_rows(board: &crate::basalt::session::SlotBoard, slot_context: Option<i64>) -> Vec<SlotRow> {
+    (0..board.batch)
+        .map(|slot| SlotRow {
+            id: u32::try_from(slot).unwrap_or(u32::MAX),
+            busy: board.busy[slot],
+            n_ctx: u32::try_from(slot_context.unwrap_or(0)).unwrap_or(0),
+            n_past: u32::try_from(board.held[slot]).unwrap_or(0),
+        })
+        .collect()
+}
+
+/// One control line as `_vram_command` reads it (P847-861): the `VRAM k=v` line is
+/// the answer, the `ERR` line the refusal in the engine's text (a default when it
+/// wrote none), anything else a line the loop reads past.
+fn ctl_answer(line: &str, what: &str) -> Option<CtlOutcome> {
+    if line.starts_with("VRAM ") {
+        return Some(CtlOutcome::Figures(wire::facts(line)));
+    }
+    if line.starts_with("ERR") {
+        let why = line.chars().skip(4).collect::<String>();
+        let why = why.trim();
+        return Some(CtlOutcome::Refused(if why.is_empty() {
+            format!("the engine refused the {what} command")
+        } else {
+            why.to_string()
+        }));
+    }
+    None
+}
