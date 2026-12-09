@@ -131,14 +131,27 @@ async fn the_maker_sees_each_requests_own_request() {
         let _ = spawn_tx.send(child);
     });
     let words = vec!["--log".to_string(), dir.join("stdin.log").display().to_string()];
-    let _ready = bounded!(served.start(&spec(&words), Generation(1), report))
-        .expect("the fake answers READY through the maker-wired `ServedBasalt`");
-    let child = spawned.try_recv().expect("on_spawn ran before start returned");
-    let _guard = KillGuard::new(child.pids[0]);
+    let started = bounded!(served.start(&spec(&words), Generation(1), report));
+    // The guard first (review finding 4): a start that fails after the fork still leaves a child.
+    let _guard = spawned.try_recv().ok().map(|child| KillGuard::new(child.pids[0]));
+    let _ready = started.expect("the fake answers READY through the maker-wired `ServedBasalt`");
     let lease = Lease {
         replica: REPLICA,
         generation: 1,
     };
+    // A request refused before its core (a message list: `spec_of` refuses it, session_map.rs ~79)
+    // gets no sink: the maker must not run for it (review finding 3).
+    let refused = GenRequest {
+        input: Prompt::Messages(Vec::new()),
+        ..GenRequest::text(String::new(), 7)
+    };
+    if let Ok(mut stream) = bounded!(served.generate(lease, refused)) {
+        while let Some(event) = bounded!(stream.next()) {
+            if matches!(event, GenEvent::Done { .. }) {
+                panic!("a message-list request is refused, never answered");
+            }
+        }
+    }
     let mut first = bounded!(served.generate(lease, request_cap("ab", 3))).expect("the first lease is taken");
     drain(&mut first).await;
     let mut second = bounded!(served.generate(lease, request_cap("cd", 5))).expect("the second lease is taken");
@@ -153,6 +166,10 @@ async fn the_maker_sees_each_requests_own_request() {
         Ok(5),
         "the second request's own `max_new` reached the maker"
     );
-    assert!(seen.try_recv().is_err(), "the maker ran once per request, not more");
     assert!(bounded!(served.unload()).is_ok(), "QUIT ends the stub");
+    // Checked after the unload (review finding 6): no teardown call of the maker either.
+    assert!(
+        seen.try_recv().is_err(),
+        "the maker ran once per accepted request - not for the refused one, not at teardown"
+    );
 }

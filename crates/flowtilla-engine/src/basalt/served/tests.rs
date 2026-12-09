@@ -57,17 +57,35 @@ fn pick_on_an_empty_hold_answers_none() {
     assert!(held.is_empty(), "an empty hold stays empty");
 }
 
-/// Brief P-r4b: the attach answer drives the stop decision of `start_attached` - `Some` `Lines`
-/// attach (never a stop), `None` (the wait over [`TAKE_WAIT`], a dead keeper thread) stops the
-/// just-started engine.
+/// A failed attach stops the running engine only when it is the attaching start's own generation
+/// (review finding 1): a newer start's engine, which may already serve requests, is never
+/// stopped by an older start's timeout.
 #[test]
-fn only_a_missing_attach_answer_stops_the_engine() {
+fn a_failed_attach_stops_only_its_own_generation() {
+    let running = |generation: u64| RunState::Running {
+        pid: 1,
+        pids: vec![1],
+        generation: Generation(generation),
+    };
     assert!(
-        matches!(attach_answer(None), AttachAnswer::Stop),
-        "no answer within TAKE_WAIT: the engine has nobody to attach, so it is stopped"
+        runs_generation(&running(3), Generation(3)),
+        "its own running engine is stopped"
     );
     assert!(
-        matches!(attach_answer(Some(lines_of(1))), AttachAnswer::Attach(_)),
-        "the answered Lines are attached, the engine keeps running"
+        !runs_generation(&running(4), Generation(3)),
+        "a newer generation's engine is left alone"
+    );
+    assert!(
+        !runs_generation(
+            &RunState::Starting {
+                generation: Generation(4)
+            },
+            Generation(3)
+        ),
+        "a newer start still starting is left alone"
+    );
+    assert!(
+        !runs_generation(&RunState::Down, Generation(3)),
+        "nothing runs: nothing to stop"
     );
 }

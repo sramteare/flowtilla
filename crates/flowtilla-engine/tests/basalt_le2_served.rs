@@ -334,7 +334,8 @@ async fn unload_then_a_generate_is_refused() {
 
 /// Brief test 4: with the sleep stub and a fake driver (`basalt_la4_wake.rs`'s `Engine::start`):
 /// `sleep`, `wake_from_sleep`, then a generate is answered - the same session task serves it
-/// (`ServedBasalt` attaches one session on start; the sleep family only gates the request path).
+/// (`ServedBasalt` attaches one session on start; the sleep family only gates the request path):
+/// `attached_sessions` stays 1 across the sleep and the wake (review finding 2).
 #[tokio::test]
 async fn sleep_then_wake_keeps_the_session() {
     let footprint: Vec<(u32, u64)> = vec![(0, 900)];
@@ -346,6 +347,8 @@ async fn sleep_then_wake_keeps_the_session() {
             .with_parked_reader(Arc::new(move |_| footprint.clone()))
     });
     let (_ready, _guard) = engine.start(1).await;
+    let started = engine.backend.attached_sessions();
+    assert_eq!(started, 1, "the start attached one session task");
     assert!(
         matches!(bounded!(engine.backend.sleep(park_yes())), Ok(ParkOutcome::Slept)),
         "the stub answers SLEEP with its VRAM line: the sleep is taken"
@@ -355,6 +358,8 @@ async fn sleep_then_wake_keeps_the_session() {
     wait_log(&engine.log, "WAKE").await;
     let mut stream = engine.generate("ab", 5, 1).await;
     let (text, deltas, finish, _) = collect(&mut stream).await;
+    let woken = engine.backend.attached_sessions();
+    assert_eq!(woken, 1, "the sleep and the wake attached no second session");
     assert_eq!(text, "ABCDE", "five stub tokens, ids 65 + n (sleep_engine.sh's stream)");
     assert_eq!(deltas, 5, "one Delta per T line");
     assert_eq!(

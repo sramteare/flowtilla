@@ -13,6 +13,7 @@
 //! its queues.
 
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -26,13 +27,14 @@ use crate::outcome::{EngineError, EngineResult};
 use super::backend::life::BasaltBackend;
 use super::backend::lines::{Lines, LinesInbox};
 use super::backend::session_task::SinkMaker;
+use super::backend::state::RunState;
 
 /// A [`BasaltBackend`] that attaches its session task on every successful start.
 ///
 /// [`Backend::start`] is the only method with behaviour of its own: after the wrapped start
 /// answers `Ok`, the [`Lines`] of ITS OWN generation go to [`BasaltBackend::spawn_session`] once
 /// (`spawn_session` itself drops a `Lines` of another generation and answers `None`,
-/// `session_wiring.rs` 96-140 - one queue set, one process,
+/// `session_wiring.rs` 96-145 - one queue set, one process,
 /// `basalt @ 0db0a4faa, serve/engine/process.py` P441-457), and the attach never awaits - see
 /// [`ServedBasalt::start_attached`]. Every other method delegates to the wrapped backend
 /// unchanged.
@@ -45,6 +47,8 @@ pub struct ServedBasalt {
     replica: u64,
     /// The sink maker handed to every attached session (integrator decision 4: one sink per request).
     sinks: SinkMaker,
+    /// How many session tasks this wrapper attached: one per started process, never one per wake.
+    attached: AtomicU64,
 }
 
 impl ServedBasalt {
@@ -58,6 +62,7 @@ impl ServedBasalt {
             keeper: InboxKeeper::new(inbox),
             replica,
             sinks,
+            attached: AtomicU64::new(0),
         }
     }
 
@@ -67,33 +72,37 @@ impl ServedBasalt {
         &self.backend
     }
 
+    /// How many session tasks this wrapper has attached: one per started process. A sleep and its
+    /// wake keep the process and its session, so they never add one (review finding 2 observes it).
+    #[must_use]
+    pub fn attached_sessions(&self) -> u64 {
+        self.attached.load(Ordering::SeqCst)
+    }
+
     /// The body of [`Backend::start`]: the wrapped start, then the attach - the [`Lines`] of THIS
     /// generation the keeper hands over go to [`BasaltBackend::spawn_session`], once
-    /// (`spawn_session` itself drops a `Lines` of another generation and answers `None`,
-    /// `session_wiring.rs` 96-140 - one queue set, one process,
-    /// `basalt @ 0db0a4faa, serve/engine/process.py` P441-457). When the keeper DID answer with
-    /// this generation's `Lines`, the answer is `Ok(ready)` in every case, also when none
-    /// attached - the process can die between READY and here (the `Exited` the owner published
-    /// makes `spawn_session` answer `None`) - and then the backend's own [`Backend::exited`] and
-    /// [`Backend::health`] report the death; refusing the start the second time would hide the
-    /// exit the router is already armed for. A keeper whose thread never spawned answers
-    /// `Err(EngineError::Start(..))` FIRST, before the wrapped start: with no inbox thread every
-    /// later start would answer `Ok(ready)` with no session, the engine would look Ready and every
-    /// generate would answer `NOT_SENT` - so no engine is forked.
+    /// (`spawn_session` drops a `Lines` that is not the live process's and answers `None`,
+    /// `session_wiring.rs` 96-145 - one queue set, one process,
+    /// `basalt @ 0db0a4faa, serve/engine/process.py` P441-457). A keeper whose thread never spawned
+    /// answers `Err(EngineError::Start(..))` FIRST, before the wrapped start: with no inbox thread
+    /// no start could ever attach, so no engine is forked.
     ///
-    /// NO `.await` after the inner start: `BasaltBackend::start` disarms its stop guard as its last
-    /// act (`start.rs` 365-381, its M1 rule), so a `start` future dropped after that point leaves a
-    /// `Running` engine nobody will stop - and an attach that could be cancelled there (a timeout,
-    /// a `select!`) would leave that engine with no session forever: every generate `NOT_SENT`,
-    /// every later start refused "already running" (`start.rs` 78). Hence [`InboxKeeper::take`] is
-    /// a plain blocking call under [`TAKE_WAIT`], never a future.
+    /// NO `.await` after the inner start on the success path: `BasaltBackend::start` disarms its
+    /// stop guard as its last act (`start.rs` 365-381, its M1 rule), so a `start` future dropped
+    /// after that point leaves a `Running` engine nobody will stop - and an attach that could be
+    /// cancelled there (a timeout, a `select!`) would leave that engine with no session forever:
+    /// every generate `NOT_SENT`, every later start refused "already running" (`start.rs` 78).
+    /// Hence [`InboxKeeper::take`] is a plain blocking call under [`TAKE_WAIT`], never a future.
     ///
-    /// On a timeout of that wait (or a dead keeper thread) AFTER the inner start answered `Ok`,
-    /// the engine is `Running` with nobody to attach it - LE2 r4 item 1: this must STOP it, the
-    /// only `.await` this method runs after the inner start and only on that failure path:
-    /// [`Backend::unload`] (the QUIT/TERM/KILL ladder, whose own result is ignored), then
-    /// `Err(EngineError::Start(..))`. Leaving it running would be the same wound as a cancelled
-    /// attach: every generate `NOT_SENT`, every later start refused "already running".
+    /// The start answers `Ok(ready)` only when THIS generation's session attached. The other ends:
+    /// - `spawn_session` refused the `Lines` (review finding 2): the start fails, as a
+    ///   start whose process ended before READY does; a death is reported by [`Backend::exited`]
+    ///   as any death is.
+    /// - the keeper did not answer within [`TAKE_WAIT`] (a stuck keeper thread).
+    ///
+    /// In both, an engine of this generation that still runs is stopped
+    /// ([`ServedBasalt::stop_unattached`]) - the only `.await` after the inner start, on these
+    /// failure paths only.
     async fn start_attached(
         &self,
         spec: &LaunchSpec,
@@ -106,22 +115,54 @@ impl ServedBasalt {
             )));
         }
         let ready = self.backend.start(spec, generation, on_spawn).await?;
-        match attach_answer(self.keeper.take(generation.0)) {
-            AttachAnswer::Attach(lines) => {
-                let _attached = self
-                    .backend
-                    .spawn_session(lines, &ready, self.replica, Arc::clone(&self.sinks));
-                Ok(ready)
-            }
-            AttachAnswer::Stop => {
-                let _ = self.backend.unload().await;
-                Err(EngineError::Start(format!(
-                    "the Basalt session wiring did not answer within {} s; the engine was stopped",
-                    TAKE_WAIT.as_secs()
-                )))
-            }
+        let Some(lines) = self.keeper.take(generation.0) else {
+            let why = format!(
+                "the Basalt session wiring handed over no queues for generation {} within {} s",
+                generation.0,
+                TAKE_WAIT.as_secs()
+            );
+            return Err(self.stop_unattached(generation, &why).await);
+        };
+        if self
+            .backend
+            .spawn_session(lines, &ready, self.replica, Arc::clone(&self.sinks))
+            .is_some()
+        {
+            self.attached.fetch_add(1, Ordering::SeqCst);
+            return Ok(ready);
+        }
+        // Refused: the process of this generation ended after READY (the usual case - then
+        // nothing of it runs and nothing is stopped), or it still runs with no way in for a session
+        // (no stdin door): then it is stopped too, never left running without a session.
+        Err(self
+            .stop_unattached(generation, "the engine's session could not attach")
+            .await)
+    }
+
+    /// A start that could not attach its session: stop the engine THIS start launched - and only
+    /// that one. When the running process is no longer this start's generation (it died, and a
+    /// newer start may already run its own engine and serve requests), nothing is stopped
+    /// (review finding 1). A stop that fails (the engine survives QUIT, TERM and KILL:
+    /// `EngineError::Stuck`) is the answer itself, so the router sees an engine that is still
+    /// there rather than a plain start failure (finding 3).
+    async fn stop_unattached(&self, generation: Generation, why: &str) -> EngineError {
+        if !runs_generation(&self.backend.state(), generation) {
+            return EngineError::Start(format!(
+                "{why}; generation {} is no longer the running engine, so nothing was stopped",
+                generation.0
+            ));
+        }
+        match self.backend.unload().await {
+            Ok(()) => EngineError::Start(format!("{why}; the engine was stopped")),
+            Err(stop) => stop,
         }
     }
+}
+
+/// Whether `state` is the running process of `generation` - the one engine a failed attach of
+/// that generation may stop.
+fn runs_generation(state: &RunState, generation: Generation) -> bool {
+    matches!(state, RunState::Running { generation: running, .. } if *running == generation)
 }
 
 impl Backend for ServedBasalt {
@@ -243,33 +284,16 @@ impl Backend for ServedBasalt {
 
 /// The bound of [`InboxKeeper::take`]'s wait - the bound of the keeper round trip (LE2 r3 finding
 /// 1): the keeper thread does no I/O - only `try_recv` on an in-memory channel and a `Vec` - so its
-/// answer comes in microseconds, and the bound only guards a keeper thread that died. On a timeout
-/// (or a dead keeper thread) after the inner start answered `Ok`, the engine is `Running` with
-/// nobody to attach it, so [`ServedBasalt::start_attached`] stops it (`unload`) and answers
-/// `Err(EngineError::Start(..))` (LE2 r4 item 1).
+/// answer comes in microseconds, and the bound only matters for a keeper thread that is alive
+/// but stuck (a dead one is seen at once: the send fails or the answer channel closes). On a
+/// timeout after the inner start answered `Ok`, the engine runs with nobody to attach it, so
+/// [`ServedBasalt::stop_unattached`] stops it - when it is still this start's generation.
 const TAKE_WAIT: Duration = Duration::from_secs(5);
-
-/// What the keeper round trip of [`ServedBasalt::start_attached`] decided from the answer:
-/// `Some` `Lines` attach (even if the process then dies and `spawn_session` answers `None`, which
-/// [`Backend::exited`] reports); `None` - a wait over [`TAKE_WAIT`], a dead keeper thread, a closed
-/// channel - means the just-started engine has nobody to attach, so it must be stopped and the
-/// start refused (LE2 r4 item 1).
-enum AttachAnswer {
-    Attach(Lines),
-    Stop,
-}
-
-fn attach_answer(lines: Option<Lines>) -> AttachAnswer {
-    match lines {
-        Some(lines) => AttachAnswer::Attach(lines),
-        None => AttachAnswer::Stop,
-    }
-}
 
 /// The [`InboxKeeper`] thread's selection out of what it holds: answer the [`Lines`] of exactly
 /// `generation`, drop every held set OLDER than the ask (its start is over - it will never ask
 /// again, and attaching it to a live engine would hand that engine dead queues, `session_wiring.rs`
-/// 96-140) and keep every NEWER one (a newer start has not reached its own take yet).
+/// 96-145) and keep every NEWER one (a newer start has not reached its own take yet).
 ///
 /// Why this is not `spawn_session`'s own generation check: `spawn_session` drops what is not the
 /// live generation, so on its own it cannot tell an over start's `Lines` from a newer start's ones
