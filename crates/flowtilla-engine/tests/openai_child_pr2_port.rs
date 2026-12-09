@@ -5,8 +5,11 @@
 //! "{port}: the launch has no port yet; the router assigns it before
 //! launching" (`profile.rs`). The fix settles the port FIRST (the given one
 //! with the reserved-port refusal, else a picked one) and renders argv/env
-//! from a copy of the spec carrying it, so the child, the readiness poll and
-//! the fingerprint all name the SAME port.
+//! from a copy of the spec carrying it, so the child and the readiness poll
+//! name the SAME port — while the launch FINGERPRINT renders the spec's own
+//! port (`0` for a portless spec), so the same profile and spec keep one
+//! fingerprint across starts (`fingerprint_of`, `Backend::launch_fingerprint`
+//! — the resident-reuse identity).
 //!
 //! Harness: the one of `tests/openai_child_lb4_life.rs` (LB4 run (a)) — the
 //! scripted fake (`tests/fake_openai/fake.rs`) for the HTTP side, a real
@@ -288,6 +291,40 @@ fn routes() -> Vec<Route> {
     ]
 }
 
+/// Every call the fake recorded must be a readiness probe of the launch on
+/// `port`: the child answers on its picked port and forwards to the fake, so
+/// the probes recorded ARE the poll's, and the `host` header of each one (the
+/// backend sets it to the address it probes) names that very port — and a
+/// readiness run touches no other route.
+fn assert_health_probes_to(calls: &[Seen], port: u16) {
+    assert!(
+        !calls.is_empty(),
+        "the readiness probes went through the child to the fake, the fake saw none"
+    );
+    assert!(
+        calls.iter().all(|seen| seen.method == "GET" && seen.path == "/health"),
+        "a readiness run touches nothing but its health probe: {:?}",
+        calls.iter().map(seen_line).collect::<Vec<_>>()
+    );
+    for seen in calls {
+        assert!(
+            seen.query.is_empty() && seen.body.is_empty(),
+            "a health probe carries no query and no body: {}",
+            seen_line(seen)
+        );
+        let host = seen
+            .headers
+            .iter()
+            .find(|(name, _)| name == "host")
+            .map(|(_, value)| value.as_str());
+        assert_eq!(
+            host,
+            Some(format!("127.0.0.1:{port}").as_str()),
+            "the probe went to the port the child was rendered with"
+        );
+    }
+}
+
 /// One request the fake saw, as one line: every field of the record.
 fn seen_line(r: &Seen) -> String {
     format!(
@@ -316,7 +353,7 @@ fn require_socat() {
 }
 
 #[tokio::test]
-async fn a_launch_without_a_port_renders_the_picked_one_and_reaches_ready_on_it() {
+async fn two_portless_launches_render_their_picked_ports_and_share_one_fingerprint() {
     require_socat();
     let fake = start(routes());
     let dir = scratch("picked_port_ready");
@@ -336,78 +373,30 @@ async fn a_launch_without_a_port_renders_the_picked_one_and_reaches_ready_on_it(
         "replica",
     )
     .with_bounds(bounds(Duration::from_secs(10)));
-    let (report, seen) = spawn_report();
 
-    // The actor's shape: a spec with NO port. Before the fix this start
-    // refused with "{port}: the launch has no port yet".
+    // The actor's shape: a spec with NO port. Before the first fix this
+    // start refused with "{port}: the launch has no port yet".
     let spec = LaunchSpec::new("m", "/m/x.gguf");
+
+    // ---- The first portless start: readiness on the port it picked.
+    let (report, seen) = spawn_report();
     let started = bounded!(backend.start(&spec, Generation(1), report.into_report()))
         .expect("a portless launch gets past planning and reaches ready");
     assert_eq!(started.slots, 1);
-
     let spawned = seen.try_recv().expect("the spawn was reported");
     let root = spawned.pids.first().copied().expect("a reported tree has a root");
     let _guard = KillGuard::new(root);
 
     // The rendered argv holds a numeric port, and it is not a reserved one.
-    let listen = wait_written(&port_file).await;
-    let port = listen_port(&listen);
+    let port1 = listen_port(&wait_written(&port_file).await);
     assert!(
-        !RESERVED_PORTS.contains(&port),
-        "the picked port is never one a child may take: {port}"
+        !RESERVED_PORTS.contains(&port1),
+        "the picked port is never one a child may take: {port1}"
     );
-    // The readiness poll reached the fake THROUGH the child on that port:
-    // the child answers on the picked port and forwards to the fake, so the
-    // probes the fake recorded ARE the poll's, and the `host` header of each
-    // one (the backend sets it to the address it probes) names the very port
-    // the child listens on.
-    let calls = fake.requests();
-    let healths: Vec<_> = calls
-        .iter()
-        .filter(|seen| seen.method == "GET" && seen.path == "/health")
-        .collect();
-    assert!(
-        !healths.is_empty(),
-        "the readiness probes went through the child to the fake, the fake saw none"
-    );
-    for seen in &healths {
-        assert!(
-            seen.query.is_empty() && seen.body.is_empty(),
-            "a health probe carries no query and no body: {}",
-            seen_line(seen)
-        );
-        let host = seen
-            .headers
-            .iter()
-            .find(|(name, _)| name == "host")
-            .map(|(_, value)| value.as_str());
-        assert_eq!(
-            host,
-            Some(format!("127.0.0.1:{port}").as_str()),
-            "the probe went to the port the child was rendered with"
-        );
-    }
-    assert!(
-        calls.iter().all(|seen| seen.method == "GET" && seen.path == "/health"),
-        "a readiness run touches nothing but its health probe: {:?}",
-        calls.iter().map(seen_line).collect::<Vec<_>>()
-    );
-    // The fingerprint names the very port the child listens on.
-    let fingerprint = backend.launch_fingerprint();
-    assert!(
-        fingerprint.contains(&format!("TCP-LISTEN:{port},")),
-        "the fingerprint carries the picked port: {fingerprint}"
-    );
-    assert!(
-        fingerprint.contains(&format!("PR2_PORT={port}")),
-        "the rendered env carries the picked port too: {fingerprint}"
-    );
-    assert!(
-        fingerprint.contains("PR2_MARK=kept"),
-        "the rendered env is in the fingerprint: {fingerprint}"
-    );
+    // The readiness poll reached the fake THROUGH the child on that port.
+    assert_health_probes_to(&fake.requests(), port1);
     // The child's own argv is the rendered one.
-    let cmdline = wait_cmdline(root, &format!("TCP-LISTEN:{port},")).await;
+    let cmdline = wait_cmdline(root, &format!("TCP-LISTEN:{port1},")).await;
     assert!(
         cmdline.contains(&format!("TCP:127.0.0.1:{}", fake.port)),
         "the child forwards the picked port to the fake: {cmdline:?}"
@@ -416,9 +405,61 @@ async fn a_launch_without_a_port_renders_the_picked_one_and_reaches_ready_on_it(
         bounded!(backend.health()).expect("health of a live child"),
         Health::Ready
     );
+    let fingerprint = backend.launch_fingerprint();
 
     bounded!(backend.unload()).expect("unload ends the child");
     assert!(wait_gone(root).await, "the child is gone after unload");
+
+    // ---- The second portless start of the SAME profile and spec.
+    std::fs::remove_file(&port_file).expect("the recorded listen resets for start two");
+    let (report, seen) = spawn_report();
+    bounded!(backend.start(&spec, Generation(2), report.into_report()))
+        .expect("the second portless launch reaches ready too");
+    let spawned = seen.try_recv().expect("the second spawn was reported");
+    let root2 = spawned.pids.first().copied().expect("a reported tree has a root");
+    let _guard2 = KillGuard::new(root2);
+    let port2 = listen_port(&wait_written(&port_file).await);
+    assert!(
+        !RESERVED_PORTS.contains(&port2),
+        "the second picked port is never a reserved one: {port2}"
+    );
+    assert_ne!(
+        port1, port2,
+        "the two starts must run on fresh picked ports for the shared fingerprint to prove anything"
+    );
+
+    // The fingerprint is the identity of the LAUNCH, not of one start: the
+    // same profile and spec keep the SAME fingerprint across starts even
+    // though the picked ports differ (`fingerprint_of`: "the same profile
+    // and spec always render the same text"; `Backend::launch_fingerprint`:
+    // a resident is reused only for a request whose launch matches).
+    assert_eq!(
+        backend.launch_fingerprint(),
+        fingerprint,
+        "one profile and spec, one fingerprint - across the picked ports {port1} and {port2}"
+    );
+    // `{port}` of the portless spec renders 0 into the fingerprint: "the
+    // router named no port" - a number never bound, it only reaches the
+    // fingerprint text. No picked port enters it.
+    assert!(
+        fingerprint.contains("TCP-LISTEN:0,") && fingerprint.contains("PR2_PORT=0"),
+        "the fingerprint renders the spec's own port, and a portless spec says 0: {fingerprint}"
+    );
+    assert!(
+        fingerprint.contains("PR2_MARK=kept"),
+        "the rendered env is in the fingerprint: {fingerprint}"
+    );
+    assert!(
+        !fingerprint.contains(&port1.to_string()) && !fingerprint.contains(&port2.to_string()),
+        "no picked port enters the resident identity: {fingerprint}"
+    );
+
+    assert_eq!(
+        bounded!(backend.health()).expect("health of the second child"),
+        Health::Ready
+    );
+    bounded!(backend.unload()).expect("unload ends the second child");
+    assert!(wait_gone(root2).await, "the second child is gone after unload");
 }
 
 #[tokio::test]

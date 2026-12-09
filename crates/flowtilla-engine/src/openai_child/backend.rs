@@ -350,14 +350,20 @@ impl OpenAiChildBackend {
         }
     }
 
-    /// Pick the port, then render argv/env from it and build the fingerprint —
-    /// every refusal here happens before the fork, so a failure needs to clean
-    /// nothing up. The port is settled FIRST because `{port}` renders FROM the
-    /// spec: a launch the router gave no port gets the picked one rendered
-    /// into argv/env, so the child, the readiness poll and the fingerprint
-    /// all name the same port. No EADDRINUSE retry calls this yet
-    /// (`process::port::is_address_in_use` has no caller); a picked port taken
-    /// between the pick and the child's bind fails the start.
+    /// Pick the port, then render argv/env from it — every refusal here
+    /// happens before the fork, so a failure needs to clean nothing up. The
+    /// port is settled FIRST because `{port}` renders FROM the spec: a launch
+    /// the router gave no port gets the picked one rendered into argv/env, so
+    /// the child and the readiness poll name the same port. The FINGERPRINT
+    /// is built from argv/env rendered with the spec's OWN port, not the
+    /// picked one: a spec with no port renders `{port}` as `0` ("the router
+    /// named no port" — 0 is never bound, it only enters the fingerprint
+    /// text), so the same profile and spec always render the same fingerprint
+    /// and two portless starts of one launch never split into two resident
+    /// identities ([`fingerprint_of`], [`Backend::launch_fingerprint`]). No
+    /// EADDRINUSE retry calls this yet (`process::port::is_address_in_use`
+    /// has no caller); a picked port taken between the pick and the child's
+    /// bind fails the start.
     fn plan_launch(&self, spec: &LaunchSpec) -> LaunchPlan {
         let port = match spec.port {
             Some(port) => {
@@ -374,7 +380,12 @@ impl OpenAiChildBackend {
         let planned = spec.clone().with_port(Some(port));
         let argv = render_argv(&self.profile, &planned)?;
         let env = render_env(&self.profile, &planned)?;
-        let fingerprint = fingerprint_of(&argv, &env, launch_cwd(&self.profile).as_deref());
+        let named = spec.clone().with_port(Some(spec.port.unwrap_or(0)));
+        let fingerprint = fingerprint_of(
+            &render_argv(&self.profile, &named)?,
+            &render_env(&self.profile, &named)?,
+            launch_cwd(&self.profile).as_deref(),
+        );
         Ok((argv, env, port, fingerprint))
     }
 
@@ -1412,10 +1423,12 @@ impl Backend for OpenAiChildBackend {
         meta.is_file().then_some(meta.len())
     }
 
-    /// The launch configuration: the rendered argv + env + cwd of the last
-    /// start (stable for the same profile and spec, kept across the child's
-    /// end). Before any start the model is not known yet — it arrives with the
-    /// spec — so this answers the profile name alone.
+    /// The launch configuration: argv + env + cwd rendered with the last
+    /// start's spec's OWN port (`Self::plan_launch`, so `{port}` of a portless
+    /// spec is 0 here even when the child runs on a picked one — stable for
+    /// the same profile and spec, kept across the child's end). Before any
+    /// start the model is not known yet — it arrives with the spec — so this
+    /// answers the profile name alone.
     fn launch_fingerprint(&self) -> String {
         self.launch.borrow().as_ref().map_or_else(
             || {
