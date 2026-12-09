@@ -40,9 +40,65 @@ impl CheckpointDriver for NoCheckpointDriver {
     }
 }
 
+/// Where one engine is in its sleep family (the fix run fc item S1/L14):
+/// Python holds `sleep_lock` across sleep, wake and close (P793, P812, P2196)
+/// and the service holds its FIFO across a sleep (P788-805), so neither a new
+/// request nor a second sleep/wake/close ever runs against a mid-sleep engine.
+/// The workspace bans locks (plan §7), so this watch is the book: the request
+/// side asks [`SuspendBook::accepts_requests`] and the sleep family waits its
+/// way through [`SuspendBook::wait_settled`] instead of locking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SuspendState {
+    /// Awake: requests may run (Python: not `asleep`, no `sleep_lock` holder).
+    Awake,
+    /// The SLEEP command has been claimed and its answer, the fits check and
+    /// the driver's suspend are still ahead (P793-799).
+    GoingToSleep,
+    /// Asleep with its parked footprint (Python's `self.asleep`, P804).
+    Asleep,
+    /// The driver's resume has been claimed and the WAKE answer is outstanding
+    /// (P817-822).
+    Waking,
+}
+
+impl SuspendState {
+    /// Whether a sleep or wake is in progress: the states a second sleep, wake
+    /// or close must wait out (`Awake` and `Asleep` are stable).
+    fn in_progress(self) -> bool {
+        matches!(self, Self::GoingToSleep | Self::Waking)
+    }
+}
+
+/// What a wake that asks for the book may start (see [`SuspendBook::claim_wake`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WakeClaim {
+    /// The book was `Asleep` and is now `Waking`: the caller owns the wake.
+    Claimed,
+    /// The engine was `Awake`: a wake has nothing to do (Python: no resume,
+    /// no WAKE, the lock never held).
+    Awake,
+    /// A sleep or wake is in progress: wait it out and ask again.
+    InProgress,
+}
+
+/// What a sleep that asks for the book may start (see [`SuspendBook::claim_sleep`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SleepClaim {
+    /// The book was `Awake` and is now `GoingToSleep`: the caller owns the sleep.
+    Claimed,
+    /// The engine already sleeps: Python's `Service.sleep` answers "asleep"
+    /// without calling the engine (`serve/service.py` 884-889) - the caller
+    /// sends NOTHING and the state stays `Asleep` (the fix run fc review,
+    /// round 3).
+    Asleep,
+    /// A sleep or wake is in progress: wait it out and ask again.
+    InProgress,
+}
+
 /// What one backend keeps for the sleep family: the injected driver and footprint
 /// reader, the control commands' bound, whether the engine sleeps (and what the
-/// park measured, Python's `self.parked`), and the engine's `VRAM` figures as
+/// park measured, Python's `self.parked`), the state of the sleep family
+/// ([`SuspendState`], the fix run fc S1/L14) and the engine's `VRAM` figures as
 /// Python's `self.info` keeps them.
 pub(super) struct SuspendBook {
     /// The checkpoint driver: the real one is parked, so it answers `available()`
@@ -54,25 +110,161 @@ pub(super) struct SuspendBook {
     pub(super) ctl_s: Duration,
     /// Whether the engine sleeps, and what the park measured (P788-805).
     pub(super) asleep: watch::Sender<Option<Parked>>,
+    /// Where the sleep family is (the fix run fc S1/L14, see [`SuspendState`]).
+    state: watch::Sender<SuspendState>,
     /// The engine's `VRAM` figures, last line wins (P852-853).
     pub(super) figures: watch::Sender<BTreeMap<String, String>>,
     // Receivers held so the sends never fail. Held, never read.
     _seen_asleep: watch::Receiver<Option<Parked>>,
+    _seen_state: watch::Receiver<SuspendState>,
     _seen_figures: watch::Receiver<BTreeMap<String, String>>,
 }
 
 impl Default for SuspendBook {
     fn default() -> Self {
         let (asleep, seen_asleep) = watch::channel(None);
+        let (state, seen_state) = watch::channel(SuspendState::Awake);
         let (figures, seen_figures) = watch::channel(BTreeMap::new());
         Self {
             driver: Arc::new(NoCheckpointDriver),
             parked_reader: Arc::new(|_pid| Vec::new()),
             ctl_s: Duration::from_secs(crate::bounds::ENGINE_OP_S),
             asleep,
+            state,
             figures,
             _seen_asleep: seen_asleep,
+            _seen_state: seen_state,
             _seen_figures: seen_figures,
         }
+    }
+}
+
+impl SuspendBook {
+    /// The state as a copy: no watch borrow ever reaches an await.
+    pub(super) fn state(&self) -> SuspendState {
+        *self.state.borrow()
+    }
+
+    /// Whether the engine may take a NEW request: true only when `Awake` -
+    /// never while a sleep is going in, while it sleeps, or while a wake is in
+    /// flight (Python: the FIFO and `sleep_lock` hold requests back across the
+    /// whole sleep, P788-805, P793, P812, P2196). The request side
+    /// (`session_wiring`) is meant to ask this before it lets a run start (the
+    /// fix run fc S1/L14; that wiring is a later run's); inside the sleep family
+    /// it is the `Awake` test of [`SuspendBook::claim_wake`].
+    pub(crate) fn accepts_requests(&self) -> bool {
+        self.state() == SuspendState::Awake
+    }
+
+    /// Claims a sleep: `Awake` -> `GoingToSleep`, atomically, BEFORE the SLEEP
+    /// command is sent, so no new request opens behind it (S1). It NEVER claims
+    /// from `Asleep` (the fix run fc review, round 3): a sleep of an asleep
+    /// engine would send SLEEP to a frozen process. Python's `Service.sleep`
+    /// answers "asleep" without calling the engine when it already sleeps
+    /// (`serve/service.py` 884-889), and `ProcessEngine.sleep` only ever sets
+    /// `asleep` on success (P804); an in-progress sleep or wake answers
+    /// "wait and ask again" ([`SuspendBook::wait_settled`], never a lock).
+    pub(super) fn claim_sleep(&self) -> SleepClaim {
+        if self.state.send_if_modified(|state| {
+            if *state == SuspendState::Awake {
+                *state = SuspendState::GoingToSleep;
+                return true;
+            }
+            false
+        }) {
+            SleepClaim::Claimed
+        } else if self.state() == SuspendState::Asleep {
+            SleepClaim::Asleep
+        } else {
+            SleepClaim::InProgress
+        }
+    }
+
+    /// Claims a wake: `Asleep` -> `Waking`, atomically, before the driver's
+    /// resume; the WAKE answer keeps `Waking` until it arrived (the fix run fc
+    /// M8). `Awake` answers "nothing to wake"; the in-progress states answer
+    /// "wait and ask again".
+    pub(super) fn claim_wake(&self) -> WakeClaim {
+        if self.state.send_if_modified(|state| {
+            if *state == SuspendState::Asleep {
+                *state = SuspendState::Waking;
+                return true;
+            }
+            false
+        }) {
+            WakeClaim::Claimed
+        } else if self.accepts_requests() {
+            WakeClaim::Awake
+        } else {
+            WakeClaim::InProgress
+        }
+    }
+
+    /// The sleep landed: `GoingToSleep` -> `Asleep`, after the parked
+    /// measurement is stored (P803-804: `parked` first, `asleep` then).
+    pub(super) fn to_asleep(&self) {
+        self.state.send(SuspendState::Asleep).ok();
+    }
+
+    /// The engine is awake: every refused or failed sleep, and every wake that
+    /// woke or ended the engine, lands here (the failure paths of P788-805 and
+    /// P807-827 leave the book awake).
+    pub(super) fn to_awake(&self) {
+        self.state.send(SuspendState::Awake).ok();
+    }
+
+    /// The book of a fresh engine process: `asleep = False`, `parked = None`
+    /// and the state awake - Python's `__init__` (P314-315), which every start
+    /// re-runs (`restart() re-runs this`, P468). `start.rs` is meant to call
+    /// this at every spawn (fix run fc S3/M6; that call is a later run's); the
+    /// sleep family calls it wherever its process is gone or going - the book
+    /// a close, an evict or an ended wake leaves behind is exactly the fresh
+    /// book a new process starts with.
+    pub(crate) fn reset_for_spawn(&self) {
+        self.asleep.send(None).ok();
+        self.state.send(SuspendState::Awake).ok();
+    }
+
+    /// Waits out a sleep or wake in progress - the state is stable (`Awake` or
+    /// `Asleep`) or the book is gone when this answers. The lock-free shape of
+    /// "a second sleep, wake or close never interleaves" (S1/L14).
+    pub(super) async fn wait_settled(&self) {
+        let mut seen = self.state.subscribe();
+        loop {
+            let busy = seen.borrow_and_update().in_progress();
+            if !busy {
+                return;
+            }
+            if seen.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Fix run fc item S3/M6: Python's `__init__` - re-run for every engine
+    /// process (`restart() re-runs this`, P468) - resets `asleep`/`parked` at
+    /// every start (P314-315), so a new process starts with an awake book.
+    #[test]
+    fn reset_for_spawn_leaves_the_awake_book_of_a_fresh_process() {
+        let book = SuspendBook::default();
+        assert!(book.accepts_requests(), "a fresh book is awake");
+        book.asleep
+            .send(Some(Parked {
+                ram_mib: Some(10),
+                footprint_mib: vec![(0, 900)],
+            }))
+            .ok();
+        book.to_asleep();
+        assert_eq!(book.state(), SuspendState::Asleep, "the book says it sleeps");
+        assert!(!book.accepts_requests(), "a sleeping engine takes no request");
+        book.reset_for_spawn();
+        assert_eq!(book.state(), SuspendState::Awake, "a new process starts awake");
+        assert!(book.accepts_requests(), "and takes requests");
+        assert!(book.asleep.borrow().is_none(), "and remembers no parked footprint");
     }
 }
