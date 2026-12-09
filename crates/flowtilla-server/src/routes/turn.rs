@@ -226,7 +226,7 @@ pub(super) const KEEPALIVE_S: Duration = Duration::from_secs(10);
 /// "the request body stopped arriving" with `close_connection = True`. Like
 /// the socket timeout it bounds one blocked read, not the whole upload: a
 /// client that keeps sending may take as long as it likes.
-const HTTP_BODY_S: Duration = Duration::from_secs(60);
+pub(crate) const HTTP_BODY_S: Duration = Duration::from_secs(60);
 /// How long to wait for the engine to release a request once the handler has
 /// stopped reading it, before ending the turn anyway. The engine reports its
 /// end from its own task; this bound only stops a wedged engine from holding

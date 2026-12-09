@@ -1,0 +1,633 @@
+//! `POST /v1/responses` and the `POST /v1/responses/...` stateless 404.
+//!
+//! The translation lives in `flowtilla_api::responses` (LD3's request, LD4's
+//! assembler); this module is the route around them: the body read with the
+//! Python's `json.loads` words from [`super::pyjson`], the model resolution
+//! with the single-model fallback, the turn driven through [`super::turn`],
+//! and the assembler's events written as `event: <type>` / `data: <json>`
+//! frames - the way `serve/handler.py` 1202-1204 `_responses` `send` writes
+//! them. Every POST below `/v1/responses/` answers the stateless 404 like the
+//! Python's prefix branch (`serve/handler.py` 668-671); a trailing slash is
+//! not that branch, because `request_path` strips it before the comparison
+//! (`serve/handler.py` 109-113, 668) and the plain route answers.
+//!
+//! Python: basalt @ 0db0a4faa `serve/handler.py` 1138-1237 `_responses`,
+//! 655-672 (the `do_POST` body read and the id prefix branch), and
+//! `serve/api/responses.py`.
+
+use std::cell::Cell;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use axum::body::to_bytes;
+use axum::extract::{Request, State};
+use axum::http::{header, StatusCode};
+use axum::response::Response;
+use serde_json::{Map, Value};
+
+use flowtilla_api::affinity::{pool_prefix, session_digest, session_key};
+use flowtilla_api::errors::py_string;
+use flowtilla_api::openai::request::{truthy, unknown_model_body, ChatDefaults};
+use flowtilla_api::responses::assembler::{random_ids, Assembler, CallKind, CallName, Event, Start};
+use flowtilla_api::responses::request::{error_body, responses_request, stored_response_not_found, ToolKind};
+use flowtilla_engine::generate::Delta;
+use flowtilla_router::api::TurnId;
+
+use super::body::json_response;
+use super::gates::api_gates;
+use super::pyjson::{decode_error, value_error};
+use super::turn::{
+    chat_body_bytes, collect_response, generate, header_pairs, py_str, sse_response, AnswerWriter, Ask, End, Error,
+    Format, Meta, HTTP_BODY_S, KEEPALIVE_S, KEEP_ALIVE,
+};
+use super::{await_generation_name, shown_model, Shared};
+
+/// The quiet since the stream's last event after which the keep-alive tick
+/// carries `response.in_progress` instead of the SSE comment: the Python's
+/// 15 s (`serve/handler.py` 1206-1213). The tick itself is the engine's
+/// heartbeat - every `KEEPALIVE_S` a quiet generation makes `items` yield
+/// `None` (`serve/service.py` 1993-1995) and the handler writes the comment
+/// (1215) or, past 15 s of quiet, the event (1206-1213).
+const IN_PROGRESS_AFTER: Duration = Duration::from_secs(15);
+
+/// POST /v1/responses. Python: `serve/handler.py` 1138-1237 `_responses`.
+pub(crate) async fn responses(State(shared): State<Shared>, req: Request) -> Response {
+    let path = req.uri().path().to_string();
+    let (headers, fields) = match gated_body(&shared, &path, req).await {
+        Ok(asked) => asked,
+        Err(answer) => return answer,
+    };
+    answer_turn(&shared, headers, fields).await
+}
+
+/// POST under `/v1/responses/` at any depth: the stateless 404 for every path
+/// the Python's prefix branch answers (`serve/handler.py` 668-671), `/x/cancel`
+/// included. A bare trailing slash is not that branch - `request_path` strips
+/// it before the prefix is compared (`serve/handler.py` 109-113, 668) and the
+/// plain `/v1/responses` route answers. Python parses the body first either
+/// way - it is the `do_POST` sequence (`serve/handler.py` 657-659): a broken
+/// body is the 400 before the 404 - and never looks at the id.
+pub(crate) async fn responses_nested(State(shared): State<Shared>, req: Request) -> Response {
+    let path = req.uri().path().to_string();
+    let nested = path.strip_prefix("/v1/responses/").is_some_and(|rest| !rest.is_empty());
+    let (headers, fields) = match gated_body(&shared, &path, req).await {
+        Ok(asked) => asked,
+        Err(answer) => return answer,
+    };
+    if nested {
+        return json_response(StatusCode::NOT_FOUND, &stored_response_not_found());
+    }
+    answer_turn(&shared, headers, fields).await
+}
+
+/// The `do_POST` part every `/v1/responses` request shares: the gates and the
+/// body, in that order (`serve/handler.py` 655-659), with the header pairs the
+/// session key is drawn from. `Err` is the answer to send instead.
+async fn gated_body(
+    shared: &Shared,
+    path: &str,
+    req: Request,
+) -> Result<(Vec<(String, String)>, Map<String, Value>), Response> {
+    let (parts, body) = req.into_parts();
+    api_gates(shared, path, &parts.headers)?;
+    let headers = header_pairs(&parts.headers);
+    let req = Request::from_parts(parts, body);
+    let fields = responses_body(shared, req).await?;
+    Ok((headers, fields))
+}
+
+/// What the parsed `/v1/responses` body does: model, session, the translation
+/// and the turn - the `_responses` body itself (`serve/handler.py` 1144-1237).
+async fn answer_turn(shared: &Shared, headers: Vec<(String, String)>, fields: Map<String, Value>) -> Response {
+    // `serve/handler.py` 1298 reads `stream` as truthiness, not as a strict
+    // bool: `1`, `"true"`, even `"false"` ask for SSE.
+    let streamed = fields.get("stream").is_some_and(truthy);
+    // The session affinity key: `serve/handler.py` 1161 `self._session_id(req)`
+    // reads the body and headers of the request; the engine's `GenRequest`
+    // carries it and the router's join takes its digest.
+    let session = session_key(
+        &headers,
+        &shared.cfg.session_headers,
+        Some(&Value::Object(fields.clone())),
+    );
+    let model = match fields.get("model") {
+        // The generation routes resolve through the single-model fallback
+        // (`serve/handler.py` 806-810): a one-model server serves an unknown
+        // name with its one model, and the reply names the served model.
+        Some(Value::String(name)) => match await_generation_name(shared, name).await {
+            Ok(resolved) => resolved,
+            Err(answer) => return unknown_model_404(name, answer),
+        },
+        // A name that is neither a string nor null resolves to nothing
+        // (`serve/router.py` 737-746), and the single-model fallback is
+        // `isinstance(requested, str)` only (`serve/handler.py` 806), so even
+        // a one-model server answers the 404 naming it as Python's `str()`
+        // puts it.
+        Some(other @ (Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_))) => {
+            return json_response(StatusCode::NOT_FOUND, &unknown_model_body(Some(&py_str(other))))
+        }
+        // `service_for(None)` (`serve/router.py` 737-741): a server with one
+        // model has nowhere else to route an unnamed request.
+        None | Some(Value::Null) if shared.cfg.models.len() <= 1 => match shown_model(shared) {
+            Some(model) => model,
+            None => return json_response(StatusCode::NOT_FOUND, &unknown_model_body(None)),
+        },
+        None | Some(Value::Null) => return json_response(StatusCode::NOT_FOUND, &unknown_model_body(None)),
+    };
+    // The hosted tool types of `include` are left out of the generation
+    // (`ask.hosted_skipped`): Python warns about each on stdout
+    // (`serve/handler.py` 1246-1252 `_responses_prepare`), which has no
+    // counterpart in this server's logging.
+    let ask = match responses_request(
+        &fields,
+        session.clone(),
+        &ChatDefaults::default(),
+        shared.cfg.gbnf_grammar,
+    ) {
+        Ok(ask) => ask,
+        // Every refusal is the 400 the translation carries (`ResponsesError`
+        // is raised at 400 by construction); its body is Python's 4-key body.
+        Err(e) => return json_response(StatusCode::BAD_REQUEST, &e.body()),
+    };
+    // The prefix the join is weighed with, read off the request's own
+    // conversation before the body moves into the format.
+    let prefix = responses_prefix(&fields);
+    let format: Arc<dyn Format> = Arc::new(ResponsesFormat::new(fields, &ask.names, ask.encrypted));
+    let ask = Ask {
+        model,
+        prefix,
+        gen_request: ask.gen,
+        session: session.as_deref().map(session_digest),
+    };
+    if streamed {
+        sse_response(shared.clone(), ask, format).await
+    } else {
+        match generate(shared, ask, &*format).await {
+            Ok((answer, guard)) => collect_response(answer, guard, &*format).await,
+            Err(answer) => answer,
+        }
+    }
+}
+
+/// What a name that resolves to nothing answers: every non-404 (the start-up
+/// 503 of rule R5.1, a refused load) goes out as it is; the plain 404 becomes
+/// the Python's `_unknown_model` body, which already carries the Responses
+/// shape (`flowtilla_api::openai::request::unknown_model_body`: message,
+/// `param: "model"`, `code: "model_not_found"`).
+fn unknown_model_404(name: &str, answer: Response) -> Response {
+    if answer.status() != StatusCode::NOT_FOUND {
+        return answer;
+    }
+    json_response(StatusCode::NOT_FOUND, &unknown_model_body(Some(name)))
+}
+
+/// The prefix the join is weighed with. Python hands `_take_turn` the
+/// `messages` the translation built (`serve/handler.py` 1290); this route
+/// holds the typed conversation, so - as LC1's chat route reads the raw
+/// `messages` of its body (`routes/chat.rs`) - the raw conversation stands in:
+/// `instructions` as the leading system message and the `input` items (or the
+/// string input as one user message), the shape `input_messages` starts from
+/// (`serve/api/responses.py` 161-172). It steers pool affinity only; no answer
+/// or golden reads it.
+fn responses_prefix(fields: &Map<String, Value>) -> String {
+    let mut items: Vec<Value> = Vec::new();
+    if let Some(instructions) = fields.get("instructions") {
+        if !instructions.is_null() && instructions.as_str().is_none_or(|s| !s.is_empty()) {
+            items.push(Value::Object(Map::from_iter([
+                ("role".to_owned(), Value::String("system".to_owned())),
+                ("content".to_owned(), instructions.clone()),
+            ])));
+        }
+    }
+    match fields.get("input") {
+        Some(Value::String(text)) => items.push(Value::Object(Map::from_iter([
+            ("role".to_owned(), Value::String("user".to_owned())),
+            ("content".to_owned(), Value::String(text.clone())),
+        ]))),
+        Some(Value::Array(input_items)) => items.extend(input_items.iter().cloned()),
+        _ => {}
+    }
+    pool_prefix(Some(&items), "")
+}
+
+/// The body read of a Responses route: [`chat_body_bytes`]' cap, chunking and
+/// stall bound under [`HTTP_BODY_S`], and then Python's `json.loads` - the
+/// error words from [`super::pyjson`], which the `serve/handler.py` 864-870
+/// `except ValueError` hands `responses_error_body` unchanged (the 4-key body,
+/// no param, no code). The body errors [`chat_body_bytes`] answers itself are
+/// re-rendered the same way ([`responses_body_error`]).
+async fn responses_body(shared: &Shared, req: Request) -> Result<Map<String, Value>, Response> {
+    let bytes = match chat_body_bytes(req, shared.cfg.max_payload, HTTP_BODY_S).await {
+        Ok(bytes) => bytes,
+        Err(answer) => return Err(responses_body_error(answer).await),
+    };
+    // `serve/handler.py` 658: `json.loads(self._body(...) or b"{}")` - an
+    // empty body is the empty object.
+    if bytes.is_empty() {
+        return Ok(Map::new());
+    }
+    if let Some(message) = decode_error(&bytes) {
+        return Err(json_response(
+            StatusCode::BAD_REQUEST,
+            &error_body(&message, "invalid_request_error", None, None),
+        ));
+    }
+    match serde_json::from_slice::<Value>(&bytes) {
+        Ok(Value::Object(fields)) => Ok(fields),
+        Ok(_) => Err(json_response(
+            StatusCode::BAD_REQUEST,
+            &error_body("send a JSON object", "invalid_request_error", None, None),
+        )),
+        // The scanner accepted what `serde_json` did not: a `NaN` or an
+        // `Infinity`, which the Python parses and `serde_json` has no value
+        // for. The Python has no error to word here, and this route does not
+        // invent a 500: the request is reported at the parser's position in
+        // the Python's own "value" words ([`value_error`]).
+        Err(e) => Err(json_response(
+            StatusCode::BAD_REQUEST,
+            &error_body(
+                &value_error(&bytes, e.column().saturating_sub(1)),
+                "invalid_request_error",
+                None,
+                None,
+            ),
+        )),
+    }
+}
+
+/// One body error [`chat_body_bytes`] answered in the chat shape: the same
+/// status, the same message, and the Responses body instead -
+/// `serve/handler.py` 858-870 wraps the `BadBody` and the `ValueError` arm of
+/// this path into `responses_error_body(str(e))`, `Connection: close` of the
+/// stalled body kept (`close_connection = True`, handler 229).
+async fn responses_body_error(answer: Response) -> Response {
+    let (parts, body) = answer.into_parts();
+    let message = to_bytes(body, 1 << 16)
+        .await
+        .ok()
+        .and_then(|bytes| {
+            serde_json::from_slice::<Value>(&bytes).ok().and_then(|value| {
+                value
+                    .pointer("/error/message")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+        })
+        .unwrap_or_default();
+    let mut response = json_response(parts.status, &error_body(&message, "invalid_request_error", None, None));
+    if let Some(close) = parts.headers.get(header::CONNECTION) {
+        response.headers_mut().insert(header::CONNECTION, close.clone());
+    }
+    response
+}
+
+// The Responses format: the assembler's events as this route's frames.
+
+/// The format of one `/v1/responses` answer: the request the response echoes,
+/// the flat tool names the answer maps back through, and whether the reasoning
+/// rides as `encrypted_content`.
+struct ResponsesFormat {
+    /// The request body, echoed by `response_object`.
+    fields: Arc<Map<String, Value>>,
+    /// The template tool name mapped to the client tool it names.
+    names: Vec<(String, CallName)>,
+    /// The request asked for `reasoning.encrypted_content`.
+    encrypted: bool,
+}
+
+impl ResponsesFormat {
+    fn new(
+        fields: Map<String, Value>,
+        names: &[(String, flowtilla_api::responses::request::ToolName)],
+        encrypted: bool,
+    ) -> Self {
+        // LD3's tool names to LD4's: the same `(namespace, name, kind)`
+        // triple, the assembler's own `CallName` (`serve/api/responses.py`
+        // 311-313: one table, two users).
+        let names = names
+            .iter()
+            .map(|(flat, tool)| {
+                (
+                    flat.clone(),
+                    CallName {
+                        namespace: tool.namespace.clone(),
+                        name: tool.name.clone(),
+                        kind: match tool.kind {
+                            ToolKind::Function => CallKind::Function,
+                            ToolKind::Custom => CallKind::Custom,
+                        },
+                    },
+                )
+            })
+            .collect();
+        Self {
+            fields: Arc::new(fields),
+            names,
+            encrypted,
+        }
+    }
+}
+
+impl Format for ResponsesFormat {
+    fn id(&self, _turn: TurnId) -> String {
+        // Python's `responses.new_id("resp")` (`serve/api/responses.py`
+        // 51-53): `resp_` plus 32 hex characters.
+        random_ids()("resp")
+    }
+
+    fn writer(&self, meta: Meta) -> Box<dyn AnswerWriter> {
+        let assembler = Assembler::new(
+            Start {
+                req: &self.fields,
+                model: &meta.model,
+                // IR-4: the engine reports no prompt count of its own until
+                // `Usage` carries one (`docs/followups.md`); the assembler
+                // falls back to the `Done`'s `prompt_tokens`, which is the
+                // count the goldens record.
+                prompt_tokens: 0,
+                names: self.names.clone(),
+                encrypted: self.encrypted,
+                id: meta.id,
+                created_at: meta.created,
+            },
+            random_ids(),
+        );
+        Box::new(ResponsesAnswer::new(assembler))
+    }
+
+    fn error_body(&self, status: StatusCode, kind: &str, message: &str) -> String {
+        // The arms of this path (`serve/handler.py` 1141-1147 in
+        // `_responses`, 1183-1187 and 1188-1190 for the collect): the busy
+        // refusal is the `server_error` type with the `model_busy` code, an
+        // engine failure is `server_error`/`server_error`, and a request the
+        // engine refused is the `input`-param'd `ResponsesError` with the
+        // context code when its message names the context
+        // (handler 1189: `"context_length_exceeded" if "context" in str(e)`).
+        match (status, kind) {
+            (_, "model_busy") => error_body(message, "server_error", None, Some("model_busy")),
+            (_, "server_error") => error_body(message, "server_error", None, Some("server_error")),
+            (_, "invalid_request_error") => error_body(
+                message,
+                "invalid_request_error",
+                Some("input"),
+                if message.contains("context") {
+                    Some("context_length_exceeded")
+                } else {
+                    None
+                },
+            ),
+            _ => error_body(message, kind, None, None),
+        }
+    }
+
+    fn route(&self) -> &'static str {
+        "responses"
+    }
+}
+
+/// One answer's writer: the assembler, whether its stream has opened - the
+/// `failed` that arrives without an `opening` is the Python's `_stream_error`
+/// (`serve/handler.py` 418-430) - and the clock of the Python's idle beat:
+/// every quiet tick is the SSE comment, and once [`IN_PROGRESS_AFTER`] of
+/// quiet has passed since the last event the tick is `response.in_progress`
+/// and the quiet starts over (`serve/handler.py` 1205-1219).
+struct ResponsesAnswer {
+    assembler: Assembler,
+    created: bool,
+    clock: IdleClock,
+    /// The now of the last frame this writer gave the stream; the tick
+    /// measures its quiet from here, as the handler's `last` does.
+    last: Cell<Duration>,
+}
+
+/// The writer's measure of quiet: the real server's elapsed time, or the time
+/// a test sets - the 15 s rule must be testable without waiting out 15 s.
+struct IdleClock {
+    /// The system clock's zero point: the instant the writer was made.
+    started: Instant,
+    /// The hand-set now; while it is set, the system clock is ignored.
+    hand: Option<Cell<Duration>>,
+}
+
+impl IdleClock {
+    fn system() -> Self {
+        Self {
+            started: Instant::now(),
+            hand: None,
+        }
+    }
+
+    fn now(&self) -> Duration {
+        self.hand.as_ref().map_or_else(|| self.started.elapsed(), Cell::get)
+    }
+
+    #[cfg(test)]
+    fn hand_set(now: Duration) -> Self {
+        Self {
+            started: Instant::now(),
+            hand: Some(Cell::new(now)),
+        }
+    }
+
+    #[cfg(test)]
+    fn set(&self, now: Duration) {
+        if let Some(hand) = &self.hand {
+            hand.set(now);
+        }
+    }
+}
+
+impl ResponsesAnswer {
+    fn new(assembler: Assembler) -> Self {
+        let clock = IdleClock::system();
+        let last = Cell::new(clock.now());
+        Self {
+            assembler,
+            created: false,
+            clock,
+            last,
+        }
+    }
+
+    /// A writer whose clock a test turns by hand, starting at `now`.
+    #[cfg(test)]
+    fn quiet(now: Duration) -> Self {
+        let request = Map::new();
+        let model = String::from("basalt");
+        let clock = IdleClock::hand_set(now);
+        let last = Cell::new(clock.now());
+        Self {
+            assembler: Assembler::new(
+                Start {
+                    req: &request,
+                    model: &model,
+                    prompt_tokens: 0,
+                    names: Vec::new(),
+                    encrypted: false,
+                    id: String::from("resp_test"),
+                    created_at: 0,
+                },
+                random_ids(),
+            ),
+            created: false,
+            clock,
+            last,
+        }
+    }
+
+    /// The assembler's events as frames: `event: <type>` with the event's
+    /// JSON as the `data` line, byte for byte as `serve/handler.py`
+    /// 1202-1204 `send` writes them.
+    fn frames(events: Vec<Event>) -> Vec<String> {
+        events
+            .into_iter()
+            .map(|event| format!("event: {}\ndata: {}\n\n", event.kind, event.data))
+            .collect()
+    }
+
+    /// The second the Python stamps `completed_at` with.
+    fn now() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs())
+    }
+}
+
+impl AnswerWriter for ResponsesAnswer {
+    fn opening(&mut self) -> Vec<String> {
+        self.created = true;
+        self.last.set(self.clock.now());
+        Self::frames(self.assembler.start())
+    }
+
+    fn delta(&mut self, delta: &Delta) -> Vec<String> {
+        self.last.set(self.clock.now());
+        Self::frames(self.assembler.delta(delta))
+    }
+
+    fn finish(&mut self, end: &End) -> Vec<String> {
+        // IR-2: `Usage` carries no reasoning token count until the engine
+        // reports one (`docs/followups.md`), and only the engine's service
+        // loop knows it: the Python counts the tokens of its thinking state
+        // (`serve/service.py` 2011) and hands the count to `Assembler.finish`
+        // (`serve/api/responses.py` 622-625). A route that counted the
+        // reasoning text it forwarded would fake the engine's measure, so this
+        // sends the 0 the field holds until the count travels as data.
+        self.last.set(self.clock.now());
+        Self::frames(self.assembler.finish(end.finish_reason, end.usage, 0, Self::now()))
+    }
+
+    fn failed(&mut self, error: &Error) -> Vec<String> {
+        if self.created {
+            // Mid-stream: `response.failed` - the code every post-header arm
+            // of `serve/handler.py` 1221-1230 `_responses_failed` passes.
+            self.last.set(self.clock.now());
+            return Self::frames(self.assembler.failed(&error.message, "server_error"));
+        }
+        // Before any frame: the Python's `_stream_error` (`serve/handler.py`
+        // 418-430) writes only this frame - no `response.created`, no
+        // `response.failed` - and the code is the refusal's body's code:
+        // `model_busy` for a refusal still named by it, `server_error` for
+        // every engine failure.
+        let code = if error.kind == "model_busy" {
+            "model_busy"
+        } else {
+            "server_error"
+        };
+        let data = format!(
+            "{{\"type\": \"error\", \"code\": {}, \"message\": {}}}",
+            py_string(code),
+            py_string(&error.message)
+        );
+        vec![format!("event: error\ndata: {data}\n\n")]
+    }
+
+    fn idle(&mut self) -> String {
+        // Python's loop (`serve/handler.py` 1206-1219): a tick whose quiet
+        // has not filled 15 s writes only the SSE comment - which resets no
+        // client timer and so resets nothing here either; past 15 s the tick
+        // is the `response.in_progress` event, and the quiet starts over.
+        let now = self.clock.now();
+        if now.saturating_sub(self.last.get()) < IN_PROGRESS_AFTER {
+            return KEEP_ALIVE.to_string();
+        }
+        self.last.set(now);
+        let event = self.assembler.in_progress();
+        format!("event: {}\ndata: {}\n\n", event.kind, event.data)
+    }
+
+    fn idle_every(&self) -> Duration {
+        // The tick is the engine's heartbeat: a generation quiet for
+        // `KEEPALIVE_S` makes `items` yield `None` (`serve/service.py`
+        // 1993-1995), and it is that tick the handler's beat above rides.
+        KEEPALIVE_S
+    }
+
+    fn collected(&mut self) -> String {
+        self.assembler.snapshot()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AnswerWriter, Delta, Duration, IdleClock, ResponsesAnswer, IN_PROGRESS_AFTER};
+
+    /// Python's idle beat (`serve/handler.py` 1206-1219) as the writer
+    /// repeats it: a tick inside the 15 s is the bare SSE comment, a tick
+    /// past it is the `response.in_progress` event that starts the quiet
+    /// over, and a real event resets the clock like any event does.
+    #[test]
+    fn a_quiet_stream_beats_the_comment_until_the_fifteen_is_full() {
+        let mut writer = ResponsesAnswer::quiet(Duration::ZERO);
+        assert!(
+            writer
+                .opening()
+                .iter()
+                .any(|frame| frame.starts_with("event: response.created")),
+            "the stream opens"
+        );
+        writer.clock.set(Duration::from_secs(10));
+        assert!(
+            writer.idle().starts_with(": keep-alive\n\n"),
+            "a tick before the fifteen is the comment"
+        );
+        writer.clock.set(Duration::from_secs(11));
+        assert!(
+            writer.idle().starts_with(": keep-alive\n\n"),
+            "two quiet ticks: still the comment"
+        );
+        writer.clock.set(Duration::from_secs(16));
+        assert!(
+            writer.idle().starts_with("event: response.in_progress\ndata: "),
+            "the tick past the fifteen is the event"
+        );
+        writer.clock.set(Duration::from_secs(26));
+        assert!(
+            writer.idle().starts_with(": keep-alive\n\n"),
+            "the in_progress reset the quiet like any event"
+        );
+        writer.clock.set(Duration::from_secs(29));
+        writer.delta(&Delta {
+            content: "a".to_owned(),
+            ..Delta::default()
+        });
+        writer.clock.set(Duration::from_secs(31));
+        assert!(
+            writer.idle().starts_with(": keep-alive\n\n"),
+            "a delta reset the quiet: sixteen seconds after the event is not fifteen after the delta"
+        );
+        writer.clock.set(IN_PROGRESS_AFTER + Duration::from_secs(30));
+        assert!(
+            writer.idle().starts_with("event: response.in_progress\ndata: "),
+            "fifteen seconds after the delta the beat is the event again"
+        );
+    }
+
+    #[test]
+    fn the_hand_clock_holds_what_the_test_sets() {
+        let clock = IdleClock::hand_set(Duration::from_secs(3));
+        assert_eq!(Duration::from_secs(3), clock.now());
+        clock.set(Duration::from_secs(9));
+        assert_eq!(Duration::from_secs(9), clock.now());
+    }
+}
