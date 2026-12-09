@@ -30,12 +30,12 @@ use flowtilla_api::errors::py_string;
 use flowtilla_api::openai::request::{truthy, unknown_model_body, ChatDefaults};
 use flowtilla_api::responses::assembler::{random_ids, Assembler, CallKind, CallName, Event, Start};
 use flowtilla_api::responses::request::{error_body, responses_request, stored_response_not_found, ToolKind};
-use flowtilla_engine::generate::Delta;
+use flowtilla_engine::generate::{Delta, FinishReason};
 use flowtilla_router::api::TurnId;
 
 use super::body::json_response;
 use super::gates::api_gates;
-use super::pyjson::{decode_error, value_error};
+use super::pyjson::{decode_error, strip_utf8_bom, value_error};
 use super::turn::{
     chat_body_bytes, collect_response, generate, header_pairs, py_str, sse_response, AnswerWriter, Ask, End, Error,
     Format, Meta, HTTP_BODY_S, KEEPALIVE_S, KEEP_ALIVE,
@@ -69,7 +69,12 @@ pub(crate) async fn responses(State(shared): State<Shared>, req: Request) -> Res
 /// body is the 400 before the 404 - and never looks at the id.
 pub(crate) async fn responses_nested(State(shared): State<Shared>, req: Request) -> Response {
     let path = req.uri().path().to_string();
-    let nested = path.strip_prefix("/v1/responses/").is_some_and(|rest| !rest.is_empty());
+    // A rest made only of slashes is the plain route: the Python rstrips the
+    // slashes before it compares the path (`serve/handler.py` 109-113), so
+    // `/v1/responses//` is `/v1/responses`.
+    let nested = path
+        .strip_prefix("/v1/responses/")
+        .is_some_and(|rest| !rest.trim_matches('/').is_empty());
     let (headers, fields) = match gated_body(&shared, &path, req).await {
         Ok(asked) => asked,
         Err(answer) => return answer,
@@ -92,7 +97,13 @@ async fn gated_body(
     api_gates(shared, path, &parts.headers)?;
     let headers = header_pairs(&parts.headers);
     let req = Request::from_parts(parts, body);
-    let fields = responses_body(shared, req).await?;
+    // The body errors take the Responses shape only on the exact path: the
+    // Python's `do_POST` arms answer `responses_error_body` when
+    // `path == "/v1/responses"` and the two-key `invalid_request_error` for
+    // every deeper path (`serve/handler.py` 857-866), the slashes stripped
+    // first as `request_path` strips them (109-113).
+    let exact = path.trim_end_matches('/') == "/v1/responses";
+    let fields = responses_body(shared, req, exact).await?;
     Ok((headers, fields))
 }
 
@@ -216,27 +227,26 @@ fn responses_prefix(fields: &Map<String, Value>) -> String {
 /// `except ValueError` hands `responses_error_body` unchanged (the 4-key body,
 /// no param, no code). The body errors [`chat_body_bytes`] answers itself are
 /// re-rendered the same way ([`responses_body_error`]).
-async fn responses_body(shared: &Shared, req: Request) -> Result<Map<String, Value>, Response> {
+async fn responses_body(shared: &Shared, req: Request, exact: bool) -> Result<Map<String, Value>, Response> {
     let bytes = match chat_body_bytes(req, shared.cfg.max_payload, HTTP_BODY_S).await {
         Ok(bytes) => bytes,
-        Err(answer) => return Err(responses_body_error(answer).await),
+        Err(answer) => return Err(responses_body_error(answer, exact).await),
     };
     // `serve/handler.py` 658: `json.loads(self._body(...) or b"{}")` - an
-    // empty body is the empty object.
+    // empty body is the empty object. The BOM comes off first, as the
+    // Python's decode of bytes takes it off (`json.detect_encoding`).
+    let bytes = strip_utf8_bom(&bytes);
     if bytes.is_empty() {
         return Ok(Map::new());
     }
-    if let Some(message) = decode_error(&bytes) {
-        return Err(json_response(
-            StatusCode::BAD_REQUEST,
-            &error_body(&message, "invalid_request_error", None, None),
-        ));
+    if let Some(message) = decode_error(bytes) {
+        return Err(json_response(StatusCode::BAD_REQUEST, &body_error(&message, exact)));
     }
-    match serde_json::from_slice::<Value>(&bytes) {
+    match serde_json::from_slice::<Value>(bytes) {
         Ok(Value::Object(fields)) => Ok(fields),
         Ok(_) => Err(json_response(
             StatusCode::BAD_REQUEST,
-            &error_body("send a JSON object", "invalid_request_error", None, None),
+            &body_error("send a JSON object", exact),
         )),
         // The scanner accepted what `serde_json` did not: a `NaN` or an
         // `Infinity`, which the Python parses and `serde_json` has no value
@@ -245,22 +255,41 @@ async fn responses_body(shared: &Shared, req: Request) -> Result<Map<String, Val
         // the Python's own "value" words ([`value_error`]).
         Err(e) => Err(json_response(
             StatusCode::BAD_REQUEST,
-            &error_body(
-                &value_error(&bytes, e.column().saturating_sub(1)),
-                "invalid_request_error",
-                None,
-                None,
-            ),
+            &body_error(&value_error(bytes, e.line(), e.column()), exact),
         )),
     }
 }
 
+/// The body error of a `/v1/responses` request, in the shape of its path: the
+/// Responses body on the exact path (`serve/handler.py` 858-860), the two-key
+/// `invalid_request_error` on every deeper one (861-866).
+fn body_error(message: &str, exact: bool) -> String {
+    if exact {
+        error_body(message, "invalid_request_error", None, None)
+    } else {
+        plain_error_body("invalid_request_error", message)
+    }
+}
+
+/// The two-key error body: `{"error": {"type": ..., "message": ...}}` - the
+/// shape the Python's `do_POST` refusal arms answer with (`serve/handler.py`
+/// 861-866, 872-877; `_starting` 432-433 adds the `Retry-After` the route's
+/// answer carries, rule R4.10).
+fn plain_error_body(kind: &str, message: &str) -> String {
+    format!(
+        "{{\"error\": {{\"type\": {}, \"message\": {}}}}}",
+        py_string(kind),
+        py_string(message)
+    )
+}
+
 /// One body error [`chat_body_bytes`] answered in the chat shape: the same
-/// status, the same message, and the Responses body instead -
-/// `serve/handler.py` 858-870 wraps the `BadBody` and the `ValueError` arm of
-/// this path into `responses_error_body(str(e))`, `Connection: close` of the
+/// status, the same message, and the body of this route's path instead -
+/// `serve/handler.py` 857-866 wraps the `BadBody` and the `ValueError` arm
+/// into `responses_error_body(str(e))` on the exact path and the two-key
+/// `invalid_request_error` on a deeper one, `Connection: close` of the
 /// stalled body kept (`close_connection = True`, handler 229).
-async fn responses_body_error(answer: Response) -> Response {
+async fn responses_body_error(answer: Response, exact: bool) -> Response {
     let (parts, body) = answer.into_parts();
     let message = to_bytes(body, 1 << 16)
         .await
@@ -274,7 +303,7 @@ async fn responses_body_error(answer: Response) -> Response {
             })
         })
         .unwrap_or_default();
-    let mut response = json_response(parts.status, &error_body(&message, "invalid_request_error", None, None));
+    let mut response = json_response(parts.status, &body_error(&message, exact));
     if let Some(close) = parts.headers.get(header::CONNECTION) {
         response.headers_mut().insert(header::CONNECTION, close.clone());
     }
@@ -355,18 +384,28 @@ impl Format for ResponsesFormat {
         Box::new(ResponsesAnswer::new(assembler))
     }
 
-    fn error_body(&self, status: StatusCode, kind: &str, message: &str) -> String {
-        // The arms of this path (`serve/handler.py` 1141-1147 in
-        // `_responses`, 1183-1187 and 1188-1190 for the collect): the busy
-        // refusal is the `server_error` type with the `model_busy` code, an
-        // engine failure is `server_error`/`server_error`, and a request the
-        // engine refused is the `input`-param'd `ResponsesError` with the
-        // context code when its message names the context
-        // (handler 1189: `"context_length_exceeded" if "context" in str(e)`).
-        match (status, kind) {
-            (_, "model_busy") => error_body(message, "server_error", None, Some("model_busy")),
-            (_, "server_error") => error_body(message, "server_error", None, Some("server_error")),
-            (_, "invalid_request_error") => error_body(
+    fn error_body(&self, _status: StatusCode, kind: &str, message: &str) -> String {
+        // The arms of this path, in the family they answer:
+        // - the busy refusal of the prepare phase is the Responses body with
+        //   the `model_busy` code (`serve/handler.py` 1144-1146);
+        // - a request the translation refused is the `input`-param'd
+        //   `ResponsesError`, with the context code when its message names
+        //   the context (1142-1143, 1188-1190);
+        // - an engine death is the Responses body with the `server_error`
+        //   code (1147-1149 in the prepare, 1181-1183 in the collect);
+        // - every other refusal - the RAM one through `_starting` (432-433,
+        //   caught at 845-846), `(GpuBusy, EngineStarting, ModelUnavailable)`
+        //   (872-873), `EngineStuck` (876-877), the plain 500 (855-856) - is
+        //   the two-key body, the `Retry-After` of the RAM one riding the
+        //   route's answer (rule R4.10).
+        //
+        // The death family cannot be told from the refusals by `kind` alone -
+        // both arrive as `server_error` - so it is read off the message: the
+        // API's `died()` appends the restart hint to every engine death
+        // ([`DIED_HINT`]).
+        match kind {
+            "model_busy" => error_body(message, "server_error", None, Some("model_busy")),
+            "invalid_request_error" => error_body(
                 message,
                 "invalid_request_error",
                 Some("input"),
@@ -376,13 +415,42 @@ impl Format for ResponsesFormat {
                     None
                 },
             ),
-            _ => error_body(message, kind, None, None),
+            "server_error" if message.ends_with(DIED_HINT) => {
+                error_body(message, "server_error", None, Some("server_error"))
+            }
+            _ => plain_error_body(kind, message),
         }
     }
 
     fn route(&self) -> &'static str {
         "responses"
     }
+}
+
+/// The restart hint the API's `died()` appends to every engine death
+/// (`flowtilla-api`'s errors, `DIED_HINT` - private there, so the literal is
+/// repeated; [`is_refusal`] reads it, and the mid-stream death test pins it).
+const DIED_HINT: &str = "; the next request restarts it";
+
+/// One event as its frame: `event: <type>` with the event's JSON as the
+/// `data` line, byte for byte as `serve/handler.py` 1202-1204 `send` writes
+/// them.
+fn frame(event: &Event) -> String {
+    format!("event: {}\ndata: {}\n\n", event.kind, event.data)
+}
+
+/// Whether this error is a refusal rather than an engine failure: Python
+/// answers the refusals through `_stream_error` - the bare `event: error`
+/// frame whose `code` is `err.get("code")` of the two-key body, `null`
+/// (`serve/handler.py` 421-430) - and the engine's own failures through the
+/// items loop's arms, `response.failed` with the `server_error` code
+/// (1226-1230). The `kind` alone cannot tell them apart - both arrive as
+/// `server_error` - so the death family is read off the message's restart
+/// hint ([`DIED_HINT`]), and every other `server_error` on a stream is a
+/// refusal; `model_busy` is one by its kind, and the engine's `Failed` (an
+/// `invalid_request_error`) is a failure by its kind.
+fn is_refusal(error: &Error) -> bool {
+    error.kind == "model_busy" || (error.kind == "server_error" && !error.message.ends_with(DIED_HINT))
 }
 
 /// One answer's writer: the assembler, whether its stream has opened - the
@@ -475,14 +543,18 @@ impl ResponsesAnswer {
         }
     }
 
-    /// The assembler's events as frames: `event: <type>` with the event's
-    /// JSON as the `data` line, byte for byte as `serve/handler.py`
-    /// 1202-1204 `send` writes them.
+    /// The assembler's events as frames, one [`frame`] each.
     fn frames(events: Vec<Event>) -> Vec<String> {
-        events
-            .into_iter()
-            .map(|event| format!("event: {}\ndata: {}\n\n", event.kind, event.data))
-            .collect()
+        events.into_iter().map(|event| frame(&event)).collect()
+    }
+
+    /// The quiet of the idle beat starts over when the writer gave the
+    /// stream an event (`serve/handler.py` 1215-1217): a call that made no
+    /// frame is no event and resets nothing.
+    fn note_frames(&mut self, frames: &[String]) {
+        if !frames.is_empty() {
+            self.last.set(self.clock.now());
+        }
     }
 
     /// The second the Python stamps `completed_at` with.
@@ -496,16 +568,25 @@ impl ResponsesAnswer {
 impl AnswerWriter for ResponsesAnswer {
     fn opening(&mut self) -> Vec<String> {
         self.created = true;
-        self.last.set(self.clock.now());
-        Self::frames(self.assembler.start())
+        let frames = Self::frames(self.assembler.start());
+        self.note_frames(&frames);
+        frames
     }
 
     fn delta(&mut self, delta: &Delta) -> Vec<String> {
-        self.last.set(self.clock.now());
-        Self::frames(self.assembler.delta(delta))
+        let frames = Self::frames(self.assembler.delta(delta));
+        self.note_frames(&frames);
+        frames
     }
 
     fn finish(&mut self, end: &End) -> Vec<String> {
+        if end.finish_reason == FinishReason::Cancel {
+            // Python skips the finish on a cancel (`serve/handler.py`
+            // 1166-1167: the finish rides only when `done["finish"] !=
+            // "cancel"`): the stream ends after the last event, with no
+            // `response.completed`.
+            return Vec::new();
+        }
         // IR-2: `Usage` carries no reasoning token count until the engine
         // reports one (`docs/followups.md`), and only the engine's service
         // loop knows it: the Python counts the tokens of its thinking state
@@ -513,33 +594,32 @@ impl AnswerWriter for ResponsesAnswer {
         // (`serve/api/responses.py` 622-625). A route that counted the
         // reasoning text it forwarded would fake the engine's measure, so this
         // sends the 0 the field holds until the count travels as data.
-        self.last.set(self.clock.now());
-        Self::frames(self.assembler.finish(end.finish_reason, end.usage, 0, Self::now()))
+        let frames = Self::frames(self.assembler.finish(end.finish_reason, end.usage, 0, Self::now()));
+        self.note_frames(&frames);
+        frames
     }
 
     fn failed(&mut self, error: &Error) -> Vec<String> {
-        if self.created {
-            // Mid-stream: `response.failed` - the code every post-header arm
-            // of `serve/handler.py` 1221-1230 `_responses_failed` passes.
-            self.last.set(self.clock.now());
-            return Self::frames(self.assembler.failed(&error.message, "server_error"));
+        if is_refusal(error) {
+            // The refusal that lands after the headers went out: Python's
+            // `do_POST` arm answers its body through `_json` into
+            // `_stream_error` (`serve/handler.py` 421-430) - the bare
+            // `event: error` frame whose `code` is `err.get("code")` of that
+            // two-key body: `null`, the body carries no code - whatever the
+            // stream had sent before it, and no `response.failed`, which is
+            // the engine death's frame alone.
+            let data = format!(
+                "{{\"type\": \"error\", \"code\": null, \"message\": {}}}",
+                py_string(&error.message)
+            );
+            return vec![frame(&Event { kind: "error", data })];
         }
-        // Before any frame: the Python's `_stream_error` (`serve/handler.py`
-        // 418-430) writes only this frame - no `response.created`, no
-        // `response.failed` - and the code is the refusal's body's code:
-        // `model_busy` for a refusal still named by it, `server_error` for
-        // every engine failure.
-        let code = if error.kind == "model_busy" {
-            "model_busy"
-        } else {
-            "server_error"
-        };
-        let data = format!(
-            "{{\"type\": \"error\", \"code\": {}, \"message\": {}}}",
-            py_string(code),
-            py_string(&error.message)
-        );
-        vec![format!("event: error\ndata: {data}\n\n")]
+        // The engine's own failure: the items loop's arms
+        // (`serve/handler.py` 1226-1230) answer `response.failed` with the
+        // `server_error` code, before or after the first event alike.
+        let frames = Self::frames(self.assembler.failed(&error.message, "server_error"));
+        self.note_frames(&frames);
+        frames
     }
 
     fn idle(&mut self) -> String {
@@ -552,8 +632,7 @@ impl AnswerWriter for ResponsesAnswer {
             return KEEP_ALIVE.to_string();
         }
         self.last.set(now);
-        let event = self.assembler.in_progress();
-        format!("event: {}\ndata: {}\n\n", event.kind, event.data)
+        frame(&self.assembler.in_progress())
     }
 
     fn idle_every(&self) -> Duration {
@@ -620,6 +699,29 @@ mod tests {
         assert!(
             writer.idle().starts_with("event: response.in_progress\ndata: "),
             "fifteen seconds after the delta the beat is the event again"
+        );
+    }
+
+    /// A delta that makes no frame is no event: Python resets its quiet only
+    /// when it sends one (`serve/handler.py` 1215-1217), so a frameless delta
+    /// does not delay the `response.in_progress`.
+    #[test]
+    fn a_frameless_delta_does_not_delay_the_in_progress() {
+        let mut writer = ResponsesAnswer::quiet(Duration::ZERO);
+        assert!(
+            writer
+                .opening()
+                .iter()
+                .any(|frame| frame.starts_with("event: response.created")),
+            "the stream opens"
+        );
+        writer.clock.set(Duration::from_secs(10));
+        let frames = writer.delta(&Delta::default());
+        assert!(frames.is_empty(), "an empty delta makes no frame");
+        writer.clock.set(Duration::from_secs(16));
+        assert!(
+            writer.idle().starts_with("event: response.in_progress\ndata: "),
+            "the frameless delta did not reset the quiet"
         );
     }
 

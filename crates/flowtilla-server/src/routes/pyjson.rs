@@ -25,48 +25,72 @@
 //! basalt @ 0db0a4faa `serve/handler.py` 658 (`json.loads(...)`) meets them:
 //! the `except ValueError` of `do_POST` hands `str(e)` straight to the
 //! route's error body (864-870).
+//!
+//! Out of scope, filed as a workspace-wide decision (LA5): lone surrogate
+//! escapes, `1e400` and integers past `serde_json`'s bounds, nesting deeper
+//! than its 128, and `NaN`/`Infinity` past what the parser behind this module
+//! accepts - the scanner admits them as the Python's do; the parser does not.
+
+/// The UTF-8 BOM off `body`, as the Python's `json.loads` on bytes takes it
+/// off (`json.detect_encoding` reads and drops the signature): the positions
+/// are then counted in the stripped document, and a body that is only the BOM
+/// is the empty document.
+#[must_use]
+pub(crate) fn strip_utf8_bom(body: &[u8]) -> &[u8] {
+    body.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(body)
+}
 
 /// The `json.loads` error of `body`: the Python's message, or `None` when
 /// Python's `json.loads` would parse it - `NaN` and a bare scalar parse, an
-/// empty body does not. A body that is not valid UTF-8 is scanned as
-/// `String::from_utf8_lossy` reads it; Python would fail the decode before
-/// the parse, and no golden pins that body.
+/// empty body does not. The BOM comes off first ([`strip_utf8_bom`]). A body
+/// that is not valid UTF-8 is scanned as `String::from_utf8_lossy` reads it;
+/// Python would fail the decode before the parse, and no golden pins that
+/// body.
 #[must_use]
 pub(crate) fn decode_error(body: &[u8]) -> Option<String> {
-    let text = String::from_utf8_lossy(body);
+    let text = String::from_utf8_lossy(strip_utf8_bom(body));
     match scan_json(&text) {
         Ok(()) => None,
         Err((message, position)) => Some(py_json_message(scan_message(message), &text, position)),
     }
 }
 
-/// The Python's `Expecting value` at a byte offset, for the request body the
-/// scanner accepts but a JSON parser has no value for: `NaN` and `Infinity`
-/// are Python-parseable and `serde_json` rejects them, where Python has no
-/// message to word - this reports its generic one at the parser's position.
+/// The Python's `Expecting value` at a `serde_json` error position, for the
+/// request body the scanner accepts but a JSON parser has no value for: `NaN`
+/// and `Infinity` are Python-parseable and `serde_json` rejects them, where
+/// Python has no message to word - this reports its generic one at the
+/// parser's position, counted as the Python counts it (line, column and char
+/// off the whole document, [`absolute_position`]).
 #[must_use]
-pub(crate) fn value_error(body: &[u8], byte_at: usize) -> String {
-    let text = String::from_utf8_lossy(body);
-    let position = text.char_indices().take_while(|(at, _)| *at < byte_at).count();
+pub(crate) fn value_error(body: &[u8], line: usize, column: usize) -> String {
+    let text = String::from_utf8_lossy(strip_utf8_bom(body));
+    let position = absolute_position(&text, line, column);
     py_json_message(scan_message("value"), &text, position)
 }
 
-// The Python's `json.loads` error words.
-//
-// `serde_json` words a broken body differently, and the golden pins the
-// Python's (`conformance/golden/python/067-responses-errors.json`: "Expecting
-// property name enclosed in double quotes: line 1 column 2 (char 1)"), so the
-// syntax is checked by a scanner that reports the CPython `json` module's
-// messages at its positions (the messages as python3 3.14 reports them; the
-// golden-pinned one is worded identically in every 3.x). What it can report:
-// `Expecting value`, `Expecting property name enclosed in double quotes`,
-// `Expecting ':' delimiter`, `Expecting ',' delimiter`, `Illegal trailing
-// comma before end of array`, `Unterminated string starting at`, `Invalid
-// control character`, `Invalid \escape`, `Invalid \uXXXX escape`, `Extra
-// data` - each as "<message>: line <l> column <c> (char <n>)" with line,
-// column and char counted in characters (`json/decoder.py`'s
-// `JSONDecodeError`). `NaN`, `Infinity` and `-Infinity` are values here, as
-// the Python's are.
+/// `serde_json`'s 1-based (line, column) as the Python's absolute character
+/// position. The column counts BYTES within its line - `serde_json`'s
+/// `Position` walks bytes, so `{"é": NaN}` fails at its 7th character's 8th
+/// byte - while the Python counts characters (`JSONDecodeError`'s line,
+/// column and char all come off one character offset - `json/decoder.py`).
+/// The line's start is found by walking the newlines before it, the failed
+/// byte is `column - 1` into it, and the answer is that byte's character
+/// index.
+fn absolute_position(text: &str, line: usize, column: usize) -> usize {
+    let mut line_start = 0;
+    let mut seen = 1;
+    for (offset, ch) in text.char_indices() {
+        if seen == line {
+            break;
+        }
+        if ch == '\n' {
+            line_start = offset + 1;
+            seen += 1;
+        }
+    }
+    let target = (line_start + column.saturating_sub(1)).min(text.len());
+    text[..target].chars().count()
+}
 
 /// A scanner failure: the message's key and the position the Python reports
 /// the failure at.
@@ -80,6 +104,7 @@ fn scan_message(key: &'static str) -> &'static str {
         "':' delimiter" => "Expecting ':' delimiter",
         "',' delimiter" => "Expecting ',' delimiter",
         "illegal trailing comma" => "Illegal trailing comma before end of array",
+        "illegal trailing comma object" => "Illegal trailing comma before end of object",
         "unterminated string" => "Unterminated string starting at",
         "invalid control character" => "Invalid control character at",
         "invalid \\escape" => "Invalid \\escape",
@@ -243,7 +268,13 @@ fn scan_json(text: &str) -> Result<(), ScanError> {
                         expecting = after_close(&chars, &stack, pos, end)?;
                     }
                     Some(',') => {
-                        pos += 1;
+                        let comma = pos;
+                        pos = skip_ws(&chars, pos + 1);
+                        if chars.get(pos).copied() == Some('}') {
+                            // The comma's own position, as the C scanner
+                            // reports it: `{"a":1,}` fails at its comma.
+                            return Err(("illegal trailing comma object", comma));
+                        }
                         expecting = Need::ObjectKey;
                     }
                     _ => return Err(("',' delimiter", pos)),
@@ -427,6 +458,14 @@ mod tests {
                 Some("Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"),
             ),
             (
+                "{\"a\":1,}",
+                Some("Illegal trailing comma before end of object: line 1 column 7 (char 6)"),
+            ),
+            (
+                "{\n\"a\":1,\n}",
+                Some("Illegal trailing comma before end of object: line 2 column 6 (char 7)"),
+            ),
+            (
                 "{1:2}",
                 Some("Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"),
             ),
@@ -482,5 +521,57 @@ mod tests {
             let got = decode_error(body.as_bytes());
             assert_eq!(got.as_deref(), *expected, "the Python message for {body:?}");
         }
+    }
+
+    /// [`value_error`] words the parser's position as the Python does: line,
+    /// column and char off the whole document. The `N` of the first `NaN`
+    /// sits at line 2 column 6, character 7; the second at line 3 column 18,
+    /// character 40 - the formula of `JSONDecodeError` (`json/decoder.py`),
+    /// checked by hand against the documents.
+    #[test]
+    fn the_value_error_counts_the_whole_document() {
+        assert_eq!(
+            "Expecting value: line 2 column 6 (char 7)",
+            super::value_error(b"{\n\"a\": NaN\n}", 2, 6),
+        );
+        assert_eq!(
+            "Expecting value: line 3 column 18 (char 40)",
+            super::value_error(
+                "{\n  \"model\": \"basalt\",\n  \"temperature\": NaN\n}".as_bytes(),
+                3,
+                18,
+            ),
+        );
+        // The column counts bytes in its line and the Python counts
+        // characters: `é` is one character and two bytes, so serde's column
+        // 8 is the Python's column 7 and character 6.
+        assert_eq!(
+            "Expecting value: line 1 column 7 (char 6)",
+            super::value_error("{\"é\": NaN}".as_bytes(), 1, 8),
+        );
+    }
+
+    /// The UTF-8 BOM comes off before the parse, as the Python's `json.loads`
+    /// on bytes takes it off (`json.detect_encoding`): the positions are then
+    /// counted in the stripped document. Recorded with `python3 -I -c`
+    /// (3.14.4): `json.loads(b"\xef\xbb\xbf{not json")` words its failure
+    /// at char 1, and a BOM alone is the empty document's `Expecting value`.
+    #[test]
+    fn the_utf8_bom_is_stripped_before_the_scan() {
+        let mut body = vec![0xEF, 0xBB, 0xBF];
+        body.extend_from_slice(b"{not json");
+        assert_eq!(
+            Some("Expecting property name enclosed in double quotes: line 1 column 2 (char 1)".to_owned()),
+            decode_error(&body),
+        );
+        assert_eq!(
+            Some("Expecting value: line 1 column 1 (char 0)".to_owned()),
+            decode_error(&[0xEF, 0xBB, 0xBF]),
+        );
+        assert_eq!(
+            None,
+            decode_error(&[0xEF, 0xBB, 0xBF, b'{', b'}']),
+            "the BOM off, the object parses"
+        );
     }
 }
