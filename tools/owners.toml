@@ -189,9 +189,29 @@ owner = "LA4"
 why = "BasaltBackend glue"
 
 [[own]]
+glob = "crates/flowtilla-engine/src/basalt/backend/**"
+owner = "LA4"
+why = "BasaltBackend glue (backend/ directory)"
+
+[[own]]
 glob = "crates/flowtilla-engine/src/basalt/suspend.rs"
 owner = "LA4"
 why = "checkpoint sleep"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_la4_*.rs"
+owner = "LA4"
+why = "BasaltBackend integration tests"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_la4/**"
+owner = "LA4"
+why = "BasaltBackend stub engines and the stdin recorder"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/basalt_la4_stdin/**"
+owner = "LA4"
+why = "stdin goldens recorded from Python's ProcessEngine"
 
 [[own]]
 glob = "crates/flowtilla-models/src/bpe.rs"

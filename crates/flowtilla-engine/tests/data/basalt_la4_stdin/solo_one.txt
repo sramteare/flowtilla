@@ -1,0 +1,3 @@
+STATS
+GEN 4 1,2,3
+QUIT

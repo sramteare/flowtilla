@@ -5,15 +5,17 @@
 # and the worker's process group id is the reaped leader's pid - a number the
 # kernel may hand to a stranger from then on.
 #
-# $1: the worker's pid file, $2: the ready marker, $3: the seconds the leader
-# holds. The hold is long enough for the test to read the pid tree while the
-# leader is still the worker's parent; `exec` keeps the hold from adding a
-# child of its own to that tree, so the snapshot holds the leader and the
-# worker and nothing else.
+# $1: the worker's pid file, $2: the ready marker. The leader holds on
+# `read _hold` - one line from its piped stdin - and then exits 0: the test
+# releases it once its tree read is done, so no timer races CPU load, and
+# the end the test waits for is the script's own, not a signal. `read` is a
+# builtin, so the hold adds no child of its own to that tree: the snapshot
+# holds the leader and the worker and nothing else.
 (
 	exec sleep 3600
 ) &
 worker=$!
 echo "$worker" >"$1"
 echo ready >"$2"
-exec sleep "$3"
+read _hold
+exit 0

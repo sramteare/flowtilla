@@ -133,6 +133,73 @@ LOW review findings that did not block a commit. Newest first.
   - lb4 flake (openai_child_lb4_data, member forked before the spawn's tree read under load): fixed by 3f520ef (the member forks only after a release file the test writes after start()).
   - T2 (tests' KillGuard via pidfd, lane-bc/t2 f323fea): not yet reviewed; next PR.
 
+## LA4 (Basalt backend), open items (2026-12-09, lane-a/la4 at a572664)
+
+Open LOWs and notes only; every confirmed HIGH/MEDIUM is fixed (each with a red-first test) and the DeepSeek
+re-checks on 90f90cb and 8286921 found no open HIGH/MEDIUM. Python is basalt @ 0db0a4faa, `serve/`; P<n> are its lines.
+
+Known gaps and intentional divergences
+- LA4-G1 (gap, open until LC5): a request to an asleep or going-to-sleep engine answers `EngineError::Asleep`
+  (client 503, `GpuBusy{engine_refused:false}`); Python holds it in its FIFO and wakes the engine (service.py 489-490).
+  LC5 wiring: catch Asleep, wake, retry.
+- LA4-G2 (gap, open): `answer_now` stays Unsupported: a Lease names a replica and a generation, not a request. The
+  router/LC5 needs a request handle (or answer_now on the GenStream) to wire /v1/answer_now.
+- LA4-D1 (intentional divergence): a deleted conversation folder heals (recursive `DirBuilder`, 0o700, never chmods an
+  existing dir, a named error for a non-dir); modelfile.py:107 does not heal.
+- LA4-D2 (intentional divergence, LOW): an unknown free VRAM counts as short (refuse a wake rather than risk OOM);
+  service.py:853-855 treats None as not short. The trait has no "unknown" value; add an Option if parity is wanted.
+- LA4-D3 (intentional divergence, LOW): READY 0 runs the stop ladder; Python waits 5 s for the exit, closes the
+  streams and kills only on a timeout (P409-421).
+- LA4-D4 (intentional divergence, LOW): when the engine log holds nothing, the start-failure text falls back to the
+  stdout ERR; Python reads only the log (P431-435).
+
+Open LOWs
+- LA4-L1 (r1b): the death note splits the log tail with `str::lines`; Python's `splitlines()` also splits on
+  \v, \f, \x1c-\x1e, \x85 and U+2028/2029 (P645). Differs only for logs with those bytes.
+- LA4-L2 (r3a): a core dropped at its End (not at finished()) has no end-to-end test; it is observable through LA3's
+  slot release (SlotReleaseBg). Needs a stub that delays the BDONE past 2 s and a consumer that leaves mid-stream.
+- LA4-L3 (la4a-6): `RunState::Down` maps to `Health::Loading` (openai_child maps it to Failed).
+- LA4-L4 (la4a-7): start error texts and types differ from Python (EngineStartError vs TimedOut; nested texts).
+- LA4-L5 (la4d-2): `take_stdout` has no drain guarantee; a Piped spawn whose pipe is not read wedges the child.
+- LA4-L6 (la4d-4): `leave()` also sets STOP_CANCEL, so a `cancelled()`-only reader sees a consumer that left as a cancel.
+- LA4-L7 (la4d-6): `kill_bounded` computes `until` before the leader's KILL wait; forked workers get no grace; no
+  Stuck test.
+- LA4-L8 (L15): post-READY INFO lines are drained, not merged into info (P523-526).
+- LA4-L9 (fb1): at the task exit a core that was mid-stream ends with the not-sent text, not a death note
+  (session_run_teardown.rs end_core).
+- LA4-L10 (fb2): since the S2 gate, the wake_over path (WAKE answered by a non-VRAM line -> silent -> KILL -> Died)
+  has no test of its own. Test it with a stub that answers WAKE with a stray line, or document it as defensive.
+- LA4-L11 (fa3): the trailing ERR reaches the owner as `Command::LastErr` after the pump's EOF; the reap tick can
+  reap first, and the death note then misses "after it reported: ..." (Python reads `last_err` lazily, P657).
+- LA4-L12 (fa3): the start-failure text reads the whole engine log (no per-start offset), where Python reads from
+  `log_start`; the log rotates at start, so the two agree in practice.
+- LA4-L13 (DS re-check 1, a): the writer thread's stdin dup keeps stdin open, so QUIT's EOF waits for the queued Close
+  to reach the writer; the reap publishes `Exited` before it drains `LastErr`/`LogUnparsed` (see LA4-L11).
+- LA4-L14 (DS re-check 1, b): teardown ends streamed cores as "not sent" `Died`, though they already streamed tokens.
+- LA4-L15 (DS re-check 1, c): two stale comments in the sleep family.
+- LA4-L16 (DS re-check 1, d): a stale test doc; errors.rs's per-variant table has no `Asleep` row; the router's
+  `Asleep` arm is unreachable until LC5 wires the wake.
+- LA4-L17 (DS re-check 2, sa F1): when `pids.first()` is None the `Running` publish is skipped but the `Lines` still go
+  out, so a child left in `Starting` gets no session (the owner never answers `Spawned{pids:[]}` today).
+- LA4-L18 (DS re-check 2, sa F2): write_stub.rs's temp path is a fixed `<name>.tmp`; two writers to one dir/name would
+  clobber each other (no tests share one today).
+- LA4-L19 (DS re-check 2, sa F3): an unreadable or non-UTF-8 engine log becomes "" in the start-failure message (use
+  a lossy read).
+- LA4-L20 (DS re-check 2, sa F4/F5, sb F3): review-only claims with no red test: fe1's publish that loses to `Exited`
+  and a drop during the STATS write; fe3's queued SLEEP answering `Busy`; an abandoned WAKE's armed drop; a failed
+  bare kill landing `Asleep` and its retry re-sending the bare kill.
+- LA4-L21 (DS re-check 2, sb F1): `arm_end` is set just before the SLEEP/WAKE write, while `Drop` reads "armed" as
+  "the command went out": a panic in that window bare-kills an untouched awake engine and lands `Asleep`.
+- LA4-L22 (DS re-check 2, sb F2): after an armed drop lands `Asleep` with its kill still in flight, a concurrent
+  sleep/park sees `Asleep` and answers `Slept`/`Parked` for a process being killed.
+- LA4-L23 (DS re-check 2, sb F4): evict publishes `Awake` before its `stop_engine`, close after: harmless today (the
+  `Exited` branch has no await) but asymmetric.
+
+Test flake
+- LA4-F1 (open, cause unknown): `basalt_la4_fix_la4_fa3_stdout_log::a_non_protocol_line_after_ready_reaches_the_log`
+  failed 1 in 301 runs ("the engine exited before it was ready", empty log), 0 in the 300 runs since. ETXTBSY, the
+  process_p1 sweep and a thread-exit PDEATHSIG are ruled out; fl1 (atomic stub writer) makes the next failure print
+  the exit status or signal and the engine log.
 ## Engine-interface requests from lane D (2026-12-08, for the engine interface owner)
 
 Found while designing the phase-3 Anthropic messages and Responses APIs (plan §6, lane D). Reference:
@@ -151,6 +218,21 @@ basalt @ 0db0a4faa. Each is a change to `flowtilla-engine`'s `generate.rs` types
   `message_start` carries `usage.input_tokens` and the Python delays it until the prompt is counted
   (serve/api/anthropic.py 22-26). Until then lane D counts with the model's `ModelText` port where there is one, and
   sends 0 at the start (the real count in `message_delta`) where there is none.
+- IR-5: a per-call "closed" mark on `Delta` (Python's `tool_call` event). Filed with its details in lane D's LD4
+  section; listed here so the engine-interface list is whole.
+- IR-6: an explicit reasoning "off" in `ReasoningSpec` (generate.rs: today `effort: Option<String>`, where `None`
+  means the template default). Python turns thinking off for `enable_thinking: false`, `reasoning.enabled: false`
+  and `chat_template_kwargs` `enable_thinking`/`thinking` false
+  (serve/frontend.py 730-742), and for grammar or structured completions (`dict(spec, think=False)`, serve/handler.py 1408, 1497). Without it a
+  thinking model still thinks on every route that asks for off (same item as F5b/LA7). Wanted before real engines
+  serve (LC5).
+- IR-7: the engine's timings dict passed through as reported. `Timings` holds `{prompt_ms, generate_ms}` (LC1's
+  shape); Python copies the engine's `timings` object as it comes (llama.cpp's field, serve/api/anthropic.py 104-105,
+  161-162), and a whole float prints `12.0` there, `12` here. Clients that show speed read this field.
+- IR-8: a text prompt that carries a tail (or cut points). `Prompt::Text(String)` is one string, so completions'
+  `suffix` is tokenized together with the prompt; Python encodes the two apart (`encode(prompt) + encode(suffix)`,
+  serve/prompt.py 32-52, `PromptText(tail=..., cuts=...)`; serve/handler.py 1421), and the tokens at the seam can differ (LC2 F3). Needs a
+  tail or cut field on the API-level text prompt plus the adapter glue.
 
 ## Lane D LD1 (Anthropic request), LOW review items (2026-12-09)
 
