@@ -575,6 +575,47 @@ fn book_models(
     Ok(())
 }
 
+/// What one beat of the eager load's row poll decides for the start-up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EagerRow {
+    /// Keep polling.
+    Keep,
+    /// The start-up load got the model up: serve on.
+    Served,
+    /// The start-up load's row reads `failed`: report it.
+    Failed,
+}
+
+/// The outcome of the eager start-up load as one reading of the model's
+/// status row, given whether a `loading` row has been seen before.
+///
+/// The `boot_error` the Python's main loop reads
+/// (`serve/server.py:866-869 @ basalt 0db0a4faa`) belongs to the start-up
+/// load alone, so only what the row says before the preload has ended counts:
+/// - `failed` is the start-up load's own failure;
+/// - `loaded`, `parked` and `asleep` say the model stands up: served;
+/// - `loading` keeps the poll going and records that the load has begun;
+/// - `unloaded` before any `loading` is the queued preload that has not
+///   started, so it keeps the poll going;
+/// - `unloaded` after a `loading` is a load that ended without the row ever
+///   reading `failed`, its model since unloaded: the start-up is served, and
+///   a `failed` row behind a client-triggered load hours later is no boot
+///   error.
+fn eager_outcome(saw_loading: bool, value: ModelValue) -> EagerRow {
+    match value {
+        ModelValue::Failed => EagerRow::Failed,
+        ModelValue::Loaded | ModelValue::Parked | ModelValue::Asleep => EagerRow::Served,
+        ModelValue::Loading => EagerRow::Keep,
+        ModelValue::Unloaded => {
+            if saw_loading {
+                EagerRow::Served
+            } else {
+                EagerRow::Keep
+            }
+        }
+    }
+}
+
 /// Step k: the eager first load (`serve/server.py:824-834
 /// @ basalt 0db0a4faa`): `Preload` on a turn from the core's own ids, sent off
 /// the serving path. Its outcome is what the Python's main loop reads as
@@ -584,10 +625,13 @@ fn book_models(
 /// with `Preloaded` on the spot while the failed load's own reply is dropped
 /// in the actor (no waiting command) - the first model's status row reading
 /// `failed`, the F3 row that is this build's `boot_error`. The row is read
-/// on [`EAGER_ROW_POLL`], the Python loop's beat. The `loaded` row is the
-/// success: the sender is dropped and the server serves on. A read that
-/// cannot reach the actor ends the task in silence - by then the stop is
-/// running its own course anyway.
+/// on [`EAGER_ROW_POLL`], the Python loop's beat, and one reading is decided
+/// by [`eager_outcome`] over the row sequence: the poll stops on the first row
+/// that ends the start-up load, so a row that says the model stands up -
+/// `loaded`, `parked`, `asleep`, or an `unloaded` after a `loading` - is the
+/// success and drops the sender, and the server serves on; only a `failed` row
+/// is reported. A read that cannot reach the actor ends the task in silence -
+/// by then the stop is running its own course anyway.
 fn spawn_eager_load(
     handle: &RouterHandle,
     model: ModelId,
@@ -611,7 +655,10 @@ fn spawn_eager_load(
         }
         // The queued load's outcome, read off the core's own status row:
         // the Python's poll of `first.boot_error`
-        // (`serve/server.py:870-876 @ basalt 0db0a4faa`).
+        // (`serve/server.py:870-876 @ basalt 0db0a4faa`). A `loading` row is
+        // remembered, because it is what tells an `unloaded` row after the
+        // load from the `unloaded` row of a preload that has not started.
+        let mut saw_loading = false;
         loop {
             tokio::time::sleep(EAGER_ROW_POLL).await;
             let rows = match handle.views(Views::Metrics) {
@@ -629,15 +676,18 @@ fn spawn_eager_load(
             let Some(row) = rows.iter().find(|row| row.name == name) else {
                 continue;
             };
-            match row.value {
-                ModelValue::Loaded => return,
-                ModelValue::Failed => {
+            if row.value == ModelValue::Loading {
+                saw_loading = true;
+            }
+            match eager_outcome(saw_loading, row.value) {
+                EagerRow::Keep => {}
+                EagerRow::Served => return,
+                EagerRow::Failed => {
                     return report(match &row.error {
                         Some(error) => format!("the eager start-up load failed: {error}"),
                         None => "the eager start-up load failed".to_owned(),
                     });
                 }
-                ModelValue::Unloaded | ModelValue::Loading | ModelValue::Parked | ModelValue::Asleep => {}
             }
         }
     });
@@ -671,9 +721,10 @@ fn first_snapshot(reader: &Arc<dyn Hardware>, now: Instant) -> Snapshot {
 
 #[cfg(test)]
 mod tests {
-    use super::{drain_deadline, first_card, stop_after_first, Duration, First, DRAIN_GRACE};
+    use super::{drain_deadline, eager_outcome, first_card, stop_after_first, Duration, EagerRow, First, DRAIN_GRACE};
     use flowtilla_config::cli::{model_settings, parse_server_cli, ModelSettings};
     use flowtilla_config::schema::ConfigFile;
+    use flowtilla_router::api::ModelValue;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use tokio::signal::unix::{signal, SignalKind};
@@ -776,5 +827,90 @@ mod tests {
             "the stop waited for the drain to its own end, the bound armed from the stop's end"
         );
         Ok(())
+    }
+
+    /// The start-up load's outcome read off the row sequence (`F3`'s row on
+    /// [`EAGER_ROW_POLL`]): only a `failed` row is the boot error, and any
+    /// row that says the model stands up - `loaded`, `parked`, `asleep`, or
+    /// an `unloaded` after a `loading` - ends the poll as served. A `loading`
+    /// row, and an `unloaded` before any `loading`, keep the poll going: the
+    /// queued preload has not ended.
+    #[test]
+    fn the_eager_row_sequence_decides_the_start_up_outcome() {
+        const NO_LOADING_YET: bool = false;
+        const AFTER_A_LOADING: bool = true;
+        let table: [(&str, bool, ModelValue, EagerRow); 10] = [
+            (
+                "failed, no loading yet",
+                NO_LOADING_YET,
+                ModelValue::Failed,
+                EagerRow::Failed,
+            ),
+            (
+                "failed after a loading",
+                AFTER_A_LOADING,
+                ModelValue::Failed,
+                EagerRow::Failed,
+            ),
+            (
+                "loaded, no loading yet",
+                NO_LOADING_YET,
+                ModelValue::Loaded,
+                EagerRow::Served,
+            ),
+            (
+                "loaded after a loading",
+                AFTER_A_LOADING,
+                ModelValue::Loaded,
+                EagerRow::Served,
+            ),
+            (
+                "parked after a loading",
+                AFTER_A_LOADING,
+                ModelValue::Parked,
+                EagerRow::Served,
+            ),
+            (
+                "asleep after a loading",
+                AFTER_A_LOADING,
+                ModelValue::Asleep,
+                EagerRow::Served,
+            ),
+            (
+                "unloaded after a loading",
+                AFTER_A_LOADING,
+                ModelValue::Unloaded,
+                EagerRow::Served,
+            ),
+            (
+                "loading, no loading yet",
+                NO_LOADING_YET,
+                ModelValue::Loading,
+                EagerRow::Keep,
+            ),
+            (
+                "loading after a loading",
+                AFTER_A_LOADING,
+                ModelValue::Loading,
+                EagerRow::Keep,
+            ),
+            (
+                "unloaded, no loading yet",
+                NO_LOADING_YET,
+                ModelValue::Unloaded,
+                EagerRow::Keep,
+            ),
+        ];
+        let mut failures: Vec<String> = Vec::new();
+        for (case, saw_loading, value, want) in table {
+            let got = eager_outcome(saw_loading, value);
+            if got != want {
+                failures.push(format!(
+                    "{case}: eager_outcome({saw_loading}, {}) gave {got:?}, want {want:?}",
+                    value.as_str()
+                ));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }
