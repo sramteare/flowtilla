@@ -167,5 +167,5 @@ basalt @ 0db0a4faa. Each is a change to `flowtilla-engine`'s `generate.rs` types
   affects prompt-cache prefixes.
 - Inherited from LC1: `truncate_json` spacing and `\uXXXX` escapes; `require_more_samplers` not enforced.
 - Reasoning text is decoded for turn grouping but not carried (IR-3: `ChatMessage` has no reasoning field).
-- Tests: `check_text_format` skips any request with a `tools` key; the generator's `_order_keep_ids` copies
-  `_order_tool_results` (drift risk).
+- Tests: `check_text_format` skips any request with a `tools` key. (The generator's `_order_spy` now runs the real
+  `_order_tool_results` and only restores the ids around it, so the old copy's drift risk is gone.)
