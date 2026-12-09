@@ -175,12 +175,13 @@ impl Served {
         let words = vec!["--log".to_string(), log.display().to_string()];
         let ready = bounded!(self.backend.start(&spec(&words), Generation(generation), report))
             .unwrap_or_else(|err| panic!("generation {generation} never answered `ServedBasalt` with READY: {err:?}"));
+        let spawned = seen.try_recv().expect("on_spawn ran before start returned");
+        let guard = KillGuard::new(spawned.pids[0]);
         assert_eq!(
             ready.slots, 0,
             "an INFO without batch_slots opens no slot (fake_batch.py:74)"
         );
-        let spawned = seen.try_recv().expect("on_spawn ran before start returned");
-        (ready, KillGuard::new(spawned.pids[0]))
+        (ready, guard)
     }
 
     /// Hand a request of `generation` to the engine and take its stream, refusing a

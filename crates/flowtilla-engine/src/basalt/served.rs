@@ -14,6 +14,7 @@
 
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::backend::{
     Backend, Exit, Generation, Health, LaunchSpec, Metrics, ParkCheck, ParkOutcome, Ready, SlotRow, SpawnReport,
@@ -29,11 +30,12 @@ use super::backend::session_task::SinkMaker;
 /// A [`BasaltBackend`] that attaches its session task on every successful start.
 ///
 /// [`Backend::start`] is the only method with behaviour of its own: after the wrapped start
-/// answers `Ok`, every [`Lines`] the keeper still holds goes to [`BasaltBackend::spawn_session`]
-/// and the loop stops at the first task that attached (`spawn_session` itself drops a `Lines`
-/// of another generation and answers `None`, `session_wiring.rs` 96-140 - one queue set, one
-/// process, `basalt @ 0db0a4faa, serve/engine/process.py` P441-457). Every other method
-/// delegates to the wrapped backend unchanged.
+/// answers `Ok`, the [`Lines`] of ITS OWN generation go to [`BasaltBackend::spawn_session`] once
+/// (`spawn_session` itself drops a `Lines` of another generation and answers `None`,
+/// `session_wiring.rs` 96-140 - one queue set, one process,
+/// `basalt @ 0db0a4faa, serve/engine/process.py` P441-457), and the attach never awaits - see
+/// [`ServedBasalt::start_attached`]. Every other method delegates to the wrapped backend
+/// unchanged.
 pub struct ServedBasalt {
     /// The engine behind the wiring (tests and the wiring read its state through [`Self::backend`]).
     backend: BasaltBackend,
@@ -65,18 +67,33 @@ impl ServedBasalt {
         &self.backend
     }
 
-    /// The body of [`Backend::start`]: the wrapped start, then the attach - every [`Lines`] the
-    /// keeper hands over goes to [`BasaltBackend::spawn_session`] until one attaches
+    /// The body of [`Backend::start`]: the wrapped start, then the attach - the [`Lines`] of THIS
+    /// generation the keeper hands over go to [`BasaltBackend::spawn_session`], once
     /// (`spawn_session` itself drops a `Lines` of another generation and answers `None`,
     /// `session_wiring.rs` 96-140 - one queue set, one process,
-    /// `basalt @ 0db0a4faa, serve/engine/process.py` P441-457). The answer is `Ok(ready)` in every
-    /// case, also when no `Lines` attached - the process can die between READY and here (the
-    /// `Exited` the owner published makes `spawn_session` answer `None`) - and then the backend's
-    /// own [`Backend::exited`] and [`Backend::health`] report the death; refusing the start the
-    /// second time would hide the exit the router is already armed for. A keeper whose thread
-    /// never spawned answers `Err(EngineError::Start(..))` FIRST, before the wrapped start: with
-    /// no inbox thread every later start would answer `Ok(ready)` with no session, the engine
-    /// would look Ready and every generate would answer `NOT_SENT` - so no engine is forked.
+    /// `basalt @ 0db0a4faa, serve/engine/process.py` P441-457). When the keeper DID answer with
+    /// this generation's `Lines`, the answer is `Ok(ready)` in every case, also when none
+    /// attached - the process can die between READY and here (the `Exited` the owner published
+    /// makes `spawn_session` answer `None`) - and then the backend's own [`Backend::exited`] and
+    /// [`Backend::health`] report the death; refusing the start the second time would hide the
+    /// exit the router is already armed for. A keeper whose thread never spawned answers
+    /// `Err(EngineError::Start(..))` FIRST, before the wrapped start: with no inbox thread every
+    /// later start would answer `Ok(ready)` with no session, the engine would look Ready and every
+    /// generate would answer `NOT_SENT` - so no engine is forked.
+    ///
+    /// NO `.await` after the inner start: `BasaltBackend::start` disarms its stop guard as its last
+    /// act (`start.rs` 365-381, its M1 rule), so a `start` future dropped after that point leaves a
+    /// `Running` engine nobody will stop - and an attach that could be cancelled there (a timeout,
+    /// a `select!`) would leave that engine with no session forever: every generate `NOT_SENT`,
+    /// every later start refused "already running" (`start.rs` 78). Hence [`InboxKeeper::take`] is
+    /// a plain blocking call under [`TAKE_WAIT`], never a future.
+    ///
+    /// On a timeout of that wait (or a dead keeper thread) AFTER the inner start answered `Ok`,
+    /// the engine is `Running` with nobody to attach it - LE2 r4 item 1: this must STOP it, the
+    /// only `.await` this method runs after the inner start and only on that failure path:
+    /// [`Backend::unload`] (the QUIT/TERM/KILL ladder, whose own result is ignored), then
+    /// `Err(EngineError::Start(..))`. Leaving it running would be the same wound as a cancelled
+    /// attach: every generate `NOT_SENT`, every later start refused "already running".
     async fn start_attached(
         &self,
         spec: &LaunchSpec,
@@ -89,16 +106,21 @@ impl ServedBasalt {
             )));
         }
         let ready = self.backend.start(spec, generation, on_spawn).await?;
-        for lines in self.keeper.take().await {
-            if self
-                .backend
-                .spawn_session(lines, &ready, self.replica, Arc::clone(&self.sinks))
-                .is_some()
-            {
-                break;
+        match attach_answer(self.keeper.take(generation.0)) {
+            AttachAnswer::Attach(lines) => {
+                let _attached = self
+                    .backend
+                    .spawn_session(lines, &ready, self.replica, Arc::clone(&self.sinks));
+                Ok(ready)
+            }
+            AttachAnswer::Stop => {
+                let _ = self.backend.unload().await;
+                Err(EngineError::Start(format!(
+                    "the Basalt session wiring did not answer within {} s; the engine was stopped",
+                    TAKE_WAIT.as_secs()
+                )))
             }
         }
-        Ok(ready)
     }
 }
 
@@ -219,9 +241,48 @@ impl Backend for ServedBasalt {
     }
 }
 
-/// The answer a request of [`InboxKeeper`] gets: every [`Lines`] drained at that moment, oldest
-/// first (the inbox is a FIFO, so the drain order is the birth order).
-type Reply = tokio::sync::oneshot::Sender<Vec<Lines>>;
+/// The bound of [`InboxKeeper::take`]'s wait - the bound of the keeper round trip (LE2 r3 finding
+/// 1): the keeper thread does no I/O - only `try_recv` on an in-memory channel and a `Vec` - so its
+/// answer comes in microseconds, and the bound only guards a keeper thread that died. On a timeout
+/// (or a dead keeper thread) after the inner start answered `Ok`, the engine is `Running` with
+/// nobody to attach it, so [`ServedBasalt::start_attached`] stops it (`unload`) and answers
+/// `Err(EngineError::Start(..))` (LE2 r4 item 1).
+const TAKE_WAIT: Duration = Duration::from_secs(5);
+
+/// What the keeper round trip of [`ServedBasalt::start_attached`] decided from the answer:
+/// `Some` `Lines` attach (even if the process then dies and `spawn_session` answers `None`, which
+/// [`Backend::exited`] reports); `None` - a wait over [`TAKE_WAIT`], a dead keeper thread, a closed
+/// channel - means the just-started engine has nobody to attach, so it must be stopped and the
+/// start refused (LE2 r4 item 1).
+enum AttachAnswer {
+    Attach(Lines),
+    Stop,
+}
+
+fn attach_answer(lines: Option<Lines>) -> AttachAnswer {
+    match lines {
+        Some(lines) => AttachAnswer::Attach(lines),
+        None => AttachAnswer::Stop,
+    }
+}
+
+/// The [`InboxKeeper`] thread's selection out of what it holds: answer the [`Lines`] of exactly
+/// `generation`, drop every held set OLDER than the ask (its start is over - it will never ask
+/// again, and attaching it to a live engine would hand that engine dead queues, `session_wiring.rs`
+/// 96-140) and keep every NEWER one (a newer start has not reached its own take yet).
+///
+/// Why this is not `spawn_session`'s own generation check: `spawn_session` drops what is not the
+/// live generation, so on its own it cannot tell an over start's `Lines` from a newer start's ones
+/// the older `start_attached` must not steal (LE2 r3 finding 2).
+fn pick(held: &mut Vec<Lines>, generation: u64) -> Option<Lines> {
+    held.retain(|lines| lines.generation >= generation);
+    let at = held.iter().position(|lines| lines.generation == generation)?;
+    Some(held.remove(at))
+}
+
+/// One request to the [`InboxKeeper`] thread: the asking start's generation and the answer channel
+/// its [`Lines`] go back on (`None` when nothing of that generation is held).
+type Ask = (u64, std::sync::mpsc::Sender<Option<Lines>>);
 
 /// The [`LinesInbox`] kept off `ServedBasalt`'s fields, in a thread of its own.
 ///
@@ -233,25 +294,26 @@ type Reply = tokio::sync::oneshot::Sender<Vec<Lines>>;
 struct InboxKeeper {
     /// The way in to the inbox thread; `Err` only when the thread could not spawn, and it carries
     /// the spawn error text - [`ServedBasalt::start_attached`] refuses the start on it, and every
-    /// [`InboxKeeper::take`] answers the empty `Vec` (a closed request channel).
-    requests: Result<std::sync::mpsc::Sender<Reply>, String>,
+    /// [`InboxKeeper::take`] answers `None` (a closed request channel).
+    requests: Result<std::sync::mpsc::Sender<Ask>, String>,
 }
 
 impl InboxKeeper {
-    /// Hand the inbox to a thread named `basalt-inbox` and keep the request sender. The loop:
-    /// for each request, drain `inbox.try_recv()` until it is not `Ok` and answer every [`Lines`]
-    /// it got, oldest first; the thread ends when the request channel closes.
+    /// Hand the inbox to a thread named `basalt-inbox` and keep the request sender. The loop: keep
+    /// a `held` list; for each request drain `inbox.try_recv()` into it and answer it with
+    /// [`pick`], which drops the over starts' sets and keeps the newer ones for their own start;
+    /// the thread ends when the request channel closes.
     fn new(inbox: LinesInbox) -> Self {
-        let (requests, waiting) = std::sync::mpsc::channel::<Reply>();
+        let (requests, waiting) = std::sync::mpsc::channel::<Ask>();
         let spawned = std::thread::Builder::new()
             .name("basalt-inbox".to_owned())
             .spawn(move || {
-                for reply in waiting {
-                    let mut lines = Vec::new();
-                    while let Ok(held) = inbox.try_recv() {
-                        lines.push(held);
+                let mut held: Vec<Lines> = Vec::new();
+                for (generation, answer) in waiting {
+                    while let Ok(lines) = inbox.try_recv() {
+                        held.push(lines);
                     }
-                    let _ = reply.send(lines);
+                    let _ = answer.send(pick(&mut held, generation));
                 }
             });
         match spawned {
@@ -262,17 +324,23 @@ impl InboxKeeper {
         }
     }
 
-    /// Ask the inbox thread for every [`Lines`] it holds: the drain of a start that has not
-    /// reached its hand-off yet answers empty, and so do a closed request channel and a dropped
-    /// answer (the thread died with the inbox).
-    async fn take(&self) -> Vec<Lines> {
+    /// Ask the inbox thread for the [`Lines`] of `generation` and WAIT for the answer on a plain
+    /// blocking channel: the wait is not an `.await`, so the caller cannot be cancelled inside the
+    /// round trip (LE2 r3 finding 1, [`ServedBasalt::start_attached`]). `None` when no set of that
+    /// generation is held - the start that has not reached its hand-off yet, a closed request
+    /// channel, a dropped answer (the thread died with the inbox) and a wait over [`TAKE_WAIT`]
+    /// (a dead keeper thread) all answer `None`.
+    fn take(&self, generation: u64) -> Option<Lines> {
         let Ok(requests) = &self.requests else {
-            return Vec::new();
+            return None;
         };
-        let (reply, answer) = tokio::sync::oneshot::channel();
-        if requests.send(reply).is_err() {
-            return Vec::new();
+        let (answer, waiting) = std::sync::mpsc::channel();
+        if requests.send((generation, answer)).is_err() {
+            return None;
         }
-        answer.await.unwrap_or_default()
+        waiting.recv_timeout(TAKE_WAIT).ok().flatten()
     }
 }
+
+#[cfg(test)]
+mod tests;
