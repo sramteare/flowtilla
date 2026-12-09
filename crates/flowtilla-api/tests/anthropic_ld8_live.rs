@@ -310,6 +310,7 @@ fn expected_reasoning(case: &Value, variant: &str, defaults: &ChatDefaults) -> R
             .as_u64()
             .and_then(|tokens| u32::try_from(tokens).ok())
             .or_else(|| explicit_opt_out(&case["req"])),
+        thinking: true,
         raw: false,
     }
 }
