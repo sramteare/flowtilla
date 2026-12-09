@@ -71,10 +71,11 @@ fn grammar_value(req: &GenRequest) -> Value {
 }
 
 /// The tools grammar one plain tool `f` asks for.
+/// Python: `_as_function`/`grammar_spec` (serve/api/grammar.py 28-31, 49, serve/frontend.py 716-717) - no description in, no description key out.
 fn tools_grammar_one() -> Value {
     json!({
         "kind": "tools",
-        "tools": [{"type": "function", "function": {"name": "f", "description": null, "parameters": {}}}],
+        "tools": [{"type": "function", "function": {"name": "f", "parameters": {}}}],
         "tool_choice": "auto",
     })
 }
@@ -609,7 +610,7 @@ fn a_json_format_with_tools_merges_the_answer() {
         grammar_value(&req),
         json!({
             "kind": "json_object",
-            "tools": [{"type": "function", "function": {"name": "f", "description": null, "parameters": {}}}],
+            "tools": [{"type": "function", "function": {"name": "f", "parameters": {}}}],
         })
     );
 }

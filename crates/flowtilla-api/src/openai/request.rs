@@ -373,7 +373,7 @@ pub fn chat_request(
     let max_new = max_new_of(fields)?;
     // 1047: _explicit_grammar - the request's own grammar, or what its tools
     // and response format ask for.
-    let grammar = grammar_of(fields, &tools, &tool_choice, &response_format, defaults, gbnf_grammar)?;
+    let grammar = chat_grammar_of(fields, &tools, &tool_choice, &response_format, defaults, gbnf_grammar)?;
     // 1048: reasoning_budget - a bad value is a 400.
     let reasoning = reasoning_of(fields, defaults)?;
     // 1049: stop_strings - likewise a bad stop.
@@ -1284,10 +1284,38 @@ pub(crate) fn grammar_of(
     defaults: &ChatDefaults,
     gbnf_grammar: bool,
 ) -> Result<Option<String>, String> {
+    route_grammar_of(false, fields, tools, tool_choice, format, defaults, gbnf_grammar)
+}
+
+/// [`grammar_of`] for the chat route (`serve/handler.py` 1100-1101): its
+/// grammar's tool objects are the request's tools as received - `_as_function`
+/// (`serve/api/grammar.py` 28-31, 49) passes each one through, so a tool
+/// without a `description` has no `description` key.
+pub(crate) fn chat_grammar_of(
+    fields: &Map<String, Value>,
+    tools: &[ToolSpec],
+    tool_choice: &ToolChoice,
+    format: &ResponseFormat,
+    defaults: &ChatDefaults,
+    gbnf_grammar: bool,
+) -> Result<Option<String>, String> {
+    route_grammar_of(true, fields, tools, tool_choice, format, defaults, gbnf_grammar)
+}
+
+/// [`grammar_of`] with the route: `chat` holds the tool objects as received.
+fn route_grammar_of(
+    chat: bool,
+    fields: &Map<String, Value>,
+    tools: &[ToolSpec],
+    tool_choice: &ToolChoice,
+    format: &ResponseFormat,
+    defaults: &ChatDefaults,
+    gbnf_grammar: bool,
+) -> Result<Option<String>, String> {
     // `_explicit_grammar`: the request's own grammar first.
     let explicit = request_grammar(fields, gbnf_grammar)?;
     // `grammar_for` -> `grammar_spec`: what the tools and response format ask.
-    let own = grammar_spec(defaults.grammar, tools, tool_choice, fields, format);
+    let own = grammar_spec(chat, defaults.grammar, tools, tool_choice, fields, format);
     let Some(explicit) = explicit else {
         return compact(own);
     };
@@ -1346,8 +1374,11 @@ fn request_grammar(fields: &Map<String, Value>, gbnf_grammar: bool) -> Result<Op
 /// `grammar_spec` (`serve/api/grammar.py` 34-58): the grammar the tools and
 /// response format ask for, or None. `enabled` is `--grammar`; the tools are
 /// the offered [`ToolSpec`]s and `raw_tools` the request's tools as received
-/// (for `strict`).
+/// (for `strict`). On the chat route (`chat`) the tool objects are held as
+/// received: a `description` key goes in only when one was sent
+/// (`_as_function`, `serve/api/grammar.py` 28-31, 49).
 fn grammar_spec(
+    chat: bool,
     enabled: bool,
     tools: &[ToolSpec],
     tool_choice: &ToolChoice,
@@ -1375,12 +1406,26 @@ fn grammar_spec(
     let calls: Vec<Value> = tools
         .iter()
         .map(|tool| {
-            serde_json::json!({
-                "type": "function",
-                "function": {"name": tool.name, "description": tool.description,
-                             "parameters": serde_json::from_str::<Value>(&tool.parameters_json)
-                                 .unwrap_or(Value::Object(Map::new()))},
-            })
+            // `chat`: `_as_function` (`serve/api/grammar.py` 28-31) passes the
+            // tool through as received - without a sent description there is
+            // no description key. The key order is the one the object built
+            // from a request that did send one has: name, description,
+            // parameters.
+            let mut function = Map::new();
+            function.insert("name".to_string(), Value::String(tool.name.clone()));
+            if let Some(description) = &tool.description {
+                function.insert("description".to_string(), Value::String(description.clone()));
+            } else if !chat {
+                function.insert("description".to_string(), Value::Null);
+            }
+            function.insert(
+                "parameters".to_string(),
+                serde_json::from_str::<Value>(&tool.parameters_json).unwrap_or(Value::Object(Map::new())),
+            );
+            let mut call = Map::new();
+            call.insert("type".to_string(), Value::String("function".to_string()));
+            call.insert("function".to_string(), Value::Object(function));
+            Value::Object(call)
         })
         .collect();
     let kind_tc = match tool_choice {
