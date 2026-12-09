@@ -17,12 +17,12 @@ use tokio::sync::mpsc;
 use crate::backend::Ready;
 use crate::basalt::session::{Core, EngineFacts, Now, SlotBoard};
 use crate::generate::{GenState, Producer};
-use crate::outcome::EngineError;
 
 use super::conv::ConvFiguresCell;
 use super::lines::{Lines, RoutedLine};
 use super::owner;
 use super::session_map::facts_of;
+use super::session_run_mark::Mark;
 use super::session_run_side;
 use super::session_task::{PendingCtl, SessionHandle, SessionJob, SessionRequest, SilenceBounds, SinkMaker, TokenSink};
 
@@ -115,41 +115,6 @@ async fn pump(rx: mpsc::UnboundedReceiver<RoutedLine>, which: Channel, tx: mpsc:
         }
     }
     let _ = tx.send(Event::Closed(which));
-}
-
-/// The board figures a waiter wakes on: any move of them is one of Python's `slot_cv.notify_all()`
-/// calls (P1368, P1739, P1250, P1858) - here an `Input::BoardChanged` to every core.
-#[derive(Clone, PartialEq, Eq)]
-pub(super) struct Mark {
-    busy: Vec<bool>,
-    held: Vec<i64>,
-    epoch: Vec<i64>,
-    waiting: i64,
-    admitting: i64,
-    ctl_free: bool,
-    ctl_epoch: i64,
-    ends: u64,
-    waiters: usize,
-    queue: usize,
-    room: bool,
-}
-
-impl Mark {
-    pub(super) fn of(board: &SlotBoard) -> Self {
-        Self {
-            busy: board.busy.clone(),
-            held: board.held.clone(),
-            epoch: board.epoch.clone(),
-            waiting: board.waiting,
-            admitting: board.admitting,
-            ctl_free: board.ctl_free,
-            ctl_epoch: board.ctl_epoch,
-            ends: board.slot_ends,
-            waiters: board.wait_lens.len(),
-            queue: board.admission.len(),
-            room: board.admission.room_empty(),
-        }
-    }
 }
 
 /// One live request: its core, the sink its tokens travel through, and its producer.
@@ -282,18 +247,33 @@ impl Task {
         mut events: mpsc::UnboundedReceiver<Event>,
         mut requests: mpsc::UnboundedReceiver<SessionJob>,
     ) {
+        // F7: once the request channel is closed it answers `None` at once on every turn,
+        // so the `biased` select would pick it over `events` forever and spin (the reader
+        // threads block on `self.lines.get`, P505-510, and never re-poll an empty source).
+        // After the first `None` the request arm is disabled and the loop keeps serving the
+        // live cores' events until the control stream ends.
+        let mut requests_open = true;
         loop {
             let stopped = self.stopped_states();
             let watch_stops = !stopped.is_empty();
             tokio::select! {
                 biased;
-                event = events.recv() => match event {
-                    Some(event) => self.ctl_event(event).await,
-                    None => break,
+                event = events.recv() => if let Some(event) = event {
+                    self.ctl_event(event).await;
+                } else {
+                    // Every reader's `finally` (P574-583) put its `None` and ended: a
+                    // still-live core and any buffered request were not sent - end them
+                    // before the task stops (F2).
+                    self.abandon(&mut requests);
+                    break;
                 },
-                job = requests.recv() => match job {
-                    Some(job) => self.ctl_job(job).await,
-                    None => if self.ctl_closed { break },
+                job = requests.recv(), if requests_open => if let Some(job) = job {
+                    self.ctl_job(job).await;
+                } else {
+                    requests_open = false;
+                    if self.ctl_closed {
+                        break;
+                    }
                 },
                 // A consumer's cancel or its leaving, seen the moment it happens
                 // (`session_run_watch`): its `Event` and the `close()` at the yield are one wake here.
@@ -305,14 +285,10 @@ impl Task {
                 break;
             }
         }
-        // A queued solo request never reached the engine: the lines are over, so it was not
-        // sent (the `Died` of `_take_control`'s `alive()` raise, P1355-1357).
-        while let Some(request) = self.solo_q.pop_front() {
-            request.producer.error(EngineError::Died {
-                note: super::session_task::NOT_SENT.to_string(),
-            });
-            request.producer.end();
-        }
+        // A queued solo request or a request still buffered on the channel never reached a
+        // live engine: the lines are over, so it was not sent (the `Died` of `generate`'s
+        // `alive()` raise, P2020,2024 / `_take_control`'s raise, P1355-1357).
+        self.abandon(&mut requests);
     }
 
     pub(super) fn now(&self) -> Now {

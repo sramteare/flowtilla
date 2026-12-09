@@ -18,7 +18,8 @@ use crate::generate::Delta;
 
 use super::owner_send;
 use super::session_map::{claimed, cost_of, engine_error, spec_of};
-use super::session_run::{Bound, Channel, Event, Live, Mark, Task, SETTLE_ROUNDS};
+use super::session_run::{Bound, Channel, Event, Live, Task, SETTLE_ROUNDS};
+use super::session_run_mark::Mark;
 use super::session_task::SessionRequest;
 
 impl Task {
@@ -41,7 +42,14 @@ impl Task {
             // that was not sent, the run cut short, the drain that ends "gone".
             Event::Closed(Channel::Ctl) => {
                 self.ctl_closed = true;
+                // A core that reads a slot queue gets its EOF from THAT queue's
+                // `Closed(Slot(i))`, not the control EOF: `slot_q` is one queue per slot
+                // and the pump `finally` ends each on its own `None` (P558-560, P574-583),
+                // so the slot's last `BT`/`BDONE` still reach a core that owns a slot.
                 for id in self.live() {
+                    if self.reads_slot(id) {
+                        continue;
+                    }
                     self.step(id, Input::Eof).await;
                 }
             }
@@ -119,6 +127,13 @@ impl Task {
     /// a batched engine, whose queue is always empty.
     pub(super) async fn pump_solo(&mut self) {
         if !self.solo {
+            return;
+        }
+        // Over the engine's EOF the next queued request must NOT start: a `generate` that
+        // runs after the engine died raises the not-sent `EngineDied` (P2020,2024), and the
+        // loop's exit ends the queue that way (F1). Starting it here would hand it a dead
+        // door and a stream that never speaks.
+        if self.ctl_closed {
             return;
         }
         // A `start` that refused the request (a message prompt) made no core: take the next.
@@ -297,6 +312,13 @@ impl Task {
         } else {
             self.ctl_owner
         }
+    }
+
+    /// Whether this core reads a slot queue: it is the `slot_thread` of at least one slot
+    /// (`slot_owner`, P2000-2007), so its stream reads that slot's `self.slot_q[slot]`
+    /// (P1749) and its EOF comes from that queue's `None` (P574-583), not the control EOF.
+    fn reads_slot(&self, id: usize) -> bool {
+        self.slot_owner.contains(&Some(id))
     }
 
     /// The next core waiting for a held-prompt reply, forgetting the ones that went away.

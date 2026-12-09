@@ -31,6 +31,16 @@ impl Task {
         self.ctl_timeout();
         match job {
             SessionJob::Request(request) => {
+                // `generate`'s first act is the `alive()` check (P2020,2024): over closed
+                // control lines the request was not sent, and it must not create a core or
+                // write GEN/PROMPT to a dead door.
+                if self.ctl_closed {
+                    request.producer.error(EngineError::Died {
+                        note: super::session_task::NOT_SENT.to_string(),
+                    });
+                    request.producer.end();
+                    return;
+                }
                 if self.ctl_pending.is_some() {
                     request.producer.error(EngineError::Busy);
                     request.producer.end();
@@ -63,6 +73,11 @@ impl Task {
                     }
                     return;
                 }
+                // A line that is neither this command's `VRAM ` answer nor an `ERR` is
+                // `_vram_command`'s to read past and drop (P847-861: the loop has no `else`,
+                // it just reads on): it must NOT fall through to `pending_ctl`, where the
+                // next request would take it as its own control line.
+                return;
             }
             // EOF is Python's `line is None`: the `EngineDied("the engine ended")`
             // of `_vram_command` (P858); the cores' Eof routing goes on as ever.

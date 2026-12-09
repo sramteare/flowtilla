@@ -1,0 +1,71 @@
+//! The session task's exit (the 400-line rule split of [`session_run`](super::session_run)):
+//! when the loop stops, whatever still waits - a live core, a queued solo request, a request
+//! still buffered on the request channel - was never answered by a live engine, so each ends
+//! with the not-sent `EngineDied` (basalt @ 0db0a4faa, serve/engine/process.py P2020,2024:
+//! a `generate` that runs once the engine is not alive raises `"the engine is unavailable;
+//! this request was not sent"`). A stream the task drops silent would leave its consumer
+//! waiting for a terminal event that never comes.
+
+use tokio::sync::mpsc;
+
+use crate::outcome::EngineError;
+
+use super::session_run::{Bound, Task};
+use super::session_task::{SessionJob, NOT_SENT};
+
+impl Task {
+    /// The loop's exit over a closed engine (the `events` channel ended, or its request
+    /// channel closed while the lines were already over): end every live core, drain the
+    /// request channel and the solo queue, all with the not-sent `Died`.
+    pub(super) fn abandon(&mut self, requests: &mut mpsc::UnboundedReceiver<SessionJob>) {
+        self.end_queued();
+        drain_requests(requests);
+    }
+
+    /// The queued solo requests and any live core left at the loop's exit get the not-sent
+    /// `Died` (the `None` the pump `finally` puts in every queue, P574-583, is Python's
+    /// "the engine is gone"; the solo `Died` of `_take_control`'s `alive()` raise, P1355-1357).
+    pub(super) fn end_queued(&mut self) {
+        self.ctl_closed = true;
+        for id in self.live() {
+            self.end_core(id);
+        }
+        while let Some(request) = self.solo_q.pop_front() {
+            request.producer.error(EngineError::Died {
+                note: NOT_SENT.to_string(),
+            });
+            request.producer.end();
+        }
+    }
+
+    /// Close and drain the request channel: a `SessionJob::Request` that was submitted but
+    /// never reached a core was not sent; the slot-table reads and control commands answer
+    /// their own receivers and are dropped with the task.
+    fn end_core(&mut self, id: usize) {
+        if let Some(live) = self.cores.get_mut(id).and_then(Option::as_mut) {
+            live.bound = Bound::Over;
+            if !live.stalled {
+                live.producer.error(EngineError::Died {
+                    note: NOT_SENT.to_string(),
+                });
+                live.producer.end();
+            }
+        }
+        self.cores[id] = None;
+    }
+}
+
+/// Close and drain the request channel: a `SessionJob::Request` that was submitted but
+/// never reached a core was not sent (P2020,2024); the slot-table reads and control commands
+/// answer their own receivers and are dropped with the task.
+fn drain_requests(requests: &mut mpsc::UnboundedReceiver<SessionJob>) {
+    requests.close();
+    while let Ok(job) = requests.try_recv() {
+        if let SessionJob::Request(request) = job {
+            request.producer.error(EngineError::Died {
+                note: NOT_SENT.to_string(),
+            });
+            request.producer.end();
+        }
+    }
+}
