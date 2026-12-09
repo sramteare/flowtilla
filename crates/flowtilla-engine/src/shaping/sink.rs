@@ -1,0 +1,243 @@
+//! `ShaperSink`: the production [`TokenSink`] over LA7's [`Shaper`] (LE1, run
+//! `le1-r2`). One sink serves one request: it is made per request from a
+//! [`ShapeModel`] built once per configured model, and it turns the engine's
+//! token ids into [`Delta`]s exactly the way the Python's run loop turns the
+//! Shaper's events into chunks (`basalt @ 0db0a4faa, serve/api/openai.py
+//! 125-145` for the event-to-chunk mapping, `serve/service.py` S2094-2386 for
+//! the loop this single-pass sink flattens).
+//!
+//! The sink is a SINGLE-PASS driver: the GEN was built from the request, so
+//! the plan `begin_pass` hands back is not applied (`LE1b` wires the multi-pass
+//! prompt extension), `Action::SoftStop` is ignored (no `stop_soon` door on
+//! this seam yet: `LE1b`), and a `Next::Continue` from `end_pass` closes the
+//! reply with `"length"` - Python's no-room close keeps the finish at length
+//! (`basalt @ 0db0a4faa, serve/service.py 2191-2192` and `2221-2222`).
+//!
+//! The LA8 precondition rides on every path: every event the Shaper hands
+//! back - `Shaper::new`'s opening, each `Step.events`, `end_pass`'s extras
+//! and `finish`'s events - goes into a yielded Delta, because
+//! `ends_on_tool_calls` is only right when nothing was dropped
+//! ([`DoneInfo::ends_on_tool_calls`](crate::shaping::DoneInfo)).
+
+use std::sync::Arc;
+
+use flowtilla_models::parse::Event;
+
+use crate::basalt::backend::session_task::{SinkFacts, SinkMaker, TokenSink};
+use crate::basalt::wire::Logprobs;
+use crate::generate::{Delta, FinishReason, GenRequest};
+use crate::shaping::close::ShapeEncode;
+use crate::shaping::detok::ShapeTok;
+use crate::shaping::parse_seam::{PState, ShapeParser};
+use crate::shaping::shaper::{Action, Next, Shaper, Step};
+
+mod config;
+mod deltas;
+mod raw;
+
+// The kit type `config::request_shape` reads, exported from here so the module
+// graph stays a tree (`config` must not import this module back).
+pub use config::ShapeModel;
+use config::{request_shape, RequestShape};
+use deltas::CallStream;
+use raw::RawSink;
+
+/// The shaped variant's state: the Shaper, the opening events held until the
+/// first `push` (or `finish`), the stop flag and the tool-call index table.
+struct ShapedSink<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 'static> {
+    shaper: Shaper<'static, T, P>,
+    /// `Shaper::new`'s opening events: the forced call's announced opening,
+    /// held for the first Delta (the Python yields them before its first
+    /// token, S1771-1773).
+    opening: Vec<Event>,
+    opening_out: bool,
+    /// the sink asked the engine to STOP (a real driver stops feeding after
+    /// `EndPass`; the engine's later tokens are dropped here).
+    stop_asked: bool,
+    /// the openai.py 131-144 `streamed`/`calls` tables behind the Delta map.
+    calls: CallStream,
+}
+
+/// The request's path: the shaped reply or the raw completion (step 3). The
+/// Shaper state is the large variant, so it rides behind a `Box` (the raw
+/// state stays inline).
+enum Inner<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 'static> {
+    Shaped(Box<ShapedSink<T, P>>),
+    Raw(RawSink<T>),
+}
+
+/// The production sink: [`Shaper`] (or the raw path) behind [`TokenSink`].
+pub struct ShaperSink<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 'static> {
+    /// taken out by `finish`; a sink that already finished yields empties.
+    inner: Option<Inner<T, P>>,
+}
+
+impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 'static> ShaperSink<T, P> {
+    /// The sink of one request: its `ShapeConfig` from [`request_shape`],
+    /// the model's parser built `(thinking, tools, true)` and the Shaper it
+    /// feeds, then `begin_pass` - whose plan a single-pass sink does not apply
+    /// (the GEN was built from the request; `LE1b` runs the extra passes).
+    #[must_use]
+    pub fn for_request(model: &ShapeModel<T, P>, req: &GenRequest, facts: &SinkFacts) -> Self {
+        if req.reasoning.raw {
+            return Self {
+                inner: Some(Inner::Raw(RawSink::new(
+                    model.tok,
+                    model.marks.clone(),
+                    non_empty(&req.stop),
+                ))),
+            };
+        }
+        let RequestShape { cfg, tools } = request_shape(model, req, *facts);
+        // S1719: Service.run builds the parser with stream_tools=True.
+        let parser = (model.parser)(cfg.thinking, tools.as_ref(), true);
+        let (mut shaper, opening) = Shaper::new(cfg, model.dialect.clone(), model.tok, model.marks.clone(), parser);
+        let _plan = shaper.begin_pass();
+        Self {
+            inner: Some(Inner::Shaped(Box::new(ShapedSink {
+                shaper,
+                opening,
+                opening_out: false,
+                stop_asked: false,
+                calls: CallStream::new(),
+            }))),
+        }
+    }
+}
+
+/// The request's stop strings without the empties (`stop_strings` drops them,
+/// `basalt @ 0db0a4faa, serve/util/text.py 89-105`; the matcher debug-asserts).
+fn non_empty(stops: &[String]) -> Vec<String> {
+    stops.iter().filter(|s| !s.is_empty()).cloned().collect()
+}
+
+/// The Step an unreachable [`ShaperError`] stands in for: `on_token` and
+/// `end_pass` read no fallible source (their docs), so the engine's token
+/// stream never produces one; the sink must not panic, so it yields nothing.
+fn no_step() -> Step {
+    Step {
+        events: Vec::new(),
+        action: Action::Continue,
+        state_before: PState::Content,
+        state_after: PState::Content,
+    }
+}
+
+impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 'static> TokenSink
+    for ShaperSink<T, P>
+{
+    fn push(&mut self, id: u32, logprobs: Option<Logprobs>) -> Delta {
+        // The crate has no conversion from the wire's `Logprobs` (a `P` line:
+        // one id, its lp and the alternates) to `TokenLogprob`s, so the
+        // Delta's logprobs stay empty (the le1-r2 report says so).
+        let _ = logprobs;
+        match self.inner.as_mut() {
+            None => Delta::default(),
+            Some(Inner::Shaped(s)) => {
+                if s.stop_asked {
+                    return Delta::default();
+                }
+                let step = s.shaper.on_token(id).unwrap_or_else(|_| no_step());
+                let mut events = Vec::new();
+                if !s.opening_out {
+                    events.append(&mut s.opening);
+                    s.opening_out = true;
+                }
+                events.extend(step.events);
+                if step.action == Action::EndPass {
+                    s.stop_asked = true;
+                }
+                // `Action::SoftStop` is ignored: no `stop_soon` door on this
+                // seam yet (LE1b, see the module doc).
+                let mut delta = Delta::default();
+                s.calls.apply(events, &mut delta);
+                delta
+            }
+            Some(Inner::Raw(r)) => {
+                if r.stop_asked() {
+                    return Delta::default();
+                }
+                Delta {
+                    content: r.push(id),
+                    ..Delta::default()
+                }
+            }
+        }
+    }
+
+    fn wants_stop(&self) -> bool {
+        match self.inner.as_ref() {
+            Some(Inner::Shaped(s)) => s.stop_asked,
+            Some(Inner::Raw(r)) => r.stop_asked(),
+            None => false,
+        }
+    }
+
+    fn finish(&mut self, engine: FinishReason) -> (Delta, FinishReason) {
+        let Some(inner) = self.inner.take() else {
+            return (Delta::default(), engine);
+        };
+        match inner {
+            Inner::Raw(r) => {
+                let (tail, hit) = r.finish();
+                let delta = Delta {
+                    content: tail,
+                    ..Delta::default()
+                };
+                (delta, if hit { FinishReason::Stop } else { engine })
+            }
+            Inner::Shaped(s) => {
+                let mut s = *s;
+                if engine == FinishReason::Error {
+                    // S2131-2138: the driver raises on the engine's error
+                    // before the pass end; the Shaper never sees it.
+                    return (Delta::default(), FinishReason::Error);
+                }
+                // The engine ended on its own (Stop or Length) and the sink
+                // did not ask for a stop: `drained`. A sink stop is NOT a
+                // client cancel: `cancelled` needs the engine's Cancel and no
+                // ask of the sink's own.
+                let drained = matches!(engine, FinishReason::Stop | FinishReason::Length) && !s.stop_asked;
+                let cancelled = engine == FinishReason::Cancel && !s.stop_asked;
+                let (extras, next) = s
+                    .shaper
+                    .end_pass(drained, cancelled)
+                    .unwrap_or_else(|_| (Vec::new(), Next::Done));
+                let continue_gap = matches!(next, Next::Continue { .. });
+                let (fin_events, done) = s.shaper.finish();
+                let mut delta = Delta::default();
+                if !s.opening_out {
+                    s.calls.apply(std::mem::take(&mut s.opening), &mut delta);
+                }
+                s.calls.apply(extras, &mut delta);
+                s.calls.apply(fin_events, &mut delta);
+                let reason = if continue_gap {
+                    // The single-pass sink cannot run the next pass: Python's
+                    // no-room close keeps the finish at length (S2191-2192 /
+                    // S2221-2222). LE1b turns this into the wrap-up pass.
+                    FinishReason::Length
+                } else if done.ends_on_tool_calls() {
+                    FinishReason::ToolCalls
+                } else {
+                    match done.finish.as_str() {
+                        "stop" => FinishReason::Stop,
+                        "cancel" => FinishReason::Cancel,
+                        _ => FinishReason::Length,
+                    }
+                };
+                (delta, reason)
+            }
+        }
+    }
+}
+
+/// The [`SinkMaker`] of one configured model: `ShaperSink::for_request` per
+/// request, the model shared behind the [`Arc`].
+#[must_use]
+pub fn shaper_sinks<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 'static>(
+    model: Arc<ShapeModel<T, P>>,
+) -> SinkMaker {
+    Arc::new(move |req: &GenRequest, facts: &SinkFacts| {
+        Box::new(ShaperSink::for_request(&model, req, facts)) as Box<dyn TokenSink>
+    })
+}
