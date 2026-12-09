@@ -316,6 +316,20 @@ Known gaps and intentional divergences
   only), else `$HOME/.cache/flowtilla/ram-needs.json`; Python uses `cache_root()/ram-needs.json`.
 - LC5-D2 (intentional divergence): Basalt's `[server]` console lines are not kept; every start-up line is a `tracing`
   event (docs/design.md line 87).
+- LC5-D3 (intentional divergence): a negative `--outside-mib` (command line or the config's `"server"` section) is a
+  refused start. Python keeps outside-process detection on with every outside process counting (router.py:451-454);
+  the router's `Config.outside_mib` is a `u64` where 0 means off, so a clamp would invert it. Followup: give the
+  router an "on, every process counts" form, then accept negatives.
+- LC5-G3 (gap, IR-6): `openai_child` does not forward `ReasoningSpec.thinking == false` to a generic engine as
+  `chat_template_kwargs.enable_thinking: false`.
+- LC5-G4 (gap, chat-route grammar pass-through): Python passes each chat tool into the grammar as received
+  (serve/api/grammar.py:31, 49, 54); Rust rebuilds it. Differences left: extra keys such as `strict` are dropped; a
+  missing `parameters` is written as `{}`; an explicit `"description": null` or a non-string description is dropped; a
+  flat `{"type": "function", "name": ...}` tool is rebuilt instead of wrapped whole; a named `tool_choice` is rebuilt
+  instead of passed raw. (The `description: null` for an absent description is fixed on lane-bc/gdesc.)
+- LC5-L1 (LOW, KillTree): the group kill still acts on a number; a process that joined the engine's group is killed
+  with it. The single-process kill goes through a pidfd. Stale-pid signalling in tools/smoke cleanup has no starttime
+  check either.
 
 Test dependencies
 - `socat` (openai_child start-up and boot tests) and `python3`, standard library only (conformance tests). A missing
