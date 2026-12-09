@@ -51,14 +51,17 @@ pub(crate) struct RequestShape {
     pub(crate) tools: Option<Value>,
 }
 
-/// The request's `thinking`: UNTIL IR-6 lands (a `ReasoningSpec.thinking`
-/// field, not on this branch) the interim rule: not raw, and the effort is
-/// not `"none"`. A request whose only off switch was `enable_thinking: false`
-/// reaches the sink with effort `None` and is treated as thinking - pinned by
-/// the test `le1_gap_thinking_off_switch_is_not_seen`.
+/// The request's `thinking`: not raw, and the request's own IR-6 switch
+/// `ReasoningSpec.thinking` - Python's `thinking_on` without the template
+/// (`basalt @ 0db0a4faa, serve/service.py 1383-1389`). The effort word no
+/// longer decides it. Two dialect rules are NOT applied here because
+/// `ShapeDialect` has no such flags yet (LE1 follow-ups): `dialect.none_effort`
+/// (a template with its own `none` level still opens a block,
+/// `serve/service.py 1388-1389`) and `minimal_off` (`serve/service.py
+/// 1391-1395`: `minimal` is off for a template without that level).
 #[must_use]
 pub(crate) fn thinking_of(req: &GenRequest) -> bool {
-    !req.reasoning.raw && req.reasoning.effort.as_deref() != Some("none")
+    !req.reasoning.raw && req.reasoning.thinking
 }
 
 /// The request's [`ShapeConfig`] and parser tools, as `Service.run`'s

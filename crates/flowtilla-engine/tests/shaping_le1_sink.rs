@@ -252,20 +252,40 @@ async fn a_raw_request_is_one_text_with_stops_cut() {
     assert!(fin.content.is_empty(), "nothing is held past the stop: {fin:?}");
 }
 
-/// GAP (IR-6): the sink's `thinking` is the interim rule `!raw && effort !=
-/// "none"`; a request whose only off switch was `enable_thinking: false`
-/// reaches the sink with effort `None` and is treated as THINKING (its text
-/// comes out as reasoning). IR-6's `ReasoningSpec.thinking` will carry the
-/// switch; until then this pins the interim reading.
+/// IR-6: the request's `ReasoningSpec.thinking` switch decides the sink's
+/// thinking, not the effort word: `thinking: false` with effort `None` keeps
+/// the text in content; `thinking: true` puts it in reasoning.
 #[tokio::test]
-async fn le1_gap_thinking_off_switch_is_not_seen() {
+async fn the_requests_thinking_switch_decides_thinking() {
     let tok = leaked_tok();
     let m = model(tok);
+    let req = base_req();
+    let mut sink = sink_for(&m, &req, facts());
+    let (content, reasoning) = texts(&drive(&mut *sink, tok, "hi"));
+    assert_eq!(content, "hi", "thinking off with effort None keeps the text in content");
+    assert_eq!(reasoning, "", "thinking off opens no reasoning");
     let req = thinking_req();
     let mut sink = sink_for(&m, &req, facts());
-    let deltas = drive(&mut *sink, tok, "hi");
-    let (content, reasoning) = texts(&deltas);
-    assert_eq!(reasoning, "hi", "effort None is treated as thinking");
+    let (content, reasoning) = texts(&drive(&mut *sink, tok, "hi"));
+    assert_eq!(reasoning, "hi", "thinking on puts the text in reasoning");
+    assert_eq!(content, "", "nothing reaches the answer while thinking");
+}
+
+/// GAP (LE1 follow-ups): the dialect effort levels are NOT applied -
+/// `minimal_off` (`basalt @ 0db0a4faa, serve/service.py 1391-1395`: `minimal`
+/// is off for a template without that level) and `none_effort`
+/// (`serve/service.py 1388-1389`: a template with its own `none` level still
+/// opens a block) need `ShapeDialect` flags that do not exist yet. So
+/// `minimal` with the switch on is treated as thinking.
+#[tokio::test]
+async fn le1_gap_dialect_effort_levels_are_not_applied() {
+    let tok = leaked_tok();
+    let m = model(tok);
+    let mut req = thinking_req();
+    req.reasoning.effort = Some("minimal".to_string());
+    let mut sink = sink_for(&m, &req, facts());
+    let (content, reasoning) = texts(&drive(&mut *sink, tok, "hi"));
+    assert_eq!(reasoning, "hi", "minimal with the switch on is treated as thinking");
     assert_eq!(content, "", "nothing reaches the answer while thinking");
 }
 

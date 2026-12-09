@@ -45,12 +45,12 @@ pub fn facts() -> SinkFacts {
     }
 }
 
-/// The unit request: thinking OFF by the interim rule (the effort says
-/// `"none"`; a thinking test overrides the spec), cap 64, no stops, no tools.
+/// The unit request: thinking OFF by the request's own switch (`thinking:
+/// false`, IR-6), cap 64, no stops, no tools.
 pub fn base_req() -> GenRequest {
     let mut req = GenRequest::text("hi".to_string(), 64);
     req.reasoning = ReasoningSpec {
-        effort: Some("none".to_string()),
+        thinking: false,
         budget_tokens: None,
         raw: false,
         ..ReasoningSpec::default()
@@ -58,10 +58,13 @@ pub fn base_req() -> GenRequest {
     req
 }
 
-/// The unit request with thinking ON (the interim rule: effort `None`).
+/// The unit request with thinking ON (`thinking: true`, the switch on).
 pub fn thinking_req() -> GenRequest {
     GenRequest {
-        reasoning: ReasoningSpec::default(),
+        reasoning: ReasoningSpec {
+            thinking: true,
+            ..ReasoningSpec::default()
+        },
         ..base_req()
     }
 }
