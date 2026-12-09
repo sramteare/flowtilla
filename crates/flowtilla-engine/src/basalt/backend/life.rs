@@ -395,5 +395,5 @@ impl Backend for BasaltBackend {
     }
 }
 
-// The `BasaltBackend is Send + Sync` witness test moved to [`sleep`](super::sleep)
-// with the R6 split of this file (the 400-line rule).
+// The `BasaltBackend is Send + Sync` witness moved to [`sleep`](super::sleep) (R6) and
+// `impl Drop for BasaltBackend` to [`drop`](super::drop) (fa4): the 400-line rule.
