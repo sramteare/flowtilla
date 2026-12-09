@@ -206,10 +206,7 @@ impl Engine {
                 replica: REPLICA,
                 generation: 1,
             },
-            GenRequest {
-                input: Prompt::Tokens(vec![65, 66, 67]),
-                ..GenRequest::text(String::new(), max_new)
-            }
+            GenRequest::new(Prompt::Tokens(vec![65, 66, 67]), max_new)
         ))
     }
 
