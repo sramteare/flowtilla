@@ -33,7 +33,7 @@ use flowtilla_engine::openai_child::backend::{LifeBounds, OpenAiChildBackend};
 use flowtilla_hw::hardware::{Hardware, MachineReader, Snapshot};
 use flowtilla_hw::nvml::Nvml;
 use flowtilla_hw::procfs::ProcFs;
-use flowtilla_router::api::{Config, ModelId, ReplicaBackend, ReplicaId, Reply, RouterError, RouterHandle, Setup};
+use flowtilla_router::api::{ModelId, ReplicaBackend, ReplicaId, Reply, RouterError, RouterHandle, Setup};
 use flowtilla_server::routes::{self, ServerConfig};
 use flowtilla_server::startup;
 use tokio::signal::unix::{signal, Signal, SignalKind};
@@ -157,15 +157,15 @@ async fn run(cli: &Cli, config_path: &Path) -> u8 {
             return REFUSED;
         }
     };
-    // g. the router's books. Only the two `Config` fields a `ServerArgs` field
-    // names 1:1 are wired (`serve/server.py:686-687 @ basalt 0db0a4faa` wires
-    // `outside_mib`; `--co-resident` is the same flag under the same name); the
-    // rest keep the `Config` defaults this far.
-    let mut setup = Setup::new(Config {
-        co_resident: cli.args.co_resident,
-        outside_mib: u64::try_from(cli.args.outside_mib).unwrap_or(0),
-        ..Config::default()
-    });
+    // g. the router's books. Only the two `Config` fields a settings option
+    // names 1:1 are wired, off the first model's merged settings: the Python
+    // reads both off `a = settings[0][0]` (`serve/server.py:606
+    // @ basalt 0db0a4faa`) - the config file's `"server"` section included -
+    // and wires them into the router's books beside `outside_mib`
+    // (`serve/server.py:686-687 @ basalt 0db0a4faa`; `co-resident` is the same
+    // option under the same name); the rest keep the `Config` defaults this
+    // far.
+    let mut setup = Setup::new(startup::router_config(first));
     let ledger = startup::ledger_path(|key| std::env::var(key).ok());
     if let Some(path) = &ledger {
         for line in startup::read_ledger(&mut setup, path) {

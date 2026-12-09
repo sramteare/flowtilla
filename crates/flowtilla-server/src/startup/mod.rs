@@ -59,9 +59,25 @@ pub fn server_config(cli: &Cli, settings: &ModelSettings) -> Result<ServerConfig
         allowed_hosts,
         host_names,
         max_payload,
-        co_resident: cli.args.co_resident,
+        co_resident: settings.args.co_resident,
         ..ServerConfig::default()
     })
+}
+
+/// The router's `Config` the server starts with: the two fields a settings
+/// option names 1:1, read off the first model's merged settings. The Python
+/// takes both off `a = settings[0][0]` (`serve/server.py:606
+/// @ basalt 0db0a4faa`) and wires them into the router's books beside
+/// `outside_mib` (`serve/server.py:686-687 @ basalt 0db0a4faa`) - the config
+/// file's `"server"` section included, not the command line alone. The rest
+/// keep the `Config` defaults this far.
+#[must_use]
+pub fn router_config(settings: &ModelSettings) -> flowtilla_router::api::Config {
+    flowtilla_router::api::Config {
+        co_resident: settings.args.co_resident,
+        outside_mib: u64::try_from(settings.args.outside_mib).unwrap_or(0),
+        ..flowtilla_router::api::Config::default()
+    }
 }
 
 /// An `--api-key` among the words must carry a key (`serve/server.py:637-668
@@ -266,5 +282,88 @@ mod tests {
     fn co_resident_flag_passes() {
         assert!(!start(&[]).expect("no word parses").co_resident);
         assert!(start(&["--co-resident"]).expect("the flag parses").co_resident);
+    }
+
+    /// The `Cli` and the first model's merged `ModelSettings` behind a config
+    /// file, built the way `flowtilla-config`'s own tests build a `ConfigFile`
+    /// with a `"server"` section
+    /// (`tests/parity_sweep3.rs::test_the_config_file_sets_it`): the JSON
+    /// written under `logs/tmp/`, one file per test like the key files above,
+    /// read back through `load_config_file`, then merged over the command line
+    /// exactly like `main.rs` does.
+    fn file_settings(
+        words: &[&str],
+        file: &serde_json::Value,
+        name: &str,
+    ) -> (flowtilla_config::cli::Cli, ModelSettings) {
+        let given: Vec<String> = words.iter().map(|w| (*w).to_owned()).collect();
+        let cli = flowtilla_config::cli::parse_server_cli(&given).expect("the words parse");
+        let path = key_dir().join(name);
+        std::fs::write(&path, file.to_string()).expect("the config writes");
+        let loaded = flowtilla_config::schema::load_config_file(&path).expect("the config loads");
+        let settings = flowtilla_config::cli::model_settings(&loaded, &cli)
+            .expect("the settings merge")
+            .into_iter()
+            .next()
+            .expect("the file leaves its one model");
+        (cli, settings)
+    }
+
+    /// A `"server"` section with the two settings the router's books read, and
+    /// a command line that gives neither flag.
+    fn server_section() -> serde_json::Value {
+        serde_json::json!({
+            "version": 2,
+            "models": [{"model": "m.basalt"}],
+            "server": {"co-resident": true, "outside-mib": 1234}
+        })
+    }
+
+    // Python `serve/server.py:606 @ basalt 0db0a4faa`: the server's settings
+    // are `a = settings[0][0]`, the first model's merged settings - config
+    // file plus command line - so a `"server": {"co-resident": true}` in the
+    // file reaches `ServerConfig` without the flag on the command line.
+    #[test]
+    fn the_server_section_reaches_the_server_config() {
+        let (cli, settings) = file_settings(&[], &server_section(), "lc5-server_section_server_config.json");
+        let cfg = server_config(&cli, &settings).expect("the merged settings make a server config");
+        assert!(
+            cfg.co_resident,
+            "\"server\": {{\"co-resident\": true}} must reach ServerConfig"
+        );
+    }
+
+    // The same `a` feeds the router's books (`serve/server.py:686-687
+    // @ basalt 0db0a4faa`): both settings must reach the router's `Config`
+    // from the merged settings, not from the command line alone.
+    #[test]
+    fn the_server_section_reaches_the_router_config() {
+        let (_cli, settings) = file_settings(&[], &server_section(), "lc5-server_section_router_config.json");
+        let router = router_config(&settings);
+        assert!(
+            router.co_resident,
+            "\"server\": {{\"co-resident\": true}} must reach the router Config"
+        );
+        assert_eq!(
+            router.outside_mib, 1234,
+            "\"server\": {{\"outside-mib\": 1234}} must reach the router Config"
+        );
+    }
+
+    // The command line still wins over the file for both (`parse_server_args`
+    // merges with the command line's words last).
+    #[test]
+    fn the_command_line_still_wins_over_the_server_section() {
+        let (_cli, settings) = file_settings(
+            &["--outside-mib", "7"],
+            &server_section(),
+            "lc5-server_section_cli_win.json",
+        );
+        let router = router_config(&settings);
+        assert!(router.co_resident, "the file's co-resident stands without a --no- form");
+        assert_eq!(
+            router.outside_mib, 7,
+            "the command line's --outside-mib wins over the file's"
+        );
     }
 }
