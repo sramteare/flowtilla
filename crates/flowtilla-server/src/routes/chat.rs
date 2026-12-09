@@ -46,7 +46,7 @@ use serde_json::Value;
 
 use super::body::{err_body, json_response, q};
 use super::gates::api_gates;
-use super::turn::{collect_response, generate, header_pairs, json_chat_body, sse_response, Ask, Format, Meta};
+use super::turn::{collect_response, generate, header_pairs, json_chat_body, py_str, sse_response, Ask, Format, Meta};
 use super::{await_generation_name, shown_model, Shared};
 
 /// POST /v1/chat/completions. Python: `serve/handler.py` 1036-1083 `_openai`.
@@ -90,25 +90,38 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool, bool), Respo
     // `if not req.get("stream")` make `1`, `"true"`, even `"false"` and a
     // non-empty list a request for SSE.
     let streamed = fields.get("stream").is_some_and(truthy);
-    let model = match fields.get("model").and_then(Value::as_str) {
+    let model = match fields.get("model") {
         // The generation routes resolve through the single-model fallback
         // (`serve/handler.py` 806-810): a one-model server serves an unknown
         // name with its one model, and the reply names the served model.
-        Some(name) => await_generation_name(shared, name)
+        Some(Value::String(name)) => await_generation_name(shared, name)
             .await
             .map_err(|answer| unknown_model_404(name, answer))?,
+        // A name that is neither a string nor null resolves to nothing
+        // (`serve/router.py:737-746`), and the single-model fallback is
+        // `isinstance(requested, str)` only (`serve/handler.py:806`), so even a
+        // one-model server answers the 404 naming it the way Python's `str()`
+        // puts it (`serve/handler.py:1059-1070`). It never reaches
+        // `await_generation_name`, so a model named "5" does not serve `"model": 5`.
+        Some(other @ (Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_))) => {
+            return Err(json_response(
+                StatusCode::NOT_FOUND,
+                &unknown_model_body(Some(&py_str(other))),
+            ))
+        }
         // `service_for(None)` (`serve/router.py:737-741`: `None if self.multi
         // else self.front`), the same rule `routes/util.rs` `post_unmounted`
         // mirrors: a server with one model has nowhere else to route an unnamed
         // request, so its shown model serves it; only a multi-model server - or
         // a server with nothing shown at all - answers "model is required"
-        // (`serve/handler.py` 1006-1019).
-        None if shared.cfg.models.len() <= 1 => {
+        // (`serve/handler.py` 1006-1019). An absent field and a JSON `null` are
+        // the same `None` name.
+        None | Some(Value::Null) if shared.cfg.models.len() <= 1 => {
             shown_model(shared).ok_or_else(|| json_response(StatusCode::NOT_FOUND, &unknown_model_body(None)))?
         }
         // Python: `_unknown_model` with `name is None` -> "model is required"
         // (`serve/handler.py` 1006-1019).
-        None => return Err(json_response(StatusCode::NOT_FOUND, &unknown_model_body(None))),
+        None | Some(Value::Null) => return Err(json_response(StatusCode::NOT_FOUND, &unknown_model_body(None))),
     };
     let messages = match messages_of(&fields) {
         Ok(messages) => messages,
