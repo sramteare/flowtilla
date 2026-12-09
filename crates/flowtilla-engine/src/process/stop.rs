@@ -235,6 +235,56 @@ pub fn stop(child: &mut Supervised, bounds: &StopBounds) -> io::Result<StopOutco
     Ok(outcome(leader, by_kill || child.group_killed_on_exit()))
 }
 
+/// The bare KILL: no QUIT, no TERM, the last rung alone - Python's `discard`
+/// (`proc.kill()`, `proc.wait(20)`, `process.py` P691-702), which ends a
+/// process the checkpoint driver froze where it sleeps: it reads neither
+/// QUIT nor TERM, and a TERM left pending would kill whatever it wakes into.
+///
+/// The rungs [`stop`] runs before the KILL are simply not run here; the
+/// KILL, the bounded wait and the `Stuck` verdict are the same code the last
+/// rung uses.
+///
+/// Deliberate divergence from the Python, the same one [`stop`] documents
+/// (plan §6 P1): `_kill_silent` (`proc.kill()`, `proc.wait(timeout=20)`, the
+/// `OSError`/`TimeoutExpired` swallowed, P2177-2179) and `discard` (the same
+/// kill and wait, then `unload()`, P697-702) KILL the LEADER ALONE and leave
+/// its forked workers alive as orphans holding VRAM; `kill_bounded` reads
+/// the tree first and lets the KILL rung fall on the whole group and the
+/// verified members with it - stronger, and it leaves no orphans. And where
+/// the Python swallows a `TimeoutExpired` and unloads a still-running engine
+/// anyway, a process that outlives the bound answers `Ok(StopOutcome::Stuck)`,
+/// never `Err`.
+///
+/// # Errors
+/// Only the child's failed waitpid, as in [`stop`]: a process that outlives
+/// the bound is an answer, not an error (the Python's swallowed
+/// `TimeoutExpired`). A refused signal is not an error either and answers
+/// [`StopOutcome::Stuck`] the same way.
+pub fn kill_bounded(child: &mut Supervised, kill: Duration) -> io::Result<StopOutcome> {
+    child.refresh_tree();
+    let mut leader = child.reap()?;
+    let mut by_kill = false;
+    let mut refused: Vec<u32> = Vec::new();
+    if !gone(child, leader.is_some()) {
+        refused.extend(child.rung(Signal::KILL));
+        if leader.is_none() {
+            by_kill = true;
+        }
+        let until = deadline(Instant::now(), kill);
+        if leader.is_none() {
+            leader = child.wait_bounded(kill)?;
+        }
+        wait_gone(child, leader.is_some(), until);
+    }
+    if !gone(child, leader.is_some()) || !refused.is_empty() {
+        return Ok(StopOutcome::Stuck { pid: child.pid() });
+    }
+    if leader.is_none() {
+        leader = child.reap()?;
+    }
+    Ok(outcome(leader, by_kill || child.group_killed_on_exit()))
+}
+
 /// The stop ladder for an async caller (review B8).
 ///
 /// One ladder run blocks its thread for up to `bounds.quit + bounds.term +

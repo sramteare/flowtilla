@@ -189,9 +189,29 @@ owner = "LA4"
 why = "BasaltBackend glue"
 
 [[own]]
+glob = "crates/flowtilla-engine/src/basalt/backend/**"
+owner = "LA4"
+why = "BasaltBackend glue (backend/ directory)"
+
+[[own]]
 glob = "crates/flowtilla-engine/src/basalt/suspend.rs"
 owner = "LA4"
 why = "checkpoint sleep"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_la4_*.rs"
+owner = "LA4"
+why = "BasaltBackend integration tests"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_la4/**"
+owner = "LA4"
+why = "BasaltBackend stub engines and the stdin recorder"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/basalt_la4_stdin/**"
+owner = "LA4"
+why = "stdin goldens recorded from Python's ProcessEngine"
 
 [[own]]
 glob = "crates/flowtilla-models/src/bpe.rs"
@@ -658,3 +678,160 @@ why = "LC2: the per-model tokenizer/template port (/tokenize, /detokenize, /appl
 glob = "crates/flowtilla-server/src/facts.rs"
 owner = "LC2"
 why = "LC2: one model's engine facts for /props and /v1/status; LC5 fills them"
+
+# --- Phase 3 lane D: Anthropic messages and Responses (plan §6) ----------------
+
+[[own]]
+glob = "conformance/scenarios/05*-*.json"
+owner = "LD7"
+why = "Anthropic messages conformance scenarios"
+
+[[own]]
+glob = "conformance/scenarios/06*-*.json"
+owner = "LD7"
+why = "Responses conformance scenarios"
+
+[[own]]
+glob = "conformance/golden/python/05*"
+owner = "LD7"
+why = "Anthropic messages Python mock goldens"
+
+[[own]]
+glob = "conformance/golden/python/06*"
+owner = "LD7"
+why = "Responses Python mock goldens"
+
+[[own]]
+glob = "crates/flowtilla-api/src/anthropic/mod.rs"
+owner = "LD1"
+why = "Anthropic module root"
+
+[[own]]
+glob = "crates/flowtilla-api/src/anthropic/request.rs"
+owner = "LD1"
+why = "Anthropic request translation"
+
+[[own]]
+glob = "crates/flowtilla-api/tests/anthropic_ld1*.rs"
+owner = "LD1"
+why = "Anthropic request tests"
+
+[[own]]
+glob = "crates/flowtilla-api/tests/data/anthropic/request/**"
+owner = "LD1"
+why = "Anthropic request goldens"
+
+[[own]]
+glob = "tools/ld1_fixtures.py"
+owner = "LD1"
+why = "Anthropic request golden generator"
+
+[[own]]
+glob = "crates/flowtilla-api/src/anthropic/events.rs"
+owner = "LD2"
+why = "Anthropic stream event writer"
+
+[[own]]
+glob = "crates/flowtilla-api/src/anthropic/collect.rs"
+owner = "LD2"
+why = "Anthropic collected body"
+
+[[own]]
+glob = "crates/flowtilla-api/tests/anthropic_ld2*.rs"
+owner = "LD2"
+why = "Anthropic event tests"
+
+[[own]]
+glob = "crates/flowtilla-api/tests/data/anthropic/events/**"
+owner = "LD2"
+why = "Anthropic event goldens"
+
+[[own]]
+glob = "tools/ld2_fixtures.py"
+owner = "LD2"
+why = "Anthropic event golden generator"
+
+[[own]]
+glob = "crates/flowtilla-api/src/responses/mod.rs"
+owner = "LD3"
+why = "Responses module root"
+
+[[own]]
+glob = "crates/flowtilla-api/src/responses/request.rs"
+owner = "LD3"
+why = "Responses request translation"
+
+[[own]]
+glob = "crates/flowtilla-api/tests/responses_ld3*.rs"
+owner = "LD3"
+why = "Responses request tests"
+
+[[own]]
+glob = "crates/flowtilla-api/tests/data/responses/request/**"
+owner = "LD3"
+why = "Responses request goldens"
+
+[[own]]
+glob = "tools/ld3_fixtures.py"
+owner = "LD3"
+why = "Responses request golden generator"
+
+[[own]]
+glob = "crates/flowtilla-api/src/responses/assembler.rs"
+owner = "LD4"
+why = "Responses output assembler"
+
+[[own]]
+glob = "crates/flowtilla-api/tests/responses_ld4*.rs"
+owner = "LD4"
+why = "Responses assembler tests"
+
+[[own]]
+glob = "crates/flowtilla-api/tests/data/responses/events/**"
+owner = "LD4"
+why = "Responses event goldens"
+
+[[own]]
+glob = "tools/ld4_fixtures.py"
+owner = "LD4"
+why = "Responses event golden generator"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/turn_ld0*.rs"
+owner = "LD0"
+why = "per-answer writer tests (turn.rs moves to LD0 in its own PR)"
+
+[[own]]
+glob = "crates/flowtilla-server/src/routes/messages.rs"
+owner = "LD5"
+why = "/v1/messages and count_tokens routes"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/anthropic_ld5*.rs"
+owner = "LD5"
+why = "Anthropic route tests"
+
+[[own]]
+glob = "crates/flowtilla-server/src/routes/responses.rs"
+owner = "LD6"
+why = "/v1/responses routes"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/responses_ld6*.rs"
+owner = "LD6"
+why = "Responses route tests"
+
+[[own]]
+glob = "crates/flowtilla-api/tests/data/anthropic/live/**"
+owner = "LD8"
+why = "sanitized live Anthropic request shapes"
+
+[[own]]
+glob = "crates/flowtilla-api/tests/data/responses/live/**"
+owner = "LD8"
+why = "sanitized live Responses request shapes"
+
+[[own]]
+glob = "crates/flowtilla-api/tests/live_shapes_ld8*.rs"
+owner = "LD8"
+why = "live request shape tests"

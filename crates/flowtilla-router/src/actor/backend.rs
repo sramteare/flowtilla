@@ -321,6 +321,19 @@ pub(crate) fn map_engine_error(error: EngineError) -> Result<OpResult, Outcome> 
             message: EngineError::WakeBlocked { short }.to_string(),
             engine_refused: false,
         }),
+        // The engine is asleep or going to sleep: the backend refused this
+        // request without writing it to the engine (basalt @ 0db0a4faa,
+        // serve/service.py 489-490: the service holds the request in its FIFO
+        // and wakes the engine first). An alive refusal, so the `WakeBlocked`
+        // family's `GpuBusy` answers it - and `OpResult::Busy` would be wrong:
+        // that asserts the engine answered "busy", which the rules retry. It is
+        // never retried here (bounded by construction); TODO(LC5): wake then
+        // retry. `engine_refused` is false: the engine refused nothing, it
+        // simply sleeps.
+        EngineError::Asleep => Err(Outcome::GpuBusy {
+            message: EngineError::Asleep.to_string(),
+            engine_refused: false,
+        }),
         // new (LB3): the live engine refused *this* op with an error, so this is
         // not a death and must not read as one. The `Ok(OpResult::Busy)` and
         // `Ok(OpResult::Unsupported)` arms do not fit: they assert the engine
@@ -348,5 +361,29 @@ pub(crate) fn map_engine_error(error: EngineError) -> Result<OpResult, Outcome> 
 pub(crate) fn op_overrun(op: &str) -> Outcome {
     Outcome::EngineStuck {
         message: format!("{OP_OVERRUN}: {op}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Hook run la4-hk: `map_engine_error` reads `EngineError::Asleep` as the
+    /// alive refusal it is: `Err(Outcome::GpuBusy)` with `engine_refused:
+    /// false`, never `OpResult::Busy`. The test lives in this module, not in
+    /// `tests/asleep_bounded.rs`, because `map_engine_error` is `pub(crate)`
+    /// and no integration test can reach it (la4-hk brief).
+    #[test]
+    fn asleep_is_an_alive_refusal_the_engine_itself_never_refused() {
+        assert!(
+            matches!(
+                map_engine_error(EngineError::Asleep),
+                Err(Outcome::GpuBusy {
+                    engine_refused: false,
+                    ..
+                })
+            ),
+            "Asleep must be an Err GpuBusy whose engine_refused is false"
+        );
     }
 }

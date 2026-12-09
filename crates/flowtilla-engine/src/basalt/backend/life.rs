@@ -1,0 +1,399 @@
+//! `BasaltBackend` itself: the shared state and its readers, `exited`, and
+//! unload (QUIT -> TERM -> KILL).
+//!
+//! Python: the life half of `ProcessEngine` (`serve/engine/process.py`):
+//! `close` (P2192-2240) behind `unload`, `discard`/`evict`. The start half
+//! lives in [`start`](super::start); the vocabulary (bounds, state) in
+//! [`state`](super::state). The Python's other state (load narration,
+//! admission, slot bookkeeping) belongs to the session task (R3); what the
+//! life cycle owes the future is the [`Lines`] hand-off.
+//!
+//! The process itself is owned by one dedicated `std` thread (the `Owner`
+//! of [`owner`](super::owner)), exactly the anchor thread the Python spawns
+//! from, so `PR_SET_PDEATHSIG` outlives any runtime shutdown; the state
+//! lives in a `tokio::sync::watch` and every reader `borrow()`s and clones
+//! before any `.await` (the workspace bans `Mutex`/`RwLock`).
+
+use std::collections::BTreeSet;
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::Sender;
+
+use tokio::sync::watch;
+
+use crate::backend::{
+    Backend, Exit, Generation, Health, LaunchSpec, ParkCheck, ParkOutcome, Ready, SlotRow, SpawnReport,
+};
+use crate::basalt::backend::session_task::SessionHandle;
+use crate::capabilities::Capabilities;
+use crate::generate::{GenRequest, GenStream, Lease};
+use crate::outcome::EngineResult;
+use crate::process::stop::StopBounds;
+
+use super::lines::{self, Lines, LinesInbox};
+use super::owner::Command;
+use super::sleep_book::SuspendBook;
+use super::state::{Bounds, Launch, RunState};
+use super::{conv::ConvFiguresCell, facts};
+use crate::basalt::argv::BasaltOptions;
+
+/// One replica's Basalt engine process and its life cycle.
+///
+/// One instance is one engine: `start` spawns, `unload`/`evict` end it,
+/// `exited` watches it. `start` answers [`Ready`] and puts that process's
+/// [`Lines`] into the inbox `new` handed out: the session task (R3) reads
+/// the engine through them; the READY handshake alone has read the control
+/// channel's head by then.
+pub struct BasaltBackend {
+    /// The engine binary `argv::launch` puts at `argv[0]`.
+    pub(super) engine_bin: String,
+    /// The engine's known `--list-flags` words (LA2's probe), `None` when
+    /// unprobed: `argv::launch` then adds no grammar/debug words.
+    pub(super) known: Option<BTreeSet<String>>,
+    /// The server's own switches the argv is built with.
+    pub(super) opts: BasaltOptions,
+    /// The directory the per-replica log file goes under.
+    pub(super) log_dir: PathBuf,
+    /// The replica's name: the log file's stem and the thread names' tail.
+    pub(super) log_name: String,
+    /// Bounds a test injected; `None` runs on [`Bounds::production`] of
+    /// each launch's own argv.
+    pub(super) bounds: Option<Bounds>,
+    /// The child's lifecycle state.
+    pub(super) run: watch::Sender<RunState>,
+    /// The command channel to the owner thread of the current child; its
+    /// sender going away is how a dropped backend ends its child.
+    pub(super) ctl: watch::Sender<Option<Sender<Command>>>,
+    /// The stop ladder the current child was started with (its argv decides
+    /// the QUIT rung), kept for `unload`.
+    pub(super) stop: watch::Sender<Option<StopBounds>>,
+    /// What the last launch named itself.
+    pub(super) launch: watch::Sender<Option<Launch>>,
+    /// The engine's `VIDEO ` line (process.py:380, kept since READY).
+    pub(super) video: watch::Sender<Option<String>>,
+    /// The session task of the live process, once the wiring started one (R3):
+    /// [`attach_session`](super::session_task::BasaltBackend::attach_session)
+    /// publishes it and [`Backend::generate`](crate::backend::Backend::generate)
+    /// reads it. A handle of a generation that is no longer running is invisible
+    /// to the request path - the running generation is asked first - so an end
+    /// needs no clear (and a restart's task replaces it).
+    pub(super) session: watch::Sender<Option<SessionHandle>>,
+    /// The silent note of the live process (R6): Python's `self.silent_note`
+    /// (P216) - the `KillEngine` and FATAL paths store it before the kill,
+    /// the owner thread reports it in the `Exited` note, and
+    /// [`Backend::death_note`](crate::backend::Backend::death_note) reads it
+    /// first (P629-630). A new start clears it (Python's P328).
+    pub(super) silent: watch::Sender<Option<String>>,
+    /// The highest generation [`Backend::exited`] already returned, 0 when
+    /// none: a watcher armed before a restart waits for the NEW process.
+    last_reported: AtomicU64,
+    /// The highest generation handed to a successful claim.
+    pub(super) last_generation: AtomicU64,
+    /// The inbox the per-process [`Lines`] are handed out through.
+    pub(super) lines_tx: Sender<Lines>,
+    /// The sleep family's book (R4): driver, reader, bound, asleep state, figures.
+    pub(super) suspend: SuspendBook,
+    pub(super) conv_figures: ConvFiguresCell, // R5a: CONV figures, fed by the side drain (P532-541)
+    /// Receivers held so the watches stay writable (a `watch` fails every
+    /// `send` once its last receiver is gone). Held, never read.
+    _run_seen: watch::Receiver<RunState>,
+    /// See [`Self::_run_seen`].
+    _ctl_seen: watch::Receiver<Option<Sender<Command>>>,
+    /// See [`Self::_run_seen`].
+    _stop_seen: watch::Receiver<Option<StopBounds>>,
+    /// See [`Self::_run_seen`].
+    _launch_seen: watch::Receiver<Option<Launch>>,
+    /// See [`Self::_run_seen`].
+    _video_seen: watch::Receiver<Option<String>>,
+    /// See [`Self::_run_seen`].
+    _session_seen: watch::Receiver<Option<SessionHandle>>,
+    /// See [`Self::_run_seen`].
+    _silent_seen: watch::Receiver<Option<String>>,
+}
+
+impl BasaltBackend {
+    /// A backend for one Basalt engine binary logging to
+    /// `<log_dir>/<log_name>.log`, and the inbox that will carry each
+    /// started process's [`Lines`] to the session task.
+    #[must_use]
+    pub fn new(
+        engine_bin: impl Into<String>,
+        log_dir: PathBuf,
+        log_name: impl Into<String>,
+        known: Option<BTreeSet<String>>,
+        opts: BasaltOptions,
+    ) -> (Self, LinesInbox) {
+        let (run, keep_run) = watch::channel(RunState::Down);
+        let (ctl, keep_ctl) = watch::channel(None);
+        let (stop, keep_stop) = watch::channel(None);
+        let (launch, keep_launch) = watch::channel(None);
+        let (video, keep_video) = watch::channel(None);
+        let (session, keep_session) = watch::channel(None);
+        let (silent, keep_silent) = watch::channel(None);
+        let (inbox, lines_tx) = lines::inbox_channel();
+        (
+            Self {
+                engine_bin: engine_bin.into(),
+                known,
+                opts,
+                log_dir,
+                log_name: log_name.into(),
+                bounds: None,
+                run,
+                ctl,
+                stop,
+                launch,
+                video,
+                session,
+                silent,
+                last_reported: AtomicU64::new(0),
+                last_generation: AtomicU64::new(0),
+                lines_tx,
+                suspend: SuspendBook::default(),
+                conv_figures: super::conv::new_cell(),
+                _run_seen: keep_run,
+                _ctl_seen: keep_ctl,
+                _stop_seen: keep_stop,
+                _launch_seen: keep_launch,
+                _video_seen: keep_video,
+                _session_seen: keep_session,
+                _silent_seen: keep_silent,
+            },
+            inbox,
+        )
+    }
+
+    /// A backend whose deadlines are `bounds` instead of the production
+    /// constants (tests shrink them; the disk-tier rule is overridden too).
+    #[must_use]
+    pub fn with_bounds(mut self, bounds: Bounds) -> Self {
+        self.bounds = Some(bounds);
+        self
+    }
+
+    /// A snapshot of the lifecycle state (borrow dropped here, so a caller
+    /// never holds it across an `.await`).
+    #[must_use]
+    pub fn state(&self) -> RunState {
+        self.run.borrow().clone()
+    }
+
+    /// The engine's `VIDEO ` line since the last READY (process.py:380).
+    #[must_use]
+    pub fn video(&self) -> Option<String> {
+        self.video.borrow().clone()
+    }
+
+    /// The child's log file: `<log_dir>/<log_name>.log`.
+    #[must_use]
+    pub fn log_path(&self) -> PathBuf {
+        self.log_dir.join(format!("{}.log", self.log_name))
+    }
+
+    /// The command sender of the live owner thread, when a child runs or a
+    /// start claimed this backend.
+    pub(super) fn commands(&self) -> Option<Sender<Command>> {
+        match self.state() {
+            RunState::Running { .. } | RunState::Starting { .. } => self.ctl.borrow().clone(),
+            RunState::Down | RunState::Exited { .. } => None,
+        }
+    }
+
+    /// The trait's health read of the current [`RunState`]
+    /// ([`facts::health_of`]): `Loading` before READY, `Ready` while the
+    /// engine runs, `Failed` (the death note) after it ended.
+    #[must_use]
+    pub(super) fn health_of(&self) -> Health {
+        facts::health_of(&self.state())
+    }
+
+    /// Held MiB of the running engine (`RssAnon` + `RssShmem` from its
+    /// `/proc/<pid>/status`), `None` when none runs or `/proc` is unreadable.
+    /// The value R4's park measures with before it holds the state.
+    #[must_use]
+    pub fn held_mib(&self) -> Option<u64> {
+        facts::held_mib_of(&self.state())
+    }
+
+    /// The body of [`Backend::exited`]: the next exit not yet reported,
+    /// never one already returned (`openai_child`'s (H1) floor logic).
+    async fn exited_engine(&self) -> Exit {
+        let mut rx = self.run.subscribe();
+        loop {
+            // The floor is re-read every round: a watcher armed before a
+            // restart's `start` ignores the old process's `Exited` and
+            // waits for the new one. The one unbounded wait by design.
+            let floor = self.last_reported.load(Ordering::SeqCst);
+            if rx
+                .wait_for(|state| matches!(state, RunState::Exited { exit, .. } if exit.generation.0 > floor))
+                .await
+                .is_err()
+            {
+                break;
+            }
+            if let RunState::Exited { exit, .. } = rx.borrow_and_update().clone() {
+                // Only the caller that raised `last_reported` past this
+                // generation reports it; a co-watcher waits for a newer
+                // death.
+                let seen = self.last_reported.fetch_max(exit.generation.0, Ordering::SeqCst);
+                if exit.generation.0 > seen {
+                    return exit;
+                }
+            }
+        }
+        // The sender is gone (the backend was dropped): report what the
+        // state holds. Cloned out first - no borrow across an await.
+        let (pid, generation, note) = match rx.borrow_and_update().clone() {
+            RunState::Exited { exit, .. } => (exit.pid, exit.generation, exit.note),
+            RunState::Running { pid, generation, .. } => (
+                pid,
+                generation,
+                "the backend went away with the engine still running".to_string(),
+            ),
+            RunState::Starting { generation } => (
+                0,
+                generation,
+                "the backend went away while a start was in flight".to_string(),
+            ),
+            RunState::Down => (
+                0,
+                Generation(0),
+                "the backend went away without ever starting an engine".to_string(),
+            ),
+        };
+        Exit { pid, generation, note }
+    }
+}
+
+impl Backend for BasaltBackend {
+    /// Start one engine: claim, fork on the owner thread, `on_spawn` once
+    /// the pid exists, the READY handshake (auto flags skipped, INFO
+    /// merged, VIDEO kept, `READY <ctx> [stop]`) bounded by `ready_s`, then
+    /// `STATS`. A future dropped after the fork stops its child.
+    fn start(
+        &self,
+        spec: &LaunchSpec,
+        generation: Generation,
+        on_spawn: SpawnReport,
+    ) -> impl Future<Output = EngineResult<Ready>> + Send {
+        self.start_engine(spec, generation, on_spawn)
+    }
+
+    /// End the engine: `close` resumes a sleeping engine first, killing it when that
+    /// fails (P2196-2205), then the ladder: QUIT, TERM, KILL - `Stuck` if it survives.
+    fn unload(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        self.close_engine()
+    }
+
+    /// End the process without a GPU-state promise: a sleeping engine is killed
+    /// where it sleeps (Python's `discard`, P691-702), then unloaded.
+    fn evict(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        self.evict_engine()
+    }
+
+    /// Park: `SLEEP`, the fits check over the measurement, then `suspend` (P788-805).
+    fn park(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
+        self.sleep_engine(fits, true)
+    }
+
+    /// Wake a parked engine: the VRAM check, `resume`, `WAKE` (P807-827).
+    fn wake(&self, free_mib: &[(u32, u64)]) -> impl Future<Output = EngineResult<()>> + Send {
+        self.wake_engine(Some(free_mib.to_vec()))
+    }
+
+    /// Sleep: the park's mechanism without the parked measurement in the outcome.
+    fn sleep(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
+        self.sleep_engine(fits, false)
+    }
+
+    /// Wake a slept engine: no free figures, so no VRAM check (Python's `None`).
+    fn wake_from_sleep(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        self.wake_engine(None)
+    }
+
+    /// The machine's VRAM reserve: `VRAM <mib>` through the session task (P778-781).
+    fn vram(&self, reserve_mib: u64) -> impl Future<Output = EngineResult<()>> + Send {
+        self.vram_engine(reserve_mib)
+    }
+
+    /// Resolves with the next exit not yet reported; each exit is reported
+    /// ONCE. The one unbounded wait by design.
+    fn exited(&self) -> impl Future<Output = Exit> + Send {
+        self.exited_engine()
+    }
+
+    /// R3a (generate): the request path. The lease is checked here, as the trait
+    /// asks - a lease of a generation this engine has left or has not reached, or
+    /// one naming another replica, is refused before the engine is touched - and a
+    /// request of the running generation goes to the session task of the live
+    /// process. The stream's cancel reaches the core as `Input::Cancel` and
+    /// dropping the stream as `Input::ConsumerLeft` (R3b, `session_run_watch`).
+    fn generate(&self, lease: Lease, request: GenRequest) -> impl Future<Output = EngineResult<GenStream>> + Send {
+        std::future::ready(self.generate_engine(lease, request))
+    }
+
+    /// The engine's running health: `Loading` before READY, `Ready` while it
+    /// runs, `Failed` (the death note) after it ended - the `RunState` read of
+    /// [`facts::health_of`](super::facts::health_of), no probe to wait on.
+    fn health(&self) -> impl Future<Output = EngineResult<Health>> + Send {
+        std::future::ready(Ok(self.health_of()))
+    }
+
+    /// The engine's static face: always unloadable (the ladder ends any process)
+    /// and VRAM-capable (the `VRAM` word is the engine protocol's); its sleep
+    /// family is as capable as the checkpoint driver injected (`suspend.available()`).
+    fn capabilities(&self) -> Capabilities {
+        let checkpoint = self.suspend.driver.available();
+        Capabilities::new()
+            .with_can_unload(true)
+            .with_can_park(checkpoint)
+            .with_can_sleep(checkpoint)
+            .with_can_vram(true)
+    }
+
+    /// Why the process last ended - and only if it died ON ITS OWN (the
+    /// trait's words, as in `openai_child`) - unless the server marked the
+    /// death silent: then the slot's text is the whole story (P629-630),
+    /// whatever ended the process and whoever asked for it.
+    fn death_note(&self) -> Option<String> {
+        if let Some(note) = self.silent.borrow().clone() {
+            return Some(note);
+        }
+        if let RunState::Exited {
+            exit,
+            by_request: false,
+        } = self.state()
+        {
+            return Some(exit.note);
+        }
+        None
+    }
+
+    /// The engine's slot table (R6): the session task's [`SlotBoard`] read
+    /// back over its channel - one row per slot it opened, the `/slots`
+    /// view's figures the board keeps.
+    fn slots(&self) -> impl Future<Output = EngineResult<Vec<SlotRow>>> + Send {
+        self.slots_engine()
+    }
+
+    /// The size of the weights file the last start was given, when it is a
+    /// readable file.
+    fn weights_bytes(&self) -> Option<u64> {
+        let path = self.launch.borrow().as_ref().map(|launch| launch.model_path.clone())?;
+        let meta = std::fs::metadata(&path).ok()?;
+        meta.is_file().then_some(meta.len())
+    }
+
+    /// The rendered argv + env of the last start, kept across the child's
+    /// end; before any start the model arrives with the spec.
+    fn launch_fingerprint(&self) -> String {
+        self.launch.borrow().as_ref().map_or_else(
+            || "basalt: never started (the model and its words arrive with the launch spec)".to_string(),
+            |launch| launch.fingerprint.clone(),
+        )
+    }
+}
+
+// The `BasaltBackend is Send + Sync` witness moved to [`sleep`](super::sleep) (R6) and
+// `impl Drop for BasaltBackend` to [`drop`](super::drop) (fa4): the 400-line rule.

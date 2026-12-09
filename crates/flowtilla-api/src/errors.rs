@@ -215,6 +215,13 @@ pub fn engine_status_and_body(error: &EngineError) -> (u16, String) {
         // Python: the busy answer is a `GpuBusy` on the wire
         // (`serve/engine/errors.py:74`, retried by `serve/router.py::_park`) -> 503.
         EngineError::Busy => (503, err_body("server_error", &error.to_string())),
+        // Python: the asleep refusal is the same `GpuBusy` on the wire: the
+        // service holds the request in its FIFO and wakes the engine first
+        // (`basalt @ 0db0a4faa, serve/service.py` 489-490), so the client sees
+        // a bare 503 `server_error` like `Busy` - the `Display` text only, no
+        // engine internals, no retry hint and no restart hint: the engine is
+        // alive and wakes.
+        EngineError::Asleep => (503, err_body("server_error", &error.to_string())),
         // Python: an operation that ran out its bound ends the engine
         // (`serve/engine/process.py:2158-2162` `EngineSilent`, an `EngineDied`
         // subclass) -> `handler.py:874-875` 503 with the restart hint.
