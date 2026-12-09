@@ -37,6 +37,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use flowtilla_config::placements::GpuMode;
+use flowtilla_engine::backend::LaunchSpec;
 use flowtilla_hw::hardware::Hardware;
 
 pub use crate::actor::{
@@ -63,6 +64,7 @@ pub use crate::registry::{Await, Checked, FailedModel, Registry, SlotEntry, Star
 /// order the state that stands for them was always drawn in.
 pub struct Setup {
     core: crate::core::state::Core,
+    launch_specs: BTreeMap<ModelId, LaunchSpec>,
 }
 
 impl Setup {
@@ -72,6 +74,7 @@ impl Setup {
     pub fn new(config: Config) -> Setup {
         Setup {
             core: crate::core::state::Core::new(config),
+            launch_specs: BTreeMap::new(),
         }
     }
 
@@ -189,6 +192,17 @@ impl Setup {
         Registry::new(self.core.ids(), entries)
     }
 
+    /// The full launch spec of `model`'s engine as the start-up wiring built
+    /// it from the config (`LaunchSpec::from_model_spec`, task 12c's start-up
+    /// wiring): the pack path, the engine words and the rest, which the actor
+    /// cannot know from the core's books. The actor still applies the replica's
+    /// own cards (the launch takes the stored spec with `.with_cards(cards)`
+    /// for the starting replica); without a stored spec the actor falls back
+    /// to the name-only spec it builds today. Call before [`Setup::spawn`].
+    pub fn launch_spec(&mut self, model: ModelId, spec: LaunchSpec) {
+        self.launch_specs.insert(model, spec);
+    }
+
     /// Start the actor (docs/plan.md §6, task 12a): the state as built, one
     /// engine per replica, the machine seam and the hooks. Must be called
     /// from inside a tokio runtime.
@@ -199,7 +213,7 @@ impl Setup {
         hardware: Option<Arc<dyn Hardware>>,
         hooks: Hooks,
     ) -> RouterHandle {
-        Router::spawn(self.core, backends, hardware, hooks)
+        Router::spawn_inner(self.core, None, self.launch_specs, backends, hardware, hooks)
     }
 
     /// [`Setup::spawn`] with the start-up registry (rule 12c, task 12c's
@@ -213,7 +227,7 @@ impl Setup {
         hardware: Option<Arc<dyn Hardware>>,
         hooks: Hooks,
     ) -> RouterHandle {
-        Router::spawn_with_registry(self.core, Some(registry), backends, hardware, hooks)
+        Router::spawn_inner(self.core, Some(registry), self.launch_specs, backends, hardware, hooks)
     }
 
     /// One resident replica of `model` on `card`, under `generation` and a

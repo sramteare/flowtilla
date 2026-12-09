@@ -170,6 +170,13 @@ pub(crate) struct Actor {
     /// registers and answered with its 503 when the wait runs out (rule 12c,
     /// the handler thread blocked in `Registry.wait`).
     pub reg_waiting: BTreeMap<TurnId, Msg>,
+    /// The full launch spec per model (task 12c's start-up wiring): what the
+    /// wiring built from the config (`LaunchSpec::from_model_spec`), handed in
+    /// through [`crate::api::Setup::launch_spec`] before the spawn. A replica's
+    /// start applies the replica's own cards on top of it
+    /// ([`Actor::launch_spec`]); a model with no stored spec keeps the
+    /// name-only spec, exactly as before the wiring.
+    pub launch_specs: BTreeMap<ModelId, LaunchSpec>,
     /// When the holder-pid beat next reads (rules R2.3, R2.7): armed while any
     /// hold carries a pid, `None` where no hold does. The actor's own deadline
     /// beside the core's and the registry's, because the beat is a reading of
@@ -922,10 +929,10 @@ impl Actor {
         }
     }
 
-    /// The launch spec the core's books allow: the model's name and its
-    /// replica's cards. The pack path and the engine flags belong to the
-    /// start-up wiring (task 12c), which will pass the full spec through the
-    /// same effect; until then this is all the core knows.
+    /// The launch spec the core's books allow: the full spec the start-up
+    /// wiring stored for the replica's model (task 12c, `Setup::launch_spec`)
+    /// with the replica's own cards applied, or - where the wiring stored
+    /// none - the model's name and its replica's cards, as before the wiring.
     fn launch_spec(&self, replica: ReplicaId) -> LaunchSpec {
         let entry = self.core.replicas.get(&replica);
         let name = entry
@@ -934,7 +941,11 @@ impl Actor {
         let cards = entry
             .and_then(|replica| replica.cards.clone())
             .map_or_else(Vec::new, |cards| cards.into_iter().collect());
-        LaunchSpec::new(name.clone(), name).with_cards(cards)
+        let spec = match entry.and_then(|replica| self.launch_specs.get(&replica.model)) {
+            Some(stored) => stored.clone(),
+            None => LaunchSpec::new(name.clone(), name),
+        };
+        spec.with_cards(cards)
     }
 
     /// The machine figures the mid-park RAM check answers with: the last
