@@ -630,7 +630,8 @@ fn the_pointer_moves_once_for_a_whole_pool_load() {
 ///
 /// adapted: the Python's `queued() == ["A"]` counts the request's own turn; F8
 /// queues the preload's turn as well, so at Core level the queue carries A twice
-/// until the load ends and the batch (T8) serves both.
+/// until the load ends and the batch (T8) serves both - and since Q11(b) the
+/// served preload turn ends with its grant and counts as left.
 #[test]
 fn the_first_entry_loads_through_the_queue() {
     let mut driver = Driver::new(Config::default());
@@ -656,15 +657,24 @@ fn the_first_entry_loads_through_the_queue() {
     let later = join_generation(&mut driver, a.model, None, "chat\nlater");
     assert_eq!(queued(&driver), vec![a.model, a.model]);
     assert!(!granted(&driver, later), "the load is held until it ends");
-    // The load ends: the pass serves the batch, the preload turn and the request
-    // together (T8).
+    // The load ends: the batch serves the preload turn and the request together
+    // (T8), and since Q11(b) the served preload turn ENDS with its grant - it
+    // counts as left, standing `Running` nowhere.
     driver.complete_op(op, Ok(OpResult::Loaded { measured_mib: None }));
-    assert!(granted(&driver, preload), "the preload turn is granted");
     assert!(granted(&driver, later), "the request goes with the batch");
-    // The preload holds nothing once granted (F8), and the request that leaves
-    // leaves the total at zero.
+    assert!(
+        !granted(&driver, preload),
+        "the served preload turn does not stay running (Q11(b))"
+    );
+    assert_eq!(
+        driver.core().turns.get(&preload).map(|entry| entry.state.clone()),
+        Some(TurnState::Left),
+        "the batch's grant ends the preload turn on the spot (Q11(b))"
+    );
+    // The request that leaves leaves the total at zero: the ended preload
+    // counted nothing.
     driver.step(Event::Leave(later));
-    assert_eq!(driver.core().running, 0, "a preload holds nothing");
+    assert_eq!(driver.core().running, 0, "the ended preload counted nothing");
     // One engine started and none ended: the preload loaded through the queue.
     assert_eq!(order(&driver, &[&a]), vec![("start".to_string(), "A".to_string())]);
     driver.assert_invariants();
@@ -675,7 +685,8 @@ fn the_first_entry_loads_through_the_queue() {
 /// adapted: F8's "once granted it holds nothing" - the preload's whole answer is
 /// the `Reply::Preloaded` its command took, and the batch that serves it (T8)
 /// answers no second `Reply::Granted` for it. A request turn of the same batch is
-/// granted and answered; the preload runs and is left alone.
+/// granted and answered; the preload is served and ENDED by that grant, standing
+/// `Left` (Q11(b)).
 #[test]
 fn a_preload_turn_is_answered_once() {
     let mut driver = Driver::new(Config::default());
@@ -695,13 +706,31 @@ fn a_preload_turn_is_answered_once() {
     let later = join_generation(&mut driver, a.model, None, "chat\nlater");
 
     let served = replies(&driver.complete_op(op, Ok(OpResult::Loaded { measured_mib: None })));
-    assert!(granted(&driver, preload), "the batch serves the preload turn");
+    // The batch serves the preload turn and ends it on the spot (Q11(b)): the
+    // turn stands `Left` once the batch pass is over.
+    assert!(
+        !granted(&driver, preload),
+        "the served preload turn does not stay running (Q11(b))"
+    );
+    assert_eq!(
+        driver.core().turns.get(&preload).map(|entry| entry.state.clone()),
+        Some(TurnState::Left),
+        "the batch's grant ends the preload turn (Q11(b))"
+    );
     assert!(
         !served.contains(&Reply::Granted {
             turn: preload,
             replica: a.primary()
         }),
         "F8: a preload is answered once, by its own `Preloaded`: {served:?}"
+    );
+    assert_eq!(
+        served
+            .iter()
+            .filter(|reply| matches!(reply, Reply::Preloaded { .. }))
+            .count(),
+        0,
+        "the whole turn is answered by exactly one `Preloaded`, the command's: {served:?}"
     );
     assert!(
         served.contains(&Reply::Granted {
@@ -713,7 +742,7 @@ fn a_preload_turn_is_answered_once() {
     assert_eq!(
         driver.core().running_by.get(&a.model).copied().unwrap_or(0),
         1,
-        "the preload holds nothing once granted, and the request does"
+        "the ended preload counts nothing, and the request does"
     );
     driver.assert_invariants();
 }
