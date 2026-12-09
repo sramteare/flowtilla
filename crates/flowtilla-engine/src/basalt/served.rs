@@ -1,5 +1,5 @@
-//! The production Basalt backend (brief `logs/briefs/le2-r1-served.md`): a [`BasaltBackend`]
-//! that attaches its session task on every successful start.
+//! The production Basalt backend: a [`BasaltBackend`] that attaches its session task on every
+//! successful start.
 //!
 //! Until now only the tests did this by hand (`tests/basalt_la4_solo.rs` 156-180,
 //! `tests/basalt_la4_wake.rs` 133-156): `start`, then `inbox.try_recv()` for the process's
@@ -20,7 +20,7 @@ use crate::backend::{
 };
 use crate::capabilities::Capabilities;
 use crate::generate::{GenRequest, GenStream, Lease};
-use crate::outcome::EngineResult;
+use crate::outcome::{EngineError, EngineResult};
 
 use super::backend::life::BasaltBackend;
 use super::backend::lines::{Lines, LinesInbox};
@@ -73,13 +73,21 @@ impl ServedBasalt {
     /// case, also when no `Lines` attached - the process can die between READY and here (the
     /// `Exited` the owner published makes `spawn_session` answer `None`) - and then the backend's
     /// own [`Backend::exited`] and [`Backend::health`] report the death; refusing the start the
-    /// second time would hide the exit the router is already armed for.
+    /// second time would hide the exit the router is already armed for. A keeper whose thread
+    /// never spawned answers `Err(EngineError::Start(..))` FIRST, before the wrapped start: with
+    /// no inbox thread every later start would answer `Ok(ready)` with no session, the engine
+    /// would look Ready and every generate would answer `NOT_SENT` - so no engine is forked.
     async fn start_attached(
         &self,
         spec: &LaunchSpec,
         generation: Generation,
         on_spawn: SpawnReport,
     ) -> EngineResult<Ready> {
+        if let Err(e) = &self.keeper.requests {
+            return Err(EngineError::Start(format!(
+                "the Basalt session wiring could not start its inbox thread: {e}"
+            )));
+        }
         let ready = self.backend.start(spec, generation, on_spawn).await?;
         for lines in self.keeper.take().await {
             if self
@@ -223,9 +231,10 @@ type Reply = tokio::sync::oneshot::Sender<Vec<Lines>>;
 /// only the request `Sender` and one named thread owns the inbox; dropping the `ServedBasalt`
 /// drops its sender, the request channel closes and the thread ends.
 struct InboxKeeper {
-    /// The way in to the inbox thread; `None` only when the thread could not spawn, and then
-    /// every [`InboxKeeper::take`] answers the empty `Vec` (a closed request channel).
-    requests: Option<std::sync::mpsc::Sender<Reply>>,
+    /// The way in to the inbox thread; `Err` only when the thread could not spawn, and it carries
+    /// the spawn error text - [`ServedBasalt::start_attached`] refuses the start on it, and every
+    /// [`InboxKeeper::take`] answers the empty `Vec` (a closed request channel).
+    requests: Result<std::sync::mpsc::Sender<Reply>, String>,
 }
 
 impl InboxKeeper {
@@ -246,10 +255,10 @@ impl InboxKeeper {
                 }
             });
         match spawned {
-            Ok(_) => Self {
-                requests: Some(requests),
+            Ok(_) => Self { requests: Ok(requests) },
+            Err(e) => Self {
+                requests: Err(e.to_string()),
             },
-            Err(_) => Self { requests: None },
         }
     }
 
@@ -257,7 +266,7 @@ impl InboxKeeper {
     /// reached its hand-off yet answers empty, and so do a closed request channel and a dropped
     /// answer (the thread died with the inbox).
     async fn take(&self) -> Vec<Lines> {
-        let Some(requests) = &self.requests else {
+        let Ok(requests) = &self.requests else {
             return Vec::new();
         };
         let (reply, answer) = tokio::sync::oneshot::channel();
