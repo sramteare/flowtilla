@@ -1,0 +1,17 @@
+{
+  "name": "076-messages-beta-query",
+  "steps": [
+    {
+      "method": "POST",
+      "path": "/v1/messages?beta=true",
+      "headers": {"content-type": "application/json"},
+      "body": {"model": "basalt", "messages": [{"role": "user", "content": "hi"}]}
+    },
+    {
+      "method": "POST",
+      "path": "/v1/messages?beta=true",
+      "headers": {"content-type": "application/json"},
+      "body": {"model": "basalt", "messages": [{"role": "user", "content": "hi"}], "stream": true}
+    }
+  ]
+}

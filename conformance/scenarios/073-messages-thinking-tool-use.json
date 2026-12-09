@@ -1,0 +1,16 @@
+{
+  "name": "073-messages-thinking-tool-use",
+  "server_args": ["--script", "Thinking about it.</think>\n\n<tool_call>\n<function=get_weather>\n<parameter=city>\nParis\n</parameter>\n</function>\n</tool_call>"],
+  "steps": [
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "headers": {"content-type": "application/json"},
+      "body": {
+        "model": "basalt",
+        "messages": [{"role": "user", "content": "weather?"}],
+        "tools": [{"name": "get_weather", "description": "weather in a city", "input_schema": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}]
+      }
+    }
+  ]
+}

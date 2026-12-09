@@ -1,0 +1,35 @@
+{
+  "name": "067-responses-errors",
+  "steps": [
+    {
+      "method": "POST",
+      "path": "/v1/responses",
+      "headers": {"content-type": "application/json"},
+      "raw_body": "{not json"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/responses",
+      "headers": {"content-type": "application/json"},
+      "body": {"model": "basalt"}
+    },
+    {
+      "method": "POST",
+      "path": "/v1/responses",
+      "headers": {"content-type": "application/json"},
+      "body": {"model": "no-such-model", "input": "hi"}
+    },
+    {
+      "method": "POST",
+      "path": "/v1/responses",
+      "headers": {"content-type": "application/json"},
+      "body": {"model": "basalt", "input": [{"type": "audio"}]}
+    },
+    {
+      "method": "POST",
+      "path": "/v1/responses",
+      "headers": {"content-type": "application/json"},
+      "body": {"model": "", "input": "hi"}
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "_reference": "basalt-live-main @ 0db0a4faa",
+  "steps": [
+    {
+      "body": {
+        "input_tokens": 1301
+      },
+      "headers": {
+        "content-type": "application/json"
+      },
+      "status": 200
+    }
+  ]
+}

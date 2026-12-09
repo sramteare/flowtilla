@@ -1,0 +1,27 @@
+{
+  "name": "064-responses-tool",
+  "server_args": ["--script", "<tool_call>\n<function=get_weather>\n<parameter=city>\nParis\n</parameter>\n</function>\n</tool_call>"],
+  "steps": [
+    {
+      "method": "POST",
+      "path": "/v1/responses",
+      "headers": {"content-type": "application/json"},
+      "body": {
+        "model": "basalt",
+        "input": "weather?",
+        "tools": [{"type": "function", "name": "get_weather", "description": "weather in a city", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/responses",
+      "headers": {"content-type": "application/json"},
+      "body": {
+        "model": "basalt",
+        "input": "weather?",
+        "stream": true,
+        "tools": [{"type": "function", "name": "get_weather", "description": "weather in a city", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}]
+      }
+    }
+  ]
+}

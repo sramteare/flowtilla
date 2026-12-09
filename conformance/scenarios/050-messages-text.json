@@ -1,0 +1,11 @@
+{
+  "name": "050-messages-text",
+  "steps": [
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "headers": {"content-type": "application/json"},
+      "body": {"model": "basalt", "messages": [{"role": "user", "content": "hi"}]}
+    }
+  ]
+}

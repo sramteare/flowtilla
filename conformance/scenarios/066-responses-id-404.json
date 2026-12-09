@@ -1,0 +1,11 @@
+{
+  "name": "066-responses-id-404",
+  "steps": [
+    {
+      "method": "POST",
+      "path": "/v1/responses/resp_abc123",
+      "headers": {"content-type": "application/json"},
+      "body": {}
+    }
+  ]
+}
