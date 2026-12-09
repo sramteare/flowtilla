@@ -197,9 +197,14 @@ pub fn count_tokens_request(
     // kwargs; and a budget the checker would refuse is not a 400 on this route.
     let reasoning = ReasoningSpec {
         effort: effort_of(&translated.ask, defaults),
-        budget_tokens: None,
-        thinking: true,
-        raw: false,
+        // The ask's off is `enable_thinking: false` in the kwargs the count renders
+        // with, so it is the spec's switch: Python's `thinking_on`
+        // (basalt @ 0db0a4faa serve/service.py 1383-1389) reads
+        // `kwargs.get("enable_thinking", True) is not False`. The dialect's
+        // `none_effort` exception (1389) is out of scope: the corpora assume a
+        // template without its own none level.
+        thinking: !translated.ask.off,
+        ..ReasoningSpec::default()
     };
     Ok((translated.messages, tools, reasoning))
 }
@@ -255,8 +260,14 @@ fn thinking_ask(fields: &Map<String, Value>, think_unasked: bool) -> Result<Ask,
 
 /// The thinking ask mapped onto P0a's [`ReasoningSpec`] the way
 /// `openai::request::reasoning_of` maps `enable_thinking: false` and
-/// `reasoning_effort`: an off leaves the effort unset, and the server's default
-/// fills only a request that is on and names no level of its own.
+/// `reasoning_effort`: an off leaves the effort unset and turns the spec's
+/// `thinking` off, and the server's default fills only a request that is on and
+/// names no level of its own. The ask's off is `enable_thinking: false` in the
+/// kwargs `anthropic_to_messages` built, so it is exactly Python's
+/// `thinking_on` (basalt @ 0db0a4faa `serve/service.py` 1383-1389) reading
+/// `kwargs.get("enable_thinking", True) is not False`; the dialect's
+/// `none_effort` exception (1389) is out of scope - the corpora assume a template
+/// without its own none level.
 ///
 /// # Errors
 ///
@@ -268,8 +279,8 @@ fn thinking_spec(ask: &Ask, fields: &Map<String, Value>, defaults: &ChatDefaults
     Ok(ReasoningSpec {
         effort: effort_of(ask, defaults),
         budget_tokens: budget,
-        thinking: true,
-        raw: false,
+        thinking: !ask.off,
+        ..ReasoningSpec::default()
     })
 }
 

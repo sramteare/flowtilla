@@ -12,9 +12,15 @@ Writes crates/flowtilla-api/tests/data/responses/request/translate.json:
     {"cases": [{"name": <str>, "request": {...}, "first_error": <err|null>, "rust_differs": <str|null>,
                 "messages": <[msg]|null>, "tools": <[tool]|null>, "names": {...}|null,
                 "skipped": [...]|null, "text_format": <...|null>, "logprobs": <...|null>,
-                "kwargs": {...}|null, "forced": {"tools":..., "opening":..., "name":..., "chosen":...}|null,
+                "kwargs": {...}|null, "thinking": <bool|null>,
+                "forced": {"tools":..., "opening":..., "name":..., "chosen":...}|null,
                 "check_request": ..., "messages_error": ..., "tools_error": ..., "kwargs_error": ...,
                 "text_format_error": ..., "logprobs_error": ...}, ...]}
+
+`thinking` is Python's `Service.thinking_on` (basalt @ 0db0a4faa `serve/service.py` 1383-1389) applied to
+the kwargs `template_kwargs` built - `kwargs.get("enable_thinking", True) is not False` - and `null` when the
+step refused (no kwargs, no thinking to record; the route refuses such a request too). The dialect's
+`none_effort` exception at 1389 is out of scope: the corpora assume a template without its own none level.
 
 Every field is the Python's output recorded as produced: nothing is filtered, mapped or invented, and a difference the
 Rust cannot match is marked `rust_differs` rather than edited away. Most of those marks are a design choice - the
@@ -456,8 +462,9 @@ def error_of(exc):
 # The reasons a case carries `rust_differs`: each is a difference the Rust cannot match - by design, except the
 # more-samplers gate, a known gap (LC5) - recorded as it is and marked rather than edited away. One test in
 # tests/responses_ld3_request.rs pins the full list of marked cases.
+# The IR-6 mark ("thinking off") is gone: LD-IR6 records `thinking` per case and the Responses mapper
+# sets `ReasoningSpec.thinking` from it, so an effort that means off now compares normally.
 DIFFERS_IR3 = "IR-3 reasoning_content not carried"
-DIFFERS_IR6 = "IR-6 thinking off (filed by the integrator)"
 DIFFERS_PART = "deliberate refusal: the engine has no file or video part"
 DIFFERS_SAMPLERS = "more-samplers gate (known gap, LC5 config)"
 
@@ -584,9 +591,6 @@ def marks_for(name, req, case):
         reasons.append(DIFFERS_PART)
     if any(isinstance(m, dict) and "reasoning_content" in m for m in case["messages"] or []):
         reasons.append(DIFFERS_IR3)
-    kwargs = case["kwargs"]
-    if isinstance(kwargs, dict) and kwargs.get("enable_thinking") is False:
-        reasons.append(DIFFERS_IR6)
     if len(reasons) > 1:
         raise AssertionError(f"{name}: needs more than one rust_differs mark {reasons}; the field is one string")
     return reasons[0] if reasons else None
@@ -648,6 +652,12 @@ def run_case(name, req):
     ok, kwargs = call(ra.template_kwargs, req)
     case["kwargs"] = kwargs if ok else None
     case["kwargs_error"] = None if ok else kwargs
+    # `thinking`: Python's `Service.thinking_on` (basalt @ 0db0a4faa `serve/service.py` 1383-1389)
+    # applied to the kwargs `template_kwargs` built - `kwargs.get("enable_thinking", True) is not
+    # False`. The `dialect.none_effort` exception at 1389 is out of scope: the corpora assume a
+    # template without its own none level. A request the step refused has no kwargs, so no thinking
+    # to record; the route refuses it too, before any reasoning is compared.
+    case["thinking"] = None if not ok else kwargs.get("enable_thinking", True) is not False
 
     ok, text_fmt = call(ra.text_format, req)
     case["text_format"] = text_fmt if ok else None

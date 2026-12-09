@@ -18,7 +18,11 @@ runs the checks, so `crates/flowtilla-api/tests/anthropic_ld1_request.rs` can co
 translation against the exact text of the first failing check and against the request the checks
 let through:
 
-    on / off    `anthropic_to_messages(req, True)` / `(req, False)`: the messages, the tools, the kwargs
+    on / off    `anthropic_to_messages(req, True)` / `(req, False)`: the messages, the tools, the kwargs,
+                and `thinking`: Python's `Service.thinking_on` (`serve/service.py` 1383-1389) applied
+                to the kwargs - `kwargs.get("enable_thinking", True) is not False`; the dialect's
+                `none_effort` exception is out of scope, the corpora assume a template without its
+                own none level
     choice      `tool_choice_of(req["tool_choice"])`: the kind and the name
     forced      `forced_call(req["tool_choice"], tools, None)`: the tools offered and the forced opening
     max_tokens  `_checked_max_tokens(req, "max_tokens")`
@@ -235,13 +239,19 @@ def budget_step(req):
 
 
 def translate(req, think_unasked: bool):
-    """`anthropic_to_messages` as the fixture records it, with the `_call_id`s read before the pop."""
+    """`anthropic_to_messages` as the fixture records it, with the `_call_id`s read before the pop.
+
+    `thinking` is Python's `Service.thinking_on` (basalt @ 0db0a4faa `serve/service.py` 1383-1389)
+    applied to the kwargs `anthropic_to_messages` built: `kwargs.get("enable_thinking", True) is
+    not False`. The `dialect.none_effort` exception at 1389 is out of scope: the corpora assume a
+    template without its own none level, so an off ask is off, full stop."""
     CURRENT.clear()
     try:
         messages, tools, kwargs = anthropic_to_messages(req, think_unasked)
     except ValueError as exc:
         return {"error": str(exc)}
-    return {"messages": norm_messages(messages), "tools": norm_tools(tools), "kwargs": norm_kwargs(kwargs)}
+    return {"messages": norm_messages(messages), "tools": norm_tools(tools), "kwargs": norm_kwargs(kwargs),
+            "thinking": kwargs.get("enable_thinking", True) is not False}
 
 
 def record(name: str, req: dict, grammar: bool = True, default_effort: str | None = None,
