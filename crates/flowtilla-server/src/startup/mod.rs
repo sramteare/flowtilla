@@ -34,6 +34,10 @@ use flowtilla_config::cli::{Cli, ModelSettings};
 use crate::routes::ServerConfig;
 use crate::security;
 
+/// The refusal of a negative `--outside-mib` (see [`reject_negative_outside_mib`]).
+const OUTSIDE_MIB_REFUSAL: &str =
+    "--outside-mib must be >= 0; Python's negative 'every outside process counts' form is not supported yet";
+
 /// The [`ServerConfig`] the server starts with (the order of
 /// `serve/server.py:637-668 @ basalt 0db0a4faa`): the empty-key word check,
 /// the payload cap, the key (option or file), the CORS origins, the session
@@ -41,10 +45,12 @@ use crate::security;
 ///
 /// # Errors
 ///
-/// One of the Python's start-up refusals, as its text names it.
+/// One of the Python's start-up refusals, as its text names it, or the
+/// negative `--outside-mib` guard's own text.
 pub fn server_config(cli: &Cli, settings: &ModelSettings) -> Result<ServerConfig, String> {
     // `serve/server.py:637-668 @ basalt 0db0a4faa`, in the Python's order.
     reject_empty_api_key_word(&cli.words)?;
+    reject_negative_outside_mib(settings)?;
     let max_payload = max_payload_bytes(settings)?;
     let raw_key = key_from_cli(cli)?;
     let api_key = security::api_key_of(&raw_key).map_err(|e| format!("{e}: give a key, or leave --api-key out"))?;
@@ -70,7 +76,11 @@ pub fn server_config(cli: &Cli, settings: &ModelSettings) -> Result<ServerConfig
 /// @ basalt 0db0a4faa`) and wires them into the router's books beside
 /// `outside_mib` (`serve/server.py:686-687 @ basalt 0db0a4faa`) - the config
 /// file's `"server"` section included, not the command line alone. The rest
-/// keep the `Config` defaults this far.
+/// keep the `Config` defaults this far. A negative `outside_mib` never gets
+/// this far on the server's path: [`server_config`] refuses it at start-up
+/// ([`reject_negative_outside_mib`]), so the `u64` conversion below stands
+/// for the width check alone, never a silent clamp of the Python's negative
+/// form to the off value 0.
 #[must_use]
 pub fn router_config(settings: &ModelSettings) -> flowtilla_router::api::Config {
     flowtilla_router::api::Config {
@@ -91,6 +101,23 @@ fn reject_empty_api_key_word(words: &[String]) -> Result<(), String> {
         if w == "--api-key=" || (w == "--api-key" && next.trim().is_empty()) {
             return Err("--api-key is empty (give a key, or leave it out)".to_owned());
         }
+    }
+    Ok(())
+}
+
+/// A negative `--outside-mib` (command line or the config file's `"server"`
+/// section - both land in the merged settings' `outside_mib`) is a refused
+/// start, not a clamp: the Python reads a negative value as the outside-
+/// process detection staying ON with every outside process counting
+/// (`serve/router.py:451-454 @ basalt 0db0a4faa`), while the router's
+/// `Config.outside_mib` is a `u64` whose 0 switches the reading off
+/// (`flowtilla-router` `core/state.rs`'s `Config`, `choice.rs:203-204`), so
+/// clamping a negative value there would turn the detection OFF - the
+/// Python's opposite. This build does not carry the negative form through to
+/// the router, so the start refuses with [`OUTSIDE_MIB_REFUSAL`].
+fn reject_negative_outside_mib(settings: &ModelSettings) -> Result<(), String> {
+    if settings.args.outside_mib < 0 {
+        return Err(OUTSIDE_MIB_REFUSAL.to_owned());
     }
     Ok(())
 }
@@ -365,5 +392,29 @@ mod tests {
             router.outside_mib, 7,
             "the command line's --outside-mib wins over the file's"
         );
+    }
+
+    // A negative `--outside-mib` is a refused start, on the command line and
+    // from the `"server"` section alike: clamping it to the router `Config`'s
+    // 0 would turn the outside-process detection OFF, while the Python's
+    // negative value keeps it ON with every outside process counting
+    // (`serve/router.py:451-454 @ basalt 0db0a4faa`) - the opposite.
+    #[test]
+    fn negative_outside_mib_is_refused() {
+        let want = concat!(
+            "--outside-mib must be >= 0; Python's negative ",
+            "'every outside process counts' form is not supported yet"
+        );
+        assert_eq!(refused(&["--outside-mib", "-1"]), want);
+        let given = serde_json::json!({
+            "version": 2,
+            "models": [{"model": "m.basalt"}],
+            "server": {"outside-mib": -1}
+        });
+        let (cli, settings) = file_settings(&[], &given, "lc5-negative_outside_mib_file.json");
+        match server_config(&cli, &settings) {
+            Err(err) => assert_eq!(err, want, "\"server\": {{\"outside-mib\": -1}}"),
+            Ok(_) => panic!("\"server\": {{\"outside-mib\": -1}} must be refused"),
+        }
     }
 }

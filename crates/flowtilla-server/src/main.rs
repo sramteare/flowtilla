@@ -596,37 +596,45 @@ enum EagerRow {
     Keep,
     /// The start-up load got the model up: serve on.
     Served,
-    /// The start-up load's row reads `failed`: report it.
+    /// The start-up load ended with the model down - its row reads `failed`,
+    /// or it fell back to `unloaded` without ever getting the model up:
+    /// report it.
     Failed,
 }
 
 /// The outcome of the eager start-up load as one reading of the model's
-/// status row, given whether a `loading` row has been seen before.
+/// status row, given whether a `loading` row and whether a row that says the
+/// model stands up - `loaded`, `parked`, `asleep` - has been seen before.
 ///
 /// The `boot_error` the Python's main loop reads
 /// (`serve/server.py:866-869 @ basalt 0db0a4faa`) belongs to the start-up
 /// load alone, so only what the row says before the preload has ended counts:
 /// - `failed` is the start-up load's own failure;
-/// - `loaded`, `parked` and `asleep` say the model stands up: served;
+/// - `loaded`, `parked` and `asleep` say the model stands up: served - and
+///   `parked` and `asleep` imply the `loaded` a poll may have missed between
+///   its beats: the core reads a replica `parked` or `asleep` only from the
+///   resident state, the held RAM behind those rows being the weights a
+///   finished load put up (`views.rs` model row: `Parked`/`Asleep` only of a
+///   `Parked`/`Asleep`/`Sleeping` replica);
 /// - `loading` keeps the poll going and records that the load has begun;
 /// - `unloaded` before any `loading` is the queued preload that has not
 ///   started, so it keeps the poll going;
-/// - `unloaded` after a `loading` is a load that ended without the row ever
-///   reading `failed`, its model since unloaded: the start-up is served, and
-///   a `failed` row behind a client-triggered load hours later is no boot
-///   error.
-fn eager_outcome(saw_loading: bool, value: ModelValue) -> EagerRow {
+/// - `unloaded` after a `loading` without a standing row seen is a start-up
+///   load that fell back without ever getting the model up: the boot
+///   failure the Python's main loop answers with its `boot_error`;
+/// - `unloaded` after a standing row seen is a model that stood up and has
+///   since been unloaded: the start-up is served, and a `failed` row behind
+///   a client-triggered load hours later is no boot error.
+fn eager_outcome(saw_loading: bool, saw_loaded: bool, value: ModelValue) -> EagerRow {
     match value {
         ModelValue::Failed => EagerRow::Failed,
         ModelValue::Loaded | ModelValue::Parked | ModelValue::Asleep => EagerRow::Served,
         ModelValue::Loading => EagerRow::Keep,
-        ModelValue::Unloaded => {
-            if saw_loading {
-                EagerRow::Served
-            } else {
-                EagerRow::Keep
-            }
-        }
+        ModelValue::Unloaded => match (saw_loading, saw_loaded) {
+            (false, _) => EagerRow::Keep,
+            (true, true) => EagerRow::Served,
+            (true, false) => EagerRow::Failed,
+        },
     }
 }
 
@@ -642,10 +650,12 @@ fn eager_outcome(saw_loading: bool, value: ModelValue) -> EagerRow {
 /// on [`EAGER_ROW_POLL`], the Python loop's beat, and one reading is decided
 /// by [`eager_outcome`] over the row sequence: the poll stops on the first row
 /// that ends the start-up load, so a row that says the model stands up -
-/// `loaded`, `parked`, `asleep`, or an `unloaded` after a `loading` - is the
-/// success and drops the sender, and the server serves on; only a `failed` row
-/// is reported. A read that cannot reach the actor ends the task in silence -
-/// by then the stop is running its own course anyway.
+/// `loaded`, `parked`, `asleep`, or an `unloaded` behind a standing row
+/// already seen - is the success that drops the sender and lets the server
+/// serve on, while an `unloaded` after a `loading` that never saw the model
+/// stand up joins the `failed` row as the boot error. A read that cannot reach
+/// the actor ends the task in silence - by then the stop is running its own
+/// course anyway.
 fn spawn_eager_load(
     handle: &RouterHandle,
     model: ModelId,
@@ -671,8 +681,13 @@ fn spawn_eager_load(
         // the Python's poll of `first.boot_error`
         // (`serve/server.py:870-876 @ basalt 0db0a4faa`). A `loading` row is
         // remembered, because it is what tells an `unloaded` row after the
-        // load from the `unloaded` row of a preload that has not started.
+        // load from the `unloaded` row of a preload that has not started,
+        // and a standing row is remembered as the `loaded` the poll may
+        // have missed between its beats: the core reads `parked` and
+        // `asleep` only of a replica that stood up, so any of those three
+        // rows says the load got the model up.
         let mut saw_loading = false;
+        let mut saw_loaded = false;
         loop {
             tokio::time::sleep(EAGER_ROW_POLL).await;
             let rows = match handle.views(Views::Metrics) {
@@ -690,10 +705,12 @@ fn spawn_eager_load(
             let Some(row) = rows.iter().find(|row| row.name == name) else {
                 continue;
             };
-            if row.value == ModelValue::Loading {
-                saw_loading = true;
+            match row.value {
+                ModelValue::Loading => saw_loading = true,
+                ModelValue::Loaded | ModelValue::Parked | ModelValue::Asleep => saw_loaded = true,
+                ModelValue::Failed | ModelValue::Unloaded => {}
             }
-            match eager_outcome(saw_loading, row.value) {
+            match eager_outcome(saw_loading, saw_loaded, row.value) {
                 EagerRow::Keep => {}
                 EagerRow::Served => return,
                 EagerRow::Failed => {
@@ -930,83 +947,103 @@ mod tests {
     }
 
     /// The start-up load's outcome read off the row sequence (`F3`'s row on
-    /// [`EAGER_ROW_POLL`]): only a `failed` row is the boot error, and any
-    /// row that says the model stands up - `loaded`, `parked`, `asleep`, or
-    /// an `unloaded` after a `loading` - ends the poll as served. A `loading`
-    /// row, and an `unloaded` before any `loading`, keep the poll going: the
-    /// queued preload has not ended.
+    /// [`EAGER_ROW_POLL`]): a `failed` row, and an `unloaded` after a
+    /// `loading` that never saw the model stand up, are the boot error, and
+    /// any row that says the model stands up - `loaded`, `parked`, `asleep`,
+    /// or an `unloaded` behind a standing row already seen - ends the poll as
+    /// served. A `loading` row, and an `unloaded` before any `loading`, keep
+    /// the poll going: the queued preload has not ended.
     #[test]
     fn the_eager_row_sequence_decides_the_start_up_outcome() {
         const NO_LOADING_YET: bool = false;
         const AFTER_A_LOADING: bool = true;
-        let table: [(&str, bool, ModelValue, EagerRow); 10] = [
+        const NO_STANDING_ROW_YET: bool = false;
+        const STANDING_ROW_SEEN: bool = true;
+        let table: [(&str, bool, bool, ModelValue, EagerRow); 11] = [
             (
                 "failed, no loading yet",
                 NO_LOADING_YET,
+                NO_STANDING_ROW_YET,
                 ModelValue::Failed,
                 EagerRow::Failed,
             ),
             (
                 "failed after a loading",
                 AFTER_A_LOADING,
+                NO_STANDING_ROW_YET,
                 ModelValue::Failed,
                 EagerRow::Failed,
             ),
             (
                 "loaded, no loading yet",
                 NO_LOADING_YET,
+                NO_STANDING_ROW_YET,
                 ModelValue::Loaded,
                 EagerRow::Served,
             ),
             (
                 "loaded after a loading",
                 AFTER_A_LOADING,
+                NO_STANDING_ROW_YET,
                 ModelValue::Loaded,
                 EagerRow::Served,
             ),
             (
                 "parked after a loading",
                 AFTER_A_LOADING,
+                NO_STANDING_ROW_YET,
                 ModelValue::Parked,
                 EagerRow::Served,
             ),
             (
                 "asleep after a loading",
                 AFTER_A_LOADING,
+                NO_STANDING_ROW_YET,
                 ModelValue::Asleep,
                 EagerRow::Served,
             ),
             (
                 "unloaded after a loading",
                 AFTER_A_LOADING,
+                NO_STANDING_ROW_YET,
+                ModelValue::Unloaded,
+                EagerRow::Failed,
+            ),
+            (
+                "unloaded after a loading, a standing row seen",
+                AFTER_A_LOADING,
+                STANDING_ROW_SEEN,
                 ModelValue::Unloaded,
                 EagerRow::Served,
             ),
             (
                 "loading, no loading yet",
                 NO_LOADING_YET,
+                NO_STANDING_ROW_YET,
                 ModelValue::Loading,
                 EagerRow::Keep,
             ),
             (
                 "loading after a loading",
                 AFTER_A_LOADING,
+                NO_STANDING_ROW_YET,
                 ModelValue::Loading,
                 EagerRow::Keep,
             ),
             (
                 "unloaded, no loading yet",
                 NO_LOADING_YET,
+                NO_STANDING_ROW_YET,
                 ModelValue::Unloaded,
                 EagerRow::Keep,
             ),
         ];
         let mut failures: Vec<String> = Vec::new();
-        for (case, saw_loading, value, want) in table {
-            let got = eager_outcome(saw_loading, value);
+        for (case, saw_loading, saw_loaded, value, want) in table {
+            let got = eager_outcome(saw_loading, saw_loaded, value);
             if got != want {
                 failures.push(format!(
-                    "{case}: eager_outcome({saw_loading}, {}) gave {got:?}, want {want:?}",
+                    "{case}: eager_outcome({saw_loading}, {saw_loaded}, {}) gave {got:?}, want {want:?}",
                     value.as_str()
                 ));
             }
