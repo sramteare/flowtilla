@@ -474,22 +474,17 @@ async fn finish(boot: &mut Boot, fake: Fake) {
     );
     drop(probe);
     let deadline = tokio::time::Instant::now() + SOCAT_GRACE;
-    loop {
+    let left = loop {
         let left = socats_forwarding(fake_port);
-        assert!(
-            left.is_empty(),
-            "socat processes {left:?} still forward to the fake's port {fake_port}"
-        );
-        if left.is_empty() {
-            break;
+        if left.is_empty() || tokio::time::Instant::now() >= deadline {
+            break left;
         }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "socat processes survive the {} s stop grace: {left:?}",
-            SOCAT_GRACE.as_secs()
-        );
         tokio::time::sleep(Duration::from_millis(200)).await;
-    }
+    };
+    assert!(
+        left.is_empty(),
+        "socat processes {left:?} still forward to the fake's port {fake_port}"
+    );
 }
 
 /// The streamed chat POST, read up to `stop_at` (the first `data:` of the
@@ -698,22 +693,18 @@ async fn unload_ends_the_child_and_stop_is_clean() {
     assert!(text.contains("unloaded"), "the /v1/unload answer: {text}");
     let pid = boot.child.id();
     let deadline = tokio::time::Instant::now() + LOAD_WAIT;
-    loop {
+    let kids = loop {
         let kids: Vec<u32> = children_of(pid).into_iter().filter(|kid| is_socat(*kid)).collect();
-        assert!(
-            kids.is_empty(),
-            "the flowtilla child {pid} still has socat children {kids:?} after /v1/unload: {}",
-            boot.tails()
-        );
-        if kids.is_empty() {
-            break;
+        if kids.is_empty() || tokio::time::Instant::now() >= deadline {
+            break kids;
         }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "socat children {kids:?} outlived /v1/unload"
-        );
         tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    };
+    assert!(
+        kids.is_empty(),
+        "the flowtilla child {pid} still has socat children {kids:?} after /v1/unload: {}",
+        boot.tails()
+    );
     let status = stop_and_wait(&mut boot).await;
     assert!(
         status.success(),
