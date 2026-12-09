@@ -16,7 +16,7 @@
 //! | `reasoning` text | a `thinking` block, opened when the kind switches, and a `thinking_delta` |
 //! | `content` text | a `text` block, opened when the kind switches, and a `text_delta` |
 //! | an empty text | nothing at all (`serve/api/anthropic.py` 67-68) |
-//! | a `ToolCallDelta` that brings a name | a `tool_start`: a `tool_use` block opened with its id and name |
+//! | a fragment whose id no opened call answers, that brings a name | a `tool_start`: a `tool_use` block opened with its id and name |
 //! | its `arguments`, when not empty | a `tool_args` piece: an `input_json_delta` |
 //! | a later fragment of the same call, by its id or by carrying none | a `tool_args` piece |
 //!
@@ -27,14 +27,16 @@
 //! The call is not the index: the engine numbers a chunk that carries no index 0
 //! (`crates/flowtilla-engine/src/openai_child/stream.rs` `as_u32`), so with an
 //! upstream that sends none every call lands at index 0 and only the fragments' own
-//! fields tell them apart. A fragment that brings a name is a call's first fragment
-//! and opens a call of its own; one that brings no name continues a call - the one
-//! of its id, wherever its index says, else the last opened at its index, which is
-//! what basalt keys on too (`serve/api/anthropic.py` 66-67 and 72). An id no call
-//! carries yet adopts the call still waiting for one at its index whose block is
-//! open - the engine sends a call's name and its first piece before its id - and
-//! that call's block keeps the id it was opened with, a frame already on the wire
-//! not being something to rewrite.
+//! fields tell them apart. A fragment whose id matches a call already opened
+//! continues that call, name and all - an upstream may repeat `function.name` on
+//! every chunk of one call, and the name would then split it into a block per
+//! chunk. A fragment no such call answers is a new one when it brings a name, and a
+//! nameless one continues the last call opened at its index; an id no call carries
+//! yet adopts the call still waiting for one at its index whose block is open - the
+//! engine sends a call's name and its first piece before its id - and that call's
+//! block keeps the id it was opened with, a frame already on the wire not being
+//! something to rewrite. Basalt keys on the id too
+//! (`serve/api/anthropic.py` 66-67 and 72).
 //!
 //! A call the engine gave no id gets a minted one on the wire ([`minted_id`]):
 //! Python always writes the call's real id there (`serve/api/anthropic.py` 79) and
@@ -219,24 +221,30 @@ impl EventWriter {
             });
         }
         for tool in &delta.tool_calls {
-            // A fragment that brings a name is a call's first fragment, so it opens
-            // a call of its own: the engine's `ToolCallDelta` sets the id and the
-            // name on the first fragment only
-            // (`crates/flowtilla-engine/src/generate.rs` 168-177), and a chunk that
-            // carries no index is numbered 0
+            // A fragment whose id matches a call already opened continues that call,
+            // whether or not it carries a name: an upstream may repeat
+            // `function.name` on every chunk of one call - the child adapter passes
+            // it through (`crates/flowtilla-engine/src/openai_child/stream.rs`
+            // 391-407) - and the name would then split one call into a block per
+            // chunk. What the name says is that a fragment with no call to continue
+            // is a new one, the engine setting the id and the name on a call's first
+            // fragment only (`crates/flowtilla-engine/src/generate.rs` 168-177): an
+            // unknown id behind a name opens a call, and so does no id behind a name.
+            // A nameless fragment with an unknown id instead adopts the call still
+            // waiting for one at its index, and a nameless fragment with no id
+            // continues the last call opened at its index - a chunk that carries no
+            // index is numbered 0
             // (`crates/flowtilla-engine/src/openai_child/stream.rs` `as_u32`), so
-            // with an upstream that sends none every call lands at index 0. One that
-            // brings no name continues a call: the one of its id, wherever its index
-            // says; one with no id, the last call opened at its index. An id no call
-            // carries yet adopts the call still waiting for one at its index, and
-            // neither found, the fragment opens a call of its own.
-            let found = match (&tool.id, &tool.name) {
-                (_, Some(_)) => None,
-                (Some(id), None) => match self.streamed.iter().position(|call| call.id.as_ref() == Some(id)) {
+            // with an upstream that sends none every call lands at index 0 and the id
+            // is what tells the calls apart.
+            let found = match &tool.id {
+                Some(id) => match self.streamed.iter().position(|call| call.id.as_ref() == Some(id)) {
                     Some(at) => Some(at),
-                    None => self.adopting(tool.index, id),
+                    None if tool.name.is_none() => self.adopting(tool.index, id),
+                    None => None,
                 },
-                (None, None) => self.streamed.iter().rposition(|call| call.index == tool.index),
+                None if tool.name.is_none() => self.streamed.iter().rposition(|call| call.index == tool.index),
+                None => None,
             };
             let at = if let Some(at) = found {
                 at

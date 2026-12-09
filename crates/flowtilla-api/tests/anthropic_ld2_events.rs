@@ -931,13 +931,15 @@ fn a_cut_call_among_whole_ones_is_not_whole() {
     }
 }
 
-/// A fragment that brings a name is a call's first fragment, so it opens a call of
-/// its own even at an index another call is already open at: the OpenAI-compatible
+/// A fragment that brings a name and an id no call carries yet opens a call of its
+/// own, even at an index another call is already open at: the OpenAI-compatible
 /// child engine maps a chunk that carries no `index` to 0
 /// (`crates/flowtilla-engine/src/openai_child/stream.rs` `as_u32`), so with an
 /// upstream that sends none every call lands at index 0 and only the name tells the
 /// calls apart (`crates/flowtilla-engine/src/generate.rs`'s [`ToolCallDelta`]: the
-/// id and the name are "set on the call's first fragment").
+/// id and the name are "set on the call's first fragment"). A fragment whose id an
+/// opened call answers continues that call instead, name and all -
+/// `a_known_id_continues_its_call_whether_or_not_it_carries_a_name`.
 #[test]
 fn a_fragment_that_brings_a_name_is_a_new_call() {
     let mut writer = EventWriter::new(MID.to_owned(), "stub-model".to_owned(), Some(1));
@@ -1051,6 +1053,59 @@ fn a_call_the_engine_gave_no_id_gets_a_minted_one() {
             "the collected block carries the id the stream wrote it"
         );
     }
+}
+
+/// An upstream that repeats `function.name` on every chunk of one call - the child
+/// adapter passes it through (`crates/flowtilla-engine/src/openai_child/stream.rs`
+/// 391-407) - so the id, not the name, is what says a fragment continues a call:
+/// three chunks of one call, each carrying the name, are one block, three pieces at
+/// that block, and one gathering.
+#[test]
+fn a_known_id_continues_its_call_whether_or_not_it_carries_a_name() {
+    let mut writer = EventWriter::new(MID.to_owned(), "stub-model".to_owned(), Some(1));
+    let mut frames = writer.opening();
+    for arguments in ["{\"city\":", "\"Pa", "ris\"}"] {
+        frames.extend(writer.delta(&Delta {
+            tool_calls: vec![ToolCallDelta {
+                index: 0,
+                id: Some("toolu_1".to_owned()),
+                name: Some("get_weather".to_owned()),
+                arguments: arguments.to_owned(),
+            }],
+            ..Delta::default()
+        }));
+    }
+    let calls = writer.calls();
+    let arguments: Vec<&str> = calls.iter().map(String::as_str).collect();
+    frames.extend(writer.finish(&end_with(FinishReason::Stop, &arguments)));
+    let blocks: Vec<Value> = frames
+        .iter()
+        .filter(|f| f.event == "content_block_start")
+        .map(|f| parse(&f.data, "content_block_start")["content_block"].clone())
+        .collect();
+    assert_eq!(blocks.len(), 1, "one call, one block: {frames:?}");
+    let pieces: Vec<(Value, Value)> = frames
+        .iter()
+        .filter(|f| f.event == "content_block_delta")
+        .map(|f| {
+            let event = parse(&f.data, "content_block_delta");
+            (event["index"].clone(), event["delta"]["partial_json"].clone())
+        })
+        .collect();
+    assert_eq!(
+        pieces,
+        vec![
+            (json!(0), json!("{\"city\":")),
+            (json!(0), json!("\"Pa")),
+            (json!(0), json!("ris\"}")),
+        ],
+        "three pieces, all at the one block: {frames:?}"
+    );
+    assert_eq!(
+        calls,
+        vec!["{\"city\":\"Paris\"}"],
+        "one call gathered all three of its pieces"
+    );
 }
 
 /// One frame from a JSON value, for the frames no writer produces.
