@@ -668,6 +668,7 @@ async fn a_timed_out_sleep_wakes_the_engine_again_and_says_so() {
             | EngineError::WakeBlocked { .. }
             | EngineError::Unsupported(_)
             | EngineError::Busy
+            | EngineError::Asleep
             | EngineError::TimedOut { .. } => {
                 panic!("a timed-out sleep is Failed/sleep naming its recovery, got {err:?}")
             }
