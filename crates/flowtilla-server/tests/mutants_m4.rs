@@ -33,10 +33,15 @@ use tower::ServiceExt;
 
 // ---------------------------------------------------------------- fallback ----
 
-/// `routes/mod.rs:231:21: replace == with != in fallback`. A `GET` on a
-/// `POST_ONLY_PATHS` route the app does not mount is the `405` with
-/// `Allow: POST`; a `POST` on one of them (not under `/v1/`) is the bare
-/// `404 not found`. `!=` answers both the other way around.
+/// `routes/mod.rs:245:21: replace == with != in fallback`. Only the GET half
+/// kills the mutant. Under `!=` the GET on `/v1/completions` is taken by the
+/// flipped POST arm - `req.method() != Method::POST` is true for a GET - and is
+/// answered as an unmounted POST instead of the 405, so the GET assertions fail.
+/// The POST half does NOT kill it: under `!=` a POST skips the flipped arm and
+/// still falls through to the final bare 404, so `POST /not-a-route` - a path no
+/// Python list knows and not under `/v1/`, answering the 404 Python gives an
+/// unknown POST (unlike `/api/extra/tokencount`, which Python serves) - only pins
+/// that bare 404. Both halves keep the current answer when `==` stands.
 #[tokio::test]
 async fn a_get_on_an_unmounted_post_only_path_answers_405_and_a_post_404() {
     let server = TestServer::start(&["A"], vec![fake_backend("A")])
@@ -53,8 +58,8 @@ async fn a_get_on_an_unmounted_post_only_path_answers_405_and_a_post_404() {
         body["error"]["message"], "/v1/completions answers a POST, not a GET",
         "{body}"
     );
-    let (status, body) = server.post_json("/detokenize", b"{}".to_vec(), &[]).await;
-    assert_eq!(status, 404, "POST /detokenize: {body}");
+    let (status, body) = server.post_json("/not-a-route", b"{}".to_vec(), &[]).await;
+    assert_eq!(status, 404, "POST /not-a-route: {body}");
     assert_eq!(body, json!({"error": {"message": "not found"}}), "{body}");
 }
 

@@ -669,6 +669,16 @@ glob = "crates/flowtilla-server/src/routes/turn.rs"
 owner = "LC2"
 why = "LC2: completions, tokenize/apply-template, props/status/metrics, the 501 list and the shared turn machinery"
 
+[[own]]
+glob = "crates/flowtilla-server/src/model_text.rs"
+owner = "LC2"
+why = "LC2: the per-model tokenizer/template port (/tokenize, /detokenize, /apply-template); LC5 fills it"
+
+[[own]]
+glob = "crates/flowtilla-server/src/facts.rs"
+owner = "LC2"
+why = "LC2: one model's engine facts for /props and /v1/status; LC5 fills them"
+
 # --- Phase 3 lane D: Anthropic messages and Responses (plan §6) ----------------
 
 [[own]]
