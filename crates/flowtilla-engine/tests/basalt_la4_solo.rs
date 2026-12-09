@@ -308,12 +308,13 @@ async fn a_second_solo_request_waits_for_the_control_lines() {
     engine.unload().await;
 }
 
-/// A solo cancel after the third delta (`la4-r3b` concern 2, batched and solo): the
-/// `Input::Cancel` reaches the running `SoloCore`, which runs its `finally` STOP-and-drain at
-/// once (P2073 polls the cancel, P2133-2139 the STOP): the fake sees the STOP, breaks its
-/// token loop and ends `DONE 3 2 5.0 60.0 cancel ...` (`fake_batch.py:234-247`), and the
-/// drained `DONE` ends the stream - no `Delta` after the cancel, because the core's
-/// `cancel_seen` swallows every `T` still to come (P2081-2082).
+/// A solo cancel after the third delta (`la4-r3b` concern 2): the `Input::Cancel` reaches the
+/// running `SoloCore`, whose `finally` STOP-and-drain runs at once (the cancel is polled between
+/// tokens, P2073; the STOP is written in the `finally`, P2133-2139). The fake sees the STOP, breaks
+/// its token loop and ends `DONE <out> 2 5.0 <out*20.0> cancel ...` (`fake_batch.py:234-247`), and
+/// `cancel_seen` swallows every later `T` - no `Delta` (P2081-2082). `<out>` is not a fixed token:
+/// it is at least the three deltas the client read (>= 3) and fewer than the whole ten-token reply
+/// (`ok, done.` + end id, `fake_batch.py:82`), which only a never-STOPped run ends `DONE 10 ... stop`.
 #[tokio::test]
 async fn a_cancelled_solo_request_ends_on_the_stops_done() {
     let engine = SoloEngine::fake("cancel").await;
@@ -343,9 +344,11 @@ async fn a_cancelled_solo_request_ends_on_the_stops_done() {
         FinishReason::Cancel,
         "the DONE after the STOP says cancel (fake_batch.py:241)"
     );
-    assert_eq!(
-        usage.completion_tokens, 3,
-        "the STOP broke the fake's loop at its third token: DONE 3 2 5.0 60.0 cancel"
+    assert!(
+        (3u32..10).contains(&usage.completion_tokens),
+        "the STOP ends the fake between the deltas the client read and its whole reply: at least the \
+         three read (>= 3), fewer than the ten-token reply `ok, done.` + end id (`fake_batch.py:82`), \
+         which only a never-STOPped run ends `DONE 10 ... stop`; no fixed token (cancel polled between tokens P2073, STOP in finally P2133-2139)"
     );
     assert_eq!(deltas_after, 0, "no Delta after the cancel (P2081-2082)");
     engine.unload().await;
