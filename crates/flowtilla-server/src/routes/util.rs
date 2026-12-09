@@ -17,7 +17,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use flowtilla_api::affinity::{pool_prefix, session_digest, session_key};
 use flowtilla_api::openai::request::{completions_request, template_request, truthy, unknown_model_body, ChatDefaults};
-use flowtilla_api::openai::response::{openai_finish, Collected};
+use flowtilla_api::openai::response::openai_finish;
 use flowtilla_engine::generate::{Delta, FinishReason, Usage};
 use flowtilla_router::api::{ModelId, TurnId};
 use serde_json::{json, Map, Value};
@@ -368,51 +368,148 @@ impl Format for CompletionsFormat {
         format!("cmpl-{:024x}", turn.0)
     }
 
+    /// One writer per answer, holding this format's echo rule as the answer's
+    /// own copy: the head is spent once per answer, and two answers running at
+    /// once never share one.
+    fn writer(&self, meta: Meta) -> Box<dyn super::turn::AnswerWriter> {
+        Box::new(CompletionsAnswer {
+            echo: CompletionsFormat {
+                prompt: self.prompt.clone(),
+                suffix: self.suffix.clone(),
+                echo: self.echo,
+                head_sent: AtomicBool::new(self.head_sent.load(Ordering::Relaxed)),
+            },
+            meta,
+            reasoning: String::new(),
+            content: String::new(),
+            end: super::turn::End {
+                finish_reason: FinishReason::Stop,
+                usage: Usage::default(),
+                timings: None,
+            },
+        })
+    }
+
+    /// The error body [`err_body`] writes for the chat route too: the raw
+    /// family answers a refusal with the same `OpenAI` shape, and a refusal's
+    /// status is the answer's own - the body carries no field for it.
+    fn error_body(&self, _status: StatusCode, kind: &str, message: &str) -> String {
+        err_body(kind, message)
+    }
+}
+
+/// One `OpenAI` raw answer's writer: the `text_completion.chunk` frames of a
+/// stream (`serve/handler.py:1455-1474`) and the `text_completion` body of a
+/// collect (1450-1455), with the state a single answer keeps - the thinking and
+/// the answer it decoded, and the engine's word on how it ended.
+///
+/// Its frames are complete: each carries its `data: ` prefix and its blank
+/// line, and both the finish and a failure end with `[DONE]`
+/// (`serve/handler.py` 1074). The driver writes what it is handed and adds
+/// nothing, so a format of another API ends its stream however it likes.
+struct CompletionsAnswer {
+    /// The format's echo rule, this answer's own copy: the prompt and the
+    /// suffix, and the head the first frame that carries it spends
+    /// (`serve/handler.py:1463-1467`).
+    echo: CompletionsFormat,
+    /// What the answer names itself with.
+    meta: Meta,
+    /// The thinking text, the reasoning deltas joined.
+    reasoning: String,
+    /// The answer text, the content deltas joined.
+    content: String,
+    /// The engine's word on how the reply ended and what it cost, set by
+    /// [`super::turn::AnswerWriter::finish`] - which a collect calls before it
+    /// asks for [`super::turn::AnswerWriter::collected`].
+    end: super::turn::End,
+}
+
+impl super::turn::AnswerWriter for CompletionsAnswer {
     /// No role opens a raw stream: the first frame is the first piece
     /// (`serve/handler.py:1464-1467`).
-    fn opening(&self, _meta: &Meta) -> Option<String> {
-        None
+    fn opening(&mut self) -> Vec<String> {
+        Vec::new()
     }
 
     /// The thinking and the answer on one frame - `raw` leaves the reply whole,
     /// so `reasoning` is empty here and the join is a formality - behind the
     /// echoed prompt while it still leads (`serve/handler.py:1465-1467`). An
-    /// empty piece writes nothing and spends nothing.
-    fn delta(&self, meta: &Meta, delta: &Delta) -> Vec<String> {
+    /// empty piece writes nothing and spends nothing. The two are kept apart as
+    /// they come: a collect answers with the thinking and the answer joined, in
+    /// that order, and a stream never reads them back.
+    fn delta(&mut self, delta: &Delta) -> Vec<String> {
         if delta.reasoning.is_empty() && delta.content.is_empty() {
             return Vec::new();
         }
+        self.reasoning.push_str(&delta.reasoning);
+        self.content.push_str(&delta.content);
         let piece = format!("{}{}", delta.reasoning, delta.content);
-        let head = self.head();
-        vec![chunk_body(meta, &format!("{head}{piece}"), "null", None)]
+        let head = self.echo.head();
+        vec![format!(
+            "data: {}\n\n",
+            chunk_body(&self.meta, &format!("{head}{piece}"), "null", None)
+        )]
     }
 
     /// The frame after the engine's `Done`: whatever the echo still owes - the
     /// prompt if no piece ever led, and the suffix - with the finish word and
-    /// the counts (`serve/handler.py:1468-1473`). `[DONE]` is the driver's.
-    fn finish(&self, meta: &Meta, finish: FinishReason, usage: &Usage) -> Vec<String> {
-        let head = self.head();
-        let tail = if self.echo { &self.suffix } else { "" };
-        vec![chunk_body(
-            meta,
-            &format!("{head}{tail}"),
-            &q(openai_finish(finish)),
-            Some(usage),
-        )]
+    /// the counts (`serve/handler.py:1468-1473`), then `[DONE]`
+    /// (`serve/handler.py` 1074).
+    fn finish(&mut self, end: &super::turn::End) -> Vec<String> {
+        let head = self.echo.head();
+        let tail = if self.echo.echo { &self.echo.suffix } else { "" };
+        let mut frames = vec![format!(
+            "data: {}\n\n",
+            chunk_body(
+                &self.meta,
+                &format!("{head}{tail}"),
+                &q(openai_finish(end.finish_reason)),
+                Some(&end.usage),
+            )
+        )];
+        frames.push(super::turn::openai_done());
+        self.end = *end;
+        frames
+    }
+
+    /// A failure after the headers went out: the raw answer's error body as one
+    /// frame, then the terminator (`serve/handler.py` 1078-1083). The error
+    /// arrives as data, and this API's body is `err_body` of its `type` and its
+    /// message - the bytes `flowtilla-api`'s mapping has always written.
+    fn failed(&mut self, error: &super::turn::Error) -> Vec<String> {
+        super::turn::openai_failed(&err_body(&error.kind, &error.message))
+    }
+
+    /// The raw answer's quiet beat: a keep-alive comment, as the queue's is -
+    /// one complete SSE event, blank line included (`serve/handler.py`
+    /// 1068-1070).
+    fn idle(&mut self) -> String {
+        super::turn::openai_idle()
+    }
+
+    /// The raw answer's quiet bound: `KEEPALIVE_S` (`serve/service.py` 73), the
+    /// queue's own figure and not the raw route's to choose.
+    fn idle_every(&self) -> std::time::Duration {
+        super::turn::KEEPALIVE_S
     }
 
     /// The reply whole: the prompt and the suffix around the text where `echo`
     /// asks for them (`serve/handler.py:1450`).
-    fn collected(&self, meta: &Meta, collected: &Collected<'_>) -> String {
-        let full = format!("{}{}", collected.reasoning, collected.content);
-        let text = if !self.echo {
+    fn collected(&mut self) -> String {
+        let full = format!("{}{}", self.reasoning, self.content);
+        let text = if !self.echo.echo {
             full
-        } else if self.suffix.is_empty() {
-            format!("{}{full}", self.prompt)
+        } else if self.echo.suffix.is_empty() {
+            format!("{}{full}", self.echo.prompt)
         } else {
-            format!("{}{full}{}", self.prompt, self.suffix)
+            format!("{}{full}{}", self.echo.prompt, self.echo.suffix)
         };
-        collected_body(meta, &text, collected.finish, &collected.usage)
+        collected_body(
+            &self.meta,
+            &text,
+            openai_finish(self.end.finish_reason),
+            &self.end.usage,
+        )
     }
 }
 
