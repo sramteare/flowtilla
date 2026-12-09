@@ -250,3 +250,47 @@ basalt @ 0db0a4faa. Each is a change to `flowtilla-engine`'s `generate.rs` types
 - Generator: `budget_step` copies `Service.reasoning_budget` instead of calling it; the `disable_parallel_tool_use`
   case sits at the top level, not inside `tool_choice`; the `rust_differs` case is skipped whole (it could compare with
   the tool messages sorted by `tool_call_id`).
+
+## Lane D LD2 (Anthropic events), LOW review items (2026-12-09)
+
+- `message_start` with an unknown prompt count writes `input_tokens: 0`; Python waits until the prompt is counted
+  (basalt @ 0db0a4faa serve/api/anthropic.py 22-25; IR-4).
+- Timings: Rust writes `{prompt_ms, generate_ms}` (LC1's shape) where Python passes the engine's timings dict through;
+  a whole float prints `12` where Python's `json.dumps` writes `12.0`.
+- Collected tool input numbers: `1e16` vs Python `1e+16`, `1.5e-7` vs `1.5e-07`; integers beyond u64 become floats.
+- `NaN`/`Infinity` in tool input: Python's `json.loads` keeps the block, serde drops it as unparsable.
+- Empty argument pieces: the writer skips an empty `input_json_delta` (Python sends it).
+- Tool fragments are matched by id, then by index (a nameless late id adopts the id-less call open at its index; a
+  call with no id gets a minted `toolu_` id). An index-less upstream with two id-less calls can still attach a late id
+  to the wrong one (ds-ld2r2 E2). Python cannot produce these; worth a debug_assert once IR-5 lands.
+- Collect without a `message_delta` ignores `message_start`'s usage and always writes the cache key.
+
+## Lane D LD3 (Responses request), LOW review items (2026-12-09)
+
+- `decode_reasoning` is stricter than Python's `b64decode(validate=True)` + `json.loads`: non-canonical trailing bits,
+  lone surrogates and `NaN` in the payload are refused as damaged where Python accepts them.
+- An item with a falsy `type` and no role reports the raw value; Python reports `type None`.
+- Duplicate flat tool names: Python's dict keeps the last entry at the first one's position; Rust's lookup finds the
+  first.
+- Floats in re-dumped JSON render serde-style (`1e100`, Python `1e+100`), the LA5 class.
+- `stable_tool_order` (cross-request state in Python) is left out of this pure translation; route-level later. It only
+  affects prompt-cache prefixes.
+- Inherited from LC1: `truncate_json` spacing and `\uXXXX` escapes; `require_more_samplers` not enforced.
+- Reasoning text is decoded for turn grouping but not carried (IR-3: `ChatMessage` has no reasoning field).
+- Tests: `check_text_format` skips any request with a `tools` key. (The generator's `_order_spy` now runs the real
+  `_order_tool_results` and only restores the ids around it, so the old copy's drift risk is gone.)
+
+## Lane D: IR-5 and LD4 (Responses assembler) LOW review items (2026-12-09)
+
+- IR-5 (engine interface, for its owner): a per-call "closed" mark on `Delta` (Python's `tool_call` event, basalt @
+  0db0a4faa serve/api/responses.py 577-584, serve/api/anthropic.py 96-98). Until then LD4 and LD2 read a call still
+  open at the end as whole when its arguments parse as a JSON object, or are empty under `FinishReason::ToolCalls`;
+  the cases marked IR-5 list where Python differs.
+- Floats in echoed request fields and re-dumped custom input render as serde_json writes them (`1e30`, not `1e+30`).
+- `echoed()` treats `0.0` as present; Python's `0.0 or []` falls back.
+- A reported `prompt_tokens` of 0 is read as missing (Python falls back only when the key is absent,
+  serve/api/responses.py 617).
+- Fragments are keyed by the open call's index: an out-of-order fragment opens a new empty call where Python drops
+  it (responses.py 566-567).
+- `FinishReason::Error` ends in `response.completed`; the route (LD6) sends every event of `failed()` (a `Vec`) on its
+  error path, as Python's handler does.

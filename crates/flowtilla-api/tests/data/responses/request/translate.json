@@ -1,0 +1,7627 @@
+{
+ "cases": [
+  {
+   "name": "string-input-is-one-user-message",
+   "request": {
+    "model": "basalt",
+    "input": "hi",
+    "instructions": "Be brief."
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "system",
+     "content": "Be brief."
+    },
+    {
+     "role": "user",
+     "content": "hi"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "instructions-only",
+   "request": {
+    "instructions": "sys",
+    "input": "q"
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "system",
+     "content": "sys"
+    },
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "empty-instructions-dropped",
+   "request": {
+    "instructions": "",
+    "input": "q"
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "null-instructions-dropped",
+   "request": {
+    "instructions": null,
+    "input": "q"
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "missing-input-is-refused",
+   "request": {
+    "model": "basalt"
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": null,
+   "messages_error": {
+    "message": "input is required: a string or an array of input items",
+    "param": "input",
+    "code": "missing_required_parameter",
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "input is required: a string or an array of input items",
+    "param": "input",
+    "code": "missing_required_parameter",
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "input-not-string-or-list",
+   "request": {
+    "input": 5
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": null,
+   "messages_error": {
+    "message": "input must be a string or an array of input items",
+    "param": "input",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "input must be a string or an array of input items",
+    "param": "input",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "input-item-not-object",
+   "request": {
+    "input": [
+     "hi"
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": null,
+   "messages_error": {
+    "message": "expected an input item object",
+    "param": "input[0]",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "expected an input item object",
+    "param": "input[0]",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "message-without-type-or-role",
+   "request": {
+    "input": [
+     {
+      "content": "x"
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": null,
+   "messages_error": {
+    "message": "input items of type None are not supported",
+    "param": "input[0].type",
+    "code": "unsupported_parameter",
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "input items of type None are not supported",
+    "param": "input[0].type",
+    "code": "unsupported_parameter",
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "unknown-message-role",
+   "request": {
+    "input": [
+     {
+      "role": "robot",
+      "content": "x"
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": null,
+   "messages_error": {
+    "message": "unknown message role 'robot'",
+    "param": "input[0].role",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "unknown message role 'robot'",
+    "param": "input[0].role",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "developer-content-parts-join",
+   "request": {
+    "instructions": "I",
+    "input": [
+     {
+      "type": "message",
+      "role": "developer",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "D1"
+       },
+       {
+        "type": "input_text",
+        "text": "D2"
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": "u"
+     },
+     {
+      "type": "message",
+      "role": "developer",
+      "content": "late"
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "system",
+     "content": "I\n\nD1D2"
+    },
+    {
+     "role": "user",
+     "content": "u"
+    },
+    {
+     "role": "user",
+     "content": "late"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "late-system-becomes-user",
+   "request": {
+    "input": [
+     {
+      "role": "system",
+      "content": "first"
+     },
+     {
+      "role": "user",
+      "content": "u"
+     },
+     {
+      "role": "system",
+      "content": "later"
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "system",
+     "content": "first"
+    },
+    {
+     "role": "user",
+     "content": "u"
+    },
+    {
+     "role": "user",
+     "content": "later"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "leading-system-merge-skips-non-string",
+   "request": {
+    "input": [
+     {
+      "role": "system",
+      "content": "a"
+     },
+     {
+      "role": "system",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "b"
+       }
+      ]
+     },
+     {
+      "role": "system",
+      "content": "c"
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "system",
+     "content": "a\n\nb\n\nc"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "single-leading-system-untouched",
+   "request": {
+    "input": [
+     {
+      "role": "system",
+      "content": "only"
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "system",
+     "content": "only"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "reasoning-text-joined",
+   "request": {
+    "input": [
+     {
+      "role": "user",
+      "content": "q"
+     },
+     {
+      "type": "reasoning",
+      "content": [
+       {
+        "type": "reasoning_text",
+        "text": "a"
+       },
+       {
+        "type": "reasoning_text",
+        "text": "b"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "a"
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    },
+    {
+     "role": "assistant",
+     "content": "a",
+     "reasoning_content": "ab"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": "IR-3 reasoning_content not carried"
+  },
+  {
+   "name": "reasoning-encrypted-content-basalt-r1",
+   "request": {
+    "input": [
+     {
+      "role": "user",
+      "content": "q"
+     },
+     {
+      "type": "reasoning",
+      "summary": [],
+      "encrypted_content": "basalt.r1:eyJ0ZXh0IjogInBsYW4gdGhlIGVkaXQifQ=="
+     },
+     {
+      "role": "assistant",
+      "content": "a"
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    },
+    {
+     "role": "assistant",
+     "content": "a",
+     "reasoning_content": "plan the edit"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": "IR-3 reasoning_content not carried"
+  },
+  {
+   "name": "reasoning-foreign-encrypted-ignored",
+   "request": {
+    "input": [
+     {
+      "role": "user",
+      "content": "q"
+     },
+     {
+      "type": "reasoning",
+      "encrypted_content": "gAAAAAB-someone-elses",
+      "summary": []
+     },
+     {
+      "role": "assistant",
+      "content": "a"
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    },
+    {
+     "role": "assistant",
+     "content": "a"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "reasoning-encrypted-content-damaged",
+   "request": {
+    "input": [
+     {
+      "type": "reasoning",
+      "encrypted_content": "basalt.r1:!!"
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": null,
+   "messages_error": {
+    "message": "this reasoning item's encrypted_content is damaged",
+    "param": "input[0].encrypted_content",
+    "code": "invalid_encrypted_content",
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "this reasoning item's encrypted_content is damaged",
+    "param": "input[0].encrypted_content",
+    "code": "invalid_encrypted_content",
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "reasoning-encrypted-content-wrong-shape",
+   "request": {
+    "input": [
+     {
+      "type": "reasoning",
+      "encrypted_content": "basalt.r1:eyJ0ZXh0IjogMTIzfQ=="
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": null,
+   "messages_error": {
+    "message": "this reasoning item's encrypted_content is damaged",
+    "param": "input[0].encrypted_content",
+    "code": "invalid_encrypted_content",
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "this reasoning item's encrypted_content is damaged",
+    "param": "input[0].encrypted_content",
+    "code": "invalid_encrypted_content",
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "reasoning-content-not-array",
+   "request": {
+    "input": [
+     {
+      "type": "reasoning",
+      "content": 5
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": null,
+   "messages_error": {
+    "message": "reasoning content must be an array",
+    "param": "input[0].content",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "reasoning content must be an array",
+    "param": "input[0].content",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "reasoning-text-not-string",
+   "request": {
+    "input": [
+     {
+      "type": "reasoning",
+      "content": [
+       {
+        "type": "reasoning_text",
+        "text": 42
+       }
+      ]
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": null,
+   "messages_error": {
+    "message": "reasoning text must be a string",
+    "param": "input[0].content[0].text",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "reasoning text must be a string",
+    "param": "input[0].content[0].text",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "reasoning-starts-new-turn-after-content",
+   "request": {
+    "input": [
+     {
+      "role": "assistant",
+      "content": "first"
+     },
+     {
+      "type": "reasoning",
+      "content": [
+       {
+        "type": "reasoning_text",
+        "text": "think"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "second"
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "assistant",
+     "content": "first"
+    },
+    {
+     "role": "assistant",
+     "content": "second",
+     "reasoning_content": "think"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": "IR-3 reasoning_content not carried"
+  },
+  {
+   "name": "function-call-joins-open-turn",
+   "request": {
+    "input": [
+     {
+      "role": "user",
+      "content": "q"
+     },
+     {
+      "role": "assistant",
+      "content": ""
+     },
+     {
+      "type": "function_call",
+      "call_id": "c1",
+      "name": "f",
+      "arguments": "{\"a\":1}"
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    },
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "function": {
+        "name": "f",
+        "arguments": {
+         "a": 1
+        }
+       },
+       "_call_id": "c1"
+      }
+     ]
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "function-call-after-reasoning-new-turn",
+   "request": {
+    "input": [
+     {
+      "role": "assistant",
+      "content": "x",
+      "tool_calls": []
+     },
+     {
+      "type": "reasoning",
+      "content": [
+       {
+        "type": "reasoning_text",
+        "text": "t"
+       }
+      ]
+     },
+     {
+      "type": "function_call",
+      "call_id": "c1",
+      "name": "f",
+      "arguments": "{}"
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "assistant",
+     "content": "x"
+    },
+    {
+     "role": "assistant",
+     "content": "",
+     "reasoning_content": "t",
+     "tool_calls": [
+      {
+       "function": {
+        "name": "f",
+        "arguments": {}
+       },
+       "_call_id": "c1"
+      }
+     ]
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": "IR-3 reasoning_content not carried"
+  },
+  {
+   "name": "function-call-namespaced",
+   "request": {
+    "input": [
+     {
+      "type": "function_call",
+      "call_id": "c1",
+      "name": "spawn",
+      "namespace": "multi_agent_v1",
+      "arguments": "{}"
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "function": {
+        "name": "multi_agent_v1.spawn",
+        "arguments": {}
+       },
+       "_call_id": "c1"
+      }
+     ]
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "function-call-namespace-not-string",
+   "request": {
+    "input": [
+     {
+      "type": "function_call",
+      "name": "f",
+      "namespace": 7
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": null,
+   "messages_error": {
+    "message": "namespace must be a string",
+    "param": "input[0].namespace",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "namespace must be a string",
+    "param": "input[0].namespace",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "function-call-call-id-not-string",
+   "request": {
+    "input": [
+     {
+      "type": "function_call",
+      "name": "f",
+      "call_id": [
+       "bad"
+      ]
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": null,
+   "messages_error": {
+    "message": "call_id must be a string",
+    "param": "input[0].call_id",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "call_id must be a string",
+    "param": "input[0].call_id",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "function-call-no-name",
+   "request": {
+    "input": [
+     {
+      "type": "function_call",
+      "call_id": "c"
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": null,
+   "messages_error": {
+    "message": "a function_call needs a name",
+    "param": "input[0].name",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "a function_call needs a name",
+    "param": "input[0].name",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "function-call-cut-off-arguments",
+   "request": {
+    "input": [
+     {
+      "role": "user",
+      "content": "q"
+     },
+     {
+      "type": "function_call",
+      "call_id": "c",
+      "name": "f",
+      "arguments": "{\"a"
+     },
+     {
+      "type": "function_call_output",
+      "call_id": "c",
+      "output": "x"
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    },
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "function": {
+        "name": "f",
+        "arguments": {
+         "arguments": "{\"a"
+        }
+       },
+       "_call_id": "c"
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "content": "x",
+     "_call_id": "c"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "function-call-object-arguments",
+   "request": {
+    "input": [
+     {
+      "type": "function_call",
+      "call_id": "c",
+      "name": "f",
+      "arguments": {
+       "a": 1
+      }
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "function": {
+        "name": "f",
+        "arguments": {
+         "a": 1
+        }
+       },
+       "_call_id": "c"
+      }
+     ]
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "function-call-arguments-not-string",
+   "request": {
+    "input": [
+     {
+      "type": "function_call",
+      "call_id": "c",
+      "name": "f",
+      "arguments": 5
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": null,
+   "messages_error": {
+    "message": "function_call arguments must be a JSON string",
+    "param": "input[0].arguments",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "function_call arguments must be a JSON string",
+    "param": "input[0].arguments",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "custom-tool-call",
+   "request": {
+    "input": [
+     {
+      "type": "custom_tool_call",
+      "call_id": "c",
+      "name": "exec",
+      "input": "raw"
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "function": {
+        "name": "exec",
+        "arguments": {
+         "input": "raw"
+        }
+       },
+       "_call_id": "c"
+      }
+     ]
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "custom-tool-call-no-input",
+   "request": {
+    "input": [
+     {
+      "type": "custom_tool_call",
+      "call_id": "c",
+      "name": "exec"
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "function": {
+        "name": "exec",
+        "arguments": {
+         "input": ""
+        }
+       },
+       "_call_id": "c"
+      }
+     ]
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "function-call-output-reordered",
+   "request": {
+    "input": [
+     {
+      "role": "assistant",
+      "content": "",
+      "tool_calls": []
+     },
+     {
+      "type": "function_call",
+      "call_id": "c1",
+      "name": "a",
+      "arguments": "{}"
+     },
+     {
+      "type": "function_call",
+      "call_id": "c2",
+      "name": "b",
+      "arguments": "{}"
+     },
+     {
+      "type": "function_call_output",
+      "call_id": "c2",
+      "output": "second"
+     },
+     {
+      "type": "function_call_output",
+      "call_id": "c1",
+      "output": "first"
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "function": {
+        "name": "a",
+        "arguments": {}
+       },
+       "_call_id": "c1"
+      },
+      {
+       "function": {
+        "name": "b",
+        "arguments": {}
+       },
+       "_call_id": "c2"
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "content": "first",
+     "_call_id": "c1"
+    },
+    {
+     "role": "tool",
+     "content": "second",
+     "_call_id": "c2"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "function-call-output-call-id-not-string",
+   "request": {
+    "input": [
+     {
+      "type": "function_call_output",
+      "call_id": {
+       "x": 1
+      },
+      "output": "ok"
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": null,
+   "messages_error": {
+    "message": "call_id must be a string",
+    "param": "input[0].call_id",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "call_id must be a string",
+    "param": "input[0].call_id",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "function-call-output-object",
+   "request": {
+    "input": [
+     {
+      "type": "function_call_output",
+      "call_id": "c",
+      "output": {
+       "result": "ok"
+      }
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "tool",
+     "content": "{\"result\": \"ok\"}",
+     "_call_id": "c"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "function-call-output-content-parts",
+   "request": {
+    "input": [
+     {
+      "type": "function_call_output",
+      "call_id": "c",
+      "output": [
+       {
+        "type": "input_text",
+        "text": "before"
+       }
+      ]
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "tool",
+     "content": "before",
+     "_call_id": "c"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "function-call-output-image-object",
+   "request": {
+    "input": [
+     {
+      "type": "function_call",
+      "name": "f",
+      "call_id": "c"
+     },
+     {
+      "type": "function_call_output",
+      "call_id": "c",
+      "output": {
+       "type": "input_image",
+       "image_url": "data:image/png;base64,AAAA"
+      }
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "function": {
+        "name": "f",
+        "arguments": {}
+       },
+       "_call_id": "c"
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "content": [
+      {
+       "type": "image",
+       "source": "data:image/png;base64,AAAA"
+      }
+     ],
+     "_call_id": "c"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "function-call-output-image-url-object",
+   "request": {
+    "input": [
+     {
+      "type": "function_call",
+      "name": "f",
+      "call_id": "c"
+     },
+     {
+      "type": "function_call_output",
+      "call_id": "c",
+      "output": {
+       "type": "image_url",
+       "image_url": "data:image/png;base64,AAAA"
+      }
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "function": {
+        "name": "f",
+        "arguments": {}
+       },
+       "_call_id": "c"
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "content": [
+      {
+       "type": "image",
+       "source": "data:image/png;base64,AAAA"
+      }
+     ],
+     "_call_id": "c"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "function-call-output-input-text-object",
+   "request": {
+    "input": [
+     {
+      "type": "function_call",
+      "name": "f",
+      "call_id": "c"
+     },
+     {
+      "type": "function_call_output",
+      "call_id": "c",
+      "output": {
+       "type": "input_text",
+       "text": "hi"
+      }
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "function": {
+        "name": "f",
+        "arguments": {}
+       },
+       "_call_id": "c"
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "content": "{\"type\": \"input_text\", \"text\": \"hi\"}",
+     "_call_id": "c"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "item-reference-refused",
+   "request": {
+    "input": [
+     {
+      "type": "item_reference",
+      "id": "msg_1"
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": null,
+   "messages_error": {
+    "message": "item references need stored responses, and this server keeps none: send the items themselves",
+    "param": "input[0]",
+    "code": "unsupported_parameter",
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "item references need stored responses, and this server keeps none: send the items themselves",
+    "param": "input[0]",
+    "code": "unsupported_parameter",
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "unknown-input-type-named",
+   "request": {
+    "input": [
+     {
+      "type": "web_search_call"
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": null,
+   "messages_error": {
+    "message": "input items of type 'web_search_call' are not supported",
+    "param": "input[0].type",
+    "code": "unsupported_parameter",
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "input items of type 'web_search_call' are not supported",
+    "param": "input[0].type",
+    "code": "unsupported_parameter",
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "additional-tools-skipped",
+   "request": {
+    "input": [
+     {
+      "role": "user",
+      "content": "q"
+     },
+     {
+      "type": "additional_tools",
+      "id": "at_1",
+      "role": "developer",
+      "tools": []
+     },
+     {
+      "role": "assistant",
+      "content": "a"
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    },
+    {
+     "role": "assistant",
+     "content": "a"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "content-text-not-string",
+   "request": {
+    "input": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": 123
+       }
+      ]
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": null,
+   "messages_error": {
+    "message": "text must be a string",
+    "param": "input[0].content[0].text",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "text must be a string",
+    "param": "input[0].content[0].text",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "content-refusal-not-string",
+   "request": {
+    "input": [
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "refusal",
+        "refusal": [
+         "no"
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": null,
+   "messages_error": {
+    "message": "refusal must be a string",
+    "param": "input[0].content[0].refusal",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "refusal must be a string",
+    "param": "input[0].content[0].refusal",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "content-refusal-string",
+   "request": {
+    "input": [
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "refusal",
+        "refusal": "no"
+       }
+      ]
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "assistant",
+     "content": "no"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "content-image-no-url",
+   "request": {
+    "input": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_image",
+        "image_url": 123
+       }
+      ]
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": null,
+   "messages_error": {
+    "message": "only images given as image_url (a data: or http(s) URL) are supported; this server keeps no files",
+    "param": "input[0].content[0]",
+    "code": "unsupported_parameter",
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "only images given as image_url (a data: or http(s) URL) are supported; this server keeps no files",
+    "param": "input[0].content[0]",
+    "code": "unsupported_parameter",
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "content-image-url",
+   "request": {
+    "input": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_image",
+        "image_url": "data:image/png;base64,AA=="
+       }
+      ]
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "image",
+       "source": "data:image/png;base64,AA=="
+      }
+     ]
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "content-part-not-object",
+   "request": {
+    "input": [
+     {
+      "role": "user",
+      "content": [
+       5
+      ]
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": null,
+   "messages_error": {
+    "message": "expected a content part object",
+    "param": "input[0].content[0]",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "expected a content part object",
+    "param": "input[0].content[0]",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "content-unknown-part-type",
+   "request": {
+    "input": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "audio",
+        "audio": "x"
+       }
+      ]
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": null,
+   "messages_error": {
+    "message": "content parts of type 'audio' are not supported (text, images, videos and files are)",
+    "param": "input[0].content[0].type",
+    "code": "unsupported_parameter",
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "content parts of type 'audio' are not supported (text, images, videos and files are)",
+    "param": "input[0].content[0].type",
+    "code": "unsupported_parameter",
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "content-input-file-no-data",
+   "request": {
+    "input": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_file",
+        "file_id": "f"
+       }
+      ]
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": null,
+   "messages_error": {
+    "message": "only files given as file_data (a data: URL with the file's bytes) or file_url are read; this server keeps no files",
+    "param": "input[0].content[0].file_id",
+    "code": "unsupported_parameter",
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "only files given as file_data (a data: URL with the file's bytes) or file_url are read; this server keeps no files",
+    "param": "input[0].content[0].file_id",
+    "code": "unsupported_parameter",
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "content-video-part",
+   "request": {
+    "input": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_video",
+        "video_url": "data:video/mp4;base64,AAAA"
+       }
+      ]
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "video",
+       "source": "data:video/mp4;base64,AAAA"
+      }
+     ]
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": "deliberate refusal: the engine has no file or video part"
+  },
+  {
+   "name": "content-video-url-spelling",
+   "request": {
+    "input": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "video",
+        "video_url": "data:video/mp4;base64,AAAA"
+       }
+      ]
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "video",
+       "source": "data:video/mp4;base64,AAAA"
+      }
+     ]
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": "deliberate refusal: the engine has no file or video part"
+  },
+  {
+   "name": "content-video-in-tool-output",
+   "request": {
+    "input": [
+     {
+      "type": "function_call",
+      "name": "f",
+      "call_id": "c"
+     },
+     {
+      "type": "function_call_output",
+      "call_id": "c",
+      "output": [
+       {
+        "type": "input_video",
+        "video_url": "data:video/mp4;base64,AAAA"
+       }
+      ]
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "function": {
+        "name": "f",
+        "arguments": {}
+       },
+       "_call_id": "c"
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "content": [
+      {
+       "type": "video",
+       "source": "data:video/mp4;base64,AAAA"
+      }
+     ],
+     "_call_id": "c"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": "deliberate refusal: the engine has no file or video part"
+  },
+  {
+   "name": "content-input-file-with-data",
+   "request": {
+    "input": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_file",
+        "file_data": "data:text/plain;base64,aGVsbG8gZG9jdW1lbnQ=",
+        "filename": "a.txt"
+       }
+      ]
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "<document name=\"a.txt\">\nhello document\n</document>"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": "deliberate refusal: the engine has no file or video part"
+  },
+  {
+   "name": "content-input-file-with-data-in-tool-output",
+   "request": {
+    "input": [
+     {
+      "type": "function_call",
+      "name": "f",
+      "call_id": "c"
+     },
+     {
+      "type": "function_call_output",
+      "call_id": "c",
+      "output": {
+       "type": "input_file",
+       "file_data": "data:text/plain;base64,aGVsbG8gZG9jdW1lbnQ=",
+       "filename": "a.txt"
+      }
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "function": {
+        "name": "f",
+        "arguments": {}
+       },
+       "_call_id": "c"
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "content": "<document name=\"a.txt\">\nhello document\n</document>",
+     "_call_id": "c"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": "deliberate refusal: the engine has no file or video part"
+  },
+  {
+   "name": "video-part-with-bad-tools",
+   "request": {
+    "input": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_video",
+        "video_url": "data:video/mp4;base64,AAAA"
+       }
+      ]
+     }
+    ],
+    "tools": [
+     {
+      "type": "namespace",
+      "name": "ns",
+      "tools": [
+       {
+        "type": "web_search"
+       }
+      ]
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "video",
+       "source": "data:video/mp4;base64,AAAA"
+      }
+     ]
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": null,
+   "skipped": null,
+   "tools_error": {
+    "message": "a namespace holds function tools",
+    "param": "tools[0].tools[0]",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "a namespace holds function tools",
+    "param": "tools[0].tools[0]",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": "deliberate refusal: the engine has no file or video part"
+  },
+  {
+   "name": "video-part-with-bad-content-part",
+   "request": {
+    "input": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_video",
+        "video_url": "data:video/mp4;base64,AAAA"
+       },
+       {
+        "type": "bogus"
+       }
+      ]
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": null,
+   "messages_error": {
+    "message": "content parts of type 'bogus' are not supported (text, images, videos and files are)",
+    "param": "input[0].content[1].type",
+    "code": "unsupported_parameter",
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "content parts of type 'bogus' are not supported (text, images, videos and files are)",
+    "param": "input[0].content[1].type",
+    "code": "unsupported_parameter",
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": "deliberate refusal: the engine has no file or video part"
+  },
+  {
+   "name": "content-string-part",
+   "request": {
+    "input": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "x"
+       },
+       "plain"
+      ]
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "xplain"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "content-not-string-or-array",
+   "request": {
+    "instructions": 5,
+    "input": "q"
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": null,
+   "messages_error": {
+    "message": "expected a string or an array of content parts",
+    "param": "instructions",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "expected a string or an array of content parts",
+    "param": "instructions",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "tools-function",
+   "request": {
+    "input": "q",
+    "tools": [
+     {
+      "type": "function",
+      "name": "exec_command",
+      "description": "Runs a command.",
+      "strict": false,
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "cmd": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "cmd"
+       ]
+      }
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": [
+    {
+     "name": "exec_command",
+     "description": "Runs a command.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "cmd": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "cmd"
+      ]
+     }
+    }
+   ],
+   "names": {
+    "exec_command": [
+     null,
+     "exec_command",
+     "function"
+    ]
+   },
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": [
+     {
+      "name": "exec_command",
+      "description": "Runs a command.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "cmd": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "cmd"
+       ]
+      }
+     }
+    ],
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "tools-custom-with-grammar",
+   "request": {
+    "input": "q",
+    "tools": [
+     {
+      "type": "custom",
+      "name": "apply_patch",
+      "description": "Patch.",
+      "format": {
+       "type": "grammar",
+       "syntax": "lark",
+       "definition": "start: \"x\""
+      }
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": [
+    {
+     "name": "apply_patch",
+     "description": "Patch.\n\nThe input must follow this lark grammar:\nstart: \"x\"",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "input": {
+        "type": "string",
+        "description": "the raw input"
+       }
+      },
+      "required": [
+       "input"
+      ]
+     }
+    }
+   ],
+   "names": {
+    "apply_patch": [
+     null,
+     "apply_patch",
+     "custom"
+    ]
+   },
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": [
+     {
+      "name": "apply_patch",
+      "description": "Patch.\n\nThe input must follow this lark grammar:\nstart: \"x\"",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "input": {
+         "type": "string",
+         "description": "the raw input"
+        }
+       },
+       "required": [
+        "input"
+       ]
+      }
+     }
+    ],
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "tools-custom-no-format",
+   "request": {
+    "input": "q",
+    "tools": [
+     {
+      "type": "custom",
+      "name": "c"
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": [
+    {
+     "name": "c",
+     "description": "",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "input": {
+        "type": "string",
+        "description": "the raw input"
+       }
+      },
+      "required": [
+       "input"
+      ]
+     }
+    }
+   ],
+   "names": {
+    "c": [
+     null,
+     "c",
+     "custom"
+    ]
+   },
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": [
+     {
+      "name": "c",
+      "description": "",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "input": {
+         "type": "string",
+         "description": "the raw input"
+        }
+       },
+       "required": [
+        "input"
+       ]
+      }
+     }
+    ],
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "tools-namespace",
+   "request": {
+    "input": "q",
+    "tools": [
+     {
+      "type": "namespace",
+      "name": "mcp_fs",
+      "description": "Files.",
+      "tools": [
+       {
+        "type": "function",
+        "name": "read",
+        "parameters": {
+         "type": "object"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": [
+    {
+     "name": "mcp_fs.read",
+     "description": "Files.",
+     "parameters": {
+      "type": "object"
+     }
+    }
+   ],
+   "names": {
+    "mcp_fs.read": [
+     "mcp_fs",
+     "read",
+     "function"
+    ]
+   },
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": [
+     {
+      "name": "mcp_fs.read",
+      "description": "Files.",
+      "parameters": {
+       "type": "object"
+      }
+     }
+    ],
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "tools-namespace-custom-member",
+   "request": {
+    "input": "q",
+    "tools": [
+     {
+      "type": "namespace",
+      "name": "ns",
+      "tools": [
+       {
+        "type": "custom",
+        "name": "c"
+       }
+      ]
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": [
+    {
+     "name": "ns.c",
+     "description": "",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "input": {
+        "type": "string",
+        "description": "the raw input"
+       }
+      },
+      "required": [
+       "input"
+      ]
+     }
+    }
+   ],
+   "names": {
+    "ns.c": [
+     "ns",
+     "c",
+     "custom"
+    ]
+   },
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": [
+     {
+      "name": "ns.c",
+      "description": "",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "input": {
+         "type": "string",
+         "description": "the raw input"
+        }
+       },
+       "required": [
+        "input"
+       ]
+      }
+     }
+    ],
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "tools-hosted-web-search-skipped",
+   "request": {
+    "input": "q",
+    "tools": [
+     {
+      "type": "web_search"
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [
+    "web_search"
+   ],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "tools-hosted-and-function",
+   "request": {
+    "input": "q",
+    "tools": [
+     {
+      "type": "function",
+      "name": "exec_command",
+      "description": "Runs a command.",
+      "strict": false,
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "cmd": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "cmd"
+       ]
+      }
+     },
+     {
+      "type": "web_search"
+     },
+     {
+      "type": "file_search"
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": [
+    {
+     "name": "exec_command",
+     "description": "Runs a command.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "cmd": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "cmd"
+      ]
+     }
+    }
+   ],
+   "names": {
+    "exec_command": [
+     null,
+     "exec_command",
+     "function"
+    ]
+   },
+   "skipped": [
+    "web_search",
+    "file_search"
+   ],
+   "tools_error": null,
+   "forced": {
+    "tools": [
+     {
+      "name": "exec_command",
+      "description": "Runs a command.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "cmd": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "cmd"
+       ]
+      }
+     }
+    ],
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "tools-none-choice-offers-no-tools",
+   "request": {
+    "input": "q",
+    "tools": [
+     {
+      "type": "function",
+      "name": "exec_command",
+      "description": "Runs a command.",
+      "strict": false,
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "cmd": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "cmd"
+       ]
+      }
+     }
+    ],
+    "tool_choice": "none"
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {
+    "exec_command": [
+     null,
+     "exec_command",
+     "function"
+    ]
+   },
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "tools-parameters-not-object",
+   "request": {
+    "input": "q",
+    "tools": [
+     {
+      "type": "function",
+      "name": "f",
+      "parameters": "x"
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": null,
+   "skipped": null,
+   "tools_error": {
+    "message": "tool \"f\": \"parameters\" must be an object (its JSON schema)",
+    "param": "tools[0].parameters",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "tool \"f\": \"parameters\" must be an object (its JSON schema)",
+    "param": "tools[0].parameters",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "tools-parameters-null",
+   "request": {
+    "input": "q",
+    "tools": [
+     {
+      "type": "function",
+      "name": "f",
+      "parameters": null
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": [
+    {
+     "name": "f",
+     "description": "",
+     "parameters": {
+      "type": "object",
+      "properties": {}
+     }
+    }
+   ],
+   "names": {
+    "f": [
+     null,
+     "f",
+     "function"
+    ]
+   },
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": [
+     {
+      "name": "f",
+      "description": "",
+      "parameters": {
+       "type": "object",
+       "properties": {}
+      }
+     }
+    ],
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "tools-parameters-empty-object",
+   "request": {
+    "input": "q",
+    "tools": [
+     {
+      "type": "function",
+      "name": "f",
+      "parameters": {}
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": [
+    {
+     "name": "f",
+     "description": "",
+     "parameters": {
+      "type": "object",
+      "properties": {}
+     }
+    }
+   ],
+   "names": {
+    "f": [
+     null,
+     "f",
+     "function"
+    ]
+   },
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": [
+     {
+      "name": "f",
+      "description": "",
+      "parameters": {
+       "type": "object",
+       "properties": {}
+      }
+     }
+    ],
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "tools-parameters-empty-object-in-namespace",
+   "request": {
+    "input": "q",
+    "tools": [
+     {
+      "type": "namespace",
+      "name": "ns",
+      "tools": [
+       {
+        "type": "function",
+        "name": "f",
+        "parameters": {}
+       }
+      ]
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": [
+    {
+     "name": "ns.f",
+     "description": "",
+     "parameters": {
+      "type": "object",
+      "properties": {}
+     }
+    }
+   ],
+   "names": {
+    "ns.f": [
+     "ns",
+     "f",
+     "function"
+    ]
+   },
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": [
+     {
+      "name": "ns.f",
+      "description": "",
+      "parameters": {
+       "type": "object",
+       "properties": {}
+      }
+     }
+    ],
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "tools-video-typed-schema-is-not-a-part",
+   "request": {
+    "input": "q",
+    "tools": [
+     {
+      "type": "function",
+      "name": "f",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "x": {
+         "type": "video"
+        }
+       }
+      }
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": [
+    {
+     "name": "f",
+     "description": "",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "x": {
+        "type": "video"
+       }
+      }
+     }
+    }
+   ],
+   "names": {
+    "f": [
+     null,
+     "f",
+     "function"
+    ]
+   },
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": [
+     {
+      "name": "f",
+      "description": "",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "x": {
+         "type": "video"
+        }
+       }
+      }
+     }
+    ],
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "tools-no-name",
+   "request": {
+    "input": "q",
+    "tools": [
+     {
+      "type": "function"
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": null,
+   "skipped": null,
+   "tools_error": {
+    "message": "a tool needs a name",
+    "param": "tools[0].name",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "a tool needs a name",
+    "param": "tools[0].name",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "tools-description-not-string",
+   "request": {
+    "input": "q",
+    "tools": [
+     {
+      "type": "function",
+      "name": "f",
+      "description": 123
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": null,
+   "skipped": null,
+   "tools_error": {
+    "message": "tool description must be a string",
+    "param": "tools[0].description",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "tool description must be a string",
+    "param": "tools[0].description",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "tools-not-array",
+   "request": {
+    "input": "q",
+    "tools": "x"
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": null,
+   "skipped": null,
+   "tools_error": {
+    "message": "tools must be an array",
+    "param": "tools",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "tools must be an array",
+    "param": "tools",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "tools-item-not-object",
+   "request": {
+    "input": "q",
+    "tools": [
+     "x"
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": null,
+   "skipped": null,
+   "tools_error": {
+    "message": "expected a tool object",
+    "param": "tools[0]",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "expected a tool object",
+    "param": "tools[0]",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "tools-no-type",
+   "request": {
+    "input": "q",
+    "tools": [
+     {
+      "name": "f"
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": null,
+   "skipped": null,
+   "tools_error": {
+    "message": "a tool needs a type",
+    "param": "tools[0].type",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "a tool needs a type",
+    "param": "tools[0].type",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "tools-namespace-no-name",
+   "request": {
+    "input": "q",
+    "tools": [
+     {
+      "type": "namespace",
+      "tools": []
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": null,
+   "skipped": null,
+   "tools_error": {
+    "message": "a namespace needs a name",
+    "param": "tools[0].name",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "a namespace needs a name",
+    "param": "tools[0].name",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "tools-namespace-description-not-string",
+   "request": {
+    "input": "q",
+    "tools": [
+     {
+      "type": "namespace",
+      "name": "ns",
+      "description": 9,
+      "tools": []
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": null,
+   "skipped": null,
+   "tools_error": {
+    "message": "namespace description must be a string",
+    "param": "tools[0].description",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "namespace description must be a string",
+    "param": "tools[0].description",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "tools-namespace-tools-not-array",
+   "request": {
+    "input": "q",
+    "tools": [
+     {
+      "type": "namespace",
+      "name": "ns",
+      "tools": "bad"
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": null,
+   "skipped": null,
+   "tools_error": {
+    "message": "namespace tools must be an array",
+    "param": "tools[0].tools",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "namespace tools must be an array",
+    "param": "tools[0].tools",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "tools-namespace-member-not-function",
+   "request": {
+    "input": "q",
+    "tools": [
+     {
+      "type": "namespace",
+      "name": "ns",
+      "tools": [
+       {
+        "type": "web_search"
+       }
+      ]
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": null,
+   "skipped": null,
+   "tools_error": {
+    "message": "a namespace holds function tools",
+    "param": "tools[0].tools[0]",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "a namespace holds function tools",
+    "param": "tools[0].tools[0]",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "tools-namespace-member-type-null",
+   "request": {
+    "input": "q",
+    "tools": [
+     {
+      "type": "namespace",
+      "name": "ns",
+      "tools": [
+       {
+        "type": null,
+        "name": "f"
+       }
+      ]
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": null,
+   "skipped": null,
+   "tools_error": {
+    "message": "a namespace holds function tools",
+    "param": "tools[0].tools[0]",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "a namespace holds function tools",
+    "param": "tools[0].tools[0]",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "tools-namespace-member-type-number",
+   "request": {
+    "input": "q",
+    "tools": [
+     {
+      "type": "namespace",
+      "name": "ns",
+      "tools": [
+       {
+        "type": 5,
+        "name": "f"
+       }
+      ]
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": null,
+   "skipped": null,
+   "tools_error": {
+    "message": "a namespace holds function tools",
+    "param": "tools[0].tools[0]",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "a namespace holds function tools",
+    "param": "tools[0].tools[0]",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "tools-namespace-member-no-type-no-name",
+   "request": {
+    "input": "q",
+    "tools": [
+     {
+      "type": "namespace",
+      "name": "ns",
+      "tools": [
+       {}
+      ]
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": null,
+   "skipped": null,
+   "tools_error": {
+    "message": "a tool needs a name",
+    "param": "tools[0].tools[0].name",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "a tool needs a name",
+    "param": "tools[0].tools[0].name",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "tools-namespace-member-custom",
+   "request": {
+    "input": "q",
+    "tools": [
+     {
+      "type": "namespace",
+      "name": "ns",
+      "tools": [
+       {
+        "type": "custom",
+        "name": "c"
+       }
+      ]
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": [
+    {
+     "name": "ns.c",
+     "description": "",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "input": {
+        "type": "string",
+        "description": "the raw input"
+       }
+      },
+      "required": [
+       "input"
+      ]
+     }
+    }
+   ],
+   "names": {
+    "ns.c": [
+     "ns",
+     "c",
+     "custom"
+    ]
+   },
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": [
+     {
+      "name": "ns.c",
+      "description": "",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "input": {
+         "type": "string",
+         "description": "the raw input"
+        }
+       },
+       "required": [
+        "input"
+       ]
+      }
+     }
+    ],
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "tools-custom-grammar-definition-not-string",
+   "request": {
+    "input": "q",
+    "tools": [
+     {
+      "type": "custom",
+      "name": "c",
+      "format": {
+       "type": "grammar",
+       "definition": 5
+      }
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": null,
+   "skipped": null,
+   "tools_error": {
+    "message": "custom tool grammar definition and syntax must be strings",
+    "param": "tools[0].format",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "custom tool grammar definition and syntax must be strings",
+    "param": "tools[0].format",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "tool-choice-required-no-tools",
+   "request": {
+    "input": "q",
+    "tool_choice": "required"
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": null,
+   "forced_error": {
+    "message": "ValueError: tool_choice: required needs at least one tool in the request",
+    "param": null,
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "tool_choice: required needs at least one tool in the request",
+    "param": "tool_choice",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "tool-choice-named-missing",
+   "request": {
+    "input": "q",
+    "tools": [
+     {
+      "type": "function",
+      "name": "exec_command",
+      "description": "Runs a command.",
+      "strict": false,
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "cmd": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "cmd"
+       ]
+      }
+     }
+    ],
+    "tool_choice": {
+     "type": "function",
+     "function": {
+      "name": "ghost"
+     }
+    }
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": [
+    {
+     "name": "exec_command",
+     "description": "Runs a command.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "cmd": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "cmd"
+      ]
+     }
+    }
+   ],
+   "names": {
+    "exec_command": [
+     null,
+     "exec_command",
+     "function"
+    ]
+   },
+   "skipped": [],
+   "tools_error": null,
+   "forced": null,
+   "forced_error": {
+    "message": "ValueError: tool_choice: the request has no tool named 'ghost'",
+    "param": null,
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "tool_choice: the request has no tool named 'ghost'",
+    "param": "tool_choice",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "tool-choice-named-namespace",
+   "request": {
+    "input": "q",
+    "tools": [
+     {
+      "type": "namespace",
+      "name": "ns",
+      "tools": [
+       {
+        "type": "function",
+        "name": "f"
+       }
+      ]
+     },
+     {
+      "type": "function",
+      "name": "g"
+     }
+    ],
+    "tool_choice": {
+     "type": "function",
+     "name": "f",
+     "namespace": "ns"
+    }
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": [
+    {
+     "name": "ns.f",
+     "description": "",
+     "parameters": {
+      "type": "object",
+      "properties": {}
+     }
+    },
+    {
+     "name": "g",
+     "description": "",
+     "parameters": {
+      "type": "object",
+      "properties": {}
+     }
+    }
+   ],
+   "names": {
+    "ns.f": [
+     "ns",
+     "f",
+     "function"
+    ],
+    "g": [
+     null,
+     "g",
+     "function"
+    ]
+   },
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": [
+     {
+      "name": "ns.f",
+      "description": "",
+      "parameters": {
+       "type": "object",
+       "properties": {}
+      }
+     },
+     {
+      "name": "g",
+      "description": "",
+      "parameters": {
+       "type": "object",
+       "properties": {}
+      }
+     }
+    ],
+    "opening": "<tool_call>\n<function=ns.f>\n",
+    "name": "ns.f",
+    "chosen": "ns.f"
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "tool-choice-unsupported",
+   "request": {
+    "input": "q",
+    "tool_choice": "maybe"
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": null,
+   "forced_error": {
+    "message": "ValueError: tool_choice: unsupported value \"maybe\"; use auto, none, required (Anthropic: any) or a named tool",
+    "param": null,
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "tool_choice: unsupported value \"maybe\"; use auto, none, required (Anthropic: any) or a named tool",
+    "param": "tool_choice",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "tool-choice-required-with-tools",
+   "request": {
+    "input": "q",
+    "tools": [
+     {
+      "type": "function",
+      "name": "exec_command",
+      "description": "Runs a command.",
+      "strict": false,
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "cmd": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "cmd"
+       ]
+      }
+     }
+    ],
+    "tool_choice": "required"
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": [
+    {
+     "name": "exec_command",
+     "description": "Runs a command.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "cmd": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "cmd"
+      ]
+     }
+    }
+   ],
+   "names": {
+    "exec_command": [
+     null,
+     "exec_command",
+     "function"
+    ]
+   },
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": [
+     {
+      "name": "exec_command",
+      "description": "Runs a command.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "cmd": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "cmd"
+       ]
+      }
+     }
+    ],
+    "opening": "<tool_call>\n<function=exec_command>\n",
+    "name": "exec_command",
+    "chosen": "exec_command"
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "tool-choice-required-two-tools",
+   "request": {
+    "input": "q",
+    "tools": [
+     {
+      "type": "function",
+      "name": "exec_command",
+      "description": "Runs a command.",
+      "strict": false,
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "cmd": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "cmd"
+       ]
+      }
+     },
+     {
+      "type": "function",
+      "name": "other",
+      "parameters": {
+       "type": "object"
+      }
+     }
+    ],
+    "tool_choice": "required"
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": [
+    {
+     "name": "exec_command",
+     "description": "Runs a command.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "cmd": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "cmd"
+      ]
+     }
+    },
+    {
+     "name": "other",
+     "description": "",
+     "parameters": {
+      "type": "object"
+     }
+    }
+   ],
+   "names": {
+    "exec_command": [
+     null,
+     "exec_command",
+     "function"
+    ],
+    "other": [
+     null,
+     "other",
+     "function"
+    ]
+   },
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": [
+     {
+      "name": "exec_command",
+      "description": "Runs a command.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "cmd": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "cmd"
+       ]
+      }
+     },
+     {
+      "name": "other",
+      "description": "",
+      "parameters": {
+       "type": "object"
+      }
+     }
+    ],
+    "opening": "<tool_call>\n",
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "text-format-text",
+   "request": {
+    "input": "q",
+    "text": {
+     "format": {
+      "type": "text"
+     }
+    }
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "text-format-json-object",
+   "request": {
+    "input": "q",
+    "text": {
+     "format": {
+      "type": "json_object"
+     }
+    }
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": {
+    "type": "json_object"
+   },
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "text-format-json-schema",
+   "request": {
+    "input": "q",
+    "text": {
+     "format": {
+      "type": "json_schema",
+      "name": "n",
+      "schema": {
+       "type": "object"
+      }
+     }
+    }
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": {
+    "type": "json_schema",
+    "json_schema": {
+     "name": "n",
+     "schema": {
+      "type": "object"
+     }
+    }
+   },
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "text-format-no-format",
+   "request": {
+    "input": "q",
+    "text": {}
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "text-format-not-object",
+   "request": {
+    "input": "q",
+    "text": "x"
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": {
+    "message": "text must be an object",
+    "param": "text",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "text must be an object",
+    "param": "text.format",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "text-format-format-not-object",
+   "request": {
+    "input": "q",
+    "text": {
+     "format": "x"
+    }
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": {
+    "message": "text.format must be an object",
+    "param": "text.format",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "text.format must be an object",
+    "param": "text.format",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "text-format-bad-type",
+   "request": {
+    "input": "q",
+    "text": {
+     "format": {
+      "type": "yaml"
+     }
+    }
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": {
+    "message": "text.format.type must be text, json_object or json_schema",
+    "param": "text.format.type",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "text.format.type must be text, json_object or json_schema",
+    "param": "text.format",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "logprobs-with-include",
+   "request": {
+    "input": "q",
+    "top_logprobs": 5,
+    "include": [
+     "message.output_text.logprobs"
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": 5,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "logprobs-include-but-no-top",
+   "request": {
+    "input": "q",
+    "include": [
+     "message.output_text.logprobs"
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": 0,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "logprobs-top-without-include",
+   "request": {
+    "input": "q",
+    "top_logprobs": 5
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "logprobs-top-out-of-range",
+   "request": {
+    "input": "q",
+    "top_logprobs": 25
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": {
+    "message": "top_logprobs must be a whole number from 0 to 20",
+    "param": "top_logprobs",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "first_error": {
+    "message": "top_logprobs must be a whole number from 0 to 20",
+    "param": "top_logprobs",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "logprobs-top-not-whole",
+   "request": {
+    "input": "q",
+    "top_logprobs": 1.5
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": {
+    "message": "top_logprobs must be a whole number from 0 to 20",
+    "param": "top_logprobs",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "first_error": {
+    "message": "top_logprobs must be a whole number from 0 to 20",
+    "param": "top_logprobs",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "logprobs-include-not-list",
+   "request": {
+    "input": "q",
+    "include": "x"
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "effort-minimal",
+   "request": {
+    "input": "q",
+    "reasoning": {
+     "effort": "minimal"
+    }
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {
+    "reasoning_effort": "minimal"
+   },
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "effort-none",
+   "request": {
+    "input": "q",
+    "reasoning": {
+     "effort": "none"
+    }
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {
+    "enable_thinking": false
+   },
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": "IR-6 thinking off (filed by the integrator)"
+  },
+  {
+   "name": "effort-high",
+   "request": {
+    "input": "q",
+    "reasoning": {
+     "effort": "high"
+    }
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {
+    "reasoning_effort": "high"
+   },
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "effort-max",
+   "request": {
+    "input": "q",
+    "reasoning": {
+     "effort": "max"
+    }
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {
+    "reasoning_effort": "max"
+   },
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "effort-number",
+   "request": {
+    "input": "q",
+    "reasoning": {
+     "effort": 40
+    }
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {
+    "reasoning_effort": 40
+   },
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "effort-summary-only",
+   "request": {
+    "input": "q",
+    "reasoning": {
+     "summary": "auto"
+    }
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "effort-unknown",
+   "request": {
+    "input": "q",
+    "reasoning": {
+     "effort": "huge"
+    }
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": null,
+   "kwargs_error": {
+    "message": "unknown reasoning effort 'huge': use none, low, medium, high or max",
+    "param": "reasoning.effort",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "unknown reasoning effort 'huge': use none, low, medium, high or max",
+    "param": "reasoning.effort",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "reasoning-not-object",
+   "request": {
+    "input": "q",
+    "reasoning": "high"
+   },
+   "check_request": {
+    "error": {
+     "message": "reasoning must be an object",
+     "param": "reasoning",
+     "code": null,
+     "status": 400,
+     "kind": "invalid_request_error"
+    }
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": null,
+   "kwargs_error": {
+    "message": "AttributeError: 'str' object has no attribute 'get'",
+    "param": null,
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "reasoning must be an object",
+    "param": "reasoning",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "previous-response-id-refused",
+   "request": {
+    "input": "q",
+    "previous_response_id": "resp_1"
+   },
+   "check_request": {
+    "error": {
+     "message": "this server keeps no responses (stateless): send the whole conversation in input instead of previous_response_id",
+     "param": "previous_response_id",
+     "code": "unsupported_parameter",
+     "status": 400,
+     "kind": "invalid_request_error"
+    }
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "this server keeps no responses (stateless): send the whole conversation in input instead of previous_response_id",
+    "param": "previous_response_id",
+    "code": "unsupported_parameter",
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "conversation-refused",
+   "request": {
+    "input": "q",
+    "conversation": "conv_1"
+   },
+   "check_request": {
+    "error": {
+     "message": "this server keeps no conversations (stateless): send the whole conversation in input",
+     "param": "conversation",
+     "code": "unsupported_parameter",
+     "status": 400,
+     "kind": "invalid_request_error"
+    }
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "this server keeps no conversations (stateless): send the whole conversation in input",
+    "param": "conversation",
+    "code": "unsupported_parameter",
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "background-refused",
+   "request": {
+    "input": "q",
+    "background": true
+   },
+   "check_request": {
+    "error": {
+     "message": "background responses are not supported: use stream or wait for the answer",
+     "param": "background",
+     "code": "unsupported_parameter",
+     "status": 400,
+     "kind": "invalid_request_error"
+    }
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "background responses are not supported: use stream or wait for the answer",
+    "param": "background",
+    "code": "unsupported_parameter",
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "prompt-refused",
+   "request": {
+    "input": "q",
+    "prompt": {
+     "id": "p"
+    }
+   },
+   "check_request": {
+    "error": {
+     "message": "stored prompt templates are not supported: send instructions and input",
+     "param": "prompt",
+     "code": "unsupported_parameter",
+     "status": 400,
+     "kind": "invalid_request_error"
+    }
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "stored prompt templates are not supported: send instructions and input",
+    "param": "prompt",
+    "code": "unsupported_parameter",
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "max-output-tokens-zero",
+   "request": {
+    "input": "q",
+    "max_output_tokens": 0
+   },
+   "check_request": {
+    "error": {
+     "message": "max_output_tokens must be a positive whole number",
+     "param": "max_output_tokens",
+     "code": null,
+     "status": 400,
+     "kind": "invalid_request_error"
+    }
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "max_output_tokens must be a positive whole number",
+    "param": "max_output_tokens",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "max-output-tokens-negative",
+   "request": {
+    "input": "q",
+    "max_output_tokens": -1
+   },
+   "check_request": {
+    "error": {
+     "message": "max_output_tokens must be a positive whole number",
+     "param": "max_output_tokens",
+     "code": null,
+     "status": 400,
+     "kind": "invalid_request_error"
+    }
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "max_output_tokens must be a positive whole number",
+    "param": "max_output_tokens",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "max-output-tokens-not-whole",
+   "request": {
+    "input": "q",
+    "max_output_tokens": 1.5
+   },
+   "check_request": {
+    "error": {
+     "message": "max_output_tokens must be a positive whole number",
+     "param": "max_output_tokens",
+     "code": null,
+     "status": 400,
+     "kind": "invalid_request_error"
+    }
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "max_output_tokens must be a positive whole number",
+    "param": "max_output_tokens",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "max-output-tokens-bool",
+   "request": {
+    "input": "q",
+    "max_output_tokens": true
+   },
+   "check_request": {
+    "error": {
+     "message": "max_output_tokens must be a positive whole number",
+     "param": "max_output_tokens",
+     "code": null,
+     "status": 400,
+     "kind": "invalid_request_error"
+    }
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "max_output_tokens must be a positive whole number",
+    "param": "max_output_tokens",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "max-output-tokens-valid",
+   "request": {
+    "input": "q",
+    "max_output_tokens": 100
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "store-true-not-refused",
+   "request": {
+    "input": "q",
+    "store": true
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "reasoning-budget-bad",
+   "request": {
+    "input": "q",
+    "reasoning_budget_tokens": "x"
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "reasoning_budget_tokens: expected a whole number (0 = none), not 'x'",
+    "param": "reasoning_budget_tokens",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "reasoning-budget-good",
+   "request": {
+    "input": "q",
+    "reasoning_budget_tokens": 500
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "sampling-bad",
+   "request": {
+    "input": "q",
+    "temperature": -1
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "temperature: expected a number >= 0 (0 = greedy), not -1",
+    "param": "temperature",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "stop-bad",
+   "request": {
+    "input": "q",
+    "stop": 5
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "stop must be a string or a list of strings",
+    "param": "stop",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": null
+  },
+  {
+   "name": "stop-good",
+   "request": {
+    "input": "q",
+    "stop": [
+     "a",
+     "b"
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "more-samplers-xtc-probability",
+   "request": {
+    "input": "q",
+    "xtc_probability": 0.5
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "xtc_probability: start the server with --more-samplers on",
+    "param": "xtc_probability",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": "more-samplers gate (known gap, LC5 config)"
+  },
+  {
+   "name": "more-samplers-tfs",
+   "request": {
+    "input": "q",
+    "tfs": 0.5
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "tfs: start the server with --more-samplers on",
+    "param": "tfs",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": "more-samplers gate (known gap, LC5 config)"
+  },
+  {
+   "name": "more-samplers-off-is-not-refused",
+   "request": {
+    "input": "q",
+    "xtc_probability": 0
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "codex-shaped",
+   "request": {
+    "model": "basalt",
+    "instructions": "You are Codex.",
+    "input": [
+     {
+      "type": "message",
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "edit it"
+       }
+      ]
+     },
+     {
+      "type": "reasoning",
+      "id": "rs_1",
+      "summary": [],
+      "content": [
+       {
+        "type": "reasoning_text",
+        "text": "look first"
+       }
+      ]
+     },
+     {
+      "type": "message",
+      "role": "assistant",
+      "content": [
+       {
+        "type": "output_text",
+        "text": "Looking."
+       }
+      ]
+     },
+     {
+      "type": "function_call",
+      "id": "fc_1",
+      "call_id": "c1",
+      "name": "exec_command",
+      "arguments": "{\"cmd\":\"cat a\"}"
+     },
+     {
+      "type": "function_call_output",
+      "call_id": "c1",
+      "output": "before"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "name": "exec_command",
+      "description": "Runs a command.",
+      "strict": false,
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "cmd": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "cmd"
+       ]
+      }
+     }
+    ],
+    "stream": false,
+    "store": false
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are Codex."
+    },
+    {
+     "role": "user",
+     "content": "edit it"
+    },
+    {
+     "role": "assistant",
+     "content": "Looking.",
+     "reasoning_content": "look first",
+     "tool_calls": [
+      {
+       "function": {
+        "name": "exec_command",
+        "arguments": {
+         "cmd": "cat a"
+        }
+       },
+       "_call_id": "c1"
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "content": "before",
+     "_call_id": "c1"
+    }
+   ],
+   "messages_error": null,
+   "tools": [
+    {
+     "name": "exec_command",
+     "description": "Runs a command.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "cmd": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "cmd"
+      ]
+     }
+    }
+   ],
+   "names": {
+    "exec_command": [
+     null,
+     "exec_command",
+     "function"
+    ]
+   },
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": [
+     {
+      "name": "exec_command",
+      "description": "Runs a command.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "cmd": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "cmd"
+       ]
+      }
+     }
+    ],
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": "IR-3 reasoning_content not carried"
+  },
+  {
+   "name": "codex-shaped-with-namespace-and-custom",
+   "request": {
+    "input": [
+     {
+      "type": "message",
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "edit it"
+       }
+      ]
+     },
+     {
+      "type": "reasoning",
+      "id": "rs_1",
+      "summary": [],
+      "content": [
+       {
+        "type": "reasoning_text",
+        "text": "look first"
+       }
+      ]
+     },
+     {
+      "type": "message",
+      "role": "assistant",
+      "content": [
+       {
+        "type": "output_text",
+        "text": "Looking."
+       }
+      ]
+     },
+     {
+      "type": "function_call",
+      "id": "fc_1",
+      "call_id": "c1",
+      "name": "exec_command",
+      "arguments": "{\"cmd\":\"cat a\"}"
+     },
+     {
+      "type": "function_call_output",
+      "call_id": "c1",
+      "output": "before"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "name": "exec_command",
+      "description": "Runs a command.",
+      "strict": false,
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "cmd": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "cmd"
+       ]
+      }
+     },
+     {
+      "type": "namespace",
+      "name": "mcp_fs",
+      "description": "Files.",
+      "tools": [
+       {
+        "type": "function",
+        "name": "read",
+        "parameters": {
+         "type": "object"
+        }
+       }
+      ]
+     },
+     {
+      "type": "custom",
+      "name": "apply_patch",
+      "format": {
+       "type": "grammar",
+       "syntax": "lark",
+       "definition": "start: \"x\""
+      }
+     },
+     {
+      "type": "web_search"
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "edit it"
+    },
+    {
+     "role": "assistant",
+     "content": "Looking.",
+     "reasoning_content": "look first",
+     "tool_calls": [
+      {
+       "function": {
+        "name": "exec_command",
+        "arguments": {
+         "cmd": "cat a"
+        }
+       },
+       "_call_id": "c1"
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "content": "before",
+     "_call_id": "c1"
+    }
+   ],
+   "messages_error": null,
+   "tools": [
+    {
+     "name": "exec_command",
+     "description": "Runs a command.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "cmd": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "cmd"
+      ]
+     }
+    },
+    {
+     "name": "mcp_fs.read",
+     "description": "Files.",
+     "parameters": {
+      "type": "object"
+     }
+    },
+    {
+     "name": "apply_patch",
+     "description": "\n\nThe input must follow this lark grammar:\nstart: \"x\"",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "input": {
+        "type": "string",
+        "description": "the raw input"
+       }
+      },
+      "required": [
+       "input"
+      ]
+     }
+    }
+   ],
+   "names": {
+    "exec_command": [
+     null,
+     "exec_command",
+     "function"
+    ],
+    "mcp_fs.read": [
+     "mcp_fs",
+     "read",
+     "function"
+    ],
+    "apply_patch": [
+     null,
+     "apply_patch",
+     "custom"
+    ]
+   },
+   "skipped": [
+    "web_search"
+   ],
+   "tools_error": null,
+   "forced": {
+    "tools": [
+     {
+      "name": "exec_command",
+      "description": "Runs a command.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "cmd": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "cmd"
+       ]
+      }
+     },
+     {
+      "name": "mcp_fs.read",
+      "description": "Files.",
+      "parameters": {
+       "type": "object"
+      }
+     },
+     {
+      "name": "apply_patch",
+      "description": "\n\nThe input must follow this lark grammar:\nstart: \"x\"",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "input": {
+         "type": "string",
+         "description": "the raw input"
+        }
+       },
+       "required": [
+        "input"
+       ]
+      }
+     }
+    ],
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": "IR-3 reasoning_content not carried"
+  },
+  {
+   "name": "everything-at-once",
+   "request": {
+    "model": "basalt",
+    "instructions": "sys",
+    "input": [
+     {
+      "type": "message",
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "edit it"
+       }
+      ]
+     },
+     {
+      "type": "reasoning",
+      "id": "rs_1",
+      "summary": [],
+      "content": [
+       {
+        "type": "reasoning_text",
+        "text": "look first"
+       }
+      ]
+     },
+     {
+      "type": "message",
+      "role": "assistant",
+      "content": [
+       {
+        "type": "output_text",
+        "text": "Looking."
+       }
+      ]
+     },
+     {
+      "type": "function_call",
+      "id": "fc_1",
+      "call_id": "c1",
+      "name": "exec_command",
+      "arguments": "{\"cmd\":\"cat a\"}"
+     },
+     {
+      "type": "function_call_output",
+      "call_id": "c1",
+      "output": "before"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "name": "exec_command",
+      "description": "Runs a command.",
+      "strict": false,
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "cmd": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "cmd"
+       ]
+      }
+     }
+    ],
+    "tool_choice": "auto",
+    "text": {
+     "format": {
+      "type": "text"
+     }
+    },
+    "top_logprobs": 3,
+    "include": [
+     "message.output_text.logprobs"
+    ],
+    "reasoning": {
+     "effort": "high"
+    },
+    "reasoning_budget_tokens": 200,
+    "temperature": 0.7,
+    "stop": [
+     "END"
+    ],
+    "max_output_tokens": 512
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "system",
+     "content": "sys"
+    },
+    {
+     "role": "user",
+     "content": "edit it"
+    },
+    {
+     "role": "assistant",
+     "content": "Looking.",
+     "reasoning_content": "look first",
+     "tool_calls": [
+      {
+       "function": {
+        "name": "exec_command",
+        "arguments": {
+         "cmd": "cat a"
+        }
+       },
+       "_call_id": "c1"
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "content": "before",
+     "_call_id": "c1"
+    }
+   ],
+   "messages_error": null,
+   "tools": [
+    {
+     "name": "exec_command",
+     "description": "Runs a command.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "cmd": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "cmd"
+      ]
+     }
+    }
+   ],
+   "names": {
+    "exec_command": [
+     null,
+     "exec_command",
+     "function"
+    ]
+   },
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": [
+     {
+      "name": "exec_command",
+      "description": "Runs a command.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "cmd": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "cmd"
+       ]
+      }
+     }
+    ],
+    "opening": null,
+    "name": null,
+    "chosen": null
+   },
+   "forced_error": null,
+   "kwargs": {
+    "reasoning_effort": "high"
+   },
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": 3,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": "IR-3 reasoning_content not carried"
+  }
+ ]
+}

@@ -1,0 +1,1650 @@
+{
+ "cases": [
+  {
+   "name": "text-only",
+   "model": "stub-model",
+   "ids": [
+    7,
+    11,
+    13,
+    17,
+    19,
+    23,
+    29,
+    31,
+    37,
+    41
+   ],
+   "events": [
+    {
+     "kind": "content",
+     "text": "Hello",
+     "call": null
+    },
+    {
+     "kind": "content",
+     "text": ", world",
+     "call": null
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 5,
+    "reused": 0,
+    "timings": null
+   },
+   "rust_reason": "Stop",
+   "frames": [
+    [
+     "message_start",
+     "{\"type\": \"message_start\", \"message\": {\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 0}}}"
+    ],
+    [
+     "content_block_start",
+     "{\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"text\", \"text\": \"\"}}"
+    ],
+    [
+     "content_block_delta",
+     "{\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"text_delta\", \"text\": \"Hello\"}}"
+    ],
+    [
+     "content_block_delta",
+     "{\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"text_delta\", \"text\": \", world\"}}"
+    ],
+    [
+     "content_block_stop",
+     "{\"type\": \"content_block_stop\", \"index\": 0}"
+    ],
+    [
+     "message_delta",
+     "{\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"end_turn\", \"stop_sequence\": null}, \"usage\": {\"input_tokens\": 10, \"cache_read_input_tokens\": 0, \"output_tokens\": 5}}"
+    ],
+    [
+     "message_stop",
+     "{\"type\": \"message_stop\"}"
+    ]
+   ],
+   "collected": "{\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [{\"type\": \"text\", \"text\": \"Hello, world\"}], \"stop_reason\": \"end_turn\", \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 5, \"cache_read_input_tokens\": 0}}"
+  },
+  {
+   "name": "thinking-then-text",
+   "model": "stub-model",
+   "ids": [
+    7,
+    11,
+    13,
+    17,
+    19,
+    23,
+    29,
+    31,
+    37,
+    41
+   ],
+   "events": [
+    {
+     "kind": "reasoning",
+     "text": "Let me think",
+     "call": null
+    },
+    {
+     "kind": "content",
+     "text": "Paris",
+     "call": null
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 8,
+    "reused": 0,
+    "timings": null
+   },
+   "rust_reason": "Stop",
+   "frames": [
+    [
+     "message_start",
+     "{\"type\": \"message_start\", \"message\": {\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 0}}}"
+    ],
+    [
+     "content_block_start",
+     "{\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"thinking\", \"thinking\": \"\", \"signature\": \"\"}}"
+    ],
+    [
+     "content_block_delta",
+     "{\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"thinking_delta\", \"thinking\": \"Let me think\"}}"
+    ],
+    [
+     "content_block_stop",
+     "{\"type\": \"content_block_stop\", \"index\": 0}"
+    ],
+    [
+     "content_block_start",
+     "{\"type\": \"content_block_start\", \"index\": 1, \"content_block\": {\"type\": \"text\", \"text\": \"\"}}"
+    ],
+    [
+     "content_block_delta",
+     "{\"type\": \"content_block_delta\", \"index\": 1, \"delta\": {\"type\": \"text_delta\", \"text\": \"Paris\"}}"
+    ],
+    [
+     "content_block_stop",
+     "{\"type\": \"content_block_stop\", \"index\": 1}"
+    ],
+    [
+     "message_delta",
+     "{\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"end_turn\", \"stop_sequence\": null}, \"usage\": {\"input_tokens\": 10, \"cache_read_input_tokens\": 0, \"output_tokens\": 8}}"
+    ],
+    [
+     "message_stop",
+     "{\"type\": \"message_stop\"}"
+    ]
+   ],
+   "collected": "{\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [{\"type\": \"thinking\", \"thinking\": \"Let me think\", \"signature\": \"\"}, {\"type\": \"text\", \"text\": \"Paris\"}], \"stop_reason\": \"end_turn\", \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 8, \"cache_read_input_tokens\": 0}}"
+  },
+  {
+   "name": "thinking-text-thinking",
+   "model": "stub-model",
+   "ids": [
+    7,
+    11,
+    13,
+    17,
+    19,
+    23,
+    29,
+    31,
+    37,
+    41
+   ],
+   "events": [
+    {
+     "kind": "reasoning",
+     "text": "first",
+     "call": null
+    },
+    {
+     "kind": "content",
+     "text": "the answer",
+     "call": null
+    },
+    {
+     "kind": "reasoning",
+     "text": "wait, again",
+     "call": null
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 11,
+    "reused": 0,
+    "timings": null
+   },
+   "rust_reason": "Stop",
+   "frames": [
+    [
+     "message_start",
+     "{\"type\": \"message_start\", \"message\": {\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 0}}}"
+    ],
+    [
+     "content_block_start",
+     "{\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"thinking\", \"thinking\": \"\", \"signature\": \"\"}}"
+    ],
+    [
+     "content_block_delta",
+     "{\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"thinking_delta\", \"thinking\": \"first\"}}"
+    ],
+    [
+     "content_block_stop",
+     "{\"type\": \"content_block_stop\", \"index\": 0}"
+    ],
+    [
+     "content_block_start",
+     "{\"type\": \"content_block_start\", \"index\": 1, \"content_block\": {\"type\": \"text\", \"text\": \"\"}}"
+    ],
+    [
+     "content_block_delta",
+     "{\"type\": \"content_block_delta\", \"index\": 1, \"delta\": {\"type\": \"text_delta\", \"text\": \"the answer\"}}"
+    ],
+    [
+     "content_block_stop",
+     "{\"type\": \"content_block_stop\", \"index\": 1}"
+    ],
+    [
+     "content_block_start",
+     "{\"type\": \"content_block_start\", \"index\": 2, \"content_block\": {\"type\": \"thinking\", \"thinking\": \"\", \"signature\": \"\"}}"
+    ],
+    [
+     "content_block_delta",
+     "{\"type\": \"content_block_delta\", \"index\": 2, \"delta\": {\"type\": \"thinking_delta\", \"thinking\": \"wait, again\"}}"
+    ],
+    [
+     "content_block_stop",
+     "{\"type\": \"content_block_stop\", \"index\": 2}"
+    ],
+    [
+     "message_delta",
+     "{\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"end_turn\", \"stop_sequence\": null}, \"usage\": {\"input_tokens\": 10, \"cache_read_input_tokens\": 0, \"output_tokens\": 11}}"
+    ],
+    [
+     "message_stop",
+     "{\"type\": \"message_stop\"}"
+    ]
+   ],
+   "collected": "{\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [{\"type\": \"thinking\", \"thinking\": \"first\", \"signature\": \"\"}, {\"type\": \"text\", \"text\": \"the answer\"}, {\"type\": \"thinking\", \"thinking\": \"wait, again\", \"signature\": \"\"}], \"stop_reason\": \"end_turn\", \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 11, \"cache_read_input_tokens\": 0}}"
+  },
+  {
+   "name": "tool-streamed",
+   "model": "stub-model",
+   "ids": [
+    7,
+    11,
+    13,
+    17,
+    19,
+    23,
+    29,
+    31,
+    37,
+    41
+   ],
+   "events": [
+    {
+     "kind": "tool_start",
+     "text": "",
+     "call": {
+      "id": "call_a",
+      "name": "get_weather",
+      "arguments": {}
+     },
+     "index": null
+    },
+    {
+     "kind": "tool_args",
+     "text": "{\"city\": \"Par",
+     "call": null
+    },
+    {
+     "kind": "tool_args",
+     "text": "is\"}",
+     "call": null
+    },
+    {
+     "kind": "tool_call",
+     "text": "",
+     "call": {
+      "id": "call_a",
+      "name": "get_weather",
+      "arguments": {
+       "city": "Paris"
+      }
+     },
+     "index": null,
+     "arguments_json": "{\"city\":\"Paris\"}"
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 12,
+    "reused": 0,
+    "timings": null
+   },
+   "rust_reason": "Stop",
+   "frames": [
+    [
+     "message_start",
+     "{\"type\": \"message_start\", \"message\": {\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 0}}}"
+    ],
+    [
+     "content_block_start",
+     "{\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"tool_use\", \"id\": \"call_a\", \"name\": \"get_weather\", \"input\": {}}}"
+    ],
+    [
+     "content_block_delta",
+     "{\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"{\\\"city\\\": \\\"Par\"}}"
+    ],
+    [
+     "content_block_delta",
+     "{\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"is\\\"}\"}}"
+    ],
+    [
+     "content_block_stop",
+     "{\"type\": \"content_block_stop\", \"index\": 0}"
+    ],
+    [
+     "message_delta",
+     "{\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"tool_use\", \"stop_sequence\": null}, \"usage\": {\"input_tokens\": 10, \"cache_read_input_tokens\": 0, \"output_tokens\": 12}}"
+    ],
+    [
+     "message_stop",
+     "{\"type\": \"message_stop\"}"
+    ]
+   ],
+   "collected": "{\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [{\"type\": \"tool_use\", \"id\": \"call_a\", \"name\": \"get_weather\", \"input\": {\"city\": \"Paris\"}}], \"stop_reason\": \"tool_use\", \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 12, \"cache_read_input_tokens\": 0}}"
+  },
+  {
+   "name": "tool-two-calls",
+   "model": "stub-model",
+   "ids": [
+    7,
+    11,
+    13,
+    17,
+    19,
+    23,
+    29,
+    31,
+    37,
+    41
+   ],
+   "events": [
+    {
+     "kind": "tool_start",
+     "text": "",
+     "call": {
+      "id": "call_a",
+      "name": "get_weather",
+      "arguments": {}
+     },
+     "index": null
+    },
+    {
+     "kind": "tool_args",
+     "text": "{\"city\": \"Paris\"}",
+     "call": null
+    },
+    {
+     "kind": "tool_call",
+     "text": "",
+     "call": {
+      "id": "call_a",
+      "name": "get_weather",
+      "arguments": {
+       "city": "Paris"
+      }
+     },
+     "index": null,
+     "arguments_json": "{\"city\":\"Paris\"}"
+    },
+    {
+     "kind": "tool_start",
+     "text": "",
+     "call": {
+      "id": "call_b",
+      "name": "get_time",
+      "arguments": {}
+     },
+     "index": null
+    },
+    {
+     "kind": "tool_args",
+     "text": "{\"zone\": \"CET\"}",
+     "call": null
+    },
+    {
+     "kind": "tool_call",
+     "text": "",
+     "call": {
+      "id": "call_b",
+      "name": "get_time",
+      "arguments": {
+       "zone": "CET"
+      }
+     },
+     "index": null,
+     "arguments_json": "{\"zone\":\"CET\"}"
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 20,
+    "reused": 0,
+    "timings": null
+   },
+   "rust_reason": "Stop",
+   "frames": [
+    [
+     "message_start",
+     "{\"type\": \"message_start\", \"message\": {\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 0}}}"
+    ],
+    [
+     "content_block_start",
+     "{\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"tool_use\", \"id\": \"call_a\", \"name\": \"get_weather\", \"input\": {}}}"
+    ],
+    [
+     "content_block_delta",
+     "{\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"{\\\"city\\\": \\\"Paris\\\"}\"}}"
+    ],
+    [
+     "content_block_stop",
+     "{\"type\": \"content_block_stop\", \"index\": 0}"
+    ],
+    [
+     "content_block_start",
+     "{\"type\": \"content_block_start\", \"index\": 1, \"content_block\": {\"type\": \"tool_use\", \"id\": \"call_b\", \"name\": \"get_time\", \"input\": {}}}"
+    ],
+    [
+     "content_block_delta",
+     "{\"type\": \"content_block_delta\", \"index\": 1, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"{\\\"zone\\\": \\\"CET\\\"}\"}}"
+    ],
+    [
+     "content_block_stop",
+     "{\"type\": \"content_block_stop\", \"index\": 1}"
+    ],
+    [
+     "message_delta",
+     "{\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"tool_use\", \"stop_sequence\": null}, \"usage\": {\"input_tokens\": 10, \"cache_read_input_tokens\": 0, \"output_tokens\": 20}}"
+    ],
+    [
+     "message_stop",
+     "{\"type\": \"message_stop\"}"
+    ]
+   ],
+   "collected": "{\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [{\"type\": \"tool_use\", \"id\": \"call_a\", \"name\": \"get_weather\", \"input\": {\"city\": \"Paris\"}}, {\"type\": \"tool_use\", \"id\": \"call_b\", \"name\": \"get_time\", \"input\": {\"zone\": \"CET\"}}], \"stop_reason\": \"tool_use\", \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 20, \"cache_read_input_tokens\": 0}}"
+  },
+  {
+   "name": "tool-cut",
+   "model": "stub-model",
+   "ids": [
+    7,
+    11,
+    13,
+    17,
+    19,
+    23,
+    29,
+    31,
+    37,
+    41
+   ],
+   "events": [
+    {
+     "kind": "tool_start",
+     "text": "",
+     "call": {
+      "id": "call_a",
+      "name": "get_weather",
+      "arguments": {}
+     },
+     "index": null
+    },
+    {
+     "kind": "tool_args",
+     "text": "{\"city\": \"Par",
+     "call": null
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 9,
+    "reused": 0,
+    "timings": null
+   },
+   "rust_reason": "Stop",
+   "frames": [
+    [
+     "message_start",
+     "{\"type\": \"message_start\", \"message\": {\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 0}}}"
+    ],
+    [
+     "content_block_start",
+     "{\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"tool_use\", \"id\": \"call_a\", \"name\": \"get_weather\", \"input\": {}}}"
+    ],
+    [
+     "content_block_delta",
+     "{\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"{\\\"city\\\": \\\"Par\"}}"
+    ],
+    [
+     "content_block_stop",
+     "{\"type\": \"content_block_stop\", \"index\": 0}"
+    ],
+    [
+     "message_delta",
+     "{\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"end_turn\", \"stop_sequence\": null}, \"usage\": {\"input_tokens\": 10, \"cache_read_input_tokens\": 0, \"output_tokens\": 9}}"
+    ],
+    [
+     "message_stop",
+     "{\"type\": \"message_stop\"}"
+    ]
+   ],
+   "collected": "{\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [], \"stop_reason\": \"end_turn\", \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 9, \"cache_read_input_tokens\": 0}}"
+  },
+  {
+   "name": "tool-whole",
+   "model": "stub-model",
+   "ids": [
+    7,
+    11,
+    13,
+    17,
+    19,
+    23,
+    29,
+    31,
+    37,
+    41
+   ],
+   "events": [
+    {
+     "kind": "tool_call",
+     "text": "",
+     "call": {
+      "id": "call_b",
+      "name": "get_time",
+      "arguments": {
+       "zone": "CET"
+      }
+     },
+     "index": null,
+     "arguments_json": "{\"zone\":\"CET\"}"
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 6,
+    "reused": 0,
+    "timings": null
+   },
+   "rust_reason": "Stop",
+   "frames": [
+    [
+     "message_start",
+     "{\"type\": \"message_start\", \"message\": {\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 0}}}"
+    ],
+    [
+     "content_block_start",
+     "{\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"tool_use\", \"id\": \"call_b\", \"name\": \"get_time\", \"input\": {}}}"
+    ],
+    [
+     "content_block_delta",
+     "{\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"{\\\"zone\\\": \\\"CET\\\"}\"}}"
+    ],
+    [
+     "content_block_stop",
+     "{\"type\": \"content_block_stop\", \"index\": 0}"
+    ],
+    [
+     "message_delta",
+     "{\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"tool_use\", \"stop_sequence\": null}, \"usage\": {\"input_tokens\": 10, \"cache_read_input_tokens\": 0, \"output_tokens\": 6}}"
+    ],
+    [
+     "message_stop",
+     "{\"type\": \"message_stop\"}"
+    ]
+   ],
+   "collected": "{\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [{\"type\": \"tool_use\", \"id\": \"call_b\", \"name\": \"get_time\", \"input\": {\"zone\": \"CET\"}}], \"stop_reason\": \"tool_use\", \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 6, \"cache_read_input_tokens\": 0}}",
+   "rust_differs": "whole-call partial_json is the engine's raw text (Python re-dumps it)"
+  },
+  {
+   "name": "tool-whole-non-ascii",
+   "model": "stub-model",
+   "ids": [
+    7,
+    11,
+    13,
+    17,
+    19,
+    23,
+    29,
+    31,
+    37,
+    41
+   ],
+   "events": [
+    {
+     "kind": "tool_call",
+     "text": "",
+     "call": {
+      "id": "call_g",
+      "name": "get_weather",
+      "arguments": {
+       "city": "Z\u00fcrich"
+      }
+     },
+     "index": null,
+     "arguments_json": "{\"city\":\"Z\u00fcrich\"}"
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 8,
+    "reused": 0,
+    "timings": null
+   },
+   "rust_reason": "Stop",
+   "frames": [
+    [
+     "message_start",
+     "{\"type\": \"message_start\", \"message\": {\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 0}}}"
+    ],
+    [
+     "content_block_start",
+     "{\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"tool_use\", \"id\": \"call_g\", \"name\": \"get_weather\", \"input\": {}}}"
+    ],
+    [
+     "content_block_delta",
+     "{\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"{\\\"city\\\": \\\"Z\u00fcrich\\\"}\"}}"
+    ],
+    [
+     "content_block_stop",
+     "{\"type\": \"content_block_stop\", \"index\": 0}"
+    ],
+    [
+     "message_delta",
+     "{\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"tool_use\", \"stop_sequence\": null}, \"usage\": {\"input_tokens\": 10, \"cache_read_input_tokens\": 0, \"output_tokens\": 8}}"
+    ],
+    [
+     "message_stop",
+     "{\"type\": \"message_stop\"}"
+    ]
+   ],
+   "collected": "{\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [{\"type\": \"tool_use\", \"id\": \"call_g\", \"name\": \"get_weather\", \"input\": {\"city\": \"Z\u00fcrich\"}}], \"stop_reason\": \"tool_use\", \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 8, \"cache_read_input_tokens\": 0}}",
+   "rust_differs": "whole-call partial_json is the engine's raw text (Python re-dumps it)"
+  },
+  {
+   "name": "tool-open",
+   "model": "stub-model",
+   "ids": [
+    7,
+    11,
+    13,
+    17,
+    19,
+    23,
+    29,
+    31,
+    37,
+    41
+   ],
+   "events": [
+    {
+     "kind": "tool_start",
+     "text": "",
+     "call": {
+      "id": "call_d",
+      "name": "get_weather",
+      "arguments": {}
+     },
+     "index": null
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 7,
+    "reused": 0,
+    "timings": null
+   },
+   "rust_reason": "Stop",
+   "frames": [
+    [
+     "message_start",
+     "{\"type\": \"message_start\", \"message\": {\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 0}}}"
+    ],
+    [
+     "content_block_start",
+     "{\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"tool_use\", \"id\": \"call_d\", \"name\": \"get_weather\", \"input\": {}}}"
+    ],
+    [
+     "content_block_stop",
+     "{\"type\": \"content_block_stop\", \"index\": 0}"
+    ],
+    [
+     "message_delta",
+     "{\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"end_turn\", \"stop_sequence\": null}, \"usage\": {\"input_tokens\": 10, \"cache_read_input_tokens\": 0, \"output_tokens\": 7}}"
+    ],
+    [
+     "message_stop",
+     "{\"type\": \"message_stop\"}"
+    ]
+   ],
+   "collected": "{\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [{\"type\": \"tool_use\", \"id\": \"call_d\", \"name\": \"get_weather\", \"input\": {}}], \"stop_reason\": \"end_turn\", \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 7, \"cache_read_input_tokens\": 0}}"
+  },
+  {
+   "name": "tool-input-order",
+   "model": "stub-model",
+   "ids": [
+    7,
+    11,
+    13,
+    17,
+    19,
+    23,
+    29,
+    31,
+    37,
+    41
+   ],
+   "events": [
+    {
+     "kind": "tool_start",
+     "text": "",
+     "call": {
+      "id": "call_e",
+      "name": "get_weather",
+      "arguments": {}
+     },
+     "index": null
+    },
+    {
+     "kind": "tool_args",
+     "text": "{\"zone\": \"CET\", \"alpha\": 1,",
+     "call": null
+    },
+    {
+     "kind": "tool_args",
+     "text": " \"city\": \"Paris\"}",
+     "call": null
+    },
+    {
+     "kind": "tool_call",
+     "text": "",
+     "call": {
+      "id": "call_e",
+      "name": "get_weather",
+      "arguments": {
+       "zone": "CET",
+       "alpha": 1,
+       "city": "Paris"
+      }
+     },
+     "index": null,
+     "arguments_json": "{\"zone\":\"CET\",\"alpha\":1,\"city\":\"Paris\"}"
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 16,
+    "reused": 0,
+    "timings": null
+   },
+   "rust_reason": "Stop",
+   "frames": [
+    [
+     "message_start",
+     "{\"type\": \"message_start\", \"message\": {\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 0}}}"
+    ],
+    [
+     "content_block_start",
+     "{\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"tool_use\", \"id\": \"call_e\", \"name\": \"get_weather\", \"input\": {}}}"
+    ],
+    [
+     "content_block_delta",
+     "{\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"{\\\"zone\\\": \\\"CET\\\", \\\"alpha\\\": 1,\"}}"
+    ],
+    [
+     "content_block_delta",
+     "{\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \" \\\"city\\\": \\\"Paris\\\"}\"}}"
+    ],
+    [
+     "content_block_stop",
+     "{\"type\": \"content_block_stop\", \"index\": 0}"
+    ],
+    [
+     "message_delta",
+     "{\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"tool_use\", \"stop_sequence\": null}, \"usage\": {\"input_tokens\": 10, \"cache_read_input_tokens\": 0, \"output_tokens\": 16}}"
+    ],
+    [
+     "message_stop",
+     "{\"type\": \"message_stop\"}"
+    ]
+   ],
+   "collected": "{\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [{\"type\": \"tool_use\", \"id\": \"call_e\", \"name\": \"get_weather\", \"input\": {\"zone\": \"CET\", \"alpha\": 1, \"city\": \"Paris\"}}], \"stop_reason\": \"tool_use\", \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 16, \"cache_read_input_tokens\": 0}}"
+  },
+  {
+   "name": "tool-input-kinds",
+   "model": "stub-model",
+   "ids": [
+    7,
+    11,
+    13,
+    17,
+    19,
+    23,
+    29,
+    31,
+    37,
+    41
+   ],
+   "events": [
+    {
+     "kind": "tool_start",
+     "text": "",
+     "call": {
+      "id": "call_f",
+      "name": "run",
+      "arguments": {}
+     },
+     "index": null
+    },
+    {
+     "kind": "tool_args",
+     "text": "{\"tags\": [\"a\", \"b\"], \"n\": 1, \"ok\": true, \"none\": null,",
+     "call": null
+    },
+    {
+     "kind": "tool_args",
+     "text": " \"nested\": {\"z\": 1, \"a\": [2]}, \"s\": \"x\u00e9\"}",
+     "call": null
+    },
+    {
+     "kind": "tool_call",
+     "text": "",
+     "call": {
+      "id": "call_f",
+      "name": "run",
+      "arguments": {
+       "tags": [
+        "a",
+        "b"
+       ],
+       "n": 1,
+       "ok": true,
+       "none": null,
+       "nested": {
+        "z": 1,
+        "a": [
+         2
+        ]
+       },
+       "s": "x\u00e9"
+      }
+     },
+     "index": null,
+     "arguments_json": "{\"tags\":[\"a\",\"b\"],\"n\":1,\"ok\":true,\"none\":null,\"nested\":{\"z\":1,\"a\":[2]},\"s\":\"x\u00e9\"}"
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 18,
+    "reused": 0,
+    "timings": null
+   },
+   "rust_reason": "Stop",
+   "frames": [
+    [
+     "message_start",
+     "{\"type\": \"message_start\", \"message\": {\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 0}}}"
+    ],
+    [
+     "content_block_start",
+     "{\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"tool_use\", \"id\": \"call_f\", \"name\": \"run\", \"input\": {}}}"
+    ],
+    [
+     "content_block_delta",
+     "{\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"{\\\"tags\\\": [\\\"a\\\", \\\"b\\\"], \\\"n\\\": 1, \\\"ok\\\": true, \\\"none\\\": null,\"}}"
+    ],
+    [
+     "content_block_delta",
+     "{\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \" \\\"nested\\\": {\\\"z\\\": 1, \\\"a\\\": [2]}, \\\"s\\\": \\\"x\u00e9\\\"}\"}}"
+    ],
+    [
+     "content_block_stop",
+     "{\"type\": \"content_block_stop\", \"index\": 0}"
+    ],
+    [
+     "message_delta",
+     "{\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"tool_use\", \"stop_sequence\": null}, \"usage\": {\"input_tokens\": 10, \"cache_read_input_tokens\": 0, \"output_tokens\": 18}}"
+    ],
+    [
+     "message_stop",
+     "{\"type\": \"message_stop\"}"
+    ]
+   ],
+   "collected": "{\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [{\"type\": \"tool_use\", \"id\": \"call_f\", \"name\": \"run\", \"input\": {\"tags\": [\"a\", \"b\"], \"n\": 1, \"ok\": true, \"none\": null, \"nested\": {\"z\": 1, \"a\": [2]}, \"s\": \"x\u00e9\"}}], \"stop_reason\": \"tool_use\", \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 18, \"cache_read_input_tokens\": 0}}"
+  },
+  {
+   "name": "tool-same-index",
+   "model": "stub-model",
+   "ids": [
+    7,
+    11,
+    13,
+    17,
+    19,
+    23,
+    29,
+    31,
+    37,
+    41
+   ],
+   "events": [
+    {
+     "kind": "tool_start",
+     "text": "",
+     "call": {
+      "id": "call_c1",
+      "name": "f",
+      "arguments": {}
+     },
+     "index": 0
+    },
+    {
+     "kind": "tool_args",
+     "text": "{\"x\": 1}",
+     "call": null
+    },
+    {
+     "kind": "tool_start",
+     "text": "",
+     "call": {
+      "id": "call_c2",
+      "name": "g",
+      "arguments": {}
+     },
+     "index": 0
+    },
+    {
+     "kind": "tool_args",
+     "text": "{\"y\": 2}",
+     "call": null
+    },
+    {
+     "kind": "tool_call",
+     "text": "",
+     "call": {
+      "id": "call_c1",
+      "name": "f",
+      "arguments": {
+       "x": 1
+      }
+     },
+     "index": 0,
+     "arguments_json": "{\"x\":1}"
+    },
+    {
+     "kind": "tool_call",
+     "text": "",
+     "call": {
+      "id": "call_c2",
+      "name": "g",
+      "arguments": {
+       "y": 2
+      }
+     },
+     "index": 0,
+     "arguments_json": "{\"y\":2}"
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 13,
+    "reused": 0,
+    "timings": null
+   },
+   "rust_reason": "Stop",
+   "frames": [
+    [
+     "message_start",
+     "{\"type\": \"message_start\", \"message\": {\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 0}}}"
+    ],
+    [
+     "content_block_start",
+     "{\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"tool_use\", \"id\": \"call_c1\", \"name\": \"f\", \"input\": {}}}"
+    ],
+    [
+     "content_block_delta",
+     "{\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"{\\\"x\\\": 1}\"}}"
+    ],
+    [
+     "content_block_stop",
+     "{\"type\": \"content_block_stop\", \"index\": 0}"
+    ],
+    [
+     "content_block_start",
+     "{\"type\": \"content_block_start\", \"index\": 1, \"content_block\": {\"type\": \"tool_use\", \"id\": \"call_c2\", \"name\": \"g\", \"input\": {}}}"
+    ],
+    [
+     "content_block_delta",
+     "{\"type\": \"content_block_delta\", \"index\": 1, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"{\\\"y\\\": 2}\"}}"
+    ],
+    [
+     "content_block_stop",
+     "{\"type\": \"content_block_stop\", \"index\": 1}"
+    ],
+    [
+     "message_delta",
+     "{\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"tool_use\", \"stop_sequence\": null}, \"usage\": {\"input_tokens\": 10, \"cache_read_input_tokens\": 0, \"output_tokens\": 13}}"
+    ],
+    [
+     "message_stop",
+     "{\"type\": \"message_stop\"}"
+    ]
+   ],
+   "collected": "{\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [{\"type\": \"tool_use\", \"id\": \"call_c1\", \"name\": \"f\", \"input\": {\"x\": 1}}, {\"type\": \"tool_use\", \"id\": \"call_c2\", \"name\": \"g\", \"input\": {\"y\": 2}}], \"stop_reason\": \"tool_use\", \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 13, \"cache_read_input_tokens\": 0}}"
+  },
+  {
+   "name": "text-then-tool",
+   "model": "stub-model",
+   "ids": [
+    7,
+    11,
+    13,
+    17,
+    19,
+    23,
+    29,
+    31,
+    37,
+    41
+   ],
+   "events": [
+    {
+     "kind": "content",
+     "text": "Sure, ",
+     "call": null
+    },
+    {
+     "kind": "tool_start",
+     "text": "",
+     "call": {
+      "id": "call_c",
+      "name": "get_weather",
+      "arguments": {}
+     },
+     "index": null
+    },
+    {
+     "kind": "tool_args",
+     "text": "{\"city\": \"Paris\"}",
+     "call": null
+    },
+    {
+     "kind": "tool_call",
+     "text": "",
+     "call": {
+      "id": "call_c",
+      "name": "get_weather",
+      "arguments": {
+       "city": "Paris"
+      }
+     },
+     "index": null,
+     "arguments_json": "{\"city\":\"Paris\"}"
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 14,
+    "reused": 0,
+    "timings": null
+   },
+   "rust_reason": "Stop",
+   "frames": [
+    [
+     "message_start",
+     "{\"type\": \"message_start\", \"message\": {\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 0}}}"
+    ],
+    [
+     "content_block_start",
+     "{\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"text\", \"text\": \"\"}}"
+    ],
+    [
+     "content_block_delta",
+     "{\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"text_delta\", \"text\": \"Sure, \"}}"
+    ],
+    [
+     "content_block_stop",
+     "{\"type\": \"content_block_stop\", \"index\": 0}"
+    ],
+    [
+     "content_block_start",
+     "{\"type\": \"content_block_start\", \"index\": 1, \"content_block\": {\"type\": \"tool_use\", \"id\": \"call_c\", \"name\": \"get_weather\", \"input\": {}}}"
+    ],
+    [
+     "content_block_delta",
+     "{\"type\": \"content_block_delta\", \"index\": 1, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"{\\\"city\\\": \\\"Paris\\\"}\"}}"
+    ],
+    [
+     "content_block_stop",
+     "{\"type\": \"content_block_stop\", \"index\": 1}"
+    ],
+    [
+     "message_delta",
+     "{\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"tool_use\", \"stop_sequence\": null}, \"usage\": {\"input_tokens\": 10, \"cache_read_input_tokens\": 0, \"output_tokens\": 14}}"
+    ],
+    [
+     "message_stop",
+     "{\"type\": \"message_stop\"}"
+    ]
+   ],
+   "collected": "{\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [{\"type\": \"text\", \"text\": \"Sure, \"}, {\"type\": \"tool_use\", \"id\": \"call_c\", \"name\": \"get_weather\", \"input\": {\"city\": \"Paris\"}}], \"stop_reason\": \"tool_use\", \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 14, \"cache_read_input_tokens\": 0}}"
+  },
+  {
+   "name": "finish-length",
+   "model": "stub-model",
+   "ids": [
+    7,
+    11,
+    13,
+    17,
+    19,
+    23,
+    29,
+    31,
+    37,
+    41
+   ],
+   "events": [
+    {
+     "kind": "content",
+     "text": "an answer that ran out",
+     "call": null
+    }
+   ],
+   "done": {
+    "finish": "length",
+    "completion_tokens": 64,
+    "reused": 0,
+    "timings": null
+   },
+   "rust_reason": "Length",
+   "frames": [
+    [
+     "message_start",
+     "{\"type\": \"message_start\", \"message\": {\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 0}}}"
+    ],
+    [
+     "content_block_start",
+     "{\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"text\", \"text\": \"\"}}"
+    ],
+    [
+     "content_block_delta",
+     "{\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"text_delta\", \"text\": \"an answer that ran out\"}}"
+    ],
+    [
+     "content_block_stop",
+     "{\"type\": \"content_block_stop\", \"index\": 0}"
+    ],
+    [
+     "message_delta",
+     "{\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"max_tokens\", \"stop_sequence\": null}, \"usage\": {\"input_tokens\": 10, \"cache_read_input_tokens\": 0, \"output_tokens\": 64}}"
+    ],
+    [
+     "message_stop",
+     "{\"type\": \"message_stop\"}"
+    ]
+   ],
+   "collected": "{\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [{\"type\": \"text\", \"text\": \"an answer that ran out\"}], \"stop_reason\": \"max_tokens\", \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 64, \"cache_read_input_tokens\": 0}}"
+  },
+  {
+   "name": "finish-cancel",
+   "model": "stub-model",
+   "ids": [
+    7,
+    11,
+    13,
+    17,
+    19,
+    23,
+    29,
+    31,
+    37,
+    41
+   ],
+   "events": [
+    {
+     "kind": "content",
+     "text": "half",
+     "call": null
+    }
+   ],
+   "done": {
+    "finish": "cancel",
+    "completion_tokens": 0,
+    "reused": 0,
+    "timings": null
+   },
+   "rust_reason": "Cancel",
+   "frames": [
+    [
+     "message_start",
+     "{\"type\": \"message_start\", \"message\": {\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 0}}}"
+    ],
+    [
+     "content_block_start",
+     "{\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"text\", \"text\": \"\"}}"
+    ],
+    [
+     "content_block_delta",
+     "{\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"text_delta\", \"text\": \"half\"}}"
+    ],
+    [
+     "content_block_stop",
+     "{\"type\": \"content_block_stop\", \"index\": 0}"
+    ],
+    [
+     "message_delta",
+     "{\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"end_turn\", \"stop_sequence\": null}, \"usage\": {\"input_tokens\": 10, \"cache_read_input_tokens\": 0, \"output_tokens\": 0}}"
+    ],
+    [
+     "message_stop",
+     "{\"type\": \"message_stop\"}"
+    ]
+   ],
+   "collected": "{\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [{\"type\": \"text\", \"text\": \"half\"}], \"stop_reason\": \"end_turn\", \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 0, \"cache_read_input_tokens\": 0}}"
+  },
+  {
+   "name": "finish-error",
+   "model": "stub-model",
+   "ids": [
+    7,
+    11,
+    13,
+    17,
+    19,
+    23,
+    29,
+    31,
+    37,
+    41
+   ],
+   "events": [
+    {
+     "kind": "content",
+     "text": "half",
+     "call": null
+    }
+   ],
+   "done": {
+    "finish": "error",
+    "completion_tokens": 0,
+    "reused": 0,
+    "timings": null
+   },
+   "rust_reason": "Error",
+   "frames": [
+    [
+     "message_start",
+     "{\"type\": \"message_start\", \"message\": {\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 0}}}"
+    ],
+    [
+     "content_block_start",
+     "{\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"text\", \"text\": \"\"}}"
+    ],
+    [
+     "content_block_delta",
+     "{\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"text_delta\", \"text\": \"half\"}}"
+    ],
+    [
+     "content_block_stop",
+     "{\"type\": \"content_block_stop\", \"index\": 0}"
+    ],
+    [
+     "message_delta",
+     "{\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"end_turn\", \"stop_sequence\": null}, \"usage\": {\"input_tokens\": 10, \"cache_read_input_tokens\": 0, \"output_tokens\": 0}}"
+    ],
+    [
+     "message_stop",
+     "{\"type\": \"message_stop\"}"
+    ]
+   ],
+   "collected": "{\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [{\"type\": \"text\", \"text\": \"half\"}], \"stop_reason\": \"end_turn\", \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 0, \"cache_read_input_tokens\": 0}}"
+  },
+  {
+   "name": "cached-prompt",
+   "model": "stub-model",
+   "ids": [
+    7,
+    11,
+    13,
+    17,
+    19,
+    23,
+    29,
+    31,
+    37,
+    41
+   ],
+   "events": [
+    {
+     "kind": "content",
+     "text": "Hello",
+     "call": null
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 5,
+    "reused": 3,
+    "timings": null
+   },
+   "rust_reason": "Stop",
+   "frames": [
+    [
+     "message_start",
+     "{\"type\": \"message_start\", \"message\": {\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 0}}}"
+    ],
+    [
+     "content_block_start",
+     "{\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"text\", \"text\": \"\"}}"
+    ],
+    [
+     "content_block_delta",
+     "{\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"text_delta\", \"text\": \"Hello\"}}"
+    ],
+    [
+     "content_block_stop",
+     "{\"type\": \"content_block_stop\", \"index\": 0}"
+    ],
+    [
+     "message_delta",
+     "{\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"end_turn\", \"stop_sequence\": null}, \"usage\": {\"input_tokens\": 7, \"cache_read_input_tokens\": 3, \"output_tokens\": 5}}"
+    ],
+    [
+     "message_stop",
+     "{\"type\": \"message_stop\"}"
+    ]
+   ],
+   "collected": "{\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [{\"type\": \"text\", \"text\": \"Hello\"}], \"stop_reason\": \"end_turn\", \"stop_sequence\": null, \"usage\": {\"input_tokens\": 7, \"output_tokens\": 5, \"cache_read_input_tokens\": 3}}"
+  },
+  {
+   "name": "cached-over-prompt",
+   "model": "stub-model",
+   "ids": [
+    7,
+    11,
+    13,
+    17,
+    19,
+    23,
+    29,
+    31,
+    37,
+    41
+   ],
+   "events": [
+    {
+     "kind": "content",
+     "text": "Hello",
+     "call": null
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 5,
+    "reused": 50,
+    "timings": null
+   },
+   "rust_reason": "Stop",
+   "frames": [
+    [
+     "message_start",
+     "{\"type\": \"message_start\", \"message\": {\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 0}}}"
+    ],
+    [
+     "content_block_start",
+     "{\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"text\", \"text\": \"\"}}"
+    ],
+    [
+     "content_block_delta",
+     "{\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"text_delta\", \"text\": \"Hello\"}}"
+    ],
+    [
+     "content_block_stop",
+     "{\"type\": \"content_block_stop\", \"index\": 0}"
+    ],
+    [
+     "message_delta",
+     "{\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"end_turn\", \"stop_sequence\": null}, \"usage\": {\"input_tokens\": 0, \"cache_read_input_tokens\": 10, \"output_tokens\": 5}}"
+    ],
+    [
+     "message_stop",
+     "{\"type\": \"message_stop\"}"
+    ]
+   ],
+   "collected": "{\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [{\"type\": \"text\", \"text\": \"Hello\"}], \"stop_reason\": \"end_turn\", \"stop_sequence\": null, \"usage\": {\"input_tokens\": 0, \"output_tokens\": 5, \"cache_read_input_tokens\": 10}}"
+  },
+  {
+   "name": "timings-present",
+   "model": "stub-model",
+   "ids": [
+    7,
+    11,
+    13,
+    17,
+    19,
+    23,
+    29,
+    31,
+    37,
+    41
+   ],
+   "events": [
+    {
+     "kind": "content",
+     "text": "Hello",
+     "call": null
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 12,
+    "reused": 0,
+    "timings": {
+     "cache_n": 0,
+     "prompt_n": 10,
+     "prompt_ms": 12.5,
+     "prompt_per_token_ms": 1.25,
+     "prompt_per_second": 800.0,
+     "predicted_n": 12,
+     "predicted_ms": 34.0,
+     "predicted_per_token_ms": 2.833,
+     "predicted_per_second": 352.9
+    }
+   },
+   "rust_reason": "Stop",
+   "frames": [
+    [
+     "message_start",
+     "{\"type\": \"message_start\", \"message\": {\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 0}}}"
+    ],
+    [
+     "content_block_start",
+     "{\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"text\", \"text\": \"\"}}"
+    ],
+    [
+     "content_block_delta",
+     "{\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"text_delta\", \"text\": \"Hello\"}}"
+    ],
+    [
+     "content_block_stop",
+     "{\"type\": \"content_block_stop\", \"index\": 0}"
+    ],
+    [
+     "message_delta",
+     "{\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"end_turn\", \"stop_sequence\": null}, \"usage\": {\"input_tokens\": 10, \"cache_read_input_tokens\": 0, \"output_tokens\": 12}, \"timings\": {\"cache_n\": 0, \"prompt_n\": 10, \"prompt_ms\": 12.5, \"prompt_per_token_ms\": 1.25, \"prompt_per_second\": 800.0, \"predicted_n\": 12, \"predicted_ms\": 34.0, \"predicted_per_token_ms\": 2.833, \"predicted_per_second\": 352.9}}"
+    ],
+    [
+     "message_stop",
+     "{\"type\": \"message_stop\"}"
+    ]
+   ],
+   "collected": "{\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [{\"type\": \"text\", \"text\": \"Hello\"}], \"stop_reason\": \"end_turn\", \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 12, \"cache_read_input_tokens\": 0}, \"timings\": {\"cache_n\": 0, \"prompt_n\": 10, \"prompt_ms\": 12.5, \"prompt_per_token_ms\": 1.25, \"prompt_per_second\": 800.0, \"predicted_n\": 12, \"predicted_ms\": 34.0, \"predicted_per_token_ms\": 2.833, \"predicted_per_second\": 352.9}}",
+   "rust_differs": "IR-7 timings shape (Rust Timings has prompt_ms and generate_ms only)"
+  },
+  {
+   "name": "timings-absent",
+   "model": "stub-model",
+   "ids": [
+    7,
+    11,
+    13,
+    17,
+    19,
+    23,
+    29,
+    31,
+    37,
+    41
+   ],
+   "events": [
+    {
+     "kind": "content",
+     "text": "Hello",
+     "call": null
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 4,
+    "reused": 0,
+    "timings": null
+   },
+   "rust_reason": "Stop",
+   "frames": [
+    [
+     "message_start",
+     "{\"type\": \"message_start\", \"message\": {\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 0}}}"
+    ],
+    [
+     "content_block_start",
+     "{\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"text\", \"text\": \"\"}}"
+    ],
+    [
+     "content_block_delta",
+     "{\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"text_delta\", \"text\": \"Hello\"}}"
+    ],
+    [
+     "content_block_stop",
+     "{\"type\": \"content_block_stop\", \"index\": 0}"
+    ],
+    [
+     "message_delta",
+     "{\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"end_turn\", \"stop_sequence\": null}, \"usage\": {\"input_tokens\": 10, \"cache_read_input_tokens\": 0, \"output_tokens\": 4}}"
+    ],
+    [
+     "message_stop",
+     "{\"type\": \"message_stop\"}"
+    ]
+   ],
+   "collected": "{\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [{\"type\": \"text\", \"text\": \"Hello\"}], \"stop_reason\": \"end_turn\", \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 4, \"cache_read_input_tokens\": 0}}"
+  },
+  {
+   "name": "stop-sequence",
+   "model": "stub-model",
+   "ids": [
+    7,
+    11,
+    13,
+    17,
+    19,
+    23,
+    29,
+    31,
+    37,
+    41
+   ],
+   "events": [
+    {
+     "kind": "content",
+     "text": "Hello",
+     "call": null
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 4,
+    "reused": 0,
+    "timings": null,
+    "stop_sequence": "\n\nHuman:"
+   },
+   "rust_reason": "Stop",
+   "frames": [
+    [
+     "message_start",
+     "{\"type\": \"message_start\", \"message\": {\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 0}}}"
+    ],
+    [
+     "content_block_start",
+     "{\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"text\", \"text\": \"\"}}"
+    ],
+    [
+     "content_block_delta",
+     "{\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"text_delta\", \"text\": \"Hello\"}}"
+    ],
+    [
+     "content_block_stop",
+     "{\"type\": \"content_block_stop\", \"index\": 0}"
+    ],
+    [
+     "message_delta",
+     "{\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"stop_sequence\", \"stop_sequence\": \"\\n\\nHuman:\"}, \"usage\": {\"input_tokens\": 10, \"cache_read_input_tokens\": 0, \"output_tokens\": 4}}"
+    ],
+    [
+     "message_stop",
+     "{\"type\": \"message_stop\"}"
+    ]
+   ],
+   "collected": "{\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [{\"type\": \"text\", \"text\": \"Hello\"}], \"stop_reason\": \"stop_sequence\", \"stop_sequence\": \"\\n\\nHuman:\", \"usage\": {\"input_tokens\": 10, \"output_tokens\": 4, \"cache_read_input_tokens\": 0}}"
+  },
+  {
+   "name": "empty-text-events",
+   "model": "stub-model",
+   "ids": [
+    7,
+    11,
+    13,
+    17,
+    19,
+    23,
+    29,
+    31,
+    37,
+    41
+   ],
+   "events": [
+    {
+     "kind": "content",
+     "text": "",
+     "call": null
+    },
+    {
+     "kind": "reasoning",
+     "text": "",
+     "call": null
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 0,
+    "reused": 0,
+    "timings": null
+   },
+   "rust_reason": "Stop",
+   "frames": [
+    [
+     "message_start",
+     "{\"type\": \"message_start\", \"message\": {\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 0}}}"
+    ],
+    [
+     "message_delta",
+     "{\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"end_turn\", \"stop_sequence\": null}, \"usage\": {\"input_tokens\": 10, \"cache_read_input_tokens\": 0, \"output_tokens\": 0}}"
+    ],
+    [
+     "message_stop",
+     "{\"type\": \"message_stop\"}"
+    ]
+   ],
+   "collected": "{\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [], \"stop_reason\": \"end_turn\", \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 0, \"cache_read_input_tokens\": 0}}"
+  }
+ ],
+ "error_frames": [
+  {
+   "name": "error-an-object",
+   "obj": {
+    "error": {
+     "type": "server_error",
+     "message": "the model cannot wake: caf\u00e9 \u2014 \u4f60\u597d"
+    }
+   },
+   "written": "event: error\ndata: {\"type\": \"error\", \"error\": {\"type\": \"server_error\", \"message\": \"the model cannot wake: caf\u00e9 \u2014 \u4f60\u597d\"}}\n\n"
+  },
+  {
+   "name": "error-not-an-object",
+   "obj": {
+    "error": "boom"
+   },
+   "written": "event: error\ndata: {\"type\": \"error\", \"error\": {\"message\": \"{'error': 'boom'}\"}}\n\n"
+  }
+ ],
+ "note": "Generated by tools/ld2_fixtures.py from the reference; never edit it by hand. `frames` are the stream's events as [name, json.dumps(event, ensure_ascii=False)] text, `collected` the body `anthropic_collect` folds from the same frames, dumped the same way. A case carrying `rust_differs` is one the Rust side cannot match, and the reason it carries is why.",
+ "source": "tools/ld2_fixtures.py"
+}
