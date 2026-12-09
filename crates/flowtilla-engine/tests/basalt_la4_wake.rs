@@ -151,7 +151,7 @@ impl Engine {
         let guard = KillGuard::new(spawned.pids[0]);
         assert_eq!(ready.slots, 0, "the sleep stub is a solo engine");
         let lines: Lines = inbox.try_recv().expect("the Lines were handed out");
-        let sinks: flowtilla_engine::basalt::backend::session_task::SinkMaker = Arc::new(|| Box::new(ByteSink::new()));
+        let sinks: flowtilla_engine::basalt::backend::session_task::SinkMaker = Arc::new(|_| Box::new(ByteSink::new()));
         backend
             .spawn_session(lines, &ready, REPLICA, sinks)
             .expect("the task attaches to the running process");

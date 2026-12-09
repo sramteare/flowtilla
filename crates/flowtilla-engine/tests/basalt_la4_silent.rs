@@ -115,7 +115,7 @@ fn silence_bounds() -> SilenceBounds {
 }
 
 fn sinks() -> SinkMaker {
-    Arc::new(|| Box::new(ByteSink::new()))
+    Arc::new(|_| Box::new(ByteSink::new()))
 }
 
 /// The park check that always fits.

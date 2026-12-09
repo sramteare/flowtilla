@@ -34,7 +34,7 @@ rustix = { version = "1.1", default-features = false, features = [
 
 [dev-dependencies]
 #  for the gate bound's real-clock test.
-tokio = { version = "1", features = ["test-util"] }
+tokio = { version = "1", features = ["test-util", "rt-multi-thread"] }
 
 # LB3 has landed: stream.rs uses serde_json, hyper and http-body-util, so they
 # are out of the ignore list below.
