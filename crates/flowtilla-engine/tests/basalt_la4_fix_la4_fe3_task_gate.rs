@@ -178,7 +178,7 @@ impl Engine {
             Ok(lines) => lines,
             Err(e) => panic!("the Lines were handed out: {e:?}"),
         };
-        let sinks: SinkMaker = Arc::new(|_| Box::new(ByteSink::new()));
+        let sinks: SinkMaker = Arc::new(|_, _| Box::new(ByteSink::new()));
         let Some(handle) = backend.spawn_session(lines, &ready, REPLICA, sinks) else {
             panic!("the task attaches to the running process");
         };

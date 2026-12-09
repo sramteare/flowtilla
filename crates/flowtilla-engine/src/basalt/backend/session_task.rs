@@ -38,7 +38,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::backend::SlotRow;
 use crate::basalt::session::Now;
 use crate::basalt::wire::Logprobs;
-use crate::generate::{Delta, GenRequest, Producer};
+use crate::generate::{Delta, FinishReason, GenRequest, Producer};
 use crate::outcome::EngineError;
 
 /// The per-request silence bounds the task holds its cores to (R3b concern 3, the integrator's
@@ -96,8 +96,17 @@ pub trait TokenSink: Send {
     /// text (a partial UTF-8 sequence, an unfinished parser span).
     fn push(&mut self, id: u32, logprobs: Option<Logprobs>) -> Delta;
 
-    /// The reply ended: whatever the sink still holds, as its last Delta.
-    fn finish(&mut self) -> Delta;
+    /// The sink asks the session to STOP the engine. Read after every push; the first `true`
+    /// stops the engine through the same path a client cancel takes; later `true`s change
+    /// nothing.
+    fn wants_stop(&self) -> bool {
+        false
+    }
+
+    /// The reply ended; `engine` is the engine's own finish (`Cancel` also when the sink's stop
+    /// request cancelled it). Returns the last Delta (whatever the sink still holds) and the
+    /// finish the request reports.
+    fn finish(&mut self, engine: FinishReason) -> (Delta, FinishReason);
 }
 
 /// The test sink: a token id below 256 is that byte of text, every other id is ignored, and the
@@ -145,11 +154,14 @@ impl TokenSink for ByteSink {
         }
     }
 
-    fn finish(&mut self) -> Delta {
-        Delta {
-            content: String::from_utf8_lossy(&self.held).into_owned(),
-            ..Delta::default()
-        }
+    fn finish(&mut self, engine: FinishReason) -> (Delta, FinishReason) {
+        (
+            Delta {
+                content: String::from_utf8_lossy(&self.held).into_owned(),
+                ..Delta::default()
+            },
+            engine,
+        )
     }
 }
 
@@ -212,11 +224,22 @@ pub(super) struct PendingCtl {
     pub(super) reply: oneshot::Sender<CtlOutcome>,
 }
 
+/// What the session knows about the engine and the request when it makes a request's sink.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SinkFacts {
+    /// The engine's context (`Ready::max_context`).
+    pub max_context: u32,
+    /// The prompt's token count when the request's input is ids (`Prompt::Tokens`); 0 for a text
+    /// prompt.
+    pub prompt_len: u32,
+}
+
 /// A per-request sink maker: "the wiring supplies" the sink (design decision 4) and the session
 /// task asks for one per request. One sink per request, built from that request (its stop strings,
-/// tools, reasoning setting, grammar); called once per request on the session task, after the
-/// request was accepted and its core built, so it must not block.
-pub type SinkMaker = std::sync::Arc<dyn Fn(&GenRequest) -> Box<dyn TokenSink> + Send + Sync + 'static>;
+/// tools, reasoning setting, grammar) and the [`SinkFacts`] the engine and the request carry;
+/// called once per request on the session task, after the request was accepted and its core
+/// built, so it must not block.
+pub type SinkMaker = std::sync::Arc<dyn Fn(&GenRequest, &SinkFacts) -> Box<dyn TokenSink> + Send + Sync + 'static>;
 
 /// The session task of one live engine process: what [`Backend::generate`] hands its requests to.
 ///

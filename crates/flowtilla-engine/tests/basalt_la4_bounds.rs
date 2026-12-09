@@ -82,7 +82,7 @@ fn spec(words: &[String]) -> LaunchSpec {
 }
 
 fn sinks() -> SinkMaker {
-    Arc::new(|_| Box::new(ByteSink::new()))
+    Arc::new(|_, _| Box::new(ByteSink::new()))
 }
 
 /// One tokens-prompt request; the stub never needs more ids than the prompt letters.
