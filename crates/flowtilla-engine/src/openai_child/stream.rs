@@ -15,6 +15,7 @@
 //! protocol) live in the profiles, not here: [`child_chat_body`] never sends
 //! them.
 
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -422,6 +423,27 @@ pub fn parse_chunk(data: &str) -> Result<Chunk, EngineError> {
     }
     Ok(chunk)
 }
+
+/// Pass a chunk's tool-call fragments on under the [`ToolCallDelta`] contract:
+/// `id` and `name` are set on the call's **first** fragment only
+/// ([`ToolCallDelta`], `generate.rs` L166-178; Python `serve/api/openai.py`
+/// L132-145). Some upstreams repeat them on every fragment, and a consumer
+/// following the contract would then see the same call named again per piece.
+///
+/// `seen` holds the tool-call indexes whose first fragment has already been
+/// passed on (one set per stream): a fragment at an index already in `seen`
+/// loses its `id` and `name`, the first fragment of each index keeps both and
+/// adds its index to `seen`. Argument text is never touched. Pure per stream,
+/// so [`parse_chunk`] stays stateless.
+pub fn keep_firsts_only(seen: &mut BTreeSet<u32>, calls: &mut [ToolCallDelta]) {
+    for call in calls {
+        if !seen.insert(call.index) {
+            call.id = None;
+            call.name = None;
+        }
+    }
+}
+
 /// The most of an error body text [`http_error`] keeps.
 const MAX_ERROR_TEXT: usize = 4 * 1024;
 
@@ -984,6 +1006,9 @@ struct StreamBound {
 /// ends the request with [`FinishReason::Cancel`].
 async fn stream_body(mut resp_body: hyper::body::Incoming, producer: &Producer, bound: StreamBound) {
     let mut decoder = SseDecoder::new();
+    // The tool-call indexes whose first fragment has already gone to the
+    // consumer: this stream's state for [`keep_firsts_only`].
+    let mut seen_tool_calls: BTreeSet<u32> = BTreeSet::new();
     let mut finish: Option<FinishReason> = None;
     let mut usage: Option<Usage> = None;
     let mut timings: Option<Timings> = None;
@@ -1067,7 +1092,10 @@ async fn stream_body(mut resp_body: hyper::body::Incoming, producer: &Producer, 
                     dispatched = true;
                     match parse_chunk(&data) {
                         Err(e) => return producer.error(e),
-                        Ok(chunk) => {
+                        Ok(mut chunk) => {
+                            // The `ToolCallDelta` contract: `id` and `name` ride each
+                            // index's first fragment only, whatever the upstream sent.
+                            keep_firsts_only(&mut seen_tool_calls, &mut chunk.delta.tool_calls);
                             let empty = chunk.delta.content.is_empty()
                                 && chunk.delta.reasoning.is_empty()
                                 && chunk.delta.tool_calls.is_empty()
