@@ -22,6 +22,7 @@ use crate::shaping::close::{DialectTexts, ShapeEncode};
 use crate::shaping::detok::{Detokenizer, ShapeTok};
 use crate::shaping::parse_seam::{PState, ShapeParser};
 use crate::shaping::stops::StopMatcher;
+use crate::shaping::tool_calls::CallTally;
 
 /// `serve/prompt.py` L12: the engine rejects `prompt + max_new + 8 > context`.
 pub const CTX_SLACK: i64 = 8;
@@ -178,6 +179,9 @@ pub struct DoneInfo {
     pub stop_sequence: Option<String>,
     /// whether a stop string was hit (the `stop_hit` seam of the design).
     pub stop_hit: bool,
+    /// Python's `whole` (basalt @ 0db0a4faa, serve/api/openai.py 148): the reply yielded at least one tool call,
+    /// and every call that streamed (`tool_start`) also got its closing `tool_call`.
+    pub tool_calls_whole: bool,
 }
 
 /// The Shaper's error surface.
@@ -380,4 +384,6 @@ pub struct Shaper<'a, T: ShapeTok + ShapeEncode, P: ShapeParser> {
     pub(crate) broke: bool,
     /// the per-reply flags of S1895-1903 and the loop bookkeeping.
     pub reply: ReplyFlags,
+    /// `calls`/`streamed`/`finished` (serve/api/openai.py 131-148): the tool-call tally behind `DoneInfo::tool_calls_whole`.
+    pub(crate) tally: CallTally,
 }
