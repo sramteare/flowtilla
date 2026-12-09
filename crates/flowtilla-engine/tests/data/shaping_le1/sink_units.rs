@@ -33,6 +33,7 @@ pub fn model(tok: ByteTokenizer) -> ShapeModel<ByteTokenizer, OutputParser> {
             has_grammar: false,
         },
         thinking_loop_tokens: 256,
+        reasoning_budget_tokens: None,
         answer_room: AnswerRoom::Fixed(0),
     }
 }
@@ -66,6 +67,15 @@ pub fn thinking_req() -> GenRequest {
             ..ReasoningSpec::default()
         },
         ..base_req()
+    }
+}
+
+/// The thinking request of the budget-default test: thinking on, cap 256 (room
+/// for the wrap-up text the budget close writes, S2168-2200), no request budget.
+pub fn budgetless_think_req() -> GenRequest {
+    GenRequest {
+        max_new: 256,
+        ..thinking_req()
     }
 }
 
@@ -120,4 +130,18 @@ pub fn texts(deltas: &[Delta]) -> (String, String) {
         reasoning.push_str(&d.reasoning);
     }
     (content, reasoning)
+}
+
+/// The raw `Detokenizer(self.tok)` has no marks (S2399): a marked id decodes
+/// plainly. (The r4 run's 400-line cap put this kit test beside the kit.)
+#[tokio::test]
+async fn a_raw_reply_decodes_marked_tokens_plainly() {
+    let tok = leaked_tok();
+    let mut m = model(tok);
+    let a = ids(tok, "a")[0];
+    m.marks.insert(a, "MARK-A".to_string());
+    let mut req = base_req();
+    req.reasoning.raw = true;
+    let mut sink = sink_for(&m, &req, facts());
+    assert_eq!(sink.push(a, None).content, "a", "raw decodes the id, not the mark");
 }

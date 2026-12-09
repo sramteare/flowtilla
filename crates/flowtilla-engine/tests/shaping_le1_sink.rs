@@ -15,7 +15,9 @@ use flowtilla_engine::shaping::shaper_sinks;
 mod shaper_dialect;
 #[path = "data/shaping_le1/sink_units.rs"]
 mod sink_units;
-use sink_units::{base_req, drive, end_tok, facts, ids, leaked_tok, model, sink_for, texts, thinking_req, tools};
+use sink_units::{
+    base_req, budgetless_think_req, drive, end_tok, facts, ids, leaked_tok, model, sink_for, texts, thinking_req, tools,
+};
 
 /// A whole zero-argument call of `done` (the LA8 tools), closed on its tags.
 const CALL_DONE: &str = "<tool_call>\n<function=done>\n</function>\n</tool_call>";
@@ -185,6 +187,12 @@ async fn reasoning_and_content_split() {
 
 /// A thinking reply that runs past its budget wants the wrap-up pass; the
 /// single-pass sink cannot run it and closes on length (`LE1b` runs it).
+///
+/// The sink's explicit `Next::Continue -> Length` rule is equivalent to the
+/// Shaper's own finish word in this case (it is already "length" when a pass
+/// wants to continue, `basalt @ 0db0a4faa, serve/service.py 2191-2192`), so
+/// planting the rule away leaves this test green; the rule is kept for clarity
+/// and for `LE1b`.
 #[tokio::test]
 async fn le1b_budget_wrap_up_ends_on_length() {
     let tok = leaked_tok();
@@ -204,6 +212,28 @@ async fn le1b_budget_wrap_up_ends_on_length() {
         fin.reasoning.contains("I have thought about this long enough"),
         "the wrap-up the wanted pass would write is yielded: {fin:?}"
     );
+}
+
+/// A thinking request that names no budget takes the model's default (S274,
+/// S358-359); a request budget of 0 names a budget and does not take it (S359).
+#[tokio::test]
+async fn a_thinking_request_without_a_budget_takes_the_models_default() {
+    let tok = leaked_tok();
+    let mut m = model(tok);
+    m.reasoning_budget_tokens = Some(4);
+    let mut sink = sink_for(&m, &budgetless_think_req(), facts());
+    drive(&mut *sink, tok, "<thin");
+    let (fin, reason) = sink.finish(FinishReason::Length);
+    assert_eq!(reason, FinishReason::Length, "the single-pass sink keeps length");
+    let wrapped = fin.reasoning.contains("I have thought about this long enough");
+    assert!(wrapped, "the default caps the thinking like a budget: {fin:?}");
+    let mut req = budgetless_think_req();
+    req.reasoning.budget_tokens = Some(0);
+    let mut sink = sink_for(&m, &req, facts());
+    drive(&mut *sink, tok, "<thin");
+    let (fin, _reason) = sink.finish(FinishReason::Length);
+    let wrapped = fin.reasoning.contains("I have thought about this long enough");
+    assert!(!wrapped, "an explicit 0 does not take the model's default: {fin:?}");
 }
 
 /// Thinking + a forced call: after the thinking closes, the Shaper wants the
@@ -250,6 +280,29 @@ async fn a_raw_request_is_one_text_with_stops_cut() {
     let (fin, reason) = sink.finish(FinishReason::Cancel);
     assert_eq!(reason, FinishReason::Stop, "the hit ends on stop, not cancel");
     assert!(fin.content.is_empty(), "nothing is held past the stop: {fin:?}");
+}
+
+/// A raw reply ends at the dialect's stop id (S2494-2496): it is not decoded,
+/// not counted; the engine stops and the reply ends on "stop".
+#[tokio::test]
+async fn a_raw_reply_ends_at_the_end_token_without_its_text() {
+    let tok = leaked_tok();
+    let m = model(tok);
+    let mut req = base_req();
+    req.reasoning.raw = true;
+    let mut sink = sink_for(&m, &req, facts());
+    let mut content = String::new();
+    for ch in "ab".chars() {
+        content.push_str(&sink.push(ids(tok, &ch.to_string())[0], None).content);
+    }
+    let at_stop = sink.push(m.dialect.stop_ids[0], None);
+    assert!(at_stop.content.is_empty(), "the end token is not in the reply");
+    assert!(sink.wants_stop(), "the end token stops the engine");
+    content.push_str(&sink.push(ids(tok, "c")[0], None).content);
+    assert_eq!(content, "ab", "the stop id and what comes after it are out of the text");
+    let (fin, reason) = sink.finish(FinishReason::Cancel);
+    assert!(fin.content.is_empty(), "the raw path flushes no detok tail");
+    assert_eq!(reason, FinishReason::Stop, "the end token ends the reply on stop");
 }
 
 /// IR-6: the request's `ReasoningSpec.thinking` switch decides the sink's

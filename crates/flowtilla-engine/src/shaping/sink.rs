@@ -58,12 +58,12 @@ struct ShapedSink<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapePar
     calls: CallStream,
 }
 
-/// The request's path: the shaped reply or the raw completion (step 3). The
-/// Shaper state is the large variant, so it rides behind a `Box` (the raw
-/// state stays inline).
+/// The request's path: the shaped reply or the raw completion (step 3). Both
+/// states ride behind a `Box`: the Shaper's is the large one, and the raw one
+/// carries the dialect's `stop_ids` list since `LE1` run `r4`.
 enum Inner<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 'static> {
     Shaped(Box<ShapedSink<T, P>>),
-    Raw(RawSink<T>),
+    Raw(Box<RawSink<T>>),
 }
 
 /// The production sink: [`Shaper`] (or the raw path) behind [`TokenSink`].
@@ -81,11 +81,13 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
     pub fn for_request(model: &ShapeModel<T, P>, req: &GenRequest, facts: &SinkFacts) -> Self {
         if req.reasoning.raw {
             return Self {
-                inner: Some(Inner::Raw(RawSink::new(
+                inner: Some(Inner::Raw(Box::new(RawSink::new(
+                    // S2494: the raw path stops on the dialect's stop ids too
+                    // (the Shaper reads the same list, `shaper_token.rs` 71).
                     model.tok,
-                    model.marks.clone(),
+                    model.dialect.stop_ids.clone(),
                     non_empty(&req.stop),
-                ))),
+                )))),
             };
         }
         let RequestShape { cfg, tools } = request_shape(model, req, *facts);

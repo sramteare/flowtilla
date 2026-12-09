@@ -36,6 +36,10 @@ pub struct ShapeModel<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: Shap
     pub caps: ShapeCaps,
     /// `thinking_loop_tokens` (S277, default 256; 0 = off).
     pub thinking_loop_tokens: i64,
+    /// The service's default thinking budget: Python's `svc.reasoning_budget_tokens`
+    /// (`basalt @ 0db0a4faa, serve/service.py 274`; 0/None = none; `LC5b` fills
+    /// it from config). It is `reasoning_budget`'s default (S345-373).
+    pub reasoning_budget_tokens: Option<i64>,
     /// The service's `answer_room` setting (Python's `svc.answer_room`, "auto"
     /// by default, `basalt @ 0db0a4faa, serve/service.py 275`).
     pub answer_room: AnswerRoom,
@@ -83,7 +87,10 @@ pub(crate) fn request_shape<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P
     let req_budget =
         request_budget(&sampling).unwrap_or_else(|_| RequestBudget::from_spec(req.reasoning.budget_tokens).0);
     let budget = if thinking {
-        reasoning_budget(&sampling, None).unwrap_or_default()
+        // S358-359: a request that names no budget field takes the service's
+        // default (`svc.reasoning_budget_tokens`, S274); a named field - also a
+        // 0 - keeps its own value.
+        reasoning_budget(&sampling, model.reasoning_budget_tokens).unwrap_or_default()
     } else {
         None
     };
@@ -114,7 +121,12 @@ pub(crate) fn request_shape<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P
             thinking_loop_tokens: model.thinking_loop_tokens,
             stops,
             force,
-            caps: model.caps,
+            // S1767: `has_grammar` is whether THIS request carries a grammar;
+            // the model's caps keep the rest.
+            caps: ShapeCaps {
+                has_grammar: req.grammar.is_some(),
+                ..model.caps
+            },
             prompt: ShapePrompt {
                 // A text prompt has prompt_len 0 (SinkFacts, IR-8): the
                 // answer room then comes from the cap alone - the gap test
@@ -163,4 +175,56 @@ fn tools_json(req: &GenRequest) -> Option<Value> {
         })
         .collect();
     Some(Value::Array(list))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shaping::close::DialectTexts;
+    use flowtilla_models::byte_tok::ByteTokenizer;
+    use flowtilla_models::parse::OutputParser;
+
+    /// The kit of the unit: the sink kit's model shape with no marks and the
+    /// unit caps (`has_grammar` false on the model).
+    fn kit() -> ShapeModel<ByteTokenizer, OutputParser> {
+        ShapeModel {
+            tok: Box::leak(Box::new(ByteTokenizer::new())),
+            dialect: ShapeDialect {
+                texts: DialectTexts::qwen(),
+                stop_ids: Vec::new(),
+                reasoning_ban: String::new(),
+                forced_call_ends_reply: false,
+                no_think_lead: String::new(),
+            },
+            marks: HashMap::new(),
+            parser: OutputParser::new,
+            caps: ShapeCaps {
+                soft_stops: false,
+                ban_allowed: true,
+                has_grammar: false,
+            },
+            thinking_loop_tokens: 256,
+            reasoning_budget_tokens: None,
+            answer_room: AnswerRoom::Fixed(0),
+        }
+    }
+
+    /// C2 (S1767): the request's config carries the model's caps with
+    /// `has_grammar` set from THIS request's grammar and nothing else.
+    #[test]
+    fn caps_has_grammar_follows_the_requests_grammar() {
+        let m = kit();
+        let facts = SinkFacts {
+            max_context: 0,
+            prompt_len: 4,
+        };
+        let plain = request_shape(&m, &GenRequest::text("hi".to_string(), 64), facts);
+        let mut req = GenRequest::text("hi".to_string(), 64);
+        req.grammar = Some(r#"{"type":"object"}"#.to_string());
+        let shaped = request_shape(&m, &req, facts);
+        assert!(!plain.cfg.caps.has_grammar, "a request without a grammar has none");
+        assert!(shaped.cfg.caps.has_grammar, "a request with a grammar has one");
+        assert_eq!(shaped.cfg.caps.soft_stops, m.caps.soft_stops, "rest copied");
+        assert_eq!(shaped.cfg.caps.ban_allowed, m.caps.ban_allowed, "rest copied");
+    }
 }
