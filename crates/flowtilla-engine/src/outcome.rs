@@ -63,6 +63,12 @@ pub enum EngineError {
     /// Python: `serve/errors.py::GpuBusy` and the busy `park` the router
     /// retries for `PARK_BUSY_WAIT_S` (`serve/router.py::_park`).
     Busy,
+    /// The engine is asleep or going to sleep: the backend refused the request
+    /// without writing it to the engine. The caller wakes the engine and
+    /// retries; never a client failure. Python: the service holds the request
+    /// in its FIFO and wakes the engine first (basalt @ 0db0a4faa,
+    /// serve/service.py 489-490). TODO(LC5): wire wake-then-retry.
+    Asleep,
     /// The operation ran out its bound and the actor will deal with the corpse.
     ///
     /// Python: the `TimeoutExpired` paths of `ProcessEngine` (`serve/engine/process.py`):
@@ -161,6 +167,9 @@ impl fmt::Display for EngineError {
             Self::Unsupported(op) => write!(f, "{op} is unsupported by this engine"),
             // Python: ModelBusy/GpuBusy: the engine cannot take the control now.
             Self::Busy => f.write_str("the engine is busy"),
+            // The refusal is alive and bound-free: the text only says what the
+            // caller does next, nothing from the engine (no pid, no path).
+            Self::Asleep => f.write_str("the engine is asleep: wake it, then retry"),
             Self::TimedOut { op, after_s } => {
                 write!(f, "the engine did not finish {op} within {after_s} s")
             }

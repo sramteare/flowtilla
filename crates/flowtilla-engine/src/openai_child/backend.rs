@@ -659,7 +659,8 @@ impl OpenAiChildBackend {
             | EngineError::Stuck { .. }
             | EngineError::WakeBlocked { .. }
             | EngineError::Unsupported(_)
-            | EngineError::Busy => false,
+            | EngineError::Busy
+            | EngineError::Asleep => false,
         }
     }
 

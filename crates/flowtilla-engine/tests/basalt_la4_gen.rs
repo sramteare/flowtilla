@@ -351,6 +351,7 @@ async fn a_lease_of_another_generation_or_replica_never_reaches_the_engine() {
             | EngineError::WakeBlocked { .. }
             | EngineError::Unsupported(_)
             | EngineError::Busy
+            | EngineError::Asleep
             | EngineError::TimedOut { .. }
             | EngineError::Failed { .. }) => panic!("a wrong lease is a Died, not {other:?}"),
         }
