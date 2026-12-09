@@ -327,6 +327,9 @@ pub struct ReasoningSpec {
     /// `enable_thinking`/`thinking` false, an effort level that means off) and for a completions request, which runs
     /// raw (`run_raw`, serve/handler.py 1430). The engine side combines it with the dialect: a template with its own
     /// `none` level still opens a short block (`thinking_on`'s `dialect.none_effort`). Default `true`.
+    /// `minimal` is off only for a template without that level (basalt @ 0db0a4faa, serve/service.py 1391-1395,
+    /// `minimal_off`): the mapper cannot know the template, so it leaves `thinking` true for `minimal` and the
+    /// engine side applies `minimal_off` with the dialect.
     pub thinking: bool,
     /// The reply is one text, with no thinking split: an engine that splits
     /// thinking from the answer leaves a `raw` request whole, in
