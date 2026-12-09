@@ -136,7 +136,7 @@ LOW review findings that did not block a commit. Newest first.
 ## Engine-interface requests from lane D (2026-12-08, for the engine interface owner)
 
 Found while designing the phase-3 Anthropic messages and Responses APIs (plan §6, lane D). Reference:
-basalt-live-main @ 0db0a4faa. Each is a change to `flowtilla-engine`'s `generate.rs` types and their producers.
+basalt @ 0db0a4faa. Each is a change to `flowtilla-engine`'s `generate.rs` types and their producers.
 
 - IR-1: `GenEvent::Done` carries the matched stop string (`stop_sequence: Option<String>`); the stop matcher in
   `shaping/stops.rs` already knows the hit. Needed for Anthropic `stop_reason: "stop_sequence"` with its

@@ -396,7 +396,7 @@ as soon as the tasks in its `depends` column are merged, so most lane tasks do n
 ### Phase-3 lane D task table (MVP APIs: Anthropic messages, Responses)
 
 Lane D (started 2026-12-08, the user's go via the pool session). Ids and owned files agreed with the integrator; the
-design note is lane D's. Reference: basalt-live-main @ 0db0a4faa. Engine-interface requests IR-1 to IR-4 are rows in
+design note is lane D's. Reference: basalt @ 0db0a4faa. Engine-interface requests IR-1 to IR-4 are rows in
 `docs/followups.md`.
 
 | id | task | owned files | depends | tests |
