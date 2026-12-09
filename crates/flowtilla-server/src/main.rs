@@ -33,7 +33,7 @@ use flowtilla_engine::openai_child::backend::{LifeBounds, OpenAiChildBackend};
 use flowtilla_hw::hardware::{Hardware, MachineReader, Snapshot};
 use flowtilla_hw::nvml::Nvml;
 use flowtilla_hw::procfs::ProcFs;
-use flowtilla_router::api::{Config, ModelId, ReplicaBackend, ReplicaId, Reply, RouterHandle, Setup};
+use flowtilla_router::api::{Config, ModelId, ReplicaBackend, ReplicaId, Reply, RouterError, RouterHandle, Setup};
 use flowtilla_server::routes::{self, ServerConfig};
 use flowtilla_server::startup;
 use tokio::signal::unix::{signal, Signal, SignalKind};
@@ -249,7 +249,11 @@ async fn run(cli: &Cli, config_path: &Path) -> u8 {
         _ = sigterm.recv() => First::Terminate,
         ended = served.as_mut() => First::Ended(ended),
     };
-    stop_after_first(handle, sigint, sigterm, drain_tx, first, served.as_mut()).await
+    // The router stop as a future: `RouterHandle::stop` answers with the
+    // final `Core`, of which the stop keeps no use here - only its error
+    // speaks. The stop's end is the drain bound's start (`stop_after_first`).
+    let stop = async move { handle.stop().await.map(|_core| ()) };
+    stop_after_first(stop, sigint, sigterm, drain_tx, first, served.as_mut()).await
 }
 
 /// How the wait for the first stop ended: one of the two signals, or a
@@ -300,9 +304,11 @@ fn drain_gate(
 /// Python's close loop (888-894): the engine processes end and the stop
 /// returns - the exit code is the Python's rc: 0, never the signal's 130.
 /// Once the router stop has ended, the drain may hold for `DRAIN_GRACE` at
-/// most, the figure of the Python's exit timer (905-909).
-async fn stop_after_first<S>(
-    handle: RouterHandle,
+/// most, the figure of the Python's exit timer (905-909). The `stop` is the
+/// router stop's future (`RouterHandle::stop`), handed in so the stop's end
+/// can re-arm the drain bound (see `Sleep::reset` below).
+async fn stop_after_first<S, F>(
+    stop: F,
     mut sigint: Signal,
     mut sigterm: Signal,
     drain_tx: tokio::sync::watch::Sender<bool>,
@@ -311,6 +317,7 @@ async fn stop_after_first<S>(
 ) -> u8
 where
     S: Future<Output = Result<(), std::io::Error>>,
+    F: Future<Output = Result<(), RouterError>>,
 {
     let mut drain_done = matches!(first, First::Ended(_));
     let mut stop_begun = false;
@@ -329,13 +336,15 @@ where
         First::Ended(Err(err)) => tracing::error!("the HTTP server ended ({err})"),
         First::Ended(Ok(())) => {}
     }
-    let stop = handle.stop();
     tokio::pin!(stop);
     drain_tx.send_replace(true);
     let mut stop_done = false;
-    // A `Sleep` starts counting at its first poll, so the drain's bound
-    // runs from the moment the router stop ends, as the Python's timer runs
-    // from the moment `main` returns (`serve/server.py:905-909
+    // The drain's bound. `tokio::time::sleep` fixes its deadline at
+    // `Instant::now() + d` when the `Sleep` is created, not at its first
+    // poll, so this timer counts from the first signal until the stop arm
+    // re-arms it (`Sleep::reset` below): from there it runs the full
+    // `DRAIN_GRACE` from the moment the router stop ends, as the Python's
+    // timer runs from the moment `main` returns (`serve/server.py:905-909
     // @ basalt 0db0a4faa`).
     let drain_timer = tokio::time::sleep(DRAIN_GRACE);
     tokio::pin!(drain_timer);
@@ -379,6 +388,10 @@ where
             }
             stopped = stop.as_mut(), if !stop_done => {
                 stop_done = true;
+                // The drain's bound starts here: the `Sleep`'s deadline was
+                // fixed when it was created, so it is re-armed to run the
+                // full `DRAIN_GRACE` from the moment the router stop ends.
+                drain_timer.as_mut().reset(drain_deadline(tokio::time::Instant::now()));
                 if let Err(err) = stopped {
                     tracing::warn!("the router did not stop cleanly ({err})");
                 }
@@ -401,6 +414,13 @@ where
             return 0;
         }
     }
+}
+
+/// The drain bound's deadline once the router stop has ended at
+/// `stop_ended_at`: the full `DRAIN_GRACE` from that moment - never from
+/// the first signal, where the bound's `Sleep` was created.
+fn drain_deadline(stop_ended_at: tokio::time::Instant) -> tokio::time::Instant {
+    stop_ended_at + DRAIN_GRACE
 }
 
 /// Step f: the `--config` file and the merged per-model settings, the two
@@ -525,9 +545,12 @@ fn first_snapshot(reader: &Arc<dyn Hardware>, now: Instant) -> Snapshot {
 
 #[cfg(test)]
 mod tests {
-    use super::first_card;
+    use super::{drain_deadline, first_card, stop_after_first, Duration, First, DRAIN_GRACE};
     use flowtilla_config::cli::{model_settings, parse_server_cli, ModelSettings};
     use flowtilla_config::schema::ConfigFile;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use tokio::signal::unix::{signal, SignalKind};
 
     /// The settings the way `startup.rs`'s tests build them:
     /// [`parse_server_cli`] over the words, [`model_settings`] over the empty
@@ -577,6 +600,55 @@ mod tests {
     #[test]
     fn a_gpu_word_that_is_not_a_number_is_card_zero() -> Result<(), String> {
         assert_eq!(card(&["--gpu", "x"])?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn the_drain_deadline_is_the_grace_after_the_stop_ended() {
+        let ended = tokio::time::Instant::now();
+        assert_eq!(drain_deadline(ended), ended + DRAIN_GRACE);
+    }
+
+    /// The drain's bound counts from the end of the router stop, not from
+    /// its first signal: a stop longer than `DRAIN_GRACE` must leave the
+    /// drain its full grace after it ends, so a drain that ends one second
+    /// after such a stop ends the stop cleanly. Without the re-arm
+    /// (`Sleep::reset` in the stop arm) the bound's `Sleep` - whose deadline
+    /// `tokio::time::sleep` fixed at its creation, the first signal - has
+    /// long elapsed when the stop ends, and the stop leaves through the
+    /// overrun at the stop's own end instead: here 12 virtual seconds
+    /// instead of the drain's 13.
+    #[tokio::test(start_paused = true)]
+    async fn the_drain_grace_runs_from_the_end_of_a_long_router_stop() -> Result<(), String> {
+        let stop_ends_at = DRAIN_GRACE + Duration::from_secs(2);
+        let drain_ends_at = DRAIN_GRACE + Duration::from_secs(3);
+        let (drain_tx, _drain_gate) = tokio::sync::watch::channel(false);
+        let sigint = signal(SignalKind::interrupt()).map_err(|err| format!("SIGINT: {err}"))?;
+        let sigterm = signal(SignalKind::terminate()).map_err(|err| format!("SIGTERM: {err}"))?;
+        let drain_ended = Arc::new(AtomicBool::new(false));
+        let ended = Arc::clone(&drain_ended);
+        let stop = async move {
+            tokio::time::sleep(stop_ends_at).await;
+            Ok(())
+        };
+        let served = async move {
+            tokio::time::sleep(drain_ends_at).await;
+            ended.store(true, Ordering::SeqCst);
+            Ok(())
+        };
+        let mut served = std::pin::pin!(served);
+        let began = tokio::time::Instant::now();
+        let code = stop_after_first(stop, sigint, sigterm, drain_tx, First::Terminate, served.as_mut()).await;
+        let elapsed = tokio::time::Instant::now() - began;
+        assert_eq!(code, 0, "the stop leaves with the Python's rc");
+        assert!(
+            drain_ended.load(Ordering::SeqCst),
+            "the stop left with the drain still open: the bound counted from the signal, not from the stop's end"
+        );
+        assert_eq!(
+            elapsed, drain_ends_at,
+            "the stop waited for the drain to its own end, the bound armed from the stop's end"
+        );
         Ok(())
     }
 }

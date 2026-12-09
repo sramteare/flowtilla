@@ -89,6 +89,10 @@ const TERM_IGNORED_LINE: &str = "second SIGTERM ignored";
 /// The line of the second SIGINT, which forces the exit
 /// (`serve/server.py:888-894 @ basalt 0db0a4faa`).
 const FORCE_LINE: &str = "forcing the exit";
+/// The line of the drain's 10 s bound (`main.rs`'s `stop_after_first`): a
+/// connection outlived the drain and the stop left through the bound, not
+/// through the clean drain.
+const DRAIN_OVERRAN_LINE: &str = "the HTTP drain overran";
 
 /// The first delta's content, written split so the `typos` gate leaves the
 /// fixture's own word alone.
@@ -733,7 +737,12 @@ async fn the_stop_does_not_wait_for_a_held_stream() {
 /// (b) A second SIGTERM is ignored: SIGTERM, then a second SIGTERM 200 ms
 /// later (the gap is the input under test). The stop runs to its end (the
 /// engine child ends through it), the log says the second TERM was ignored
-/// (`server.py:857-860 @ basalt 0db0a4faa`), and the process exits 0.
+/// (`serve/server.py:857-860 @ basalt 0db0a4faa`), and the process exits 0.
+/// The stalled connection only holds the drain to keep the stop under way
+/// while the second TERM lands: it is the test's own socket, so the test
+/// closes it once the ignored TERM is logged - the drain then ends with it
+/// and the stop leaves through the clean drain, never through the 10 s
+/// bound (whose line the test asserts absent).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_second_sigterm_is_ignored_and_the_stop_runs_to_the_end() {
     require_socat();
@@ -757,13 +766,23 @@ async fn a_second_sigterm_is_ignored_and_the_stop_runs_to_the_end() {
         "the second SIGTERM reaches the stopping server: it was still running the stop"
     );
     wait_log_line(&mut boot, TERM_IGNORED_LINE, LINE_WAIT).await;
+    // The stalled connection is the test's own: the second TERM has been
+    // ignored, so the test closes it and with it the drain's last open
+    // connection - the stop now leaves through the clean drain, not through
+    // the 10 s bound.
+    drop(stalled);
     let status = wait_exit(&mut boot, EXIT_WAIT).await;
     assert!(
         status.success(),
         "the ignored second TERM let the full stop run to exit 0, not a signal's end: {status} {}",
         boot.tails()
     );
-    drop(stalled);
+    assert!(
+        !boot.log_has(DRAIN_OVERRAN_LINE),
+        "the stop left through the drain's 10 s bound, not through the clean drain \
+         that the test's closed stalled connection left open: {}",
+        boot.tails()
+    );
     let fake_port = fake.port;
     fake.kill();
     drop(fake);
