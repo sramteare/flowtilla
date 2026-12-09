@@ -280,6 +280,7 @@ pub fn responses_request(
     let reasoning = ReasoningSpec {
         effort,
         budget_tokens: budget.or(defaults.reasoning_budget_tokens.filter(|d| *d > 0)),
+        thinking: true,
         // Responses is a chat route: the thinking split stands (raw is completions only).
         raw: false,
     };
