@@ -15,7 +15,7 @@
 #[path = "fake_openai/fake.rs"]
 mod fake;
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -87,6 +87,14 @@ fn tool_fragment(index: u32, id: &str, name: &str, arguments: &str) -> String {
     )
 }
 
+/// A tool-call fragment with **no** `index` key: `parse_chunk`'s `as_u32`
+/// default puts it at index 0.
+fn tool_fragment_no_index(id: &str, name: &str, arguments: &str) -> String {
+    format!(
+        r#"{{"choices":[{{"index":0,"delta":{{"tool_calls":[{{"id":"{id}","function":{{"name":"{name}","arguments":"{arguments}"}}}}]}}}}]}}"#
+    )
+}
+
 /// The fragments' `id`/`name` as the consumer saw them, plus the joined
 /// argument text and the piece count.
 fn tool_view(events: &[GenEvent]) -> (Vec<String>, Vec<String>, String, usize) {
@@ -129,20 +137,37 @@ fn stripped(index: u32, arguments: &str) -> ToolCallDelta {
     }
 }
 
+/// A fragment that carries a name but no id, as an upstream that never sends
+/// ids sends its first fragments.
+fn unnamed(index: u32, name: &str, arguments: &str) -> ToolCallDelta {
+    ToolCallDelta {
+        index,
+        id: None,
+        name: Some(name.to_string()),
+        arguments: arguments.to_string(),
+    }
+}
+
+type LastPairs = BTreeMap<u32, (Option<String>, Option<String>)>;
+
+fn last_pairs() -> LastPairs {
+    BTreeMap::new()
+}
+
 #[test]
 fn keep_firsts_only_passes_id_and_name_once_per_index() {
     // Three chunks as a repeating upstream sends them: index 0 carries id
     // "c1" and name "f" on all three; index 1 opens on the second chunk
     // ("its own first fragment", keeping its own id and name) and repeats
     // on the third.
-    let mut seen = BTreeSet::new();
+    let mut last = last_pairs();
     let mut chunks = vec![
         vec![call(0, "c1", "f", "{\"q\":")],
         vec![call(0, "c1", "f", " \"x\""), call(1, "c2", "g", "{}")],
         vec![call(0, "c1", "f", "}"), call(1, "c2", "g", "")],
     ];
     for c in &mut chunks {
-        keep_firsts_only(&mut seen, c);
+        keep_firsts_only(&mut last, c);
     }
     assert_eq!(
         chunks,
@@ -154,9 +179,77 @@ fn keep_firsts_only_passes_id_and_name_once_per_index() {
         "only each index's first fragment keeps its id and name; arguments pass unchanged"
     );
     assert_eq!(
-        seen.into_iter().collect::<Vec<_>>(),
+        last.keys().copied().collect::<Vec<_>>(),
         vec![0, 1],
-        "both indexes are marked seen"
+        "both indexes have a stored pair now"
+    );
+}
+
+#[test]
+fn keep_firsts_only_opens_a_second_new_call_at_a_seen_index() {
+    // The bug this replaces: an upstream that omits `index` piles every call
+    // onto index 0, so index 0 carries call "c1" (name "f") on two fragments
+    // and then a **different** call "c2" (name "g"). Dropping every later id
+    // and name at a seen index would merge them and lose the second call; the
+    // new id opens a new call.
+    let mut last = last_pairs();
+    let mut chunks = vec![
+        vec![call(0, "c1", "f", "{\"")],
+        vec![call(0, "c1", "f", "}")],
+        vec![call(0, "c2", "g", "{}")],
+    ];
+    for c in &mut chunks {
+        keep_firsts_only(&mut last, c);
+    }
+    assert_eq!(
+        chunks,
+        vec![
+            vec![call(0, "c1", "f", "{\"")],
+            vec![stripped(0, "}")],
+            vec![call(0, "c2", "g", "{}")],
+        ],
+        "the repeat of c1 is cleared, the new id c2 opens a new call and keeps its name"
+    );
+}
+
+#[test]
+fn keep_firsts_only_keeps_the_name_for_a_second_call_of_the_same_function() {
+    // Two calls of the SAME function at index 0: same name, different ids.
+    // The comparison is per call, not per field - the new id makes the whole
+    // fragment a new call, so it keeps its name too.
+    let mut last = last_pairs();
+    let mut chunks = vec![vec![call(0, "c1", "f", "{}")], vec![call(0, "c2", "f", "{}")]];
+    for c in &mut chunks {
+        keep_firsts_only(&mut last, c);
+    }
+    assert_eq!(
+        chunks,
+        vec![vec![call(0, "c1", "f", "{}")], vec![call(0, "c2", "f", "{}")]],
+        "the second call of f keeps its id c2 AND its name f"
+    );
+}
+
+#[test]
+fn keep_firsts_only_opens_calls_by_name_when_no_ids_are_sent() {
+    // An upstream that sends no ids at all: "f" opens, repeats, then a
+    // different name opens the next call.
+    let mut last = last_pairs();
+    let mut chunks = vec![
+        vec![unnamed(0, "f", "{}")],
+        vec![unnamed(0, "f", "")],
+        vec![unnamed(0, "g", "[]")],
+    ];
+    for c in &mut chunks {
+        keep_firsts_only(&mut last, c);
+    }
+    assert_eq!(
+        chunks,
+        vec![
+            vec![unnamed(0, "f", "{}")],
+            vec![stripped(0, "")],
+            vec![unnamed(0, "g", "[]")],
+        ],
+        "without ids: f kept, its repeat cleared, g kept"
     );
 }
 
@@ -222,6 +315,51 @@ async fn forward_passes_tool_call_id_and_name_only_on_the_first_fragment() {
             "content type: {:?}",
             seen[0].headers
         );
+    };
+    bounded(run).await;
+}
+
+#[tokio::test]
+async fn forward_opens_two_calls_piled_on_the_default_index() {
+    let run = async {
+        // An upstream that omits `index` puts every call at index 0
+        // (`as_u32`'s default) and repeats id and name on every fragment:
+        // two distinct calls - "c1"/"f" then "c2"/"g" - sit at index 0, each
+        // repeated on a second fragment. The consumer must open both.
+        let steps = vec![
+            Step::SseHead(200),
+            sse(&tool_fragment_no_index("c1", "f", r#"{\"a\":1}"#)),
+            sse(&tool_fragment_no_index("c1", "f", "")),
+            sse(&tool_fragment_no_index("c2", "g", r#"{\"b\":2}"#)),
+            sse(&tool_fragment_no_index("c2", "g", "")),
+            sse("[DONE]"),
+        ];
+        let f = start(vec![Route::post("/v1/chat/completions", vec![steps])]);
+        let (mut stream, producer) = channel();
+        let h = spawn_forward(f.port, &chat_req(), producer, Duration::from_secs(5), EAGER_HEAD);
+        let events = collect_until_terminal(&mut stream).await;
+        h.await.expect("forward returns");
+        let (ids, names, arguments, pieces) = tool_view(&events);
+        assert_eq!(pieces, 4, "every fragment still reaches the consumer");
+        assert_eq!(
+            ids,
+            vec!["c1".to_string(), "c2".to_string()],
+            "each new id opens its call"
+        );
+        assert_eq!(
+            names,
+            vec!["f".to_string(), "g".to_string()],
+            "exactly the two opening fragments carry a name"
+        );
+        assert_eq!(arguments, "{\"a\":1}{\"b\":2}", "both calls' arguments arrive whole");
+        match events.last().expect("a terminal event") {
+            GenEvent::Done { finish_reason, .. } => {
+                assert_eq!(*finish_reason, FinishReason::Stop, "[DONE] finishes");
+            }
+            GenEvent::Error(e) => panic!("errored: {e}"),
+            GenEvent::Delta(_) => panic!("delta last"),
+        }
+        assert!(stream.wait_ended(Duration::from_secs(1)).await, "ended");
     };
     bounded(run).await;
 }

@@ -15,7 +15,7 @@
 //! protocol) live in the profiles, not here: [`child_chat_body`] never sends
 //! them.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -430,14 +430,31 @@ pub fn parse_chunk(data: &str) -> Result<Chunk, EngineError> {
 /// L132-145). Some upstreams repeat them on every fragment, and a consumer
 /// following the contract would then see the same call named again per piece.
 ///
-/// `seen` holds the tool-call indexes whose first fragment has already been
-/// passed on (one set per stream): a fragment at an index already in `seen`
-/// loses its `id` and `name`, the first fragment of each index keeps both and
-/// adds its index to `seen`. Argument text is never touched. Pure per stream,
-/// so [`parse_chunk`] stays stateless.
-pub fn keep_firsts_only(seen: &mut BTreeSet<u32>, calls: &mut [ToolCallDelta]) {
+/// `last` holds, per tool-call index (one map per stream), the `id` and `name`
+/// last passed on for that index. A fragment opens a NEW call at its index
+/// when nothing was sent there yet, or its `id` is set and differs from the
+/// id last sent there, or its `id` is absent, its `name` is set and differs
+/// from the name last sent there; such a fragment keeps its `id` and `name`
+/// and becomes the stored pair (a field it does not carry keeps its stored
+/// value). Every other fragment - `id` absent or equal to the stored one,
+/// `name` absent or equal - repeats the current call (or carries only
+/// argument text) and loses both. The test is per fragment, not per field:
+/// an upstream that omits `index` puts every call at index 0 (`as_u32`'s
+/// default), so two different calls of the same function share index 0 and
+/// name - only the id change marks the second a new call, and it keeps its
+/// name too. Argument text is never touched. Pure per stream, so
+/// [`parse_chunk`] stays stateless.
+pub fn keep_firsts_only(last: &mut BTreeMap<u32, (Option<String>, Option<String>)>, calls: &mut [ToolCallDelta]) {
     for call in calls {
-        if !seen.insert(call.index) {
+        let (last_id, last_name) = last.get(&call.index).cloned().unwrap_or_default();
+        let new_call = !last.contains_key(&call.index)
+            || (call.id.is_some() && call.id != last_id)
+            || (call.id.is_none() && call.name.is_some() && call.name != last_name);
+        if new_call {
+            let stored_id = call.id.clone().or(last_id);
+            let stored_name = call.name.clone().or(last_name);
+            last.insert(call.index, (stored_id, stored_name));
+        } else {
             call.id = None;
             call.name = None;
         }
@@ -1006,9 +1023,9 @@ struct StreamBound {
 /// ends the request with [`FinishReason::Cancel`].
 async fn stream_body(mut resp_body: hyper::body::Incoming, producer: &Producer, bound: StreamBound) {
     let mut decoder = SseDecoder::new();
-    // The tool-call indexes whose first fragment has already gone to the
-    // consumer: this stream's state for [`keep_firsts_only`].
-    let mut seen_tool_calls: BTreeSet<u32> = BTreeSet::new();
+    // The id and name last passed on for each tool-call index: this stream's
+    // state for [`keep_firsts_only`].
+    let mut seen_tool_calls: BTreeMap<u32, (Option<String>, Option<String>)> = BTreeMap::new();
     let mut finish: Option<FinishReason> = None;
     let mut usage: Option<Usage> = None;
     let mut timings: Option<Timings> = None;
@@ -1094,7 +1111,7 @@ async fn stream_body(mut resp_body: hyper::body::Incoming, producer: &Producer, 
                         Err(e) => return producer.error(e),
                         Ok(mut chunk) => {
                             // The `ToolCallDelta` contract: `id` and `name` ride each
-                            // index's first fragment only, whatever the upstream sent.
+                            // call's first fragment only, whatever the upstream sent.
                             keep_firsts_only(&mut seen_tool_calls, &mut chunk.delta.tool_calls);
                             let empty = chunk.delta.content.is_empty()
                                 && chunk.delta.reasoning.is_empty()
