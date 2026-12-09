@@ -132,3 +132,22 @@ LOW review findings that did not block a commit. Newest first.
   - (DeepSeek w5b re-check, R3-REM-1 closed): NO-HANG LOW a hypothetical persistent non-ECHILD waitid error loops Ok(None), bounded by wait_bounded's deadline; TEST-GAP LOW the R3-REM-1 test covers only the predicate waitid_falls_through, not reap()'s match arm (reverting the arm keeps tests green) - add a reap()-level test.
   - lb4 flake (openai_child_lb4_data, member forked before the spawn's tree read under load): fixed by 3f520ef (the member forks only after a release file the test writes after start()).
   - T2 (tests' KillGuard via pidfd, lane-bc/t2 f323fea): not yet reviewed; next PR.
+
+## Engine-interface requests from lane D (2026-12-08, for the engine interface owner)
+
+Found while designing the phase-3 Anthropic messages and Responses APIs (plan §6, lane D). Reference:
+basalt-live-main @ 0db0a4faa. Each is a change to `flowtilla-engine`'s `generate.rs` types and their producers.
+
+- IR-1: `GenEvent::Done` carries the matched stop string (`stop_sequence: Option<String>`); the stop matcher in
+  `shaping/stops.rs` already knows the hit. Needed for Anthropic `stop_reason: "stop_sequence"` with its
+  `stop_sequence` (serve/api/anthropic.py 96-98) and for the OpenAI `stop_reason` LC2 leaves null. Wanted before cutover.
+- IR-2: `Usage.reasoning_tokens`: Responses `usage.output_tokens_details.reasoning_tokens`
+  (serve/api/responses.py 622-625). Until then 0, as the Python gives when the engine reports none.
+- IR-3: `ChatMessage.reasoning: Option<String>`: Anthropic `thinking` blocks and Responses `reasoning` items go back
+  into the template as `reasoning_content` (serve/frontend.py 803-817, serve/api/responses.py 178-183). Without it the
+  re-rendered prompt differs from the Python's and the conversation cache misses on Claude Code and Codex turns. LC1
+  checks and drops `reasoning_content` today for the same reason. Wanted before cutover.
+- IR-4: an early prompt-count event (`GenEvent::Counted(u32)` or a count before the first delta): Anthropic
+  `message_start` carries `usage.input_tokens` and the Python delays it until the prompt is counted
+  (serve/api/anthropic.py 22-26). Until then lane D counts with the model's `ModelText` port where there is one, and
+  sends 0 at the start (the real count in `message_delta`) where there is none.

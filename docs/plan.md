@@ -393,6 +393,25 @@ as soon as the tasks in its `depends` column are merged, so most lane tasks do n
 | LC4 | the conformance crate: the prototype harness and its 12 open fixes | crates/flowtilla-conformance/* | LA6, LC1 | its self-test fails on a planted golden  HANDED OVER (lane-bc/lc4; its own PR next) |
 | LC5 | last: wiring (`main.rs`, backend dispatch, OTel init) and one real-GPU smoke test per adapter via GPU-QUEUE (Basalt with Qwen4-35B-A3B; llama-server through the generic adapter) | server/{main,lib}.rs | LA4, LB4 | `flowtilla` boots on the mock, the Basalt fake and the HTTP fake; smoke checklist: load, stream, cancel, unload, VRAM back  IN PROGRESS (lane-bc/lc5: the launch_spec hook, main.rs, boot tests on the HTTP fake; the boot tests found phase-1 bugs G1 and G2, fixed in their own PRs first) |
 
+### Phase-3 lane D task table (MVP APIs: Anthropic messages, Responses)
+
+Lane D (started 2026-12-08, the user's go via the pool session). Ids and owned files agreed with the integrator; the
+design note is lane D's. Reference: basalt-live-main @ 0db0a4faa. Engine-interface requests IR-1 to IR-4 are rows in
+`docs/followups.md`.
+
+| id | task | owned files | depends | tests |
+| --- | --- | --- | --- | --- |
+| H1 | hook: LC1 request helpers `pub(crate)`, `pub mod anthropic; pub mod responses;`, api-layers rows; no logic change | openai/request.rs (visibility), api/lib.rs, tools/api-layers.toml (hook) | - | the whole suite green |
+| LD7 | Anthropic (05x) and Responses (06x) conformance scenarios with Python mock goldens | conformance/scenarios/05*, 06*, conformance/golden/python/05*, 06* | LC4 | recorded with the LC4 harness against the Python mock |
+| LD1 | Anthropic request -> `GenRequest`, and count_tokens | api/anthropic/{mod,request}.rs | H1 | ported Python request tests; translation goldens from `anthropic_to_messages` |
+| LD2 | Anthropic event writer and collector | api/anthropic/{events,collect}.rs | H1 | goldens from `anthropic_events` / `anthropic_collect` on scripted events |
+| LD3 | Responses request half | api/responses/{mod,request}.rs | H1 | ported test_responses.py request tests; goldens from `input_messages` / `request_tools` |
+| LD4 | Responses Assembler and collect | api/responses/assembler.rs | H1 | goldens from the Python `Assembler` on scripted events |
+| LD0 | `routes::turn` `Format` as a per-answer writer (terminator, error frames, idle event, ordered collect) | server/routes/turn.rs and the `Format` impls (owner row moves at its PR) | LC2 | LC1/LC2 goldens unchanged |
+| LD5 | `/v1/messages`, `/v1/messages/count_tokens` (+ `/v1/v1` aliases) | server/routes/messages.rs | LD0, LD1, LD2, LD7 | the 05x goldens |
+| LD6 | `/v1/responses`, `POST /v1/responses/{id}` 404 | server/routes/responses.rs | LD0, LD3, LD4, LD7 | the 06x goldens |
+| LD8 | live request shapes, every string replaced before it is written | api/tests/data/{anthropic,responses}/live/** | LD1, LD3 | each translates as the Python does |
+
 Tests per adapter: Basalt, wire goldens, a SessionCore property test, `fake_batch.py` end to end, then a byte diff of
 the engine's stdin against the Python's; the generic adapter, real engine payloads recorded once and a scripted fake
 that replays them (there is no Python reference for it); the API, the Python mock-mode goldens.
