@@ -1,21 +1,17 @@
 //! End-to-end tests: drive the `flowtilla-conformance` binary against a tiny
-//! fake HTTP server and check that it records, normalizes and compares results.
+//! fake HTTP server — run BY THE TARGET, so the target's process tree owns the
+//! port it answers on — and check that it records, normalizes and compares
+//! results.
 // A test may unwrap: the servers and files it uses are its own, and a failure is a bug in the test.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-
-const MODELS_BODY: &str =
-    r#"{"object":"list","data":[{"id":"chatcmpl-abcdef","object":"model","created":1700000000}]}"#;
-const HEALTH_BODY: &str = r#"{"status":"ok"}"#;
-const NOT_FOUND_BODY: &str = r#"{"error":{"message":"not found"}}"#;
 
 fn harness() -> &'static str {
     env!("CARGO_BIN_EXE_flowtilla-conformance")
@@ -44,105 +40,74 @@ fn read_json(path: &Path) -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
-/// One fake "server build". The self-test records its goldens from variant A
-/// and runs variant B, whose answers carry exactly three planted changes:
-/// one JSON field value, one SSE event's text and one tracked header value.
-#[derive(Clone, Copy)]
-enum Variant {
-    A,
-    B,
-}
+/// The fake target server. It binds the port the harness expands into the
+/// target's `{port}` argument ITSELF, so the LISTEN socket on the port sits
+/// in the target's process tree: a listener held by the TEST instead — the
+/// shape this file used before — is exactly the foreign server the runner's
+/// port-ownership check must reject, because `free_port` releases the port
+/// between choosing it and the target binding it. Variant A is the
+/// reference; variant B's answers carry the three planted changes: one JSON
+/// field value, one SSE event's text and one tracked header value.
+const FAKE_SERVER_PY: &str = r#"
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-const SELF_JSON_A: &str = r#"{"note":"self-test","count":1}"#;
-const SELF_JSON_B: &str = r#"{"note":"self-test","count":2}"#;
-const SELF_SSE_A: &str = "data: one\n\ndata: hello A\n\n";
-const SELF_SSE_B: &str = "data: one\n\ndata: hello B\n\n";
-const SELF_HDR_BODY: &str = r#"{"ok":true}"#;
+port = int(sys.argv[1])
+variant = sys.argv[2]
 
-fn variant_pick(variant: Variant, a: &str, b: &str) -> String {
-    match variant {
-        Variant::A => a.to_string(),
-        Variant::B => b.to_string(),
-    }
-}
+MODELS_BODY = '{"object":"list","data":[{"id":"chatcmpl-abcdef","object":"model","created":1700000000}]}'
+NOT_FOUND_BODY = '{"error":{"message":"not found"}}'
 
-fn start_fake_server(port: u16, variant: Variant) -> JoinHandle<()> {
-    std::thread::spawn(move || {
-        let listener = TcpListener::bind(("127.0.0.1", port)).unwrap_or_else(|e| {
-            panic!("cannot bind the fake server on {port}: {e}");
-        });
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
-            let _ = serve(&mut stream, variant);
-        }
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.0"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def respond(self, status, content_type, body, retry_after=None):
+        data = body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("content-type", content_type)
+        if retry_after is not None:
+            self.send_header("retry-after", retry_after)
+        self.send_header("content-length", str(len(data)))
+        self.send_header("connection", "close")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def reply(self):
+        length = int(self.headers.get("content-length") or 0)
+        if length > 0:
+            self.rfile.read(length)
+        if self.command == "GET" and self.path == "/health":
+            self.respond(200, "application/json", '{"status":"ok"}')
+        elif self.command == "GET" and self.path == "/v1/models":
+            self.respond(200, "application/json", MODELS_BODY)
+        elif self.command == "GET" and self.path == "/self/models":
+            count = "1" if variant == "A" else "2"
+            self.respond(200, "application/json", '{"note":"self-test","count":' + count + '}')
+        elif self.command == "POST" and self.path == "/self/chat":
+            hello = "A" if variant == "A" else "B"
+            self.respond(200, "text/event-stream", "data: one\n\ndata: hello " + hello + "\n\n")
+        elif self.command == "GET" and self.path == "/self/header":
+            self.respond(200, "application/json", '{"ok":true}', "7" + variant)
+        else:
+            self.respond(404, "application/json", NOT_FOUND_BODY)
+
+    do_GET = reply
+    do_POST = reply
+
+ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+"#;
+
+/// A `targets.json` entry running the fake server: `python3` in the scratch
+/// dir, bound to the harness-announced port, serving `variant`.
+fn fake_target(variant: &str, cwd: &Path) -> Value {
+    json!({
+        "cmd": ["python3", "fake_server.py", "{port}", variant],
+        "cwd": cwd.display().to_string(),
+        "env": {},
     })
-}
-
-fn serve(stream: &mut TcpStream, variant: Variant) -> std::io::Result<()> {
-    let mut head = Vec::new();
-    let mut byte = [0u8; 1];
-    while !head.ends_with(b"\r\n\r\n") {
-        if stream.read(&mut byte)? == 0 {
-            return Ok(());
-        }
-        head.push(byte[0]);
-        if head.len() > 65536 {
-            return Ok(());
-        }
-    }
-    let text = String::from_utf8_lossy(&head).to_string();
-    let content_length = text
-        .lines()
-        .find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            if name.trim().eq_ignore_ascii_case("content-length") {
-                value.trim().parse::<usize>().ok()
-            } else {
-                None
-            }
-        })
-        .unwrap_or(0);
-    if content_length > 0 {
-        let mut body_in = vec![0u8; content_length];
-        stream.read_exact(&mut body_in)?;
-    }
-    let mut words = text.lines().next().unwrap_or_default().split_whitespace();
-    let method = words.next().unwrap_or_default().to_string();
-    let path = words.next().unwrap_or_default().to_string();
-    let (status, content_type, extra_header, body) = match (method.as_str(), path.as_str()) {
-        ("GET", "/health") => ("200 OK", "application/json", "", HEALTH_BODY.to_string()),
-        ("GET", "/v1/models") => ("200 OK", "application/json", "", MODELS_BODY.to_string()),
-        ("GET", "/self/models") => (
-            "200 OK",
-            "application/json",
-            "",
-            variant_pick(variant, SELF_JSON_A, SELF_JSON_B),
-        ),
-        ("POST", "/self/chat") => (
-            "200 OK",
-            "text/event-stream",
-            "",
-            variant_pick(variant, SELF_SSE_A, SELF_SSE_B),
-        ),
-        ("GET", "/self/header") => (
-            "200 OK",
-            "application/json",
-            match variant {
-                Variant::A => "retry-after: 7A\r\n",
-                Variant::B => "retry-after: 7B\r\n",
-            },
-            SELF_HDR_BODY.to_string(),
-        ),
-        _ => ("404 Not Found", "application/json", "", NOT_FOUND_BODY.to_string()),
-    };
-    write!(
-        stream,
-        "HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\n{extra_header}content-length: {}\r\nconnection: close\r\n\r\n{body}",
-        body.len()
-    )?;
-    stream.flush()?;
-    let _ = stream.shutdown(Shutdown::Both);
-    Ok(())
 }
 
 struct Run {
@@ -151,23 +116,101 @@ struct Run {
 }
 
 fn run_harness(args: &[&str], scratch_dir: &Path, tag: &str) -> Run {
-    run_harness_served(args, scratch_dir, tag, true, Variant::A, &[])
+    run_harness_env(args, scratch_dir, tag, &[])
 }
 
-/// When `fake_ports` is false the announced ports stay unanswered, so targets
-/// that exit are recorded as `did_not_start` instead of racing a fake server.
-/// Every fake server started for this run serves `variant`; `extra_env` is
-/// added to the harness environment (e.g. the health-wait test seam).
-fn run_harness_served(
-    args: &[&str],
-    scratch_dir: &Path,
-    tag: &str,
-    fake_ports: bool,
-    variant: Variant,
-    extra_env: &[(&str, &str)],
-) -> Run {
+/// Runs the harness binary to completion and collects its stdout (stderr
+/// goes to `<tag>.stderr` in `scratch_dir`). Whether a scenario finds a
+/// server on its port is decided by the TARGET alone now: a fake-serving
+/// target binds the port from its own tree, a crashing or sleeping target
+/// leaves the port unanswered and is recorded as `did_not_start`.
+/// `extra_env` is added to the harness environment (e.g. the health-wait
+/// test seam).
+fn run_harness_env(args: &[&str], scratch_dir: &Path, tag: &str, extra_env: &[(&str, &str)]) -> Run {
     let stderr_path = scratch_dir.join(format!("{tag}.stderr"));
     let stderr = std::fs::File::create(&stderr_path).unwrap();
+    let mut command = Command::new(harness());
+    command
+        .args(args)
+        .current_dir(repo_root())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::from(stderr));
+    for (key, value) in extra_env {
+        command.env(key, value);
+    }
+    let mut child = command.spawn().expect("cannot start flowtilla-conformance");
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let mut collected = String::new();
+    stdout.read_to_string(&mut collected).unwrap();
+    Run {
+        status: child.wait().unwrap(),
+        stdout: collected,
+    }
+}
+
+/// The FOREIGN listener: binds `port` and keeps the LISTEN socket held by
+/// THIS test process — the server that `free_port`'s TOCTOU window can park
+/// on the port while the real target never binds. It answers `/health` with
+/// a 200 and everything else with 200 `{}`, one request per connection.
+/// The listener lives for the rest of the test process; the thread never
+/// returns until the process exits.
+fn start_foreign_server(port: u16) {
+    let listener = TcpListener::bind(("127.0.0.1", port))
+        .unwrap_or_else(|e| panic!("cannot bind the foreign server on {port}: {e}"));
+    std::thread::spawn(move || {
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            head.clear();
+            while !head.ends_with(b"\r\n\r\n") {
+                if stream.read(&mut byte).unwrap_or(0) == 0 {
+                    break;
+                }
+                head.push(byte[0]);
+                if head.len() > 65536 {
+                    break;
+                }
+            }
+            let request_line = String::from_utf8_lossy(&head)
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_string();
+            let body = if request_line.split_whitespace().nth(1) == Some("/health") {
+                r#"{"status":"ok"}"#
+            } else {
+                "{}"
+            };
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+            let _ = stream.flush();
+        }
+    });
+}
+
+/// The `port` word of the harness's `<id>: port <N>` announcement.
+fn announced_port(line: &str) -> Option<u16> {
+    let mut words = line.split_whitespace();
+    while let Some(word) = words.next() {
+        if word == "port" {
+            return words.next().and_then(|w| w.parse().ok());
+        }
+    }
+    None
+}
+
+/// Like [`run_harness_env`], but STREAMS the harness's stdout: every port
+/// the harness announces is taken over, before the harness gets its next
+/// /health poll, by a foreign server thread of THIS process.
+fn run_harness_takeover_ports(args: &[&str], scratch_dir: &Path, tag: &str, extra_env: &[(&str, &str)]) -> Run {
+    let stderr = std::fs::File::create(scratch_dir.join(format!("{tag}.stderr"))).unwrap();
     let mut command = Command::new(harness());
     command
         .args(args)
@@ -189,10 +232,8 @@ fn run_harness_served(
             break;
         }
         collected.push_str(&line);
-        if fake_ports {
-            if let Some(port) = announced_port(&line) {
-                start_fake_server(port, variant);
-            }
+        if let Some(port) = announced_port(&line) {
+            start_foreign_server(port);
         }
     }
     Run {
@@ -218,20 +259,12 @@ fn as_args(args: &[String]) -> Vec<&str> {
     args.iter().map(String::as_str).collect()
 }
 
-fn announced_port(line: &str) -> Option<u16> {
-    let mut words = line.split_whitespace();
-    while let Some(word) = words.next() {
-        if word == "port" {
-            return words.next().and_then(|w| w.parse().ok());
-        }
-    }
-    None
-}
-
 /// A scratch fixture: scenarios dir with `scenarios`, a targets file and empty
-/// normalize rules; returns the root, the scenarios dir and the shared CLI args.
+/// normalize rules; returns the root, the scenarios dir and the shared CLI
+/// args. Also writes the fake server script the `fake_target` entries run.
 fn setup(tag: &str, scenarios: &[(&str, &str)], targets: &Value) -> (PathBuf, PathBuf, Vec<String>) {
     let root = scratch(tag);
+    std::fs::write(root.join("fake_server.py"), FAKE_SERVER_PY).unwrap();
     let scenarios_dir = root.join("scenarios");
     std::fs::create_dir_all(&scenarios_dir).unwrap();
     for (file, text) in scenarios {
@@ -300,11 +333,9 @@ fn run_records_normalized_results_and_compare_diffs_them() {
         &scenarios.join("002-not-found.json"),
         r#"{"name": "002-not-found", "steps": [{"method": "GET", "path": "/v1/nope"}]}"#,
     );
+    std::fs::write(root.join("fake_server.py"), FAKE_SERVER_PY).unwrap();
     let targets = root.join("targets.json");
-    write_json(
-        &targets,
-        r#"{"fake": {"cmd": ["/bin/sleep", "120"], "cwd": ".", "env": {}}}"#,
-    );
+    write_json(&targets, &json!({"fake": fake_target("A", &root)}).to_string());
     let normalize = root.join("normalize.json");
     write_json(
         &normalize,
@@ -561,13 +592,16 @@ fn a_terminated_harness_takes_its_server_group_with_it() {
 
 #[test]
 fn a_stale_result_file_is_replaced_by_the_next_run() {
+    // `setup` re-creates the same scratch dir for this tag, so pre-computing
+    // it here is how the targets learn a cwd that holds the fake server.
+    let root_dir = scratch("stale-run");
     let (root, scenarios, shared) = setup(
         "stale-run",
         &[(
             "001-models.json",
             r#"{"name": "001-models", "steps": [{"method": "GET", "path": "/v1/models"}]}"#,
         )],
-        &json!({"fake": {"cmd": ["/bin/sleep", "120"], "cwd": ".", "env": {}}}),
+        &json!({"fake": fake_target("A", &root_dir)}),
     );
     let shared: Vec<&str> = shared.iter().map(String::as_str).collect();
     let out = root.join("out");
@@ -599,6 +633,7 @@ fn a_stale_result_file_is_replaced_by_the_next_run() {
 
 #[test]
 fn a_run_clears_stale_results_of_scenarios_it_did_not_select() {
+    let root_dir = scratch("stale-unselected");
     let (root, scenarios, shared) = setup(
         "stale-unselected",
         &[
@@ -611,7 +646,7 @@ fn a_run_clears_stale_results_of_scenarios_it_did_not_select() {
                 r#"{"name": "002-notfound", "steps": [{"method": "GET", "path": "/v1/nope"}]}"#,
             ),
         ],
-        &json!({"fake": {"cmd": ["/bin/sleep", "120"], "cwd": ".", "env": {}}}),
+        &json!({"fake": fake_target("A", &root_dir)}),
     );
     let shared: Vec<&str> = shared.iter().map(String::as_str).collect();
     let out = root.join("out");
@@ -679,7 +714,7 @@ fn a_failing_record_leaves_the_previous_goldens_untouched() {
     let crasher_cmd = record_args("crasher", &golden, "basalt-test @ 0db0a4fa");
     let mut record_line = as_args(&crasher_cmd);
     record_line.extend(shared.iter().copied());
-    let record = run_harness_served(&record_line, &root, "record-fail", false, Variant::A, &[]);
+    let record = run_harness(&record_line, &root, "record-fail");
     assert_eq!(record.status.code(), Some(1), "{}", record.stdout);
     assert!(
         record.stdout.contains("at least one scenario failed"),
@@ -733,7 +768,7 @@ fn record_restores_goldens_parked_by_an_interrupted_swap() {
     let crasher_cmd = record_args("crasher", &golden, "basalt-test @ 0db0a4fa");
     let mut record_line = as_args(&crasher_cmd);
     record_line.extend(shared.iter().copied());
-    let record = run_harness_served(&record_line, &root, "record-swap-recovery", false, Variant::A, &[]);
+    let record = run_harness(&record_line, &root, "record-swap-recovery");
     assert_eq!(record.status.code(), Some(1), "{}", record.stdout);
     assert!(
         record.stdout.contains("at least one scenario failed"),
@@ -763,13 +798,14 @@ fn record_restores_goldens_parked_by_an_interrupted_swap() {
 
 #[test]
 fn record_stamps_the_reference_and_compare_ignores_it() {
+    let root_dir = scratch("reference");
     let (root, scenarios, shared) = setup(
         "reference",
         &[(
             "001-models.json",
             r#"{"name": "001-models", "steps": [{"method": "GET", "path": "/v1/models"}]}"#,
         )],
-        &json!({"fake": {"cmd": ["/bin/sleep", "120"], "cwd": ".", "env": {}}}),
+        &json!({"fake": fake_target("A", &root_dir)}),
     );
     let shared: Vec<&str> = shared.iter().map(String::as_str).collect();
     let out = root.join("out");
@@ -805,13 +841,14 @@ fn record_stamps_the_reference_and_compare_ignores_it() {
 
 #[test]
 fn record_refuses_path_like_references() {
+    let root_dir = scratch("ref-reject");
     let (root, _scenarios, shared) = setup(
         "ref-reject",
         &[(
             "001-x.json",
             r#"{"name": "001-x", "steps": [{"method": "GET", "path": "/v1/models"}]}"#,
         )],
-        &json!({"fake": {"cmd": ["/bin/sleep", "120"], "cwd": ".", "env": {}}}),
+        &json!({"fake": fake_target("A", &root_dir)}),
     );
     let shared: Vec<&str> = shared.iter().map(String::as_str).collect();
     let golden = root.join("golden");
@@ -823,7 +860,7 @@ fn record_refuses_path_like_references() {
         let bad_cmd = record_args("fake", &golden, bad);
         let mut record_line = as_args(&bad_cmd);
         record_line.extend(shared.iter().copied());
-        let record = run_harness_served(&record_line, &root, &tag, false, Variant::A, &[]);
+        let record = run_harness(&record_line, &root, &tag);
         assert_eq!(record.status.code(), Some(2), "{bad}: {}", record.stdout);
         let stderr = std::fs::read_to_string(root.join(format!("{tag}.stderr"))).unwrap();
         assert!(stderr.contains("--reference"), "{bad}: {stderr}");
@@ -847,13 +884,13 @@ fn copy_dir_all(from: &Path, to: &Path) {
 }
 
 /// The self-test's three scenarios: one JSON GET, one SSE POST and one that
-/// checks a (tracked) header value. `fake-a` and `fake-b` are the same
-/// `/bin/sleep` placeholder — the test's fake servers answer on the ports the
-/// harness announces, serving the variant chosen for that run.
+/// checks a (tracked) header value. `fake-a` and `fake-b` run the fake
+/// server bound to the harness-announced port, each from the target's own
+/// process tree, serving that target's variant.
 fn self_test_setup(tag: &str) -> (PathBuf, PathBuf, Vec<String>) {
     // The targets run with this scratch root as their cwd, so an orphaned
     // server left by a harness is visible to `assert_no_process_cwds_in`.
-    let cwd = scratch(tag).display().to_string();
+    let cwd = scratch(tag);
     setup(
         tag,
         &[
@@ -871,8 +908,8 @@ fn self_test_setup(tag: &str) -> (PathBuf, PathBuf, Vec<String>) {
             ),
         ],
         &json!({
-            "fake-a": {"cmd": ["/bin/sleep", "120"], "cwd": cwd, "env": {}},
-            "fake-b": {"cmd": ["/bin/sleep", "120"], "cwd": cwd, "env": {}},
+            "fake-a": fake_target("A", &cwd),
+            "fake-b": fake_target("B", &cwd),
         }),
     )
 }
@@ -893,16 +930,13 @@ fn self_test_records_variant_a_and_finds_three_planted_changes_in_b() {
     }
 
     let out_b = root.join("out-b");
-    let run_b = run_harness_served(
+    let run_b = run_harness(
         &["run", "--target", "fake-b", "--out", out_b.to_str().unwrap()]
             .into_iter()
             .chain(shared.iter().copied())
             .collect::<Vec<_>>(),
         &root,
         "run-b",
-        true,
-        Variant::B,
-        &[],
     );
     assert!(run_b.status.success(), "{}", run_b.stdout);
     let diffs = compare(&golden.join("fake-a"), &out_b, &scenarios);
@@ -993,15 +1027,13 @@ fn a_server_that_never_answers_health_is_recorded_as_did_not_start() {
     );
     let shared: Vec<&str> = shared.iter().map(String::as_str).collect();
     let out = root.join("out");
-    let run = run_harness_served(
+    let run = run_harness_env(
         &["run", "--target", "sleepy", "--out", out.to_str().unwrap()]
             .into_iter()
             .chain(shared.iter().copied())
             .collect::<Vec<_>>(),
         &root,
         "run-nohealth",
-        false,
-        Variant::A,
         &[("FLOWTILLA_CONFORMANCE_HEALTH_WAIT_MS", "1500")],
     );
     assert_eq!(
@@ -1027,5 +1059,60 @@ fn a_server_that_never_answers_health_is_recorded_as_did_not_start() {
         diffs.stdout
     );
     assert!(diffs.stdout.ends_with("1 scenarios, 1 differ\n"), "{}", diffs.stdout);
+    assert_no_process_cwds_in(&root.canonicalize().unwrap());
+}
+
+#[test]
+fn a_foreign_listener_on_the_announced_port_is_recorded_as_port_taken() {
+    // The end-to-end shape of the `free_port` TOCTOU: the target stays
+    // ALIVE and never binds (so `still_ours` says ours the whole time),
+    // while a foreign LISTEN socket — held by THIS test process — answers
+    // /health and every step on the announced port. The runner must notice
+    // that no LISTEN socket on the port belongs to the target's process
+    // tree, retry once and then record `port_taken`; the foreign answers
+    // must never be recorded as the target's steps.
+    let root_dir = scratch("foreign-port");
+    let (root, _scenarios, shared) = setup(
+        "foreign-port",
+        &[(
+            "01-json.json",
+            r#"{"name": "01-json", "steps": [{"method": "GET", "path": "/self/models"}]}"#,
+        )],
+        &json!({"sleeper": {"cmd": ["/bin/sleep", "600"], "cwd": root_dir.display().to_string(), "env": {}}}),
+    );
+    let shared: Vec<&str> = shared.iter().map(String::as_str).collect();
+    let out = root.join("out");
+    let run = run_harness_takeover_ports(
+        &["run", "--target", "sleeper", "--out", out.to_str().unwrap()]
+            .into_iter()
+            .chain(shared.iter().copied())
+            .collect::<Vec<_>>(),
+        &root,
+        "run-foreign",
+        &[("FLOWTILLA_CONFORMANCE_HEALTH_WAIT_MS", "5000")],
+    );
+    assert!(
+        !run.status.success(),
+        "a port_taken scenario must not exit 0: {}",
+        run.stdout
+    );
+    assert_eq!(
+        run.stdout.matches(": port ").count(),
+        2,
+        "the foreign port must be retried exactly once: {}",
+        run.stdout
+    );
+    let expected = json!({"error": {"kind": "port_taken"}});
+    assert_eq!(
+        read_json(&out.join("01-json.json")),
+        expected,
+        "no foreign answer may be recorded as a step"
+    );
+    assert_eq!(read_json(&out.join("01-json.raw.json")), expected);
+    let stderr = std::fs::read_to_string(root.join("run-foreign.stderr")).unwrap();
+    assert!(
+        stderr.contains("no LISTEN socket on that port belongs to our live server process"),
+        "the foreign-port diagnosis is missing from stderr:\n{stderr}"
+    );
     assert_no_process_cwds_in(&root.canonicalize().unwrap());
 }

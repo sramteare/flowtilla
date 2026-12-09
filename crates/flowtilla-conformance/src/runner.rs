@@ -232,31 +232,50 @@ fn run_scenario(
 
         let result = match wait_health(agent, port, &server, &log_path) {
             Ok(()) => {
+                // `still_ours` only proves our child is alive: while a slow-
+                // binding child is still starting, `free_port`'s window lets
+                // a FOREIGN listener own the port and answer /health, so the
+                // port itself is checked too, before and after the steps.
                 let alive_before = still_ours(&server);
-                let steps = if alive_before {
+                let port_before = port_is_ours(port, &server);
+                let ours_before = alive_before && port_before;
+                let steps = if ours_before {
                     run_steps(agent, port, &loaded.scenario.steps, bounds, id)
                 } else {
                     Vec::new()
                 };
                 // A foreign server may have taken the port while our steps
                 // ran: our child can still be failing its bind at the first
-                // /health 200, so `still_ours` is re-checked AFTER the steps
-                // and the steps are discarded when the child is gone by then.
-                if steps_are_ours(alive_before, still_ours(&server)) {
+                // /health 200, so `still_ours` and the port ownership are
+                // re-checked AFTER the steps and the steps are discarded
+                // when either no longer holds by then.
+                let alive_after = still_ours(&server);
+                let ours_after = alive_after && port_is_ours(port, &server);
+                if steps_are_ours(ours_before, ours_after) {
                     let ok = !steps.iter().any(|step| step.get("error").is_some());
                     if ok {
                         println!("{id}: ok ({} steps)", steps.len());
                     }
                     (json!({"steps": steps}), ok)
                 } else {
-                    if alive_before {
+                    if !alive_before {
+                        eprintln!(
+                            "{id}: /health on port {port} answered 200 but our server process {} has exited; another process owns the port",
+                            server.id()
+                        );
+                    } else if !port_before {
+                        eprintln!(
+                            "{id}: /health on port {port} answered 200 but no LISTEN socket on that port belongs to our live server process {}; another process owns the port",
+                            server.id()
+                        );
+                    } else if !alive_after {
                         eprintln!(
                             "{id}: our server process {} exited while its steps ran on port {port}; the recorded steps may belong to another process on the port",
                             server.id()
                         );
                     } else {
                         eprintln!(
-                            "{id}: /health on port {port} answered 200 but our server process {} has exited; another process owns the port",
+                            "{id}: the LISTEN sockets on port {port} stopped belonging to our live server process {} while its steps ran; the recorded steps may belong to another process on the port",
                             server.id()
                         );
                     }
@@ -333,12 +352,145 @@ fn still_ours(child: &Child) -> bool {
     leader_exited(child).is_none()
 }
 
-/// The steps count only when our child was alive BEFORE and is still alive
-/// AFTER them: a child that exited in between means a foreign server may have
-/// owned the port for all or part of the steps, so they are discarded and the
-/// scenario is treated as `port_taken` (with the existing retry).
-fn steps_are_ours(alive_before: bool, alive_after: bool) -> bool {
-    alive_before && alive_after
+/// The steps count only when the port was ours BEFORE and is still ours
+/// AFTER them (the caller combines [`still_ours`] with [`port_is_ours`]): a
+/// child that exited, or a LISTEN socket that moved to another process, in
+/// between means a foreign server may have owned the port for all or part of
+/// the steps, so they are discarded and the scenario is treated as
+/// `port_taken` (with the existing retry).
+fn steps_are_ours(ours_before: bool, ours_after: bool) -> bool {
+    ours_before && ours_after
+}
+
+/// The socket inodes of every LISTEN (`0A`) socket on `port`, read from
+/// `/proc/net/tcp` and `/proc/net/tcp6`. A file or a line that cannot be
+/// parsed contributes nothing: an unseen LISTEN socket can only ever make
+/// [`port_is_ours`] answer "not ours", which the retry then surfaces.
+fn listen_inodes_on_port(port: u16) -> std::collections::HashSet<u64> {
+    let mut inodes = std::collections::HashSet::new();
+    for path in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        for line in text.lines().skip(1) {
+            // `sl local_address rem_address st tx_queue:rx_queue tr:tm->when
+            //  retrnsmt uid timeout inode ...` — the state sits at field 3,
+            // the local address (hex `ADDR:PORT`) at 1, the inode at 9.
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            if fields.len() < 10 || fields[3] != "0A" {
+                continue;
+            }
+            let Some(hex_port) = fields[1].rsplit(':').next() else {
+                continue;
+            };
+            let Ok(line_port) = u16::from_str_radix(hex_port, 16) else {
+                continue;
+            };
+            if line_port != port {
+                continue;
+            }
+            if let Ok(inode) = fields[9].parse::<u64>() {
+                if inode != 0 {
+                    inodes.insert(inode);
+                }
+            }
+        }
+    }
+    inodes
+}
+
+/// The parent pid of `pid`, from `/proc/<pid>/stat`. The comm field is
+/// parenthesized and may contain spaces or parens, so the fields after the
+/// LAST `)` are state, ppid, pgrp, ...
+fn ppid_of(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, rest) = stat.rsplit_once(')')?;
+    let mut fields = rest.split_whitespace();
+    fields.next()?; // state
+    fields.next()?.parse::<u32>().ok()
+}
+
+/// `root` and its descendants: one scan of `/proc/<pid>/stat` builds a
+/// ppid→children map, then a BFS walks the tree. A process that exits or
+/// appears mid-scan only ever shrinks the visible tree, which keeps
+/// [`port_is_ours`] conservative; a pid recycled into a cycle cannot loop
+/// the BFS because a pid is enqueued only on its first insert.
+fn process_tree(root: u32) -> std::collections::HashSet<u32> {
+    let mut children: std::collections::BTreeMap<u32, Vec<u32>> = std::collections::BTreeMap::new();
+    if let Ok(entries) = std::fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(pid) = name.to_str().and_then(|text| text.parse::<u32>().ok()) else {
+                continue;
+            };
+            if let Some(ppid) = ppid_of(pid) {
+                children.entry(ppid).or_default().push(pid);
+            }
+        }
+    }
+    let mut pids = std::collections::HashSet::new();
+    pids.insert(root);
+    let mut queue = vec![root];
+    while let Some(pid) = queue.pop() {
+        if let Some(kids) = children.get(&pid) {
+            for &kid in kids {
+                if pids.insert(kid) {
+                    queue.push(kid);
+                }
+            }
+        }
+    }
+    pids
+}
+
+/// The inodes of every `socket:[<inode>]` target among the fds of the
+/// process tree of `root`. A pid whose `/proc/<pid>/fd` cannot be read (it
+/// exited, or it is not ours to read) contributes nothing: its sockets are
+/// treated as NOT held, so a tree whose fds are invisible can only lose the
+/// ownership check, never win it unproven.
+fn tree_socket_inodes(root: u32) -> std::collections::HashSet<u64> {
+    let mut inodes = std::collections::HashSet::new();
+    for pid in process_tree(root) {
+        let Ok(fds) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
+            continue;
+        };
+        for fd in fds.flatten() {
+            let Ok(link) = std::fs::read_link(fd.path()) else {
+                continue;
+            };
+            let target = link.to_string_lossy();
+            let Some(rest) = target.strip_prefix("socket:[") else {
+                continue;
+            };
+            if let Some(digits) = rest.strip_suffix(']') {
+                if let Ok(inode) = digits.parse::<u64>() {
+                    inodes.insert(inode);
+                }
+            }
+        }
+    }
+    inodes
+}
+
+/// Is every LISTEN socket on `port` held by `child`'s process tree, and is
+/// there at least one?
+///
+/// `free_port` binds `:0`, reads the number and DROPS the listener, so
+/// between that drop and the child's own bind another local process can
+/// take the port. `still_ours` cannot see that while a slow-starting child
+/// (the Python reference takes seconds to bind) is still alive: the foreign
+/// listener answers `/health` and every step, and they get recorded as the
+/// target's. The `/proc` evidence closes the window: the LISTEN inodes of
+/// the port ([`listen_inodes_on_port`]) must all sit in the `socket:[...]`
+/// fds of the tree ([`tree_socket_inodes`]) — nothing listening means not
+/// ours (an inode our tree holds cannot be proven), and any LISTEN inode
+/// outside the tree means a foreign listener shares the port.
+fn port_is_ours(port: u16, child: &Child) -> bool {
+    let listen = listen_inodes_on_port(port);
+    if listen.is_empty() {
+        return false;
+    }
+    tree_socket_inodes(child.id()).is_superset(&listen)
 }
 
 fn agent(bounds: &Bounds) -> Agent {
@@ -944,6 +1096,91 @@ mod tests {
         );
         assert!(!steps_are_ours(false, true));
         assert!(!steps_are_ours(false, false));
+    }
+
+    /// Binds `127.0.0.1:0` and KEEPS the listener, skipping the reserved
+    /// ports; the caller holds the LISTEN socket for as long as it needs it.
+    fn held_free_listener() -> Result<TcpListener, String> {
+        for _ in 0..100 {
+            let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("cannot bind a free port: {e}"))?;
+            let port = listener
+                .local_addr()
+                .map_err(|e| format!("cannot read the local address: {e}"))?
+                .port();
+            if !RESERVED_PORTS.contains(&port) {
+                return Ok(listener);
+            }
+        }
+        Err("cannot find a free port".to_string())
+    }
+
+    #[test]
+    fn a_foreign_listener_on_the_port_is_not_ours() -> Result<(), Box<dyn std::error::Error>> {
+        // The `free_port` TOCTOU in the flesh: the test process holds the
+        // LISTEN socket on the port (the "foreign server" that would answer
+        // /health and every step) while the child is a live `sleep` that
+        // never binds. `still_ours` says true here, so only the port
+        // ownership check can tell the answers on the port are not the
+        // target's.
+        let listener = held_free_listener()?;
+        let port = listener.local_addr()?.port();
+        let mut child = Command::new("sleep").arg("30").spawn()?;
+        let ours = port_is_ours(port, &child);
+        child.kill()?;
+        child.wait()?;
+        assert!(
+            !ours,
+            "the LISTEN socket on port {port} is held by the test process, not by the child's tree"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_child_that_really_listens_owns_the_port() -> Result<(), Box<dyn std::error::Error>> {
+        // Positive counterpart in the shape of the real flow: the port is
+        // released first and the child binds it only after a moment
+        // (`python3 -m http.server`, like the slow Python reference), so the
+        // check must report the port as ours once the child holds it.
+        if Command::new("python3")
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_err()
+        {
+            eprintln!("python3 is not available: skipping the listening-child case");
+            return Ok(());
+        }
+        let port = free_port()?;
+        let mut child = Command::new("python3")
+            .args(["-m", "http.server", &port.to_string(), "--bind", "127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let ours = {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            loop {
+                if port_is_ours(port, &child) {
+                    break true;
+                }
+                if leader_exited(&child).is_some() {
+                    break false;
+                }
+                if Instant::now() >= deadline {
+                    break false;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(
+            ours,
+            "the child bound 127.0.0.1:{port} yet the port was not reported as ours"
+        );
+        Ok(())
     }
 
     #[test]
