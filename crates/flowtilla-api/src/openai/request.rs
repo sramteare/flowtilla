@@ -459,8 +459,10 @@ pub fn completions_request(
     let stop = stop_of(fields)?;
     // 1405: _sampling_from_raw(kobold=False) - the chat path's samplers.
     let mut sampling = sampling_of(fields)?;
-    // 1406-1408: _request_grammar - the request's own grammar, GBNF-gated.
-    let grammar = compact(request_grammar(fields, gbnf_grammar)?)?;
+    // 1406-1408: `sampling[GRAMMAR_KEY] = dict(spec, think=False)` - a raw
+    // completion holds its grammar from the first generated token, the engine
+    // key being the compact spec with `think: false` appended as its LAST key.
+    let grammar = compact(request_grammar(fields, gbnf_grammar)?.map(|spec| with_think_false(&spec)))?;
     // 1411: checked_bias - the logit bias, into the sampling.
     sampling.logit_bias = logit_bias_of(fields)?;
     // The server's sampling defaults under the request's own values (F2):
@@ -1437,6 +1439,19 @@ fn compact(spec: Option<Value>) -> Result<Option<String>, String> {
             .map(Some)
             .map_err(|e| format!("the grammar could not be encoded: {e}")),
     }
+}
+
+/// `dict(spec, think=False)` (`serve/handler.py` 1406-1408): a completions
+/// grammar is held from the first generated token, so `think: false` rides the
+/// spec as its LAST key. The request's own grammar is always an object
+/// (`request_grammar`). `think` lands last either way the `serde_json` map is
+/// built: appended under the `preserve_order` feature (which the workspace
+/// enables through other crates, so the insert order is kept), and sorted after
+/// `bnf`, `kind` and `schema` without it.
+fn with_think_false(spec: &Value) -> Value {
+    let mut map = spec.as_object().cloned().unwrap_or_default();
+    map.insert("think".to_string(), Value::Bool(false));
+    Value::Object(map)
 }
 
 // The sampling words (task LC1 step 2): `checked_sampling`
