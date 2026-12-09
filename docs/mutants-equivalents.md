@@ -6,11 +6,13 @@ every survivor with a test or listed it here with its reason. Each section is on
 The TIMEOUT list is split in `docs/mutants-timeouts-split.md`.
 
 
-## equiv-m1 - the mutants of `crates/flowtilla-api/src/openai/request.rs` no test tells apart from the original (task mut-m1)
+## Round m1: `crates/flowtilla-api/src/openai/request.rs`
 
-The capped re-check (`logs/mutants-a/one.sh flowtilla-api 'crates/flowtilla-api/src/openai/request.rs' flowtilla-server`,
+Ran on a26c616.
+
+The capped re-check (`cargo mutants` over that file, tests from flowtilla-api and flowtilla-server;
 277 mutants: 266 caught, 8 unviable, 3 missed, no timeout) leaves exactly these
-three MISSED. Every one of the 173 survivors of `lists/m1-api.txt` is now killed
+three MISSED. Every one of the round's 173 survivors is now killed
 by `crates/flowtilla-api/tests/mutants_request.rs`, except the three below.
 
 ### Equivalent
@@ -37,15 +39,15 @@ crates/flowtilla-api/src/openai/request.rs:1490:8: delete ! in with_defaults -- 
   so the guard looks like an oversight, not a choice. The mutant
   `1420:29: replace match guard n.is_i64() || n.is_f64() with true` is killed by
   `a_temperature_beyond_i64_is_refused` in the new test file, which pins the
-  current refusal; the source is not fixed here (task rule) - the test and this
+  current refusal; the source is not fixed here (this round changed tests only) - the test and this
   row name the gap, and the test must change with any fix.
-## m2 part02 — equivalent mutants and bugs (parse.rs)
+## Round m2c: `crates/flowtilla-models/src/parse.rs` (part 3 of its survivors)
+
+Ran on 866c236.
 
 Each line: `parse.rs:<line>:<col>: <mutation> -- <reason>`. The file/line/col
-match `crates/flowtilla-models/src/parse.rs` in this worktree and the recheck
-labels (`one.sh`); the `file` is that path. Only survivors from list `m2part02`
-are listed; the recheck prints other parse.rs lines not in that list, which are
-ignored here.
+match `crates/flowtilla-models/src/parse.rs` at that commit. Only this round's
+survivors are listed; other parse.rs lines belong to the earlier parts.
 
 ### Equivalent
 
@@ -86,7 +88,7 @@ parse.rs:2681:18: replace && with || in OutputParser::feed_call -- on the `i >= 
 
 ### Bugs
 
-`py_float` writes the exponential mantissa with a doubled dot. `parse.rs:2981`
+(Fixed in 253d080, PR #9.) `py_float` wrote the exponential mantissa with a doubled dot. `parse.rs:2981`
 gates the write as `if !rest.is_empty() { write!(out, ".{rest}") }`, but `rest`
 is the mantissa after its first digit and already carries the dot, so a value
 with a fractional mantissa prints `2..5e-07` instead of Python's `2.5e-07`.
@@ -96,9 +98,11 @@ with a fractional mantissa prints `2..5e-07` instead of Python's `2.5e-07`.
   survivor's kill: `2981`'s mutant is caught by the single-digit `1e-7` case
   (`1.e-07` vs `1e-07`), so no test pins the doubled-dot output.
 
-## mut-m3: mutants shown equivalent (no test can tell them apart)
+## Round m3: flowtilla-models (Qwen4-35B-A3B encoding and related)
 
-One line per survivor of `logs/mutants-a/lists/m3-models.txt` that changes no
+Ran on a26c616.
+
+One line per survivor of this round that changes no
 observable behaviour for any input. Every other survivor is killed by a test in
 `crates/flowtilla-models/tests/mutants_models.rs`.
 
@@ -117,7 +121,9 @@ crates/flowtilla-models/src/qwen4_encoding.rs:499:40: delete ! in Qwen4Encoder::
 None: every survivor is either killed by a new test in `tests/mutants_models.rs`
 or shown equivalent above.
 
-## Equivalence claims for task mut-m4
+## Round m4: flowtilla-server and flowtilla-router
+
+Ran on 2002168.
 
 ### Equivalent
 
@@ -125,7 +131,7 @@ or shown equivalent above.
 
 ### Not equivalent, not reachable from tests/ (follow-up)
 
-Qwen first listed these three as equivalent because the private, still-unwired `security::api_key_from_file` (dead code until LC5 wires it from main.rs) has no public door. Unreachable is not equivalent. Each mutant changes the answer for a plain key file, and a unit test in security.rs's own `#[cfg(test)]` module (where its other tests live, see tests/rv_lc3.rs:11) kills it. That edits a src file, so it is outside this test-files-only branch; left as a follow-up for the integrator.
+An earlier pass listed these three as equivalent because the private, still-unwired `security::api_key_from_file` (dead code until the start-up wiring calls it) has no public door. Unreachable is not equivalent. Each mutant changes the answer for a plain key file, and a unit test in security.rs's own `#[cfg(test)]` module (where its other tests live, see crates/flowtilla-server/tests/rv_lc3.rs:11) kills it. That edits a src file, so it is outside this test-files-only branch; left as a follow-up for the integrator.
 
 crates/flowtilla-server/src/security.rs:72:30: replace && with || in api_key_from_file -- a file holding `k` with no trailing newline: the original answers Ok("k"), the mutant takes `!ends_with('\n')` alone and answers the "longer than" Err.
 crates/flowtilla-server/src/security.rs:72:8: delete ! in api_key_from_file -- a first line of exactly KEY_LINE_MAX bytes ending in its newline: the original answers Ok, the mutant answers the "longer than" Err.
@@ -133,18 +139,18 @@ crates/flowtilla-server/src/security.rs:72:44: replace >= with < in api_key_from
 
 ### Not equivalent, killable only with a forced branch choice (follow-up)
 
-crates/flowtilla-server/src/routes/chat.rs:1262:42: replace > with >= in Reading::stalled -- Qwen's claim (a frame is queued at least every 10 s, so `sent > pulled` whenever 60 s pass) does not hold at the stall check. Reachable state: every frame pulled (`sent == pulled`), then the driver task does not run for >= 60 s (process stopped or VM paused; tokio's Instant counts that time; or a paused-clock test's `advance(61 s)`), then the `select!` takes an empty delta (`write_delta` writes no frame for it) and the loop comes back to the check. The original streams on; the mutant cuts a client that has read everything. A paused-clock test with a fake engine that sends an empty delta could kill it, but the keep-alive timer is ready at the same instant and `select!` picks at random, so the test needs a forced branch order. Left as a follow-up.
+crates/flowtilla-server/src/routes/chat.rs:1262:42: replace > with >= in Reading::stalled -- An earlier claim (a frame is queued at least every 10 s, so `sent > pulled` whenever 60 s pass) does not hold at the stall check. Reachable state: every frame pulled (`sent == pulled`), then the driver task does not run for >= 60 s (process stopped or VM paused; tokio's Instant counts that time; or a paused-clock test's `advance(61 s)`), then the `select!` takes an empty delta (`write_delta` writes no frame for it) and the loop comes back to the check. The original streams on; the mutant cuts a client that has read everything. A paused-clock test with a fake engine that sends an empty delta could kill it, but the keep-alive timer is ready at the same instant and `select!` picks at random, so the test needs a forced branch order. Left as a follow-up.
 
 ### Bugs
 
-None confirmed. Two possible ones from the review, for the integrator to judge (no src change on this branch):
+None confirmed. Two possible ones from the review, checked separately (no source change in this round):
 
 - registry.rs:152 `on_process_exited` drops the WHOLE pid tree when one process of it exits under no turn, so a sidecar's death takes the live main pid out of `Core::pids` too. `Core::pids` is the router's own processes (R1.2), so the card choice may then count the still-running engine's memory as an outside job's. Scenario: resident replica with tree [4243 main, 4244 sidecar], no turn; 4244 exits; 4243 still serves but is no longer in the books. The m4 test no longer pins either answer.
 - registry.rs:152 ignores the report's generation (`_generation`), while placements.rs:259 checks it. Scenario: a ProcessExited naming an older generation, whose pid the current tree also holds (pid reuse), takes the current engine's tree out of the books. Rare (needs pid reuse); unconfirmed.
 
 ## Status of the m4 follow-ups
 
-- `security.rs:72` ×3: killed by three unit tests in `security.rs`'s own test module (branch `p2/pr2-seckey`).
+- `security.rs:72` ×3: killed by three unit tests in `security.rs`'s own test module (a separate fix PR).
 - `routes/chat.rs:1262` (`>` to `>=` in `Reading::stalled`): not equivalent, but a test needs a forced `select!`
   branch order; a known gap of the phase-1 pull request.
 - The two possible `registry.rs` bugs were checked twice, the second time independently: the whole-tree drop is
