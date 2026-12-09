@@ -21,6 +21,10 @@ mkdir -p "$TMP"
 MARK="$TMP/plant_log_cap.mark"
 : >"$MARK"
 
+# The per-run identity the sweeper kills by: exported BEFORE check.sh so the
+# test binary and every process it spawns inherit it (see sweep_children.sh).
+export FLOWTILLA_SWEEP_TOKEN="plant-$$-$(date +%s%N)"
+
 if [ ! -f "$TARGET" ]; then
   echo "PLANT FAILED: $TARGET is missing"
   exit 2
@@ -60,10 +64,11 @@ else
   tail -n 5 "$TMP/plant_log_cap.log"
 fi
 
-# End the children the cancelled run orphaned, by recorded pid: a
-# failing test cancels the rest of the run, and a worker the script
-# `exec`'d into leaves no command line to recognise. The sweeper kills
-# by pid and answers 1 when something is left.
+# End the children the cancelled run orphaned: a failing test cancels
+# the rest of the run, and a worker the script `exec`'d into leaves no
+# command line to recognise. The sweeper (inheriting the exported token)
+# kills only children whose environ carries that token, and answers 1
+# when something is left.
 bash "$HERE/sweep_children.sh" "$MARK" || plant_ok=0
 
 # Restore, byte for byte.

@@ -13,12 +13,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use flowtilla_engine::bounds;
 use flowtilla_engine::process::spawn::{spawn, SpawnRequest, Stdin};
-use flowtilla_engine::process::stop::{stop, stop_async, StopBounds, StopOutcome};
+use flowtilla_engine::process::stop::{kill_bounded, stop, stop_async, StopBounds, StopOutcome};
 use flowtilla_engine::process::tree::read_tree;
 
 /// The scratch root: `logs/tmp/process_p1` (the task rule: no /tmp, no
@@ -40,9 +41,40 @@ fn script(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// True when the process `pid` is gone: /proc has no entry for it.
+/// True when the process `pid` is gone: /proc has no entry for it, or its
+/// entry says `Z`. A zombie is gone in every way a worker-waiting test cares
+/// about: it has exited, so it holds no VRAM and runs no code, and its number
+/// only waits for a reaper - and the reaper of a worker whose leader died is
+/// whoever inherits it, which is not the test: a container without a proper
+/// PID 1 never reaps, and a bare "no /proc entry" reading would then wait on
+/// a `Z` forever. A read failure that is not "no such process" is transient
+/// and proves nothing (the spawn file's rule, review F2).
 fn gone(pid: u32) -> bool {
+    match fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+        Err(_) => false,
+        Ok(stat) => state_of_stat(&stat) == Some('Z'),
+    }
+}
+
+/// True when /proc holds no entry for `pid` at all: gone AND reaped. The
+/// leaders these tests wait on after `stop` are reaped by the handle itself:
+/// the ladder's own `wait_bounded`/`reap` answers the status, so one must
+/// not accept a zombie for them, and a leader whose only reaper is the
+/// handle is seen reaped, never just `Z`.
+fn reaped(pid: u32) -> bool {
     !Path::new(&format!("/proc/{pid}")).exists()
+}
+
+/// The state letter of a `/proc/<pid>/stat` line already read: the field after
+/// the last `)` (the comm may hold spaces and parentheses, so the last `)`
+/// anchors).
+fn state_of_stat(stat: &str) -> Option<char> {
+    let close = stat.rfind(')')?;
+    stat[close + 1..]
+        .split_whitespace()
+        .next()
+        .and_then(|word| word.chars().next())
 }
 
 /// Polls `cond` every 20 ms up to `bound`: every wait has a bound (plan
@@ -116,7 +148,10 @@ fn term_ignoring_is_killed_by_kill_within_the_bounds() {
         elapsed <= Duration::from_secs(bounds::TERM_S + bounds::KILL_S) + Duration::from_secs(5),
         "the ladder is bounded by TERM_S + KILL_S: took {elapsed:?}"
     );
-    assert!(wait_until(|| gone(pid), Duration::from_secs(10)), "the child is gone");
+    assert!(
+        wait_until(|| reaped(pid), Duration::from_secs(10)),
+        "the child is reaped"
+    );
 
     // Every child a test starts is ended by the test: the final pid-tree
     // read holds the root and nothing else.
@@ -170,7 +205,10 @@ fn quit_on_stdin_ends_the_engine_cleanly() {
         log.contains("quitting"),
         "the engine answered the QUIT in its log: {log}"
     );
-    assert!(wait_until(|| gone(pid), Duration::from_secs(10)), "the child is gone");
+    assert!(
+        wait_until(|| reaped(pid), Duration::from_secs(10)),
+        "the child is reaped"
+    );
 
     let tree = read_tree(pid).expect("the tree reads");
     assert_eq!(tree, vec![pid], "the child left no descendants: {tree:?}");
@@ -239,7 +277,10 @@ fn the_http_child_ladder_skips_the_quit_rung_at_once() {
         elapsed < Duration::from_secs(10),
         "the QUIT step was skipped, not waited out: {elapsed:?}"
     );
-    assert!(wait_until(|| gone(pid), Duration::from_secs(10)), "the child is gone");
+    assert!(
+        wait_until(|| reaped(pid), Duration::from_secs(10)),
+        "the child is reaped"
+    );
     let tree = read_tree(pid).expect("the tree reads");
     assert_eq!(tree, vec![pid], "the child left no descendants: {tree:?}");
 }
@@ -250,8 +291,9 @@ fn the_http_child_ladder_skips_the_quit_rung_at_once() {
 /// ladder must KILL the group before it answers. The Python signals the
 /// child alone (`process.py` L2206-2211), so this is the Rust's own half.
 ///
-/// The worker's trap is installed before the ready marker is written, so
-/// TERM never races it.
+/// The worker installs its trap and renames its own pid into the pid file
+/// before the ready marker is written, so TERM never races the trap and the
+/// marker implies a whole pid file.
 #[test]
 fn a_worker_that_ignores_term_is_killed_before_the_ladder_answers() {
     let dir = scratch_dir("stop_worker");
@@ -302,7 +344,10 @@ fn a_worker_that_ignores_term_is_killed_before_the_ladder_answers() {
         "the TERM-ignoring worker is gone before the ladder answers: answering \
          while it holds the VRAM lets the router reuse the card (review B1)"
     );
-    assert!(wait_until(|| gone(pid), Duration::from_secs(10)), "the child is gone");
+    assert!(
+        wait_until(|| reaped(pid), Duration::from_secs(10)),
+        "the child is reaped"
+    );
 
     let tree = read_tree(pid).expect("the tree reads");
     assert_eq!(tree, vec![pid], "no descendant survived: {tree:?}");
@@ -359,39 +404,44 @@ fn a_worker_outside_the_group_is_ended_and_an_empty_group_is_not_an_error() {
         "the worker outside the group is ended by the tree's KILL, or it keeps \
          the card forever (review B1)"
     );
-    assert!(wait_until(|| gone(pid), Duration::from_secs(10)), "the child is gone");
+    assert!(
+        wait_until(|| reaped(pid), Duration::from_secs(10)),
+        "the child is reaped"
+    );
 
     let tree = read_tree(pid).expect("the tree reads");
     assert_eq!(tree, vec![pid], "no descendant survived: {tree:?}");
 }
 
-/// Review R3, the wrong kill: a pid and a process group id are numbers the
-/// kernel hands out again, and `reap()` - the liveness poll - reaps the
-/// leader early. Here the leader is reaped *before* the ladder runs and a
-/// worker of the old group is still alive. The ladder must end that worker
-/// through the pid its recorded start time verifies, answer the leader's own
-/// status, and treat the group as the engine's only because a verified member
-/// still carries it.
-///
-/// The other half - a member whose start time no longer matches is never
-/// signalled - is `a_member_whose_start_time_no_longer_matches_is_never_signalled`
-/// in `process_p1_tree.rs`: real pid reuse cannot be forced from a test, so
-/// the mismatch is recorded there instead.
+/// Review R3, decision A: `reap()` - the liveness poll - reaps the leader
+/// early, and its KILL to the group at the leader's exit is what ends this
+/// test's in-group worker: the leader is reaped *before* the ladder runs, so
+/// the worker is dead before `stop` is even called and the ladder never
+/// reaches its verified-member path - the rung after an early reap is
+/// `a_setsid_worker_is_left_to_the_ladders_rungs_by_the_leaders_exit_kill`
+/// in `process_p1_spawn.rs`. What this test guards is decision A: the stop
+/// answers `Killed` carrying the leader's own status, because the group KILL
+/// at the leader's exit reached a member - remove that group KILL and the
+/// outcome flips to `Exited`.
 #[test]
 fn a_leader_reaped_before_the_ladder_still_loses_its_worker() {
+    use std::io::Write as _;
+
     let dir = scratch_dir("stop_reaped_leader");
     let pid_file = dir.join("worker.pid");
     let ready = dir.join("worker.ready");
-    let req = SpawnRequest::new(
+    let mut req = SpawnRequest::new(
         vec![
             script("fork_crash.sh").to_string_lossy().into_owned(),
             pid_file.to_string_lossy().into_owned(),
             ready.to_string_lossy().into_owned(),
-            "3".to_string(),
         ],
         dir.join("logs"),
         "replica-0",
     );
+    // The leader holds on `read _hold`: its release is the test's handshake,
+    // not a timer a busier box could outrun.
+    req.stdin = Stdin::Piped;
     let mut child = spawn(&req).expect("the forking child spawns");
     let pid = child.pid();
 
@@ -411,9 +461,17 @@ fn a_leader_reaped_before_the_ladder_still_loses_its_worker() {
     // worker has reparented so the tree cannot be read again.
     assert!(
         child.reap().expect("the poll is bounded").is_none(),
-        "the leader is still holding, so the tree was read while it was the \
-         worker's parent"
+        "the leader is still holding on its stdin read, so the tree was read \
+         while it was the worker's parent"
     );
+    // Release the leader: the tree above was read while it still held. A
+    // short write to a fresh pipe does not block. The wait below is where
+    // the worker dies: the reap that finds the leader's exit KILLs the group
+    // before it reaps, so the in-group worker is dead before `stop` runs and
+    // the ladder never signals it.
+    let stdin = child.stdin_mut().expect("the child's stdin is piped");
+    stdin.write_all(b"go\n").expect("three bytes do not fill a fresh pipe");
+    stdin.flush().expect("the flush flushes");
     assert!(
         child
             .wait_bounded(Duration::from_secs(20))
@@ -436,11 +494,14 @@ fn a_leader_reaped_before_the_ladder_still_loses_its_worker() {
     );
     assert!(
         wait_until(|| gone(worker), Duration::from_secs(10)),
-        "the worker of the old group is ended - by the group KILL at the \
-         leader's exit or through its verified pid - or it keeps the card \
-         forever (review R3)"
+        "the worker of the old group is ended - the group KILL at the \
+         leader's exit, run by the reap inside the wait above, reached it - \
+         or it keeps the card forever (review R3)"
     );
-    assert!(wait_until(|| gone(pid), Duration::from_secs(10)), "the child is gone");
+    assert!(
+        wait_until(|| reaped(pid), Duration::from_secs(10)),
+        "the child is reaped"
+    );
 
     let tree = read_tree(pid).expect("the tree reads");
     assert_eq!(tree, vec![pid], "no descendant survived: {tree:?}");
@@ -495,7 +556,10 @@ fn a_leader_that_ends_on_term_kills_the_member_that_outlived_it() {
         wait_until(|| gone(member), Duration::from_secs(2)),
         "the member that outlived its leader is gone from /proc within 2 s"
     );
-    assert!(wait_until(|| gone(pid), Duration::from_secs(10)), "the leader is gone");
+    assert!(
+        wait_until(|| reaped(pid), Duration::from_secs(10)),
+        "the leader is reaped"
+    );
 
     let tree = read_tree(pid).expect("the tree reads");
     assert_eq!(tree, vec![pid], "no descendant survived: {tree:?}");
@@ -589,8 +653,8 @@ fn a_worker_forked_during_the_ladder_is_ended_before_it_answers() {
          first signal, stop answers Exited while this worker lives (review S1)"
     );
     assert!(
-        wait_until(|| gone(leader), Duration::from_secs(10)),
-        "the leader is gone"
+        wait_until(|| reaped(leader), Duration::from_secs(10)),
+        "the leader is reaped"
     );
 }
 
@@ -622,9 +686,134 @@ async fn the_async_ladder_answers_and_hands_the_handle_back() {
         matches!(outcome, StopOutcome::Exited { .. }),
         "TERM ends the child: {outcome:?}"
     );
-    assert!(wait_until(|| gone(pid), Duration::from_secs(10)), "the child is gone");
+    assert!(
+        wait_until(|| reaped(pid), Duration::from_secs(10)),
+        "the child is reaped"
+    );
     assert_eq!(child.pid(), pid, "the same engine came back");
 
+    let tree = read_tree(pid).expect("the tree reads");
+    assert_eq!(tree, vec![pid], "the child left no descendants: {tree:?}");
+}
+
+/// The bare KILL runs the last rung alone, so the TERM grace is not spent:
+/// the child that ignores TERM (the same scripted shell as the ladder's
+/// first test) dies on the KILL well under the `TERM_S` rung the full ladder
+/// would wait out first. Python: `discard`'s `proc.kill()` (P697-702) gives
+/// the process nothing to ignore.
+#[test]
+fn kill_bounded_ends_a_term_ignoring_child_well_under_the_term_bound() {
+    let dir = scratch_dir("kill_ignore");
+    let ready = dir.join("ready");
+    let req = SpawnRequest::new(
+        vec![
+            script("ignore_term.sh").to_string_lossy().into_owned(),
+            ready.to_string_lossy().into_owned(),
+        ],
+        dir.join("logs"),
+        "replica-0",
+    );
+    let mut child = spawn(&req).expect("the TERM-ignoring child spawns");
+    let pid = child.pid();
+    assert!(
+        wait_until(|| ready.exists(), Duration::from_secs(10)),
+        "the child installs its TERM trap"
+    );
+
+    let started = Instant::now();
+    let outcome = kill_bounded(&mut child, Duration::from_secs(5)).expect("the bare KILL runs");
+    let elapsed = started.elapsed();
+
+    assert!(
+        matches!(outcome, StopOutcome::Killed { status } if status.signal == Some(9)),
+        "the KILL ends the TERM-ignoring child: {outcome:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(bounds::TERM_S / 2),
+        "no TERM rung runs before the KILL, so the answer comes well under the \
+         {} s TERM rung the full ladder spends first: {elapsed:?}",
+        bounds::TERM_S,
+    );
+    assert!(wait_until(|| gone(pid), Duration::from_secs(10)), "the child is gone");
+    let tree = read_tree(pid).expect("the tree reads");
+    assert_eq!(tree, vec![pid], "the child left no descendants: {tree:?}");
+}
+
+/// The bare KILL of a child that already ended answers its status at once,
+/// exactly as the ladder does there (`an_already_ended_child_answers_its_status`
+/// on the same scripted shell): nothing is signalled and nothing is waited.
+#[test]
+fn kill_bounded_answers_the_status_of_an_already_exited_child() {
+    let dir = scratch_dir("kill_ended");
+    let req = SpawnRequest::new(
+        vec![script("early_exit.sh").to_string_lossy().into_owned(), "5".to_string()],
+        dir.join("logs"),
+        "replica-0",
+    );
+    let mut child = spawn(&req).expect("the child spawns");
+    let pid = child.pid();
+    child
+        .wait_bounded(Duration::from_secs(10))
+        .expect("the wait is bounded")
+        .expect("the child exits early");
+
+    let started = Instant::now();
+    let outcome = kill_bounded(&mut child, Duration::from_secs(5)).expect("the bare KILL runs");
+    let elapsed = started.elapsed();
+
+    assert!(
+        matches!(outcome, StopOutcome::Exited { status } if status.code == Some(5)),
+        "the ended child's status is the answer, as stop() gives it: {outcome:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "an ended child hangs on no rung: {elapsed:?}"
+    );
+    let tree = read_tree(pid).expect("the tree reads");
+    assert_eq!(tree, vec![pid], "the child left no descendants: {tree:?}");
+}
+
+/// The `discard` case (P697-702): the checkpoint driver froze the engine
+/// where it sleeps, so it runs no signal - and SIGKILL reaches a stopped
+/// process too. A TERM rung before the KILL would only leave a TERM pending
+/// for whatever the freeze wakes into (the module doc's reason for the bare
+/// KILL), so this child stops itself and never wakes.
+#[test]
+fn kill_bounded_kills_a_child_frozen_by_sigstop() {
+    let dir = scratch_dir("kill_stopped");
+    let pid_file = dir.join("stopped.pid");
+    // The shell records its pid, then freezes itself: the `sleep 300` is
+    // never reached while the SIGSTOP holds, and KILL ends the shell where
+    // it stands.
+    let cmd = format!("echo $$ > {}; kill -STOP $$; sleep 300", pid_file.display());
+    let req = SpawnRequest::new(
+        vec!["sh".to_string(), "-c".to_string(), cmd],
+        dir.join("logs"),
+        "replica-0",
+    );
+    let mut child = spawn(&req).expect("the frozen child spawns");
+    let pid = child.pid();
+    assert!(
+        wait_until(
+            || fs::read_to_string(&pid_file).is_ok_and(|text| text.trim().parse::<u32>().is_ok()),
+            Duration::from_secs(10)
+        ),
+        "the child records its pid"
+    );
+
+    let started = Instant::now();
+    let outcome = kill_bounded(&mut child, Duration::from_secs(5)).expect("the bare KILL runs");
+    let elapsed = started.elapsed();
+
+    assert!(
+        matches!(outcome, StopOutcome::Killed { status } if status.signal == Some(9)),
+        "SIGKILL ends a stopped process: {outcome:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(bounds::TERM_S / 2),
+        "no TERM waits on a process that cannot run it: {elapsed:?}",
+    );
+    assert!(wait_until(|| gone(pid), Duration::from_secs(10)), "the child is gone");
     let tree = read_tree(pid).expect("the tree reads");
     assert_eq!(tree, vec![pid], "the child left no descendants: {tree:?}");
 }

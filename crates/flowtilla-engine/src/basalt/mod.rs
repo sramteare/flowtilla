@@ -2,7 +2,9 @@
 //! engine binary's flag probes and argv.
 
 pub mod argv;
+pub mod backend;
 pub mod probe;
 pub mod sampling;
 pub mod session;
+pub mod suspend;
 pub mod wire;

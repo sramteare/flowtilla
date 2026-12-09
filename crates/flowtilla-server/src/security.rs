@@ -34,7 +34,10 @@ pub fn api_key_of(value: &str) -> Result<String, String> {
     Ok(value.trim().to_owned())
 }
 
-/// The most of the key file's first line [`api_key_from_file`] will read.
+/// The most the key file's first line can be and still be a key: one longer than
+/// this with no newline is refused. [`api_key_from_file`] reads one byte past the
+/// bound so a line that ended exactly at it at EOF is told from one cut off
+/// mid-way - the first is complete and returned whole.
 ///
 /// Python's `f.readline()` (`security.py:41`) is unbounded, so this bound is
 /// ours and not the reference's: it exists so a key *source* that never ends a
@@ -56,18 +59,20 @@ const KEY_LINE_MAX: usize = 1 << 20;
 /// # Errors
 ///
 /// Names the path when the file cannot be read, its first line is blank, or its
-/// first line runs past [`KEY_LINE_MAX`].
+/// first line is longer than [`KEY_LINE_MAX`] bytes with no newline. A line of
+/// exactly [`KEY_LINE_MAX`] bytes - whether it ends with its newline or right at
+/// EOF - is a complete line and is returned whole.
 pub fn api_key_from_file(path: &Path) -> Result<String, String> {
     let shown = path.display();
     let named = |error: std::io::Error| format!("--api-key-file {shown}: {error}");
     let file = std::fs::File::open(path).map_err(named)?;
     let mut line = String::new();
-    let mut reader = std::io::BufReader::new(file).take(KEY_LINE_MAX as u64);
+    let mut reader = std::io::BufReader::new(file).take(KEY_LINE_MAX as u64 + 1);
     reader.read_line(&mut line).map_err(named)?;
     if line.trim().is_empty() {
         return Err(format!("--api-key-file {shown}: no key in its first line"));
     }
-    if !line.ends_with('\n') && line.len() >= KEY_LINE_MAX {
+    if !line.ends_with('\n') && line.len() > KEY_LINE_MAX {
         return Err(format!(
             "--api-key-file {shown}: its first line is longer than {KEY_LINE_MAX} bytes"
         ));
@@ -693,6 +698,86 @@ mod tests {
         let missing = Path::new(&format!("{}.missing", path.display())).to_path_buf();
         let err = api_key_from_file(&missing).unwrap_err();
         assert!(err.starts_with("--api-key-file"), "{err}");
+    }
+
+    // The bound in `api_key_from_file` is one condition - refuse a line that has
+    // no newline AND runs past `KEY_LINE_MAX` - and `cargo-mutants` found flips of
+    // it that no test caught: `&&` to `||`, the `!` dropped, the comparison flipped
+    // `>` to `<`, and (once the EOF off-by-one was fixed, from `>=`) the `>` to
+    // `>=`. The four tests below pin it.
+    //
+    // A key file whose first line never ends is the shortest line that reaches the
+    // check: one byte, `k`. Under `||` or under `<` that file is refused, so the
+    // key must come back whole - which is also what `security.py:41`'s
+    // `f.readline()` hands a file with no trailing newline.
+    #[test]
+    fn test_a_key_file_without_a_final_newline_gives_its_key() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp");
+        std::fs::create_dir_all(&dir).expect("logs/tmp exists");
+        let path = dir.join("lc3a-test_a_key_file_without_a_final_newline_gives_its_key.txt");
+        std::fs::write(&path, "k").expect("the key file writes");
+        assert_eq!(api_key_of(&api_key_from_file(&path).unwrap()).unwrap(), "k");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    // The other side of the bound: `KEY_LINE_MAX` key bytes followed by their
+    // newline. The newline ends the line, so nothing was truncated and it is a key
+    // even though the total runs one byte past the cap. Dropping the `!` makes this
+    // line's own length enough to refuse it - the length is only a problem when the
+    // read ran out mid-line, never once a newline has ended it.
+    #[test]
+    fn test_a_first_line_of_exactly_the_cap_with_its_newline_is_accepted() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp");
+        std::fs::create_dir_all(&dir).expect("logs/tmp exists");
+        let path = dir.join("lc3a-test_a_first_line_of_exactly_the_cap_with_its_newline_is_accepted.txt");
+        let mut line = "a".repeat(KEY_LINE_MAX);
+        line.push('\n');
+        assert_eq!(line.len(), KEY_LINE_MAX + 1);
+        std::fs::write(&path, &line).expect("the key file writes");
+        let read = api_key_from_file(&path).expect("the capped line is accepted");
+        assert_eq!(read, line);
+        assert_eq!(api_key_of(&read).unwrap(), line.trim_end_matches('\n'));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    // And the refusal itself: the file holds `KEY_LINE_MAX + 1` bytes and no
+    // newline, so its first line really runs past the bound - the read runs one
+    // byte past the cap mid-line and the error says so rather than handing up a
+    // truncated one. Dropping the `!`, or `>` to `<`, turns this into an `Ok`.
+    //
+    // The EOF-at-cap case is the sibling and not this test's job: a file of
+    // exactly `KEY_LINE_MAX` bytes with no newline is a complete line and is now
+    // accepted - that off-by-one is fixed and pinned by
+    // `test_a_first_line_of_exactly_the_cap_ending_at_eof_is_accepted`, which is
+    // the test that kills the `>` to `>=` mutant here.
+    #[test]
+    fn test_a_first_line_past_the_cap_is_refused() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp");
+        std::fs::create_dir_all(&dir).expect("logs/tmp exists");
+        let path = dir.join("lc3a-test_a_first_line_past_the_cap_is_refused.txt");
+        std::fs::write(&path, "a".repeat(KEY_LINE_MAX + 1)).expect("the key file writes");
+        let err = api_key_from_file(&path).unwrap_err();
+        assert!(err.contains("longer than"), "{err}");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    // The case the old bound got wrong: the first line is EXACTLY `KEY_LINE_MAX`
+    // bytes and ends right there at EOF with no newline. That line is complete -
+    // `security.py:41`'s `f.readline()` hands it back whole - so it is a key, not
+    // a truncation. The old `take(KEY_LINE_MAX)` could not tell a line that ended
+    // at the cap from one cut off mid-way, so it refused this file.
+    #[test]
+    fn test_a_first_line_of_exactly_the_cap_ending_at_eof_is_accepted() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp");
+        std::fs::create_dir_all(&dir).expect("logs/tmp exists");
+        let path = dir.join("lc3a-test_a_first_line_of_exactly_the_cap_ending_at_eof_is_accepted.txt");
+        let line = "a".repeat(KEY_LINE_MAX);
+        assert_eq!(line.len(), KEY_LINE_MAX);
+        std::fs::write(&path, &line).expect("the key file writes");
+        let read = api_key_from_file(&path).expect("the EOF-at-cap line is accepted");
+        assert_eq!(read, line);
+        assert_eq!(api_key_of(&read).unwrap(), line);
+        let _ = std::fs::remove_file(&path);
     }
 
     // S1 (the LC3 review round): the key file is read up to its first newline

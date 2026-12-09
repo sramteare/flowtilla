@@ -263,8 +263,26 @@ fn an_empty_argv_fails_the_start() {
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
 }
 
-/// True when the process `pid` is gone: /proc has no entry for it.
+/// True when the process `pid` is gone: /proc has no entry for it, or its
+/// entry says `Z`. A zombie is gone in every way a test cares about: it has
+/// exited, so it holds no VRAM and runs no code, and its number only waits for
+/// a reaper - and waiting for that reaper is a race with whoever inherits the
+/// process (a worker the leader's exit `KILL`ed was seen gone from the process
+/// table within one 20 ms poll of it). A read failure that is not "no such
+/// process" is transient and proves nothing (review F2's rule).
 fn gone(pid: u32) -> bool {
+    match fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+        Err(_) => false,
+        Ok(stat) => state_of_stat(&stat) == Some('Z'),
+    }
+}
+
+/// True when /proc holds no entry for `pid` at all: gone AND reaped. This is
+/// the reading the snapshot's prune is judged against (review F3-1), because a
+/// zombie is NOT gone for good - a refresh must keep it (review E1, E3) - so a
+/// caller that waits for the reap must not accept one.
+fn reaped(pid: u32) -> bool {
     !Path::new(&format!("/proc/{pid}")).exists()
 }
 
@@ -397,8 +415,13 @@ fn a_dropped_handle_ends_the_child_it_owns() {
     // Dropped, never stopped: no `stop`, no `reap`.
     drop(child);
 
+    // `reaped`, not `gone`: this leader's reaper is the TEST PROCESS, through
+    // the handle - no one else ever waits for it. A Drop that signalled but did
+    // not reap would leave the pid a zombie for the whole life of the test
+    // process, and `gone` (a zombie is gone: it runs nothing and holds no VRAM)
+    // would read that zombie as the end - the exact leak this message names.
     assert!(
-        wait_until(|| gone(pid), Duration::from_secs(10)),
+        wait_until(|| reaped(pid), Duration::from_secs(10)),
         "the handle's Drop ends the engine and reaps it, or the card stays held \
          and the pid stays a zombie (review B7)"
     );
@@ -407,27 +430,45 @@ fn a_dropped_handle_ends_the_child_it_owns() {
     assert_eq!(tree, vec![pid], "the child left no descendants: {tree:?}");
 }
 
-/// Review R4, the VRAM leak: a handle whose leader is already reaped is not
-/// done with. `fork_crash.sh` leaves a worker running behind its leader, and
-/// once the leader is reaped the worker reparents - the tree cannot be read
+/// Review R4, the VRAM leak, in the shape only `Drop` can close: a handle whose
+/// leader is already reaped is not done with.
+///
+/// The worker here leaves the leader's process group with `setsid`
+/// (`fork_crash_setsid.sh`) - and that is why the script is not `fork_crash.sh`:
+/// an in-group worker is ended at the leader's exit by the group `KILL` `reap`
+/// sends before the reap (decision A, review E2-SNAP), so there such a worker
+/// never reaches `Drop` at all - that case is
+/// `a_leader_killed_from_outside_takes_its_unrecorded_worker_with_it` above
+/// (and was this test's old shape, which then asserted the `KILL`ed worker was
+/// still in /proc: a race with whoever inherits and reaps it). What outlives
+/// the leader here is the worker OUTSIDE the group, which the exit `KILL` cannot
+/// reach by design (review F1) - the member rung of `Drop` is the only thing
+/// that ends it.
+///
+/// Once the leader is reaped the worker reparents - the tree cannot be read
 /// again - so the snapshot is the only record of it. `Drop` used to answer
 /// nothing once the leader was reaped, and the worker kept the card while the
 /// router believed the replica was gone.
 #[test]
 fn a_dropped_handle_ends_the_workers_of_a_reaped_leader() {
+    use flowtilla_engine::process::spawn::Stdin;
+    use std::io::Write as _;
+
     let dir = scratch_dir("spawn_dropped_worker");
     let pid_file = dir.join("worker.pid");
     let ready = dir.join("worker.ready");
-    let req = SpawnRequest::new(
+    let mut req = SpawnRequest::new(
         vec![
-            script("fork_crash.sh").to_string_lossy().into_owned(),
+            script("fork_crash_setsid.sh").to_string_lossy().into_owned(),
             pid_file.to_string_lossy().into_owned(),
             ready.to_string_lossy().into_owned(),
-            "3".to_string(),
         ],
         dir.join("logs"),
         "replica-0",
     );
+    // The leader holds on `read _hold`: its release is the test's handshake,
+    // not a timer a busier box could outrun.
+    req.stdin = Stdin::Piped;
     let mut child = spawn(&req).expect("the forking child spawns");
     let pid = child.pid();
 
@@ -436,13 +477,45 @@ fn a_dropped_handle_ends_the_workers_of_a_reaped_leader() {
         "the worker is up"
     );
     let worker = read_pid(&pid_file);
+    // The worker is outside the leader's group, so no group signal of the
+    // leader's exit - nor the handle's Drop on a failing assert below - reaches
+    // it: this test's children need a guard of their own.
+    let _worker_guard = KillGuard::new(worker);
 
-    // The snapshot is taken while the leader is still the worker's parent:
-    // once the leader is reaped the worker reparents and the tree is gone.
+    // The snapshot `Drop` will signal, taken while the leader is still the
+    // worker's parent: once the leader is reaped the worker reparents and the
+    // tree is gone.
+    child.refresh_tree();
+    assert!(
+        child.members().iter().any(|m| m.pid == worker && m.pgid != pid),
+        "the setsid worker is in the snapshot, recorded with the group it left \
+         the leader's: {:?}",
+        child.members()
+    );
+    // What the assert guards: the number in the pid file names a process that
+    // is its OWN group leader, i.e. it left the leader's group - so the exit
+    // `KILL`, which is a group signal, cannot reach it and the member rung of
+    // `Drop` is the only thing that can. (The worker writes its own `$$` after
+    // `setsid(2)` ran, so this is not a check that `setsid` did not fork.)
+    assert_eq!(
+        process_group(worker),
+        Some(worker),
+        "the worker is its own process group leader"
+    );
+
+    // The leader holds on its `read _hold` until this test releases it
+    // below: the exit the wait sees is the script's own end, not a signal
+    // from the test, and the snapshot above was read while it still held -
+    // no timer races CPU load (the wait below allows 20 s).
     assert!(
         child.reap().expect("the poll is bounded").is_none(),
-        "the leader is still holding"
+        "the leader is still holding on its stdin read"
     );
+    // Release the leader: the snapshot above is taken. A short write to a
+    // fresh pipe does not block.
+    let stdin = child.stdin_mut().expect("the child's stdin is piped");
+    stdin.write_all(b"go\n").expect("three bytes do not fill a fresh pipe");
+    stdin.flush().expect("the flush flushes");
     assert!(
         child
             .wait_bounded(Duration::from_secs(20))
@@ -452,7 +525,8 @@ fn a_dropped_handle_ends_the_workers_of_a_reaped_leader() {
     );
     assert!(
         !gone(worker),
-        "the worker outlives its leader: that is the leak this test is about"
+        "the worker outlives its leader: the exit KILL is a group kill and this \
+         worker left the group - that is the leak this test is about"
     );
 
     // The handle goes away with no stop ladder and no caller left to end it.
@@ -624,29 +698,54 @@ fn a_working_directory_that_is_a_file_says_it_is_not_a_directory() {
 }
 
 /// A leader killed from outside must take with it the worker it forked
-/// after the last tree read (the LB4 VRAM leak): the child `sh` forks a
-/// `sleep` and the test kills the leader before any poll has read the tree,
-/// so the worker is in no snapshot and the reparenting at the leader's exit
-/// makes it unreadable; only the group KILL `reap` fires while the zombie
-/// still pins the pgid reaches it.
+/// after the last tree read (the LB4 VRAM leak): the child `sh` reads one
+/// line from its piped stdin before forking the `sleep`, and the test writes
+/// that line only after `spawn` returned - so the fork lands strictly after
+/// the seed read `spawn` takes at the fork (ungated, the child forked before
+/// that read under load and the precondition below was a coin flip). The
+/// test then kills the leader before any poll has read the tree, so the
+/// worker is in no snapshot and the reparenting at the leader's exit makes
+/// it unreadable; only the group KILL `reap` fires while the zombie still
+/// pins the pgid reaches it. The pid reaches the file by a rename, so the
+/// file never exists half-written and the exists wait alone is sound.
 #[test]
 fn a_leader_killed_from_outside_takes_its_unrecorded_worker_with_it() {
+    use flowtilla_engine::process::spawn::Stdin;
+    use std::io::Write as _;
+
     let dir = scratch_dir("reap_group_kill");
     let member_file = dir.join("member.pid");
-    let req = SpawnRequest::new(
+    let mut req = SpawnRequest::new(
         vec![
             "sh".to_string(),
             "-c".to_string(),
-            format!("sleep 300 & echo $! > {}; wait", member_file.display()),
+            // The pid lands through a `mv`: rename is atomic, so `FILE`
+            // appears whole or not at all, never truncated-but-there.
+            format!(
+                "read _go; sleep 300 & echo $! > {file}.tmp && mv {file}.tmp {file}; wait",
+                file = member_file.display()
+            ),
         ],
         dir.join("logs"),
         "replica-0",
     );
+    req.stdin = Stdin::Piped;
     let mut child = spawn(&req).expect("the forking child spawns");
     let pid = child.pid();
+    // The guard opens its pidfd now, while the spawned process is certainly
+    // alive and ours: every signal the test sends goes through that
+    // descriptor, never through the bare number.
+    let leader_guard = KillGuard::new(pid);
+
+    // `spawn` has taken its seed tree read by now, so release the fork: the
+    // member can only enter the tree after the seed. A short write to a
+    // fresh pipe does not block.
+    let stdin = child.stdin_mut().expect("the child's stdin is piped");
+    stdin.write_all(b"go\n").expect("three bytes do not fill a fresh pipe");
+    stdin.flush().expect("the flush flushes");
 
     // No poll and no refresh in between: the member records itself while the
-    // snapshot is still only the (empty) seed `spawn` took at the fork.
+    // snapshot is still only the seed `spawn` took before the fork.
     assert!(
         wait_until(|| member_file.exists(), Duration::from_secs(10)),
         "the member records its pid"
@@ -659,10 +758,9 @@ fn a_leader_killed_from_outside_takes_its_unrecorded_worker_with_it() {
         child.members()
     );
 
-    std::process::Command::new("kill")
-        .args(["-9", &pid.to_string()])
-        .status()
-        .expect("kill the leader from outside");
+    // KILL through the guard's verified pidfd - the descriptor names this
+    // process, a pid the kernel recycled can never be reached.
+    signal::to_pidfd(&leader_guard.pidfd, Signal::KILL).expect("kill the leader from outside");
 
     let mut reaped = false;
     let poll_deadline = Instant::now() + Duration::from_secs(5);
@@ -806,6 +904,13 @@ fn alive_as(pid: u32, recorded: (u64, u32)) -> bool {
 /// test has to say so before it can claim the keep is the reason.
 fn state_of(pid: u32) -> Option<char> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    state_of_stat(&stat)
+}
+
+/// The state letter of a `/proc/<pid>/stat` line already read: the field after
+/// the last `)` (the comm may hold spaces and parentheses, so the last `)`
+/// anchors).
+fn state_of_stat(stat: &str) -> Option<char> {
     let close = stat.rfind(')')?;
     stat[close + 1..]
         .split_whitespace()
@@ -844,7 +949,7 @@ fn a_setsid_worker_is_left_to_the_ladders_rungs_by_the_leaders_exit_kill() {
     );
     let mut child = spawn(&req).expect("the forking child spawns");
     let pid = child.pid();
-    let _leader_guard = KillGuard::new(pid);
+    let leader_guard = KillGuard::new(pid);
 
     assert!(
         wait_until(
@@ -876,13 +981,11 @@ fn a_setsid_worker_is_left_to_the_ladders_rungs_by_the_leaders_exit_kill() {
         child.members()
     );
 
-    // The leader is killed from outside: the next poll finds its exit and
-    // runs the exit path's group `KILL` while the zombie leader pins the
-    // pgid.
-    std::process::Command::new("kill")
-        .args(["-9", &pid.to_string()])
-        .status()
-        .expect("kill the leader from outside");
+    // The leader is killed from outside - through the guard's pidfd, so a
+    // pid the kernel recycled is never reached - and the next poll finds
+    // its exit and runs the exit path's group `KILL` while the zombie
+    // leader pins the pgid.
+    signal::to_pidfd(&leader_guard.pidfd, Signal::KILL).expect("kill the leader from outside");
     let status = child
         .wait_bounded(Duration::from_secs(10))
         .expect("the wait is bounded")
@@ -955,26 +1058,40 @@ fn a_setsid_worker_is_left_to_the_ladders_rungs_by_the_leaders_exit_kill() {
 /// `members()` assertion is the regression guard.
 #[test]
 fn a_double_forked_group_member_is_harvested_into_the_snapshot_at_the_leaders_exit() {
+    use flowtilla_engine::process::spawn::Stdin;
+    use std::io::Write as _;
+
     let dir = scratch_dir("reap_harvest");
     let worker_file = dir.join("worker.pid");
     // The leader double-forks: the subshell dies at once and the worker
     // reparents, while the leader holds with a `sleep` of its own until the
-    // test kills it.
-    let req = SpawnRequest::new(
+    // test kills it. The double fork is gated on one stdin line, which the
+    // test writes only after `spawn` returned, so it lands strictly after the
+    // seed tree read `spawn` takes: ungated it ran at once and under load the
+    // seed read caught the subshell and the worker, which made the "in no
+    // snapshot" precondition below a coin flip.
+    let mut req = SpawnRequest::new(
         vec![
             "sh".to_string(),
             "-c".to_string(),
             format!(
-                "(sh -c 'echo $$ > {}; exec sleep 300' &); sleep 300",
+                "read _go; (sh -c 'echo $$ > {}; exec sleep 300' &); sleep 300",
                 worker_file.display()
             ),
         ],
         dir.join("logs"),
         "replica-0",
     );
+    req.stdin = Stdin::Piped;
     let mut child = spawn(&req).expect("the forking child spawns");
     let pid = child.pid();
-    let _leader_guard = KillGuard::new(pid);
+    let leader_guard = KillGuard::new(pid);
+
+    // `spawn` has taken its seed tree read by now, so release the double fork.
+    // A short write to a fresh pipe does not block.
+    let stdin = child.stdin_mut().expect("the child's stdin is piped");
+    stdin.write_all(b"go\n").expect("three bytes do not fill a fresh pipe");
+    stdin.flush().expect("the flush flushes");
 
     assert!(
         wait_until(
@@ -994,12 +1111,11 @@ fn a_double_forked_group_member_is_harvested_into_the_snapshot_at_the_leaders_ex
         child.members()
     );
 
-    // The leader is killed from outside: the next poll runs the exit path -
-    // the scan harvests the group's members, then the group `KILL` rings.
-    std::process::Command::new("kill")
-        .args(["-9", &pid.to_string()])
-        .status()
-        .expect("kill the leader from outside");
+    // The leader is killed from outside - through the guard's pidfd, so a
+    // pid the kernel recycled is never reached - and the next poll runs the
+    // exit path: the scan harvests the group's members, then the group
+    // `KILL` rings.
+    signal::to_pidfd(&leader_guard.pidfd, Signal::KILL).expect("kill the leader from outside");
     assert!(
         child
             .wait_bounded(Duration::from_secs(10))
@@ -1049,7 +1165,7 @@ fn a_member_signalled_through_its_pidfd_never_reaches_a_stranger() {
         .spawn()
         .expect("the original child spawns");
     let original_pid = original.id();
-    let _original_guard = KillGuard::new(original_pid);
+    let original_guard = KillGuard::new(original_pid);
     let (original_start, original_group) = identity(original_pid).expect("the original has an identity");
     let pidfd = signal::open(original_pid).expect("the kernel gives the original a pidfd");
     let recorded = Member {
@@ -1059,10 +1175,8 @@ fn a_member_signalled_through_its_pidfd_never_reaches_a_stranger() {
         pidfd: Some(Arc::new(pidfd)),
     };
 
-    std::process::Command::new("kill")
-        .args(["-9", &original_pid.to_string()])
-        .status()
-        .expect("kill the original");
+    // KILL through the guard's verified pidfd, never the bare number.
+    signal::to_pidfd(&original_guard.pidfd, Signal::KILL).expect("kill the original");
     assert_eq!(
         original.wait().expect("the original reaps").signal(),
         Some(9),
@@ -1135,10 +1249,8 @@ fn a_killguard_never_reaches_a_recycled_pid() {
         .expect("the original child spawns");
     let original_pid = original.id();
     let mut guard = KillGuard::new(original_pid);
-    std::process::Command::new("kill")
-        .args(["-9", &original_pid.to_string()])
-        .status()
-        .expect("kill the original");
+    // KILL through the guard's own verified pidfd, never the bare number.
+    signal::to_pidfd(&guard.pidfd, Signal::KILL).expect("kill the original");
     assert_eq!(
         original.wait().expect("the original reaps").signal(),
         Some(9),
@@ -1382,23 +1494,31 @@ fn new_panics_with_the_open_error() {
 /// `accept` fails, and a later `pidfd_open` fails and silently falls back to
 /// by-number signalling.
 ///
-/// The member here is short-lived: recorded by a refresh while it runs, then it
-/// exits and its leader's `wait` reaps it, so /proc has no entry for it any
-/// more. The next refresh must drop it - dropping the member is what releases
-/// the descriptor.
+/// The member here lives until the test ends it: recorded by a refresh while
+/// it runs, the test then signals it through the pidfd its guard opened, and
+/// the leader's `wait` reaps it, so /proc has no entry for it any more. The
+/// next refresh must drop it - dropping the member is what releases the
+/// descriptor. A member whose life was a short timer made the recording a race
+/// with that timer, and a busy box lost it.
 #[test]
 fn a_reaped_member_leaves_the_snapshot_on_the_next_refresh() {
     let dir = scratch_dir("spawn_prune_reaped");
     let member_file = dir.join("member.pid");
     // The leader forks a member and waits for it - so the member is REAPED,
     // not left a zombie - and then holds with a sleep of its own, keeping the
-    // tree readable and the leader's pid unpinned. The three seconds are the
-    // window in which the test records the member while it is still alive.
+    // tree readable and the leader's pid unpinned. The member is a `sleep 300`:
+    // it outlives the test's recording of it, and the test ends it below.
     let req = SpawnRequest::new(
         vec![
             "sh".to_string(),
             "-c".to_string(),
-            format!("sleep 3 & echo $! > {}; wait; exec sleep 300", member_file.display()),
+            // The pid lands through a `mv`: rename is atomic, so `FILE`
+            // appears whole or not at all, never truncated-but-there, and the
+            // `exists()` wait below vouches for a readable pid.
+            format!(
+                "sleep 300 & echo $! > {file}.tmp && mv {file}.tmp {file}; wait; exec sleep 300",
+                file = member_file.display()
+            ),
         ],
         dir.join("logs"),
         "replica-0",
@@ -1413,8 +1533,9 @@ fn a_reaped_member_leaves_the_snapshot_on_the_next_refresh() {
     );
     let member = read_pid(&member_file);
     // Identity-checked, so a number the kernel recycled after the member was
-    // reaped is never signalled.
-    let _member_guard = KillGuard::new(member);
+    // reaped is never signalled - and the pidfd it holds is how the test ends
+    // the member below, rather than a by-number kill.
+    let member_guard = KillGuard::new(member);
 
     // Recorded while it runs.
     child.refresh_tree();
@@ -1424,12 +1545,16 @@ fn a_reaped_member_leaves_the_snapshot_on_the_next_refresh() {
         child.members()
     );
 
-    // It exits on its own and the leader's `wait` reaps it: /proc has no entry
-    // for it any more, and a reaped number does not come back with the same
-    // start time.
+    // The test ends the member it owns - it answers no signal of its own, so
+    // nothing else moves it - and the leader's `wait` reaps it: /proc has no
+    // entry for it any more, and a reaped number does not come back with the
+    // same start time. `reaped`, not `gone`: a zombie - exited but not yet
+    // waited for - is exactly what the refresh below must KEEP (review F3-1),
+    // so this wait has to see the entry, not merely the exit.
+    signal::to_pidfd(&member_guard.pidfd, Signal::KILL).expect("the member takes the test's KILL");
     assert!(
-        wait_until(|| gone(member), Duration::from_secs(10)),
-        "the member exits and its leader reaps it (pid {member})"
+        wait_until(|| reaped(member), Duration::from_secs(10)),
+        "the member dies and its leader reaps it (pid {member})"
     );
 
     // Review F3-1: the next refresh drops it. With no prune the member stays
@@ -1459,12 +1584,25 @@ fn a_zombie_member_is_not_pruned() {
     let member_file = dir.join("member.pid");
     // The leader forks a member and execs into a sleeper WITHOUT waiting for
     // it: when the member exits, nobody reaps it, and it stays a zombie for as
-    // long as the leader lives.
+    // long as the leader lives. The member is a `sleep 300`, so it outlives the
+    // refresh that records it and the test ends it below - a `sleep 1` raced
+    // both, and a busy box lost the recording.
     let req = SpawnRequest::new(
         vec![
             "sh".to_string(),
             "-c".to_string(),
-            format!("sleep 1 & echo $! > {}; exec sleep 300", member_file.display()),
+            // NO foreground child before the `exec`: an external command here
+            // (a `mv`, say) is a child the leader `sh` waits for with `wait3`,
+            // and `wait3` reaps ANY exited child - so a member the test had
+            // just killed could be reaped by that wait and never turn into the
+            // zombie this test is about. The pid therefore goes out through a
+            // plain builtin redirection, and the wait below reads it only once
+            // it PARSES as a pid (not merely `exists()`), the way the
+            // double-fork test above does.
+            format!(
+                "sleep 300 & echo $! > {file}; exec sleep 300",
+                file = member_file.display()
+            ),
         ],
         dir.join("logs"),
         "replica-0",
@@ -1474,12 +1612,16 @@ fn a_zombie_member_is_not_pruned() {
     let _leader_guard = KillGuard::new(leader);
 
     assert!(
-        wait_until(|| member_file.exists(), Duration::from_secs(10)),
+        wait_until(
+            || fs::read_to_string(&member_file).is_ok_and(|text| text.trim().parse::<u32>().is_ok()),
+            Duration::from_secs(10)
+        ),
         "the member records its pid"
     );
     let member = read_pid(&member_file);
     let recorded = identity(member).expect("the member has an identity");
-    let _member_guard = KillGuard::new(member);
+    // Identity-checked, and its pidfd is how the test ends the member below.
+    let member_guard = KillGuard::new(member);
 
     // Recorded while it runs...
     child.refresh_tree();
@@ -1489,8 +1631,25 @@ fn a_zombie_member_is_not_pruned() {
         child.members()
     );
 
-    // ...then it exits and stays a zombie: its /proc entry is still there, with
-    // the start time recorded here, so the prune has nothing to judge it by.
+    // Wait for the leader to have execed into its sleeper before the KILL:
+    // while the leader is still the `sh`, an exit waits on - the `exec` itself,
+    // or anything else it reaps - can take the killed member with it, and then
+    // no `Z` ever appears. `/proc/<leader>/comm` reads `sleep` only after the
+    // exec, and from then on the leader is a `sleep`, which reaps nothing, so
+    // the member can only become the zombie nobody reaps.
+    assert!(
+        wait_until(
+            || fs::read_to_string(format!("/proc/{leader}/comm")).is_ok_and(|comm| comm.trim() == "sleep"),
+            Duration::from_secs(10)
+        ),
+        "the leader has execed into its sleeper and reaps nothing (pid {leader})"
+    );
+
+    // ...then the test ends the member it owns (a `sleep 300` answers no signal
+    // of its own) and it stays a zombie: its leader execed into a sleeper
+    // without waiting, so its /proc entry is still there, with the start time
+    // recorded here, and the prune has nothing to judge it by.
+    signal::to_pidfd(&member_guard.pidfd, Signal::KILL).expect("the member takes the test's KILL");
     assert!(
         wait_until(|| state_of(member) == Some('Z'), Duration::from_secs(10)),
         "the member becomes a zombie nobody reaps (pid {member})"

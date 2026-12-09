@@ -654,7 +654,7 @@ fn role_of(message: &Value) -> Result<Role, String> {
 ///
 /// `content must be a string, list, or object` and `content text must be a
 /// string`, the Python's own.
-fn parts_of(content: Option<&Value>) -> Result<Vec<ContentPart>, String> {
+pub(crate) fn parts_of(content: Option<&Value>) -> Result<Vec<ContentPart>, String> {
     let content = match content {
         None | Some(Value::Null) => return Ok(Vec::new()),
         Some(value) => value,
@@ -750,7 +750,7 @@ fn image_source(part: &Map<String, Value>) -> String {
 /// `tool_calls must be a list of objects`,
 /// `tool_calls must be a list of objects (each with a "function" object)` and
 /// `each tool call must have a string name`, the Python's own.
-fn tool_calls_of(value: &Value) -> Result<Vec<ToolCall>, String> {
+pub(crate) fn tool_calls_of(value: &Value) -> Result<Vec<ToolCall>, String> {
     let items = match value {
         Value::Array(items) => items.clone(),
         Value::String(text) => match serde_json::from_str::<Value>(text) {
@@ -805,7 +805,7 @@ fn tool_calls_of(value: &Value) -> Result<Vec<ToolCall>, String> {
 /// `tools must be a list of tool objects, each {shape}`,
 /// `tools[i] has no name: each tool must be {shape}` and
 /// `tools[i] (name): "parameters" must be an object ...`, the Python's own.
-fn tools_of(fields: &Map<String, Value>) -> Result<Vec<ToolSpec>, String> {
+pub(crate) fn tools_of(fields: &Map<String, Value>) -> Result<Vec<ToolSpec>, String> {
     const SHAPE: &str = r#"{"type": "function", "function": {"name": ..., "parameters": {...}}}"#;
     let Some(value) = fields.get("tools") else {
         return Ok(Vec::new());
@@ -897,7 +897,7 @@ fn py_type_name(value: &Value) -> &'static str {
 /// `tool_choice: unsupported value ...`, `tool_choice: a named choice needs the
 /// tool's name`, `tool_choice: required needs at least one tool in the request`
 /// and `tool_choice: the request has no tool named ...`, the Python's own.
-fn tool_choice_of(fields: &Map<String, Value>, tools: &[ToolSpec]) -> Result<ToolChoice, String> {
+pub(crate) fn tool_choice_of(fields: &Map<String, Value>, tools: &[ToolSpec]) -> Result<ToolChoice, String> {
     let Some(choice) = fields.get("tool_choice") else {
         return Ok(ToolChoice::Auto);
     };
@@ -998,7 +998,7 @@ fn truncate_json(value: &Value) -> String {
 /// The chat path's `response_format` (`serve/api/structured.py` 5-39
 /// `check_format`): plain text, a JSON object, or a JSON schema.
 #[derive(Debug, Clone, PartialEq)]
-enum ResponseFormat {
+pub(crate) enum ResponseFormat {
     /// Absent, `null` or `{"type": "text"}`.
     None,
     /// `{"type": "json_object"}`.
@@ -1026,7 +1026,7 @@ enum ResponseFormat {
 /// `response_format.json_schema.strict must be boolean`,
 /// `response_format schema must have type object at its root` and
 /// `response_format supports only local schema references (#...)`.
-fn check_format(value: Option<&Value>) -> Result<ResponseFormat, String> {
+pub(crate) fn check_format(value: Option<&Value>) -> Result<ResponseFormat, String> {
     let Some(value) = value else {
         return Ok(ResponseFormat::None);
     };
@@ -1108,7 +1108,7 @@ fn check_refs(node: &Value) -> Result<(), String> {
 /// `response_format json_schema and json_object (structured output) need
 /// grammar enabled on this server; start it without --no-grammar, or send
 /// strict: true`.
-fn require_grammar(format: &ResponseFormat, grammar_enabled: bool) -> Result<(), String> {
+pub(crate) fn require_grammar(format: &ResponseFormat, grammar_enabled: bool) -> Result<(), String> {
     let unenforced = match format {
         ResponseFormat::None => false,
         ResponseFormat::JsonObject => !grammar_enabled,
@@ -1137,7 +1137,7 @@ fn require_grammar(format: &ResponseFormat, grammar_enabled: bool) -> Result<(),
 /// `grammar: a GBNF string`, `grammar_schema: a JSON object, or a string
 /// holding one` and `grammar, grammar_schema: a request cannot hold both tools
 /// and a grammar`, the Python's own.
-fn grammar_of(
+pub(crate) fn grammar_of(
     fields: &Map<String, Value>,
     tools: &[ToolSpec],
     tool_choice: &ToolChoice,
@@ -1324,7 +1324,7 @@ fn compact(spec: Option<Value>) -> Result<Option<String>, String> {
 ///
 /// `{key}: expected {expected}, not {value!r}` for the first named key out of
 /// range, and `mirostat: not supported ...` for a mirostat above zero.
-fn sampling_of(fields: &Map<String, Value>) -> Result<Sampling, String> {
+pub(crate) fn sampling_of(fields: &Map<String, Value>) -> Result<Sampling, String> {
     let mut s = Sampling::default();
     // (key, expected, check, store) in SAMPLING_KEYS' order.
     let temperature = number_field(fields, "temperature", "a number >= 0 (0 = greedy)", |v| v >= 0.0)?;
@@ -1350,27 +1350,30 @@ fn sampling_of(fields: &Map<String, Value>) -> Result<Sampling, String> {
         |v| (0..=4096).contains(&v),
     )?;
     s.penalty_last_n = last_n;
-    let seed = whole_field(fields, "seed", "an integer", |_| true)?;
+    let seed = seed_field(fields)?;
     s.seed = seed;
-    // `mirostat` (`serve/config.py` 585-587): its state spans the reply, which
-    // the speculative windows cannot follow, so anything above zero is refused.
-    if let Some(m) = fields.get("mirostat") {
-        if !m.is_null() {
-            let num = number(m).ok_or_else(|| mirostat_message(m))?;
-            if num > 0.0 {
-                return Err(mirostat_message(m));
-            }
+    // `mirostat` (basalt @ 0db0a4faa, `serve/config.py` 585-587): Python reads
+    // `m is not None and _num(m) and m > 0`, so a number above zero is refused -
+    // its state spans the reply, which the speculative windows cannot follow -
+    // and a value that is not a number is not checked at all: a string, a bool or
+    // a list passes through as Python ignores it, as do a null, zero and a
+    // negative.
+    if let Some(num) = fields.get("mirostat").and_then(number) {
+        if num > 0.0 {
+            return Err(mirostat_message());
         }
     }
     Ok(s)
 }
 
-fn mirostat_message(value: &Value) -> String {
-    format!(
-        "mirostat: not supported (its state spans the reply, which the speculative windows cannot \
-         follow); use top_k/top_p/min_p or the horde list filters, not {}",
-        py_repr(value)
-    )
+/// The `mirostat` refusal, byte for byte Python's (basalt @ 0db0a4faa,
+/// `serve/config.py` 585-587): `checked_sampling` raises this one text for
+/// every `mirostat` above zero, so it names no value and carries no
+/// ", not {value}" tail - the value is not part of the message on either side.
+fn mirostat_message() -> String {
+    "mirostat: not supported (its state spans the reply, which the speculative windows cannot \
+     follow); use top_k/top_p/min_p or the horde list filters"
+        .to_string()
 }
 
 /// A named float sampling field: `_num` and the key's range, or the 400.
@@ -1413,11 +1416,53 @@ fn whole_field(
     Ok(Some(whole))
 }
 
-/// Python's `_num` (`serve/config.py` 511-516): an int or a finite float, no
-/// bool.
+/// The request's `seed`: [`whole_field`]'s `_whole` and "an integer", over the
+/// range the engine's seed field carries.
+///
+/// Python's int is unbounded and its seed range runs to `2**64 - 1` (basalt @
+/// 0db0a4faa, `serve/config.py` 540: `-2**63 <= v < 2**64`), but
+/// [`Sampling::seed`] is an `i64` and the engine is sent what that field holds.
+/// [`whole`]'s `u64` arm would clamp `18446744073709551615` to `i64::MAX`, which
+/// is a different seed than the request named and a different reply, so this key
+/// refuses the value instead of clamping it - the one whole key whose clamp is
+/// not the value.
+///
+/// # Errors
+///
+/// `seed: expected an integer, not {value!r}` for a value that is not whole, and
+/// `seed: expected an integer from -2**63 to 2**63-1 (the engine's seed is a
+/// signed 64-bit integer), not {value!r}` for one past `i64::MAX`.
+fn seed_field(fields: &Map<String, Value>) -> Result<Option<i64>, String> {
+    let Some(value) = fields.get("seed") else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    // A JSON integer the engine's `i64` cannot hold. Python accepts up to
+    // 2**64 - 1 and its int is unbounded, so it takes values this refuses; the
+    // engine's field is an `i64` and is sent what it holds, so a clamp would
+    // answer with a seed the request never named.
+    if value.as_u64().is_some_and(|big| i64::try_from(big).is_err()) {
+        return Err(format!(
+            "seed: expected an integer from -2**63 to 2**63-1 (the engine's seed is a signed 64-bit \
+             integer), not {}",
+            py_repr(value)
+        ));
+    }
+    whole_field(fields, "seed", "an integer", |_| true)
+}
+
+/// Python's `_num` (basalt @ 0db0a4faa, `serve/config.py` 511-516): an int or a
+/// finite float, no bool. Python's ints are unbounded, so a JSON integer past
+/// `i64::MAX` is a number here too - `serde_json` holds it as a `u64`, which is
+/// neither `is_i64` nor `is_f64`, so the `u64` arm is what lets
+/// `18446744073709551615` through where Python's `_num` lets it through. It
+/// arrives as the `f64` it rounds to, the number Python's `float(v)`
+/// converters read of the same int.
 fn number(value: &Value) -> Option<f64> {
     match value {
-        Value::Number(n) if n.is_i64() || n.is_f64() => {
+        Value::Number(n) if n.is_i64() || n.is_u64() || n.is_f64() => {
             let num = n.as_f64()?;
             if num.is_finite() {
                 Some(num)
@@ -1429,13 +1474,23 @@ fn number(value: &Value) -> Option<f64> {
     }
 }
 
-/// Python's `_whole` (`serve/config.py` 519-524): `_num` and a whole value. A
-/// whole float (`256.0`) is the integer it is; the conversion goes through the
-/// decimal text so no `f64 as i64` cast (and its lint) is needed.
+/// Python's `_whole` (basalt @ 0db0a4faa, `serve/config.py` 519-524): `_num`
+/// and a whole value. A whole float (`256.0`) is the integer it is; the
+/// conversion goes through the decimal text so no `f64 as i64` cast (and its
+/// lint) is needed.
+///
+/// Python's ints are unbounded and `_whole` takes any of them, so a JSON
+/// integer past `i64::MAX` is whole here too. It rides as the largest `i64` the
+/// field can carry - [`max_new_of`]'s `u64` arm - and each key's own range still
+/// judges it: `penalty_last_n`'s `0..4096` refuses it. The clamp means the same
+/// thing where the value is a cut or a cap (`top_k`'s `>= -1`, and the reasoning
+/// budgets, which saturate to `u32::MAX` past that) and a different value where
+/// the value is the value: `seed`, which [`seed_field`] refuses instead.
 fn whole(value: &Value) -> Option<i64> {
     match value {
         Value::Number(n) => n
             .as_i64()
+            .or_else(|| n.as_u64().map(|big| i64::try_from(big).unwrap_or(i64::MAX)))
             .or_else(|| n.as_f64().and_then(|num| num.to_string().parse::<i64>().ok())),
         Value::Null | Value::Bool(_) | Value::String(_) | Value::Array(_) | Value::Object(_) => None,
     }
@@ -1445,7 +1500,7 @@ fn whole(value: &Value) -> Option<i64> {
 /// defaults under the request's own values - `{**defaults, **req_values}`, the
 /// request's words winning - and a greedy request (temperature 0) takes no
 /// default penalty (`GREEDY_DROPS`, `serve/service.py` 64).
-fn with_defaults(request: &Sampling, defaults: &Sampling) -> Sampling {
+pub(crate) fn with_defaults(request: &Sampling, defaults: &Sampling) -> Sampling {
     let mut out = defaults.clone();
     // A greedy request drops the defaults' penalties; its own (if any) are
     // overlaid below.
@@ -1493,17 +1548,57 @@ fn with_defaults(request: &Sampling, defaults: &Sampling) -> Sampling {
     out
 }
 
+/// A `logit_bias` key as a run of ASCII digits: Python's
+/// `re.fullmatch(r"[0-9]+", str(key))` (basalt @ 0db0a4faa,
+/// `serve/api/logit_bias.py` 20). The key is its digits and nothing else -
+/// leading zeros are zeros, `"007"` is token 7 as `int("007")` is - and the run
+/// is a token id however long it is, Python's `int` being unbounded.
+fn is_token_key(key: &str) -> bool {
+    !key.is_empty() && key.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// A `logit_bias` key as a token id: [`is_token_key`] and the parse of its
+/// digits, so the parse sees no sign and no separator. `None` is either a key
+/// that is not a run of digits at all - an empty key, a sign (`"+7"`, `"-1"`), a
+/// space, a non-digit (`"7a"`, `"1.5"`, `"0x7"`), a digit outside ASCII as
+/// Python's `[0-9]` keeps the class ASCII - or a run of digits [`token_id_beyond`]
+/// names for the refusal, one `u64` cannot hold.
+fn token_id_of(key: &str) -> Option<u64> {
+    if !is_token_key(key) {
+        return None;
+    }
+    key.parse::<u64>().ok()
+}
+
+/// A `logit_bias` key `u64` cannot hold, as Python's `int(key)` prints it
+/// (`serve/api/logit_bias.py` 22-24): the digits with their leading zeros gone,
+/// so `"00099999999999999999999"` reads `99999999999999999999`. Every key that
+/// reaches it is above the bound Python checks at 23 (`token > 2**31 - 1`), so
+/// the refusal is always the out-of-vocabulary one.
+fn token_id_beyond(key: &str) -> &str {
+    let digits = key.trim_start_matches('0');
+    // A run of zeros only parses as 0 and never reaches here; the fallback keeps
+    // the text a number whatever the key.
+    if digits.is_empty() {
+        "0"
+    } else {
+        digits
+    }
+}
+
 /// The request's `logit_bias` (`serve/api/logit_bias.py` 11-40 `normalize`,
 /// without the engine's vocabulary): {token id: bias}, each bias -100..100 and
-/// each id a non-negative whole number.
+/// each id a non-negative whole number - a run of ASCII digits, its leading
+/// zeros included ([`token_id_of`]), however long a run is.
 ///
 /// # Errors
 ///
 /// `logit_bias: expected an object mapping token ids to biases`,
 /// `logit_bias: {key!r} is not a token id (a non-negative whole number)`,
+/// `logit_bias: token id {token} is outside the model's vocabulary`,
 /// `logit_bias: the bias of token {token} must be a number from -100 to 100`
 /// and `logit_bias: token id {token} appears twice`, the Python's own.
-fn logit_bias_of(fields: &Map<String, Value>) -> Result<Vec<(u32, f64)>, String> {
+pub(crate) fn logit_bias_of(fields: &Map<String, Value>) -> Result<Vec<(u32, f64)>, String> {
     let Some(value) = fields.get("logit_bias") else {
         return Ok(Vec::new());
     };
@@ -1517,14 +1612,21 @@ fn logit_bias_of(fields: &Map<String, Value>) -> Result<Vec<(u32, f64)>, String>
     let mut seen: std::collections::BTreeSet<u64> = std::collections::BTreeSet::new();
     for (key, bias) in map {
         // The id: a non-negative whole number (a JSON object key is a string).
-        let token: u64 = match key.parse::<u64>() {
-            Ok(token) if token.to_string() == *key => token,
-            _ => {
+        let Some(token) = token_id_of(key) else {
+            // A run of digits `u64` cannot hold is still an id to Python, whose
+            // `int` is unbounded: it reads the value and answers its
+            // out-of-vocabulary text for it, the bound at
+            // `serve/api/logit_bias.py` 23 being far below any `u64`.
+            if is_token_key(key) {
                 return Err(format!(
-                    "logit_bias: {} is not a token id (a non-negative whole number)",
-                    py_repr(&Value::String(key.clone()))
-                ))
+                    "logit_bias: token id {} is outside the model's vocabulary",
+                    token_id_beyond(key)
+                ));
             }
+            return Err(format!(
+                "logit_bias: {} is not a token id (a non-negative whole number)",
+                py_repr(&Value::String(key.clone()))
+            ));
         };
         // Python's bound (`serve/api/logit_bias.py` 23): an id above 2**31 - 1
         // is outside the model's vocabulary; the conversion cannot fail after it.
@@ -1568,7 +1670,7 @@ fn logit_bias_of(fields: &Map<String, Value>) -> Result<Vec<(u32, f64)>, String>
 /// {value!r}`, `reasoning_budget_tokens: expected a whole number (0 = none),
 /// not {value!r}` and `chat_template_kwargs must be an object`, the Python's
 /// own.
-fn reasoning_of(fields: &Map<String, Value>, defaults: &ChatDefaults) -> Result<ReasoningSpec, String> {
+pub(crate) fn reasoning_of(fields: &Map<String, Value>, defaults: &ChatDefaults) -> Result<ReasoningSpec, String> {
     // `chat_template_kwargs` (`serve/frontend.py` 717-719): an object.
     let template_kw = match fields.get("chat_template_kwargs") {
         None | Some(Value::Null) => Map::new(),
@@ -1648,7 +1750,7 @@ fn reasoning_of(fields: &Map<String, Value>, defaults: &ChatDefaults) -> Result<
 /// # Errors
 ///
 /// `unknown reasoning effort {value!r}: use none, low, medium, high or max`.
-fn effort_kind(value: Option<&Value>) -> Result<Option<(Option<String>, bool)>, String> {
+pub(crate) fn effort_kind(value: Option<&Value>) -> Result<Option<(Option<String>, bool)>, String> {
     let Some(value) = value else { return Ok(None) };
     if value.is_null() {
         return Ok(None);
@@ -1743,7 +1845,7 @@ fn llama_budget(value: Option<&Value>) -> Result<Option<(Option<String>, bool)>,
 /// `reasoning_budget_tokens: expected a whole number (0 = none), not {value!r}`
 /// (and llama.cpp's `reasoning_budget: expected a whole number (0 = off, -1 =
 /// unbounded), not {value!r}` for that key).
-fn budget_tokens(fields: &Map<String, Value>) -> Result<Option<u32>, String> {
+pub(crate) fn budget_tokens(fields: &Map<String, Value>) -> Result<Option<u32>, String> {
     for (key, llama) in [
         ("reasoning_budget_tokens", false),
         ("thinking_budget_tokens", false),

@@ -30,7 +30,7 @@ use flowtilla_models::parse::{
 use flowtilla_models::qwen4_dialect::{as_text, effort_level, EffortInput, Qwen4Parser};
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The part of a parser the session replay drives, so one reader replays
 /// both recorded classes (`OutputParser` and `Qwen4Parser`).
@@ -652,16 +652,53 @@ fn assert_case_output(label: &str, events: &[Event]) {
     );
 }
 
-fn median3(samples: &mut [Duration; 3]) -> Duration {
-    samples.sort_unstable();
-    samples[1]
+/// The calling thread's on-CPU nanoseconds: the first field of
+/// `/proc/thread-self/schedstat` (the kernel's `se.sum_exec_runtime` of this
+/// thread). `None` ONLY when that file does not exist - a non-Linux system,
+/// or a kernel without `CONFIG_SCHED_INFO` - which makes the scaling test
+/// skip its timing part; wall time is never a stand-in. A file that exists
+/// but cannot be read or parsed breaks a settled expectation and panics.
+fn thread_cpu_nanos() -> Option<u128> {
+    let raw = match std::fs::read_to_string("/proc/thread-self/schedstat") {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => panic!("/proc/thread-self/schedstat exists but cannot be read: {e}"),
+    };
+    let first = raw
+        .split_whitespace()
+        .next()
+        .unwrap_or_else(|| panic!("/proc/thread-self/schedstat holds no field at all: {raw:?}"));
+    Some(first.parse::<u128>().unwrap_or_else(|e| {
+        panic!("/proc/thread-self/schedstat's first field {first:?} is not an on-CPU nanosecond count: {e}")
+    }))
 }
 
-/// The Python test's O(N) claim, as the brief commands it: 4x the input
-/// under about 8x the time at 1x, the median of 3 runs at each size, ratios
-/// only (never absolute milliseconds).
+/// One scaling run timed by the thread's own CPU time; the caller has
+/// checked that `/proc/thread-self/schedstat` exists.
+fn run_scaling_case_cpu(payload: &str) -> Duration {
+    let before = thread_cpu_nanos().expect("schedstat existence checked before timing");
+    run_scaling_case(payload);
+    let after = thread_cpu_nanos().expect("schedstat still there inside one timed run");
+    Duration::from_nanos_u128(after.saturating_sub(before))
+}
+
+/// The Python test's O(N) claim: 4x the input under about 8x the work (a
+/// linear parser is ~4x; the quadratic rescan this guards against is ~16x,
+/// so the bound 8 separates them), at 1x the payloads; ratios only, never
+/// absolute milliseconds. What is measured is the test thread's OWN CPU
+/// time (the on-CPU nanoseconds of `/proc/thread-self/schedstat` before and
+/// after each run), never wall time: wall time charges the parser for every
+/// microsecond this thread spent preempted behind other load on the lane,
+/// which is not the parser's doing and is what made the ratio flaky. Per
+/// size the MINIMUM of 7 rounds whose runs alternate 1x, 4x, 1x, 4x, ...
+/// is the statistic: preemption and disturbance can only add CPU time, so
+/// the minimum is the least-disturbed run. When
+/// `/proc/thread-self/schedstat` does not exist the timing part is SKIPPED
+/// (correctness is still asserted, one line says why) - never replaced by
+/// wall time.
 #[test]
 fn test_stream_tools_event_by_event_parity_and_linear_scaling() {
+    let timed = thread_cpu_nanos().is_some();
     for label in ["raw_json", "quoted_call_end", "quoted_whole_close"] {
         let one = scaling_case(label, 1);
         let four = scaling_case(label, 4);
@@ -674,25 +711,26 @@ fn test_stream_tools_event_by_event_parity_and_linear_scaling() {
         assert_case_output(label, &run_scaling_case(&one));
         assert_case_output(label, &run_scaling_case(&four));
 
-        let mut t1 = [Duration::ZERO; 3];
-        for s in &mut t1 {
-            let now = Instant::now();
-            run_scaling_case(&one);
-            *s = now.elapsed();
+        if !timed {
+            println!(
+                "{label}: SKIPPING the timing part: /proc/thread-self/schedstat does not \
+                 exist (not Linux, or a kernel without CONFIG_SCHED_INFO), and wall time \
+                 is never a stand-in for the parser's own CPU time"
+            );
+            continue;
         }
-        let mut t4 = [Duration::ZERO; 3];
-        for s in &mut t4 {
-            let now = Instant::now();
-            run_scaling_case(&four);
-            *s = now.elapsed();
+
+        let mut one_time = Duration::MAX;
+        let mut four_time = Duration::MAX;
+        for _ in 0..7 {
+            one_time = one_time.min(run_scaling_case_cpu(&one));
+            four_time = four_time.min(run_scaling_case_cpu(&four));
         }
-        let one_time = median3(&mut t1);
-        let four_time = median3(&mut t4);
         let ratio = four_time.as_secs_f64() / one_time.as_secs_f64().max(f64::MIN_POSITIVE);
-        println!("{label}: median 1x {one_time:?}, 4x {four_time:?}, ratio {ratio:.2} (bound: under 8)");
+        println!("{label}: min thread-cpu 1x {one_time:?}, 4x {four_time:?}, ratio {ratio:.2} (bound: under 8)");
         assert!(
             four_time < one_time.mul_f64(8.0),
-            "{label}: 4x the input took {ratio:.2}x the time (bound: under 8)"
+            "{label}: 4x the input took {ratio:.2}x the thread CPU time (bound: under 8)"
         );
     }
 }
