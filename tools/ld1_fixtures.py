@@ -47,10 +47,11 @@ is ported, so the corpus compares it.
 
 The request's own `grammar`/`grammar_schema` fields are not in the corpus: `_explicit_grammar`
 (basalt @ 0db0a4faa `serve/handler.py` 1331-1339) is `openai/request.rs`'s `grammar_of`, already
-tested there. The `grammar` record is informational: `grammar_spec` puts the request's raw
-`tool_choice` in the spec while `openai/request.rs`'s `grammar_of` puts its normalized `ToolChoice`,
-so the two differ for Anthropic's `{"type": "any"}` and `{"type": "tool", "name": N}`; the Rust
-test compares the error text of the first failing check and the request, not the spec.
+tested there. The `grammar` record is compared by the Rust test: `grammar_spec` puts the request's
+raw `tool_choice` in the spec while `openai/request.rs`'s `grammar_of` puts its normalized
+`ToolChoice`, so the two differ for Anthropic's `{"type": "any"}` and `{"type": "tool", "name": N}`;
+the test reads the recorded spec's `tool_choice` as the normalized choice `tool_choice_of` answered
+and compares the rest of the spec exactly.
 
 Document blocks are not in the corpus either: Python expands one through basalt @ 0db0a4faa
 `serve/api/documents.py` 52-70 `expand_documents` (URL and path sources read under the request's
@@ -269,8 +270,8 @@ def record(name: str, req: dict, grammar: bool = True, default_effort: str | Non
     case["format"] = format_step(req, grammar)
     response_format = case["format"].get("value")
     # `grammar_for` is handed the tools `forced_call` offered (`serve/handler.py` 1600-1601), so
-    # "none" asks for no tools grammar.
-    offered = case["forced"].get("tools") if "value" in case["forced"] else None
+    # "none" asks for no tools grammar. `step` stores its answer under "value".
+    offered = (case["forced"].get("value") or {}).get("tools") if "value" in case["forced"] else None
     case["grammar"] = step(lambda: grammar_spec(grammar, offered, req.get("tool_choice"), req.get("tools"),
                                                 response_format))
     case["budget"] = budget_step(req)
