@@ -1,4 +1,5 @@
 {
+  "_reference": "basalt-live-main @ 0db0a4faa",
   "steps": [
     {
       "body": {
@@ -8,7 +9,7 @@
         "loading": false,
         "max_context": 32768,
         "model": "basalt",
-        "percent": "<masked>",
+        "percent": "<masked:null>",
         "service": "basalt",
         "status": "ok",
         "swap": null

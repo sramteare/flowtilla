@@ -107,7 +107,7 @@ lints = ["clippy::cast_precision_loss"]
 reason = "the MiB figure is far below the 53 bits an `f64`'s mantissa carries; the Python divides an unbounded int"
 
 [[allow]]
-path = "crates/flowtilla-server/src/routes/chat.rs"
+path = "crates/flowtilla-server/src/routes/turn.rs"
 lints = ["clippy::unwrap_used", "clippy::expect_used", "clippy::too_many_lines"]
 reason = "the crate's unit tests live in this file's `#[cfg(test)] mod tests`: tests may unwrap and expect, and one reply table is long"
 
@@ -153,6 +153,11 @@ lints = [
   "clippy::unwrap_used",
 ]
 reason = "tests may unwrap; test docs cite Python names; ported test helpers take values and build nested maps"
+
+[[allow]]
+path = "crates/flowtilla-conformance/tests/**"
+lints = ["clippy::expect_used", "clippy::unwrap_used"]
+reason = "the harness's integration tests start their own servers and files; a failure is a test bug"
 
 [[allow]]
 path = "crates/flowtilla-engine/tests/**"
