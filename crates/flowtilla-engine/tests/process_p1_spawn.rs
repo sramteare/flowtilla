@@ -1595,11 +1595,16 @@ fn a_zombie_member_is_not_pruned() {
         vec![
             "sh".to_string(),
             "-c".to_string(),
-            // The pid lands through a `mv`: rename is atomic, so `FILE`
-            // appears whole or not at all, never truncated-but-there, and the
-            // `exists()` wait below vouches for a readable pid.
+            // NO foreground child before the `exec`: an external command here
+            // (a `mv`, say) is a child the leader `sh` waits for with `wait3`,
+            // and `wait3` reaps ANY exited child - so a member the test had
+            // just killed could be reaped by that wait and never turn into the
+            // zombie this test is about. The pid therefore goes out through a
+            // plain builtin redirection, and the wait below reads it only once
+            // it PARSES as a pid (not merely `exists()`), the way the
+            // double-fork test above does.
             format!(
-                "sleep 300 & echo $! > {file}.tmp && mv {file}.tmp {file}; exec sleep 300",
+                "sleep 300 & echo $! > {file}; exec sleep 300",
                 file = member_file.display()
             ),
         ],
@@ -1611,7 +1616,10 @@ fn a_zombie_member_is_not_pruned() {
     let _leader_guard = KillGuard::new(leader);
 
     assert!(
-        wait_until(|| member_file.exists(), Duration::from_secs(10)),
+        wait_until(
+            || fs::read_to_string(&member_file).is_ok_and(|text| text.trim().parse::<u32>().is_ok()),
+            Duration::from_secs(10)
+        ),
         "the member records its pid"
     );
     let member = read_pid(&member_file);
@@ -1625,6 +1633,20 @@ fn a_zombie_member_is_not_pruned() {
         child.members().iter().any(|m| m.pid == member),
         "the member is in the snapshot while it runs: {:?}",
         child.members()
+    );
+
+    // Wait for the leader to have execed into its sleeper before the KILL:
+    // while the leader is still the `sh`, an exit waits on - the `exec` itself,
+    // or anything else it reaps - can take the killed member with it, and then
+    // no `Z` ever appears. `/proc/<leader>/comm` reads `sleep` only after the
+    // exec, and from then on the leader is a `sleep`, which reaps nothing, so
+    // the member can only become the zombie nobody reaps.
+    assert!(
+        wait_until(
+            || fs::read_to_string(format!("/proc/{leader}/comm")).is_ok_and(|comm| comm.trim() == "sleep"),
+            Duration::from_secs(10)
+        ),
+        "the leader has execed into its sleeper and reaps nothing (pid {leader})"
     );
 
     // ...then the test ends the member it owns (a `sleep 300` answers no signal
