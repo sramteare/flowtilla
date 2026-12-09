@@ -1,0 +1,386 @@
+//! The batch session core, part A: the held prompt through the solo run (P1417-1582) (design
+//! `logs/briefs/DESIGN-session-core.md`, "admit.rs"; this lane names it `batch.rs`, with the
+//! solo run in `batch_solo.rs`).
+//!
+//! [`BatchCore::start`] is `_hold_prompt` (P1883-1898): the prompt goes to the engine once, as
+//! `PROMPT <bytes><header_words>` + body for a text prompt or `PROMPTI[ img] <ids>` for ids,
+//! and the core waits for the reply.  A text prompt's `settle` clamp of `max_new`
+//! (prompt.py:100-112, P1433) is the glue's tokenizer business: the core assumes ids, or a
+//! `max_new` the glue already settled.  Then come the control lines through the board's
+//! fairness (`enter_waiting`/`try_take`, P1345-1387), the `attach` PMATCH (P1452-1460) and the
+//! alone decision (P1491-1508); the solo run proper, its BYIELD rule and the after-DONE
+//! housekeeping are in [`batch_solo`](super::batch_solo).  Continuing in a slot (P1584+) is
+//! part B: run 5a ports its slot wait, P1586-1630 ([`batch_admit`](super::batch_admit)) and
+//! run 5b1 the admission send through the end of the admission try, P1660-1744
+//! ([`batch_admit_send`](super::batch_admit_send)); the slot stream from P1745 is run 6's and
+//! ends the session naming it, with the `finally` housekeeping (P1826-1867, P1436-1441)
+//! every end after a hold gets anyway.
+//!
+//! Every suspension of the Python generator is a state here: each `yield from
+//! self._take_control`, `_control` loop and `_hold_prompt` reply wait resumes on the [`Input`]
+//! Python would have been woken by.  Python's locals are the core's fields (`out`, `pending`,
+//! `left`, `extra`, `meet`, `epoch`, the handle, `holding`, `solo_slot`, `reserved`, `run0`,
+//! `run_size`, `yields`, `yielded`, and `carry`/`first`/`last0`/`read_ms` through the
+//! [`Tally`]); run 5a's slot wait adds its locals `ticket`, `place`, the claimed `slot`
+//! (`admit_slot`) and the `attach` reply's routing [`AttachBack`].  Part B's rest (its generation,
+//! `gen0`, `solo_again`, `stop_sent`) arrive with the code that reads them, an unused
+//! private field being a build error this crate may not `#[allow]`.  The engine generation
+//! (`born`, `held["gen"]`) is not modelled: a restart is LA4's glue, which ends or restarts
+//! the core instead — so the `finally`'s `gen == born` releases always hold, a `PFREE` is due
+//! after a successful hold on a live engine, and the drain's `born` guard is EOF-only.
+
+use std::time::Duration;
+
+use super::super::wire::{split_err, Logprobs, REQUEST_ERRS};
+use super::allow::HEARTBEAT_S;
+use super::batch_admit::SLOT_WAIT_S;
+use super::batch_admit_send::ROOM_WAIT_POLL_S;
+use super::batch_back::{prompt_reply, AttachBack, BatchState, Phase, PromptReply};
+use super::ctl::{CtlRun, PollEvents, LOST_STEP};
+use super::err_kind::request_or_engine;
+use super::tally::Tally;
+use super::{Core, End, EngineFacts, Input as I, Now, Output, SessionError, SessionSpec, SlotBoard};
+
+/// The held prompt said nothing for `silence_s`: `_hold_prompt`'s `_batch_timeout`
+/// (P1905-1906) with the `; the server ended the engine` suffix (P1068).
+pub(super) const PROMPT_SILENT: &str = "the engine did not answer the held prompt; the server ended the engine";
+
+/// One batch request, from the held prompt through its solo runs (part A).
+#[derive(Clone, Debug)]
+pub struct BatchCore {
+    pub(super) facts: EngineFacts,
+    pub(super) spec: SessionSpec,
+    pub(super) state: BatchState,
+    /// The solo run's or the admission read's control read, live in `SoloRun` and `AdmitRead`.
+    pub(super) ctl: Option<CtlRun>,
+    pub(super) tally: Tally,
+    /// `out`: every token this request yielded (P1445).
+    pub(super) out: Vec<i64>,
+    /// `pending`: tokens the read took that the generator has not yielded yet (P1446) — the
+    /// solo loop drains it after every `_control` yield, so it is empty between steps.
+    pub(super) pending: Vec<(i64, Option<Logprobs>)>,
+    /// `left`: the tokens still allowed (P1447).
+    pub(super) left: i64,
+    /// `extra`: what the held prompt plus this request's earlier runs already produced (P1448).
+    pub(super) extra: Vec<i64>,
+    /// `meet`: per slot, the prompt tokens its idle conversation covers (P1449).
+    pub(super) meet: Vec<i64>,
+    /// `epoch`: the slot epochs `meet` was read at; a moved epoch means "covers nothing" (P1449, P1470).
+    pub(super) epoch: Vec<i64>,
+    /// `held["handle"]` (P1430); meaningless until `held_ok`.
+    pub(super) handle: i64,
+    /// Whether `_hold_prompt` returned — what decides the `finally`'s `PFREE` (P1436).
+    pub(super) held_ok: bool,
+    /// `n`: the engine's prompt-token count from the reply (P1428) — the `gprompt` figure and
+    /// `size()`'s base.
+    pub(super) n: i64,
+    /// `holding`: the control lines are this request's (P1480).
+    pub(super) holding: bool,
+    pub(super) solo_slot: Option<usize>,
+    /// `reserved`: the slot claimed for the run or the parked read, released at the end
+    /// (P1505, P1855-1860).
+    pub(super) reserved: Option<usize>,
+    pub(super) run0: usize,
+    pub(super) run_size: i64,
+    /// `yields`: BYIELDs this request made, capped by `YIELDS_MAX` (P1343, P1490); run 5 counts them.
+    pub(super) yields: i64,
+    /// `self._yielded`: the `YIELDED <slot> <read>` of the run that just ended (P1524).
+    pub(super) yielded: Option<(i64, i64)>,
+    /// `yield_sent`: one BYIELD per run (P1518).
+    pub(super) yield_sent: bool,
+    /// `ticket`: the place in the free-slot line of the slot wait (P1583, `batch_admit`).
+    pub(super) ticket: Option<u64>,
+    /// `place`: the place in the line for KV room, taken at the first take-control (P1489).
+    pub(super) place: Option<u64>,
+    /// The part B try is open, stamped at its entry: its `finally` (P1734-1739), run by
+    /// `end_run`, gives the ticket and the place back on every way out of it (`batch_admit`).
+    pub(super) in_admit_try: Option<Now>,
+    /// `phase` (P1487): what the engine is doing with the request; the ends read it (P1847-1864).
+    pub(super) phase: Phase,
+    /// `slot`: the slot this request claimed or was handed (P1607, P1560); its end frees it
+    /// (P1863-1866, `end_run`).
+    pub(super) admit_slot: Option<usize>,
+    /// Where an `attach` reply lands ([`AttachBack`], `batch_admit`): alone decision, wait
+    /// loop top, claim's tail or admission send (P1491, P1632, P1638, P1656).
+    pub(super) attach_back: AttachBack,
+    /// The polled `cancel`/`stop_soon` events (Python's `cancel.is_set()`, `stop_soon.is_set()`).
+    pub(super) events: PollEvents,
+    /// `solo_again` (P1490): times this request returned from a slot to the solo path,
+    /// capped by `SOLO_AGAIN_MAX` inside `_may_go_solo` (P1401, P1816).
+    pub(super) solo_again: i64,
+    /// `_count_window`/`window_stats` (P244-250, P1779): the slot windows and their tokens
+    /// this request read.  Python's counter is the glue's status figure
+    /// (`service.py`'s `run_windows`), never a session-core output (run 6a report).
+    pub windows: (i64, i64),
+}
+
+impl BatchCore {
+    /// `_hold_prompt`'s send (P1883-1898): ids go as `PROMPTI[ img] <ids>`, a text prompt as
+    /// `PROMPT <bytes><header_words>` with the body on the next line.  The text path's
+    /// `settle` (P1432-1434) is the glue's: the core takes `max_new` as already settled.
+    #[must_use]
+    pub fn start(spec: &SessionSpec, facts: &EngineFacts, now: Now) -> (Self, Vec<Output>) {
+        let cmd = super::batch_admit::hold_prompt_command(spec);
+        let core = Self {
+            facts: facts.clone(),
+            spec: spec.clone(),
+            state: BatchState::Holding { since: now },
+            ctl: None,
+            tally: Tally::default(),
+            out: Vec::new(),
+            pending: Vec::new(),
+            left: spec.max_new,
+            extra: Vec::new(),
+            meet: Vec::new(),
+            epoch: Vec::new(),
+            handle: 0,
+            held_ok: false,
+            n: 0,
+            holding: false,
+            solo_slot: None,
+            reserved: None,
+            run0: 0,
+            run_size: 0,
+            yields: 0,
+            yielded: None,
+            yield_sent: false,
+            ticket: None,
+            place: None,
+            in_admit_try: None,
+            phase: Phase::None,
+            admit_slot: None,
+            attach_back: AttachBack::Solo,
+            events: PollEvents::default(),
+            solo_again: 0,   // P1490
+            windows: (0, 0), // P1427 `_reset_windows`
+        };
+        (core, vec![Output::Send(cmd)])
+    }
+
+    /// `gen_keys()` (P1464-1465) over the tokens generated so far: a run that continues after
+    /// tokens came tells the grammar where the prompt ends — at `n`, the engine's PROMPT
+    /// count, never `size()`, and after the whole key string (the design's gprompt trap).
+    #[must_use]
+    pub fn gen_keys(&self) -> String {
+        self.gen_keys_with(&self.out)
+    }
+
+    /// The same with `out` handed in: the Python closure reads the generator's `out`, which in
+    /// a port test is not this core's (a continued request's second run has one).
+    #[must_use]
+    pub fn gen_keys_with(&self, out: &[i64]) -> String {
+        let mut keys = self.spec.keys.clone();
+        if !out.is_empty() && self.spec.keys.contains(" grammar=") && !self.spec.keys.contains(" gprompt=") {
+            keys.push_str(" gprompt=");
+            keys.push_str(&self.n.to_string());
+        }
+        keys
+    }
+
+    /// `size()` (P1461): what the runs of this request name by handle.
+    #[must_use]
+    pub fn size(&self) -> i64 {
+        self.n + i64::try_from(self.extra.len()).unwrap_or(i64::MAX)
+    }
+
+    /// `n` (P1428): the engine's prompt-token count of the PROMPT reply, the `gprompt` figure.
+    #[must_use]
+    pub fn prompt_len(&self) -> i64 {
+        self.n
+    }
+}
+
+impl Core for BatchCore {
+    fn step(&mut self, now: Now, input: I, board: &mut SlotBoard, out: &mut Vec<Output>) {
+        match self.state {
+            BatchState::Holding { since } => self.step_holding(now, input, since, board, out),
+            BatchState::WaitCtl { .. } => self.step_wait_ctl(now, &input, board, out),
+            BatchState::Matching { .. } => self.step_matching(now, input, board, out),
+            BatchState::SoloRun => self.step_solo_run(now, input, board, out),
+            BatchState::AdmitRead { .. } => self.step_admit_read(now, input, board, out),
+            BatchState::SlotStream(..) => self.step_slot_stream(now, input, board, out),
+            BatchState::SlotRelease(..) => self.step_slot_release(now, &input, board, out),
+            BatchState::SlotReleaseBg(..) => self.step_slot_release_bg(now, &input, board, out),
+            BatchState::RoomWait { .. } => self.step_room_wait(now, &input, board, out),
+            BatchState::Rehold { since } => self.step_rehold(now, input, since, board, out),
+            BatchState::DrainCtl { .. } => self.step_final_drain(now, input, board, out),
+            // `AdmitTop` is never observed between steps: one entry turns the wait loop and
+            // suspends (batch_admit), so only the ended core has nothing to do here.
+            BatchState::Ended | BatchState::AdmitTop => {}
+            BatchState::AdmitWait { .. } => self.step_admit_wait(now, &input, board, out),
+        }
+    }
+
+    /// The earliest wake the current state wants: the prompt-reply window, the waiting
+    /// heartbeat, the control read or a drain window (invariant 5: never later).
+    fn deadline(&self) -> Option<Now> {
+        match &self.state {
+            // `AdmitTop` waits for nothing: one entry turns the wait loop and suspends.
+            BatchState::Ended | BatchState::AdmitTop => None,
+            BatchState::Holding { since } | BatchState::Rehold { since } => {
+                if self.facts.silence_s > 0.0 {
+                    Some(plus(*since, self.facts.silence_s))
+                } else {
+                    None
+                }
+            }
+            BatchState::WaitCtl { beat, .. } => Some(plus(*beat, HEARTBEAT_S)),
+            BatchState::Matching { drain, .. } | BatchState::DrainCtl { drain, .. } => drain.deadline(),
+            BatchState::SoloRun | BatchState::AdmitRead { .. } => self.ctl.as_ref().and_then(CtlRun::deadline),
+            // the stream's quiet poll (P1757-P1759): the silence expiry (never later than
+            // P1761's `max(heard, batch_progress) + silence`, which only moves back) and
+            // the heartbeat (P1767); the 0.5 s poll itself is event delivery, as in `ctl`.
+            BatchState::SlotStream(l) => {
+                let hb = plus(l.beat, HEARTBEAT_S);
+                if self.facts.silence_s > 0.0 {
+                    Some(plus(l.heard, self.facts.silence_s).min(hb))
+                } else {
+                    Some(hb)
+                }
+            }
+            BatchState::AdmitWait { beat } => Some(plus(*beat, SLOT_WAIT_S)), // P1622's 10 s cap
+            BatchState::RoomWait { poll, .. } => Some(plus(*poll, ROOM_WAIT_POLL_S)), // P1711's 1 s poll
+            // the release's drain (P1209-P1240): the P1218-P1219 silence cap and, when the
+            // drain runs against the set cancel, its P1257 end `until` (the P1255
+            // no-cancel drain has no end - the cancel or the silence stops it).
+            BatchState::SlotRelease(r) => {
+                let silence = if self.facts.silence_s > 0.0 {
+                    Some(plus(r.heard, self.facts.silence_s))
+                } else {
+                    None
+                };
+                match (silence, r.until) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                }
+            }
+            // the background drain (P1261-P1263): P1262's `drain(inf)` with no `stop_ev`,
+            // so the silence cap (P1218-P1219) is the only wake.
+            BatchState::SlotReleaseBg(r) => {
+                if self.facts.silence_s > 0.0 {
+                    Some(plus(r.heard, self.facts.silence_s))
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    fn finished(&self) -> bool {
+        matches!(self.state, BatchState::Ended)
+    }
+}
+
+impl BatchCore {
+    /// The held-prompt reply wait (P1902-1914).  A cancel is only remembered: Python checks it
+    /// nowhere in this stretch.  A consumer close has no yield to land on here either
+    /// (P1883-P1914 runs synchronously): it is remembered and acts when the core enters the
+    /// next yield state (the take loop, P1377 - see [`BatchCore::enter_wait_ctl`]).
+    fn step_holding(&mut self, now: Now, input: I, since: Now, board: &mut SlotBoard, out: &mut Vec<Output>) {
+        match input {
+            I::Prompt(line) => match prompt_reply(line) {
+                PromptReply::Handle { handle, n } => {
+                    self.handle = handle;
+                    self.held_ok = true;
+                    self.n = n;
+                    self.enter_wait_ctl(now, None, board, out); // P1481
+                }
+                PromptReply::Err(err) => {
+                    // `request_err(err)` (P1905-1907, P1913-1915) with `split_err`
+                    // (errors.py:8-20): the code prefix is stripped first, and BOTH the
+                    // `REQUEST_ERRS` classification and the message use the stripped message;
+                    // only `raw` keeps the unsplit text (as `err_of` does, wire.rs).  No hold
+                    // ever completed: the finally never saw a handle, so no PFREE, nothing to
+                    // release.
+                    let message = split_err(&err).2;
+                    let request = REQUEST_ERRS.iter().any(|p| message.starts_with(p));
+                    self.state = BatchState::Ended;
+                    out.push(Output::End(End::Error(request_or_engine(request, message, err))));
+                }
+                PromptReply::Unreadable(s) => {
+                    // `int(f[1]), int(f[2])` refused: EngineError (P1911-1914), before the hold.
+                    let message = format!("the engine's reply to a prompt was not understood: {s}");
+                    self.state = BatchState::Ended;
+                    out.push(Output::End(End::Error(SessionError::Engine { message, raw: s })));
+                }
+                // the prompt queue carries no such line (P515-560, `prompt_reply`)
+                PromptReply::None => {}
+            },
+            I::Tick => {
+                if self.facts.silence_s > 0.0 && now.0 >= since.0 + Duration::from_secs_f64(self.facts.silence_s) {
+                    self.state = BatchState::Ended;
+                    out.push(Output::End(End::Error(SessionError::Silent(PROMPT_SILENT.to_string()))));
+                    out.push(Output::KillEngine {
+                        reason: LOST_STEP.to_string(),
+                    });
+                }
+            }
+            I::Eof => {
+                // `line is None` (P1908-1909): EngineDied before the finally's alive().
+                self.state = BatchState::Ended;
+                out.push(Output::End(End::Error(SessionError::Died)));
+            }
+            I::Cancel => self.events.cancel = true,
+            I::StopSoon => self.events.stop_soon = true,
+            // P1883-P1914 has no `yield`: the close cannot land here, it is kept for the
+            // entry of the next yield state (finding 1).
+            I::ConsumerLeft => self.events.left = true,
+            I::Ctl(_) | I::Slot(_) | I::BoardChanged => {}
+        }
+    }
+
+    /// `_take_control` (P1345-1387): join the line and try once at once (Python's first
+    /// `acquire(timeout=0.5)` precedes any wait), then retry on a board change or a poll tick,
+    /// heartbeating every 10 s while waiting.  The give-way re-ask passes the `ctl_epoch` it
+    /// left the lines at (P1652); the takes before it pass `None`.
+    pub(super) fn enter_wait_ctl(
+        &mut self,
+        now: Now,
+        after_epoch: Option<i64>,
+        board: &mut SlotBoard,
+        out: &mut Vec<Output>,
+    ) {
+        // A close remembered from a no-yield stretch (`_hold_prompt` P1883-P1914, the re-hold)
+        // lands at this state's first yield - and the take loop's ONLY yield is the heartbeat
+        // P1377, which never takes the lines: the entry ends the request before the first take
+        // at P1359-P1369.
+        if self.events.left {
+            self.generator_exit(now, board, out);
+            return;
+        }
+        let ticket = board.enter_waiting(self.spec.session.clone(), self.size());
+        self.state = BatchState::WaitCtl {
+            ticket,
+            after_epoch,
+            beat: now,
+        };
+        self.on_wait_ctl_top(now, board, out);
+    }
+
+    /// One turn of the take loop (P1355-1377): the turn tries the lines FIRST - a free take
+    /// wins even with a remembered cancel (P1361-1369) - and only a turn that did not take
+    /// the lines checks the stored flag, closing the request with `return False`
+    /// (P1373-1374).  The check is the CANCEL and nothing else (finding 1): the consumer's
+    /// close is not a flag this loop reads - it is a `GeneratorExit` raised at the heartbeat
+    /// yield P1377, and [`BatchCore::generator_exit`] is what acts on it.  The direct
+    /// `Cancel` arm lands on this loop top; the direct `ConsumerLeft` arm does not.
+    pub(super) fn on_wait_ctl_top(&mut self, now: Now, board: &mut SlotBoard, out: &mut Vec<Output>) {
+        self.try_hold_ctl(now, board, out); // P1359-1369: the lines come before the flag
+        if matches!(self.state, BatchState::WaitCtl { .. }) && self.events.cancel {
+            self.leave_wait_ctl(board);
+            let last = self.tally.last.clone();
+            self.end_run(End::Done { last }, true, true, now, board, out); // P1373-1374: `return False`
+        }
+    }
+
+    pub(super) fn leave_wait_ctl(&mut self, board: &mut SlotBoard) {
+        if let BatchState::WaitCtl { ticket, .. } = self.state {
+            board.leave_waiting(ticket);
+        }
+    }
+}
+
+/// `Now` plus seconds, spelled out (allow.rs's convention for Python's float seconds).
+pub(super) fn plus(now: Now, secs: f64) -> Now {
+    Now(now.0 + Duration::from_secs_f64(secs))
+}

@@ -296,11 +296,84 @@ pub(crate) fn alias_of(shared: &Shared, model: ModelId) -> String {
 
 /// `parse_qs(urlsplit(self.path).query).get("model", [None])[0]`: the first
 /// `model=` pair of the query, as `/slots`, `/metrics` and `/props` read it
-/// (`serve/handler.py` 73, 515, 870).
-pub(crate) fn query_model(req: &Request) -> Option<&str> {
-    req.uri()
-        .query()
-        .and_then(|q| q.split('&').find_map(|pair| pair.strip_prefix("model=")))
+/// (`serve/handler.py` 73, 515, 870). The pair is read the way Python's
+/// `parse_qs` reads it - [`model_of_query`] - so a blank `model=` names no model
+/// and the shown model stands, and a percent- or plus-encoded name is decoded
+/// before it is matched.
+pub(crate) fn query_model(req: &Request) -> Option<String> {
+    model_of_query(req.uri().query())
+}
+
+/// The `model` figure of a query string, as Python's
+/// `parse_qs(query).get("model", [None])[0]` reads it (python3 3.10+ defaults):
+/// the query splits on `&` only; a pair with no `=` is ignored; name and value
+/// are both decoded by [`unquote_plus`]; a pair whose value is empty is dropped
+/// (`keep_blank_values=False`); and the first pair whose decoded name is `model`
+/// wins. `None` is the shown model.
+fn model_of_query(query: Option<&str>) -> Option<String> {
+    let query = query?;
+    for pair in query.split('&') {
+        // `split_once` takes the first `=`; a pair with no `=` is Python's
+        // `partition` with an empty value, which `keep_blank_values=False`
+        // drops, so the two skips below are that one rule.
+        let Some((name, value)) = pair.split_once('=') else {
+            continue;
+        };
+        if value.is_empty() {
+            continue;
+        }
+        if unquote_plus(name) == "model" {
+            return Some(unquote_plus(value));
+        }
+    }
+    None
+}
+
+/// Decode one query component the way Python's `unquote_plus` does - what
+/// `parse_qs` runs on both the name and the value: every literal `+` becomes a
+/// space first, then each `%XX` becomes the byte `XX`, an escape that is not two
+/// hex digits left as its text `%XX`, and the bytes become UTF-8 with
+/// undecodable bytes replaced by U+FFFD, as `bytes.decode("utf-8", "replace")`
+/// does. Written by hand: the crate adds no dependency and no `unsafe`.
+fn unquote_plus(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            // A `%` with two hex digits after it is the escape; the guard keeps
+            // `bytes[i + 1]` and `bytes[i + 2]` in bounds. A `%` without them
+            // falls to the catch-all below and is left as its text.
+            b'%' if i + 2 < bytes.len() => {
+                if let (Some(high), Some(low)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                    out.push(high * 16 + low);
+                    i += 3;
+                } else {
+                    out.push(b'%');
+                    i += 1;
+                }
+            }
+            other => {
+                out.push(other);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// One hex digit's value, or `None` where the byte is not a hex digit.
+fn hex_val(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 /// The model a route with no `model` names, or the answer that route must
@@ -446,5 +519,77 @@ pub(crate) async fn await_generation_name(shared: &Shared, name: &str) -> Result
             shown_model(shared).ok_or(answer)
         }
         Err(answer) => Err(answer),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::model_of_query;
+
+    /// [`query_model`] is Python's `parse_qs(urlsplit(self.path).query).get("model",
+    /// [None])[0]` (`serve/handler.py` 73, 515, 870); it reads the query off the
+    /// request and hands it to [`model_of_query`], the parse this table pins (the
+    /// route that reads it is driven over HTTP in `tests/query_model_parse_qs.rs`).
+    /// Every expected value below is that expression read off python3 (3.10+
+    /// defaults), run as:
+    ///
+    /// ```text
+    /// $ python3 -c "
+    /// from urllib.parse import parse_qs, urlsplit
+    /// cases = ['model=a','model=','model=&model=b','model=a%3Ab','model=a+b','model=a%2',
+    ///          'x=1&model=c','modelx=1','model','%6Dodel=d','model=%FF']
+    /// for q in cases:
+    ///     d = parse_qs(urlsplit('http://h/p?'+q).query)
+    ///     print(repr(q), '->', repr(d.get('model', [None])[0]))
+    /// "
+    /// 'model=a'      -> 'a'
+    /// 'model='       -> None
+    /// 'model=&model=b' -> 'b'
+    /// 'model=a%3Ab'  -> 'a:b'
+    /// 'model=a+b'    -> 'a b'
+    /// 'model=a%2'    -> 'a%2'
+    /// 'x=1&model=c'  -> 'c'
+    /// 'modelx=1'     -> None
+    /// 'model'        -> None
+    /// '%6Dodel=d'    -> 'd'
+    /// 'model=%FF'    -> '\ufffd'
+    /// ```
+    ///
+    /// The rules that fixes them: the query splits on `&` only; a pair with no `=`
+    /// is ignored; name and value are both decoded (`+` to a space, then `%XX`,
+    /// with an escape that is not two hex digits left as its text, then UTF-8 with
+    /// undecodable bytes replaced by U+FFFD); a pair whose value is empty is
+    /// dropped (`keep_blank_values=False`); and the FIRST remaining pair whose
+    /// decoded name is `model` wins. `None` is the shown model.
+    #[test]
+    fn model_of_query_reads_the_model_like_parse_qs() {
+        let cases: Vec<(&str, Option<&str>)> = vec![
+            ("model=a", Some("a")),
+            ("model=", None),
+            ("model=&model=b", Some("b")),
+            ("model=a%3Ab", Some("a:b")),
+            ("model=a+b", Some("a b")),
+            ("model=a%2", Some("a%2")),
+            ("x=1&model=c", Some("c")),
+            ("modelx=1", None),
+            ("model", None),
+            ("%6Dodel=d", Some("d")),
+            ("model=%FF", Some("\u{FFFD}")),
+            // The first non-blank `model` wins; a blank one is dropped, so the
+            // later pair stands and an all-blank query names nothing.
+            ("model=a&model=b", Some("a")),
+            ("model=&model=", None),
+            // A raw value that is non-empty but decodes to a space is kept.
+            ("model=%20", Some(" ")),
+            // An encoded `+` stays a `+`; only a literal `+` is a space.
+            ("model=%2B", Some("+")),
+            // The name is matched as decoded, case-sensitively.
+            ("MODEL=a", None),
+        ];
+        for (query, want) in cases {
+            assert_eq!(model_of_query(Some(query)).as_deref(), want, "query {query:?}");
+        }
+        // No query at all is the shown model, as `parse_qs("")` names nothing.
+        assert_eq!(model_of_query(None), None);
     }
 }

@@ -1894,6 +1894,29 @@ impl OutputParser {
         self.state
     }
 
+    /// The code tracker's current, unfinished line: Python `self.line` of the
+    /// `CodeTracker` mixin, `BASALT/serve/frontend.py:1334`.
+    #[must_use]
+    pub fn code_line(&self) -> &str {
+        &self.code.line
+    }
+
+    /// The unescaped double quotes on the finished lines: Python
+    /// `self.dquotes` of the `CodeTracker` mixin,
+    /// `BASALT/serve/frontend.py:1337`.
+    #[must_use]
+    pub fn code_dquotes(&self) -> usize {
+        self.code.dquotes
+    }
+
+    /// The answer so far ends just inside a quote the model opened: Python
+    /// `ends_in_a_quote(parser)` (`BASALT/serve/frontend.py:1444`), which
+    /// reads `parser.line` and `parser.dquotes` - here the code tracker's.
+    #[must_use]
+    pub fn ends_in_a_quote(&self) -> bool {
+        ends_in_a_quote(&self.code.line, self.code.dquotes)
+    }
+
     /// The call scan's window `buf[sp..]` (see [`rest_of`]): `""` when `sp`
     /// is past the end or off a `char` boundary, as Python's `value[self.sp:]`
     /// reads those.
@@ -2979,7 +3002,7 @@ fn py_float(x: f64, out: &mut String) {
         }
         let _ = write!(out, "{first}");
         if !rest.is_empty() {
-            let _ = write!(out, ".{rest}");
+            let _ = write!(out, "{rest}");
         }
         let _ = write!(out, "e{}{:02}", if exp < 0 { '-' } else { '+' }, exp.unsigned_abs());
     }

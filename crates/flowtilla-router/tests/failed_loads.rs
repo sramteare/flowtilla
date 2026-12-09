@@ -862,36 +862,31 @@ fn unload_of_an_idle_resident_is_not_busy_while_another_one_runs() {
     driver.assert_invariants();
 }
 
-/// F10's busy check reads the running turn of the model, not only its running
-/// total: a granted preload holds nothing (T1, F8), so `running_by` says 0 while
-/// a turn of the model runs on its engine, and ending that engine takes the
-/// replica out of `Resident` under a `Running` turn - the invariant
-/// `RunningTurnNotResident`. The answer is the same `Busy` a counted running turn
-/// gets, and the wait is the swap gate's and the idle sleep's (`runs_a_turn`).
+/// The unload gate reads the model's *running* turns, and since Q11(b) a
+/// preload turn is none: the grant answers `Preloaded` and the pass ends the
+/// turn on the spot, so a resident whose preload has just succeeded carries no
+/// turn and the unload goes through. This is the shape `/v1/unload` of a
+/// preloaded model has in production - the wedge the question found: the
+/// command could never unload while its preload stood `Running` forever.
 ///
-/// Python: `serve/router.py` L853 gates the unload on `self.running_by[primary]`
-/// alone, and there a granted preload does no engine work, so the unload is
-/// harmless; at Core level the running turn *is* the model's fifo
-/// (`Service._take_turn`, `serve/service.py` L710-716), which every ending waits
-/// on - the same reading S5, R2.4 step 2 and the idle sleep take.
+/// The busy arm of the gate itself - a *running* turn holds the unload - is
+/// `pr2_preload.rs`'s `a_request_on_the_preloaded_model_still_holds_the_unload_gate`
+/// and F10's counted-turn tests; the running turn that holds nothing waits at
+/// the swap gate and the idle sleep (S5, R2.4 step 2), and `may_end.rs` pins its
+/// reading.
 #[test]
-fn an_unload_under_a_running_preload_is_busy() {
+fn an_unload_after_a_preload_succeeds() {
     let mut driver = driver();
     let a = cold(&mut driver, "A");
     let first = load(&mut driver, a);
     released(&mut driver, first);
-    // A preload of the resident: granted at once (F8, T8), it runs on its engine
-    // and holds nothing, so no running total counts it (T1).
+    // A preload of the resident: the grant answers `Preloaded` and the turn
+    // ends with it (Q11(b)) - it stands `Running` nowhere.
     let turn = driver.core().next_turn();
     driver.step(Event::Preload(Preload { turn, model: a }));
     assert!(
-        running(&driver, turn),
-        "the resident's engine is up: the preload is granted"
-    );
-    assert_eq!(
-        driver.core().running_by.get(&a).copied().unwrap_or(0),
-        0,
-        "a preload turn holds nothing, so no running total counts it"
+        !running(&driver, turn),
+        "a granted preload turn ends at its grant and runs no longer"
     );
     let engine = engine(&driver, a);
 
@@ -903,34 +898,19 @@ fn an_unload_under_a_running_preload_is_busy() {
     }));
     assert_eq!(
         unload_result(&effects),
-        Some(OpResult::Busy),
-        "F10 answers busy while a turn of the model runs on it: {effects:?}"
+        Some(OpResult::Done),
+        "the finished preload holds nothing, so the unload is not busy: {effects:?}"
     );
-    assert!(ops(&effects).is_empty(), "no engine op goes out under the running turn");
-    assert!(driver.core().unloading.is_none(), "and nothing is claimed");
+    let ending = op_of(&effects, OpKind::Unload).expect("the resident's engine ends");
     assert!(
         matches!(
             driver.core().replicas.get(&engine).map(|entry| &entry.state),
-            Some(ReplicaState::Resident { .. })
+            Some(ReplicaState::Unloading { .. })
         ),
-        "the engine stays resident under its running turn"
+        "the accepted unload moves the engine out of `Resident`"
     );
     driver.assert_invariants();
 
-    // The preload's end runs the pass, and the unload then goes through.
-    released(&mut driver, turn);
-    let effects = driver.step(Event::Unload(Unload {
-        model: a,
-        replica: None,
-        idle_for: None,
-        started_at: None,
-    }));
-    assert_eq!(
-        unload_result(&effects),
-        Some(OpResult::Done),
-        "the unload goes through once the turn has left: {effects:?}"
-    );
-    let ending = op_of(&effects, OpKind::Unload).expect("the resident's engine ends");
     driver.complete_op(ending, Ok(OpResult::Done));
     assert!(!driver.core().residents.contains(&a), "and it is out");
     assert!(driver.core().unloading.is_none(), "the claim is cleared");

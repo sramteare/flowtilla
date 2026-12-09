@@ -310,7 +310,12 @@ pub struct Sampling {
 pub struct ReasoningSpec {
     /// The reasoning effort (`"low"`, `"medium"`, ...; the template's words).
     pub effort: Option<String>,
-    /// The thinking budget in tokens; `None` or 0 is no budget.
+    /// The thinking budget in tokens. `None` is no budget field in the request
+    /// and no server default; `Some(0)` is an explicit opt-out (the request
+    /// named a budget of 0 or less: `reasoning_budget` returns None then and
+    /// does not fall back to the default, S345-373, and `answer_budget` treats
+    /// explicit-and-None as the opt-out, S400-423); `Some(n)`, n >= 1, is a
+    /// real budget.
     pub budget_tokens: Option<u32>,
     /// The reply is one text, with no thinking split: an engine that splits
     /// thinking from the answer leaves a `raw` request whole, in

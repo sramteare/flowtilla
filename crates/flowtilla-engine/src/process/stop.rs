@@ -165,8 +165,11 @@ pub fn stop(child: &mut Supervised, bounds: &StopBounds) -> io::Result<StopOutco
     // The tree BEFORE the first signal (review B1): once the leader is reaped
     // its workers reparent and the ppid link is lost. Each member carries the
     // start time that proves its pid before a signal goes to it (review R3).
+    // The read seeds the snapshot; every liveness decision below reads the
+    // handle's CURRENT members, not this read's copy (review S1): the exit
+    // scan harvests and the polls' tree reads add to the snapshot INSIDE the
+    // `reap`/`wait_bounded` calls that follow.
     child.refresh_tree();
-    let members = child.members().to_vec();
     let mut leader = child.reap()?;
     let mut by_kill = false;
     // Review R7: a pid that refuses a signal is recorded, not fatal.
@@ -188,7 +191,7 @@ pub fn stop(child: &mut Supervised, bounds: &StopBounds) -> io::Result<StopOutco
     // (workers outliving their leader are orphans and hold VRAM). What can
     // still be waiting here is a worker that left the group, reached as a
     // verified snapshot member (review B1).
-    if !gone(leader.is_some(), &members) {
+    if !gone(child, leader.is_some()) {
         refused.extend(child.rung(Signal::TERM));
         let until = deadline(Instant::now(), bounds.term);
         if leader.is_none() {
@@ -200,14 +203,14 @@ pub fn stop(child: &mut Supervised, bounds: &StopBounds) -> io::Result<StopOutco
         // are gone with the leader's exit, and `vLLM`/`SGLang` normally end
         // their workers before the leader exits, so that KILL mostly finds
         // an empty group.
-        wait_gone(leader.is_some(), &members, until);
+        wait_gone(child, leader.is_some(), until);
     }
 
     // KILL to the group and to every member that left it: the last rung. The
     // group is signalled only while it is still the engine's, and every
     // member only while the start time recorded in the snapshot still matches
     // (review R3).
-    if !gone(leader.is_some(), &members) {
+    if !gone(child, leader.is_some()) {
         refused.extend(child.rung(Signal::KILL));
         if leader.is_none() {
             by_kill = true;
@@ -216,10 +219,10 @@ pub fn stop(child: &mut Supervised, bounds: &StopBounds) -> io::Result<StopOutco
         if leader.is_none() {
             leader = child.wait_bounded(bounds.kill)?;
         }
-        wait_gone(leader.is_some(), &members, until);
+        wait_gone(child, leader.is_some(), until);
     }
 
-    if !gone(leader.is_some(), &members) || !refused.is_empty() {
+    if !gone(child, leader.is_some()) || !refused.is_empty() {
         return Ok(StopOutcome::Stuck { pid: child.pid() });
     }
     // A leader that ended while the group was being waited for still
@@ -286,20 +289,31 @@ fn outcome(leader: Option<ExitStatus>, by_kill: bool) -> StopOutcome {
 /// would hold the ladder for its whole TERM and KILL bounds and answer
 /// `Stuck` for an engine that is gone.
 ///
+/// The members are read from the handle's live list on every check (review
+/// S1), never from one copy taken before the first signal: the leader's exit
+/// path - the scan that harvests the group's members into the snapshot
+/// (review E2-SNAP) - and the tree read inside the polls run within the
+/// ladder's own `reap` and `wait_bounded` calls, so the members they add are
+/// in the list only from then on. A copy taken once would never see them:
+/// `gone` would answer true for a reaped leader whose worker was added while
+/// it waited, no rung would run, and `stop` would answer `Exited` with the
+/// worker alive.
+///
 /// The group is not asked here. Its id is the leader's pid, and once the
 /// leader is reaped that number may belong to a stranger's group; the
-/// members the snapshot holds are the engine's, verified, and a worker forked
-/// after the last read cannot exist because the leader that would have forked
-/// it is gone.
-fn gone(reaped: bool, members: &[tree::Member]) -> bool {
-    reaped && !members.iter().any(tree::Member::still_there)
+/// members the snapshot holds are the engine's, verified.
+fn gone(child: &Supervised, reaped: bool) -> bool {
+    reaped && !child.members().iter().any(tree::Member::still_there)
 }
 
 /// Waits for [`gone`] up to `until`: the leader's death is not the engine's,
 /// so the snapshot's members get the rest of the rung's bound (review B1).
-fn wait_gone(reaped: bool, members: &[tree::Member], until: Instant) {
+/// The live list is re-read on every poll (review S1): a member added while
+/// the wait runs - the exit scan's harvest, a tree read of the leader's
+/// still-living descendants - is waited for too.
+fn wait_gone(child: &Supervised, reaped: bool, until: Instant) {
     loop {
-        if gone(reaped, members) {
+        if gone(child, reaped) {
             return;
         }
         let now = Instant::now();

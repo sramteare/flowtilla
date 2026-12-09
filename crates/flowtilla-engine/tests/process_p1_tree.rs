@@ -198,6 +198,7 @@ fn a_member_whose_start_time_no_longer_matches_is_never_signalled() {
         pid,
         starttime,
         pgid: group,
+        pidfd: None,
     };
     assert!(mine.still_there(), "the pid is the process the snapshot recorded");
     assert!(mine.still_in(group), "and it still carries its group");
@@ -207,6 +208,7 @@ fn a_member_whose_start_time_no_longer_matches_is_never_signalled() {
         pid,
         starttime: starttime + 1,
         pgid: group,
+        pidfd: None,
     };
     assert!(
         !stranger.still_there(),
@@ -223,6 +225,7 @@ fn a_member_whose_start_time_no_longer_matches_is_never_signalled() {
         pid,
         starttime,
         pgid: group + 1,
+        pidfd: None,
     };
     assert!(
         !elsewhere.still_in(group),
