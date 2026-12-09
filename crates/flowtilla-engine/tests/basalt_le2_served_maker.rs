@@ -71,10 +71,7 @@ fn spec(words: &[String]) -> LaunchSpec {
 /// One tokens-prompt request with the token cap named (`GenRequest.max_new`,
 /// `src/generate.rs` 345).
 fn request_cap(prompt: &str, max_new: u32) -> GenRequest {
-    GenRequest {
-        input: Prompt::Tokens(prompt.bytes().map(u32::from).collect()),
-        ..GenRequest::text(String::new(), max_new)
-    }
+    GenRequest::new(Prompt::Tokens(prompt.bytes().map(u32::from).collect()), max_new)
 }
 
 /// The drop guard that ends the child when an assertion below fails (`basalt_la4_solo.rs` 105-131).
@@ -141,10 +138,7 @@ async fn the_maker_sees_each_requests_own_request() {
     };
     // A request refused before its core (a message list: `spec_of` refuses it, session_map.rs ~79)
     // gets no sink: the maker must not run for it (review finding 3).
-    let refused = GenRequest {
-        input: Prompt::Messages(Vec::new()),
-        ..GenRequest::text(String::new(), 7)
-    };
+    let refused = GenRequest::new(Prompt::Messages(Vec::new()), 7);
     if let Ok(mut stream) = bounded!(served.generate(lease, refused)) {
         while let Some(event) = bounded!(stream.next()) {
             if matches!(event, GenEvent::Done { .. }) {

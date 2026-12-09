@@ -48,6 +48,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -65,6 +66,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -141,6 +143,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -169,6 +172,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -246,6 +250,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -274,6 +279,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -356,6 +362,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -384,6 +391,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -459,6 +467,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -476,6 +485,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -542,6 +552,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -559,6 +570,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -625,6 +637,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -642,6 +655,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -719,6 +733,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -747,6 +762,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -833,6 +849,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -861,6 +878,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -947,6 +965,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -975,6 +994,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -1061,6 +1081,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -1089,6 +1110,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -1175,6 +1197,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -1203,6 +1226,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -1280,6 +1304,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -1308,6 +1333,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -1385,6 +1411,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -1413,6 +1440,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -1479,6 +1507,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -1496,6 +1525,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -1572,6 +1602,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -1600,6 +1631,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -1677,6 +1709,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -1705,6 +1738,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -1782,6 +1816,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -1810,6 +1845,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -1887,6 +1923,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -1915,6 +1952,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -1996,6 +2034,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -2028,6 +2067,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -2129,6 +2169,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -2168,6 +2209,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -2253,6 +2295,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -2270,6 +2313,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -2335,6 +2379,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -2352,6 +2397,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -2421,6 +2467,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -2438,6 +2485,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -2506,6 +2554,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -2523,6 +2572,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -2592,6 +2642,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -2609,6 +2660,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -2835,6 +2887,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -2852,6 +2905,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -2926,6 +2980,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -2943,6 +2998,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -3013,6 +3069,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -3030,6 +3087,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -3099,6 +3157,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -3116,6 +3175,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -3190,6 +3250,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -3207,6 +3268,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -3282,6 +3344,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -3299,6 +3362,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -3435,6 +3499,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -3456,6 +3521,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -3534,6 +3600,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -3551,6 +3618,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -3624,6 +3692,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -3641,6 +3710,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -3714,6 +3784,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -3731,6 +3802,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -3808,6 +3880,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -3829,6 +3902,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -3904,6 +3978,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -3921,6 +3996,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -3992,6 +4068,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -4009,6 +4086,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -4101,6 +4179,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -4133,6 +4212,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -4375,6 +4455,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -4403,6 +4484,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -4569,6 +4651,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -4586,6 +4669,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -4740,6 +4824,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -4757,6 +4842,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -4831,6 +4917,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -4848,6 +4935,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -4921,6 +5009,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -4938,6 +5027,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -5065,6 +5155,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -5082,6 +5173,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -5185,6 +5277,7 @@
       ]
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -5219,6 +5312,7 @@
       ]
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -5343,6 +5437,7 @@
       ]
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -5375,6 +5470,7 @@
       ]
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -5496,6 +5592,7 @@
       ]
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -5528,6 +5625,7 @@
       ]
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -5655,6 +5753,7 @@
       ]
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -5692,6 +5791,7 @@
       ]
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -5817,6 +5917,7 @@
       ]
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -5849,6 +5950,7 @@
       ]
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -6108,6 +6210,7 @@
       ]
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -6140,6 +6243,7 @@
       ]
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -6279,6 +6383,7 @@
       ]
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -6321,6 +6426,7 @@
       ]
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -6469,6 +6575,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -6512,6 +6619,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -6655,6 +6763,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -6698,6 +6807,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -6846,6 +6956,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -6889,6 +7000,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -7031,6 +7143,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -7074,6 +7187,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -7325,6 +7439,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -7389,6 +7504,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -7510,6 +7626,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -7527,6 +7644,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -7623,6 +7741,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -7649,6 +7768,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -7752,6 +7872,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "",
@@ -7775,6 +7896,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "",
@@ -7870,6 +7992,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "",
@@ -7893,6 +8016,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "",
@@ -7989,6 +8113,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "",
@@ -8012,6 +8137,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "",
@@ -8108,6 +8234,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "",
@@ -8131,6 +8258,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "",
@@ -8208,6 +8336,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -8225,6 +8354,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -8291,6 +8421,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -8308,6 +8439,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -8855,6 +8987,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -8881,6 +9014,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -8991,6 +9125,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -9017,6 +9152,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -9101,6 +9237,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -9127,6 +9264,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -9212,6 +9350,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -9238,6 +9377,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -9352,6 +9492,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -9378,6 +9519,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -9490,6 +9632,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -9516,6 +9659,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -9629,6 +9773,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -9655,6 +9800,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -9773,6 +9919,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -9799,6 +9946,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -9886,6 +10034,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -9912,6 +10061,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -9997,6 +10147,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -10014,6 +10165,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -10118,6 +10270,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -10149,6 +10302,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -10237,6 +10391,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -10263,6 +10418,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -10342,6 +10498,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -10368,6 +10525,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -10447,6 +10605,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -10473,6 +10632,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -10552,6 +10712,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -10578,6 +10739,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -10690,6 +10852,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -10716,6 +10879,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -10801,6 +10965,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -10818,6 +10983,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -10883,6 +11049,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -10900,6 +11067,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -10966,6 +11134,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -10983,6 +11152,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -11049,6 +11219,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -11066,6 +11237,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -11132,6 +11304,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -11149,6 +11322,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -11215,6 +11389,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -11232,6 +11407,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -11298,6 +11474,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -11315,6 +11492,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -11381,6 +11559,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -11398,6 +11577,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -11464,6 +11644,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -11481,6 +11662,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -11547,6 +11729,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -11564,6 +11747,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -11630,6 +11814,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -11649,6 +11834,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "req": {
@@ -11715,6 +11901,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "on": {
@@ -11732,6 +11919,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -11800,6 +11988,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "on": {
@@ -11819,6 +12008,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -11888,6 +12078,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "on": {
@@ -11907,6 +12098,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -11975,6 +12167,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "on": {
@@ -11994,6 +12187,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -12062,6 +12256,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "on": {
@@ -12081,6 +12276,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -12149,6 +12345,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "on": {
@@ -12168,6 +12365,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -12234,6 +12432,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "on": {
@@ -12251,6 +12450,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -12317,6 +12517,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "on": {
@@ -12334,6 +12535,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -12400,6 +12602,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -12417,6 +12620,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -12483,6 +12687,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -12502,6 +12707,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "req": {
@@ -12571,6 +12777,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "on": {
@@ -12590,6 +12797,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -12658,6 +12866,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -12677,6 +12886,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "req": {
@@ -12745,6 +12955,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "on": {
@@ -12764,6 +12975,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -12832,6 +13044,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "on": {
@@ -12851,6 +13064,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -12919,6 +13133,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -12936,6 +13151,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -13004,6 +13220,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -13021,6 +13238,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -13144,6 +13362,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "on": {
@@ -13163,6 +13382,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -13234,6 +13454,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -13251,6 +13472,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -13315,6 +13537,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "on": {
@@ -13332,6 +13555,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -13396,6 +13620,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "on": {
@@ -13413,6 +13638,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -13479,6 +13705,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "on": {
@@ -13498,6 +13725,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -13566,6 +13794,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "on": {
@@ -13583,6 +13812,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -13664,6 +13894,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -13681,6 +13912,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -13756,6 +13988,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -13773,6 +14006,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -13843,6 +14077,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -13860,6 +14095,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -13933,6 +14169,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -13950,6 +14187,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -14020,6 +14258,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -14037,6 +14276,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -14111,6 +14351,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -14128,6 +14369,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -14209,6 +14451,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -14226,6 +14469,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -14297,6 +14541,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -14314,6 +14559,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -14425,6 +14671,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -14451,6 +14698,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -14544,6 +14792,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -14561,6 +14810,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -14626,6 +14876,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -14643,6 +14894,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -14711,6 +14963,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -14728,6 +14981,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -14800,6 +15054,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -14817,6 +15072,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -14883,6 +15139,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -14900,6 +15157,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -14966,6 +15224,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -14983,6 +15242,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -15052,6 +15312,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -15069,6 +15330,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -15141,6 +15403,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -15158,6 +15421,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -15229,6 +15493,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -15246,6 +15511,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -15312,6 +15578,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -15329,6 +15596,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -15401,6 +15669,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -15418,6 +15687,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -15484,6 +15754,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -15501,6 +15772,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -15567,6 +15839,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -15584,6 +15857,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -15652,6 +15926,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -15669,6 +15944,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -15740,6 +16016,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -15757,6 +16034,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -15830,6 +16108,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -15847,6 +16126,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -15918,6 +16198,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -15935,6 +16216,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -16001,6 +16283,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -16018,6 +16301,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -16084,6 +16368,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -16101,6 +16386,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -16167,6 +16453,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -16184,6 +16471,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -16250,6 +16538,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -16267,6 +16556,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -16333,6 +16623,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -16350,6 +16641,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -16417,6 +16709,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -16434,6 +16727,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -16500,6 +16794,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -16517,6 +16812,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -16583,6 +16879,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -16600,6 +16897,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -16661,6 +16959,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -16687,6 +16986,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -16773,6 +17073,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -16790,6 +17091,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -16861,6 +17163,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -16878,6 +17181,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -16949,6 +17253,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -16966,6 +17271,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -17034,6 +17340,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -17051,6 +17358,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -17116,6 +17424,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -17135,6 +17444,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "req": {
@@ -17203,6 +17513,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "on": {
@@ -17222,6 +17533,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -17290,6 +17602,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "on": {
@@ -17309,6 +17622,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -17695,6 +18009,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -17712,6 +18027,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -17828,6 +18144,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -17871,6 +18188,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -17973,6 +18291,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -17990,6 +18309,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -18127,6 +18447,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -18191,6 +18512,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -18383,6 +18705,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -18447,6 +18770,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -18628,6 +18952,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -18681,6 +19006,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -18868,6 +19194,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -18932,6 +19259,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -19124,6 +19452,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -19188,6 +19517,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -19320,6 +19650,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -19348,6 +19679,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -19466,6 +19798,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -19509,6 +19842,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -19697,6 +20031,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -19777,6 +20112,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -20024,6 +20360,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -20132,6 +20469,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -20400,6 +20738,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -20508,6 +20847,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -20743,6 +21083,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -20818,6 +21159,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",

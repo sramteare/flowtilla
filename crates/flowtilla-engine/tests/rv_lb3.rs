@@ -44,17 +44,13 @@ async fn bounded<T>(future: impl std::future::Future<Output = T>) -> T {
 }
 
 fn chat_req() -> GenRequest {
-    GenRequest {
-        input: Prompt::Messages(vec![ChatMessage {
-            role: Role::User,
-            content: vec![ContentPart::Text("hi".to_string())],
-            tool_calls: Vec::new(),
-            tool_call_id: None,
-            name: None,
-        }]),
-        max_new: 16,
-        ..GenRequest::text(String::new(), 0)
-    }
+    GenRequest::new(
+        Prompt::Messages(vec![ChatMessage::new(
+            Role::User,
+            vec![ContentPart::Text("hi".to_string())],
+        )]),
+        16,
+    )
 }
 
 async fn collect_until_terminal(stream: &mut flowtilla_engine::generate::GenStream) -> Vec<GenEvent> {

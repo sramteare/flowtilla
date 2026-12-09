@@ -816,6 +816,11 @@ owner = "LD1"
 why = "Anthropic request translation"
 
 [[own]]
+glob = "crates/flowtilla-api/tests/openai_gdesc*.rs"
+owner = "LC1"
+why = "the chat-route grammar tool description test for LC1's request mapper (integrator 2026-12-09)"
+
+[[own]]
 glob = "crates/flowtilla-api/tests/anthropic_ld1*.rs"
 owner = "LD1"
 why = "Anthropic request tests"

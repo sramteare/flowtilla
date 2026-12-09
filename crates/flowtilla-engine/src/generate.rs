@@ -149,6 +149,22 @@ pub struct ChatMessage {
     pub name: Option<String>,
 }
 
+impl ChatMessage {
+    /// A message with only its role and content: `role` and `content` have no
+    /// honest default (a message without both is nothing), and the tool words
+    /// start empty - no calls made, no call answered, no tool named.
+    #[must_use]
+    pub const fn new(role: Role, content: Vec<ContentPart>) -> Self {
+        Self {
+            role,
+            content,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            name: None,
+        }
+    }
+}
+
 /// One tool call: what a request's assistant made, whole.
 ///
 /// Python: a completed call (`serve/api/openai.py` L130-145: `id`,
@@ -193,6 +209,20 @@ pub struct ToolSpec {
     pub description: Option<String>,
     /// The parameters, as a JSON schema.
     pub parameters_json: String,
+}
+
+impl ToolSpec {
+    /// A tool with its name and parameter schema: the name is what the
+    /// grammar binds and the schema what the model must satisfy, so neither
+    /// has an honest default; the description is optional prose.
+    #[must_use]
+    pub const fn new(name: String, parameters_json: String) -> Self {
+        Self {
+            name,
+            description: None,
+            parameters_json,
+        }
+    }
 }
 
 /// Which tool a request's reply must make, if any.
@@ -389,12 +419,14 @@ pub struct GenRequest {
 }
 
 impl GenRequest {
-    /// A text request with every other field at its default: today's callers
-    /// build one call instead of a whole struct.
+    /// A request with the given prompt and cap, every other field at its
+    /// default. `input` has no honest default (an empty prompt is not a
+    /// request) and `max_new` has none either (0 means "the rest of the
+    /// context", which is a choice, not a default).
     #[must_use]
-    pub fn text(prompt: String, max_new: u32) -> Self {
+    pub fn new(input: Prompt, max_new: u32) -> Self {
         Self {
-            input: Prompt::Text(prompt),
+            input,
             max_new,
             sampling: Sampling::default(),
             stop: Vec::new(),
@@ -405,6 +437,13 @@ impl GenRequest {
             session: None,
             reasoning: ReasoningSpec::default(),
         }
+    }
+
+    /// A text request with every other field at its default: today's callers
+    /// build one call instead of a whole struct.
+    #[must_use]
+    pub fn text(prompt: String, max_new: u32) -> Self {
+        Self::new(Prompt::Text(prompt), max_new)
     }
 }
 
@@ -861,4 +900,74 @@ pub fn channel() -> (GenStream, Producer) {
         },
         Producer { tx, state },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `GenRequest::new` builds exactly what `GenRequest::text` builds today,
+    /// field by field.
+    #[test]
+    fn gen_request_new_equals_the_text_literal() {
+        let built = GenRequest::new(Prompt::Text("p".into()), 7);
+        let literal = GenRequest {
+            input: Prompt::Text("p".into()),
+            max_new: 7,
+            sampling: Sampling::default(),
+            stop: Vec::new(),
+            logprobs: None,
+            tools: Vec::new(),
+            tool_choice: ToolChoice::Auto,
+            grammar: None,
+            session: None,
+            reasoning: ReasoningSpec::default(),
+        };
+        assert_eq!(built, literal);
+        assert_eq!(built, GenRequest::text("p".into(), 7));
+        assert_eq!(built.input, Prompt::Text("p".into()));
+        assert_eq!(built.max_new, 7);
+        assert_eq!(built.sampling, Sampling::default());
+        assert_eq!(built.stop, Vec::<String>::new());
+        assert_eq!(built.logprobs, None);
+        assert_eq!(built.tools, Vec::<ToolSpec>::new());
+        assert_eq!(built.tool_choice, ToolChoice::Auto);
+        assert_eq!(built.grammar, None);
+        assert_eq!(built.session, None);
+        assert_eq!(built.reasoning, ReasoningSpec::default());
+    }
+
+    /// `ChatMessage::new` builds a message whose tool words are all empty.
+    #[test]
+    fn chat_message_new_equals_the_full_literal() {
+        let built = ChatMessage::new(Role::User, vec![ContentPart::Text("hi".into())]);
+        let literal = ChatMessage {
+            role: Role::User,
+            content: vec![ContentPart::Text("hi".into())],
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            name: None,
+        };
+        assert_eq!(built, literal);
+        assert_eq!(built.role, Role::User);
+        assert_eq!(built.content, vec![ContentPart::Text("hi".into())]);
+        assert_eq!(built.tool_calls, Vec::<ToolCall>::new());
+        assert_eq!(built.tool_call_id, None);
+        assert_eq!(built.name, None);
+    }
+
+    /// `ToolSpec::new` builds a tool with no description.
+    #[test]
+    fn tool_spec_new_equals_the_full_literal() {
+        let built = ToolSpec::new("f".into(), "{}".into());
+        let literal = ToolSpec {
+            name: "f".into(),
+            description: None,
+            parameters_json: "{}".into(),
+        };
+        assert_eq!(built, literal);
+        assert_eq!(built.name, "f");
+        assert_eq!(built.description, None);
+        assert_eq!(built.parameters_json, "{}");
+    }
 }

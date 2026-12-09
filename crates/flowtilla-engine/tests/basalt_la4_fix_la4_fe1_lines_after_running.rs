@@ -174,10 +174,7 @@ async fn lines_arrive_only_after_running_is_published() {
             replica: REPLICA,
             generation: 1,
         },
-        GenRequest {
-            input: Prompt::Tokens(vec![65, 66, 67]),
-            ..GenRequest::text(String::new(), 3)
-        }
+        GenRequest::new(Prompt::Tokens(vec![65, 66, 67]), 3)
     ))
     .expect("a lease of the running generation is taken");
     let mut saw_delta = false;

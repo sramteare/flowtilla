@@ -92,10 +92,7 @@ fn sinks() -> SinkMaker {
 
 /// One [`IDS`]-prompt request with a named token cap and default sampling.
 fn request(max_new: u32) -> GenRequest {
-    GenRequest {
-        input: Prompt::Tokens(IDS.to_vec()),
-        ..GenRequest::text(String::new(), max_new)
-    }
+    GenRequest::new(Prompt::Tokens(IDS.to_vec()), max_new)
 }
 
 /// The `batch_sampling` request: the same values Python's scenario passes as its

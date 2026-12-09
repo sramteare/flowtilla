@@ -538,8 +538,7 @@ fn a_tool_block_opens_with_what_the_call_carries() {
         reason: FinishReason::Stop,
         usage: Usage {
             prompt_tokens: 1,
-            completion_tokens: 0,
-            cached_tokens: 0,
+            ..Usage::default()
         },
         timings: None,
         stop_sequence: None,
@@ -637,7 +636,7 @@ fn the_timings_fragment_is_the_engine_s_two_figures() {
         usage: Usage {
             prompt_tokens: 1,
             completion_tokens: 2,
-            cached_tokens: 0,
+            ..Usage::default()
         },
         timings: Some(Timings {
             prompt_ms: 12.5,

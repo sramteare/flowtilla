@@ -87,10 +87,7 @@ fn sinks() -> SinkMaker {
 
 /// One tokens-prompt request; the stub never needs more ids than the prompt letters.
 fn request(prompt: &str, max_new: u32) -> GenRequest {
-    GenRequest {
-        input: Prompt::Tokens(prompt.bytes().map(u32::from).collect()),
-        ..GenRequest::text(String::new(), max_new)
-    }
+    GenRequest::new(Prompt::Tokens(prompt.bytes().map(u32::from).collect()), max_new)
 }
 
 /// The drop guard that ends the child when an assertion below fails.

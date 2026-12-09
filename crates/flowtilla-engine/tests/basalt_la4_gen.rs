@@ -100,10 +100,7 @@ fn sinks() -> SinkMaker {
 /// One request: its prompt as the fake tokenizes it (one id per byte, `fake_batch.py:36-47`) and
 /// a cap far above the ten tokens the fake has to say.
 fn request(prompt: &str) -> GenRequest {
-    GenRequest {
-        input: Prompt::Tokens(prompt.bytes().map(u32::from).collect()),
-        ..GenRequest::text(String::new(), 32)
-    }
+    GenRequest::new(Prompt::Tokens(prompt.bytes().map(u32::from).collect()), 32)
 }
 
 /// The spawn report as a channel the test reads once `start` returns.
@@ -256,7 +253,7 @@ async fn one_request_answers_what_the_fake_replies() {
         Usage {
             prompt_tokens: 2,
             completion_tokens: 10,
-            cached_tokens: 0,
+            ..Usage::default()
         },
         "DONE 10 2 5.0 200.0 stop 0 0 0"
     );

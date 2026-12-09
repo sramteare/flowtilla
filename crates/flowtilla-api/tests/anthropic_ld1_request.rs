@@ -239,8 +239,12 @@ fn defaults_of(case: &Value) -> ChatDefaults {
 
 /// The reasoning the corpus's kwargs and budget name, mapped the way
 /// `openai::request::reasoning_of` maps `enable_thinking: false` and
-/// `reasoning_effort`: an off leaves the effort unset (P0a's [`ReasoningSpec`] has
-/// no field of its own for the switch), and a level is the level.
+/// `reasoning_effort`: an off leaves the effort unset, and a level is the level.
+/// `thinking` is the corpus's own record - Python's `Service.thinking_on`
+/// (basalt @ 0db0a4faa `serve/service.py` 1383-1389) applied to the kwargs
+/// `anthropic_to_messages` built, `kwargs.get("enable_thinking", True) is not
+/// False`; the dialect's `none_effort` exception is out of scope, the corpus
+/// assumes a template without its own none level.
 fn expected_reasoning(case: &Value, variant: &str, defaults: &ChatDefaults) -> ReasoningSpec {
     let kwargs = &case[variant]["kwargs"];
     let off = kwargs.get("enable_thinking").and_then(Value::as_bool) == Some(false);
@@ -258,7 +262,12 @@ fn expected_reasoning(case: &Value, variant: &str, defaults: &ChatDefaults) -> R
             .as_u64()
             .and_then(|tokens| u32::try_from(tokens).ok())
             .or_else(|| explicit_opt_out(&case["req"])),
-        thinking: true,
+        thinking: case[variant]["thinking"].as_bool().unwrap_or_else(|| {
+            panic!(
+                "{}: the corpus must record a thinking for a translated request",
+                case["name"]
+            )
+        }),
         raw: false,
     }
 }
@@ -319,14 +328,13 @@ fn rust_differs(case: &Value) -> Option<String> {
     case.get("rust_differs").and_then(Value::as_str).map(String::from)
 }
 
-/// The reasoning the count route carries: the kwargs' level and no budget at all,
-/// because `_count_tokens` (basalt @ 0db0a4faa `serve/handler.py` 1584-1589) never calls
+/// The reasoning the count route carries: the kwargs' level, the ask's thinking
+/// switch and no budget at all, because `_count_tokens`
+/// (basalt @ 0db0a4faa `serve/handler.py` 1584-1589) never calls
 /// `reasoning_budget` - neither the request's budget nor the server default is read.
 fn expected_count_reasoning(case: &Value, variant: &str, defaults: &ChatDefaults) -> ReasoningSpec {
     ReasoningSpec {
         budget_tokens: None,
-        thinking: true,
-        raw: false,
         ..expected_reasoning(case, variant, defaults)
     }
 }
@@ -1639,10 +1647,14 @@ fn test_anthropic_thinks_only_when_asked() {
     );
     // `think_unasked` false: the same request asks for no thinking.
     assert_eq!(unasked_off(json!({"messages": messages})).reasoning.effort, None);
-    // "thinking": {"type": "disabled"} turns it off.
+    // "thinking": {"type": "disabled"} turns it off: the ask is `enable_thinking:
+    // false`, so the spec's switch is false (Python's `thinking_on`).
     assert_eq!(
         translates(json!({"messages": messages, "thinking": {"type": "disabled"}})).reasoning,
-        ReasoningSpec::default()
+        ReasoningSpec {
+            thinking: false,
+            ..ReasoningSpec::default()
+        }
     );
     // An effort asks for a level, and never for the switch.
     for (effort, level) in [
@@ -1655,11 +1667,15 @@ fn test_anthropic_thinks_only_when_asked() {
         let request = translates(json!({"messages": messages, "output_config": {"effort": effort}}));
         assert_eq!(request.reasoning.effort.as_deref(), Some(level), "effort {effort}");
     }
-    // An effort of "none" is the switch off, which P0a's `ReasoningSpec` carries as no
-    // effort at all - the value LC1's `reasoning_of` answers for `enable_thinking: false`.
+    // An effort of "none" is the switch off: no effort at all, and the spec's
+    // thinking false - the value LC1's `reasoning_of` answers for
+    // `enable_thinking: false`.
     assert_eq!(
         translates(json!({"messages": messages, "output_config": {"effort": "none"}})).reasoning,
-        ReasoningSpec::default()
+        ReasoningSpec {
+            thinking: false,
+            ..ReasoningSpec::default()
+        }
     );
     // A budget asks for a level and is the budget.
     assert_eq!(
@@ -1676,6 +1692,7 @@ fn test_anthropic_thinks_only_when_asked() {
         let request = unasked_off(json!({"messages": messages, key: 30}));
         assert_eq!(request.reasoning.effort, None, "{key} asks for thinking");
         assert_eq!(request.reasoning.budget_tokens, Some(30), "{key}");
+        assert!(request.reasoning.thinking, "{key} asks for thinking");
     }
     // An unknown effort is the 400, in `effort_kwargs`' own words - and it is raised
     // inside `anthropic_to_messages`, ahead of every later check.
@@ -2114,11 +2131,18 @@ fn count_tokens_reads_the_same_prompt_as_the_request() {
         count_refuses(json!({"messages": [{"role": "user", "content": "u"}], "stop_sequences": [1]})),
         "stop_sequences must be a list of strings"
     );
-    // `think_unasked` false reaches the count too.
+    // `think_unasked` false reaches the count too: the unasked request is the
+    // opt-in off there as well, so the count carries the switch off.
     let fields = obj(json!({"messages": [{"role": "user", "content": "u"}]}));
     let (_, _, reasoning) = count_tokens_request(&fields, &ChatDefaults::default(), false)
         .unwrap_or_else(|error| panic!("the count must translate: {error}"));
-    assert_eq!(reasoning, ReasoningSpec::default());
+    assert_eq!(
+        reasoning,
+        ReasoningSpec {
+            thinking: false,
+            ..ReasoningSpec::default()
+        }
+    );
 }
 
 /// `_count_tokens` (basalt @ 0db0a4faa `serve/handler.py` 1584-1589) renders the prompt
