@@ -218,3 +218,18 @@ basalt @ 0db0a4faa. Each is a change to `flowtilla-engine`'s `generate.rs` types
   `message_start` carries `usage.input_tokens` and the Python delays it until the prompt is counted
   (serve/api/anthropic.py 22-26). Until then lane D counts with the model's `ModelText` port where there is one, and
   sends 0 at the start (the real count in `message_delta`) where there is none.
+- IR-5: a per-call "closed" mark on `Delta` (Python's `tool_call` event). Filed with its details in lane D's LD4
+  section; listed here so the engine-interface list is whole.
+- IR-6: an explicit reasoning "off" in `ReasoningSpec` (generate.rs: today `effort: Option<String>`, where `None`
+  means the template default). Python turns thinking off for `enable_thinking: false`, `reasoning.enabled: false`
+  and `chat_template_kwargs` `enable_thinking`/`thinking` false
+  (serve/frontend.py 730-742), and for grammar or structured completions (`dict(spec, think=False)`, serve/handler.py 1408, 1497). Without it a
+  thinking model still thinks on every route that asks for off (same item as F5b/LA7). Wanted before real engines
+  serve (LC5).
+- IR-7: the engine's timings dict passed through as reported. `Timings` holds `{prompt_ms, generate_ms}` (LC1's
+  shape); Python copies the engine's `timings` object as it comes (llama.cpp's field, serve/api/anthropic.py 104-105,
+  161-162), and a whole float prints `12.0` there, `12` here. Clients that show speed read this field.
+- IR-8: a text prompt that carries a tail (or cut points). `Prompt::Text(String)` is one string, so completions'
+  `suffix` is tokenized together with the prompt; Python encodes the two apart (`encode(prompt) + encode(suffix)`,
+  serve/prompt.py 32-52, `PromptText(tail=..., cuts=...)`; serve/handler.py 1421), and the tokens at the seam can differ (LC2 F3). Needs a
+  tail or cut field on the API-level text prompt plus the adapter glue.
