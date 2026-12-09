@@ -151,3 +151,18 @@ basalt @ 0db0a4faa. Each is a change to `flowtilla-engine`'s `generate.rs` types
   `message_start` carries `usage.input_tokens` and the Python delays it until the prompt is counted
   (serve/api/anthropic.py 22-26). Until then lane D counts with the model's `ModelText` port where there is one, and
   sends 0 at the start (the real count in `message_delta`) where there is none.
+
+## Lane D: IR-5 and LD4 (Responses assembler) LOW review items (2026-12-09)
+
+- IR-5 (engine interface, for its owner): a per-call "closed" mark on `Delta` (Python's `tool_call` event, basalt @
+  0db0a4faa serve/api/responses.py 577-584, serve/api/anthropic.py 96-98). Until then LD4 treats the last call under
+  Length/Stop as cut (Python can mark a whole last call completed), and LD2's `stop_reason` rests on
+  `FinishReason::ToolCalls`.
+- Floats in echoed request fields and re-dumped custom input render as serde_json writes them (`1e30`, not `1e+30`).
+- `echoed()` treats `0.0` as present; Python's `0.0 or []` falls back.
+- A reported `prompt_tokens` of 0 is read as missing (Python falls back only when the key is absent,
+  serve/api/responses.py 617).
+- Fragments are keyed by the open call's index: an out-of-order fragment opens a new empty call where Python drops
+  it (responses.py 566-567).
+- `FinishReason::Cancel` emits no events and `Error` ends in `response.completed`; the route (LD6) sends `failed()` on
+  its error path, as Python's handler does.
