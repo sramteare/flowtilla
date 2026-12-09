@@ -16,19 +16,35 @@
 //! | `reasoning` text | a `thinking` block, opened when the kind switches, and a `thinking_delta` |
 //! | `content` text | a `text` block, opened when the kind switches, and a `text_delta` |
 //! | an empty text | nothing at all (`serve/api/anthropic.py` 67-68) |
-//! | a `ToolCallDelta` whose index is new | a `tool_start`: a `tool_use` block opened with its id and name |
+//! | a `ToolCallDelta` naming a call other than the one open at its index | a `tool_start`: a `tool_use` block opened with its id and name |
 //! | its `arguments`, when not empty | a `tool_args` piece: an `input_json_delta` |
-//! | a later `ToolCallDelta` of the same index | a `tool_args` piece |
+//! | a later fragment of the same call, by its id or by carrying none | a `tool_args` piece |
 //!
 //! Within one `Delta` the order is the reasoning, then the content, then the
 //! tool calls in index order - the order the engine decoded them in. A
 //! `tool_use` always gets a block of its own, so a second call closes the first
 //! (`serve/api/anthropic.py` 72: `if open_kind != want or want == "tool_use"`).
+//! The call is the id, not the index: the engine defaults a chunk's missing
+//! index to 0 and may repeat the id on every chunk, so two calls can arrive at one
+//! index and only their ids tell them apart - which is what basalt keys on too
+//! (`serve/api/anthropic.py` 66-67 and 72). A fragment with an id continues the
+//! call of that id wherever its index says; one with no id continues the last call
+//! opened at its index.
+//!
+//! A piece feeds the block of the call it continues, and only while that block is
+//! the one open: a fragment continuing a call whose block has since been closed
+//! has its piece dropped, so one call's arguments never land in another's block.
+//! Basalt cannot produce that - its `tool_args` always feed the block open
+//! (`serve/api/anthropic.py` 60-62) - but the engine's chunks can.
 //!
 //! Basalt's `used_tool` flag has no counterpart here: it feeds only the stop
-//! word, and [`stop_reason`] reads that from the engine's [`FinishReason`]
-//! instead, which reports [`FinishReason::ToolCalls`] only when every call
-//! closed (basalt's `streamed <= finished`, `serve/api/anthropic.py` 97).
+//! word, and [`stop_reason`] reads that from the engine's [`FinishReason`] and
+//! from [`End::calls`] - the calls the reply opened and the arguments each
+//! gathered - which stands for basalt's `streamed <= finished`
+//! (`serve/api/anthropic.py` 97) until IR-5 gives the engine a per-call mark.
+//!
+//! The one frame that is not part of a reply: [`error_frame`], for a failure
+//! after the stream's headers went out (`serve/handler.py` 418-429).
 //!
 //! Basalt's logprobs - its `want_lp` paths, the entries each delta carries and
 //! what is left for `message_delta` - have no place here: the Messages API has
@@ -36,7 +52,11 @@
 //!
 //! logprobs: followup (lane D)
 
+use std::borrow::Cow;
+use std::fmt::Write;
+
 use flowtilla_engine::generate::{Delta, FinishReason, Timings, Usage};
+use serde_json::{Map, Value};
 
 use crate::errors::py_string;
 
@@ -64,6 +84,11 @@ pub struct End<'a> {
     pub timings: Option<Timings>,
     /// The stop string the engine hit, or None.
     pub stop_sequence: Option<&'a str>,
+    /// The argument text of every tool call the reply opened, its pieces joined -
+    /// [`EventWriter::calls`]'s. `tool_use` reads them to tell a call that closed
+    /// from one the output ended inside; IR-5 gives the engine a per-call mark and
+    /// this goes then.
+    pub calls: &'a [&'a str],
 }
 
 /// The kind of the block open: the three the Messages API streams.
@@ -77,6 +102,16 @@ enum Kind {
     ToolUse,
 }
 
+/// One tool call the writer has opened: the index its fragments carry, the id of
+/// the call when the engine gave one, the content block it opened, and the
+/// argument text its blocks gathered.
+struct OpenCall {
+    index: u32,
+    id: Option<String>,
+    block: i64,
+    arguments: String,
+}
+
 /// The frames that hold no decoded text: the two blocks that hold none, empty
 /// as the stream opens them, and the last frame of a reply.
 const THINKING_BLOCK: &str = "{\"type\": \"thinking\", \"thinking\": \"\", \"signature\": \"\"}";
@@ -85,7 +120,7 @@ const MESSAGE_STOP: &str = "{\"type\": \"message_stop\"}";
 
 /// The writer of one reply's frames: the message's id and model, the prompt's
 /// token count when the server knew it before the reply, the index of the block
-/// open, its kind, and the tool-call indices already opened.
+/// open, its kind, and the tool calls already opened.
 pub struct EventWriter {
     id: String,
     model: String,
@@ -94,11 +129,13 @@ pub struct EventWriter {
     /// 26: `index, open_kind, used_tool = -1, None, False`).
     index: i64,
     open: Option<Kind>,
-    /// The tool-call indices whose block was opened: a `ToolCallDelta` of an
-    /// index already here is a piece of that call, not a new call. Basalt keeps
-    /// the same set by call id (`streamed`, `serve/api/anthropic.py` 44); the
-    /// engine's index is the call here.
-    streamed: Vec<u32>,
+    /// The calls whose block was opened, in the order they were. Basalt keeps
+    /// the same set by call id (`streamed`, `serve/api/anthropic.py` 44), and so
+    /// does this: the engine numbers a call's fragments with an index it defaults
+    /// to 0 when a chunk carries none
+    /// (`crates/flowtilla-engine/src/openai_child/stream.rs` `as_u32`), so two
+    /// calls can share one index and only their ids tell them apart.
+    streamed: Vec<OpenCall>,
 }
 
 impl EventWriter {
@@ -168,23 +205,59 @@ impl EventWriter {
             });
         }
         for tool in &delta.tool_calls {
-            if !self.streamed.contains(&tool.index) {
-                self.streamed.push(tool.index);
+            // A fragment with an id continues the call of that id, wherever its
+            // index says; one with no id continues the last call opened at its
+            // index. Neither found, the fragment opens a call of its own.
+            let found = match &tool.id {
+                Some(id) => self.streamed.iter().position(|call| call.id.as_ref() == Some(id)),
+                None => self.streamed.iter().rposition(|call| call.index == tool.index),
+            };
+            let at = if let Some(at) = found {
+                at
+            } else {
                 self.open_block(
                     &mut out,
                     Kind::ToolUse,
                     tool.id.as_deref().unwrap_or_default(),
                     tool.name.as_deref().unwrap_or_default(),
                 );
-            }
-            if !tool.arguments.is_empty() {
-                out.push(Frame {
-                    event: "content_block_delta",
-                    data: piece(self.index, &tool.arguments),
+                self.streamed.push(OpenCall {
+                    index: tool.index,
+                    id: tool.id.clone(),
+                    block: self.index,
+                    arguments: String::new(),
                 });
+                self.streamed.len() - 1
+            };
+            if tool.arguments.is_empty() {
+                continue;
             }
+            // A piece feeds the block its own call opened, and only while that
+            // block is still the one open: a fragment continuing a call whose
+            // block has since been closed would put one call's arguments into
+            // another's, so the piece is dropped. Basalt cannot produce that -
+            // its `tool_args` always feed the block open - but the engine's
+            // chunks can.
+            if self.streamed[at].block != self.index {
+                continue;
+            }
+            self.streamed[at].arguments.push_str(&tool.arguments);
+            out.push(Frame {
+                event: "content_block_delta",
+                data: piece(self.index, &tool.arguments),
+            });
         }
         out
+    }
+
+    /// The argument text of every call the reply opened, its pieces joined, in the
+    /// order they were opened - what [`End::calls`] reads, and what [`stop_reason`]
+    /// tells a call that closed from one the output ended inside. Owned, so a
+    /// caller can hand it to an `End` while the writer stays mutable for
+    /// [`EventWriter::finish`].
+    #[must_use]
+    pub fn calls(&self) -> Vec<String> {
+        self.streamed.iter().map(|call| call.arguments.clone()).collect()
     }
 
     /// The end of the reply: the block open closed, then `message_delta` with
@@ -243,21 +316,58 @@ impl EventWriter {
 /// word mapped, and `end_turn` for anything else (a cancel, an error, a
 /// disconnect).
 ///
-/// `tool_use` rests on the engine's contract for [`FinishReason::ToolCalls`]:
-/// the engine session reports it only after its dialect's parser closed the
-/// last call (`crates/flowtilla-engine/src/generate.rs` 393-400). That stands
-/// for basalt's `used_tool and streamed <= finished and x["finish"] == "stop"`
-/// (basalt @ 0db0a4faa `serve/api/anthropic.py` 96-98): the engine says the
-/// calls are all closed, so the word here need not watch them again.
+/// `tool_use` is basalt's `used_tool and streamed <= finished and
+/// x["finish"] == "stop"` (basalt @ 0db0a4faa `serve/api/anthropic.py` 96-98):
+/// a call was opened, and every one of them closed. The engine's [`Delta`]
+/// carries no per-call mark until IR-5, so [`End::calls`] stands in for it - the
+/// joined argument text of every call the reply opened, tested the way `collect`
+/// keeps a block: text that is not one JSON value is a call the output ended
+/// inside. [`FinishReason::ToolCalls`] - which the engine session reports only
+/// after its dialect's parser closed the last call
+/// (`crates/flowtilla-engine/src/generate.rs` 393-400) - and [`FinishReason::Stop`]
+/// both answer it; an end on any other word does not.
 #[must_use]
 pub fn stop_reason(end: &End<'_>) -> &'static str {
     if end.stop_sequence.is_some() {
         return "stop_sequence";
     }
+    let whole = !end.calls.is_empty()
+        && end
+            .calls
+            .iter()
+            .all(|arguments| serde_json::from_str::<Value>(arguments).is_ok());
+    if whole && matches!(end.reason, FinishReason::Stop | FinishReason::ToolCalls) {
+        return "tool_use";
+    }
     match end.reason {
-        FinishReason::ToolCalls => "tool_use",
         FinishReason::Length => "max_tokens",
-        FinishReason::Stop | FinishReason::Cancel | FinishReason::Error => "end_turn",
+        FinishReason::Stop | FinishReason::Cancel | FinishReason::Error | FinishReason::ToolCalls => "end_turn",
+    }
+}
+
+/// The frame for a failure after the stream's headers went out
+/// (`serve/handler.py` 418-429 `_stream_error`, called at 438), in the shape of
+/// its `/v1/messages` arm: `event: error` with `body`'s error, or
+/// `{"message": ...}` with the body's own text when that error is not an object.
+/// `body` is what the server would have answered with - the `{"error": ...}` of
+/// `errors::err_body` and `errors::msg_body`. The route frames it as it frames
+/// every frame - `event: <name>`, `data: <text>`, a blank line - and the data is
+/// `json.dumps(..., ensure_ascii=False)`'s text, the non-ASCII standing as it is.
+#[must_use]
+pub fn error_frame(body: &Value) -> Frame {
+    let error = match body.get("error") {
+        Some(error) if error.is_object() => Cow::Borrowed(error),
+        // `{"message": str(obj)}` (`serve/handler.py` 421): the body as Python's
+        // `str()` writes it.
+        _ => {
+            let mut message = Map::new();
+            message.insert("message".to_owned(), Value::String(py_str(body)));
+            Cow::Owned(Value::Object(message))
+        }
+    };
+    Frame {
+        event: "error",
+        data: format!("{{\"type\": \"error\", \"error\": {}}}", py_value(&error)),
     }
 }
 
@@ -319,4 +429,81 @@ fn message_delta(end: &End<'_>) -> String {
     }
     data.push('}');
     data
+}
+
+/// One parsed value as Python's `json.dumps(..., ensure_ascii=False)` writes it:
+/// the keys of an object in the order the text had them (`preserve_order` is on
+/// in this workspace), one space after every `:` and `,`. [`error_frame`] writes
+/// its error with it, and `collect` the input of a call.
+pub(crate) fn py_value(value: &Value) -> String {
+    match value {
+        Value::Object(fields) => {
+            let parts: Vec<String> = fields
+                .iter()
+                .map(|(key, item)| format!("{}: {}", py_string(key), py_value(item)))
+                .collect();
+            format!("{{{}}}", parts.join(", "))
+        }
+        Value::Array(items) => {
+            let parts: Vec<String> = items.iter().map(py_value).collect();
+            format!("[{}]", parts.join(", "))
+        }
+        Value::String(text) => py_string(text),
+        scalars @ (Value::Null | Value::Bool(_) | Value::Number(_)) => scalars.to_string(),
+    }
+}
+
+/// A value as Python's `str()` writes it: an object's keys in their order with
+/// single-quoted strings, `None`, `True`, `False`, and a number as it stands.
+/// `_stream_error` writes `str(obj)` into the message when the error it was given
+/// is not an object (`serve/handler.py` 421), and `obj` is the body - an object.
+fn py_str(value: &Value) -> String {
+    match value {
+        Value::Null => "None".to_owned(),
+        Value::Bool(true) => "True".to_owned(),
+        Value::Bool(false) => "False".to_owned(),
+        Value::Number(n) => n.to_string(),
+        Value::String(text) => py_quote(text),
+        Value::Array(items) => {
+            let parts: Vec<String> = items.iter().map(py_str).collect();
+            format!("[{}]", parts.join(", "))
+        }
+        Value::Object(fields) => {
+            let parts: Vec<String> = fields
+                .iter()
+                .map(|(key, item)| format!("{}: {}", py_quote(key), py_str(item)))
+                .collect();
+            format!("{{{}}}", parts.join(", "))
+        }
+    }
+}
+
+/// One string as Python's `str()` quotes it: single quotes, or double when the
+/// text holds a single quote and no double, and the escapes Python uses.
+fn py_quote(text: &str) -> String {
+    let quote = if text.contains('\'') && !text.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push(quote);
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c == quote => {
+                out.push('\\');
+                out.push(c);
+            }
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\x{:02x}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push(quote);
+    out
 }

@@ -254,7 +254,8 @@
       "id": "call_a",
       "name": "get_weather",
       "arguments": {}
-     }
+     },
+     "index": null
     },
     {
      "kind": "tool_args",
@@ -276,7 +277,8 @@
        "city": "Paris"
       }
      },
-     "arguments_json": "{\"city\": \"Paris\"}"
+     "index": null,
+     "arguments_json": "{\"city\":\"Paris\"}"
     }
    ],
    "done": {
@@ -285,7 +287,7 @@
     "reused": 0,
     "timings": null
    },
-   "rust_reason": "ToolCalls",
+   "rust_reason": "Stop",
    "frames": [
     [
      "message_start",
@@ -341,7 +343,8 @@
       "id": "call_a",
       "name": "get_weather",
       "arguments": {}
-     }
+     },
+     "index": null
     },
     {
      "kind": "tool_args",
@@ -358,7 +361,8 @@
        "city": "Paris"
       }
      },
-     "arguments_json": "{\"city\": \"Paris\"}"
+     "index": null,
+     "arguments_json": "{\"city\":\"Paris\"}"
     },
     {
      "kind": "tool_start",
@@ -367,7 +371,8 @@
       "id": "call_b",
       "name": "get_time",
       "arguments": {}
-     }
+     },
+     "index": null
     },
     {
      "kind": "tool_args",
@@ -384,7 +389,8 @@
        "zone": "CET"
       }
      },
-     "arguments_json": "{\"zone\": \"CET\"}"
+     "index": null,
+     "arguments_json": "{\"zone\":\"CET\"}"
     }
    ],
    "done": {
@@ -393,7 +399,7 @@
     "reused": 0,
     "timings": null
    },
-   "rust_reason": "ToolCalls",
+   "rust_reason": "Stop",
    "frames": [
     [
      "message_start",
@@ -457,7 +463,8 @@
       "id": "call_a",
       "name": "get_weather",
       "arguments": {}
-     }
+     },
+     "index": null
     },
     {
      "kind": "tool_args",
@@ -526,7 +533,8 @@
        "zone": "CET"
       }
      },
-     "arguments_json": "{\"zone\": \"CET\"}"
+     "index": null,
+     "arguments_json": "{\"zone\":\"CET\"}"
     }
    ],
    "done": {
@@ -535,7 +543,7 @@
     "reused": 0,
     "timings": null
    },
-   "rust_reason": "ToolCalls",
+   "rust_reason": "Stop",
    "frames": [
     [
      "message_start",
@@ -562,7 +570,8 @@
      "{\"type\": \"message_stop\"}"
     ]
    ],
-   "collected": "{\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [{\"type\": \"tool_use\", \"id\": \"call_b\", \"name\": \"get_time\", \"input\": {\"zone\": \"CET\"}}], \"stop_reason\": \"tool_use\", \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 6, \"cache_read_input_tokens\": 0}}"
+   "collected": "{\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [{\"type\": \"tool_use\", \"id\": \"call_b\", \"name\": \"get_time\", \"input\": {\"zone\": \"CET\"}}], \"stop_reason\": \"tool_use\", \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 6, \"cache_read_input_tokens\": 0}}",
+   "rust_differs": "whole-call partial_json is the engine's raw text (Python re-dumps it)"
   },
   {
    "name": "tool-open",
@@ -587,7 +596,8 @@
       "id": "call_d",
       "name": "get_weather",
       "arguments": {}
-     }
+     },
+     "index": null
     }
    ],
    "done": {
@@ -644,7 +654,8 @@
       "id": "call_e",
       "name": "get_weather",
       "arguments": {}
-     }
+     },
+     "index": null
     },
     {
      "kind": "tool_args",
@@ -668,7 +679,8 @@
        "city": "Paris"
       }
      },
-     "arguments_json": "{\"zone\": \"CET\", \"alpha\": 1, \"city\": \"Paris\"}"
+     "index": null,
+     "arguments_json": "{\"zone\":\"CET\",\"alpha\":1,\"city\":\"Paris\"}"
     }
    ],
    "done": {
@@ -677,7 +689,7 @@
     "reused": 0,
     "timings": null
    },
-   "rust_reason": "ToolCalls",
+   "rust_reason": "Stop",
    "frames": [
     [
      "message_start",
@@ -733,7 +745,8 @@
       "id": "call_f",
       "name": "run",
       "arguments": {}
-     }
+     },
+     "index": null
     },
     {
      "kind": "tool_args",
@@ -768,7 +781,8 @@
        "s": "x\u00e9"
       }
      },
-     "arguments_json": "{\"tags\": [\"a\", \"b\"], \"n\": 1, \"ok\": true, \"none\": null, \"nested\": {\"z\": 1, \"a\": [2]}, \"s\": \"x\u00e9\"}"
+     "index": null,
+     "arguments_json": "{\"tags\":[\"a\",\"b\"],\"n\":1,\"ok\":true,\"none\":null,\"nested\":{\"z\":1,\"a\":[2]},\"s\":\"x\\u00e9\"}"
     }
    ],
    "done": {
@@ -777,7 +791,7 @@
     "reused": 0,
     "timings": null
    },
-   "rust_reason": "ToolCalls",
+   "rust_reason": "Stop",
    "frames": [
     [
      "message_start",
@@ -811,6 +825,126 @@
    "collected": "{\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [{\"type\": \"tool_use\", \"id\": \"call_f\", \"name\": \"run\", \"input\": {\"tags\": [\"a\", \"b\"], \"n\": 1, \"ok\": true, \"none\": null, \"nested\": {\"z\": 1, \"a\": [2]}, \"s\": \"x\u00e9\"}}], \"stop_reason\": \"tool_use\", \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 18, \"cache_read_input_tokens\": 0}}"
   },
   {
+   "name": "tool-same-index",
+   "model": "stub-model",
+   "ids": [
+    7,
+    11,
+    13,
+    17,
+    19,
+    23,
+    29,
+    31,
+    37,
+    41
+   ],
+   "events": [
+    {
+     "kind": "tool_start",
+     "text": "",
+     "call": {
+      "id": "call_c1",
+      "name": "f",
+      "arguments": {}
+     },
+     "index": 0
+    },
+    {
+     "kind": "tool_args",
+     "text": "{\"x\": 1}",
+     "call": null
+    },
+    {
+     "kind": "tool_start",
+     "text": "",
+     "call": {
+      "id": "call_c2",
+      "name": "g",
+      "arguments": {}
+     },
+     "index": 0
+    },
+    {
+     "kind": "tool_args",
+     "text": "{\"y\": 2}",
+     "call": null
+    },
+    {
+     "kind": "tool_call",
+     "text": "",
+     "call": {
+      "id": "call_c1",
+      "name": "f",
+      "arguments": {
+       "x": 1
+      }
+     },
+     "index": 0,
+     "arguments_json": "{\"x\":1}"
+    },
+    {
+     "kind": "tool_call",
+     "text": "",
+     "call": {
+      "id": "call_c2",
+      "name": "g",
+      "arguments": {
+       "y": 2
+      }
+     },
+     "index": 0,
+     "arguments_json": "{\"y\":2}"
+    }
+   ],
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 13,
+    "reused": 0,
+    "timings": null
+   },
+   "rust_reason": "Stop",
+   "frames": [
+    [
+     "message_start",
+     "{\"type\": \"message_start\", \"message\": {\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 0}}}"
+    ],
+    [
+     "content_block_start",
+     "{\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"tool_use\", \"id\": \"call_c1\", \"name\": \"f\", \"input\": {}}}"
+    ],
+    [
+     "content_block_delta",
+     "{\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"{\\\"x\\\": 1}\"}}"
+    ],
+    [
+     "content_block_stop",
+     "{\"type\": \"content_block_stop\", \"index\": 0}"
+    ],
+    [
+     "content_block_start",
+     "{\"type\": \"content_block_start\", \"index\": 1, \"content_block\": {\"type\": \"tool_use\", \"id\": \"call_c2\", \"name\": \"g\", \"input\": {}}}"
+    ],
+    [
+     "content_block_delta",
+     "{\"type\": \"content_block_delta\", \"index\": 1, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"{\\\"y\\\": 2}\"}}"
+    ],
+    [
+     "content_block_stop",
+     "{\"type\": \"content_block_stop\", \"index\": 1}"
+    ],
+    [
+     "message_delta",
+     "{\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"tool_use\", \"stop_sequence\": null}, \"usage\": {\"input_tokens\": 10, \"cache_read_input_tokens\": 0, \"output_tokens\": 13}}"
+    ],
+    [
+     "message_stop",
+     "{\"type\": \"message_stop\"}"
+    ]
+   ],
+   "collected": "{\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [{\"type\": \"tool_use\", \"id\": \"call_c1\", \"name\": \"f\", \"input\": {\"x\": 1}}, {\"type\": \"tool_use\", \"id\": \"call_c2\", \"name\": \"g\", \"input\": {\"y\": 2}}], \"stop_reason\": \"tool_use\", \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 13, \"cache_read_input_tokens\": 0}}"
+  },
+  {
    "name": "text-then-tool",
    "model": "stub-model",
    "ids": [
@@ -838,7 +972,8 @@
       "id": "call_c",
       "name": "get_weather",
       "arguments": {}
-     }
+     },
+     "index": null
     },
     {
      "kind": "tool_args",
@@ -855,7 +990,8 @@
        "city": "Paris"
       }
      },
-     "arguments_json": "{\"city\": \"Paris\"}"
+     "index": null,
+     "arguments_json": "{\"city\":\"Paris\"}"
     }
    ],
    "done": {
@@ -864,7 +1000,7 @@
     "reused": 0,
     "timings": null
    },
-   "rust_reason": "ToolCalls",
+   "rust_reason": "Stop",
    "frames": [
     [
      "message_start",
@@ -990,7 +1126,7 @@
     "reused": 0,
     "timings": null
    },
-   "rust_reason": "Stop",
+   "rust_reason": "Cancel",
    "frames": [
     [
      "message_start",
@@ -1047,7 +1183,7 @@
     "reused": 0,
     "timings": null
    },
-   "rust_reason": "Stop",
+   "rust_reason": "Error",
    "frames": [
     [
      "message_start",
@@ -1214,11 +1350,18 @@
    ],
    "done": {
     "finish": "stop",
-    "completion_tokens": 4,
+    "completion_tokens": 12,
     "reused": 0,
     "timings": {
+     "cache_n": 0,
+     "prompt_n": 10,
      "prompt_ms": 12.5,
-     "generate_ms": 34.25
+     "prompt_per_token_ms": 1.25,
+     "prompt_per_second": 800.0,
+     "predicted_n": 12,
+     "predicted_ms": 34.0,
+     "predicted_per_token_ms": 2.833,
+     "predicted_per_second": 352.9
     }
    },
    "rust_reason": "Stop",
@@ -1241,14 +1384,15 @@
     ],
     [
      "message_delta",
-     "{\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"end_turn\", \"stop_sequence\": null}, \"usage\": {\"input_tokens\": 10, \"cache_read_input_tokens\": 0, \"output_tokens\": 4}, \"timings\": {\"prompt_ms\": 12.5, \"generate_ms\": 34.25}}"
+     "{\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"end_turn\", \"stop_sequence\": null}, \"usage\": {\"input_tokens\": 10, \"cache_read_input_tokens\": 0, \"output_tokens\": 12}, \"timings\": {\"cache_n\": 0, \"prompt_n\": 10, \"prompt_ms\": 12.5, \"prompt_per_token_ms\": 1.25, \"prompt_per_second\": 800.0, \"predicted_n\": 12, \"predicted_ms\": 34.0, \"predicted_per_token_ms\": 2.833, \"predicted_per_second\": 352.9}}"
     ],
     [
      "message_stop",
      "{\"type\": \"message_stop\"}"
     ]
    ],
-   "collected": "{\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [{\"type\": \"text\", \"text\": \"Hello\"}], \"stop_reason\": \"end_turn\", \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 4, \"cache_read_input_tokens\": 0}, \"timings\": {\"prompt_ms\": 12.5, \"generate_ms\": 34.25}}"
+   "collected": "{\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [{\"type\": \"text\", \"text\": \"Hello\"}], \"stop_reason\": \"end_turn\", \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 12, \"cache_read_input_tokens\": 0}, \"timings\": {\"cache_n\": 0, \"prompt_n\": 10, \"prompt_ms\": 12.5, \"prompt_per_token_ms\": 1.25, \"prompt_per_second\": 800.0, \"predicted_n\": 12, \"predicted_ms\": 34.0, \"predicted_per_token_ms\": 2.833, \"predicted_per_second\": 352.9}}",
+   "rust_differs": "IR-7 timings shape (Rust Timings has prompt_ms and generate_ms only)"
   },
   {
    "name": "timings-absent",
@@ -1416,6 +1560,25 @@
    "collected": "{\"id\": \"msg_ffffffffffffffffffffffff\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"stub-model\", \"content\": [], \"stop_reason\": \"end_turn\", \"stop_sequence\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 0, \"cache_read_input_tokens\": 0}}"
   }
  ],
- "note": "Generated by tools/ld2_fixtures.py from the reference; never edit it by hand. `frames` are the stream's events as [name, json.dumps(event, ensure_ascii=False)] text, `collected` the body `anthropic_collect` folds from the same frames, dumped the same way.",
+ "error_frames": [
+  {
+   "name": "error-an-object",
+   "obj": {
+    "error": {
+     "type": "server_error",
+     "message": "the model cannot wake: caf\u00e9 \u2014 \u4f60\u597d"
+    }
+   },
+   "written": "event: error\ndata: {\"type\": \"error\", \"error\": {\"type\": \"server_error\", \"message\": \"the model cannot wake: caf\u00e9 \u2014 \u4f60\u597d\"}}\n\n"
+  },
+  {
+   "name": "error-not-an-object",
+   "obj": {
+    "error": "boom"
+   },
+   "written": "event: error\ndata: {\"type\": \"error\", \"error\": {\"message\": \"{'error': 'boom'}\"}}\n\n"
+  }
+ ],
+ "note": "Generated by tools/ld2_fixtures.py from the reference; never edit it by hand. `frames` are the stream's events as [name, json.dumps(event, ensure_ascii=False)] text, `collected` the body `anthropic_collect` folds from the same frames, dumped the same way. A case carrying `rust_differs` is one the Rust side cannot match, and the reason it carries is why.",
  "source": "tools/ld2_fixtures.py"
 }

@@ -22,7 +22,7 @@
 use std::fs;
 
 use flowtilla_api::anthropic::collect::collect;
-use flowtilla_api::anthropic::events::{stop_reason, End, EventWriter, Frame};
+use flowtilla_api::anthropic::events::{error_frame, stop_reason, End, EventWriter, Frame};
 use flowtilla_engine::generate::{Delta, FinishReason, Timings, ToolCallDelta, Usage};
 use serde_json::{json, Value};
 
@@ -34,20 +34,47 @@ const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/anthropic/
 /// two are compared by shape and not by value.
 const MID: &str = "msg_0123456789abcdef01234567";
 
-/// The cases whose frame data text is compared byte for byte, not only parsed:
-/// a text reply and a streamed tool call, the two shapes whose events carry the
-/// most text of a reply.
-const BYTE_FOR_BYTE: [&str; 2] = ["text-only", "tool-streamed"];
+/// The golden table as `tools/ld2_fixtures.py` wrote it.
+fn golden() -> Value {
+    let path = GOLDEN;
+    let text = fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("{path}: {e}"))
+}
 
 /// The golden table's cases.
 fn cases() -> Vec<Value> {
-    let path = GOLDEN;
-    let text = fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
-    let doc: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let doc = golden();
     doc["cases"]
         .as_array()
         .cloned()
-        .unwrap_or_else(|| panic!("{path}: no cases array"))
+        .unwrap_or_else(|| panic!("the golden table holds no cases array"))
+}
+
+/// The bodies the golden recorded a failure after the headers went out with, and
+/// the bytes the real `_stream_error` wrote for each.
+fn error_frames() -> Vec<Value> {
+    let doc = golden();
+    doc["error_frames"]
+        .as_array()
+        .cloned()
+        .unwrap_or_else(|| panic!("the golden table holds no error_frames array"))
+}
+
+/// The reason the golden marks a case: the one thing the Rust side cannot match,
+/// in the golden's own words.
+fn marked(case: &Value) -> Option<&str> {
+    case.get("rust_differs").and_then(Value::as_str)
+}
+
+/// The mark that covers the collected body as well as the frames: the engine's
+/// nine timings figures ride the body too. A whole call's raw text does not -
+/// `collect` re-dumps the input through `py_value`, so the body is the same
+/// either way and the case's body is still compared.
+const TIMINGS_MARK: &str = "IR-7 timings shape (Rust Timings has prompt_ms and generate_ms only)";
+
+/// Whether a mark passes the collected body as well as the frames.
+fn covers_body(reason: &str) -> bool {
+    reason == TIMINGS_MARK
 }
 
 /// One scripted Python event as the engine's [`Delta`] the mapping table of
@@ -81,8 +108,7 @@ fn deltas(events: &[Value]) -> Vec<Delta> {
                 ..Delta::default()
             }),
             "tool_start" => {
-                let index = next;
-                next += 1;
+                let index = numbered(event, &mut next);
                 open = Some(index);
                 streamed.push(call_id(event));
                 out.push(Delta {
@@ -109,8 +135,7 @@ fn deltas(events: &[Value]) -> Vec<Delta> {
                 if streamed.contains(&id) {
                     continue; // already streamed: basalt writes nothing
                 }
-                let index = next;
-                next += 1;
+                let index = numbered(event, &mut next);
                 out.push(Delta {
                     tool_calls: vec![ToolCallDelta {
                         index,
@@ -130,6 +155,18 @@ fn deltas(events: &[Value]) -> Vec<Delta> {
     out
 }
 
+/// The index a scripted tool event carries: the one the script says when it says
+/// one - the engine's chunk numbered the call, and a chunk that carries no index
+/// is numbered 0 by the engine - and the next free one otherwise.
+fn numbered(event: &Value, next: &mut u32) -> u32 {
+    if let Some(index) = event.get("index").and_then(Value::as_u64) {
+        return u32::try_from(index).unwrap_or_default();
+    }
+    let index = *next;
+    *next += 1;
+    index
+}
+
 /// A scripted event's tool call id.
 fn call_id(event: &Value) -> String {
     event["call"]["id"].as_str().unwrap_or_default().to_owned()
@@ -137,17 +174,18 @@ fn call_id(event: &Value) -> String {
 
 /// The end of the case's reply as the writer needs it: the [`FinishReason`] the
 /// golden says, the counts of its `done` dict over the prompt's tokens, the
-/// timings when the engine reported any, and the stop sequence the `done`
-/// carries.
-fn end_of(case: &Value) -> End<'_> {
+/// timings when the engine reported any, the stop sequence the `done` carries,
+/// and the arguments of the calls the script opened.
+fn end_of<'a>(case: &'a Value, arguments: &'a [&'a str]) -> End<'a> {
     let done = &case["done"];
     let ids = case["ids"].as_array().unwrap_or_else(|| panic!("the case has no ids"));
     let reused = done.get("reused").and_then(Value::as_u64).unwrap_or(0);
     End {
         reason: match case["rust_reason"].as_str().unwrap_or_default() {
-            "ToolCalls" => FinishReason::ToolCalls,
-            "Length" => FinishReason::Length,
             "Stop" => FinishReason::Stop,
+            "Length" => FinishReason::Length,
+            "Cancel" => FinishReason::Cancel,
+            "Error" => FinishReason::Error,
             other => panic!("the golden names no such engine finish reason: {other}"),
         },
         usage: Usage {
@@ -163,26 +201,30 @@ fn end_of(case: &Value) -> End<'_> {
             })
         }),
         stop_sequence: done.get("stop_sequence").and_then(Value::as_str),
+        calls: arguments,
     }
 }
 
 /// One case through the writer: the opening, every delta, then the end.
 fn frames_of(case: &Value, id: &str) -> Vec<Frame> {
     let ids = case["ids"].as_array().unwrap_or_else(|| panic!("the case has no ids"));
+    let events = case["events"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the case has no events"));
     let mut writer = EventWriter::new(
         id.to_owned(),
         case["model"].as_str().unwrap_or_default().to_owned(),
         Some(u32::try_from(ids.len()).unwrap_or_default()),
     );
     let mut frames = writer.opening();
-    for delta in deltas(
-        case["events"]
-            .as_array()
-            .unwrap_or_else(|| panic!("the case has no events")),
-    ) {
+    for delta in deltas(events) {
         frames.extend(writer.delta(&delta));
     }
-    frames.extend(writer.finish(&end_of(case)));
+    // The calls the stop word reads are the writer's own, not the script's: the
+    // JSON proxy never sees a grouping the writer did not make.
+    let calls = writer.calls();
+    let arguments: Vec<&str> = calls.iter().map(String::as_str).collect();
+    frames.extend(writer.finish(&end_of(case, &arguments)));
     frames
 }
 
@@ -212,6 +254,9 @@ fn every_case_answers_the_golden_frames() {
     assert!(!all.is_empty(), "the golden table holds no cases");
     for case in &all {
         let name = case["name"].as_str().unwrap_or_default();
+        if marked(case).is_some() {
+            continue;
+        }
         let frames = frames_of(case, MID);
         let want = case["frames"].as_array().unwrap_or_else(|| panic!("{name}: no frames"));
         assert_eq!(
@@ -254,6 +299,9 @@ fn every_case_answers_the_golden_frames() {
 fn every_case_collects_the_golden_body() {
     for case in &cases() {
         let name = case["name"].as_str().unwrap_or_default();
+        if marked(case).is_some_and(covers_body) {
+            continue;
+        }
         let frames = frames_of(case, MID);
         let body = collect(&frames);
         let want_text = case["collected"]
@@ -272,16 +320,17 @@ fn every_case_collects_the_golden_body() {
     }
 }
 
-/// The frame data text of the two cases named in [`BYTE_FOR_BYTE`], byte for
-/// byte: the writer's text is basalt's `json.dumps(event, ensure_ascii=False)`,
-/// key order and spacing included. The golden's own message id is fed to the
-/// writer here, so the whole frame - the id inside it - is one string.
+/// Every case's frame data text, byte for byte: the writer's text is basalt's
+/// `json.dumps(event, ensure_ascii=False)`, key order and spacing included. The
+/// golden's own message id is fed to the writer here, so the whole frame - the
+/// id inside it - is one string. A case the golden marks is passed by, and
+/// [`the_rust_differs_cases_are_pinned`] is what keeps that list honest.
 #[test]
 fn the_frame_data_text_is_basalt_s_byte_for_byte() {
     let mut seen = 0;
     for case in &cases() {
         let name = case["name"].as_str().unwrap_or_default();
-        if !BYTE_FOR_BYTE.contains(&name) {
+        if marked(case).is_some() {
             continue;
         }
         seen += 1;
@@ -308,11 +357,7 @@ fn the_frame_data_text_is_basalt_s_byte_for_byte() {
             );
         }
     }
-    assert_eq!(
-        seen,
-        BYTE_FOR_BYTE.len(),
-        "the golden table no longer names every byte-for-byte case"
-    );
+    assert!(seen > 0, "every case is marked, so no frame was compared");
 }
 
 /// The message id the golden's frames carry: the stub service's `live.id`.
@@ -340,6 +385,9 @@ fn golden_id(case: &Value) -> String {
 fn the_collected_body_is_basalt_s_byte_for_byte() {
     for case in &cases() {
         let name = case["name"].as_str().unwrap_or_default();
+        if marked(case).is_some_and(covers_body) {
+            continue;
+        }
         let body = collect(&frames_of(case, &golden_id(case)));
         assert_eq!(
             case["collected"].as_str().unwrap_or_default(),
@@ -361,9 +409,56 @@ fn a_cancelled_or_failed_reply_stops_the_turn() {
             usage,
             timings: None,
             stop_sequence: None,
+            calls: &[],
         };
         assert_eq!(stop_reason(&end), "end_turn", "{reason:?}");
     }
+}
+
+/// An end with the given reason and calls, for the tables the goldens cannot
+/// carry: a reply the engine ended on a word of its own, or on calls no script
+/// wrote.
+fn end_with<'a>(reason: FinishReason, calls: &'a [&'a str]) -> End<'a> {
+    End {
+        reason,
+        usage: Usage::default(),
+        timings: None,
+        stop_sequence: None,
+        calls,
+    }
+}
+
+/// `tool_use` for a reply that ended on whole calls, under either of the two
+/// engine words: basalt's `used_tool and streamed <= finished`
+/// (`serve/api/anthropic.py` 96-98), the engine's [`FinishReason::ToolCalls`]
+/// standing for the second half until IR-5 gives it a per-call mark.
+#[test]
+fn a_whole_call_stops_the_turn_as_tool_use() {
+    for reason in [FinishReason::ToolCalls, FinishReason::Stop] {
+        let calls = ["{\"a\": 1}"];
+        let end = end_with(reason, &calls);
+        assert_eq!(stop_reason(&end), "tool_use", "{reason:?}");
+    }
+}
+
+/// A reply with no call at all: basalt's `used_tool` is false, so no engine word
+/// buys `tool_use`.
+#[test]
+fn no_call_never_stops_the_turn_as_tool_use() {
+    for reason in [FinishReason::ToolCalls, FinishReason::Stop] {
+        let end = end_with(reason, &[]);
+        assert_eq!(stop_reason(&end), "end_turn", "{reason:?}");
+    }
+}
+
+/// A call whose arguments are a whole JSON object followed by a cut: the joined
+/// text is not one JSON value, so the call did not close and the end is
+/// `end_turn` under `Stop` - the proxy rejects it, as `collect` drops the block.
+#[test]
+fn a_whole_object_followed_by_a_cut_is_not_whole() {
+    let calls = ["{\"a\":1}{\"b\""];
+    let end = end_with(FinishReason::Stop, &calls);
+    assert_eq!(stop_reason(&end), "end_turn");
 }
 
 /// A reply whose prompt count the server did not know before it: the start
@@ -387,6 +482,7 @@ fn an_unknown_prompt_count_starts_at_zero() {
         },
         timings: None,
         stop_sequence: None,
+        calls: &[],
     };
     let frames = writer.finish(&end);
     assert_eq!(
@@ -431,6 +527,7 @@ fn a_tool_block_opens_with_what_the_call_carries() {
         },
         timings: None,
         stop_sequence: None,
+        calls: &[],
     }));
     assert_eq!(
         frames.iter().map(|f| f.event).collect::<Vec<_>>(),
@@ -448,6 +545,197 @@ fn a_tool_block_opens_with_what_the_call_carries() {
         start["content_block"],
         json!({"type": "tool_use", "id": "", "name": "", "input": {}}),
         "the block of a call with no id and no name"
+    );
+}
+
+/// A call fed one empty piece: `json.loads(b.pop("_json") or "{}")`
+/// (`serve/api/anthropic.py` 151) gives it the empty input rather than a broken
+/// one, so the block is kept. A writer writes no empty piece, so these are the
+/// frames a hand-built stream would leave.
+#[test]
+fn an_empty_piece_is_an_empty_input() {
+    let frames = [
+        frame(
+            "message_start",
+            &json!({
+                "type": "message_start",
+                "message": {"id": MID, "type": "message", "model": "stub-model"}
+            }),
+        ),
+        frame(
+            "content_block_start",
+            &json!({
+                "type": "content_block_start", "index": 0,
+                "content_block": {"type": "tool_use", "id": "call_a", "name": "get_weather", "input": {}}
+            }),
+        ),
+        frame(
+            "content_block_delta",
+            &json!({
+                "type": "content_block_delta", "index": 0,
+                "delta": {"type": "input_json_delta", "partial_json": ""}
+            }),
+        ),
+        frame("content_block_stop", &json!({"type": "content_block_stop", "index": 0})),
+    ];
+    let body = parse(&collect(&frames), "the collected body");
+    assert_eq!(
+        body["content"],
+        json!([{"type": "tool_use", "id": "call_a", "name": "get_weather", "input": {}}]),
+        "the empty piece is an empty input, not a broken call: {body}"
+    );
+}
+
+/// The cases Rust cannot match, pinned: the list and the reason each carries, in
+/// the golden's own words. A case cannot be marked to quiet one of the
+/// comparisons above without this test failing.
+#[test]
+fn the_rust_differs_cases_are_pinned() {
+    let all = cases();
+    let mut marks: Vec<(&str, &str)> = all
+        .iter()
+        .filter_map(|case| marked(case).map(|reason| (case["name"].as_str().unwrap_or_default(), reason)))
+        .collect();
+    marks.sort_unstable();
+    assert_eq!(
+        marks,
+        vec![
+            ("timings-present", TIMINGS_MARK),
+            (
+                "tool-whole",
+                "whole-call partial_json is the engine's raw text (Python re-dumps it)"
+            ),
+        ],
+        "the marked cases and their reasons"
+    );
+}
+
+/// The `timings` the writer writes when the engine reported any: its two figures,
+/// in the shape `openai::response`'s collected body writes them
+/// (`crates/flowtilla-api/src/openai/response.rs` 120-126). The golden's timed
+/// case carries the engine's whole dict and is marked, so this pins the writer's
+/// half of it.
+#[test]
+fn the_timings_fragment_is_the_engine_s_two_figures() {
+    let mut writer = EventWriter::new(MID.to_owned(), "stub-model".to_owned(), Some(1));
+    let frames = writer.finish(&End {
+        reason: FinishReason::Stop,
+        usage: Usage {
+            prompt_tokens: 1,
+            completion_tokens: 2,
+            cached_tokens: 0,
+        },
+        timings: Some(Timings {
+            prompt_ms: 12.5,
+            generate_ms: 34.25,
+        }),
+        stop_sequence: None,
+        calls: &[],
+    });
+    assert_eq!(
+        frames.iter().map(|f| f.event).collect::<Vec<_>>(),
+        vec!["message_delta", "message_stop"],
+        "the end of a reply with no block open: {frames:?}"
+    );
+    let last = parse(&frames[0].data, "message_delta");
+    assert_eq!(
+        last["timings"],
+        json!({"prompt_ms": 12.5, "generate_ms": 34.25}),
+        "the timings ride before the frame's closing brace: {}",
+        frames[0].data
+    );
+}
+
+/// The error frame for a failure after the stream's headers went out, against the
+/// bytes the real `_stream_error` wrote (`serve/handler.py` 418-429): the route
+/// frames it as every frame is framed - `event: <name>`, `data: <text>`, a blank
+/// line - and the data is `json.dumps(..., ensure_ascii=False)`'s text, the
+/// non-ASCII message standing as it is.
+#[test]
+fn the_error_frame_is_the_bytes_the_handler_writes() {
+    let rows = error_frames();
+    assert!(!rows.is_empty(), "the golden table holds no error frames");
+    for row in &rows {
+        let name = row["name"].as_str().unwrap_or_default();
+        let frame = error_frame(&row["obj"]);
+        assert_eq!(frame.event, "error", "{name}: the event name");
+        let sse = format!("event: {}\ndata: {}\n\n", frame.event, frame.data);
+        assert_eq!(row["written"].as_str().unwrap_or_default(), sse, "{name}: the bytes");
+    }
+}
+
+/// The engine repeats a call's id on every chunk and numbers a chunk that carries
+/// no index 0, so two calls can arrive at one index: a fragment with an id
+/// continues the call of that id, and the third fragment here feeds the second
+/// call's block instead of opening a third one. Basalt opens one block per call
+/// id (basalt @ 0db0a4faa serve/api/anthropic.py 66-67, 72).
+#[test]
+fn a_repeated_id_continues_its_own_call() {
+    let mut writer = EventWriter::new(MID.to_owned(), "stub-model".to_owned(), Some(1));
+    let mut frames = writer.opening();
+    for tool in [
+        ToolCallDelta {
+            index: 0,
+            id: Some("c1".to_owned()),
+            name: Some("f".to_owned()),
+            arguments: "{}".to_owned(),
+        },
+        ToolCallDelta {
+            index: 0,
+            id: Some("c2".to_owned()),
+            name: Some("g".to_owned()),
+            arguments: String::new(),
+        },
+        ToolCallDelta {
+            index: 0,
+            id: Some("c2".to_owned()),
+            name: None,
+            arguments: "{\"y\":1}".to_owned(),
+        },
+    ] {
+        frames.extend(writer.delta(&Delta {
+            tool_calls: vec![tool],
+            ..Delta::default()
+        }));
+    }
+    let calls = writer.calls();
+    let arguments: Vec<&str> = calls.iter().map(String::as_str).collect();
+    let end = End {
+        reason: FinishReason::Stop,
+        usage: Usage::default(),
+        timings: None,
+        stop_sequence: None,
+        calls: &arguments,
+    };
+    frames.extend(writer.finish(&end));
+    let blocks: Vec<Value> = frames
+        .iter()
+        .filter(|f| f.event == "content_block_start")
+        .map(|f| parse(&f.data, "content_block_start")["content_block"].clone())
+        .collect();
+    assert_eq!(blocks.len(), 2, "two calls, two blocks: {frames:?}");
+    assert_eq!(
+        blocks.iter().map(|b| (&b["id"], &b["name"])).collect::<Vec<_>>(),
+        vec![(&json!("c1"), &json!("f")), (&json!("c2"), &json!("g"))],
+        "each block carries the id and the name of the call that opened it"
+    );
+    let pieces: Vec<(Value, Value)> = frames
+        .iter()
+        .filter(|f| f.event == "content_block_delta")
+        .map(|f| {
+            let event = parse(&f.data, "content_block_delta");
+            (event["index"].clone(), event["delta"]["partial_json"].clone())
+        })
+        .collect();
+    assert_eq!(
+        pieces,
+        vec![(json!(0), json!("{}")), (json!(1), json!("{\"y\":1}"))],
+        "every piece lands in the block of the call it continues: {frames:?}"
+    );
+    assert_eq!(
+        stop_reason(&end),
+        "tool_use",
+        "the calls the writer gathered are both whole, on a Stop: {calls:?}"
     );
 }
 

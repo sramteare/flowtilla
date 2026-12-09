@@ -23,7 +23,7 @@
 
 use serde_json::Value;
 
-use crate::anthropic::events::Frame;
+use crate::anthropic::events::{py_value, Frame};
 use crate::errors::py_string;
 
 /// One `content` item as the body gathers it.
@@ -166,13 +166,19 @@ fn close(blocks: &mut Vec<Block>) {
         Block::Tool { json, input, .. } => match json.take() {
             // A call fed no argument keeps the empty input it was opened with.
             None => true,
-            Some(text) => match serde_json::from_str::<Value>(&text) {
-                Ok(value) => {
-                    *input = Some(value);
-                    true
+            Some(text) => {
+                // `json.loads(b.pop("_json") or "{}")`
+                // (`serve/api/anthropic.py` 151): a call fed one empty piece has
+                // the empty input, not a broken one.
+                let source = if text.is_empty() { "{}" } else { text.as_str() };
+                match serde_json::from_str::<Value>(source) {
+                    Ok(value) => {
+                        *input = Some(value);
+                        true
+                    }
+                    Err(_) => false,
                 }
-                Err(_) => false,
-            },
+            }
         },
         // A `text` or `thinking` block: there is nothing to parse.
         Block::Thinking { .. } | Block::Text { .. } => true,
@@ -204,26 +210,5 @@ fn block_json(block: &Block) -> String {
                 input,
             )
         }
-    }
-}
-
-/// One parsed value as Python's `json.dumps(..., ensure_ascii=False)` writes
-/// it: the keys of an object in the order the text had them, one space after
-/// every `:` and `,`.
-fn py_value(value: &Value) -> String {
-    match value {
-        Value::Object(fields) => {
-            let parts: Vec<String> = fields
-                .iter()
-                .map(|(key, item)| format!("{}: {}", py_string(key), py_value(item)))
-                .collect();
-            format!("{{{}}}", parts.join(", "))
-        }
-        Value::Array(items) => {
-            let parts: Vec<String> = items.iter().map(py_value).collect();
-            format!("[{}]", parts.join(", "))
-        }
-        Value::String(text) => py_string(text),
-        scalars @ (Value::Null | Value::Bool(_) | Value::Number(_)) => scalars.to_string(),
     }
 }

@@ -28,12 +28,15 @@ carries - or swallowed, when a `tool_start` already streamed that id.
 two figures (`prompt_ms`, `generate_ms`), the shape `crates/flowtilla-api/src/openai/response.rs` writes and the
 engine's `Timings` carries; basalt passes whatever the engine's DONE line gave it straight through.
 
-`rust_reason` is the engine's `FinishReason` the same end maps to: `ToolCalls` exactly when the stream's `stop_reason`
-is `tool_use`, `Length` for `max_tokens`, `Stop` otherwise.
+`rust_reason` is the engine's `FinishReason` the `done`'s finish word is - `stop` -> `Stop`, `length` -> `Length`,
+`cancel` -> `Cancel`, `error` -> `Error` - and nothing else. It is deliberately not derived from the stream's
+`stop_reason`: getting from the finish word and the reply's calls to that word is what `events.rs`'s `stop_reason`
+has to do, and the golden frames are where the two are compared.
 """
 
 import copy
 import json
+from dataclasses import dataclass
 import os
 import sys
 from pathlib import Path
@@ -49,6 +52,17 @@ sys.path.insert(0, str(ROOT))
 
 from serve.api.anthropic import anthropic_collect, anthropic_events
 from serve.frontend import Event, ToolCall
+from serve.handler import make_handler
+from serve.router import Router
+from serve.service import request_timings
+
+
+@dataclass
+class Scripted(Event):
+    """A scripted event, and the index the engine's chunk for it would have carried: `None` when the chunk carries
+    none, which the engine then defaults to 0 (`crates/flowtilla-engine/src/openai_child/stream.rs` `as_u32`)."""
+
+    index: int | None = None
 
 OUT = Path(__file__).resolve().parents[1] / "crates/flowtilla-api/tests/data/anthropic/events/cases.json"
 
@@ -58,8 +72,33 @@ IDS = [7, 11, 13, 17, 19, 23, 29, 31, 37, 41]    # a prompt of ten tokens, count
 REQ = {"stream": True}
 THINKING, TOOLS, MAX_NEW = True, [], 256
 
-# The engine's timings as `Service.run` reduces them: the two figures the API writes.
-TIMED = {"prompt_ms": 12.5, "generate_ms": 34.25}
+# The bodies a failure after the stream's headers went out is answered with: an error object, and one that is not.
+ERROR_BODIES = [
+    ("error-an-object", {"error": {"type": "server_error", "message": "the model cannot wake: café — 你好"}}),
+    ("error-not-an-object", {"error": "boom"}),
+]
+
+
+class Wfile:
+    """The stream's write end: what `_stream_error` writes, kept as it wrote it."""
+
+    def __init__(self):
+        self.written = []
+
+    def write(self, data):
+        self.written.append(data)
+
+
+# The engine's DONE figures a request's timings are reduced from (`serve/service.py` 2707 `request_timings`):
+# `predicted_ms` 34.0 is a whole number written as a float, which is what pins the formatter.
+TIMED_LAST = {"prompt_ms": 12.5, "decode_ms": 34.0, "reused": 0, "generated": 12}
+
+# Cases the Rust side cannot match, and why. The test that pins this list names them, so a case cannot quietly drop
+# out of the comparisons.
+RUST_DIFFERS = {
+    "timings-present": "IR-7 timings shape (Rust Timings has prompt_ms and generate_ms only)",
+    "tool-whole": "whole-call partial_json is the engine's raw text (Python re-dumps it)",
+}
 
 
 class Stub:
@@ -77,12 +116,19 @@ class Stub:
         yield "done", self.done
 
 
-def ev(kind, text="", call=None):
-    return Event(kind, text, call)
+def ev(kind, text="", call=None, index=None):
+    return Scripted(kind, text, call, index)
 
 
 def call(cid, name, arguments):
     return ToolCall(name=name, arguments=arguments, id=cid)
+
+
+def done_timed(completion):
+    """An end as `Service.run` yields it with the engine's timings: `timings` is `request_timings`' own dict and
+    `reused` its `cache_n` (`serve/service.py` 2379-2381)."""
+    timings = request_timings(len(IDS), completion, TIMED_LAST)
+    return done(completion=completion, reused=timings["cache_n"], timings=timings)
 
 
 def done(finish="stop", completion=5, reused=0, timings=None, stop_sequence=None):
@@ -145,6 +191,16 @@ CASES = [
                                 {"tags": ["a", "b"], "n": 1, "ok": True, "none": None,
                                  "nested": {"z": 1, "a": [2]}, "s": "x\u00e9"}))],
      done(completion=18)),
+    # Two calls the engine numbers with one index: a chunk that carries no `index` defaults to 0
+    # (`crates/flowtilla-engine/src/openai_child/stream.rs` `as_u32`), so both calls arrive at index 0 and only
+    # their ids tell them apart - which is what basalt keys on (`serve/api/anthropic.py` 63-65 and 71-82).
+    ("tool-same-index",
+     [ev("tool_start", call=call("call_c1", "f", {}), index=0),
+      ev("tool_args", '{"x": 1}'),
+      ev("tool_start", call=call("call_c2", "g", {}), index=0),
+      ev("tool_args", '{"y": 2}'),
+      ev("tool_call", call=call("call_c1", "f", {"x": 1}), index=0),
+      ev("tool_call", call=call("call_c2", "g", {"y": 2}), index=0)], done(completion=13)),
     # Text, then a call: the text block closes before the `tool_use` one opens.
     ("text-then-tool",
      [ev("content", "Sure, "),
@@ -160,8 +216,10 @@ CASES = [
     ("cached-prompt", [ev("content", "Hello")], done(reused=3)),
     # More cached than the prompt: the cache serves at most the prompt, so `input_tokens` is 0.
     ("cached-over-prompt", [ev("content", "Hello")], done(reused=50)),
-    # The engine's timings ride `message_delta` and the collected body; absent in the next case.
-    ("timings-present", [ev("content", "Hello")], done(completion=4, timings=TIMED)),
+    # The engine's timings ride `message_delta` and the collected body, as `request_timings` built them - nine keys
+    # in llama.cpp's names, passed through unchanged; absent in the next case. Rust's `Timings` carries two of them,
+    # so this case is marked in RUST_DIFFERS.
+    ("timings-present", [ev("content", "Hello")], done_timed(12)),
     ("timings-absent", [ev("content", "Hello")], done(completion=4)),
     # A stop string the engine hit: `stop_sequence`, with the string itself.
     ("stop-sequence", [ev("content", "Hello")], done(completion=4, stop_sequence="\n\nHuman:")),
@@ -172,16 +230,25 @@ CASES = [
 
 def script(events):
     """The scripted events as the golden records them: the kind, the text, the call and - for a whole call - the JSON
-    text of its arguments, which is what the engine's `ToolCallDelta.arguments` carries."""
+    text of its arguments as a real engine sends it, compact, which is what the engine's `ToolCallDelta.arguments`
+    carries."""
     rows = []
     for event in events:
         row = {"kind": event.kind, "text": event.text,
                "call": None if event.call is None
                else {"id": event.call.id, "name": event.call.name, "arguments": event.call.arguments}}
+        if event.kind in ("tool_start", "tool_call"):
+            row["index"] = event.index
         if event.kind == "tool_call" and event.call is not None:
-            row["arguments_json"] = json.dumps(event.call.arguments, ensure_ascii=False)
+            # The engine sends the model's raw text, compact: basalt re-dumps it
+            # (`serve/api/anthropic.py` 89-90), so the two differ and the case is marked.
+            row["arguments_json"] = json.dumps(event.call.arguments, separators=(",", ":"))
         rows.append(row)
     return rows
+
+
+# The engine's `FinishReason` for a `done`'s finish word: what the engine reports, not what the stream answers.
+REASON = {"stop": "Stop", "length": "Length", "cancel": "Cancel", "error": "Error"}
 
 
 def run_case(name, events, end):
@@ -190,10 +257,26 @@ def run_case(name, events, end):
     # The frames' text first: `anthropic_collect` writes into the events it is given.
     dumped = [[kind, json.dumps(event, ensure_ascii=False)] for kind, event in frames]
     collected = json.dumps(anthropic_collect(copy.deepcopy(frames)), ensure_ascii=False)
-    stop = next(event["delta"]["stop_reason"] for kind, event in frames if kind == "message_delta")
-    reason = {"tool_use": "ToolCalls", "max_tokens": "Length"}.get(stop, "Stop")
-    return {"name": name, "model": MODEL, "ids": IDS, "events": script(events), "done": end, "rust_reason": reason,
-            "frames": dumped, "collected": collected}
+    assert end["finish"] in REASON, f"the case ends on a finish word this table does not map: {end['finish']!r}"
+    out = {"name": name, "model": MODEL, "ids": IDS, "events": script(events), "done": end,
+           "rust_reason": REASON[end["finish"]], "frames": dumped, "collected": collected}
+    if name in RUST_DIFFERS:
+        out["rust_differs"] = RUST_DIFFERS[name]
+    return out
+
+
+def error_frames() -> list:
+    """The bytes the real `_stream_error` writes for a failure after the stream's headers went out
+    (`serve/handler.py` 418-429, called at 438): the handler's own method on a stub with a fake wfile, not a copy of
+    it. The route frames the frame as `event: <name>`, `data: <text>` and a blank line."""
+    handler = make_handler(Router([], shared=SimpleNamespace()))
+    rows = []
+    for name, body in ERROR_BODIES:
+        stub = SimpleNamespace(path="/v1/messages", wfile=Wfile())
+        handler._stream_error(stub, body)
+        assert len(stub.wfile.written) == 1, f"{name}: the handler wrote {len(stub.wfile.written)} frames"
+        rows.append({"name": name, "obj": body, "written": stub.wfile.written[0].decode()})
+    return rows
 
 
 def main() -> int:
@@ -201,10 +284,11 @@ def main() -> int:
     names = [case["name"] for case in cases]
     assert len(set(names)) == len(names), f"two cases share a name: {names}"
     assert len(cases) >= 15, f"only {len(cases)} cases"
-    doc = {"cases": cases,
+    doc = {"cases": cases, "error_frames": error_frames(),
            "note": "Generated by tools/ld2_fixtures.py from the reference; never edit it by hand. `frames` are the "
                    "stream's events as [name, json.dumps(event, ensure_ascii=False)] text, `collected` the body "
-                   "`anthropic_collect` folds from the same frames, dumped the same way.",
+                   "`anthropic_collect` folds from the same frames, dumped the same way. A case carrying "
+                   "`rust_differs` is one the Rust side cannot match, and the reason it carries is why.",
            "source": "tools/ld2_fixtures.py"}
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(json.dumps({key: doc[key] for key in sorted(doc)}, indent=1) + "\n", encoding="utf-8")
