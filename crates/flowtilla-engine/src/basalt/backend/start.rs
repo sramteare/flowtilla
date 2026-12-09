@@ -294,9 +294,12 @@ impl BasaltBackend {
 
     /// Everything the Python does after READY and before serving
     /// (process.py:441-491): the slot queues from `INFO batch_slots`, the
-    /// pump thread, the [`Lines`](super::lines::Lines) hand-off, `STATS`, and
-    /// the `Running` publish - the state this process holds now that READY came
-    /// (Python's `self.ended = False`, P440: the process is live from here).
+    /// pump thread, `STATS`, and the `Running` publish - the state this
+    /// process holds now that READY came (Python's `self.ended = False`,
+    /// P440: the process is live from here) - and the
+    /// [`Lines`](super::lines::Lines) hand-off LAST, only once that state
+    /// says `Running`, so a poller of the inbox never takes the queues of a
+    /// process the wiring would refuse.
     async fn after_ready(
         &self,
         ok: ready::ReadyOk,
@@ -338,14 +341,14 @@ impl BasaltBackend {
                 "the engine's reader thread could not start".to_string(),
             ));
         }
-        let _ = self.lines_tx.send(lines);
         // "the console's figures from now on" (process.py:485-491): a write
         // failure is passed over, exactly like the Python's `except OSError`.
         send::request_write(&guard.tx, "STATS\n").await;
         // The engine is up and READY was answered: only here does the lifecycle
         // publish `Running` (health `Ready`), after the fork-to-READY `Starting`
-        // (health `Loading`) window. It goes out before the hand-over, so a start
-        // future dropped during the STATS write still owes, and ends, the child.
+        // (health `Loading`) window. It goes out before the `Lines` hand-off and
+        // before the hand-over, so a start future dropped during the STATS write
+        // still owes, and ends, the child.
         // Conditional so it can never resurrect a death: promote to `Running` only
         // from the `Starting` this start left behind; an `Exited` the owner
         // published meanwhile (the child died after READY) is kept (P674-677).
@@ -359,6 +362,14 @@ impl BasaltBackend {
                 }
             });
         }
+        // (NEW-2, fix run fe1) The queues go out only now, AFTER the `Running`
+        // publish: what P440's live mark means here. A wiring task polling the
+        // inbox can never take a process's `Lines` while the state still says
+        // `Starting`, where `spawn_session` would refuse them and drop them
+        // for good. When the publish did not happen (an `Exited` came first)
+        // the `Lines` still go out: `spawn_session` refuses them, which is
+        // correct.
+        let _ = self.lines_tx.send(lines);
         // (M1) The hand-over is the last thing start does: a start future
         // dropped DURING the STATS write still owes its stop, and gets it.
         guard.armed = false;
