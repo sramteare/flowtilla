@@ -151,3 +151,17 @@ basalt @ 0db0a4faa. Each is a change to `flowtilla-engine`'s `generate.rs` types
   `message_start` carries `usage.input_tokens` and the Python delays it until the prompt is counted
   (serve/api/anthropic.py 22-26). Until then lane D counts with the model's `ModelText` port where there is one, and
   sends 0 at the start (the real count in `message_delta`) where there is none.
+
+## Lane D LD2 (Anthropic events), LOW review items (2026-12-09)
+
+- `message_start` with an unknown prompt count writes `input_tokens: 0`; Python waits until the prompt is counted
+  (basalt @ 0db0a4faa serve/api/anthropic.py 22-25; IR-4).
+- Timings: Rust writes `{prompt_ms, generate_ms}` (LC1's shape) where Python passes the engine's timings dict through;
+  a whole float prints `12` where Python's `json.dumps` writes `12.0`.
+- Collected tool input numbers: `1e16` vs Python `1e+16`, `1.5e-7` vs `1.5e-07`; integers beyond u64 become floats.
+- `NaN`/`Infinity` in tool input: Python's `json.loads` keeps the block, serde drops it as unparsable.
+- Empty argument pieces: the writer skips an empty `input_json_delta` (Python sends it); collect drops a block whose
+  only piece is `""` (Python keeps `{}`).
+- Tool fragments go to the open block whatever their `index`; a late id or name is ignored. Python cannot produce
+  these; worth a debug_assert once IR-5 (a per-call "closed" mark) lands.
+- Collect without a `message_delta` ignores `message_start`'s usage and always writes the cache key.
