@@ -5,4 +5,5 @@
 
 pub mod routes;
 mod security;
+pub mod startup;
 pub mod testing;
