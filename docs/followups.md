@@ -233,3 +233,20 @@ basalt @ 0db0a4faa. Each is a change to `flowtilla-engine`'s `generate.rs` types
   `suffix` is tokenized together with the prompt; Python encodes the two apart (`encode(prompt) + encode(suffix)`,
   serve/prompt.py 32-52, `PromptText(tail=..., cuts=...)`; serve/handler.py 1421), and the tokens at the seam can differ (LC2 F3). Needs a
   tail or cut field on the API-level text prompt plus the adapter glue.
+
+## Lane D LD1 (Anthropic request), LOW review items (2026-12-09)
+
+- `reasoning_budget` that is not a whole number: the error names `reasoning_budget`; Python's only check on this path
+  (basalt @ 0db0a4faa serve/service.py 364-365) names `reasoning_budget_tokens` (LC1 `budget_tokens`).
+- Thinking `budget_tokens` level: Python's `int()` takes `1e30` (big int) and `"1_0000"`; the Rust parse falls back to
+  the server default for both.
+- `developer` role maps to System (LC1 `role_of`); Python keeps the role for the template.
+- Unknown `tool_choice` error text: LC1's JSON writer omits Python's `json.dumps` spacing and `\uXXXX` escapes (fix in
+  LC1).
+- A text part without a `text` key beside an image is kept as an empty text part (LC1 `parts_of`; Python drops it,
+  serve/frontend.py 236).
+- `file`/`input_file` blocks in a message's own content are refused (400); Python drops them silently (it collects only
+  `document` there, serve/frontend.py 801). Documents as a whole are refused until ported (serve/api/documents.py 52-70).
+- Generator: `budget_step` copies `Service.reasoning_budget` instead of calling it; the `disable_parallel_tool_use`
+  case sits at the top level, not inside `tool_choice`; the `rust_differs` case is skipped whole (it could compare with
+  the tool messages sorted by `tool_call_id`).

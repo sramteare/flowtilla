@@ -11,4 +11,6 @@ workspace = true
 [dependencies]
 flowtilla-engine = { path = "../flowtilla-engine" }
 flowtilla-router = { path = "../flowtilla-router" }
-serde_json = "1"
+# The Anthropic collected tool input and the Responses object keep the client's
+# key order, as Python's dicts do.
+serde_json = { version = "1", features = ["preserve_order"] }
