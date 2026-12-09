@@ -117,6 +117,29 @@ impl BasaltBackend {
                 prior,
             )
             .await?;
+        // The child now exists but has not answered `READY`: the fork-to-READY
+        // window is a load. The owner thread published `Running` at the fork, so
+        // the state goes back to `Starting` here - `health_of` reads `Starting`
+        // as `Loading`, and `after_ready` puts `Running` (health `Ready`) back
+        // only once `READY` has been answered. Conditional so it can never undo a
+        // death: only the `Running` this start's fork published turns back to
+        // `Starting`; if the owner has already moved on (an `Exited` for a child
+        // that died in the reply gap) the state is left as it is - Python's
+        // `alive()` (P674-677) never reports a dead process alive.
+        self.run.send_if_modified(|s| {
+            if matches!(*s, RunState::Running { generation: g, .. } if g.0 == generation.0) {
+                *s = RunState::Starting { generation };
+                true
+            } else {
+                false
+            }
+        });
+        // A new engine process is awake and has no parked figure to restore:
+        // Python's `__init__` sets `asleep = False`, `parked = None` at every
+        // spawn (basalt @ 0db0a4faa, serve/engine/process.py P314-315, re-run by
+        // `restart`), so the previous process's sleep book never survives into
+        // this one's park.
+        self.suspend.reset_for_spawn();
         // A new engine process starts its restore totals fresh (Python's
         // `self.conversation_totals = None` at each spawn, P483); the
         // figures of the previous process survive it (Python resets only
@@ -128,6 +151,9 @@ impl BasaltBackend {
                 model_path: forked.model_path,
             }))
             .ok();
+        // The pid tree `on_spawn` reports and the `Running` at READY names: the
+        // engine's pid first (the owner's tree order), then its children.
+        let pids = forked.pids.clone();
         on_spawn(Spawned {
             pids: forked.pids,
             generation,
@@ -137,9 +163,25 @@ impl BasaltBackend {
         let mut guard = forked.guard;
         let (control_tx, control_rx) = tokio::sync::mpsc::unbounded_channel();
         match ready::handshake(forked.stdout, &control_tx, control_rx, bounds.ready_s, &self.video).await {
-            Ok(ok) => self.after_ready(ok, &mut guard, control_tx).await,
+            Ok(ok) if ok.max_context > 0 => self.after_ready(ok, &mut guard, control_tx, pids, generation).await,
+            Ok(_no_context) => {
+                // The engine answered `READY` with no usable context: Python's
+                // `max_context <= 0` is a failed start (basalt @ 0db0a4faa,
+                // serve/engine/process.py P409) - end the child it just forked
+                // and refuse the start.
+                Err(self.zero_ready_failure(&mut guard, bounds).await)
+            }
             Err(fail) => Err(self.start_failure(fail, &mut guard, bounds).await),
         }
+    }
+
+    /// A `READY` with no usable context is Python's failed start (P409-435): the
+    /// child that reported it is ended on the stop ladder, and the start fails
+    /// with the words `start_failure` gives a context-less `READY`.
+    async fn zero_ready_failure(&self, guard: &mut StopOnDrop, bounds: Bounds) -> EngineError {
+        guard.armed = false;
+        let _ = send::request_stop(&guard.tx, bounds.stop()).await;
+        EngineError::Start("the engine reported READY with no usable context".to_string())
     }
 
     /// The fork half of [`BasaltBackend::start_engine`]: the
@@ -197,17 +239,25 @@ impl BasaltBackend {
             self.run.send(prior).ok();
             return Err(EngineError::Start(note));
         }
+        // Arm the guard the moment the owner thread exists: forking the child is
+        // that thread's first act, so a start future dropped at the spawn-reply
+        // await below already owns a child it must end (basalt @ 0db0a4faa,
+        // serve/engine/process.py P347 - `self.proc = proc` owns it at once).
+        // A reply arm that finds no child disarms it; the success hand-back keeps
+        // it armed until `after_ready` takes the hand-over.
+        let mut guard = StopOnDrop { tx, armed: true };
         let (_pid, pids, stdout) = match tokio::time::timeout(owner::SPAWN_REPLY, reply_rx).await {
             Err(_) => {
                 // No answer inside the bound: no pid is known, so the state
                 // goes Down (no process is nameable). Stop is still sent -
                 // if the thread forked after all, it owns the child.
                 let (abandon, _gone) = oneshot::channel();
-                let _ = tx.send(Command::Stop {
+                let _ = guard.tx.send(Command::Stop {
                     reply: abandon,
                     bare: false,
                     silent: None,
                 });
+                guard.armed = false;
                 self.run.send(RunState::Down).ok();
                 return Err(EngineError::TimedOut {
                     op: "start",
@@ -215,26 +265,30 @@ impl BasaltBackend {
                 });
             }
             Ok(Err(_)) => {
+                // The owner thread is gone; it ended any child on its way out.
+                guard.armed = false;
                 self.run.send(RunState::Down).ok();
                 return Err(EngineError::Start(
                     "the engine's owner thread died before it reported the spawn".to_string(),
                 ));
             }
             Ok(Ok(Err(note))) => {
-                // The thread published Down before answering: no process
-                // ever existed.
+                // The thread published Down before answering: no process ever
+                // existed, so nothing is owed on the way out.
+                guard.armed = false;
                 return Err(EngineError::Start(note));
             }
             Ok(Ok(Ok(spawned))) => spawned,
         };
-        // From here the child EXISTS and the thread owns it: a start future
-        // dropped before the hand-over ends it through the owner thread.
+        // From here the child EXISTS and the thread owns it: the armed guard
+        // travels with it, so a start future dropped before the hand-over ends
+        // it through the owner thread.
         Ok(Forked {
             fingerprint,
             model_path,
             pids,
             stdout,
-            guard: StopOnDrop { tx, armed: true },
+            guard,
         })
     }
 
@@ -274,12 +328,16 @@ impl BasaltBackend {
 
     /// Everything the Python does after READY and before serving
     /// (process.py:441-491): the slot queues from `INFO batch_slots`, the
-    /// pump thread, the [`Lines`](super::lines::Lines) hand-off, and `STATS`.
+    /// pump thread, the [`Lines`](super::lines::Lines) hand-off, `STATS`, and
+    /// the `Running` publish - the state this process holds now that READY came
+    /// (Python's `self.ended = False`, P440: the process is live from here).
     async fn after_ready(
         &self,
         ok: ready::ReadyOk,
         guard: &mut StopOnDrop,
         control_tx: tokio::sync::mpsc::UnboundedSender<lines::RoutedLine>,
+        pids: Vec<u32>,
+        generation: Generation,
     ) -> EngineResult<Ready> {
         // The engine reports the slots it actually runs (`INFO
         // batch_slots=N`, possibly fewer than asked, process.py:448-452).
@@ -318,6 +376,23 @@ impl BasaltBackend {
         // "the console's figures from now on" (process.py:485-491): a write
         // failure is passed over, exactly like the Python's `except OSError`.
         send::request_write(&guard.tx, "STATS\n").await;
+        // The engine is up and READY was answered: only here does the lifecycle
+        // publish `Running` (health `Ready`), after the fork-to-READY `Starting`
+        // (health `Loading`) window. It goes out before the hand-over, so a start
+        // future dropped during the STATS write still owes, and ends, the child.
+        // Conditional so it can never resurrect a death: promote to `Running` only
+        // from the `Starting` this start left behind; an `Exited` the owner
+        // published meanwhile (the child died after READY) is kept (P674-677).
+        if let Some(&pid) = pids.first() {
+            self.run.send_if_modified(|s| {
+                if matches!(*s, RunState::Starting { generation: g, .. } if g.0 == generation.0) {
+                    *s = RunState::Running { pid, pids, generation };
+                    true
+                } else {
+                    false
+                }
+            });
+        }
         // (M1) The hand-over is the last thing start does: a start future
         // dropped DURING the STATS write still owes its stop, and gets it.
         guard.armed = false;
