@@ -32,16 +32,18 @@ let through:
 
 Every step is `{"error": <ValueError text>}` or `{"value": ...}` (or the fields above). The
 messages are normalized to what P0a's `ChatMessage` carries: the role, the content parts (a text or
-an image; a video item `_parts_of` builds carries no frozen part and is dropped, as
-`openai/request.rs`'s `parts_of` drops it), the tool calls (name, arguments as a mapping, id) and
-the tool turn's `tool_call_id`. `grammar` is the case's `--grammar` (`ChatDefaults.grammar`).
+an image, and a video item exactly as `_parts_of` builds it - see `rust_differs` below), the tool
+calls (name, arguments as a mapping, id) and the tool turn's `tool_call_id`. `grammar` is the case's
+`--grammar` (`ChatDefaults.grammar`).
 
 A case may carry `"rust_differs": "<the followup that names it>"`: the Python answers something
 Flowtilla answers differently on purpose, the corpus test skips that case and prints its name, and
-`the_corpus_marks_the_divergences_it_keeps` pins the marked list. Today that is the tool result
-order only - basalt @ 0db0a4faa `serve/frontend.py` 640-661 `_order_chat_tool_results` restores a
-run of results to its assistant's call order, and Flowtilla keeps the order the client sent, as
-LC1's `messages_to_chat` does.
+`the_corpus_marks_the_divergences_it_keeps` pins the marked list. Today that is video only: Python
+keeps a video item (basalt @ 0db0a4faa `serve/frontend.py` 164-166 `_has_image` counts `VIDEO_PARTS`,
+228-241 `_parts_of` appends `_video_item`), P0a's `ContentPart` is text and image, and Flowtilla
+refuses a video part with `video content parts are not supported yet` rather than dropping it in
+silence. The tool result order is NOT marked: `_order_chat_tool_results` (640-661, called at 836)
+is ported, so the corpus compares it.
 
 The request's own `grammar`/`grammar_schema` fields are not in the corpus: `_explicit_grammar`
 (basalt @ 0db0a4faa `serve/handler.py` 1331-1339) is `openai/request.rs`'s `grammar_of`, already
@@ -111,11 +113,13 @@ frontend._order_chat_tool_results = _spy_order
 
 
 def norm_content(content):
-    """A message's or a tool result's content as the parts P0a's `ContentPart` carries.
+    """A message's or a tool result's content as the parts the corpus records.
 
-    `_parts_of` (`serve/frontend.py` 217-241) answers a string with the string and a list with its
-    items; the frozen part is text and image, so a video item is dropped here exactly as
-    `openai/request.rs`'s `parts_of` drops it."""
+    `_parts_of` (basalt @ 0db0a4faa `serve/frontend.py` 217-241) answers a string with the string
+    and a list with its items. A text item becomes the frozen text part and an image item the
+    frozen image part; a video item is recorded exactly as `_video_item` (205-215) builds it - its
+    source and the `fps`/`max_frames` the part asks for - because P0a's `ContentPart` has no video
+    and Flowtilla refuses one instead (`rust_differs`)."""
     if content is None:
         return []
     if isinstance(content, str):
@@ -129,11 +133,17 @@ def norm_content(content):
             parts.append({"type": "text", "text": item.get("text") or ""})
         elif kind == "image":
             parts.append({"type": "image", "url": item.get("source") or ""})
+        elif kind == "video":
+            parts.append(dict(item))
     return parts
 
 
 def norm_messages(messages):
-    """The template messages as `Prompt::Messages` carries them, roles and tool words included."""
+    """The template messages as the corpus records them.
+
+    The role is the word the Python answers - `_late_system_to_user` (serve/frontend.py 557-560)
+    has already turned a late `system` into `user`, and a `developer` role is left as it was sent
+    - so a translation that reads the role differently shows here and the case is marked."""
     out = []
     for index, message in enumerate(messages):
         seen = CURRENT.get(id(message), {"call_id": None, "calls": []})
@@ -284,6 +294,16 @@ def blocks(v="bf4", c="b145e"):
 TOOL = {"name": "get_weather", "description": "the weather", "input_schema": {"type": "object", "properties": {}}}
 ONE_MESSAGE = [{"role": "user", "content": "u"}]
 
+# The `rust_differs` mark of a case whose content holds a video part: Python keeps the item, the
+# engine's `ContentPart` has no video and Flowtilla refuses one. Pinned by
+# `the_corpus_marks_the_divergences_it_keeps` in the Rust test.
+VIDEO_DIFFERS = "video refused (the engine has no video part; Python keeps it)"
+
+# The `rust_differs` mark of a `file`/`input_file` block in a message: Python's
+# `serve/frontend.py` 801 collects only `document`, so those two spellings are dropped in
+# silence, and Flowtilla refuses them instead (`DOCUMENT_PARTS`, serve/api/documents.py 25).
+DOCUMENT_DIFFERS = "file/input_file refused (deliberate; Python drops the block in a message)"
+
 
 def corpus():
     cases = []
@@ -348,6 +368,17 @@ def corpus():
     add("content_block_with_an_unknown_type",
         {"messages": [{"role": "user", "content": [{"type": "server_tool_use", "id": "s1"},
                                                    {"type": "text", "text": "kept"}]}]})
+    # `file` and `input_file` are the Chat Completions and Responses spellings of a document
+    # block. basalt @ 0db0a4faa `serve/frontend.py` 801 collects only `document`, so these two
+    # fall through the chain of `if`s and are dropped in silence; Flowtilla refuses them
+    # (`DOCUMENT_PARTS`, serve/api/documents.py 25) rather than dropping a block the client sent.
+    add("content_file_block_python_drops",
+        {"messages": [{"role": "user", "content": [{"type": "text", "text": "a"}, {"type": "file", "file": {}}]}]},
+        rust_differs=DOCUMENT_DIFFERS)
+    add("content_input_file_block_python_drops",
+        {"messages": [{"role": "user", "content": [
+            {"type": "text", "text": "a"}, {"type": "input_file", "input_file": {}}]}]},
+        rust_differs=DOCUMENT_DIFFERS)
     add("content_text_that_is_not_a_string", {"messages": [{"role": "user", "content": [{"type": "text", "text": 5}]}]})
     add("content_image_base64", {"messages": [{"role": "user", "content": [
         {"type": "text", "text": "what is this?"},
@@ -358,15 +389,35 @@ def corpus():
         {"messages": [{"role": "user", "content": [{"type": "image", "source": {"type": "url", "url": "http://x/a.png"}}]}]})
     add("content_image_path_source",
         {"messages": [{"role": "user", "content": [{"type": "image", "source": {"type": "url", "path": "/tmp/a.png"}}]}]})
-    add("content_video_part_is_dropped",
+    # A video part: Python keeps the item (serve/frontend.py 236-237), P0a's `ContentPart` has no
+    # video, and Flowtilla refuses one - so these two are marked and skipped by the corpus test.
+    add("content_video_part_python_keeps",
         {"messages": [{"role": "user", "content": [{"type": "text", "text": "a"},
-                                                   {"type": "video", "source": "http://x/a.mp4"}]}]})
-    add("content_video_only", {"messages": [{"role": "user", "content": [{"type": "video", "source": "http://x/a.mp4"}]}]})
+                                                   {"type": "video", "source": "http://x/a.mp4"}]}]},
+        rust_differs=VIDEO_DIFFERS)
+    add("content_video_only_python_keeps",
+        {"messages": [{"role": "user", "content": [{"type": "video", "source": "http://x/a.mp4"}]}]},
+        rust_differs=VIDEO_DIFFERS)
+    # A video part in a tool result's content and in a list `system`: the same refusal, at the
+    # same two check positions (serve/frontend.py 812 and 776).
+    add("tool_result_video_python_keeps",
+        {"messages": [{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
+                                                    "content": [{"type": "video", "source": "v"}]}]}]},
+        rust_differs=VIDEO_DIFFERS)
+    add("system_video_python_keeps",
+        {"system": [{"type": "text", "text": "s"}, {"type": "video", "source": "v"}], "messages": ONE_MESSAGE},
+        rust_differs=VIDEO_DIFFERS)
 
     # ---- roles and the messages list ----------------------------------------------------------------------------
     add("role_missing", {"messages": [{"content": "hi"}]})
     add("role_empty", {"messages": [{"role": "", "content": "hi"}]})
     add("role_a_number", {"messages": [{"role": 5, "content": "hi"}]})
+    # `_late_system_to_user` (serve/frontend.py 557-560) maps only `system`; a `developer` role
+    # later in the conversation keeps its own word. Flowtilla's `Role` is closed and reads
+    # `developer` as `system`, so the late one becomes a user turn there instead.
+    add("developer_message_after_the_first",
+        {"messages": [{"role": "user", "content": "a"}, {"role": "developer", "content": "b"}]},
+        rust_differs="late developer role (pre-existing; followup)")
     add("messages_a_number", {"messages": 5})
     add("messages_item_not_an_object", {"messages": ["hi"]})
     add("messages_a_json_string", {"messages": json.dumps([{"role": "user", "content": "1+1?"}])})
@@ -638,16 +689,66 @@ def corpus():
                                           "is_error": True}]}]})
     add("disable_parallel_tool_use_is_not_read",
         {"messages": ONE_MESSAGE, "disable_parallel_tool_use": True})
-    # `_order_chat_tool_results` (serve/frontend.py 640-661) restores a complete, unambiguous
-    # run of tool results to its assistant's call order; Flowtilla keeps the order the client
-    # sent, as LC1's `messages_to_chat` does, so this case is marked and skipped.
-    add("tool_results_out_of_call_order",
-        {"tools": [TOOL, {"name": "Read", "input_schema": {}}], "messages": [
+    # `_order_chat_tool_results` (serve/frontend.py 640-661, called at 836) restores a complete,
+    # unambiguous run of tool results to its assistant's call order, and the translation ports it:
+    # the run is reordered only when the lengths match, every id is a non-empty string, neither
+    # side repeats an id and the two sets are equal. Each condition that leaves the run alone is a
+    # case of its own.
+    def results(ids):
+        return {"role": "user", "content": [{"type": "tool_result", "tool_use_id": i, "content": i} for i in ids]}
+
+    def conversation(ids):
+        return {"tools": [TOOL, {"name": "Read", "input_schema": {}}], "messages": [
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {}},
+                                              {"type": "tool_use", "id": "t2", "name": "Read", "input": {}}]},
+            results(ids)]}
+
+    add("tool_results_out_of_call_order", conversation(["t2", "t1"]))
+    add("tool_results_in_call_order", conversation(["t1", "t2"]))
+    add("tool_results_one_for_two_calls", conversation(["t1"]))
+    add("tool_results_a_repeated_id", conversation(["t1", "t1"]))
+    add("tool_results_the_sets_differ", conversation(["t1", "t3"]))
+    add("tool_results_with_no_assistant_before", {"messages": [results(["t2", "t1"])]})
+    add("tool_results_with_an_empty_id", {
+        "tools": [TOOL], "messages": [
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "", "name": "Bash", "input": {}}]},
+            results([""])]})
+    # A repeated id on the CALL side: the sets still match and the lengths still match, so
+    # only `len(set(calls)) == len(calls)` (651) leaves this run alone. Reordering it would
+    # be observable - the run would come back a, b, c instead of b, a, c.
+    add("tool_results_a_repeated_call_id", {
+        "tools": [TOOL, {"name": "Read", "input_schema": {}}], "messages": [
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {}},
+                                              {"type": "tool_use", "id": "t2", "name": "Read", "input": {}},
+                                              {"type": "tool_use", "id": "t2", "name": "Read", "input": {}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t2", "content": "b"},
+                                         {"type": "tool_result", "tool_use_id": "t1", "content": "a"},
+                                         {"type": "tool_result", "tool_use_id": "t2", "content": "c"}]}]})
+
+    # A SECOND run: `order_tool_results` walks the whole list (640-661), so every run of tool
+    # results is restored, not only the first. Two runs, both out of order, and one where only
+    # the second is.
+    def two_runs(first, second):
+        return {"tools": [TOOL, {"name": "Read", "input_schema": {}}], "messages": [
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {}},
+                                              {"type": "tool_use", "id": "t2", "name": "Read", "input": {}}]},
+            results(first),
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "t3", "name": "Bash", "input": {}},
+                                              {"type": "tool_use", "id": "t4", "name": "Read", "input": {}}]},
+            results(second)]}
+
+    add("tool_results_two_runs_both_out_of_order", two_runs(["t2", "t1"], ["t4", "t3"]))
+    add("tool_results_second_run_only_out_of_order", two_runs(["t1", "t2"], ["t4", "t3"]))
+    # A run followed by a text block in the same user message: the Python's loop appends the tool
+    # results where it meets them (812-814) and the carrier message after them (815-819), so the
+    # run is followed by a user message and the reorder must not swallow it.
+    add("tool_results_run_after_a_text_turn", {
+        "tools": [TOOL, {"name": "Read", "input_schema": {}}], "messages": [
             {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {}},
                                               {"type": "tool_use", "id": "t2", "name": "Read", "input": {}}]},
             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t2", "content": "b"},
-                                         {"type": "tool_result", "tool_use_id": "t1", "content": "a"}]}]},
-        rust_differs="tool result order (followup)")
+                                         {"type": "tool_result", "tool_use_id": "t1", "content": "a"},
+                                         {"type": "text", "text": "and now"}]}]})
 
     return cases
 

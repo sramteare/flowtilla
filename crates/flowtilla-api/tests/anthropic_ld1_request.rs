@@ -317,6 +317,16 @@ fn rust_differs(case: &Value) -> Option<String> {
     case.get("rust_differs").and_then(Value::as_str).map(String::from)
 }
 
+/// The reasoning the count route carries: the kwargs' level and no budget at all,
+/// because `_count_tokens` (basalt @ 0db0a4faa `serve/handler.py` 1584-1589) never calls
+/// `reasoning_budget` - neither the request's budget nor the server default is read.
+fn expected_count_reasoning(case: &Value, variant: &str, defaults: &ChatDefaults) -> ReasoningSpec {
+    ReasoningSpec {
+        budget_tokens: None,
+        ..expected_reasoning(case, variant, defaults)
+    }
+}
+
 /// A JSON array of strings, for the corpus's stop step.
 fn string_list(value: &Value) -> Vec<String> {
     value
@@ -414,7 +424,7 @@ fn the_corpus_translates_as_the_python_does() {
 }
 
 /// Every case of the corpus against `count_tokens_request`: the same conversation
-/// and tools, the same reasoning words, and the first failing check of
+/// and tools, the same reasoning level and no budget, and the first failing check of
 /// `basalt @ 0db0a4faa serve/handler.py` 1584-1589 - the messages, the tool choice and the stop, and
 /// nothing else. A bad budget is not a 400 on that route, because `_count_tokens`
 /// never calls `reasoning_budget`.
@@ -453,7 +463,7 @@ fn the_corpus_counts_tokens_as_the_python_does() {
                     );
                     assert_eq!(
                         *reasoning,
-                        expected_reasoning(case, variant, &defaults),
+                        expected_count_reasoning(case, variant, &defaults),
                         "{name}: the reasoning words"
                     );
                 }
@@ -466,8 +476,21 @@ fn the_corpus_counts_tokens_as_the_python_does() {
 }
 
 /// The divergences the translation keeps on purpose, each named by the corpus case
-/// that marks it. A case may only join this list with a `rust_differs` marker in
-/// `tools/ld1_fixtures.py`, so a divergence can never pass through unmarked.
+/// that marks it, in corpus order. A case may only join this list with a `rust_differs`
+/// marker in `tools/ld1_fixtures.py`, so a divergence can never pass through unmarked:
+///
+/// * `file` and `input_file` in a message - basalt @ 0db0a4faa `serve/frontend.py` 801
+///   collects only `document`, so those two spellings are dropped in silence, and
+///   Flowtilla refuses them (`DOCUMENT_PARTS`, `serve/api/documents.py` 25) rather than
+///   dropping a block the client sent;
+/// * video - in a message, in a tool result's content and in a list `system`: the engine's
+///   [`ContentPart`] has no video, Python keeps a video item (basalt @ 0db0a4faa
+///   `serve/frontend.py` 164-166, 205-215, 236-237) and Flowtilla refuses one
+///   (`a_video_block_is_refused_in_a_message` and its siblings,
+///   `a_document_block_is_refused_in_a_message` for the document half);
+/// * a `developer` role after the first message - `_late_system_to_user` (557-560) maps
+///   only `system`, and Flowtilla's closed [`Role`] reads `developer` as `system`, so the
+///   late one becomes a user turn there. Pre-existing, and a followup.
 #[test]
 fn the_corpus_marks_the_divergences_it_keeps() {
     let marked: Vec<String> = cases()
@@ -476,7 +499,15 @@ fn the_corpus_marks_the_divergences_it_keeps() {
         .collect();
     assert_eq!(
         marked,
-        vec!["tool_results_out_of_call_order: tool result order (followup)"],
+        vec![
+            "content_file_block_python_drops: file/input_file refused (deliberate; Python drops the block in a message)",
+            "content_input_file_block_python_drops: file/input_file refused (deliberate; Python drops the block in a message)",
+            "content_video_part_python_keeps: video refused (the engine has no video part; Python keeps it)",
+            "content_video_only_python_keeps: video refused (the engine has no video part; Python keeps it)",
+            "tool_result_video_python_keeps: video refused (the engine has no video part; Python keeps it)",
+            "system_video_python_keeps: video refused (the engine has no video part; Python keeps it)",
+            "developer_message_after_the_first: late developer role (pre-existing; followup)",
+        ],
         "the marked cases are the divergences this task keeps"
     );
 }
@@ -747,11 +778,17 @@ fn the_content_block_kinds() {
     );
     // Media: `_parts_of` answers its items, so every text part stays its own.
     let request = translates(json!({"messages": [{"role": "user", "content": [
-        {"type": "text", "text": "a"}, {"type": "video", "source": "http://x/a.mp4"},
+        {"type": "text", "text": "a"}, {"type": "image", "source": {"type": "base64", "data": "AA=="}},
         {"type": "text", "text": "b"}]}]}));
     assert_eq!(
         messages_of(&request)[0].content,
-        vec![ContentPart::Text("a".to_string()), ContentPart::Text("b".to_string())]
+        vec![
+            ContentPart::Text("a".to_string()),
+            ContentPart::Image {
+                url: "data:image/png;base64,AA==".to_string()
+            },
+            ContentPart::Text("b".to_string()),
+        ]
     );
     // An image part is an image, by its source.
     let request = translates(json!({"messages": [{"role": "user", "content": [
@@ -766,11 +803,12 @@ fn the_content_block_kinds() {
             },
         ]
     );
-    // A video part alone leaves the message with no parts, but the message is still
-    // appended: the Python's `parts` list holds the video block.
-    let request = translates(json!({"messages": [{"role": "user", "content": [{"type": "video", "source": "v"}]}]}));
-    assert_eq!(messages_of(&request).len(), 1);
-    assert_eq!(messages_of(&request)[0].content, Vec::<ContentPart>::new());
+    // A video part is refused, not carried: `a_video_block_is_refused_in_a_message`
+    // pins all three spellings, in a message, in a tool result and in the `system`.
+    assert_eq!(
+        refuses(json!({"messages": [{"role": "user", "content": [{"type": "video", "source": "v"}]}]})),
+        "video content parts are not supported yet"
+    );
     // A text part whose text is not a string is the raise.
     assert_eq!(
         refuses(json!({"messages": [{"role": "user", "content": [{"type": "text", "text": 5}]}]})),
@@ -964,24 +1002,25 @@ fn a_tool_result_is_a_tool_message_before_its_carrier() {
     );
 }
 
-/// `_order_chat_tool_results` (basalt @ 0db0a4faa `serve/frontend.py` 640-661) restores a
-/// complete, unambiguous run of tool results to its assistant's call order. Flowtilla
-/// keeps the order the client sent, as LC1's `messages_to_chat` does - the engine's
-/// session matches results to calls by id (`docs/design.md` §5.4) - so the two differ
-/// here and the corpus marks the case `rust_differs`
-/// (`tool_results_out_of_call_order`). This test pins what Flowtilla answers.
+/// `_order_chat_tool_results` (basalt @ 0db0a4faa `serve/frontend.py` 640-661, called at 836):
+/// a complete, unambiguous run of tool results is restored to its assistant's call order.
+/// The run and the calls must have the same length, every id must be a non-empty string,
+/// neither side may repeat an id and the two sets must be equal; otherwise the run is left
+/// as the client sent it.
 #[test]
-fn tool_results_keep_the_order_the_client_sent() {
-    let request = translates(
-        json!({"tools": [{"name": "Bash", "input_schema": {}}, {"name": "Read", "input_schema": {}}],
-                                    "messages": [
-        {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {}},
-                                          {"type": "tool_use", "id": "t2", "name": "Read", "input": {}}]},
-        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t2", "content": "b"},
-                                     {"type": "tool_result", "tool_use_id": "t1", "content": "a"}]}]}),
-    );
+fn tool_results_are_restored_to_their_calls_order() {
+    let tools = json!([{"name": "Bash", "input_schema": {}}, {"name": "Read", "input_schema": {}}]);
+    let calls = json!([{"type": "tool_use", "id": "t1", "name": "Bash", "input": {}},
+                       {"type": "tool_use", "id": "t2", "name": "Read", "input": {}}]);
+    let results = |ids: [&str; 2]| {
+        json!([{"type": "tool_result", "tool_use_id": ids[0], "content": ids[0]},
+               {"type": "tool_result", "tool_use_id": ids[1], "content": ids[1]}])
+    };
+    let request = translates(json!({"tools": tools, "messages": [
+        {"role": "assistant", "content": calls},
+        {"role": "user", "content": results(["t2", "t1"])}]}));
     let messages = messages_json(messages_of(&request));
-    // The calls keep their order, and so do the results the client sent.
+    // The calls keep their order, and the run is restored to it.
     assert_eq!(
         (
             messages[0]["tool_calls"][0]["id"].clone(),
@@ -991,17 +1030,66 @@ fn tool_results_keep_the_order_the_client_sent() {
     );
     assert_eq!(
         (messages[1]["tool_call_id"].clone(), messages[2]["tool_call_id"].clone()),
-        (json!("t2"), json!("t1"))
+        (json!("t1"), json!("t2"))
     );
-    // The token-count route keeps the same order.
-    let (messages, _, _) = counted(json!({"tools": [{"name": "Bash", "input_schema": {}},
-                                                    {"name": "Read", "input_schema": {}}],
-                                          "messages": [
-        {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {}},
-                                          {"type": "tool_use", "id": "t2", "name": "Read", "input": {}}]},
+    // The token-count route restores it too: the same translation.
+    let (messages, _, _) = counted(json!({"tools": tools, "messages": [
+        {"role": "assistant", "content": calls},
+        {"role": "user", "content": results(["t2", "t1"])}]}));
+    assert_eq!(messages_json(&messages)[1]["tool_call_id"], "t1");
+}
+
+/// Every condition of `_order_chat_tool_results` that leaves the run alone
+/// (basalt @ 0db0a4faa `serve/frontend.py` 650-653): unequal lengths, a repeated id on
+/// either side and unequal id sets. Each is confirmed against the Python.
+#[test]
+fn a_tool_result_run_the_calls_do_not_match_is_left_alone() {
+    let tools = json!([{"name": "Bash", "input_schema": {}}, {"name": "Read", "input_schema": {}}]);
+    let calls = json!([{"type": "tool_use", "id": "t1", "name": "Bash", "input": {}},
+                       {"type": "tool_use", "id": "t2", "name": "Read", "input": {}}]);
+    let one = json!([{"type": "tool_result", "tool_use_id": "t1", "content": "a"}]);
+    let repeated = json!([{"type": "tool_result", "tool_use_id": "t1", "content": "a"},
+                          {"type": "tool_result", "tool_use_id": "t1", "content": "b"}]);
+    let stranger = json!([{"type": "tool_result", "tool_use_id": "t1", "content": "a"},
+                          {"type": "tool_result", "tool_use_id": "t3", "content": "b"}]);
+    for (label, content) in [
+        ("one result for two calls", one),
+        ("a repeated id", repeated),
+        ("the sets differ", stranger),
+    ] {
+        let request = translates(json!({"tools": tools, "messages": [
+            {"role": "assistant", "content": calls}, {"role": "user", "content": content.clone()}]}));
+        let messages = messages_json(messages_of(&request));
+        let sent: Vec<String> = messages
+            .as_array()
+            .unwrap_or_else(|| panic!("the conversation must be an array"))
+            .iter()
+            .skip(1)
+            .map(|message| message["tool_call_id"].as_str().unwrap_or("").to_string())
+            .collect();
+        let expected: Vec<String> = content
+            .as_array()
+            .unwrap_or_else(|| panic!("the content must be an array"))
+            .iter()
+            .map(|block| block["tool_use_id"].as_str().unwrap_or("").to_string())
+            .collect();
+        assert_eq!(sent, expected, "{label}");
+    }
+    // A run with no assistant message before it has no calls to match: `calls` is empty,
+    // so the lengths differ and the run is left as sent.
+    let request = translates(json!({"messages": [
         {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t2", "content": "b"},
                                      {"type": "tool_result", "tool_use_id": "t1", "content": "a"}]}]}));
-    assert_eq!(messages_json(&messages)[1]["tool_call_id"], "t2");
+    let messages = messages_json(messages_of(&request));
+    assert_eq!(
+        (messages[0]["tool_call_id"].clone(), messages[1]["tool_call_id"].clone()),
+        (json!("t2"), json!("t1"))
+    );
+    // An empty id is not a non-empty string, so the run is left alone.
+    let request = translates(json!({"tools": [{"name": "Bash", "input_schema": {}}], "messages": [
+        {"role": "assistant", "content": [{"type": "tool_use", "id": "", "name": "Bash", "input": {}}]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "", "content": "a"}]}]}));
+    assert_eq!(messages_json(messages_of(&request))[1]["tool_call_id"], "");
 }
 
 /// A `document` block is refused, not expanded. Python's `_parts_of` expands one
@@ -1128,6 +1216,129 @@ fn a_document_block_is_refused_in_system() {
         vec![ContentPart::Image {
             url: "data:image/png;base64,AA==".to_string()
         }]
+    );
+}
+
+/// A video part is refused, not dropped. Python keeps one: `_has_image`
+/// (basalt @ 0db0a4faa `serve/frontend.py` 164-166) counts `VIDEO_PARTS`, so a content
+/// holding one goes down `_parts_of`'s item path (228-241), which appends
+/// `_video_item(part)` (205-215) - its source and the `fps`/`max_frames` the part asks
+/// for. P0a's [`ContentPart`] is text and image, so LC1's `parts_of` drops the item in
+/// silence and the model would be sent a prompt without the video it was given; the
+/// request is therefore a 400, through the same path and at the same check position as
+/// the document refusal.
+const VIDEO_REFUSAL: &str = "video content parts are not supported yet";
+
+/// `VIDEO_PARTS` (basalt @ 0db0a4faa `serve/frontend.py` 106): the three spellings of a
+/// video part, refused in a message's content.
+#[test]
+fn a_video_block_is_refused_in_a_message() {
+    for kind in ["video", "video_url", "input_video"] {
+        assert_eq!(
+            refuses(json!({"messages": [{"role": "user", "content": [
+                {"type": kind, "source": "http://x/a.mp4"}]}]})),
+            VIDEO_REFUSAL,
+            "kind {kind}"
+        );
+        // Beside a text part, and after one: the part is refused wherever it sits.
+        assert_eq!(
+            refuses(json!({"messages": [{"role": "user", "content": [
+                {"type": "text", "text": "a"}, {"type": kind, "source": "http://x/a.mp4"}]}]})),
+            VIDEO_REFUSAL,
+            "kind {kind} beside text"
+        );
+        // Alone it is the whole message, and it is still refused.
+        assert_eq!(
+            refuses(json!({"messages": [{"role": "user", "content": [{"type": kind}]}]})),
+            VIDEO_REFUSAL,
+            "kind {kind} alone"
+        );
+    }
+    // The token-count route refuses it too: it renders the same prompt.
+    assert_eq!(
+        count_refuses(json!({"messages": [{"role": "user", "content": [{"type": "video"}]}]})),
+        VIDEO_REFUSAL
+    );
+    // An image part is not a video part and is kept.
+    let request = translates(json!({"messages": [{"role": "user", "content": [
+        {"type": "text", "text": "a"},
+        {"type": "image", "source": {"type": "base64", "data": "AA=="}}]}]}));
+    assert_eq!(
+        messages_of(&request)[0].content,
+        vec![
+            ContentPart::Text("a".to_string()),
+            ContentPart::Image {
+                url: "data:image/png;base64,AA==".to_string()
+            },
+        ]
+    );
+}
+
+/// A video part inside a `tool_result`'s content is refused where `_parts_of` would
+/// have kept it (basalt @ 0db0a4faa `serve/frontend.py` 811-813 with 236-237).
+#[test]
+fn a_video_block_is_refused_in_a_tool_result() {
+    for kind in ["video", "video_url", "input_video"] {
+        assert_eq!(
+            refuses(json!({"messages": [
+                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
+                                              "content": [{"type": kind, "source": "http://x/a.mp4"}]}]}]})),
+            VIDEO_REFUSAL,
+            "kind {kind}"
+        );
+        // Beside a text part in the same content.
+        assert_eq!(
+            refuses(json!({"messages": [
+                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
+                                              "content": [{"type": "text", "text": "a.py"},
+                                                          {"type": kind, "source": "v"}]}]}]})),
+            VIDEO_REFUSAL,
+            "kind {kind} beside text"
+        );
+    }
+    // A single video object as the whole content is one block, and refused.
+    assert_eq!(
+        refuses(json!({"messages": [
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
+                                          "content": {"type": "video", "source": "v"}}]}]})),
+        VIDEO_REFUSAL
+    );
+    assert_eq!(
+        count_refuses(json!({"messages": [
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
+                                          "content": [{"type": "video"}]}]}]})),
+        VIDEO_REFUSAL
+    );
+}
+
+/// A video part in `system` is refused where `_parts_of` would have kept it
+/// (basalt @ 0db0a4faa `serve/frontend.py` 775-779 with 236-237).
+#[test]
+fn a_video_block_is_refused_in_system() {
+    for kind in ["video", "video_url", "input_video"] {
+        assert_eq!(
+            refuses(json!({"system": [{"type": kind, "source": "http://x/a.mp4"}],
+                           "messages": [{"role": "user", "content": "u"}]})),
+            VIDEO_REFUSAL,
+            "kind {kind}"
+        );
+        // Beside a text block, and as the whole system.
+        assert_eq!(
+            refuses(json!({"system": [{"type": "text", "text": "You are terse."},
+                                      {"type": kind, "source": "v"}],
+                           "messages": [{"role": "user", "content": "u"}]})),
+            VIDEO_REFUSAL,
+            "kind {kind} beside text"
+        );
+        assert_eq!(
+            refuses(json!({"system": {"type": kind}, "messages": [{"role": "user", "content": "u"}]})),
+            VIDEO_REFUSAL,
+            "kind {kind} alone"
+        );
+    }
+    assert_eq!(
+        count_refuses(json!({"system": [{"type": "video"}], "messages": [{"role": "user", "content": "u"}]})),
+        VIDEO_REFUSAL
     );
 }
 
@@ -1825,6 +2036,58 @@ fn count_tokens_reads_the_same_prompt_as_the_request() {
     let (_, _, reasoning) = count_tokens_request(&fields, &ChatDefaults::default(), false)
         .unwrap_or_else(|error| panic!("the count must translate: {error}"));
     assert_eq!(reasoning, ReasoningSpec::default());
+}
+
+/// `_count_tokens` (basalt @ 0db0a4faa `serve/handler.py` 1584-1589) renders the prompt
+/// with the thinking kwargs `anthropic_to_messages` answered and nothing else: it never
+/// calls `reasoning_budget`, so the count route's [`ReasoningSpec`] carries no budget -
+/// neither the request's `thinking.budget_tokens` nor the server's default. The level the
+/// budget names is still there, because it comes from the kwargs.
+#[test]
+fn the_count_route_carries_no_reasoning_budget() {
+    let messages = json!([{"role": "user", "content": "u"}]);
+    // The request's own budget: the level is kept, the budget is not.
+    let body = json!({"messages": messages, "thinking": {"type": "enabled", "budget_tokens": 30}});
+    let (_, _, reasoning) = counted(body.clone());
+    assert_eq!(
+        reasoning,
+        ReasoningSpec {
+            effort: Some("low".to_string()),
+            budget_tokens: None
+        }
+    );
+    // The request route keeps both.
+    let request = translates(body);
+    assert_eq!(
+        request.reasoning,
+        ReasoningSpec {
+            effort: Some("low".to_string()),
+            budget_tokens: Some(30)
+        }
+    );
+    // A budget the request spells out itself, and the server's default under it.
+    let budgeted = ChatDefaults {
+        reasoning_budget_tokens: Some(64),
+        ..ChatDefaults::default()
+    };
+    for body in [
+        json!({"messages": messages, "reasoning_budget_tokens": 30}),
+        json!({"messages": messages, "thinking_budget_tokens": 30}),
+        json!({"messages": messages}),
+    ] {
+        let fields = obj(body.clone());
+        let (_, _, reasoning) = count_tokens_request(&fields, &budgeted, true)
+            .unwrap_or_else(|error| panic!("the count must translate: {error}"));
+        assert_eq!(reasoning.budget_tokens, None, "body {body}");
+        // The request route reads the same fields, and the server default under them.
+        let request = with(body.clone(), &budgeted, true);
+        assert_ne!(request.reasoning.budget_tokens, None, "body {body}");
+    }
+    // A budget the checker would refuse is still not a 400 on the count route.
+    let fields = obj(json!({"messages": messages, "reasoning_budget_tokens": "x"}));
+    let (_, _, reasoning) = count_tokens_request(&fields, &ChatDefaults::default(), true)
+        .unwrap_or_else(|error| panic!("the count must translate: {error}"));
+    assert_eq!(reasoning.budget_tokens, None);
 }
 
 /// The arguments of one message's first tool call, as a parsed mapping.

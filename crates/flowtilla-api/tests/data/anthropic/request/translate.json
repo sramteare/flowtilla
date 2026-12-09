@@ -3172,6 +3172,190 @@
    "max_tokens": {
     "value": 0
    },
+   "name": "content_file_block_python_drops",
+   "off": {
+    "kwargs": {
+     "enable_thinking": false
+    },
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "a",
+        "type": "text"
+       }
+      ],
+      "role": "user",
+      "tool_call_id": null,
+      "tool_calls": []
+     }
+    ],
+    "tools": null
+   },
+   "on": {
+    "kwargs": {},
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "a",
+        "type": "text"
+       }
+      ],
+      "role": "user",
+      "tool_call_id": null,
+      "tool_calls": []
+     }
+    ],
+    "tools": null
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "a",
+        "type": "text"
+       },
+       {
+        "file": {},
+        "type": "file"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
+   "rust_differs": "file/input_file refused (deliberate; Python drops the block in a message)",
+   "sampling": {
+    "value": null
+   },
+   "stop": {
+    "value": []
+   }
+  },
+  {
+   "budget": {
+    "value": null
+   },
+   "choice": {
+    "value": {
+     "kind": "auto",
+     "name": null
+    }
+   },
+   "default_effort": null,
+   "forced": {
+    "value": {
+     "force": null,
+     "tools": null
+    }
+   },
+   "format": {
+    "value": null
+   },
+   "grammar": {
+    "value": null
+   },
+   "grammar_on": true,
+   "logprobs": {
+    "value": null
+   },
+   "max_tokens": {
+    "value": 0
+   },
+   "name": "content_input_file_block_python_drops",
+   "off": {
+    "kwargs": {
+     "enable_thinking": false
+    },
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "a",
+        "type": "text"
+       }
+      ],
+      "role": "user",
+      "tool_call_id": null,
+      "tool_calls": []
+     }
+    ],
+    "tools": null
+   },
+   "on": {
+    "kwargs": {},
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "a",
+        "type": "text"
+       }
+      ],
+      "role": "user",
+      "tool_call_id": null,
+      "tool_calls": []
+     }
+    ],
+    "tools": null
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "a",
+        "type": "text"
+       },
+       {
+        "input_file": {},
+        "type": "input_file"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
+   "rust_differs": "file/input_file refused (deliberate; Python drops the block in a message)",
+   "sampling": {
+    "value": null
+   },
+   "stop": {
+    "value": []
+   }
+  },
+  {
+   "budget": {
+    "value": null
+   },
+   "choice": {
+    "value": {
+     "kind": "auto",
+     "name": null
+    }
+   },
+   "default_effort": null,
+   "forced": {
+    "value": {
+     "force": null,
+     "tools": null
+    }
+   },
+   "format": {
+    "value": null
+   },
+   "grammar": {
+    "value": null
+   },
+   "grammar_on": true,
+   "logprobs": {
+    "value": null
+   },
+   "max_tokens": {
+    "value": 0
+   },
    "name": "content_text_that_is_not_a_string",
    "off": {
     "error": "content text must be a string"
@@ -3602,7 +3786,7 @@
    "max_tokens": {
     "value": 0
    },
-   "name": "content_video_part_is_dropped",
+   "name": "content_video_part_python_keeps",
    "off": {
     "kwargs": {
      "enable_thinking": false
@@ -3613,6 +3797,10 @@
        {
         "text": "a",
         "type": "text"
+       },
+       {
+        "source": "http://x/a.mp4",
+        "type": "video"
        }
       ],
       "role": "user",
@@ -3630,6 +3818,10 @@
        {
         "text": "a",
         "type": "text"
+       },
+       {
+        "source": "http://x/a.mp4",
+        "type": "video"
        }
       ],
       "role": "user",
@@ -3656,6 +3848,7 @@
      }
     ]
    },
+   "rust_differs": "video refused (the engine has no video part; Python keeps it)",
    "sampling": {
     "value": null
    },
@@ -3693,14 +3886,19 @@
    "max_tokens": {
     "value": 0
    },
-   "name": "content_video_only",
+   "name": "content_video_only_python_keeps",
    "off": {
     "kwargs": {
      "enable_thinking": false
     },
     "messages": [
      {
-      "content": [],
+      "content": [
+       {
+        "source": "http://x/a.mp4",
+        "type": "video"
+       }
+      ],
       "role": "user",
       "tool_call_id": null,
       "tool_calls": []
@@ -3712,7 +3910,12 @@
     "kwargs": {},
     "messages": [
      {
-      "content": [],
+      "content": [
+       {
+        "source": "http://x/a.mp4",
+        "type": "video"
+       }
+      ],
       "role": "user",
       "tool_call_id": null,
       "tool_calls": []
@@ -3733,6 +3936,224 @@
      }
     ]
    },
+   "rust_differs": "video refused (the engine has no video part; Python keeps it)",
+   "sampling": {
+    "value": null
+   },
+   "stop": {
+    "value": []
+   }
+  },
+  {
+   "budget": {
+    "value": null
+   },
+   "choice": {
+    "value": {
+     "kind": "auto",
+     "name": null
+    }
+   },
+   "default_effort": null,
+   "forced": {
+    "value": {
+     "force": null,
+     "tools": null
+    }
+   },
+   "format": {
+    "value": null
+   },
+   "grammar": {
+    "value": null
+   },
+   "grammar_on": true,
+   "logprobs": {
+    "value": null
+   },
+   "max_tokens": {
+    "value": 0
+   },
+   "name": "tool_result_video_python_keeps",
+   "off": {
+    "kwargs": {
+     "enable_thinking": false
+    },
+    "messages": [
+     {
+      "content": [
+       {
+        "source": "v",
+        "type": "video"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t1",
+      "tool_calls": []
+     }
+    ],
+    "tools": null
+   },
+   "on": {
+    "kwargs": {},
+    "messages": [
+     {
+      "content": [
+       {
+        "source": "v",
+        "type": "video"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t1",
+      "tool_calls": []
+     }
+    ],
+    "tools": null
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "content": [
+         {
+          "source": "v",
+          "type": "video"
+         }
+        ],
+        "tool_use_id": "t1",
+        "type": "tool_result"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
+   "rust_differs": "video refused (the engine has no video part; Python keeps it)",
+   "sampling": {
+    "value": null
+   },
+   "stop": {
+    "value": []
+   }
+  },
+  {
+   "budget": {
+    "value": null
+   },
+   "choice": {
+    "value": {
+     "kind": "auto",
+     "name": null
+    }
+   },
+   "default_effort": null,
+   "forced": {
+    "value": {
+     "force": null,
+     "tools": null
+    }
+   },
+   "format": {
+    "value": null
+   },
+   "grammar": {
+    "value": null
+   },
+   "grammar_on": true,
+   "logprobs": {
+    "value": null
+   },
+   "max_tokens": {
+    "value": 0
+   },
+   "name": "system_video_python_keeps",
+   "off": {
+    "kwargs": {
+     "enable_thinking": false
+    },
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "s",
+        "type": "text"
+       },
+       {
+        "source": "v",
+        "type": "video"
+       }
+      ],
+      "role": "system",
+      "tool_call_id": null,
+      "tool_calls": []
+     },
+     {
+      "content": [
+       {
+        "text": "u",
+        "type": "text"
+       }
+      ],
+      "role": "user",
+      "tool_call_id": null,
+      "tool_calls": []
+     }
+    ],
+    "tools": null
+   },
+   "on": {
+    "kwargs": {},
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "s",
+        "type": "text"
+       },
+       {
+        "source": "v",
+        "type": "video"
+       }
+      ],
+      "role": "system",
+      "tool_call_id": null,
+      "tool_calls": []
+     },
+     {
+      "content": [
+       {
+        "text": "u",
+        "type": "text"
+       }
+      ],
+      "role": "user",
+      "tool_call_id": null,
+      "tool_calls": []
+     }
+    ],
+    "tools": null
+   },
+   "req": {
+    "messages": [
+     {
+      "content": "u",
+      "role": "user"
+     }
+    ],
+    "system": [
+     {
+      "text": "s",
+      "type": "text"
+     },
+     {
+      "source": "v",
+      "type": "video"
+     }
+    ]
+   },
+   "rust_differs": "video refused (the engine has no video part; Python keeps it)",
    "sampling": {
     "value": null
    },
@@ -3888,6 +4309,115 @@
      }
     ]
    },
+   "sampling": {
+    "value": null
+   },
+   "stop": {
+    "value": []
+   }
+  },
+  {
+   "budget": {
+    "value": null
+   },
+   "choice": {
+    "value": {
+     "kind": "auto",
+     "name": null
+    }
+   },
+   "default_effort": null,
+   "forced": {
+    "value": {
+     "force": null,
+     "tools": null
+    }
+   },
+   "format": {
+    "value": null
+   },
+   "grammar": {
+    "value": null
+   },
+   "grammar_on": true,
+   "logprobs": {
+    "value": null
+   },
+   "max_tokens": {
+    "value": 0
+   },
+   "name": "developer_message_after_the_first",
+   "off": {
+    "kwargs": {
+     "enable_thinking": false
+    },
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "a",
+        "type": "text"
+       }
+      ],
+      "role": "user",
+      "tool_call_id": null,
+      "tool_calls": []
+     },
+     {
+      "content": [
+       {
+        "text": "b",
+        "type": "text"
+       }
+      ],
+      "role": "developer",
+      "tool_call_id": null,
+      "tool_calls": []
+     }
+    ],
+    "tools": null
+   },
+   "on": {
+    "kwargs": {},
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "a",
+        "type": "text"
+       }
+      ],
+      "role": "user",
+      "tool_call_id": null,
+      "tool_calls": []
+     },
+     {
+      "content": [
+       {
+        "text": "b",
+        "type": "text"
+       }
+      ],
+      "role": "developer",
+      "tool_call_id": null,
+      "tool_calls": []
+     }
+    ],
+    "tools": null
+   },
+   "req": {
+    "messages": [
+     {
+      "content": "a",
+      "role": "user"
+     },
+     {
+      "content": "b",
+      "role": "developer"
+     }
+    ]
+   },
+   "rust_differs": "late developer role (pre-existing; followup)",
    "sampling": {
     "value": null
    },
@@ -17102,6 +17632,2403 @@
      {
       "content": [
        {
+        "text": "t1",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t1",
+      "tool_calls": []
+     },
+     {
+      "content": [
+       {
+        "text": "t2",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t2",
+      "tool_calls": []
+     }
+    ],
+    "tools": [
+     {
+      "description": "the weather",
+      "name": "get_weather",
+      "parameters": {
+       "properties": {},
+       "type": "object"
+      }
+     },
+     {
+      "description": "",
+      "name": "Read",
+      "parameters": {}
+     }
+    ]
+   },
+   "on": {
+    "kwargs": {},
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "",
+        "type": "text"
+       }
+      ],
+      "role": "assistant",
+      "tool_call_id": null,
+      "tool_calls": [
+       {
+        "arguments": {},
+        "id": "t1",
+        "name": "Bash"
+       },
+       {
+        "arguments": {},
+        "id": "t2",
+        "name": "Read"
+       }
+      ]
+     },
+     {
+      "content": [
+       {
+        "text": "t1",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t1",
+      "tool_calls": []
+     },
+     {
+      "content": [
+       {
+        "text": "t2",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t2",
+      "tool_calls": []
+     }
+    ],
+    "tools": [
+     {
+      "description": "the weather",
+      "name": "get_weather",
+      "parameters": {
+       "properties": {},
+       "type": "object"
+      }
+     },
+     {
+      "description": "",
+      "name": "Read",
+      "parameters": {}
+     }
+    ]
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "id": "t1",
+        "input": {},
+        "name": "Bash",
+        "type": "tool_use"
+       },
+       {
+        "id": "t2",
+        "input": {},
+        "name": "Read",
+        "type": "tool_use"
+       }
+      ],
+      "role": "assistant"
+     },
+     {
+      "content": [
+       {
+        "content": "t2",
+        "tool_use_id": "t2",
+        "type": "tool_result"
+       },
+       {
+        "content": "t1",
+        "tool_use_id": "t1",
+        "type": "tool_result"
+       }
+      ],
+      "role": "user"
+     }
+    ],
+    "tools": [
+     {
+      "description": "the weather",
+      "input_schema": {
+       "properties": {},
+       "type": "object"
+      },
+      "name": "get_weather"
+     },
+     {
+      "input_schema": {},
+      "name": "Read"
+     }
+    ]
+   },
+   "sampling": {
+    "value": null
+   },
+   "stop": {
+    "value": []
+   }
+  },
+  {
+   "budget": {
+    "value": null
+   },
+   "choice": {
+    "value": {
+     "kind": "auto",
+     "name": null
+    }
+   },
+   "default_effort": null,
+   "forced": {
+    "value": {
+     "force": null,
+     "tools": [
+      {
+       "description": "the weather",
+       "name": "get_weather",
+       "parameters": {
+        "properties": {},
+        "type": "object"
+       }
+      },
+      {
+       "description": "",
+       "name": "Read",
+       "parameters": {}
+      }
+     ]
+    }
+   },
+   "format": {
+    "value": null
+   },
+   "grammar": {
+    "value": null
+   },
+   "grammar_on": true,
+   "logprobs": {
+    "value": null
+   },
+   "max_tokens": {
+    "value": 0
+   },
+   "name": "tool_results_in_call_order",
+   "off": {
+    "kwargs": {
+     "enable_thinking": false
+    },
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "",
+        "type": "text"
+       }
+      ],
+      "role": "assistant",
+      "tool_call_id": null,
+      "tool_calls": [
+       {
+        "arguments": {},
+        "id": "t1",
+        "name": "Bash"
+       },
+       {
+        "arguments": {},
+        "id": "t2",
+        "name": "Read"
+       }
+      ]
+     },
+     {
+      "content": [
+       {
+        "text": "t1",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t1",
+      "tool_calls": []
+     },
+     {
+      "content": [
+       {
+        "text": "t2",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t2",
+      "tool_calls": []
+     }
+    ],
+    "tools": [
+     {
+      "description": "the weather",
+      "name": "get_weather",
+      "parameters": {
+       "properties": {},
+       "type": "object"
+      }
+     },
+     {
+      "description": "",
+      "name": "Read",
+      "parameters": {}
+     }
+    ]
+   },
+   "on": {
+    "kwargs": {},
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "",
+        "type": "text"
+       }
+      ],
+      "role": "assistant",
+      "tool_call_id": null,
+      "tool_calls": [
+       {
+        "arguments": {},
+        "id": "t1",
+        "name": "Bash"
+       },
+       {
+        "arguments": {},
+        "id": "t2",
+        "name": "Read"
+       }
+      ]
+     },
+     {
+      "content": [
+       {
+        "text": "t1",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t1",
+      "tool_calls": []
+     },
+     {
+      "content": [
+       {
+        "text": "t2",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t2",
+      "tool_calls": []
+     }
+    ],
+    "tools": [
+     {
+      "description": "the weather",
+      "name": "get_weather",
+      "parameters": {
+       "properties": {},
+       "type": "object"
+      }
+     },
+     {
+      "description": "",
+      "name": "Read",
+      "parameters": {}
+     }
+    ]
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "id": "t1",
+        "input": {},
+        "name": "Bash",
+        "type": "tool_use"
+       },
+       {
+        "id": "t2",
+        "input": {},
+        "name": "Read",
+        "type": "tool_use"
+       }
+      ],
+      "role": "assistant"
+     },
+     {
+      "content": [
+       {
+        "content": "t1",
+        "tool_use_id": "t1",
+        "type": "tool_result"
+       },
+       {
+        "content": "t2",
+        "tool_use_id": "t2",
+        "type": "tool_result"
+       }
+      ],
+      "role": "user"
+     }
+    ],
+    "tools": [
+     {
+      "description": "the weather",
+      "input_schema": {
+       "properties": {},
+       "type": "object"
+      },
+      "name": "get_weather"
+     },
+     {
+      "input_schema": {},
+      "name": "Read"
+     }
+    ]
+   },
+   "sampling": {
+    "value": null
+   },
+   "stop": {
+    "value": []
+   }
+  },
+  {
+   "budget": {
+    "value": null
+   },
+   "choice": {
+    "value": {
+     "kind": "auto",
+     "name": null
+    }
+   },
+   "default_effort": null,
+   "forced": {
+    "value": {
+     "force": null,
+     "tools": [
+      {
+       "description": "the weather",
+       "name": "get_weather",
+       "parameters": {
+        "properties": {},
+        "type": "object"
+       }
+      },
+      {
+       "description": "",
+       "name": "Read",
+       "parameters": {}
+      }
+     ]
+    }
+   },
+   "format": {
+    "value": null
+   },
+   "grammar": {
+    "value": null
+   },
+   "grammar_on": true,
+   "logprobs": {
+    "value": null
+   },
+   "max_tokens": {
+    "value": 0
+   },
+   "name": "tool_results_one_for_two_calls",
+   "off": {
+    "kwargs": {
+     "enable_thinking": false
+    },
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "",
+        "type": "text"
+       }
+      ],
+      "role": "assistant",
+      "tool_call_id": null,
+      "tool_calls": [
+       {
+        "arguments": {},
+        "id": "t1",
+        "name": "Bash"
+       },
+       {
+        "arguments": {},
+        "id": "t2",
+        "name": "Read"
+       }
+      ]
+     },
+     {
+      "content": [
+       {
+        "text": "t1",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t1",
+      "tool_calls": []
+     }
+    ],
+    "tools": [
+     {
+      "description": "the weather",
+      "name": "get_weather",
+      "parameters": {
+       "properties": {},
+       "type": "object"
+      }
+     },
+     {
+      "description": "",
+      "name": "Read",
+      "parameters": {}
+     }
+    ]
+   },
+   "on": {
+    "kwargs": {},
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "",
+        "type": "text"
+       }
+      ],
+      "role": "assistant",
+      "tool_call_id": null,
+      "tool_calls": [
+       {
+        "arguments": {},
+        "id": "t1",
+        "name": "Bash"
+       },
+       {
+        "arguments": {},
+        "id": "t2",
+        "name": "Read"
+       }
+      ]
+     },
+     {
+      "content": [
+       {
+        "text": "t1",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t1",
+      "tool_calls": []
+     }
+    ],
+    "tools": [
+     {
+      "description": "the weather",
+      "name": "get_weather",
+      "parameters": {
+       "properties": {},
+       "type": "object"
+      }
+     },
+     {
+      "description": "",
+      "name": "Read",
+      "parameters": {}
+     }
+    ]
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "id": "t1",
+        "input": {},
+        "name": "Bash",
+        "type": "tool_use"
+       },
+       {
+        "id": "t2",
+        "input": {},
+        "name": "Read",
+        "type": "tool_use"
+       }
+      ],
+      "role": "assistant"
+     },
+     {
+      "content": [
+       {
+        "content": "t1",
+        "tool_use_id": "t1",
+        "type": "tool_result"
+       }
+      ],
+      "role": "user"
+     }
+    ],
+    "tools": [
+     {
+      "description": "the weather",
+      "input_schema": {
+       "properties": {},
+       "type": "object"
+      },
+      "name": "get_weather"
+     },
+     {
+      "input_schema": {},
+      "name": "Read"
+     }
+    ]
+   },
+   "sampling": {
+    "value": null
+   },
+   "stop": {
+    "value": []
+   }
+  },
+  {
+   "budget": {
+    "value": null
+   },
+   "choice": {
+    "value": {
+     "kind": "auto",
+     "name": null
+    }
+   },
+   "default_effort": null,
+   "forced": {
+    "value": {
+     "force": null,
+     "tools": [
+      {
+       "description": "the weather",
+       "name": "get_weather",
+       "parameters": {
+        "properties": {},
+        "type": "object"
+       }
+      },
+      {
+       "description": "",
+       "name": "Read",
+       "parameters": {}
+      }
+     ]
+    }
+   },
+   "format": {
+    "value": null
+   },
+   "grammar": {
+    "value": null
+   },
+   "grammar_on": true,
+   "logprobs": {
+    "value": null
+   },
+   "max_tokens": {
+    "value": 0
+   },
+   "name": "tool_results_a_repeated_id",
+   "off": {
+    "kwargs": {
+     "enable_thinking": false
+    },
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "",
+        "type": "text"
+       }
+      ],
+      "role": "assistant",
+      "tool_call_id": null,
+      "tool_calls": [
+       {
+        "arguments": {},
+        "id": "t1",
+        "name": "Bash"
+       },
+       {
+        "arguments": {},
+        "id": "t2",
+        "name": "Read"
+       }
+      ]
+     },
+     {
+      "content": [
+       {
+        "text": "t1",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t1",
+      "tool_calls": []
+     },
+     {
+      "content": [
+       {
+        "text": "t1",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t1",
+      "tool_calls": []
+     }
+    ],
+    "tools": [
+     {
+      "description": "the weather",
+      "name": "get_weather",
+      "parameters": {
+       "properties": {},
+       "type": "object"
+      }
+     },
+     {
+      "description": "",
+      "name": "Read",
+      "parameters": {}
+     }
+    ]
+   },
+   "on": {
+    "kwargs": {},
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "",
+        "type": "text"
+       }
+      ],
+      "role": "assistant",
+      "tool_call_id": null,
+      "tool_calls": [
+       {
+        "arguments": {},
+        "id": "t1",
+        "name": "Bash"
+       },
+       {
+        "arguments": {},
+        "id": "t2",
+        "name": "Read"
+       }
+      ]
+     },
+     {
+      "content": [
+       {
+        "text": "t1",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t1",
+      "tool_calls": []
+     },
+     {
+      "content": [
+       {
+        "text": "t1",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t1",
+      "tool_calls": []
+     }
+    ],
+    "tools": [
+     {
+      "description": "the weather",
+      "name": "get_weather",
+      "parameters": {
+       "properties": {},
+       "type": "object"
+      }
+     },
+     {
+      "description": "",
+      "name": "Read",
+      "parameters": {}
+     }
+    ]
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "id": "t1",
+        "input": {},
+        "name": "Bash",
+        "type": "tool_use"
+       },
+       {
+        "id": "t2",
+        "input": {},
+        "name": "Read",
+        "type": "tool_use"
+       }
+      ],
+      "role": "assistant"
+     },
+     {
+      "content": [
+       {
+        "content": "t1",
+        "tool_use_id": "t1",
+        "type": "tool_result"
+       },
+       {
+        "content": "t1",
+        "tool_use_id": "t1",
+        "type": "tool_result"
+       }
+      ],
+      "role": "user"
+     }
+    ],
+    "tools": [
+     {
+      "description": "the weather",
+      "input_schema": {
+       "properties": {},
+       "type": "object"
+      },
+      "name": "get_weather"
+     },
+     {
+      "input_schema": {},
+      "name": "Read"
+     }
+    ]
+   },
+   "sampling": {
+    "value": null
+   },
+   "stop": {
+    "value": []
+   }
+  },
+  {
+   "budget": {
+    "value": null
+   },
+   "choice": {
+    "value": {
+     "kind": "auto",
+     "name": null
+    }
+   },
+   "default_effort": null,
+   "forced": {
+    "value": {
+     "force": null,
+     "tools": [
+      {
+       "description": "the weather",
+       "name": "get_weather",
+       "parameters": {
+        "properties": {},
+        "type": "object"
+       }
+      },
+      {
+       "description": "",
+       "name": "Read",
+       "parameters": {}
+      }
+     ]
+    }
+   },
+   "format": {
+    "value": null
+   },
+   "grammar": {
+    "value": null
+   },
+   "grammar_on": true,
+   "logprobs": {
+    "value": null
+   },
+   "max_tokens": {
+    "value": 0
+   },
+   "name": "tool_results_the_sets_differ",
+   "off": {
+    "kwargs": {
+     "enable_thinking": false
+    },
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "",
+        "type": "text"
+       }
+      ],
+      "role": "assistant",
+      "tool_call_id": null,
+      "tool_calls": [
+       {
+        "arguments": {},
+        "id": "t1",
+        "name": "Bash"
+       },
+       {
+        "arguments": {},
+        "id": "t2",
+        "name": "Read"
+       }
+      ]
+     },
+     {
+      "content": [
+       {
+        "text": "t1",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t1",
+      "tool_calls": []
+     },
+     {
+      "content": [
+       {
+        "text": "t3",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t3",
+      "tool_calls": []
+     }
+    ],
+    "tools": [
+     {
+      "description": "the weather",
+      "name": "get_weather",
+      "parameters": {
+       "properties": {},
+       "type": "object"
+      }
+     },
+     {
+      "description": "",
+      "name": "Read",
+      "parameters": {}
+     }
+    ]
+   },
+   "on": {
+    "kwargs": {},
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "",
+        "type": "text"
+       }
+      ],
+      "role": "assistant",
+      "tool_call_id": null,
+      "tool_calls": [
+       {
+        "arguments": {},
+        "id": "t1",
+        "name": "Bash"
+       },
+       {
+        "arguments": {},
+        "id": "t2",
+        "name": "Read"
+       }
+      ]
+     },
+     {
+      "content": [
+       {
+        "text": "t1",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t1",
+      "tool_calls": []
+     },
+     {
+      "content": [
+       {
+        "text": "t3",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t3",
+      "tool_calls": []
+     }
+    ],
+    "tools": [
+     {
+      "description": "the weather",
+      "name": "get_weather",
+      "parameters": {
+       "properties": {},
+       "type": "object"
+      }
+     },
+     {
+      "description": "",
+      "name": "Read",
+      "parameters": {}
+     }
+    ]
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "id": "t1",
+        "input": {},
+        "name": "Bash",
+        "type": "tool_use"
+       },
+       {
+        "id": "t2",
+        "input": {},
+        "name": "Read",
+        "type": "tool_use"
+       }
+      ],
+      "role": "assistant"
+     },
+     {
+      "content": [
+       {
+        "content": "t1",
+        "tool_use_id": "t1",
+        "type": "tool_result"
+       },
+       {
+        "content": "t3",
+        "tool_use_id": "t3",
+        "type": "tool_result"
+       }
+      ],
+      "role": "user"
+     }
+    ],
+    "tools": [
+     {
+      "description": "the weather",
+      "input_schema": {
+       "properties": {},
+       "type": "object"
+      },
+      "name": "get_weather"
+     },
+     {
+      "input_schema": {},
+      "name": "Read"
+     }
+    ]
+   },
+   "sampling": {
+    "value": null
+   },
+   "stop": {
+    "value": []
+   }
+  },
+  {
+   "budget": {
+    "value": null
+   },
+   "choice": {
+    "value": {
+     "kind": "auto",
+     "name": null
+    }
+   },
+   "default_effort": null,
+   "forced": {
+    "value": {
+     "force": null,
+     "tools": null
+    }
+   },
+   "format": {
+    "value": null
+   },
+   "grammar": {
+    "value": null
+   },
+   "grammar_on": true,
+   "logprobs": {
+    "value": null
+   },
+   "max_tokens": {
+    "value": 0
+   },
+   "name": "tool_results_with_no_assistant_before",
+   "off": {
+    "kwargs": {
+     "enable_thinking": false
+    },
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "t2",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t2",
+      "tool_calls": []
+     },
+     {
+      "content": [
+       {
+        "text": "t1",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t1",
+      "tool_calls": []
+     }
+    ],
+    "tools": null
+   },
+   "on": {
+    "kwargs": {},
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "t2",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t2",
+      "tool_calls": []
+     },
+     {
+      "content": [
+       {
+        "text": "t1",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t1",
+      "tool_calls": []
+     }
+    ],
+    "tools": null
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "content": "t2",
+        "tool_use_id": "t2",
+        "type": "tool_result"
+       },
+       {
+        "content": "t1",
+        "tool_use_id": "t1",
+        "type": "tool_result"
+       }
+      ],
+      "role": "user"
+     }
+    ]
+   },
+   "sampling": {
+    "value": null
+   },
+   "stop": {
+    "value": []
+   }
+  },
+  {
+   "budget": {
+    "value": null
+   },
+   "choice": {
+    "value": {
+     "kind": "auto",
+     "name": null
+    }
+   },
+   "default_effort": null,
+   "forced": {
+    "value": {
+     "force": null,
+     "tools": [
+      {
+       "description": "the weather",
+       "name": "get_weather",
+       "parameters": {
+        "properties": {},
+        "type": "object"
+       }
+      }
+     ]
+    }
+   },
+   "format": {
+    "value": null
+   },
+   "grammar": {
+    "value": null
+   },
+   "grammar_on": true,
+   "logprobs": {
+    "value": null
+   },
+   "max_tokens": {
+    "value": 0
+   },
+   "name": "tool_results_with_an_empty_id",
+   "off": {
+    "kwargs": {
+     "enable_thinking": false
+    },
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "",
+        "type": "text"
+       }
+      ],
+      "role": "assistant",
+      "tool_call_id": null,
+      "tool_calls": [
+       {
+        "arguments": {},
+        "id": "",
+        "name": "Bash"
+       }
+      ]
+     },
+     {
+      "content": [
+       {
+        "text": "",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "",
+      "tool_calls": []
+     }
+    ],
+    "tools": [
+     {
+      "description": "the weather",
+      "name": "get_weather",
+      "parameters": {
+       "properties": {},
+       "type": "object"
+      }
+     }
+    ]
+   },
+   "on": {
+    "kwargs": {},
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "",
+        "type": "text"
+       }
+      ],
+      "role": "assistant",
+      "tool_call_id": null,
+      "tool_calls": [
+       {
+        "arguments": {},
+        "id": "",
+        "name": "Bash"
+       }
+      ]
+     },
+     {
+      "content": [
+       {
+        "text": "",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "",
+      "tool_calls": []
+     }
+    ],
+    "tools": [
+     {
+      "description": "the weather",
+      "name": "get_weather",
+      "parameters": {
+       "properties": {},
+       "type": "object"
+      }
+     }
+    ]
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "id": "",
+        "input": {},
+        "name": "Bash",
+        "type": "tool_use"
+       }
+      ],
+      "role": "assistant"
+     },
+     {
+      "content": [
+       {
+        "content": "",
+        "tool_use_id": "",
+        "type": "tool_result"
+       }
+      ],
+      "role": "user"
+     }
+    ],
+    "tools": [
+     {
+      "description": "the weather",
+      "input_schema": {
+       "properties": {},
+       "type": "object"
+      },
+      "name": "get_weather"
+     }
+    ]
+   },
+   "sampling": {
+    "value": null
+   },
+   "stop": {
+    "value": []
+   }
+  },
+  {
+   "budget": {
+    "value": null
+   },
+   "choice": {
+    "value": {
+     "kind": "auto",
+     "name": null
+    }
+   },
+   "default_effort": null,
+   "forced": {
+    "value": {
+     "force": null,
+     "tools": [
+      {
+       "description": "the weather",
+       "name": "get_weather",
+       "parameters": {
+        "properties": {},
+        "type": "object"
+       }
+      },
+      {
+       "description": "",
+       "name": "Read",
+       "parameters": {}
+      }
+     ]
+    }
+   },
+   "format": {
+    "value": null
+   },
+   "grammar": {
+    "value": null
+   },
+   "grammar_on": true,
+   "logprobs": {
+    "value": null
+   },
+   "max_tokens": {
+    "value": 0
+   },
+   "name": "tool_results_a_repeated_call_id",
+   "off": {
+    "kwargs": {
+     "enable_thinking": false
+    },
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "",
+        "type": "text"
+       }
+      ],
+      "role": "assistant",
+      "tool_call_id": null,
+      "tool_calls": [
+       {
+        "arguments": {},
+        "id": "t1",
+        "name": "Bash"
+       },
+       {
+        "arguments": {},
+        "id": "t2",
+        "name": "Read"
+       },
+       {
+        "arguments": {},
+        "id": "t2",
+        "name": "Read"
+       }
+      ]
+     },
+     {
+      "content": [
+       {
+        "text": "b",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t2",
+      "tool_calls": []
+     },
+     {
+      "content": [
+       {
+        "text": "a",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t1",
+      "tool_calls": []
+     },
+     {
+      "content": [
+       {
+        "text": "c",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t2",
+      "tool_calls": []
+     }
+    ],
+    "tools": [
+     {
+      "description": "the weather",
+      "name": "get_weather",
+      "parameters": {
+       "properties": {},
+       "type": "object"
+      }
+     },
+     {
+      "description": "",
+      "name": "Read",
+      "parameters": {}
+     }
+    ]
+   },
+   "on": {
+    "kwargs": {},
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "",
+        "type": "text"
+       }
+      ],
+      "role": "assistant",
+      "tool_call_id": null,
+      "tool_calls": [
+       {
+        "arguments": {},
+        "id": "t1",
+        "name": "Bash"
+       },
+       {
+        "arguments": {},
+        "id": "t2",
+        "name": "Read"
+       },
+       {
+        "arguments": {},
+        "id": "t2",
+        "name": "Read"
+       }
+      ]
+     },
+     {
+      "content": [
+       {
+        "text": "b",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t2",
+      "tool_calls": []
+     },
+     {
+      "content": [
+       {
+        "text": "a",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t1",
+      "tool_calls": []
+     },
+     {
+      "content": [
+       {
+        "text": "c",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t2",
+      "tool_calls": []
+     }
+    ],
+    "tools": [
+     {
+      "description": "the weather",
+      "name": "get_weather",
+      "parameters": {
+       "properties": {},
+       "type": "object"
+      }
+     },
+     {
+      "description": "",
+      "name": "Read",
+      "parameters": {}
+     }
+    ]
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "id": "t1",
+        "input": {},
+        "name": "Bash",
+        "type": "tool_use"
+       },
+       {
+        "id": "t2",
+        "input": {},
+        "name": "Read",
+        "type": "tool_use"
+       },
+       {
+        "id": "t2",
+        "input": {},
+        "name": "Read",
+        "type": "tool_use"
+       }
+      ],
+      "role": "assistant"
+     },
+     {
+      "content": [
+       {
+        "content": "b",
+        "tool_use_id": "t2",
+        "type": "tool_result"
+       },
+       {
+        "content": "a",
+        "tool_use_id": "t1",
+        "type": "tool_result"
+       },
+       {
+        "content": "c",
+        "tool_use_id": "t2",
+        "type": "tool_result"
+       }
+      ],
+      "role": "user"
+     }
+    ],
+    "tools": [
+     {
+      "description": "the weather",
+      "input_schema": {
+       "properties": {},
+       "type": "object"
+      },
+      "name": "get_weather"
+     },
+     {
+      "input_schema": {},
+      "name": "Read"
+     }
+    ]
+   },
+   "sampling": {
+    "value": null
+   },
+   "stop": {
+    "value": []
+   }
+  },
+  {
+   "budget": {
+    "value": null
+   },
+   "choice": {
+    "value": {
+     "kind": "auto",
+     "name": null
+    }
+   },
+   "default_effort": null,
+   "forced": {
+    "value": {
+     "force": null,
+     "tools": [
+      {
+       "description": "the weather",
+       "name": "get_weather",
+       "parameters": {
+        "properties": {},
+        "type": "object"
+       }
+      },
+      {
+       "description": "",
+       "name": "Read",
+       "parameters": {}
+      }
+     ]
+    }
+   },
+   "format": {
+    "value": null
+   },
+   "grammar": {
+    "value": null
+   },
+   "grammar_on": true,
+   "logprobs": {
+    "value": null
+   },
+   "max_tokens": {
+    "value": 0
+   },
+   "name": "tool_results_two_runs_both_out_of_order",
+   "off": {
+    "kwargs": {
+     "enable_thinking": false
+    },
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "",
+        "type": "text"
+       }
+      ],
+      "role": "assistant",
+      "tool_call_id": null,
+      "tool_calls": [
+       {
+        "arguments": {},
+        "id": "t1",
+        "name": "Bash"
+       },
+       {
+        "arguments": {},
+        "id": "t2",
+        "name": "Read"
+       }
+      ]
+     },
+     {
+      "content": [
+       {
+        "text": "t1",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t1",
+      "tool_calls": []
+     },
+     {
+      "content": [
+       {
+        "text": "t2",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t2",
+      "tool_calls": []
+     },
+     {
+      "content": [
+       {
+        "text": "",
+        "type": "text"
+       }
+      ],
+      "role": "assistant",
+      "tool_call_id": null,
+      "tool_calls": [
+       {
+        "arguments": {},
+        "id": "t3",
+        "name": "Bash"
+       },
+       {
+        "arguments": {},
+        "id": "t4",
+        "name": "Read"
+       }
+      ]
+     },
+     {
+      "content": [
+       {
+        "text": "t3",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t3",
+      "tool_calls": []
+     },
+     {
+      "content": [
+       {
+        "text": "t4",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t4",
+      "tool_calls": []
+     }
+    ],
+    "tools": [
+     {
+      "description": "the weather",
+      "name": "get_weather",
+      "parameters": {
+       "properties": {},
+       "type": "object"
+      }
+     },
+     {
+      "description": "",
+      "name": "Read",
+      "parameters": {}
+     }
+    ]
+   },
+   "on": {
+    "kwargs": {},
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "",
+        "type": "text"
+       }
+      ],
+      "role": "assistant",
+      "tool_call_id": null,
+      "tool_calls": [
+       {
+        "arguments": {},
+        "id": "t1",
+        "name": "Bash"
+       },
+       {
+        "arguments": {},
+        "id": "t2",
+        "name": "Read"
+       }
+      ]
+     },
+     {
+      "content": [
+       {
+        "text": "t1",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t1",
+      "tool_calls": []
+     },
+     {
+      "content": [
+       {
+        "text": "t2",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t2",
+      "tool_calls": []
+     },
+     {
+      "content": [
+       {
+        "text": "",
+        "type": "text"
+       }
+      ],
+      "role": "assistant",
+      "tool_call_id": null,
+      "tool_calls": [
+       {
+        "arguments": {},
+        "id": "t3",
+        "name": "Bash"
+       },
+       {
+        "arguments": {},
+        "id": "t4",
+        "name": "Read"
+       }
+      ]
+     },
+     {
+      "content": [
+       {
+        "text": "t3",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t3",
+      "tool_calls": []
+     },
+     {
+      "content": [
+       {
+        "text": "t4",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t4",
+      "tool_calls": []
+     }
+    ],
+    "tools": [
+     {
+      "description": "the weather",
+      "name": "get_weather",
+      "parameters": {
+       "properties": {},
+       "type": "object"
+      }
+     },
+     {
+      "description": "",
+      "name": "Read",
+      "parameters": {}
+     }
+    ]
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "id": "t1",
+        "input": {},
+        "name": "Bash",
+        "type": "tool_use"
+       },
+       {
+        "id": "t2",
+        "input": {},
+        "name": "Read",
+        "type": "tool_use"
+       }
+      ],
+      "role": "assistant"
+     },
+     {
+      "content": [
+       {
+        "content": "t2",
+        "tool_use_id": "t2",
+        "type": "tool_result"
+       },
+       {
+        "content": "t1",
+        "tool_use_id": "t1",
+        "type": "tool_result"
+       }
+      ],
+      "role": "user"
+     },
+     {
+      "content": [
+       {
+        "id": "t3",
+        "input": {},
+        "name": "Bash",
+        "type": "tool_use"
+       },
+       {
+        "id": "t4",
+        "input": {},
+        "name": "Read",
+        "type": "tool_use"
+       }
+      ],
+      "role": "assistant"
+     },
+     {
+      "content": [
+       {
+        "content": "t4",
+        "tool_use_id": "t4",
+        "type": "tool_result"
+       },
+       {
+        "content": "t3",
+        "tool_use_id": "t3",
+        "type": "tool_result"
+       }
+      ],
+      "role": "user"
+     }
+    ],
+    "tools": [
+     {
+      "description": "the weather",
+      "input_schema": {
+       "properties": {},
+       "type": "object"
+      },
+      "name": "get_weather"
+     },
+     {
+      "input_schema": {},
+      "name": "Read"
+     }
+    ]
+   },
+   "sampling": {
+    "value": null
+   },
+   "stop": {
+    "value": []
+   }
+  },
+  {
+   "budget": {
+    "value": null
+   },
+   "choice": {
+    "value": {
+     "kind": "auto",
+     "name": null
+    }
+   },
+   "default_effort": null,
+   "forced": {
+    "value": {
+     "force": null,
+     "tools": [
+      {
+       "description": "the weather",
+       "name": "get_weather",
+       "parameters": {
+        "properties": {},
+        "type": "object"
+       }
+      },
+      {
+       "description": "",
+       "name": "Read",
+       "parameters": {}
+      }
+     ]
+    }
+   },
+   "format": {
+    "value": null
+   },
+   "grammar": {
+    "value": null
+   },
+   "grammar_on": true,
+   "logprobs": {
+    "value": null
+   },
+   "max_tokens": {
+    "value": 0
+   },
+   "name": "tool_results_second_run_only_out_of_order",
+   "off": {
+    "kwargs": {
+     "enable_thinking": false
+    },
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "",
+        "type": "text"
+       }
+      ],
+      "role": "assistant",
+      "tool_call_id": null,
+      "tool_calls": [
+       {
+        "arguments": {},
+        "id": "t1",
+        "name": "Bash"
+       },
+       {
+        "arguments": {},
+        "id": "t2",
+        "name": "Read"
+       }
+      ]
+     },
+     {
+      "content": [
+       {
+        "text": "t1",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t1",
+      "tool_calls": []
+     },
+     {
+      "content": [
+       {
+        "text": "t2",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t2",
+      "tool_calls": []
+     },
+     {
+      "content": [
+       {
+        "text": "",
+        "type": "text"
+       }
+      ],
+      "role": "assistant",
+      "tool_call_id": null,
+      "tool_calls": [
+       {
+        "arguments": {},
+        "id": "t3",
+        "name": "Bash"
+       },
+       {
+        "arguments": {},
+        "id": "t4",
+        "name": "Read"
+       }
+      ]
+     },
+     {
+      "content": [
+       {
+        "text": "t3",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t3",
+      "tool_calls": []
+     },
+     {
+      "content": [
+       {
+        "text": "t4",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t4",
+      "tool_calls": []
+     }
+    ],
+    "tools": [
+     {
+      "description": "the weather",
+      "name": "get_weather",
+      "parameters": {
+       "properties": {},
+       "type": "object"
+      }
+     },
+     {
+      "description": "",
+      "name": "Read",
+      "parameters": {}
+     }
+    ]
+   },
+   "on": {
+    "kwargs": {},
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "",
+        "type": "text"
+       }
+      ],
+      "role": "assistant",
+      "tool_call_id": null,
+      "tool_calls": [
+       {
+        "arguments": {},
+        "id": "t1",
+        "name": "Bash"
+       },
+       {
+        "arguments": {},
+        "id": "t2",
+        "name": "Read"
+       }
+      ]
+     },
+     {
+      "content": [
+       {
+        "text": "t1",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t1",
+      "tool_calls": []
+     },
+     {
+      "content": [
+       {
+        "text": "t2",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t2",
+      "tool_calls": []
+     },
+     {
+      "content": [
+       {
+        "text": "",
+        "type": "text"
+       }
+      ],
+      "role": "assistant",
+      "tool_call_id": null,
+      "tool_calls": [
+       {
+        "arguments": {},
+        "id": "t3",
+        "name": "Bash"
+       },
+       {
+        "arguments": {},
+        "id": "t4",
+        "name": "Read"
+       }
+      ]
+     },
+     {
+      "content": [
+       {
+        "text": "t3",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t3",
+      "tool_calls": []
+     },
+     {
+      "content": [
+       {
+        "text": "t4",
+        "type": "text"
+       }
+      ],
+      "role": "tool",
+      "tool_call_id": "t4",
+      "tool_calls": []
+     }
+    ],
+    "tools": [
+     {
+      "description": "the weather",
+      "name": "get_weather",
+      "parameters": {
+       "properties": {},
+       "type": "object"
+      }
+     },
+     {
+      "description": "",
+      "name": "Read",
+      "parameters": {}
+     }
+    ]
+   },
+   "req": {
+    "messages": [
+     {
+      "content": [
+       {
+        "id": "t1",
+        "input": {},
+        "name": "Bash",
+        "type": "tool_use"
+       },
+       {
+        "id": "t2",
+        "input": {},
+        "name": "Read",
+        "type": "tool_use"
+       }
+      ],
+      "role": "assistant"
+     },
+     {
+      "content": [
+       {
+        "content": "t1",
+        "tool_use_id": "t1",
+        "type": "tool_result"
+       },
+       {
+        "content": "t2",
+        "tool_use_id": "t2",
+        "type": "tool_result"
+       }
+      ],
+      "role": "user"
+     },
+     {
+      "content": [
+       {
+        "id": "t3",
+        "input": {},
+        "name": "Bash",
+        "type": "tool_use"
+       },
+       {
+        "id": "t4",
+        "input": {},
+        "name": "Read",
+        "type": "tool_use"
+       }
+      ],
+      "role": "assistant"
+     },
+     {
+      "content": [
+       {
+        "content": "t4",
+        "tool_use_id": "t4",
+        "type": "tool_result"
+       },
+       {
+        "content": "t3",
+        "tool_use_id": "t3",
+        "type": "tool_result"
+       }
+      ],
+      "role": "user"
+     }
+    ],
+    "tools": [
+     {
+      "description": "the weather",
+      "input_schema": {
+       "properties": {},
+       "type": "object"
+      },
+      "name": "get_weather"
+     },
+     {
+      "input_schema": {},
+      "name": "Read"
+     }
+    ]
+   },
+   "sampling": {
+    "value": null
+   },
+   "stop": {
+    "value": []
+   }
+  },
+  {
+   "budget": {
+    "value": null
+   },
+   "choice": {
+    "value": {
+     "kind": "auto",
+     "name": null
+    }
+   },
+   "default_effort": null,
+   "forced": {
+    "value": {
+     "force": null,
+     "tools": [
+      {
+       "description": "the weather",
+       "name": "get_weather",
+       "parameters": {
+        "properties": {},
+        "type": "object"
+       }
+      },
+      {
+       "description": "",
+       "name": "Read",
+       "parameters": {}
+      }
+     ]
+    }
+   },
+   "format": {
+    "value": null
+   },
+   "grammar": {
+    "value": null
+   },
+   "grammar_on": true,
+   "logprobs": {
+    "value": null
+   },
+   "max_tokens": {
+    "value": 0
+   },
+   "name": "tool_results_run_after_a_text_turn",
+   "off": {
+    "kwargs": {
+     "enable_thinking": false
+    },
+    "messages": [
+     {
+      "content": [
+       {
+        "text": "",
+        "type": "text"
+       }
+      ],
+      "role": "assistant",
+      "tool_call_id": null,
+      "tool_calls": [
+       {
+        "arguments": {},
+        "id": "t1",
+        "name": "Bash"
+       },
+       {
+        "arguments": {},
+        "id": "t2",
+        "name": "Read"
+       }
+      ]
+     },
+     {
+      "content": [
+       {
         "text": "a",
         "type": "text"
        }
@@ -17119,6 +20046,17 @@
       ],
       "role": "tool",
       "tool_call_id": "t2",
+      "tool_calls": []
+     },
+     {
+      "content": [
+       {
+        "text": "and now",
+        "type": "text"
+       }
+      ],
+      "role": "user",
+      "tool_call_id": null,
       "tool_calls": []
      }
     ],
@@ -17184,6 +20122,17 @@
       "role": "tool",
       "tool_call_id": "t2",
       "tool_calls": []
+     },
+     {
+      "content": [
+       {
+        "text": "and now",
+        "type": "text"
+       }
+      ],
+      "role": "user",
+      "tool_call_id": null,
+      "tool_calls": []
      }
     ],
     "tools": [
@@ -17232,6 +20181,10 @@
         "content": "a",
         "tool_use_id": "t1",
         "type": "tool_result"
+       },
+       {
+        "text": "and now",
+        "type": "text"
        }
       ],
       "role": "user"
@@ -17252,7 +20205,6 @@
      }
     ]
    },
-   "rust_differs": "tool result order (followup)",
    "sampling": {
     "value": null
    },
