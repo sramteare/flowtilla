@@ -878,7 +878,16 @@ fn tools_of_anthropic(fields: &Map<String, Value>) -> Result<Vec<ToolSpec>, Stri
         };
         tools.push(ToolSpec {
             name: name.to_string(),
-            description: tool.get("description").and_then(Value::as_str).map(String::from),
+            // 821: `t.get("description") or ""` - a tool the request spells no
+            // description for carries the empty string, not nothing: the tools the
+            // template reads and the tools grammar spells both get it
+            // (basalt @ 0db0a4faa serve/frontend.py 821).
+            description: Some(
+                tool.get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+            ),
             parameters_json: parameters.to_string(),
         });
     }

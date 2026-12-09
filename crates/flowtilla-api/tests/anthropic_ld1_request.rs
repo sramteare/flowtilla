@@ -348,14 +348,81 @@ fn string_list(value: &Value) -> Vec<String> {
 
 // ---- the golden corpus ------------------------------------------------------------------------
 
+/// The `tool_choice` a grammar spec spells for one [`ToolChoice`]: the word for the
+/// three choices that are words, and the function object for a named one - the
+/// shape `openai::request::grammar_spec` writes into the spec
+/// [`GenRequest::grammar`] carries.
+fn grammar_choice(choice: &ToolChoice) -> Value {
+    match choice {
+        ToolChoice::Auto => json!("auto"),
+        ToolChoice::None => json!("none"),
+        ToolChoice::Required => json!("required"),
+        ToolChoice::Named(tool) => json!({"type": "function", "function": {"name": tool}}),
+    }
+}
+
+/// How one case's grammar differs from the grammar the corpus recorded, or `None`
+/// when the two agree.
+///
+/// The recorded step is `grammar_spec` (basalt @ 0db0a4faa `serve/api/grammar.py`
+/// 34-58), which `tools/ld1_fixtures.py` 271-276 calls with the server's `--grammar`,
+/// the tools `forced_call` offered, the request's raw `tool_choice`, its raw `tools`
+/// and the response format - the answer `Service.grammar_for`
+/// (basalt @ 0db0a4faa `serve/service.py` 715-719) hands the engine through
+/// `serve/handler.py` 1600-1601.
+///
+/// `kind`, `tools`, `schema` and the whole of the spec are compared exactly, once
+/// its one differently spelled field is put beside the other: `grammar_spec` puts
+/// the request's RAW `tool_choice` in the spec (basalt @ 0db0a4faa
+/// `serve/api/grammar.py` 54) while `openai::request::grammar_of` puts its
+/// normalized [`ToolChoice`] - the difference `tools/ld1_fixtures.py` 48-54 names
+/// for Anthropic's `{"type": "any"}` and `{"type": "tool", "name": N}`. So a
+/// recorded spec that carries a `tool_choice` is compared with that field read as
+/// the normalized choice `tool_choice_of` answered; a spec with no such field - the
+/// format's answer, which `grammar_spec` answers as it is when the request offers no
+/// tools, or merges its tools into it under an auto choice - is compared as it
+/// stands. Everything else is a difference this names.
+fn grammar_difference(case: &Value, grammar: Option<&str>) -> Option<String> {
+    let name = case["name"].as_str().unwrap_or("?");
+    let recorded = &case["grammar"]["value"];
+    let expected = if recorded.is_null() {
+        Value::Null
+    } else {
+        let mut spec = recorded
+            .as_object()
+            .cloned()
+            .unwrap_or_else(|| panic!("{name}: the recorded grammar must be an object or null"));
+        if spec.contains_key("tool_choice") {
+            spec.insert("tool_choice".to_string(), grammar_choice(&expected_choice(case)));
+        }
+        canonical(&Value::Object(spec))
+    };
+    let got = grammar.map_or(Value::Null, |text| {
+        serde_json::from_str(text).unwrap_or_else(|error| panic!("{name}: the grammar is JSON: {error}"))
+    });
+    let got = canonical(&got);
+    if got == expected {
+        return None;
+    }
+    Some(format!(
+        "{name}: the grammar is {got} and the corpus recorded {expected}"
+    ))
+}
+
 /// Every case of `tools/ld1_fixtures.py`: the translation against the Python's
 /// `anthropic_to_messages` for `think_unasked` true and false, the tools
 /// `forced_call` offers, the cap, the stop strings, the logprobs, the tool choice,
-/// the reasoning and the session - and, when a check fails, its exact text.
+/// the reasoning, the grammar and the session - and, when a check fails, its exact
+/// text.
 ///
 /// A case the corpus marks `rust_differs` is skipped and its name printed: the
 /// divergence is a followup, not a bug, and `the_corpus_marks_the_divergences_it_keeps`
 /// pins the marked list so one can never be added silently.
+///
+/// The grammar differences are collected rather than asserted at the first, so one
+/// run names every case whose grammar is not the one the corpus recorded instead of
+/// the first alone - the same reason `the_live_shapes_translate_as_the_python_does`
+/// in `responses_ld8_live.rs` collects its refusals.
 #[test]
 fn the_corpus_translates_as_the_python_does() {
     let cases = cases();
@@ -365,6 +432,7 @@ fn the_corpus_translates_as_the_python_does() {
         cases.len()
     );
     let mut skipped = Vec::new();
+    let mut grammar_differs: Vec<String> = Vec::new();
     for case in &cases {
         let name = case["name"]
             .as_str()
@@ -415,11 +483,20 @@ fn the_corpus_translates_as_the_python_does() {
                         expected_reasoning(case, variant, &defaults),
                         "{name}: the reasoning"
                     );
+                    if let Some(diff) = grammar_difference(case, request.grammar.as_deref()) {
+                        grammar_differs.push(format!("{diff} [{variant}]"));
+                    }
                     assert_eq!(request.session.as_deref(), Some("sess"), "{name}: the session");
                 }
             }
         }
     }
+    assert!(
+        grammar_differs.is_empty(),
+        "{} case(s) whose grammar is not the one the corpus recorded:\n{}",
+        grammar_differs.len(),
+        grammar_differs.join("\n")
+    );
     if !skipped.is_empty() {
         println!("skipped, rust_differs: {}", skipped.join(", "));
     }
@@ -1450,7 +1527,7 @@ fn test_a_tool_schema_that_is_not_an_object_is_a_400() {
 /// basalt @ 0db0a4faa `serve/tests/test_server.py` 1044-1058
 /// `test_well_formed_tools_still_work` (the Anthropic rows): a well-formed tool
 /// reaches the engine with its name and its `input_schema` as the parameters, and
-/// `serve/frontend.py` 817-818's `description or ""` is the empty string when the
+/// `serve/frontend.py` 821's `description or ""` is the empty string when the
 /// request names none.
 #[test]
 fn test_well_formed_tools_still_work() {
@@ -1459,7 +1536,7 @@ fn test_well_formed_tools_still_work() {
                                     "tools": [{"name": "get_weather", "input_schema": {"type": "object"}}]}));
     assert_eq!(request.tools.len(), 1);
     assert_eq!(request.tools[0].name, "get_weather");
-    assert_eq!(request.tools[0].description.as_deref(), None);
+    assert_eq!(request.tools[0].description.as_deref(), Some(""));
     assert_eq!(request.tools[0].parameters_json, r#"{"type":"object"}"#);
     // The description is kept when the request names one.
     let request = translates(json!({"messages": messages,
