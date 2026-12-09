@@ -303,6 +303,19 @@ pub(crate) async fn json_control_body(req: Request) -> Result<serde_json::Map<St
 
 // The bounded router awaits.
 
+/// The 503 a command that ran out its bound is answered with: the bound
+/// `ServerConfig::control_wait` puts on every await of the router's answer.
+///
+/// One source for both readers - [`await_reply`] renders it into the complete
+/// answer the control routes and a collected generation get, and
+/// `routes::turn`'s streamed wait keeps it as data so the route's own format
+/// writes the body.
+pub(crate) const AWAIT_BOUND: &str = "the router did not answer within its bound";
+
+/// The 503 a command the actor ended without answering is answered with, and
+/// one source for the same two readers [`AWAIT_BOUND`] is.
+pub(crate) const AWAIT_CLOSED: &str = "the router ended the command without an answer";
+
 /// Await a command's answer within `control_wait`; the Python's control routes
 /// block their handler thread, ours answer the bounded-wait 503 the rules of
 /// `docs/design.md` §3.1 demand (a full work channel answers at once -
@@ -311,11 +324,11 @@ pub(crate) async fn await_reply(shared: &Shared, waiter: ReplyWaiter) -> Result<
     match tokio::time::timeout(shared.cfg.control_wait, waiter).await {
         Err(_elapsed) => Err(json_response(
             StatusCode::SERVICE_UNAVAILABLE,
-            &err_body("server_error", "the router did not answer within its bound"),
+            &err_body("server_error", AWAIT_BOUND),
         )),
         Ok(Err(RouterError::Closed)) => Err(json_response(
             StatusCode::SERVICE_UNAVAILABLE,
-            &err_body("server_error", "the router ended the command without an answer"),
+            &err_body("server_error", AWAIT_CLOSED),
         )),
         Ok(Err(err)) => Err(router_error_response(err)),
         Ok(Ok(reply)) => Ok(reply),
@@ -331,13 +344,23 @@ pub(crate) fn router_error_response(err: RouterError) -> Response {
     )
 }
 
+/// The sentence of a `Reply` no route asked for: the router answered another
+/// command's shape.
+///
+/// One source. [`confused_reply`] renders it into the 500 the control routes
+/// answer, and `routes::turn` keeps it as data so a generation answers the same
+/// refusal through the route's own format.
+pub(crate) fn confused_sentence(route: &str, reply: &Reply) -> String {
+    format!("the router answered {reply} to a {route}")
+}
+
 /// A `Reply` no route asked for: the router answered another command's shape.
 /// The Python has no such case (one thread, one command); it is the 500 its
 /// `except EngineError`-shaped arm would give, with the variant named.
 pub(crate) fn confused_reply(route: &str, reply: &Reply) -> Response {
     json_response(
         StatusCode::INTERNAL_SERVER_ERROR,
-        &err_body("server_error", &format!("the router answered {reply} to a {route}")),
+        &err_body("server_error", &confused_sentence(route, reply)),
     )
 }
 

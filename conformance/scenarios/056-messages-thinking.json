@@ -1,0 +1,11 @@
+{
+  "name": "056-messages-thinking",
+  "steps": [
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "headers": {"content-type": "application/json"},
+      "body": {"model": "basalt", "messages": [{"role": "user", "content": "hi"}], "thinking": {"type": "enabled", "budget_tokens": 1024}}
+    }
+  ]
+}

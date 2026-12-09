@@ -1,0 +1,19 @@
+{
+  "_reference": "basalt-live-main @ 0db0a4faa",
+  "steps": [
+    {
+      "body": {
+        "error": {
+          "code": "unsupported_parameter",
+          "message": "this server keeps no responses (stateless): send the whole conversation in input instead of previous_response_id",
+          "param": "previous_response_id",
+          "type": "invalid_request_error"
+        }
+      },
+      "headers": {
+        "content-type": "application/json"
+      },
+      "status": 400
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "name": "058-messages-alias",
+  "steps": [
+    {
+      "method": "POST",
+      "path": "/v1/v1/messages",
+      "headers": {"content-type": "application/json"},
+      "body": {"model": "basalt", "messages": [{"role": "user", "content": "hi"}]}
+    },
+    {
+      "method": "POST",
+      "path": "/v1/v1/messages/count_tokens",
+      "headers": {"content-type": "application/json"},
+      "body": {"model": "basalt", "messages": [{"role": "user", "content": "hi"}]}
+    }
+  ]
+}

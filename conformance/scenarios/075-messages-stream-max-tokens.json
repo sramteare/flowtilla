@@ -1,0 +1,11 @@
+{
+  "name": "075-messages-stream-max-tokens",
+  "steps": [
+    {
+      "method": "POST",
+      "path": "/v1/messages",
+      "headers": {"content-type": "application/json"},
+      "body": {"model": "basalt", "messages": [{"role": "user", "content": "hi"}], "stream": true, "thinking": {"type": "disabled"}, "max_tokens": 10}
+    }
+  ]
+}

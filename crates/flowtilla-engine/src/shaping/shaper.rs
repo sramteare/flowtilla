@@ -169,7 +169,9 @@ pub enum Next {
 /// the driver and the API layer).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DoneInfo {
-    /// the finish reason: `"stop"` or `"length"` (S2368-2369 included).
+    /// the finish word the reply ends on: `"stop"`, `"length"` or `"cancel"`
+    /// (S1741, S2368-2369, S2274-2275); `ends_on_tool_calls` answers true
+    /// only for `"stop"`.
     pub finish: String,
     /// `n`: the engine tokens of the reply, extras included (S2381).
     pub completion_tokens: i64,

@@ -1,0 +1,64 @@
+{
+  "_reference": "basalt-live-main @ 0db0a4faa",
+  "steps": [
+    {
+      "body": {
+        "content": [
+          {
+            "id": "<id:1>",
+            "input": {
+              "city": "Paris"
+            },
+            "name": "get_weather",
+            "type": "tool_use"
+          }
+        ],
+        "id": "<id:2>",
+        "model": "basalt",
+        "role": "assistant",
+        "stop_reason": "tool_use",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_read_input_tokens": 0,
+          "input_tokens": 1301,
+          "output_tokens": 96
+        }
+      },
+      "headers": {
+        "content-type": "application/json"
+      },
+      "status": 200
+    },
+    {
+      "body": {
+        "content": [
+          {
+            "signature": "",
+            "thinking": "Checked.",
+            "type": "thinking"
+          },
+          {
+            "text": "Sunny and 21C in Paris.",
+            "type": "text"
+          }
+        ],
+        "id": "<id:3>",
+        "model": "basalt",
+        "role": "assistant",
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_read_input_tokens": 0,
+          "input_tokens": 1483,
+          "output_tokens": 42
+        }
+      },
+      "headers": {
+        "content-type": "application/json"
+      },
+      "status": 200
+    }
+  ]
+}

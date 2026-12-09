@@ -117,18 +117,63 @@ fn died(message: &str) -> String {
     format!("{message}{DIED_HINT}")
 }
 
+/// An error as **data**: the status it answers with, the `OpenAI` error `type`
+/// and the message - the three [`err_body`] renders, and the only three a
+/// refusal needs.
+///
+/// `pub` because the routes that answer a refusal are another crate
+/// (`flowtilla-server`), and there is no narrower path: `pub(crate)` stops at
+/// this crate, and a route of an API that is not `OpenAI`'s builds its own error
+/// frame out of these three fields instead of parsing `OpenAI`'s JSON back apart
+/// to reach the type and the message.
+///
+/// `#[non_exhaustive]`: the table below is the only thing that builds one, and a
+/// caller reads the three fields and renders them. Keeping construction inside
+/// this crate is what lets a fourth figure join the table without every route
+/// breaking.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ErrorData {
+    /// The status the answer carries.
+    pub status: u16,
+    /// The error `type` - `OpenAI`'s word for the kind of failure.
+    pub kind: String,
+    /// What went wrong, in the words the answer gives the client.
+    pub message: String,
+}
+
+impl ErrorData {
+    /// The `OpenAI` body this error is: [`err_body`] of the two.
+    #[must_use]
+    pub fn body(&self) -> String {
+        err_body(&self.kind, &self.message)
+    }
+}
+
 /// The status and the body text the Python answers a refused request with.
+///
+/// [`status_and_body`] renders [`outcome_error_data`]; the table itself lives
+/// there, so a route of another API answers the same refusal in its own words
+/// and the `OpenAI` bytes do not move.
+///
+/// The header a 503 carries is [`retry_after_secs`]'s, not this function's: it
+/// answers a body, and the route adds the header.
+#[must_use]
+pub fn status_and_body(outcome: &Outcome) -> (u16, String) {
+    let data = outcome_error_data(outcome);
+    (data.status, data.body())
+}
+
+/// The router's refusal as data: the status, the error `type` and the message.
 ///
 /// Every `Outcome` variant is named here: a new one does not compile until it
 /// is mapped (`docs/design.md:382-384`).
 ///
 /// The arms are separate although several answer the same way, because the
-/// variants are (`serve/handler.py` catches them in one tuple too). The header a
-/// 503 carries is [`retry_after_secs`]'s, not this function's: it answers a body,
-/// and the route adds the header.
+/// variants are (`serve/handler.py` catches them in one tuple too).
 #[must_use]
 #[allow(clippy::match_same_arms)]
-pub fn status_and_body(outcome: &Outcome) -> (u16, String) {
+pub fn outcome_error_data(outcome: &Outcome) -> ErrorData {
     match outcome {
         // Python: `handler.py:872-873` (`except (GpuBusy, EngineStarting,
         // ModelUnavailable)`) -> 503 `server_error`. `engine_refused` is the
@@ -139,23 +184,47 @@ pub fn status_and_body(outcome: &Outcome) -> (u16, String) {
         Outcome::GpuBusy {
             message,
             engine_refused: _,
-        } => (503, err_body("server_error", message)),
+        } => ErrorData {
+            status: 503,
+            kind: "server_error".to_string(),
+            message: message.clone(),
+        },
         // Python: `handler.py:845-846` catches `RamShort` BEFORE `GpuBusy` and
         // answers `_starting` - 503 `server_error` with `Retry-After` (rule
         // R4.10). The body is the text F2's `load_failure` built and the variant
         // carries, which names the model twice: `"<m> did not load: <m> needs
         // ..."`. `design.md:209` (#7) is the same decision.
-        Outcome::RamShort { .. } => (503, err_body("server_error", &outcome.to_string())),
+        Outcome::RamShort { .. } => ErrorData {
+            status: 503,
+            kind: "server_error".to_string(),
+            message: outcome.to_string(),
+        },
         // Python: the same arm as `GpuBusy` (`handler.py:872-873`), raised at
         // `serve/router.py:574` with the start-up check's reason.
-        Outcome::ModelUnavailable { message } => (503, err_body("server_error", message)),
+        Outcome::ModelUnavailable { message } => ErrorData {
+            status: 503,
+            kind: "server_error".to_string(),
+            message: message.clone(),
+        },
         // Python: `handler.py:874-875` -> 503 with `_died`'s restart hint.
-        Outcome::EngineDied { message } => (503, err_body("server_error", &died(message))),
+        Outcome::EngineDied { message } => ErrorData {
+            status: 503,
+            kind: "server_error".to_string(),
+            message: died(message),
+        },
         // Python: `handler.py:876-877` -> 503; an engine that cannot be ended is
         // not one the next request restarts, so the hint stays off.
-        Outcome::EngineStuck { message } => (503, err_body("server_error", message)),
+        Outcome::EngineStuck { message } => ErrorData {
+            status: 503,
+            kind: "server_error".to_string(),
+            message: message.clone(),
+        },
         // Python: `handler.py:868-869` -> 409 with its own error type.
-        Outcome::ModelBusy { message } => (409, err_body("model_busy", message)),
+        Outcome::ModelBusy { message } => ErrorData {
+            status: 409,
+            kind: "model_busy".to_string(),
+            message: message.clone(),
+        },
     }
 }
 
@@ -187,19 +256,58 @@ pub fn retry_after_secs(outcome: &Outcome) -> Option<u64> {
 /// The status and the body text the Python answers a failed backend operation
 /// with, for the engine's own errors as they reach the API.
 ///
+/// [`engine_status_and_body`] renders [`engine_error_data`]; the table itself
+/// lives there, so a route of another API answers the same failure in its own
+/// words and the `OpenAI` bytes do not move.
+///
 /// Again every `EngineError` variant is named, and the arms stay separate
-/// although two of them answer the same way.
+/// although three of them answer the same way.
+#[must_use]
+pub fn engine_status_and_body(error: &EngineError) -> (u16, String) {
+    match engine_error_data(error) {
+        Some(data) => (data.status, data.body()),
+        // Python: `handler.py:663-667` - a control the engine cannot do answers
+        // 501 with `{"status": "unsupported"}`, the sleep/wake body, not an error
+        // object; the operation's name is not on the wire. That is the one
+        // variant [`engine_error_data`] has no data for, which is why it returns
+        // an `Option` rather than inventing an error object for it.
+        None => (501, format!("{{\"status\": {}}}", py_string("unsupported"))),
+    }
+}
+
+/// The engine's error as data: the status, the error `type` and the message.
+///
+/// `None` is [`EngineError::Unsupported`], the one variant whose answer is not an
+/// error object - the control routes' 501 `{"status": "unsupported"}`, which
+/// [`engine_status_and_body`] keeps. No generation can produce it: `Backend`'s
+/// generate never raises it, and the backends raise it for sleep, wake, slots,
+/// metrics and park only.
 #[must_use]
 #[allow(clippy::match_same_arms)]
-pub fn engine_status_and_body(error: &EngineError) -> (u16, String) {
-    match error {
+pub fn engine_error_data(error: &EngineError) -> Option<ErrorData> {
+    let data = match error {
+        // The one variant whose answer is not an error object:
+        // `engine_status_and_body` answers it `501 {"status": "unsupported"}`.
+        EngineError::Unsupported(_) => return None,
         // Python: `EngineStartError` is an `EngineDied` subclass, so
         // `handler.py:874-875` answers it: 503 with the restart hint.
-        EngineError::Start(message) => (503, err_body("server_error", &died(message))),
+        EngineError::Start(message) => ErrorData {
+            status: 503,
+            kind: "server_error".to_string(),
+            message: died(message),
+        },
         // Python: `handler.py:874-875` -> 503 with `_died`'s restart hint.
-        EngineError::Died { note } => (503, err_body("server_error", &died(note))),
+        EngineError::Died { note } => ErrorData {
+            status: 503,
+            kind: "server_error".to_string(),
+            message: died(note),
+        },
         // Python: `handler.py:876-877` -> 503 `server_error`, no hint.
-        EngineError::Stuck { .. } => (503, err_body("server_error", &error.to_string())),
+        EngineError::Stuck { .. } => ErrorData {
+            status: 503,
+            kind: "server_error".to_string(),
+            message: error.to_string(),
+        },
         // Python: `serve/service.py:798-800` raises the refusal as a `GpuBusy`
         // carrying the reason `Service._wake_vram_check` built
         // (`serve/service.py:814-832`): every short card named as
@@ -207,25 +315,37 @@ pub fn engine_status_and_body(error: &EngineError) -> (u16, String) {
         // read any. That reason is the engine's `Display` text, so it is handed
         // on here and rebuilt nowhere - the API only adds the wrapper's prefix.
         // -> `handler.py:872-873` 503.
-        EngineError::WakeBlocked { .. } => (503, err_body("server_error", &format!("{WAKE_PREFIX}{error}"))),
-        // Python: `handler.py:663-667` - a control the engine cannot do answers
-        // 501 with `{"status": "unsupported"}`, the sleep/wake body, not an error
-        // object; the operation's name is not on the wire.
-        EngineError::Unsupported(_) => (501, format!("{{\"status\": {}}}", py_string("unsupported"))),
+        EngineError::WakeBlocked { .. } => ErrorData {
+            status: 503,
+            kind: "server_error".to_string(),
+            message: format!("{WAKE_PREFIX}{error}"),
+        },
         // Python: the busy answer is a `GpuBusy` on the wire
         // (`serve/engine/errors.py:74`, retried by `serve/router.py::_park`) -> 503.
-        EngineError::Busy => (503, err_body("server_error", &error.to_string())),
+        EngineError::Busy => ErrorData {
+            status: 503,
+            kind: "server_error".to_string(),
+            message: error.to_string(),
+        },
         // Python: the asleep refusal is the same `GpuBusy` on the wire: the
         // service holds the request in its FIFO and wakes the engine first
         // (`basalt @ 0db0a4faa, serve/service.py` 489-490), so the client sees
         // a bare 503 `server_error` like `Busy` - the `Display` text only, no
         // engine internals, no retry hint and no restart hint: the engine is
         // alive and wakes.
-        EngineError::Asleep => (503, err_body("server_error", &error.to_string())),
+        EngineError::Asleep => ErrorData {
+            status: 503,
+            kind: "server_error".to_string(),
+            message: error.to_string(),
+        },
         // Python: an operation that ran out its bound ends the engine
         // (`serve/engine/process.py:2158-2162` `EngineSilent`, an `EngineDied`
         // subclass) -> `handler.py:874-875` 503 with the restart hint.
-        EngineError::TimedOut { .. } => (503, err_body("server_error", &died(&error.to_string()))),
+        EngineError::TimedOut { .. } => ErrorData {
+            status: 503,
+            kind: "server_error".to_string(),
+            message: died(&error.to_string()),
+        },
         // new (LB3): the live engine refused *this* request with a client error.
         // Its 4xx and its own error `type` and `message` go straight to the
         // client (the OpenAI error shape the child sent), not a 503: a bad
@@ -235,11 +355,20 @@ pub fn engine_status_and_body(error: &EngineError) -> (u16, String) {
             status: Some(s @ 400..=499),
             kind,
             message,
-        } => (*s, err_body(kind, message)),
+        } => ErrorData {
+            status: *s,
+            kind: kind.clone(),
+            message: message.clone(),
+        },
         // new (LB3): every other `Failed` - a 5xx, no status, or a
         // malformed/cut-short stream - is a server-side failure of an engine
         // that is still alive -> 503 `server_error`. Unlike a death there is no
         // restart hint: the next request goes to the same live engine.
-        EngineError::Failed { message, .. } => (503, err_body("server_error", message)),
-    }
+        EngineError::Failed { message, .. } => ErrorData {
+            status: 503,
+            kind: "server_error".to_string(),
+            message: message.clone(),
+        },
+    };
+    Some(data)
 }

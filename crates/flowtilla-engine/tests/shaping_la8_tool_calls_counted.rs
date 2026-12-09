@@ -14,7 +14,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use flowtilla_engine::shaping::{Next, ShapeConfig, ShapeEncode, Shaper};
+use flowtilla_engine::shaping::{Action, Next, ShapeConfig, ShapeEncode, Shaper};
 use flowtilla_models::byte_tok::ByteTokenizer;
 use flowtilla_models::parse::{Event, EventKind, OutputParser};
 use serde_json::{json, Value};
@@ -67,13 +67,33 @@ fn end_id(tok: ByteTokenizer) -> u32 {
     ids[0]
 }
 
-/// Feed `text` one byte token at a time through `on_token`.
-fn feed(shaper: &mut Shaper<'_, ByteTokenizer, OutputParser>, tok: ByteTokenizer, text: &str) -> Vec<Event> {
-    let mut events = Vec::new();
+/// What `feed` reports: the events of the fed tokens, how many tokens it fed,
+/// and whether a Step said `Action::EndPass` (r4/F4: a real driver STOPS the
+/// engine there - S2094-2095 - so `feed` stops too).
+struct Fed {
+    events: Vec<Event>,
+    bytes: usize,
+    ended: bool,
+}
+
+/// Feed `text` one byte token at a time through `on_token`, stopping at the
+/// first `Action::EndPass`.
+fn feed(shaper: &mut Shaper<'_, ByteTokenizer, OutputParser>, tok: ByteTokenizer, text: &str) -> Fed {
+    let mut fed = Fed {
+        events: Vec::new(),
+        bytes: 0,
+        ended: false,
+    };
     for t in ShapeEncode::encode(&tok, text, true) {
-        events.extend(shaper.on_token(t).expect("the token feeds").events);
+        fed.bytes += 1;
+        let step = shaper.on_token(t).expect("the token feeds");
+        fed.events.extend(step.events);
+        if step.action == Action::EndPass {
+            fed.ended = true;
+            break;
+        }
     }
-    events
+    fed
 }
 
 /// The event kinds in order, for a failure message that says what came out.
@@ -114,8 +134,8 @@ fn a_call_opened_by_the_forced_opening_is_counted() {
     );
     assert_eq!(count(&opening, EventKind::ToolCall), 0, "the opening holds no close");
     let mut events = opening;
-    events.extend(feed(&mut shaper, tok, BROKEN_BODY));
-    events.extend(feed(&mut shaper, tok, CALL_TEXT));
+    events.extend(feed(&mut shaper, tok, BROKEN_BODY).events);
+    events.extend(feed(&mut shaper, tok, CALL_TEXT).events);
     let step = shaper.on_token(end_id(tok)).expect("the stop token feeds");
     events.extend(step.events);
     let (pass_evs, next) = shaper.end_pass(false, false).expect("end_pass is Ok");
@@ -156,7 +176,7 @@ fn a_call_in_the_end_pass_extras_is_counted() {
     let _plan = shaper.begin_pass();
     assert_eq!(opening.len(), 0, "with thinking on the force is no opening");
     let mut events = opening;
-    events.extend(feed(&mut shaper, tok, "hm"));
+    events.extend(feed(&mut shaper, tok, "hm").events);
     let step = shaper.on_token(end_id(tok)).expect("the stop token in the thinking");
     events.extend(step.events);
     let (extras, next) = shaper.end_pass(false, false).expect("end_pass is Ok");
@@ -172,8 +192,8 @@ fn a_call_in_the_end_pass_extras_is_counted() {
     );
     events.extend(extras);
     let _plan = shaper.begin_pass();
-    events.extend(feed(&mut shaper, tok, BROKEN_BODY));
-    events.extend(feed(&mut shaper, tok, CALL_TEXT));
+    events.extend(feed(&mut shaper, tok, BROKEN_BODY).events);
+    events.extend(feed(&mut shaper, tok, CALL_TEXT).events);
     let step = shaper.on_token(end_id(tok)).expect("the stop token feeds");
     events.extend(step.events);
     let (pass_evs, next) = shaper.end_pass(false, false).expect("end_pass is Ok");

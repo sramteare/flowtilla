@@ -209,38 +209,109 @@ impl Format for ChatFormat {
         completion_id(turn.0)
     }
 
+    /// One writer per answer: the frames of a streamed answer and the body of a
+    /// collected one belong to this answer alone, and the driver makes exactly
+    /// one per answer.
+    fn writer(&self, meta: Meta) -> Box<dyn super::turn::AnswerWriter> {
+        Box::new(ChatAnswer {
+            include_usage: self.include_usage,
+            meta,
+            content: String::new(),
+            reasoning: String::new(),
+            end: super::turn::End {
+                finish_reason: FinishReason::Stop,
+                usage: Usage::default(),
+                timings: None,
+            },
+        })
+    }
+
+    /// The `OpenAI` error body, byte for byte [`err_body`]'s: a refusal's status
+    /// is the answer's own and the body carries no status field, so the status
+    /// is not read here.
+    fn error_body(&self, _status: StatusCode, kind: &str, message: &str) -> String {
+        err_body(kind, message)
+    }
+
+    /// The route this format answers, as `routes::body`'s `confused_sentence`
+    /// names it: `/v1/chat/completions`.
+    fn route(&self) -> &'static str {
+        "chat completions"
+    }
+}
+
+/// One `OpenAI` chat answer's writer: the `chat.completion.chunk` frames of a
+/// streamed answer (`serve/api/openai.py` 70-158) and the `chat.completion`
+/// body of a collected one (`serve/api/openai.py` 173-219), with the state a
+/// single answer keeps - the text and the thinking it decoded, and the engine's
+/// word on how it ended.
+///
+/// Its frames are complete: each carries its `data: ` prefix and its blank
+/// line, and both the finish and a failure end with `[DONE]`
+/// (`serve/handler.py` 1074). The driver writes what it is handed and adds
+/// nothing, so a format of another API ends its stream however it likes.
+struct ChatAnswer {
+    /// `stream_options.include_usage`: whether a streamed answer ends with
+    /// `OpenAI`'s usage-only chunk (`serve/api/openai.py` 33-44).
+    include_usage: bool,
+    /// What the answer names itself with.
+    meta: Meta,
+    /// The answer text, the content deltas joined.
+    content: String,
+    /// The thinking text, the reasoning deltas joined.
+    reasoning: String,
+    /// The engine's word on how the reply ended and what it cost, set by
+    /// [`super::turn::AnswerWriter::finish`] - which a collect calls before it
+    /// asks for [`super::turn::AnswerWriter::collected`].
+    end: super::turn::End,
+}
+
+impl super::turn::AnswerWriter for ChatAnswer {
     /// The opening chunk: the assistant's role, no content yet
     /// (`serve/api/openai.py` 99).
-    fn opening(&self, meta: &Meta) -> Option<String> {
-        Some(chunk(
-            &meta.id,
-            &meta.model,
-            meta.created,
-            r#"{"role": "assistant", "content": ""}"#,
-            "null",
-        ))
+    fn opening(&mut self) -> Vec<String> {
+        vec![format!(
+            "data: {}\n\n",
+            chunk(
+                &self.meta.id,
+                &self.meta.model,
+                self.meta.created,
+                r#"{"role": "assistant", "content": ""}"#,
+                "null",
+            )
+        )]
     }
 
     /// The thinking rides its own frame, then the answer's
-    /// (`serve/api/openai.py` 120-127), and either is a chunk of its own.
-    fn delta(&self, meta: &Meta, delta: &Delta) -> Vec<String> {
+    /// (`serve/api/openai.py` 120-127), and either is a chunk of its own. The
+    /// two are kept as they come: a collect answers with the joined text and a
+    /// stream never reads them back.
+    fn delta(&mut self, delta: &Delta) -> Vec<String> {
         let mut frames = Vec::new();
         if !delta.reasoning.is_empty() {
-            frames.push(chunk(
-                &meta.id,
-                &meta.model,
-                meta.created,
-                &format!("{{\"reasoning_content\": {}}}", q(&delta.reasoning)),
-                "null",
+            self.reasoning.push_str(&delta.reasoning);
+            frames.push(format!(
+                "data: {}\n\n",
+                chunk(
+                    &self.meta.id,
+                    &self.meta.model,
+                    self.meta.created,
+                    &format!("{{\"reasoning_content\": {}}}", q(&delta.reasoning)),
+                    "null",
+                )
             ));
         }
         if !delta.content.is_empty() {
-            frames.push(chunk(
-                &meta.id,
-                &meta.model,
-                meta.created,
-                &format!("{{\"content\": {}}}", q(&delta.content)),
-                "null",
+            self.content.push_str(&delta.content);
+            frames.push(format!(
+                "data: {}\n\n",
+                chunk(
+                    &self.meta.id,
+                    &self.meta.model,
+                    self.meta.created,
+                    &format!("{{\"content\": {}}}", q(&delta.content)),
+                    "null",
+                )
             ));
         }
         frames
@@ -248,27 +319,78 @@ impl Format for ChatFormat {
 
     /// The counts ride the finish chunk, or a null usage does and `OpenAI`'s
     /// shape puts the totals in a chunk of their own
-    /// (`serve/api/openai.py` 151-158); `[DONE]` is the driver's.
-    fn finish(&self, meta: &Meta, finish: FinishReason, usage: &Usage) -> Vec<String> {
+    /// (`serve/api/openai.py` 151-158), and `[DONE]` ends the stream
+    /// (`serve/handler.py` 1074).
+    fn finish(&mut self, end: &super::turn::End) -> Vec<String> {
         let finish_usage = if self.include_usage {
             "null".to_string()
         } else {
-            usage_json(usage)
+            usage_json(&end.usage)
         };
-        let mut frames = vec![finish_chunk(
-            &meta.id,
-            &meta.model,
-            meta.created,
-            openai_finish(finish),
-            &finish_usage,
+        let mut frames = vec![format!(
+            "data: {}\n\n",
+            finish_chunk(
+                &self.meta.id,
+                &self.meta.model,
+                self.meta.created,
+                openai_finish(end.finish_reason),
+                &finish_usage,
+            )
         )];
         if self.include_usage {
-            frames.push(usage_chunk(&meta.id, &meta.model, meta.created, &usage_json(usage)));
+            frames.push(format!(
+                "data: {}\n\n",
+                usage_chunk(
+                    &self.meta.id,
+                    &self.meta.model,
+                    self.meta.created,
+                    &usage_json(&end.usage)
+                )
+            ));
         }
+        frames.push(super::turn::openai_done());
+        self.end = *end;
         frames
     }
 
-    fn collected(&self, meta: &Meta, collected: &Collected<'_>) -> String {
-        completion_body(&meta.id, &meta.model, meta.created, collected)
+    /// A failure after the headers went out: the chat answer's error body as
+    /// one `data: ` frame, then `[DONE]` (`serve/handler.py` 1078-1083). The
+    /// error arrives as data, and this API's body is `err_body` of its `type`
+    /// and its message - the bytes `flowtilla-api`'s mapping has always written.
+    fn failed(&mut self, error: &super::turn::Error) -> Vec<String> {
+        super::turn::openai_failed(&err_body(&error.kind, &error.message))
+    }
+
+    /// The chat answer's quiet beat: the queue's keep-alive comment, written
+    /// verbatim - an SSE comment and its blank line (`serve/handler.py`
+    /// 1068-1070).
+    fn idle(&mut self) -> String {
+        super::turn::openai_idle()
+    }
+
+    /// The chat answer's quiet bound: the Python's `KEEPALIVE_S`
+    /// (`serve/service.py` 73), the one source [`super::turn`] keeps.
+    fn idle_every(&self) -> std::time::Duration {
+        super::turn::KEEPALIVE_S
+    }
+
+    /// The reply whole: the tokens joined, the finish word of the whole reply
+    /// and the counts (`serve/api/openai.py` 173-219). An empty content is a
+    /// null, an empty reasoning is left out and no tool call is carried, each
+    /// as Python does.
+    fn collected(&mut self) -> String {
+        completion_body(
+            &self.meta.id,
+            &self.meta.model,
+            self.meta.created,
+            &Collected {
+                content: &self.content,
+                reasoning: &self.reasoning,
+                tool_calls: "",
+                finish: openai_finish(self.end.finish_reason),
+                usage: self.end.usage,
+                timings: self.end.timings,
+            },
+        )
     }
 }

@@ -309,8 +309,9 @@ pub struct Sampling {
 /// `thinking_budget_tokens`, llama.cpp's `reasoning_budget`, Anthropic's
 /// `thinking.budget_tokens`; 0 or less is none) and the effort
 /// (L1344-1404, `template_args` to `thinking_kwargs`: the request's `reasoning_effort` or the server's default,
-/// `EFFORT_TEXT` L55-58).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// `EFFORT_TEXT` L55-58), the thinking switch (`thinking`: the request's explicit off, `thinking_on` L1383-1389)
+/// and `raw` (a completions request's one text, no thinking split).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReasoningSpec {
     /// The reasoning effort (`"low"`, `"medium"`, ...; the template's words).
     pub effort: Option<String>,
@@ -321,11 +322,36 @@ pub struct ReasoningSpec {
     /// explicit-and-None as the opt-out, S400-423); `Some(n)`, n >= 1, is a
     /// real budget.
     pub budget_tokens: Option<u32>,
+    /// The request leaves thinking ON: Python's `kwargs.get("enable_thinking", True) is not False` after
+    /// `thinking_kwargs` (serve/service.py 1383-1403; the off switches of serve/frontend.py 726-742). `false` when the
+    /// request turned thinking off (`enable_thinking: false`, `reasoning.enabled: false`, `chat_template_kwargs`
+    /// `enable_thinking`/`thinking` false, an effort level that means off) and for a completions request, which runs
+    /// raw (`run_raw`, serve/handler.py 1430). The engine side combines it with the dialect: a template with its own
+    /// `none` level still opens a short block (`thinking_on`'s `dialect.none_effort`). Default `true`.
+    /// `minimal` is off only for a template without that level (basalt @ 0db0a4faa, serve/service.py 1391-1395,
+    /// `minimal_off`): the mapper cannot know the template, so it leaves `thinking` true for `minimal` and the
+    /// engine side applies `minimal_off` with the dialect.
+    pub thinking: bool,
     /// The reply is one text, with no thinking split: an engine that splits
     /// thinking from the answer leaves a `raw` request whole, in
     /// `Delta::content` (golden 030 carries the `</think>` inside its `text`;
     /// Python: `serve/handler.py` `_completions`). Default `false`.
     pub raw: bool,
+}
+
+impl Default for ReasoningSpec {
+    // `thinking: true` is Python's `thinking_on` default (serve/service.py 1387: `enable_thinking` absent counts as
+    // on): it means "the request did not turn thinking off", NOT "force thinking on". The template keeps its own
+    // default, and nothing in this crate or the API layer sends `enable_thinking: true` because of it - the field
+    // is only read to decide whether a reply may open a thinking block.
+    fn default() -> Self {
+        Self {
+            effort: None,
+            budget_tokens: None,
+            thinking: true,
+            raw: false,
+        }
+    }
 }
 
 /// What one request asks the engine to generate.
