@@ -75,7 +75,7 @@ fn spec(words: &[String]) -> LaunchSpec {
 }
 
 fn sinks() -> SinkMaker {
-    Arc::new(|| Box::new(ByteSink::new()))
+    Arc::new(|_| Box::new(ByteSink::new()))
 }
 
 fn request(prompt: &str, max_new: u32) -> GenRequest {

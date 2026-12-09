@@ -97,7 +97,7 @@ impl Drop for KillGuard {
 }
 
 fn sinks() -> SinkMaker {
-    Arc::new(|| Box::new(ByteSink::new()))
+    Arc::new(|_| Box::new(ByteSink::new()))
 }
 
 /// M7: the `Lines` of the FIRST process must not become the task of the SECOND. The wiring

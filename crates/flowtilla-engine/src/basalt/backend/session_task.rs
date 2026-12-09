@@ -213,8 +213,10 @@ pub(super) struct PendingCtl {
 }
 
 /// A per-request sink maker: "the wiring supplies" the sink (design decision 4) and the session
-/// task asks for one per request.
-pub type SinkMaker = std::sync::Arc<dyn Fn() -> Box<dyn TokenSink> + Send + Sync + 'static>;
+/// task asks for one per request. One sink per request, built from that request (its stop strings,
+/// tools, reasoning setting, grammar); called once per request on the session task, after the
+/// request was accepted and its core built, so it must not block.
+pub type SinkMaker = std::sync::Arc<dyn Fn(&GenRequest) -> Box<dyn TokenSink> + Send + Sync + 'static>;
 
 /// The session task of one live engine process: what [`Backend::generate`] hands its requests to.
 ///
