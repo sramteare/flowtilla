@@ -16,13 +16,24 @@
 //! only in the comparisons its reason covers; any other difference is a bug the
 //! test fails on.
 //!
+//! The grammar is compared for every case, marked or not ([`check_grammar`]),
+//! against the grammar the route's own `grammar_for` answers, which
+//! `tools/ld8_fixtures.py` records as `grammar_for`; [`check_text_format`]
+//! compares the response FORMAT and stops where the format is not the whole
+//! answer, which is why it skips a request that carries tools.
+//!
+//! The translation runs on the captured file itself, and the file is first proved
+//! to be the body the expectations recorded ([`live_body`]): editing a capture
+//! without regenerating `expected.json` fails that, rather than translating a body
+//! nothing recorded.
+//!
 //! Translation only: the HTTP route, the assembler and the engine run belong to
 //! LD4, LD5 and LD6.
 
 use flowtilla_api::openai::request::ChatDefaults;
 use flowtilla_api::responses::request::{responses_request, ResponsesAsk, ResponsesError, ToolKind, ToolName};
 use flowtilla_engine::generate::{ChatMessage, ContentPart, Prompt, Role, ToolChoice};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
 /// The captured request bodies, and the expectations beside them.
 const LIVE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/responses/live");
@@ -66,6 +77,29 @@ fn expected_files() -> Map<String, Value> {
 }
 
 // ---- the seams ---------------------------------------------------------------------------------
+
+/// The captured body of one live file, read from the file and proved to be the
+/// body the expectations recorded.
+///
+/// The translation runs on what is on disk, not on the copy inside [`EXPECTED`]:
+/// a capture edited without regenerating the expectations fails here instead of
+/// translating a body nothing recorded, and "the expectations hold the request that
+/// was captured" is then a fact this test proves rather than one it assumes. The
+/// comparison is of the parsed JSON, so the file's own key order and whitespace are
+/// not the point.
+fn live_body(file: &str, case: &Value) -> Value {
+    let text = std::fs::read_to_string(format!("{LIVE}/{file}.json"))
+        .unwrap_or_else(|error| panic!("the live file {file}.json must be readable: {error}"));
+    let body: Value =
+        serde_json::from_str(&text).unwrap_or_else(|error| panic!("the live file {file}.json must be JSON: {error}"));
+    assert!(
+        json_eq(&body, &case["request"]),
+        "{file}.json is not the body {EXPECTED} recorded under {file}: regenerate the expectations\n\
+         the file holds {body}\nthe expectations hold {}",
+        case["request"]
+    );
+    body
+}
 
 /// The body as the fields map the translation reads; a body that is not an
 /// object is no body at all.
@@ -527,8 +561,10 @@ fn check_logprobs(name: &str, case: &Value, ask: &ResponsesAsk, out: &mut Vec<Di
 /// and `schema` rather than rebuilding them, which keeps `grammar_of` the single
 /// source. A request that carries tools is skipped: its grammar is the tools
 /// grammar the format is merged into or replaced by, and re-deriving that here
-/// would duplicate it. The recorded format's refusals are compared through
-/// `first_error`, which is the route's own wrapping of them.
+/// would duplicate it - [`check_grammar`] compares that grammar against the one
+/// the route answers, for every case whatever it carries. The recorded format's
+/// refusals are compared through `first_error`, which is the route's own wrapping
+/// of them.
 fn check_text_format(name: &str, case: &Value, ask: &ResponsesAsk, out: &mut Vec<Diff>) {
     if case["request"].get("tools").is_some() {
         return;
@@ -569,6 +605,68 @@ fn check_text_format(name: &str, case: &Value, ask: &ResponsesAsk, out: &mut Vec
             detail: format!(
                 "{name}: the grammar's schema {} vs {}",
                 parsed["schema"], format["json_schema"]["schema"]
+            ),
+        });
+    }
+}
+
+/// The `tool_choice` a grammar spec spells for one [`ToolChoice`]: the word for the
+/// three choices that are words, and the function object for a named one - the
+/// shape `openai::request::grammar_spec` writes into the spec
+/// [`flowtilla_engine::generate::GenRequest::grammar`] carries.
+fn grammar_choice(choice: &ToolChoice) -> Value {
+    match choice {
+        ToolChoice::Auto => json!("auto"),
+        ToolChoice::None => json!("none"),
+        ToolChoice::Required => json!("required"),
+        ToolChoice::Named(tool) => json!({"type": "function", "function": {"name": tool}}),
+    }
+}
+
+/// One case's grammar against the grammar the route's `grammar_for` answers -
+/// `serve/handler.py` 1260-1262 into `serve/service.py` 715-719 into
+/// `serve/api/grammar.py` 34-58 - which `tools/ld8_fixtures.py` records as
+/// `grammar_for`. Filed under its own field, which no mark covers: a grammar the
+/// translation got wrong is not a divergence any mark stands in for.
+///
+/// `kind`, `tools` and the whole spec are compared exactly, once its one
+/// differently spelled field is put beside the other. `grammar_spec` puts the
+/// request's RAW `tool_choice` in the spec (`serve/api/grammar.py` 54) while
+/// `openai::request::grammar_of` puts its normalized [`ToolChoice`] - the
+/// difference `tools/ld1_fixtures.py` 48-53 names for Anthropic's `{"type": "any"}`
+/// and `{"type": "tool", "name": N}`, and the one a Responses `tool_choice` object
+/// would name too. So the recorded spec is compared with its `tool_choice` read as
+/// the normalized choice [`requested_choice`] answers; everything else about it is
+/// a difference this fails on - a tools grammar that is missing, another kind,
+/// another tool, another choice, a grammar where the route answers none.
+fn check_grammar(name: &str, case: &Value, ask: &ResponsesAsk, out: &mut Vec<Diff>) {
+    let recorded = &case["grammar_for"];
+    let expected: Option<Value> = if recorded.is_null() {
+        None
+    } else {
+        let mut spec = recorded
+            .as_object()
+            .cloned()
+            .unwrap_or_else(|| panic!("{name}: the recorded grammar must be an object or null"));
+        spec.insert("tool_choice".to_string(), grammar_choice(&requested_choice(name, case)));
+        Some(Value::Object(spec))
+    };
+    let got: Option<Value> =
+        ask.gen.grammar.as_deref().map(|text| {
+            serde_json::from_str(text).unwrap_or_else(|error| panic!("{name}: the grammar is JSON: {error}"))
+        });
+    let same = match (&got, &expected) {
+        (None, None) => true,
+        (Some(got), Some(expected)) => json_eq(got, expected),
+        _ => false,
+    };
+    if !same {
+        out.push(Diff {
+            field: "grammar",
+            detail: format!(
+                "{name}: the grammar the route's grammar_for answers: {} vs {}",
+                got.map_or("none".to_string(), |value| value.to_string()),
+                expected.map_or("none".to_string(), |value| value.to_string())
             ),
         });
     }
@@ -816,21 +914,7 @@ fn check_forced(name: &str, case: &Value, ask: &ResponsesAsk, out: &mut Vec<Diff
     // opening it wrote before either is used - see `chosen_name` for why the
     // check is needed.
     let chosen = chosen_name(name, forced);
-    let expected = match case["request"].get("tool_choice") {
-        None | Some(Value::Null) => ToolChoice::Auto,
-        Some(Value::String(word)) => match word.as_str() {
-            "none" => ToolChoice::None,
-            "auto" => ToolChoice::Auto,
-            "required" => ToolChoice::Required,
-            other => panic!("{name}: the expectations' request names an unknown tool_choice {other:?}"),
-        },
-        Some(asked) if asked.is_object() => ToolChoice::Named(
-            chosen
-                .clone()
-                .unwrap_or_else(|| panic!("{name}: a named choice forced no name")),
-        ),
-        Some(other) => panic!("{name}: the expectations' request names a tool_choice of an unknown shape {other}"),
-    };
+    let expected = requested_choice(name, case);
     differs(
         out,
         "tool_choice",
@@ -856,6 +940,32 @@ fn check_forced(name: &str, case: &Value, ask: &ResponsesAsk, out: &mut Vec<Diff
                 &named_only,
             );
         }
+    }
+}
+
+/// The [`ToolChoice`] the recorded request asks for: absent or null is free, a
+/// word is that word, an object names a tool - and the name a named choice must
+/// force is `forced.chosen`, which the generator works out from that request with
+/// the same `tool_choice_of` `forced_call` calls (basalt @ 0db0a4faa
+/// `serve/frontend.py` 987-1009), not one read back out of the opening it wrote.
+///
+/// [`check_forced`] compares the translation's own choice against it;
+/// [`check_grammar`] reads the same choice out of the grammar spec, where
+/// `grammar_spec` would have spelled the request's raw value.
+fn requested_choice(name: &str, case: &Value) -> ToolChoice {
+    let chosen = case["forced"].as_object().and_then(|forced| chosen_name(name, forced));
+    match case["request"].get("tool_choice") {
+        None | Some(Value::Null) => ToolChoice::Auto,
+        Some(Value::String(word)) => match word.as_str() {
+            "none" => ToolChoice::None,
+            "auto" => ToolChoice::Auto,
+            "required" => ToolChoice::Required,
+            other => panic!("{name}: the expectations' request names an unknown tool_choice {other:?}"),
+        },
+        Some(asked) if asked.is_object() => {
+            ToolChoice::Named(chosen.unwrap_or_else(|| panic!("{name}: a named choice forced no name")))
+        }
+        Some(other) => panic!("{name}: the expectations' request names a tool_choice of an unknown shape {other}"),
     }
 }
 
@@ -993,10 +1103,13 @@ fn check_steps(name: &str, case: &Value, error: &ResponsesError, out: &mut Vec<D
 }
 
 /// Every way one case's translation differs from the Python's.
-fn differences(case: &Value) -> Vec<Diff> {
+///
+/// `body` is the captured file ([`live_body`]), proved to be the request the case
+/// recorded; the expectations' own copy is what the recorded steps are read from.
+fn differences(case: &Value, body: &Value) -> Vec<Diff> {
     let name = case["name"].as_str().unwrap_or("?");
     let mut out = Vec::new();
-    let result = responses_request(&obj(case["request"].clone()), None, &ChatDefaults::default(), false);
+    let result = responses_request(&obj(body.clone()), None, &ChatDefaults::default(), false);
     match (&result, case["first_error"].is_null()) {
         (Ok(ask), true) => {
             check_messages(name, &case["messages"], ask, &mut out);
@@ -1004,6 +1117,7 @@ fn differences(case: &Value) -> Vec<Diff> {
             check_forced(name, case, ask, &mut out);
             check_kwargs(name, case, ask, &mut out);
             check_text_format(name, case, ask, &mut out);
+            check_grammar(name, case, ask, &mut out);
             check_logprobs(name, case, ask, &mut out);
         }
         (Err(error), false) => {
@@ -1053,12 +1167,15 @@ fn every_live_file_has_an_entry_and_vice_versa() {
 
 /// Every captured body through [`responses_request`]: the first error field for
 /// field when the Python refuses, and the conversation, tools, name map, hosted
-/// list, forced choice, reasoning, format and logprobs piece for piece when it
-/// translates - the comparison `the_corpus_translates_as_python_does` makes for
-/// the golden corpus.
+/// list, forced choice, reasoning, format, grammar and logprobs piece for piece
+/// when it translates - the comparison `the_corpus_translates_as_python_does`
+/// makes for the golden corpus.
 ///
 /// A case the generator marks `rust_differs` may differ only in the comparisons
 /// its reason covers; every other case must match exactly.
+///
+/// The body compared is the one on disk, proved to be the request the case
+/// recorded ([`live_body`]).
 #[test]
 fn the_live_shapes_translate_as_the_python_does() {
     let entries = expected_files();
@@ -1073,7 +1190,8 @@ fn the_live_shapes_translate_as_the_python_does() {
             .as_str()
             .unwrap_or_else(|| panic!("every entry must be named"));
         assert_eq!(name, file.as_str(), "the entry's name is its live file's stem");
-        let diffs = differences(case);
+        let body = live_body(file, case);
+        let diffs = differences(case, &body);
         match case["rust_differs"].as_str() {
             None => assert!(diffs.is_empty(), "{name}: differs from the Python: {diffs:#?}"),
             Some(mark) => {
@@ -1091,7 +1209,7 @@ fn the_live_shapes_translate_as_the_python_does() {
                     // first. Where the Python refused for something else first, the
                     // Rust must give that same error and the part is never reached
                     // - `covered` compares it.
-                    let error = refuses(case["request"].clone());
+                    let error = refuses(body);
                     let expected = expected_part_refusal(case).unwrap_or_else(|| {
                         panic!("{name}: marked as a part refusal, but no unfreezable part in its request")
                     });

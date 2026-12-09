@@ -35,6 +35,29 @@ route's own `first_error` (serve/handler.py 1243-1306) and the `rust_differs` ma
 computes. The recorded outcome is either the translation or the first refusal, exactly as Python
 answers it.
 
+Two further keys go on top of those, because the two halves cannot answer them from what they record:
+
+`grammar_for` - the grammar the route's own `grammar_for` answers for the request, or `None` when the
+route refused before it. `serve/handler.py` 1600-1601 (Anthropic) and 1260-1262 (Responses) hand
+`Service.grammar_for` (`serve/service.py` 715-719) the tools `forced_call` offered, the request's raw
+`tool_choice`, its raw `tools` and the response format, and it answers `grammar_spec`
+(`serve/api/grammar.py` 34-58) - the very function `tools/ld1_fixtures.py` imports, called here
+unchanged. `ld1.record`'s own `grammar` step is NOT this: it reads the offered tools as
+`case["forced"].get("tools")` (`tools/ld1_fixtures.py` 273), a key that step never writes - they sit
+under `value` - so it hands `grammar_spec` no tools and records `None` for every request whatever it
+offers. `GenRequest.grammar` is compared against this key.
+
+`high` (Anthropic only) - the whole of `ld1.record` again for the same request, under the server's
+`--reasoning-effort high` (`default_effort="high"`). Under no server default at all the
+`think_unasked` on and off pair answers the same effort for a request that names no level of its own
+- `{"enable_thinking": false}` leaves the effort unset and `{}` falls back to a default that is not
+there - so a translation that swaps the two flags passes. Under `high` the two answer a level and no
+level, and the pair can tell them apart.
+
+`frontend._TOOL_ORDERS` (`serve/frontend.py` 578) is cleared before every Anthropic recording, as
+`ld3.run_case` does (`tools/ld3_fixtures.py` 613): `stable_tool_order` is an LRU over the tool names
+seen so far, so one file's tools would reorder the next file's, and the Rust translation is pure.
+
 Deterministic: the same tree and the same request bodies answer the same bytes twice. The files are
 walked in sorted order, the recordings are the pure functions' own, and the JSON keeps the insertion
 order of every mapping - the Responses `names` map is order-sensitive (the Rust test zips it against
@@ -61,6 +84,10 @@ ROOT = Path(os.environ[REFERENCE])
 if not ROOT.is_dir():
     sys.exit(f"{REFERENCE}={ROOT} is not a directory: it must name the Python reference tree")
 sys.path.insert(0, str(ROOT))
+
+# The one piece of reference state the recordings must not carry between files: the LRU of tool
+# names `stable_tool_order` (serve/frontend.py 578-609) remembers across requests.
+import serve.frontend as frontend
 
 TOOLS = Path(__file__).resolve().parent
 REPO = TOOLS.parents[0]
@@ -128,10 +155,86 @@ def record(requests: dict[str, dict], translate) -> dict[str, dict]:
     return {name: translate(name, req) for name, req in requests.items()}
 
 
+# The server's `--reasoning-effort` the second Anthropic recording of every file runs under. Without
+# it the `think_unasked` on and off pair answers one and the same effort for a request that names no
+# level of its own, and a translation that swaps the two flags passes - see the module docstring.
+HIGH_EFFORT = "high"
+
+# The steps of `_anthropic` (serve/handler.py 1591-1610) the handler runs before it reaches the
+# grammar at 1600-1601. A case that failed one of them never called `grammar_for`.
+ANTHROPIC_BEFORE_GRAMMAR = ("on", "off", "forced", "max_tokens", "format")
+
+
+def grammar_for(req: dict, offered, response_format, grammar_on: bool, reached: bool):
+    """The grammar the route's own `grammar_for` answers for one request, or `None` when the route
+    refused before it.
+
+    `serve/handler.py` 1600-1601 (Anthropic) and 1260-1262 (Responses) hand `Service.grammar_for`
+    (`serve/service.py` 715-719) the tools `forced_call` offered, the request's raw `tool_choice`,
+    its raw `tools` and the response format, and it answers `grammar_spec`
+    (`serve/api/grammar.py` 34-58) - the very function `tools/ld1_fixtures.py` imports, called here
+    unchanged, never copied. `grammar_on` is the server's `--grammar`, on for both routes:
+    `ChatDefaults::default()` on the Rust side and `_ServiceStub` (`tools/ld3_fixtures.py` 70-76)
+    on the Python one.
+
+    `ld1.record`'s own `grammar` step is NOT this: it reads the offered tools as
+    `case["forced"].get("tools")` (`tools/ld1_fixtures.py` 273), a key that step never writes - they
+    sit under `value` - so it hands `grammar_spec` no tools and records `None` for every request
+    whatever it offers. `GenRequest.grammar` is compared against this recording instead."""
+    if not reached:
+        return None
+    return ld1.grammar_spec(grammar_on, offered, req.get("tool_choice"), req.get("tools"), response_format)
+
+
+def anthropic_case(name: str, req: dict) -> dict:
+    """One Anthropic capture: `ld1.record`'s case, the grammar the route answers for it, and the
+    whole of `ld1.record` again under `HIGH_EFFORT`."""
+    frontend._TOOL_ORDERS.clear()
+    case = ld1.record(name, req)
+    case["grammar_for"] = grammar_for(
+        req,
+        (case["forced"].get("value") or {}).get("tools"),
+        case["format"].get("value"),
+        bool(case["grammar_on"]),
+        not any("error" in case[step] for step in ANTHROPIC_BEFORE_GRAMMAR),
+    )
+    # Cleared again: the recording above ran `stable_tool_order` over this file's tools, and the one
+    # below must see the same pure state the first did.
+    frontend._TOOL_ORDERS.clear()
+    case["high"] = ld1.record(name, req, default_effort=HIGH_EFFORT)
+    return case
+
+
+def responses_case(name: str, req: dict) -> dict:
+    """One Responses capture: `ld3.run_case`'s case and the grammar the route answers for it.
+
+    `_responses_prepare` (serve/handler.py 1243-1306) reaches its grammar at 1260-1262 only past
+    `check_request`, `input_messages`, `request_tools`, `forced_call`, `template_kwargs` and the
+    `text.format` check with its grammar gate; `ld3.run_case` records each of those, and `forced` is
+    `None` when `forced_call` refused."""
+    case = ld3.run_case(name, req)
+    refused = (
+        case["check_request"].get("error") is not None
+        or case["messages_error"] is not None
+        or case["tools_error"] is not None
+        or case["forced"] is None
+        or case["kwargs_error"] is not None
+        or case["text_format_error"] is not None
+    )
+    case["grammar_for"] = grammar_for(
+        req,
+        (case["forced"] or {}).get("tools"),
+        case["text_format"],
+        True,
+        not refused,
+    )
+    return case
+
+
 def main() -> int:
     halves = [
-        ("anthropic", ANTHROPIC, lambda name, req: ld1.record(name, req)),
-        ("responses", RESPONSES, lambda name, req: ld3.run_case(name, req)),
+        ("anthropic", ANTHROPIC, anthropic_case),
+        ("responses", RESPONSES, responses_case),
     ]
     for kind, directory, translate in halves:
         requests = live_requests(directory)
