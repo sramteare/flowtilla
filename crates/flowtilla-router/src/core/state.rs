@@ -342,7 +342,15 @@ pub struct Core {
     pub placements: BTreeMap<PlacementId, Placement>,
     /// The queue, in FIFO order (T1, T2, R2.3).
     pub queue: VecDeque<TurnId>,
-    /// Every turn ever taken, keyed by its id (T1, T11).
+    /// Every turn the books still account for, keyed by its id (T1, T11): the
+    /// queued and the running, and - until their tombstone's bound runs out -
+    /// the ended (T1's `failed` or `left`, read through
+    /// [`turn_is_terminal`](crate::core::transitions::turn_is_terminal)). An
+    /// ended turn leaves with its tombstone in the pass's sweep (review A1-1:
+    /// the Python keeps a Turn only in the queue and the handler's local
+    /// variable, so an ended turn is garbage, and a book that walked every turn
+    /// ever taken grew with the lifetime request count); a `Queued` or a
+    /// `Running` turn is never removed.
     pub turns: BTreeMap<TurnId, Turn>,
     /// Granted requests that have not left (T7, T11).
     pub running: u64,
@@ -386,6 +394,15 @@ pub struct Core {
     /// the record stays with its model across a swap's ends.
     pub history: BTreeMap<ModelId, VecDeque<RequestRecord>>,
     /// The turns that have ended, so a late report is stale (design.md §4.1).
+    /// Every ended turn carries one - written at the point where it ends where
+    /// the ending is reachable from the books that end it, and stamped by the
+    /// pass for the rest (review A1-1) - and the pass sweeps each one out, with
+    /// the turn it stands for, once its bound has run out: `TOMBSTONE_TTL`, the
+    /// spent window of the id, for a tombstone the report of an unknown id
+    /// leaves, and the turn's own longer bound for a turn's, so the reclaim
+    /// never runs inside the window a late report or a reader of the ended turn
+    /// can still stand in. The tombstone is both the answer to a late report
+    /// and the clock that reclaims the turn.
     pub tombstones: BTreeMap<TurnId, Tombstone>,
     /// The ops running, keyed by their never-reused ids (design.md §4.1).
     pub ops: BTreeMap<OpId, Op>,
