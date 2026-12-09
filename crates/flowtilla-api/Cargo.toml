@@ -9,6 +9,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+# Responses reasoning.encrypted_content ("basalt.r1:" + base64 JSON), as Python's b64encode/b64decode.
+base64 = "0.22"
 flowtilla-engine = { path = "../flowtilla-engine" }
 flowtilla-router = { path = "../flowtilla-router" }
 # The Anthropic collected tool input and the Responses object keep the client's
