@@ -42,6 +42,29 @@ fn chat(body: Value) -> Result<GenRequest, String> {
     chat_request(&obj(body), None, &ChatDefaults::default(), false)
 }
 
+// A body through `completions_request` with `--gbnf-grammar` on.
+fn completed_gbnf(body: Value) -> GenRequest {
+    match completions_request(&obj(body), None, &ChatDefaults::default(), true) {
+        Ok(req) => req,
+        Err(e) => panic!("the body must translate: {e}"),
+    }
+}
+
+// A chat body through `chat_request` with `--gbnf-grammar` on.
+fn chat_gbnf(body: Value) -> GenRequest {
+    match chat_request(&obj(body), None, &ChatDefaults::default(), true) {
+        Ok(req) => req,
+        Err(e) => panic!("the body must translate: {e}"),
+    }
+}
+
+// The `GenRequest::grammar` compact JSON as a value, and its raw text.
+fn grammar_of(req: &GenRequest) -> (String, Value) {
+    let text = req.grammar.clone().expect("the request carries a grammar");
+    let value = serde_json::from_str(&text).expect("the grammar is compact JSON");
+    (text, value)
+}
+
 #[test]
 fn a_prompt_continues_as_one_raw_text() {
     // 1388-1396, 1402: the bare prompt, uncapped (0 is the rest of the
@@ -129,4 +152,53 @@ fn raw_is_false_by_default_and_false_for_chat() {
     assert!(!ReasoningSpec::default().raw);
     let req = chat(json!({"messages": [{"role": "user", "content": "hi"}]})).expect("a valid chat body must translate");
     assert!(!req.reasoning.raw);
+}
+
+/// F2: a completions grammar is held from the first generated token.
+/// `serve/handler.py:1406-1408` writes `sampling[GRAMMAR_KEY] = dict(spec,
+/// think=False)`, so the engine key is the compact spec with `"think": false`
+/// appended as the LAST key - for a GBNF grammar and a grammar schema alike.
+#[test]
+fn a_completions_grammar_carries_think_false_as_the_last_key() {
+    // The GBNF spec.
+    let req = completed_gbnf(json!({"prompt": "x", "grammar": "root <- x"}));
+    let (text, value) = grammar_of(&req);
+    assert_eq!(value["think"], json!(false), "the GBNF grammar holds: {text}");
+    let mut spec = value.clone();
+    spec.as_object_mut().expect("an object").remove("think");
+    assert_eq!(
+        spec,
+        json!({"kind": "gbnf", "bnf": "root <- x"}),
+        "the other keys are unchanged"
+    );
+    assert!(text.ends_with(",\"think\":false}"), "`think` is the last key: {text}");
+
+    // The grammar schema.
+    let schema = json!({"type": "object"});
+    let req = completed_gbnf(json!({"prompt": "x", "grammar_schema": schema}));
+    let (text, value) = grammar_of(&req);
+    assert_eq!(value["think"], json!(false), "the schema grammar holds: {text}");
+    let mut spec = value.clone();
+    spec.as_object_mut().expect("an object").remove("think");
+    assert_eq!(
+        spec,
+        json!({"kind": "json_schema", "schema": schema}),
+        "the other keys are unchanged"
+    );
+    assert!(text.ends_with(",\"think\":false}"), "`think` is the last key: {text}");
+}
+
+/// The `think: false` is the completions route's only: a chat request with the
+/// same grammar does not carry it (`serve/handler.py` `_openai` builds the
+/// grammar through `_explicit_grammar` with no `think` word).
+#[test]
+fn a_chat_grammar_does_not_carry_think() {
+    let req = chat_gbnf(json!({"messages": [{"role": "user", "content": "hi"}], "grammar": "root <- x"}));
+    let (_, value) = grammar_of(&req);
+    assert_eq!(
+        value,
+        json!({"kind": "gbnf", "bnf": "root <- x"}),
+        "the chat grammar carries no `think`"
+    );
+    assert!(value.get("think").is_none(), "no `think` key on a chat grammar");
 }
