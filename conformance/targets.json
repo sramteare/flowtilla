@@ -16,8 +16,9 @@
     "env": {}
   },
   "rust": {
+    "_comment": "The flowtilla server binary (crates/flowtilla-server, bin `flowtilla`). Its --mock-engine mode comes with LC5's wiring; until then this target does not start.",
     "cmd": [
-      "target/debug/basalt-serve",
+      "target/debug/flowtilla",
       "--mock-engine",
       "--port",
       "{port}",

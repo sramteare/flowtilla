@@ -1,0 +1,27 @@
+[package]
+name = "flowtilla-conformance"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "flowtilla-conformance"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "3", default-features = false }
+rustix = { version = "1.1", default-features = false, features = [
+  "std",
+  "process",
+] }
+# Item 2: SIGINT/SIGTERM in one helper thread on a current-thread runtime
+# (tokio signal needs only signal-hook-registry; no unsafe in this crate).
+tokio = { version = "1", default-features = false, features = ["rt", "signal"] }

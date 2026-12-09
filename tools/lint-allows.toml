@@ -155,6 +155,11 @@ lints = [
 reason = "tests may unwrap; test docs cite Python names; ported test helpers take values and build nested maps"
 
 [[allow]]
+path = "crates/flowtilla-conformance/tests/**"
+lints = ["clippy::expect_used", "clippy::unwrap_used"]
+reason = "the harness's integration tests start their own servers and files; a failure is a test bug"
+
+[[allow]]
 path = "crates/flowtilla-engine/tests/**"
 lints = [
   "clippy::disallowed_types",
