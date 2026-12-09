@@ -612,6 +612,15 @@
         "x-accel-buffering": "no"
       },
       "status": 200
+    },
+    {
+      "body": {
+        "input_tokens": 246
+      },
+      "headers": {
+        "content-type": "application/json"
+      },
+      "status": 200
     }
   ]
 }
