@@ -110,7 +110,10 @@ security = []
 # edge to `security`). Its ancestor is the crate root, so reaching `routes`
 # must be listed; nothing reaches `startup` but the binary, so no handler
 # depends on it and the graph stays acyclic.
-startup = ["routes", "security"]
+startup = ["routes", "security", "startup::hooks", "startup::telemetry"]
+# The start-up root re-exports its two leaf submodules, which reach no other server module.
+"startup::hooks" = []
+"startup::telemetry" = []
 
 # `testing` is the shared integration-test harness (builds the axum `app`, drives
 # a `TestServer`), so it reaches the `routes` root to mount and start the app.
