@@ -18,6 +18,7 @@ use crate::shaping::shaper::{
     DoneInfo, PassBreak, PassPlan, ReplyFlags, ShapeConfig, ShapeDialect, Shaper, ShaperError, CTX_SLACK,
 };
 use crate::shaping::stops::{cut, finish_stops, StopMatcher};
+use crate::shaping::tool_calls::CallTally;
 
 impl<'a, T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'a, T, P> {
     /// The start of one engine pass (S1910-1930): the budget's ready rule for
@@ -195,6 +196,8 @@ impl<'a, T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'a, T, P> {
         } else {
             (Vec::new(), force)
         };
+        let mut tally = CallTally::default();
+        tally.note(&opening); // openai.py 131-144 counts the opening events too
         (
             Self {
                 detok: Detokenizer::new(tok, marks),
@@ -226,6 +229,7 @@ impl<'a, T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'a, T, P> {
                     force: live_force,
                     ..ReplyFlags::default()
                 },
+                tally,
             },
             opening,
         )
@@ -260,12 +264,14 @@ impl<'a, T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'a, T, P> {
         if let Some(ev) = finish_stops(self.stops.as_mut()) {
             evs.push(ev);
         }
+        self.tally.note(&evs); // openai.py 131-144 counts the final events too
         let done = DoneInfo {
             finish,
             completion_tokens: self.n,
             reasoning_tokens: self.thinking_n,
             stop_sequence,
             stop_hit,
+            tool_calls_whole: self.tally.whole(),
         };
         (evs, done)
     }

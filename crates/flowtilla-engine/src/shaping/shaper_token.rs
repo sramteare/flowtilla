@@ -60,9 +60,16 @@ impl<T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'_, T, P> {
     /// `on_token` is always `Ok`; the `Result` keeps the seam uniform with
     /// the neighbouring run pieces ([`ShaperError`]).
     pub fn on_token(&mut self, t: u32) -> Result<Step, ShaperError> {
+        let step = self.on_token_inner(t);
+        self.tally.note(&step.events); // openai.py 131-144: the reply's events are counted once
+        Ok(step)
+    }
+
+    /// The token loop body of S1980-2093 (`on_token` notes its events).
+    fn on_token_inner(&mut self, t: u32) -> Step {
         self.n += 1; // S1980: BEFORE the stop-id test; the taking-back branches decrement
         if self.dialect.stop_ids.contains(&t) {
-            return Ok(self.stop_id_break(t)); // S1981-2003
+            return self.stop_id_break(t); // S1981-2003
         }
         // S2004-2005: `raw_ids` and `seg`; the stop id never enters `seg`.
         self.raw_ids.push(t);
@@ -97,7 +104,7 @@ impl<T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'_, T, P> {
         // takes `evs` from the Step and owns its status, prints and pings.
         if self.stops.as_ref().is_some_and(|s| s.hit().is_some()) {
             self.finish = "stop".to_string(); // S2038: the driver STOPs the engine
-            return Ok(self.end_pass_step(evs, state_before)); // S2039
+            return self.end_pass_step(evs, state_before); // S2039
         }
         if self.cfg.thinking_loop_tokens != 0
             && self.reply.run_n >= self.cfg.thinking_loop_tokens
@@ -107,7 +114,7 @@ impl<T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'_, T, P> {
         {
             self.reply.budget.wrap = true; // S2042: `wrap = looped = True`
             self.pass_break = PassBreak::Looped;
-            return Ok(self.end_pass_step(evs, state_before)); // S2043
+            return self.end_pass_step(evs, state_before); // S2043
         }
         // S2044-2055: the reopen block (`reopen_force`/`left_thinking`/
         // `was_thinking`) is DROPPED - it needs a thinks_in_blocks dialect
@@ -116,11 +123,11 @@ impl<T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'_, T, P> {
         // `PassBreak` has no `reopened` variant (no ported dialect sets it).
         if self.reply.one_call && evs.iter().any(|ev| ev.kind == EventKind::ToolCall) {
             self.finish = "stop".to_string(); // S2057: no second call after a forced one
-            return Ok(self.end_pass_step(evs, state_before)); // S2058
+            return self.end_pass_step(evs, state_before); // S2058
         }
         let mut action = Action::Continue;
         if let Some(step) = self.budget_gate(&evs, state_before, &mut action) {
-            return Ok(step); // S2067/S2074
+            return step; // S2067/S2074
         }
         // S2075-2078: `live.state` is OUT (status; the design exposes a
         // `phase()` getter for it instead).
@@ -136,7 +143,7 @@ impl<T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'_, T, P> {
             } else if self.parser.buf().is_empty() && !self.detok.pending() {
                 self.reply.budget.wrap = true; // S2083: `wrap = asked = True`
                 self.pass_break = PassBreak::Asked;
-                return Ok(self.end_pass_step(evs, state_before)); // S2084
+                return self.end_pass_step(evs, state_before); // S2084
             }
         }
         if self.reply.force.as_deref().is_some_and(|f| !f.is_empty()) {
@@ -156,15 +163,15 @@ impl<T: ShapeTok + ShapeEncode, P: ShapeParser> Shaper<'_, T, P> {
                 // Between arm stays as the Python reads it; no ported dialect
                 // has thinks_in_blocks (the design's "OUT").
                 self.pass_break = PassBreak::Opens;
-                return Ok(self.end_pass_step(evs, state_before)); // S2093
+                return self.end_pass_step(evs, state_before); // S2093
             }
         }
-        Ok(Step {
+        Step {
             events: evs,
             action,
             state_before,
             state_after: self.parser.state(),
-        })
+        }
     }
 
     /// S1981-2003: the stop-id branch, reading the parser BEFORE this
