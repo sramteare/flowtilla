@@ -59,6 +59,18 @@ pub(super) trait Format: Send + Sync + 'static {
     /// The body of an error answered before any header went out, and the frames
     /// of one after: `(status, kind, message)` -> this API's error body.
     fn error_body(&self, status: StatusCode, kind: &str, message: &str) -> String;
+
+    /// The route this format answers, named the way `routes::body`'s
+    /// `confused_sentence` names it - the name a refusal that lands on the wrong
+    /// command's shape gives the client.
+    ///
+    /// One format per route today (`ChatFormat` is `/v1/chat/completions`,
+    /// `CompletionsFormat` is `/v1/completions`, and a lane D format is one API's
+    /// one route), which is what lets the turn machinery name the route without
+    /// the request: a format is handed per answer and never sees one. A format
+    /// that came to answer two routes would have to name them here as one, or
+    /// the route would have to be handed down instead.
+    fn route(&self) -> &'static str;
 }
 
 /// One answer's writer: the state and the frames of a single generation, from
@@ -71,12 +83,26 @@ pub(super) trait Format: Send + Sync + 'static {
 /// ends with its blank line, and a writer that prefixes `data: ` or names an
 /// `event: ` does so itself.
 ///
+/// **[`failed`] can arrive without [`opening`] having run.** A refusal that
+/// lands after the queue's beat committed the headers - the engine call running
+/// out its bound, the engine side going away, the router refusing a turn this
+/// stream was granted - rides the writer as [`failed`] and nothing else: the
+/// grant never produced an answer, so there is no opening to write. That is what
+/// the port has always done (`serve/handler.py` 1078-1083 is the error frame and
+/// the terminator and nothing before them, and the Rust this replaces wrote
+/// `data: {body}` then `data: [DONE]` with no opening between), so a writer must
+/// not read state [`opening`] seeds. [`writer_tests`] pins it with a writer whose
+/// `opening` seeds a flag and whose `failed` reports the flag.
+///
 /// The state is the writer's and no one else's: the block indexes, the sequence
 /// numbers and the open items a lane D format keeps are per answer, and two
 /// answers running at once never share one.
 pub(super) trait AnswerWriter: Send {
     /// Complete SSE frames (each ends with `"\n\n"`; the writer writes
     /// `data: ` / `event: ` itself).
+    ///
+    /// Not every answer gets one: a refusal that lands after the headers went
+    /// out reaches [`failed`] without ever reaching here.
     fn opening(&mut self) -> Vec<String>;
 
     /// One delta as the frames it carries, in the order they go out.
@@ -91,6 +117,9 @@ pub(super) trait AnswerWriter: Send {
     /// the writer builds its own frame out of the status, the `type` and the
     /// message instead of parsing a rendered body back apart. Includes the
     /// terminator.
+    ///
+    /// May be the only frame method a writer is ever asked: see the trait's note
+    /// on [`opening`]. It must not depend on state [`opening`] seeds.
     fn failed(&mut self, error: &Error) -> Vec<String>;
 
     /// What a quiet stream sends after [`AnswerWriter::idle_every`] without a
@@ -459,7 +488,7 @@ pub(super) async fn generate(shared: &Shared, ask: Ask, format: &dyn Format) -> 
             let error = Error::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "server_error",
-                confused_sentence("chat completions", &reply),
+                confused_sentence(format.route(), &reply),
             );
             return Err(json_response(error.status, &error.render(format)));
         }
@@ -1650,7 +1679,7 @@ async fn grant_and_start(shared: &Shared, ask: &Ask, format: &dyn Format, waiter
             | Reply::Stopped => Grant::Refused(refusal(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "server_error",
-                confused_sentence("chat completions", &reply),
+                confused_sentence(format.route(), &reply),
             )),
         },
     };
@@ -2084,6 +2113,7 @@ mod writer_tests {
                 seq: 0,
                 meta,
                 text: String::new(),
+                seeded: false,
             })
         }
 
@@ -2091,6 +2121,12 @@ mod writer_tests {
         /// is answered with proves which format wrote it.
         fn error_body(&self, _status: StatusCode, kind: &str, message: &str) -> String {
             format!("{{\"type\":\"error\",\"error\":{{\"type\":\"{kind}\",\"message\":\"{message}\"}}}}")
+        }
+
+        /// The route this test format answers, named the way [`confused_sentence`]
+        /// names it.
+        fn route(&self) -> &'static str {
+            "events"
         }
     }
 
@@ -2104,6 +2140,10 @@ mod writer_tests {
         meta: Meta,
         /// The text collected so far, for [`AnswerWriter::collected`].
         text: String,
+        /// The state [`AnswerWriter::opening`] seeds, which
+        /// [`AnswerWriter::failed`] reports: the proof of whether the driver ever
+        /// asked this writer for an opening.
+        seeded: bool,
     }
 
     impl EventAnswer {
@@ -2116,6 +2156,7 @@ mod writer_tests {
 
     impl AnswerWriter for EventAnswer {
         fn opening(&mut self) -> Vec<String> {
+            self.seeded = true;
             vec![self.frame("open", &format!("{{\"id\":\"{}\"}}", self.meta.id))]
         }
 
@@ -2132,12 +2173,13 @@ mod writer_tests {
         }
 
         fn failed(&mut self, error: &Error) -> Vec<String> {
-            vec![self.frame(
-                "error",
-                &format!(
-                    "{{\"type\":\"error\",\"error\":{{\"type\":\"{}\",\"message\":\"{}\"}}}}",
-                    error.kind, error.message
-                ),
+            // The frame carries `seeded` beside the counter: what
+            // [`AnswerWriter::opening`] left behind, reported by the one method
+            // that may be asked without it ever having run.
+            self.seq += 1;
+            vec![format!(
+                "event: error\ndata: {{\"n\":{},\"seeded\":{},\"d\":{{\"type\":\"error\",\"error\":{{\"type\":\"{}\",\"message\":\"{}\"}}}}}}\n\n",
+                self.seq, self.seeded, error.kind, error.message
             )]
         }
 
@@ -2379,6 +2421,84 @@ mod writer_tests {
         );
     }
 
+    /// A refusal that lands **after** the headers went out reaches
+    /// [`AnswerWriter::failed`] without [`AnswerWriter::opening`] ever having
+    /// run: the queue's beat is short enough to commit the headers, and the
+    /// engine call runs out its bound after it, so the grant is refused with the
+    /// stream already open.
+    ///
+    /// The writer's `opening` seeds a flag and its `failed` reports the flag
+    /// beside the counter, so the frame says whether the driver asked for an
+    /// opening - and the stream carries no `event: open` frame to go with it.
+    /// That is the port's own behaviour and not a choice of this trait: the Rust
+    /// this replaced wrote `data: {body}` then `data: [DONE]` and nothing before
+    /// them, and `serve/handler.py` 1078-1083 is the error frame and the
+    /// terminator with no opening between.
+    #[tokio::test]
+    async fn a_refusal_after_the_headers_reaches_failed_without_opening() {
+        let backend = Scripted::new(Reply::Late {
+            after: Duration::from_secs(30),
+        });
+        let (shared, model) = rig(backend, |cfg| {
+            // The beat commits the headers, and the engine call runs out its
+            // bound well after it: the refusal lands mid-stream.
+            cfg.queue_beat = Duration::from_millis(50);
+            cfg.control_wait = Duration::from_millis(300);
+        })
+        .await;
+        let response = sse_response(shared, ask(model), Arc::new(EventFormat)).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "the headers went out on the beat, so the answer is a stream"
+        );
+        let body = body_of(response).await;
+        assert!(body.contains("event: error\n"), "the refusal rode the stream: {body:?}");
+        assert!(
+            body.contains("\"seeded\":false"),
+            "the writer's opening never ran, so the state it seeds is not there: {body:?}"
+        );
+        assert!(
+            !body.contains("event: open\n"),
+            "no opening frame went out for a refusal: {body:?}"
+        );
+    }
+
+    /// The `OpenAI` writers' quiet beat, pinned where it lives: the comment is
+    /// `: keep-alive` and its blank line, written verbatim, and the interval is
+    /// [`KEEPALIVE_S`] - 10 s, the Python's `KEEPALIVE_S` (`serve/service.py` 73)
+    /// and a constant in the code this port replaced, which had no knob for it.
+    ///
+    /// So no snapshot case shortens the interval: the pump's timer is pinned here
+    /// and by [`the_idle_frame_goes_out_on_a_quiet_engine`], which drives the
+    /// pump's own `sleep_until(written + idle_every)` at the writer's 50 ms and
+    /// compares the bytes. `tests/chat.rs`'s
+    /// `a_stream_survives_engine_silence_and_gets_keep_alives` drives the real
+    /// 10 s under a paused clock and pins the same comment on the chat route.
+    #[test]
+    fn the_openai_quiet_beat_is_the_python_s_comment_on_the_python_s_interval() {
+        assert_eq!(KEEP_ALIVE, ": keep-alive\n\n", "the comment and its blank line");
+        assert_eq!(openai_idle(), KEEP_ALIVE, "the writer sends it verbatim");
+        assert_eq!(KEEPALIVE_S, Duration::from_secs(10), "the Python's figure");
+    }
+
+    /// Every format names its own route, and [`confused_sentence`] names it: the
+    /// sentence a `Reply` no route asked for carries says which route was asked.
+    ///
+    /// `ChatFormat` and `CompletionsFormat` are private to their own modules and
+    /// the sentence's path is unreachable from a test - the router answers a
+    /// `Join` with `Granted`, `Failed` or `Error`, never with another command's
+    /// shape - so this pins the seam and the composition, and the two `OpenAI`
+    /// names are reported as untestable rather than asserted here.
+    #[test]
+    fn every_format_names_the_route_a_confused_reply_carries() {
+        assert_eq!(EventFormat.route(), "events");
+        assert_eq!(
+            confused_sentence(EventFormat.route(), &flowtilla_router::api::Reply::Stopped,),
+            "the router answered stopped to a events"
+        );
+    }
+
     /// A collected answer is [`AnswerWriter::collected`]'s string, and the two
     /// refusals of a read that did not end whole are this format's
     /// [`Format::error_body`] and not `OpenAI`'s.
@@ -2449,8 +2569,13 @@ mod writer_tests {
             Some("text/event-stream"),
             "no SSE headers went out for a refused stream"
         );
+        let response_body = body_of(response).await;
+        assert!(
+            !response_body.starts_with("data: "),
+            "a refusal before the headers is a body and not a frame of a stream: {response_body:?}"
+        );
         assert_eq!(
-            body_of(response).await,
+            response_body,
             "{\"type\":\"error\",\"error\":{\"type\":\"server_error\",\"message\":\"the engine did not answer within its bound\"}}",
             "the refusal is the format's own error body"
         );
