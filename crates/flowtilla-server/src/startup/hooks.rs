@@ -8,14 +8,15 @@ use rustix::process::Signal;
 /// The process ends the router asks for (`Effect::Kill`, design.md §4.1:
 /// "only the actor kills"): SIGKILL to the process group `pid` leads
 /// (`flowtilla_engine::process::signal::to_group`) and SIGKILL to `pid`
-/// itself (`flowtilla_engine::process::signal::to_process`). The core emits
-/// one `Effect::Kill` per pid of the engine's process tree
+/// itself through the pidfd pinned to it
+/// (`flowtilla_engine::process::signal::open_target` + `to_pidfd`). The core
+/// emits one `Effect::Kill` per pid of the engine's process tree
 /// (`flowtilla-router/src/placements.rs` lines 5-14), so a member that left
 /// the group (`setsid`, as a `vLLM` or `SGLang` worker may) is still reached
 /// through its own pid while the group signal takes the members still in it.
 ///
 /// The hook runs in the actor's loop (`KillHook`): `kill(2)` never waits, and
-/// a process or group that is already gone reads `Ok` inside the two engine
+/// a process or group that is already gone reads `Ok` inside the engine
 /// wrappers (their review B5: ESRCH is an answer, not a failure), so this
 /// never blocks and never panics - a refusal for another reason (a permission
 /// problem) is a `tracing::warn!` naming the pid and the error.
@@ -23,17 +24,53 @@ use rustix::process::Signal;
 /// Review M1: the pid arrives from the router's SPAWN-TIME snapshot, so the
 /// number can outlive its process and be recycled to a stranger - a stranger
 /// (and, through the group signal, its whole group) must never take the
-/// SIGKILL. Before signalling, the hook walks the pid's parent chain up to
-/// this process through `/proc` ([`is_descendant`]): a pid that is gone,
-/// recycled under another tree, or reparented away answers `false` and gets
-/// one `tracing::warn!` and no signal at all. Remaining limit: a descendant
-/// that daemonized (reparented to init or a subreaper) is no longer reached
-/// here - the engine's own stop ladder (`flowtilla_engine::process`, which
-/// knows the tree from the inside) covers those.
+/// SIGKILL. The hook therefore opens the pidfd FIRST
+/// ([`flowtilla_engine::process::signal::open_target`]), and only then walks
+/// the pid's parent chain up to this process through `/proc`
+/// ([`is_descendant`]): a descriptor holds a reference to the process, and the
+/// kernel hands the number out again only once the last reference is gone, so
+/// the chain and the SIGKILL name the very process the descriptor names - or
+/// no process at all, which reads ESRCH and `Ok`. A pid that is gone, recycled
+/// under another tree, or reparented away answers `false` and gets one
+/// `tracing::warn!` and no signal at all.
+///
+/// What the descriptor does NOT pin is the GROUP, which is why the group kill
+/// still goes by number: a process group has no pidfd. The known LOW of this
+/// form (the integrator's list for the PR): the descendant check names `pid`,
+/// but `kill(-pgid)` reaches EVERY member of that group - including a process
+/// that merely JOINED it with `setpgid` and is none of ours. The engine's stop
+/// ladder refuses such a group once its leader is reaped
+/// (`flowtilla_engine::process::signal`); this hook signals it while `pid`
+/// itself is still pinned and still ours.
+///
+/// Remaining limit, unchanged: a descendant that daemonized (reparented to
+/// init or a subreaper) is no longer reached here - the engine's own stop
+/// ladder (`flowtilla_engine::process`, which knows the tree from the inside)
+/// covers those.
 pub struct KillTree;
 
 impl KillHook for KillTree {
     fn kill(&self, pid: u32) {
+        // The pidfd before the check: from here on the number cannot be
+        // recycled, so the `is_descendant` answer below is about the process
+        // this descriptor names and not about a number the kernel may already
+        // have handed to somebody else. `Ok(None)` is the engine's own refusal
+        // (`0` - which `pidfd_open` reads as THIS process - `1`, this process'
+        // pid or process group, an id that fits no `i32`): nothing was opened
+        // and nothing is signalled.
+        let pidfd = match flowtilla_engine::process::signal::open_target(pid) {
+            Ok(Some(pidfd)) => pidfd,
+            Ok(None) => {
+                tracing::warn!(
+                    "SIGKILL refused for {pid}: it may not be signalled (0, 1, or this process' own pid or group)"
+                );
+                return;
+            }
+            Err(err) => {
+                tracing::warn!("SIGKILL refused for {pid}: no pidfd for it ({err})");
+                return;
+            }
+        };
         if !is_descendant(pid, std::process::id(), proc_parent) {
             tracing::warn!(
                 "SIGKILL refused for {pid}: it is not a descendant of this process (a gone or recycled pid)"
@@ -43,7 +80,7 @@ impl KillHook for KillTree {
         if let Err(err) = flowtilla_engine::process::signal::to_group(pid, Signal::KILL) {
             tracing::warn!("SIGKILL to the process group of {pid} failed ({err})");
         }
-        if let Err(err) = flowtilla_engine::process::signal::to_process(pid, Signal::KILL) {
+        if let Err(err) = flowtilla_engine::process::signal::to_pidfd(&pidfd, Signal::KILL) {
             tracing::warn!("SIGKILL to the process {pid} failed ({err})");
         }
     }
@@ -336,10 +373,11 @@ mod tests {
 
     // `KillTree` on its OWN child: a `sleep 30` in a process group of its
     // own - a direct descendant of this test process, so the review M1
-    // check passes and it dies by signal 9. Only pids this test spawned in
-    // this test are ever handed to `KillTree`: a pid the test has reaped can
-    // be handed to any other process on the machine, and `KillTree` must
-    // refuse that stranger. Pid 0 belongs to the pure `signal_target` test
+    // check passes and it dies by signal 9, now through the pidfd the hook
+    // opens before the check. Only pids this test spawned in this test are
+    // ever handed to `KillTree`: a pid the test has reaped can be handed to
+    // any other process on the machine, and `KillTree` must refuse that
+    // stranger. Pid 0 belongs to the pure `signal_target` test
     // (flowtilla-engine), never to a hook call here.
     #[test]
     fn kill_tree_sigkills_the_group_of_our_own_child() {
@@ -351,6 +389,54 @@ mod tests {
         KillTree.kill(sleeper.id());
         let status = sleeper.wait().expect("the sleeper is waited for");
         assert_eq!(status.signal(), Some(9), "SIGKILL must end the sleeper");
+    }
+
+    // The single-process SIGKILL, on its own: a child that is a MEMBER of
+    // another group - not its leader - is missed by `kill(-pid)`, because no
+    // group carries its number, so the only thing that can end it here is the
+    // signal to the pidfd. Both children are this test's own; the group
+    // leader is ended and reaped before any assertion answers, so a failing
+    // assertion leaves no child behind.
+    #[test]
+    fn kill_tree_sigkills_a_child_through_its_pidfd_alone() {
+        let mut leader = std::process::Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .expect("the group leader `sleep 30` spawns");
+        let leader_pid = leader.id();
+        let mut member = match std::process::Command::new("sleep")
+            .arg("30")
+            .process_group(i32::try_from(leader_pid).expect("a child pid fits an i32"))
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(e) => {
+                let _ = leader.kill();
+                let _ = leader.wait();
+                panic!("a second `sleep 30` in the leader's group spawns: {e}");
+            }
+        };
+        let member_pid = member.id();
+        KillTree.kill(member_pid);
+        let member_status = member.wait().expect("the member is waited for");
+        let leader_alive_before_the_cleanup = std::path::Path::new(&format!("/proc/{leader_pid}")).exists();
+        let _ = leader.kill();
+        let leader_status = leader.wait().expect("the leader is waited for");
+        assert_eq!(
+            member_status.signal(),
+            Some(9),
+            "the member of another group dies by SIGKILL through its pidfd"
+        );
+        assert!(
+            leader_alive_before_the_cleanup,
+            "kill(-member_pid) hits no group: the leader is untouched"
+        );
+        assert_eq!(
+            leader_status.signal(),
+            Some(9),
+            "the cleanup ends the leader this test spawned"
+        );
     }
 
     // Review M1, pure: `is_descendant` over fake parent maps - no pid, no

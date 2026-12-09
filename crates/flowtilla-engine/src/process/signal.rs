@@ -26,7 +26,8 @@
 //!
 //! - the leader is signalled through a **pidfd** ([`open`], [`to_pidfd`]),
 //!   which names the process and not the number, and through its pid only
-//!   while it has not been reaped;
+//!   while it has not been reaped; [`open_target`] is the pidfd form for a
+//!   caller that still has a question to answer about the number it was given
 //! - the process group is signalled only while the leader is unreaped - its
 //!   pid, and with it the group id, cannot be recycled then - and every
 //!   member of the pid snapshot only while its recorded start time still
@@ -72,6 +73,12 @@ pub fn to_group(pid: u32, signal: Signal) -> io::Result<()> {
 /// child's group (`setsid`, as a `vLLM` or `SGLang` worker may) is reached
 /// only this way.
 ///
+/// The signal goes by NUMBER, so the caller must have no identity question
+/// left to answer between "is this pid the process I mean?" and this call -
+/// the number can be recycled in that window. A caller that does have such a
+/// question ([`open_target`] in `flowtilla-server`'s startup kill hook, review
+/// M1) opens the pidfd first, checks, and signals through [`to_pidfd`].
+///
 /// # Errors
 /// As [`to_group`].
 pub fn to_process(pid: u32, signal: Signal) -> io::Result<()> {
@@ -97,6 +104,34 @@ pub fn to_process(pid: u32, signal: Signal) -> io::Result<()> {
 /// `pidfd_open` (Linux 5.1 and later; the supervisor is Linux-only, plan §1).
 pub fn open(pid: u32) -> io::Result<OwnedFd> {
     tree::open_pidfd(pid)
+}
+
+/// [`open`] for a caller that got its pid from somewhere it does not trust:
+/// the pidfd pinned to `pid`, or `Ok(None)` when [`signal_target`] refuses the
+/// number - the same refusal [`to_process`] and [`to_group`] make.
+///
+/// The refusal runs BEFORE the syscall, because `pidfd_open` is not `kill(2)`:
+/// the number `0` there names THIS process - the opener, the server itself -
+/// and `1` pins init, so both would hand out a descriptor a later
+/// [`to_pidfd`] could point at the wrong process. A refused number opens
+/// nothing.
+///
+/// Opening first is what makes a check-then-kill honest. A pidfd holds a
+/// reference to the process, and the kernel gives its number back out only
+/// when the last reference is gone - so from the moment [`open`] returns, the
+/// number names exactly one process: the one the descriptor names, or none at
+/// all. A check made after it (a `/proc` walk, a start-time reading) and the
+/// [`to_pidfd`] that follows therefore name the process the check named, where
+/// the same check followed by a signal by number can have a recycled number
+/// handed to a stranger in between (review M1).
+///
+/// # Errors
+/// As [`open`].
+pub fn open_target(pid: u32) -> io::Result<Option<OwnedFd>> {
+    if as_pid(pid).is_none() {
+        return Ok(None);
+    }
+    open(pid).map(Some)
 }
 
 /// A signal to the process a pidfd names: `pidfd_send_signal`. A process that
@@ -243,6 +278,7 @@ fn is_gone(errno: Errno) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
     use std::process::Command;
 
     /// Review R3-REM: once the leader is reaped, [`rung`] sends no group
@@ -330,5 +366,55 @@ mod tests {
             Pid::from_raw(7),
             "a plain child pid is a plain target"
         );
+    }
+
+    /// Review M1: [`open_target`] answers [`signal_target`]'s refusals BEFORE
+    /// the syscall, so `pidfd_open` is never reached for them - `pidfd_open(0)`
+    /// would pin THIS process (the opener), not "every process of my
+    /// permission", and `1` would pin init. No signal is sent anywhere in this
+    /// test: it only reads the answer, and a refused number opens nothing.
+    #[test]
+    fn open_target_refuses_before_any_syscall() {
+        let own_pid = u32::try_from(rustix::process::getpid().as_raw_pid()).unwrap_or(0);
+        let own_group = u32::try_from(rustix::process::getpgrp().as_raw_pid()).unwrap_or(0);
+        for refused in [0_u32, 1, own_pid, own_group, u32::MAX] {
+            assert!(
+                matches!(open_target(refused), Ok(None)),
+                "{refused} opens no pidfd: 0 would be this very process to \
+                 pidfd_open, 1 is init, the own pid and own group are the \
+                 server itself, and u32::MAX names no positive i32 pid"
+            );
+        }
+    }
+
+    /// The child of THIS test - `sleep 30` in a process group of its own - is
+    /// reached through the new path: [`open_target`] pins it, and the signal
+    /// goes to that descriptor. Nothing else on the machine is named here: the
+    /// only pid ever handed over is the one this test spawned, and it dies by
+    /// signal 9.
+    #[test]
+    fn a_child_dies_through_the_pidfd_open_target_pins() {
+        let mut sleeper = match Command::new("sleep").arg("30").process_group(0).spawn() {
+            Ok(child) => child,
+            Err(e) => panic!("`sleep 30` spawns: {e}"),
+        };
+        let pid = sleeper.id();
+        let pin = match open_target(pid) {
+            Ok(Some(pin)) => pin,
+            other => {
+                let _ = sleeper.kill();
+                let _ = sleeper.wait();
+                panic!("the child we just spawned gets a pidfd: {other:?}");
+            }
+        };
+        let signalled = to_pidfd(&pin, Signal::KILL);
+        // The kill and the reap happen before any assertion answers, so a
+        // failing assertion - the plant - still leaves no child behind.
+        let status = match sleeper.wait() {
+            Ok(status) => status,
+            Err(e) => panic!("the sleeper is waited for: {e}"),
+        };
+        assert!(signalled.is_ok(), "the pinned child takes the signal");
+        assert_eq!(status.signal(), Some(9), "SIGKILL must end it");
     }
 }
