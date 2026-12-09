@@ -152,6 +152,18 @@ impl SuspendBook {
         *self.state.borrow()
     }
 
+    /// The state as a [`watch`] the session task reads: the request side asks the SAME state
+    /// [`SuspendBook::claim_sleep`] sets, and it asks it where requests and control commands are
+    /// taken in order (the fix run fe3 DS re-check b NEW-1). [`SuspendBook::accepts_requests`]
+    /// answers early at the submit, but that ask and the claim are not one step, so the task
+    /// asks again at the moment a core would start: Python's service holds its FIFO across the
+    /// whole sleep and `ProcessEngine.sleep` runs inside one `sleep_lock` (`basalt @ 0db0a4faa,
+    /// serve/engine/process.py` P788-805, P793), so no request is ever dispatched to an engine
+    /// between its `SLEEP` and the driver's suspend.
+    pub(super) fn watch_state(&self) -> watch::Receiver<SuspendState> {
+        self.state.subscribe()
+    }
+
     /// Whether the engine may take a NEW request: true only when `Awake` -
     /// never while a sleep is going in, while it sleeps, while a wake is in
     /// flight, or while the engine is being ended where it sleeps (`Ending`,

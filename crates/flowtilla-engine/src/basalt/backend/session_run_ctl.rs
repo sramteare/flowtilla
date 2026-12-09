@@ -17,16 +17,18 @@ use crate::outcome::EngineError;
 use super::owner_send;
 use super::session_run::{Channel, Event, Task};
 use super::session_task::{CtlCommand, CtlOutcome, PendingCtl, SessionJob};
+use super::sleep_book::SuspendState;
 
 // Every method here is an `impl Task` one, like `session_run_steps`: cargo-modules
 // attributes impl methods to the type's module, so an `impl` on a
 // [`session_task`](super::session_task) type living here would draw the cycle edge
 // the cycles test forbids.
 impl Task {
-    /// One job off the channel: a request starts unless a command holds the lines,
-    /// and a command runs only over an idle engine - the Python holds the FIFO and
-    /// the lines around a VRAM/SLEEP/WAKE (P788-805), so what it would have held
-    /// back answers the retryable `Busy` (the router retries for `PARK_BUSY_WAIT_S`).
+    /// One job off the channel: a request starts unless the sleep book has left `Awake` (the fix
+    /// run fe3 NEW-1) or a command holds the lines, and a command runs only over an idle engine -
+    /// the Python holds the FIFO and the lines around a VRAM/SLEEP/WAKE (P788-805), so what it
+    /// would have held back answers the retryable `Busy` (the router retries for
+    /// `PARK_BUSY_WAIT_S`).
     pub(super) async fn ctl_job(&mut self, job: SessionJob) {
         self.ctl_timeout();
         match job {
@@ -38,6 +40,26 @@ impl Task {
                     request.producer.error(EngineError::Died {
                         note: super::session_task::NOT_SENT.to_string(),
                     });
+                    request.producer.end();
+                    return;
+                }
+                // The second, ORDERED sleep check (fix run fe3, DS re-check b NEW-1): the
+                // `accepts_requests` gate of `generate_engine` and `SuspendBook::claim_sleep`
+                // are not one step, so a request can pass that gate on the book `Awake`, the
+                // sleep claim and its `SLEEP` can go out, the answer can clear `ctl_pending`
+                // below, and only then may this task take the request. This is the one place
+                // requests and control commands pass in order, so the state goes here too, at
+                // the moment the core would start: a request taken over anything but `Awake`
+                // answers the same `Asleep` as the early gate and opens no core. Python: the
+                // service holds its FIFO across the whole sleep and `ProcessEngine.sleep` runs
+                // inside one `sleep_lock` (`basalt @ 0db0a4faa, serve/engine/process.py`
+                // P788-805, `sleep_lock` P793), so no request is ever dispatched to an engine
+                // between its `SLEEP` and the driver's suspend. A request taken while `Awake`
+                // has a core by the time the `SLEEP` arrives, and answers `Busy` as ever.
+                // The state is copied out: no watch borrow may reach an await.
+                let book = *self.suspend.borrow();
+                if book != SuspendState::Awake {
+                    request.producer.error(EngineError::Asleep);
                     request.producer.end();
                     return;
                 }
