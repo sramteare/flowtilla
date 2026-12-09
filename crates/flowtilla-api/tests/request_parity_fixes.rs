@@ -1,19 +1,22 @@
-//! The three `OpenAI` request-parity fixes of
-//! `crates/flowtilla-api/src/openai/request.rs`, each one a Python behaviour the
-//! translation refused or reworded - F13, F14 and F15 of `docs/followups.md`,
-//! with F14's other half (a non-number `mirostat`, which Python ignores and this
-//! still refuses) standing - driven through the public translation the route
-//! calls (`request::chat_request`), the only seam an integration test has:
+//! The `OpenAI` request-parity fixes of `crates/flowtilla-api/src/openai/request.rs`,
+//! each one a Python behaviour the translation refused or reworded - F13, F14 and
+//! F15 of `docs/followups.md`, and the three MEDIUMs the review of them found -
+//! driven through the public translation the route calls (`request::chat_request`),
+//! the only seam an integration test has:
 //!
 //! * a `logit_bias` key of ASCII digits is its token whatever its leading zeros
-//!   (`serve/api/logit_bias.py` 20-22 `normalize`: `[0-9]+` then `int(key)`),
-//!   while an empty key, a sign, a space or a non-digit stays refused;
-//! * the `mirostat` refusal is Python's one text, with no ", not {value}" tail
-//!   (`serve/config.py` 585-587 `checked_sampling`);
-//! * a JSON integer past `i64::MAX` is the number Python's `_num`/`_whole` read
-//!   it as (`serve/config.py` 511-524), so `temperature` and `seed` take
-//!   `18446744073709551615`, and a key whose own range excludes it still
-//!   refuses with its own message.
+//!   (`serve/api/logit_bias.py` 20-22 `normalize`: `[0-9]+` then `int(key)`), a
+//!   run `u64` cannot hold answers the out-of-vocabulary text Python's unbounded
+//!   `int` reaches (23-24), and an empty key, a sign, a space or a non-digit
+//!   stays refused;
+//! * the `mirostat` refusal is Python's one text, with no ", not {value}" tail,
+//!   and a `mirostat` that is not a number is not checked at all
+//!   (`serve/config.py` 585-587 `checked_sampling`: `_num(m) and m > 0`);
+//! * a JSON integer past `i64::MAX` is the number Python's `_num` reads it as
+//!   (`serve/config.py` 511-516), so `temperature` takes `18446744073709551615`;
+//!   `seed` cannot - the engine's field is an `i64` and is sent what it holds -
+//!   so it refuses with that range rather than clamping, and a key whose own
+//!   range excludes the value still refuses with its own message.
 //!
 //! Python: basalt @ 0db0a4faa, `serve/`.
 
@@ -29,7 +32,7 @@ const MIROSTAT_REFUSAL: &str = "mirostat: not supported (its state spans the rep
 
 /// `18446744073709551615`, the largest JSON integer `serde_json` holds as a
 /// `u64` and no `i64`: Python's `_num`/`_whole` take it, and so does the
-/// translation now.
+/// translation - except for `seed`, whose engine field cannot carry it.
 const ABOVE_I64: u64 = u64::MAX;
 
 /// The body as the fields map the translation reads; a body that is not an
@@ -95,6 +98,24 @@ fn a_logit_bias_key_that_is_not_a_run_of_digits_is_refused() {
     }
 }
 
+/// Python: `serve/api/logit_bias.py` 20-24 (basalt @ 0db0a4faa): `[0-9]+` matches
+/// a run of any length and `int(key)` takes it, so a key past `u64` is still an
+/// id and the bound at 23 (`token > 2**31 - 1`) answers its out-of-vocabulary
+/// text with the value's own digits. The port's `u64` parse failed on the run and
+/// answered "is not a token id" instead.
+#[test]
+fn a_logit_bias_key_past_u64_answers_the_out_of_vocabulary_text() {
+    assert_eq!(
+        refuses(json!({"logit_bias": {"99999999999999999999": 1.0}})),
+        "logit_bias: token id 99999999999999999999 is outside the model's vocabulary"
+    );
+    // `int()` prints the value, so the leading zeros are gone from the text too.
+    assert_eq!(
+        refuses(json!({"logit_bias": {"00099999999999999999999": 1.0}})),
+        "logit_bias: token id 99999999999999999999 is outside the model's vocabulary"
+    );
+}
+
 // ---- mirostat: one text, naming no value -----------------------------------------------------------------------
 
 /// Python: `serve/config.py` 585-587 `checked_sampling` (basalt @ 0db0a4faa):
@@ -116,6 +137,19 @@ fn a_float_mirostat_above_zero_is_refused_with_the_same_text() {
     assert_eq!(refuses(json!({"mirostat": 2.0})), MIROSTAT_REFUSAL);
 }
 
+/// Python: `serve/config.py` 585-587 `checked_sampling` (basalt @ 0db0a4faa)
+/// reads `m is not None and _num(m) and m > 0`, so a `mirostat` that is not a
+/// number is not checked at all and the request goes through as Python lets it:
+/// a string, a bool, a list and an object. The port read every value as a number
+/// and refused the ones that are not.
+#[test]
+fn a_mirostat_that_is_not_a_number_is_ignored() {
+    for mirostat in [json!("2"), json!(true), json!([1]), json!({"m": 1})] {
+        let request = translates(json!({"mirostat": mirostat, "temperature": 0.3}));
+        assert_eq!(request.sampling.temperature, Some(0.3), "{mirostat}");
+    }
+}
+
 // ---- numbers past i64::MAX: Python's ints are unbounded --------------------------------------------------------
 
 /// Python: `serve/config.py` 511-516 `_num` (basalt @ 0db0a4faa) is true for any
@@ -131,15 +165,22 @@ fn a_temperature_above_i64_max_is_a_number() {
     assert_eq!(request.sampling.temperature, Some(1.844_674_407_370_955_2e19));
 }
 
-/// Python: `serve/config.py` 519-524 `_whole` and 540's seed range
-/// `-2**63 <= v < 2**64` (basalt @ 0db0a4faa) take `2**64 - 1`, the seed Python
-/// keeps whole. The engine's `Sampling::seed` is an `i64`, so the value rides as
-/// the largest `i64` it can carry - `max_new_of`'s `u64` arm - instead of being
-/// refused the way it was.
+/// Python: `serve/config.py` 540's seed range `-2**63 <= v < 2**64` (basalt @
+/// 0db0a4faa) takes `2**64 - 1` and its int is unbounded, but the engine's seed
+/// field is an `i64` and it is sent what that field holds. Clamping
+/// `18446744073709551615` to `i64::MAX` would send a different seed than the
+/// request named and get a different reply, so `seed` refuses with the range the
+/// field carries - and a seed the field can hold still goes through.
 #[test]
-fn a_seed_above_i64_max_is_a_whole_number() {
-    let request = translates(json!({"seed": ABOVE_I64}));
-    assert_eq!(request.sampling.seed, Some(i64::MAX));
+fn a_seed_above_i64_max_is_refused_not_clamped() {
+    assert_eq!(
+        refuses(json!({"seed": ABOVE_I64})),
+        "seed: expected an integer from -2**63 to 2**63-1 (the engine's seed is a signed 64-bit \
+         integer), not 18446744073709551615"
+    );
+    // The low end of Python's range is the field's own, and is taken.
+    let request = translates(json!({"seed": i64::MIN}));
+    assert_eq!(request.sampling.seed, Some(i64::MIN));
 }
 
 /// Python: `serve/config.py` 530-551 `SAMPLING_KEYS` (basalt @ 0db0a4faa) keeps

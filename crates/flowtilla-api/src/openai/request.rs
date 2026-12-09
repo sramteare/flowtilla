@@ -1350,16 +1350,17 @@ fn sampling_of(fields: &Map<String, Value>) -> Result<Sampling, String> {
         |v| (0..=4096).contains(&v),
     )?;
     s.penalty_last_n = last_n;
-    let seed = whole_field(fields, "seed", "an integer", |_| true)?;
+    let seed = seed_field(fields)?;
     s.seed = seed;
-    // `mirostat` (`serve/config.py` 585-587): its state spans the reply, which
-    // the speculative windows cannot follow, so anything above zero is refused.
-    if let Some(m) = fields.get("mirostat") {
-        if !m.is_null() {
-            let num = number(m).ok_or_else(mirostat_message)?;
-            if num > 0.0 {
-                return Err(mirostat_message());
-            }
+    // `mirostat` (basalt @ 0db0a4faa, `serve/config.py` 585-587): Python reads
+    // `m is not None and _num(m) and m > 0`, so a number above zero is refused -
+    // its state spans the reply, which the speculative windows cannot follow -
+    // and a value that is not a number is not checked at all: a string, a bool or
+    // a list passes through as Python ignores it, as do a null, zero and a
+    // negative.
+    if let Some(num) = fields.get("mirostat").and_then(number) {
+        if num > 0.0 {
+            return Err(mirostat_message());
         }
     }
     Ok(s)
@@ -1415,6 +1416,43 @@ fn whole_field(
     Ok(Some(whole))
 }
 
+/// The request's `seed`: [`whole_field`]'s `_whole` and "an integer", over the
+/// range the engine's seed field carries.
+///
+/// Python's int is unbounded and its seed range runs to `2**64 - 1` (basalt @
+/// 0db0a4faa, `serve/config.py` 540: `-2**63 <= v < 2**64`), but
+/// [`Sampling::seed`] is an `i64` and the engine is sent what that field holds.
+/// [`whole`]'s `u64` arm would clamp `18446744073709551615` to `i64::MAX`, which
+/// is a different seed than the request named and a different reply, so this key
+/// refuses the value instead of clamping it - the one whole key whose clamp is
+/// not the value.
+///
+/// # Errors
+///
+/// `seed: expected an integer, not {value!r}` for a value that is not whole, and
+/// `seed: expected an integer from -2**63 to 2**63-1 (the engine's seed is a
+/// signed 64-bit integer), not {value!r}` for one past `i64::MAX`.
+fn seed_field(fields: &Map<String, Value>) -> Result<Option<i64>, String> {
+    let Some(value) = fields.get("seed") else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    // A JSON integer the engine's `i64` cannot hold. Python accepts up to
+    // 2**64 - 1 and its int is unbounded, so it takes values this refuses; the
+    // engine's field is an `i64` and is sent what it holds, so a clamp would
+    // answer with a seed the request never named.
+    if value.as_u64().is_some_and(|big| i64::try_from(big).is_err()) {
+        return Err(format!(
+            "seed: expected an integer from -2**63 to 2**63-1 (the engine's seed is a signed 64-bit \
+             integer), not {}",
+            py_repr(value)
+        ));
+    }
+    whole_field(fields, "seed", "an integer", |_| true)
+}
+
 /// Python's `_num` (basalt @ 0db0a4faa, `serve/config.py` 511-516): an int or a
 /// finite float, no bool. Python's ints are unbounded, so a JSON integer past
 /// `i64::MAX` is a number here too - `serde_json` holds it as a `u64`, which is
@@ -1443,10 +1481,11 @@ fn number(value: &Value) -> Option<f64> {
 ///
 /// Python's ints are unbounded and `_whole` takes any of them, so a JSON
 /// integer past `i64::MAX` is whole here too. It rides as the largest `i64` the
-/// field can carry - [`max_new_of`]'s `u64` arm, because [`Sampling::seed`] is
-/// an `i64` - and each key's own range still judges it: `penalty_last_n`'s
-/// `0..4096` refuses it, while `seed`'s Python range `-2**63 <= v < 2**64`
-/// allows `2**64 - 1` and so lets it through.
+/// field can carry - [`max_new_of`]'s `u64` arm - and each key's own range still
+/// judges it: `penalty_last_n`'s `0..4096` refuses it. The clamp means the same
+/// thing where the value is a cut or a cap (`top_k`'s `>= -1`, and the reasoning
+/// budgets, which saturate to `u32::MAX` past that) and a different value where
+/// the value is the value: `seed`, which [`seed_field`] refuses instead.
 fn whole(value: &Value) -> Option<i64> {
     match value {
         Value::Number(n) => n
@@ -1509,31 +1548,54 @@ fn with_defaults(request: &Sampling, defaults: &Sampling) -> Sampling {
     out
 }
 
-/// A `logit_bias` key as a token id: Python's `re.fullmatch(r"[0-9]+", str(key))`
-/// and `int(key)` (basalt @ 0db0a4faa, `serve/api/logit_bias.py` 20-22), so the
-/// key is its digits and nothing else - leading zeros are zeros and `"007"` is
-/// token 7, as `int("007")` is. `None` is the refusal: an empty key, a sign
-/// (`"+7"`, `"-1"`), a space, a non-digit (`"7a"`, `"1.5"`, `"0x7"`), a digit
-/// outside ASCII (Python's `[0-9]` is ASCII only) and a run of digits too long
-/// for the id type.
+/// A `logit_bias` key as a run of ASCII digits: Python's
+/// `re.fullmatch(r"[0-9]+", str(key))` (basalt @ 0db0a4faa,
+/// `serve/api/logit_bias.py` 20). The key is its digits and nothing else -
+/// leading zeros are zeros, `"007"` is token 7 as `int("007")` is - and the run
+/// is a token id however long it is, Python's `int` being unbounded.
+fn is_token_key(key: &str) -> bool {
+    !key.is_empty() && key.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// A `logit_bias` key as a token id: [`is_token_key`] and the parse of its
+/// digits, so the parse sees no sign and no separator. `None` is either a key
+/// that is not a run of digits at all - an empty key, a sign (`"+7"`, `"-1"`), a
+/// space, a non-digit (`"7a"`, `"1.5"`, `"0x7"`), a digit outside ASCII as
+/// Python's `[0-9]` keeps the class ASCII - or a run of digits [`token_id_beyond`]
+/// names for the refusal, one `u64` cannot hold.
 fn token_id_of(key: &str) -> Option<u64> {
-    if key.is_empty() || !key.bytes().all(|byte| byte.is_ascii_digit()) {
+    if !is_token_key(key) {
         return None;
     }
-    // Digits only, so the parse sees no sign and no separator; a run past `u64`
-    // fails here and stays the refusal above.
     key.parse::<u64>().ok()
+}
+
+/// A `logit_bias` key `u64` cannot hold, as Python's `int(key)` prints it
+/// (`serve/api/logit_bias.py` 22-24): the digits with their leading zeros gone,
+/// so `"00099999999999999999999"` reads `99999999999999999999`. Every key that
+/// reaches it is above the bound Python checks at 23 (`token > 2**31 - 1`), so
+/// the refusal is always the out-of-vocabulary one.
+fn token_id_beyond(key: &str) -> &str {
+    let digits = key.trim_start_matches('0');
+    // A run of zeros only parses as 0 and never reaches here; the fallback keeps
+    // the text a number whatever the key.
+    if digits.is_empty() {
+        "0"
+    } else {
+        digits
+    }
 }
 
 /// The request's `logit_bias` (`serve/api/logit_bias.py` 11-40 `normalize`,
 /// without the engine's vocabulary): {token id: bias}, each bias -100..100 and
 /// each id a non-negative whole number - a run of ASCII digits, its leading
-/// zeros included ([`token_id_of`]).
+/// zeros included ([`token_id_of`]), however long a run is.
 ///
 /// # Errors
 ///
 /// `logit_bias: expected an object mapping token ids to biases`,
 /// `logit_bias: {key!r} is not a token id (a non-negative whole number)`,
+/// `logit_bias: token id {token} is outside the model's vocabulary`,
 /// `logit_bias: the bias of token {token} must be a number from -100 to 100`
 /// and `logit_bias: token id {token} appears twice`, the Python's own.
 fn logit_bias_of(fields: &Map<String, Value>) -> Result<Vec<(u32, f64)>, String> {
@@ -1551,6 +1613,16 @@ fn logit_bias_of(fields: &Map<String, Value>) -> Result<Vec<(u32, f64)>, String>
     for (key, bias) in map {
         // The id: a non-negative whole number (a JSON object key is a string).
         let Some(token) = token_id_of(key) else {
+            // A run of digits `u64` cannot hold is still an id to Python, whose
+            // `int` is unbounded: it reads the value and answers its
+            // out-of-vocabulary text for it, the bound at
+            // `serve/api/logit_bias.py` 23 being far below any `u64`.
+            if is_token_key(key) {
+                return Err(format!(
+                    "logit_bias: token id {} is outside the model's vocabulary",
+                    token_id_beyond(key)
+                ));
+            }
             return Err(format!(
                 "logit_bias: {} is not a token id (a non-negative whole number)",
                 py_repr(&Value::String(key.clone()))
