@@ -16,6 +16,12 @@
 //! - a second SIGINT forces: the Python's close loop catches the second
 //!   KeyboardInterrupt, `kill()`s the engines and returns `rc`
 //!   (`server.py:888-894 @ basalt 0db0a4faa`) - the exit code is 0, not 130;
+//! - a failed eager first load is the Python's `first.boot_error`
+//!   (`server.py:876-879 @ basalt 0db0a4faa`): the server logs the failure,
+//!   waits the Python's 2 s so waiting requests get the error, stops the
+//!   ordinary way and exits 1 - and the rc is decided BEFORE the stop, so a
+//!   forcing second SIGINT exits 1 too (`server.py:868-901
+//!   @ basalt 0db0a4faa`);
 //! - the HTTP drain is bounded by the Python's 10 s `os._exit` timer figure
 //!   (`server.py:905-909 @ basalt 0db0a4faa`).
 //!
@@ -93,6 +99,15 @@ const FORCE_LINE: &str = "forcing the exit";
 /// connection outlived the drain and the stop left through the bound, not
 /// through the clean drain.
 const DRAIN_OVERRAN_LINE: &str = "the HTTP drain overran";
+/// The line with which `run` answers a failed eager first load: the failure
+/// reason and the exit code the stop must carry out (M3,
+/// `serve/server.py:876-879 @ basalt 0db0a4faa` - `rc = 1` set before the
+/// stop begins).
+const BOOT_FAIL_LINE: &str = "stopping with exit code 1";
+/// The bound of the whole failed-load exit: the engine child ends after 2 s,
+/// the server waits the Python's 2 s (`serve/server.py:877
+/// @ basalt 0db0a4faa`) and stops the ordinary way.
+const FAILED_LOAD_EXIT_WAIT: Duration = Duration::from_secs(15);
 
 /// The first delta's content, written split so the `typos` gate leaves the
 /// fixture's own word alone.
@@ -192,6 +207,35 @@ fn write_config(dir: &Path, fake_port: u16) -> PathBuf {
     path
 }
 
+/// The one-profile, one-model `--config` whose child fails its start-up at
+/// once: `sh -c "sleep 2; exit 3"` never serves the health endpoint and ends
+/// after 2 s, so the eager first load answers an error - the Python's
+/// `first.boot_error` (`serve/server.py:876-879 @ basalt 0db0a4faa`). The
+/// 2 s of life gives the test time to park its drain-holding connection
+/// before the stop begins.
+fn write_failing_config(dir: &Path) -> PathBuf {
+    let config = json!({
+        "version": 2,
+        "server": {},
+        "engine": {},
+        "profiles": [{
+            "name": "failingchild",
+            "argv": ["sh", "-c", "sleep 2; exit 3"],
+            "env": [],
+            "health": {"path": "/health", "loading_status": [503], "ready_status": 200},
+            "stop": "signals",
+            "caps": {"tools": false, "grammar": false, "logprobs": false,
+                     "vision": false, "prompt_cache": false, "multi_card": "one"},
+        }],
+        "models": [{"model": "m.gguf", "alias": "m",
+                    "backend": "openai_child", "profile": "failingchild"}],
+    });
+    let path = dir.join("config-failing.json");
+    let text = serde_json::to_string_pretty(&config).expect("the failing config is valid JSON");
+    fs::write(&path, text).expect("the failing config file writes");
+    path
+}
+
 /// The last bytes of one log file, for assertion messages.
 fn tail(path: &Path) -> String {
     let raw = fs::read(path).unwrap_or_default();
@@ -272,6 +316,10 @@ struct Boot {
 impl Boot {
     fn start(dir: &Path, fake_port: u16) -> Self {
         let config = write_config(dir, fake_port);
+        Self::with_config(dir, &config, fake_port)
+    }
+
+    fn with_config(dir: &Path, config: &Path, fake_port: u16) -> Self {
         let port = free_port();
         let cache = dir.join("cache");
         fs::create_dir_all(&cache).expect("the cache dir creates");
@@ -281,7 +329,7 @@ impl Boot {
         let err = fs::File::create(&err_log).expect("the stderr log opens");
         let child = Command::new(env!("CARGO_BIN_EXE_flowtilla"))
             .arg("--config")
-            .arg(&config)
+            .arg(config)
             .arg("--host")
             .arg("127.0.0.1")
             .arg("--port")
@@ -595,6 +643,12 @@ impl HeldStream {
 fn stalled_body_connection(port: u16) -> TcpStream {
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let mut socket = TcpStream::connect_timeout(&addr, READ_WAIT).expect("the server takes the stalled request");
+    write_stalled_head(&mut socket);
+    socket
+}
+
+/// The head of the stalled request on an already connected socket.
+fn write_stalled_head(socket: &mut TcpStream) {
     socket
         .write_all(
             b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nUser-Agent: lc5-stop-test\r\n\
@@ -602,7 +656,34 @@ fn stalled_body_connection(port: u16) -> TcpStream {
         )
         .expect("the stalled head is written");
     socket.flush().expect("the stalled head flushes");
-    socket
+}
+
+/// The stalled-body connection as soon as the server accepts: the connect is
+/// retried (bounded, failing fast on an early child exit) until the listener
+/// is up, and the head goes onto the socket in the same breath - the request
+/// is in flight from the first accepted byte.
+async fn stall_first_request(boot: &mut Boot) -> TcpStream {
+    let deadline = tokio::time::Instant::now() + BOOT_WAIT;
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], boot.port));
+    loop {
+        if let Ok(mut socket) = TcpStream::connect_timeout(&addr, Duration::from_millis(200)) {
+            write_stalled_head(&mut socket);
+            return socket;
+        }
+        let exited = boot.child.try_wait().expect("try_wait the flowtilla child");
+        assert!(
+            exited.is_none(),
+            "flowtilla exited with {exited:?} before it ever accepted a connection: {}",
+            boot.tails()
+        );
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the server never accepted a connection within {} s: {}",
+            BOOT_WAIT.as_secs(),
+            boot.tails()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 /// Prove the stalled request is mid-flight: the server answers a healthy
@@ -846,5 +927,55 @@ async fn a_second_sigint_forces_the_exit() {
     let fake_port = fake.port;
     fake.kill();
     drop(fake);
+    assert_no_orphans(fake_port).await;
+}
+
+/// (d) A failed eager first load stops the server with the Python's exit
+/// code 1 (`serve/server.py:876-879 @ basalt 0db0a4faa`): the profile's
+/// child ends after 2 s without ever serving its health endpoint, so the
+/// eager start-up load answers an error. The server logs the failure with
+/// its exit code, waits the Python's 2 s and runs the ordinary stop; the
+/// whole exit must land within [`FAILED_LOAD_EXIT_WAIT`] of the spawn.
+/// A stalled-body connection parked before the failure holds the drain open,
+/// so the stop is provably under way when the forcing second SIGINT lands -
+/// and the rc was decided before the stop (`server.py:868-901
+/// @ basalt 0db0a4faa`), so the forced exit is 1 too, on every path.
+/// No `socat`, no fake: nothing must answer the child's health probe.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_eager_first_load_stops_the_server_with_exit_1() {
+    let began = tokio::time::Instant::now();
+    let dir = scratch("a_failed_eager_first_load_stops_the_server_with_exit_1");
+    let config = write_failing_config(&dir);
+    let fake_port = free_port();
+    let mut boot = Boot::with_config(&dir, &config, fake_port);
+    // The drain's holder first: the child lives 2 s, so the stalled request
+    // is provably in flight long before the load fails, and once the stop
+    // begins the drain cannot end - the process is mid-stop when the second
+    // signal lands.
+    let stalled = stall_first_request(&mut boot).await;
+    wait_log_line(&mut boot, BOOT_FAIL_LINE, LINE_WAIT).await;
+    // The failed-load stop has begun (the Python's 2 s of serving the error
+    // included) and the stalled body holds the drain. The second SIGINT
+    // forces - and must return the rc decided before the stop, not 0.
+    assert!(
+        signal(boot.child.id(), "-INT"),
+        "the forcing SIGINT reaches the stopping server: the stalled request holds the drain for it"
+    );
+    wait_log_line(&mut boot, FORCE_LINE, FORCE_EXIT_WAIT).await;
+    let status = wait_exit(&mut boot, FORCE_EXIT_WAIT).await;
+    assert!(
+        began.elapsed() <= FAILED_LOAD_EXIT_WAIT,
+        "the failed first load must stop the server within {} s of the spawn, took {:?}",
+        FAILED_LOAD_EXIT_WAIT.as_secs(),
+        began.elapsed()
+    );
+    assert_eq!(
+        status.code(),
+        Some(1),
+        "the failed first load exits with the Python's rc 1 through the forced stop, \
+         not 0 and not the signal's: {status} {}",
+        boot.tails()
+    );
+    drop(stalled);
     assert_no_orphans(fake_port).await;
 }

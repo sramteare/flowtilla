@@ -8,8 +8,9 @@
 //! the runtime, the command line, the machine reading the config load needs,
 //! the config, the router books, the bind (`serve/server.py:660-663
 //! @ basalt 0db0a4faa`: a taken port fails before anything starts), the actor,
-//! serving, the eager first load (`serve/server.py:824-834
-//! @ basalt 0db0a4faa`), and the stop (`serve/server.py:847-909
+//! serving, the eager first load and its failed-load exit 1
+//! (`serve/server.py:824-834, 876-879 @ basalt 0db0a4faa`), and the stop
+//! (`serve/server.py:847-909
 //! @ basalt 0db0a4faa`: the first signal stops the router beside the HTTP
 //! drain, a second TERM is ignored (857-860), a second INT forces (888-894),
 //! and a 10 s timer takes whatever a late task still holds (905-909)).
@@ -33,7 +34,9 @@ use flowtilla_engine::openai_child::backend::{LifeBounds, OpenAiChildBackend};
 use flowtilla_hw::hardware::{Hardware, MachineReader, Snapshot};
 use flowtilla_hw::nvml::Nvml;
 use flowtilla_hw::procfs::ProcFs;
-use flowtilla_router::api::{ModelId, ReplicaBackend, ReplicaId, Reply, RouterError, RouterHandle, Setup};
+use flowtilla_router::api::{
+    ModelId, ModelValue, ReplicaBackend, ReplicaId, Reply, RouterError, RouterHandle, Setup, Views,
+};
 use flowtilla_server::routes::{self, ServerConfig};
 use flowtilla_server::startup;
 use tokio::signal::unix::{signal, Signal, SignalKind};
@@ -53,6 +56,21 @@ const DRAIN_GRACE: Duration = Duration::from_secs(10);
 /// @ basalt 0db0a4faa`), a detached thread that ends the process with the
 /// decided code in case a runtime task still holds the process.
 const EXIT_BACKSTOP: Duration = Duration::from_secs(10);
+
+/// The two seconds a failed eager first load lets the server serve before
+/// the stop begins, so the requests already waiting on the load receive the
+/// error (`serve/server.py:876-878 @ basalt 0db0a4faa`: `time.sleep(2)`,
+/// then `rc = 1`, then the ordinary stop).
+const BOOT_ERROR_WAIT: Duration = Duration::from_secs(2);
+
+/// The exit code of a failed eager first load (`serve/server.py:878
+/// @ basalt 0db0a4faa`: `rc = 1`, decided before the stop).
+const BOOT_ERROR_RC: u8 = 1;
+
+/// The beat the eager load's status row is read on: the Python's main loop
+/// looks at `first.boot_error` once a second (`serve/server.py:870-876
+/// @ basalt 0db0a4faa`).
+const EAGER_ROW_POLL: Duration = Duration::from_secs(1);
 
 /// The steps of `fn main`, in the Python's order (`serve/server.py
 /// @ basalt 0db0a4faa`): telemetry, the command line, the start-up refusals
@@ -124,8 +142,19 @@ fn main() -> ExitCode {
 /// The runtime-side steps (task LC5 e-l): the machine, the config, the router
 /// books, the bind, the actor, serving, the eager first load and the stop.
 /// The answer is the exit code: the Python's `rc` - 2 for a refused start-up,
-/// 0 once the server ran and stopped (`serve/server.py:868-901
-/// @ basalt 0db0a4faa`).
+/// 1 for a failed eager first load, 0 once the server ran and stopped
+/// (`serve/server.py:868-901 @ basalt 0db0a4faa`).
+///
+/// The Python's `registry.fatal` (`serve/server.py:873-875 @ basalt
+/// 0db0a4faa`: the checks of the whole start failed, `rc = 2`) has no signal
+/// this binary could read, and none is invented for it: there the
+/// registration pass of the model checks is a thread that reports into the
+/// server's own `registry`, whose `fatal` the main loop reads; here the
+/// models are booked synchronously with `Setup` before its `spawn` and this
+/// build starts no registration pass at all. The router's registry seam
+/// reports INTO the actor only - `RouterHandle::registry` hands out a
+/// `RegistryCtl` that files `ready`/`failed`/`finish`/`abort` and reads
+/// nothing back - so no fatal start can be observed from `run`.
 async fn run(cli: &Cli, config_path: &Path) -> u8 {
     // e. the machine: NVML for the cards, `/proc` for the RAM (docs/plan.md
     // §12a); without NVML there are no cards to assume, `/proc` alone.
@@ -183,7 +212,10 @@ async fn run(cli: &Cli, config_path: &Path) -> u8 {
         tracing::error!("{line}");
         return REFUSED;
     }
-    let first_model: Option<ModelId> = cfg.models.first().map(|(model, _)| *model);
+    let (first_model, first_name): (Option<ModelId>, Option<String>) = cfg
+        .models
+        .first()
+        .map_or((None, None), |(model, name)| (Some(*model), Some(name.clone())));
     cfg.card_count = card_count;
     cfg.created = UNIX_EPOCH.elapsed().map_or(0, |since| since.as_secs());
     let host = first.host().to_owned();
@@ -235,25 +267,52 @@ async fn run(cli: &Cli, config_path: &Path) -> u8 {
     let (drain_tx, served) = drain_gate(listener, app);
     tokio::pin!(served);
     // k. the eager first load unless the first model's settings say `--lazy`
-    // (`serve/server.py:824-834 @ basalt 0db0a4faa`).
+    // (`serve/server.py:824-834 @ basalt 0db0a4faa`). Its outcome is the
+    // Python's `first.boot_error` (`serve/server.py:876-879 @ basalt
+    // 0db0a4faa`): a failure reaches `run` on this oneshot and the server
+    // stops with exit code 1; a success drops the sender.
+    let (eager_tx, eager_rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
     if !first.lazy() {
-        if let Some(model) = first_model {
-            spawn_eager_load(&handle, model);
+        if let (Some(model), Some(name)) = (first_model, first_name.as_deref()) {
+            spawn_eager_load(&handle, model, name, eager_tx);
         }
     }
+    // The outcome as a serve-loop arm, sleeping on for a success or `--lazy`.
+    let eager_failed = eager_failure(eager_rx);
     // l. the stop: the one signal pair and the served future go to
-    // `stop_after_first` whole - the listeners live as long as the stop.
-    let first = tokio::select! {
+    // `stop_after_first` whole - the listeners live as long as the stop. The
+    // failed eager load joins the wait like the Python's main loop
+    // (`serve/server.py:870-879 @ basalt 0db0a4faa`): it decides its rc
+    // BEFORE the stop, then raises its own Ctrl+C.
+    let (first, rc) = tokio::select! {
         biased;
-        _ = sigint.recv() => First::Interrupt,
-        _ = sigterm.recv() => First::Terminate,
-        ended = served.as_mut() => First::Ended(ended),
+        _ = sigint.recv() => (First::Interrupt, 0_u8),
+        _ = sigterm.recv() => (First::Terminate, 0_u8),
+        ended = served.as_mut() => (First::Ended(ended), 0_u8),
+        why = eager_failed => (First::BootFailed(why), BOOT_ERROR_RC),
     };
+    if let First::BootFailed(why) = &first {
+        // `serve/server.py:876-879 @ basalt 0db0a4faa`: the two seconds let
+        // the requests already waiting on the load receive the error before
+        // the stop begins.
+        tracing::error!("the eager start-up load failed ({why}); stopping with exit code {rc}");
+        tokio::time::sleep(BOOT_ERROR_WAIT).await;
+    }
     // The router stop as a future: `RouterHandle::stop` answers with the
     // final `Core`, of which the stop keeps no use here - only its error
     // speaks. The stop's end is the drain bound's start (`stop_after_first`).
     let stop = async move { handle.stop().await.map(|_core| ()) };
-    stop_after_first(stop, sigint, sigterm, drain_tx, first, served.as_mut()).await
+    stop_after_first(stop, sigint, sigterm, drain_tx, first, served.as_mut(), rc).await
+}
+
+/// The eager load's oneshot as a serve-loop arm: only a failed load ever
+/// completes it. The success answer and the sender of a run that queued no
+/// load (`--lazy`) both sleep the arm on - under `--lazy` nothing changes.
+async fn eager_failure(rx: tokio::sync::oneshot::Receiver<Result<(), String>>) -> String {
+    match rx.await {
+        Ok(Ok(())) | Err(_) => std::future::pending::<String>().await,
+        Ok(Err(why)) => why,
+    }
 }
 
 /// How the wait for the first stop ended: one of the two signals, or a
@@ -264,6 +323,13 @@ enum First {
     Interrupt,
     Terminate,
     Ended(Result<(), std::io::Error>),
+    /// The eager first load failed - the Python's `first.boot_error`
+    /// (`serve/server.py:876-879 @ basalt 0db0a4faa`). `run` logged the
+    /// reason and waited the two seconds before entering the stop; the
+    /// reason is carried for the log alone. The rc was decided before the
+    /// stop, so the stop's "stopping" line stays unspoken (882: `if not
+    /// rc`) and every exit path of the stop returns the decided rc.
+    BootFailed(String),
 }
 
 /// The served future with its drain gate: axum's graceful shutdown waits on
@@ -302,11 +368,16 @@ fn drain_gate(
 /// request included. A second TERM is ignored (859: `SIG_IGN`, "a later TERM
 /// must not cut the engine's QUIT short"); a second INT forces like the
 /// Python's close loop (888-894): the engine processes end and the stop
-/// returns - the exit code is the Python's rc: 0, never the signal's 130.
+/// returns - the exit code is the Python's rc decided before the stop (0 for
+/// a signal, 1 for a failed eager first load), never the signal's 130.
 /// Once the router stop has ended, the drain may hold for `DRAIN_GRACE` at
 /// most, the figure of the Python's exit timer (905-909). The `stop` is the
 /// router stop's future (`RouterHandle::stop`), handed in so the stop's end
-/// can re-arm the drain bound (see `Sleep::reset` below).
+/// can re-arm the drain bound (see `Sleep::reset` below). The `rc` is the
+/// exit code decided BEFORE the stop - 0 for a signal, 1 for a failed eager
+/// first load (`serve/server.py:868-901 @ basalt 0db0a4faa`: `rc` is set
+/// first and every stop path returns it, the second Ctrl+C included); every
+/// exit path of this stop returns exactly it.
 async fn stop_after_first<S, F>(
     stop: F,
     mut sigint: Signal,
@@ -314,6 +385,7 @@ async fn stop_after_first<S, F>(
     drain_tx: tokio::sync::watch::Sender<bool>,
     first: First,
     mut served: std::pin::Pin<&mut S>,
+    rc: u8,
 ) -> u8
 where
     S: Future<Output = Result<(), std::io::Error>>,
@@ -332,6 +404,14 @@ where
             tracing::info!("stopping (Ctrl+C again to force)");
             stop_begun = true;
             term_disarmed = true;
+        }
+        First::BootFailed(_) => {
+            // `run` logged the failure and served the Python's two seconds
+            // before entering; the stop is the ordinary one, and `if not
+            // rc` (`serve/server.py:882-883 @ basalt 0db0a4faa`) keeps the
+            // "stopping (Ctrl+C again to force)" line from a stop that
+            // already knows its exit code.
+            stop_begun = true;
         }
         First::Ended(Err(err)) => tracing::error!("the HTTP server ended ({err})"),
         First::Ended(Ok(())) => {}
@@ -366,7 +446,7 @@ where
                     // the spawn (`flowtilla-engine/src/process/spawn.rs`
                     // header), armed from the long-lived anchor thread.
                     tracing::warn!("second SIGINT: forcing the exit");
-                    return 0;
+                    return rc;
                 }
                 tracing::info!("stopping (Ctrl+C again to force)");
                 stop_begun = true;
@@ -407,11 +487,11 @@ where
                     "the HTTP drain overran the {} s bound: leaving with the connections it holds",
                     DRAIN_GRACE.as_secs()
                 );
-                return 0;
+                return rc;
             }
         }
         if stop_done && drain_done {
-            return 0;
+            return rc;
         }
     }
 }
@@ -497,22 +577,68 @@ fn book_models(
 
 /// Step k: the eager first load (`serve/server.py:824-834
 /// @ basalt 0db0a4faa`): `Preload` on a turn from the core's own ids, sent off
-/// the serving path; its refusal is logged, never fatal (the Python logs the
-/// eager load's `EngineError` and serves anyway).
-fn spawn_eager_load(handle: &RouterHandle, model: ModelId) {
+/// the serving path. Its outcome is what the Python's main loop reads as
+/// `first.boot_error` (`serve/server.py:876-879 @ basalt 0db0a4faa`), and it
+/// is reported on `failed`: a refused queueing, a waiter answering an error
+/// or any reply but `Preloaded`, and - because F8 answers a queued preload
+/// with `Preloaded` on the spot while the failed load's own reply is dropped
+/// in the actor (no waiting command) - the first model's status row reading
+/// `failed`, the F3 row that is this build's `boot_error`. The row is read
+/// on [`EAGER_ROW_POLL`], the Python loop's beat. The `loaded` row is the
+/// success: the sender is dropped and the server serves on. A read that
+/// cannot reach the actor ends the task in silence - by then the stop is
+/// running its own course anyway.
+fn spawn_eager_load(
+    handle: &RouterHandle,
+    model: ModelId,
+    name: &str,
+    failed: tokio::sync::oneshot::Sender<Result<(), String>>,
+) {
     let handle = handle.clone();
+    let name = name.to_owned();
     tokio::spawn(async move {
-        let waiter = match handle.preload(handle.ids().next_turn(), model) {
-            Ok(waiter) => waiter,
-            Err(err) => {
-                tracing::warn!("the eager start-up load was not queued ({err})");
-                return;
-            }
+        let report = |why: String| {
+            tracing::warn!("{why}");
+            let _ = failed.send(Err(why));
         };
-        match waiter.await {
-            Ok(Reply::Preloaded { .. }) => tracing::debug!("the eager start-up load was queued"),
-            Ok(reply) => tracing::warn!("the eager start-up load answered {reply}"),
-            Err(err) => tracing::warn!("the eager start-up load failed ({err})"),
+        match handle.preload(handle.ids().next_turn(), model) {
+            Ok(waiter) => match waiter.await {
+                Ok(Reply::Preloaded { .. }) => tracing::debug!("the eager start-up load was queued"),
+                Ok(reply) => return report(format!("the eager start-up load answered {reply}")),
+                Err(err) => return report(format!("the eager start-up load failed ({err})")),
+            },
+            Err(err) => return report(format!("the eager start-up load was not queued ({err})")),
+        }
+        // The queued load's outcome, read off the core's own status row:
+        // the Python's poll of `first.boot_error`
+        // (`serve/server.py:870-876 @ basalt 0db0a4faa`).
+        loop {
+            tokio::time::sleep(EAGER_ROW_POLL).await;
+            let rows = match handle.views(Views::Metrics) {
+                Ok(waiter) => match waiter.await {
+                    Ok(Reply::Metrics(rows)) => rows,
+                    Ok(reply) => return report(format!("the eager load's row answered {reply}")),
+                    // The actor is gone, or would not take the read: the
+                    // next beat, or the stop that is running its own course.
+                    Err(RouterError::Busy) => continue,
+                    Err(_gone) => return,
+                },
+                Err(RouterError::Busy) => continue,
+                Err(_gone) => return,
+            };
+            let Some(row) = rows.iter().find(|row| row.name == name) else {
+                continue;
+            };
+            match row.value {
+                ModelValue::Loaded => return,
+                ModelValue::Failed => {
+                    return report(match &row.error {
+                        Some(error) => format!("the eager start-up load failed: {error}"),
+                        None => "the eager start-up load failed".to_owned(),
+                    });
+                }
+                ModelValue::Unloaded | ModelValue::Loading | ModelValue::Parked | ModelValue::Asleep => {}
+            }
         }
     });
 }
@@ -638,9 +764,9 @@ mod tests {
         };
         let mut served = std::pin::pin!(served);
         let began = tokio::time::Instant::now();
-        let code = stop_after_first(stop, sigint, sigterm, drain_tx, First::Terminate, served.as_mut()).await;
+        let code = stop_after_first(stop, sigint, sigterm, drain_tx, First::Terminate, served.as_mut(), 0).await;
         let elapsed = tokio::time::Instant::now() - began;
-        assert_eq!(code, 0, "the stop leaves with the Python's rc");
+        assert_eq!(code, 0, "the stop leaves with the rc decided before it");
         assert!(
             drain_ended.load(Ordering::SeqCst),
             "the stop left with the drain still open: the bound counted from the signal, not from the stop's end"
