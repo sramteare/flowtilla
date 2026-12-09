@@ -10,7 +10,11 @@
 //! new runs behind it), the claim is cleared on every failure path, and a second
 //! sleep, wake or close that arrives while one is in progress waits it out
 //! through the watch - Python holds its FIFO and `sleep_lock` across the whole
-//! sleep (P788-805, P793); locks are banned here (plan §7).
+//! sleep (P788-805, P793); locks are banned here (plan §7). The fix run fe2
+//! c NEW-2 put the claim in a [`ClaimGuard`](super::sleep_claim::ClaimGuard), so
+//! a sleep whose future is dropped mid-await cannot leave the book stuck: it
+//! lands awake, and once the SLEEP is out the drop ends the engine (Python
+//! retires an engine whose control command got no answer, P848, P863-865).
 
 use std::sync::Arc;
 
@@ -21,7 +25,8 @@ use crate::outcome::{EngineError, EngineResult};
 use super::life::BasaltBackend;
 use super::session_task::{CtlOutcome, NOT_SENT};
 use super::sleep::refusal;
-use super::sleep_book::SleepClaim;
+use super::sleep_book::{SleepClaim, SuspendState};
+use super::sleep_claim::{self, ClaimGuard};
 use super::state::RunState;
 
 impl BasaltBackend {
@@ -67,27 +72,45 @@ impl BasaltBackend {
                 SleepClaim::InProgress => self.suspend.wait_settled().await,
             }
         }
-        let outcome = self.sleep_claimed(&driver, pid, fits, park).await;
+        // Claimed: `GoingToSleep`, and the [`ClaimGuard`] of the fix run fe2
+        // c NEW-2 from here on: a future dropped mid-sleep (the router's op
+        // timeout, a `CatchPanic`) lands the book awake again - or ends the
+        // engine, once a control command is out - instead of leaving it
+        // `GoingToSleep` forever, where every request answers `Asleep` and every
+        // later sleep, wake, evict and close waits it out in vain.
+        let mut guard = sleep_claim::claim(&self.suspend, SuspendState::Awake);
+        let outcome = self.sleep_claimed(&mut guard, &driver, pid, fits, park).await;
         // Every answer but a landed sleep leaves the engine awake as it was:
         // Python's failure paths of P793-802 store no `asleep`, so the claim
         // clears on all of them - the Busy, the refusals, the deaths and the
-        // WAKE that undoes a refused sleep.
+        // WAKE that undoes a refused sleep. (The landed sleep disarms the guard
+        // inside `sleep_claimed`.)
         if !matches!(outcome, Ok(ParkOutcome::Slept | ParkOutcome::Parked(_))) {
-            self.suspend.to_awake();
+            guard.finish(SuspendState::Awake);
         }
         outcome
     }
 
     /// The claimed sleep's run: the SLEEP command over the idle control lines
     /// (the FIFO holds the requests back while it runs, P788-805), the fits
-    /// check, and the driver's suspend.
+    /// check, and the driver's suspend. `guard` lands the sleep book on every
+    /// way out of it.
     async fn sleep_claimed(
         &self,
+        guard: &mut ClaimGuard<'_>,
         driver: &Arc<dyn CheckpointDriver>,
         pid: u32,
         fits: ParkCheck,
         park: bool,
     ) -> EngineResult<ParkOutcome> {
+        // The half that touches the engine begins, so the guard is armed first:
+        // a SLEEP whose answer is never read - because the future was dropped -
+        // leaves the engine's state unknown, and Python retires such an engine
+        // (`_vram_command` P848, P863-865).
+        if let Some(tx) = self.commands() {
+            let op = if park { "park" } else { "sleep" };
+            guard.arm_end(tx, format!("the {op} was abandoned before the engine answered"));
+        }
         match self.ctl("SLEEP".to_string()).await {
             // The FIFO holds the requests back while a sleep runs (P788-805).
             CtlOutcome::Busy => return Ok(ParkOutcome::Busy),
@@ -111,7 +134,7 @@ impl BasaltBackend {
             return Err(refusal(why));
         }
         self.set_asleep(Some(parked.clone()));
-        self.suspend.to_asleep();
+        guard.finish(SuspendState::Asleep);
         Ok(if park {
             ParkOutcome::Parked(parked)
         } else {

@@ -14,6 +14,10 @@
 # the closed pipe behind it change nothing and a SIGTERM only logs "TERM" (it cannot run) -
 # only a KILL ends it.
 #
+# --mute-sleep: a SLEEP it was asked is read and logged and NEVER answered - the sleep of a
+# control command that gets no answer, which Python retires (serve/engine/process.py P848,
+# P863-865); the fix run fe2 c NEW-2 drops its future while it waits.
+#
 # solo engine: the INFO carries no batch_slots, so the session task runs SoloCores.
 import os
 import signal
@@ -31,6 +35,7 @@ def word(flag, default=None):
 GAP = float(word("--gap", "0.02"))
 REFUSE = "--refuse-sleep" in args
 FROZEN = "--frozen" in args
+MUTE = "--mute-sleep" in args
 frozen = False
 LOG = open(word("--log"), "a") if "--log" in args else None
 _out = threading.Lock()
@@ -70,6 +75,10 @@ for raw in sys.stdin.buffer:
     if line == "STOP":
         stop_all.set()
     elif f[0] == "SLEEP":
+        if MUTE:
+            # read, logged above, and never answered: the caller's SLEEP is a
+            # control command with no answer, so its future can only be abandoned.
+            continue
         if FROZEN and not REFUSE:
             frozen = True
             signal.signal(signal.SIGTERM, lambda _s, _f: (LOG and (LOG.write("TERM\n"), LOG.flush())))
