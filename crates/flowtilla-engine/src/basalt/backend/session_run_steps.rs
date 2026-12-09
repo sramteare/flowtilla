@@ -21,11 +21,6 @@ use super::session_run::{Bound, Channel, Event, Live, Task, SETTLE_ROUNDS};
 use super::session_run_mark::Mark;
 use super::session_task::SessionRequest;
 
-/// The clock half of this module (`tick`, `wake`), split by the 400-line rule and declared here
-/// by `#[path]`, so the backend module root does not grow a line for it.
-#[path = "session_run_steps_clock.rs"]
-mod clock;
-
 impl Task {
     pub(super) async fn on_event(&mut self, event: Event) {
         match event {

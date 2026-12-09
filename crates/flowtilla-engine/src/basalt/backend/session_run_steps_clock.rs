@@ -1,12 +1,12 @@
 //! The clock half of the [`session_run_steps`](super::session_run_steps) step module, split from
-//! it by the 400-line rule and declared there with `#[path]`: when the cores' `Tick`s and the
-//! silence bounds fire, and when the task must next wake to look.
+//! it by the 400-line rule: when the cores' `Tick`s and the silence bounds fire, and when the task
+//! must next wake to look.
 
 use std::time::Duration;
 
 use crate::basalt::session::Input;
 
-use super::super::session_run::Task;
+use super::session_run::Task;
 
 impl Task {
     /// The cores whose wake came: a silence window, a heartbeat, a slot or room wait
