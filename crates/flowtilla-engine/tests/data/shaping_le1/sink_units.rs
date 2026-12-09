@@ -53,6 +53,7 @@ pub fn base_req() -> GenRequest {
         effort: Some("none".to_string()),
         budget_tokens: None,
         raw: false,
+        ..ReasoningSpec::default()
     };
     req
 }
