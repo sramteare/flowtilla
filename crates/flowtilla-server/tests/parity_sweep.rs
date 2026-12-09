@@ -33,22 +33,39 @@ async fn a_get_on_a_post_only_route_names_the_method() {
     let server = TestServer::start(&["A"], vec![fake_backend("A")])
         .await
         .expect("server");
-    let (status, body, headers) = server.get_headers("/v1/chat/completions").await;
-    assert_eq!(
-        status, 405,
-        "GET /v1/chat/completions: a GET on a POST-only route is a method mistake: {body}"
-    );
-    assert_eq!(
-        headers.get("allow").and_then(|value| value.to_str().ok()),
-        Some("POST"),
-        "the answer names the method the route takes: {headers:?}"
-    );
-    assert!(
-        body["error"]["message"]
-            .as_str()
-            .is_some_and(|message| message.contains("answers a POST")),
-        "the 405 carries the `answers a POST` body: {body}"
-    );
+    // Every POST_ONLY_PATHS entry, copied from Python serve/handler.py 50-53 -
+    // mounted or not - answers the 405 with `Allow: POST` and the body
+    // "<path> answers a POST, not a GET" (serve/handler.py 608-610). The list is
+    // a literal here, not read from the code under test, so the test fails if the
+    // server's own POST_ONLY_PATHS drifts from Python's.
+    for path in [
+        "/v1/chat/completions",
+        "/v1/completions",
+        "/v1/messages",
+        "/v1/messages/count_tokens",
+        "/v1/responses",
+        "/tokenize",
+        "/detokenize",
+        "/api/v1/generate",
+        "/api/extra/generate/stream",
+        "/api/extra/tokencount",
+    ] {
+        let (status, body, headers) = server.get_headers(path).await;
+        assert_eq!(
+            status, 405,
+            "GET {path}: a GET on a POST-only route is a method mistake: {body}"
+        );
+        assert_eq!(
+            headers.get("allow").and_then(|value| value.to_str().ok()),
+            Some("POST"),
+            "{path}: the answer names the method the route takes: {headers:?}"
+        );
+        assert_eq!(
+            body["error"]["message"],
+            format!("{path} answers a POST, not a GET"),
+            "{path}: the 405 carries the `answers a POST` body: {body}"
+        );
+    }
     let (status, body) = server.get_json("/v1/not-a-route").await;
     assert_eq!(status, 404, "{body}");
     let (status, body) = server.get_json("/not-a-route").await;
