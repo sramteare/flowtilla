@@ -396,6 +396,13 @@ impl Format for CompletionsFormat {
     fn error_body(&self, _status: StatusCode, kind: &str, message: &str) -> String {
         err_body(kind, message)
     }
+
+    /// The route this format answers, as `routes::body`'s `confused_sentence`
+    /// names it: `/v1/completions`, named the way the URL names it and the chat
+    /// route's own name names `/v1/chat/completions`.
+    fn route(&self) -> &'static str {
+        "completions"
+    }
 }
 
 /// One `OpenAI` raw answer's writer: the `text_completion.chunk` frames of a

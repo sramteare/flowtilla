@@ -126,6 +126,12 @@ fn died(message: &str) -> String {
 /// this crate, and a route of an API that is not `OpenAI`'s builds its own error
 /// frame out of these three fields instead of parsing `OpenAI`'s JSON back apart
 /// to reach the type and the message.
+///
+/// `#[non_exhaustive]`: the table below is the only thing that builds one, and a
+/// caller reads the three fields and renders them. Keeping construction inside
+/// this crate is what lets a fourth figure join the table without every route
+/// breaking.
+#[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ErrorData {
     /// The status the answer carries.

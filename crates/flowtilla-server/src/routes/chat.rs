@@ -232,6 +232,12 @@ impl Format for ChatFormat {
     fn error_body(&self, _status: StatusCode, kind: &str, message: &str) -> String {
         err_body(kind, message)
     }
+
+    /// The route this format answers, as `routes::body`'s `confused_sentence`
+    /// names it: `/v1/chat/completions`.
+    fn route(&self) -> &'static str {
+        "chat completions"
+    }
 }
 
 /// One `OpenAI` chat answer's writer: the `chat.completion.chunk` frames of a
