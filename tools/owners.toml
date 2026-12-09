@@ -500,6 +500,53 @@ glob = "crates/flowtilla-engine/src/shaping/**"
 owner = "LA7"
 why = "LA7's submodules if shaping grows into a directory"
 
+# LA8 (tool-call closed signal on DoneInfo): edits LA7's Shaper (LA7 is DONE).
+[[own]]
+glob = "crates/flowtilla-engine/src/shaping/tool_calls.rs"
+owner = "LA8"
+why = "the Shaper's tool-call tally: Python's `whole` (serve/api/openai.py L148-150)"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/shaping/shaper.rs"
+owner = "LA8"
+why = "DoneInfo.tool_calls_whole and the tally field (LA7's file, handed to LA8 after LA7 closed)"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/shaping/shaper_pass.rs"
+owner = "LA8"
+why = "Shaper::new and finish count the calls (LA7's file, handed to LA8)"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/shaping/shaper_token.rs"
+owner = "LA8"
+why = "on_token counts the calls (LA7's file, handed to LA8)"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/shaping/shaper_end.rs"
+owner = "LA8"
+why = "end_pass counts the extras' calls (LA7's file, handed to LA8)"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/shaping_la8*.rs"
+owner = "LA8"
+why = "LA8's tests"
+
+# LE2 (basalt::served, the production Backend wrapper).
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/served.rs"
+owner = "LE2"
+why = "the production Basalt backend: start, then spawn_session with the caller's SinkMaker"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/served/**"
+owner = "LE2"
+why = "LE2's submodules"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_le2*.rs"
+owner = "LE2"
+why = "LE2's tests against the basalt_la4 fakes"
+
 # --- Lane task tests and module roots (2026-12-07, ready queue) ---
 # Module roots (`mod` lines) are shared by several lane tasks: integrator-owned;
 # a worker lists its one-line `mod x;` additions in its hand-over as approved hooks.

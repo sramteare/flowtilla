@@ -3,3 +3,4 @@
 //! serve/api/responses.py.
 
 pub mod assembler;
+pub mod request;
