@@ -199,6 +199,21 @@ owner = "LA4"
 why = "checkpoint sleep"
 
 [[own]]
+glob = "crates/flowtilla-engine/tests/basalt_la4_*.rs"
+owner = "LA4"
+why = "BasaltBackend integration tests"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_la4/**"
+owner = "LA4"
+why = "BasaltBackend stub engines and the stdin recorder"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/basalt_la4_stdin/**"
+owner = "LA4"
+why = "stdin goldens recorded from Python's ProcessEngine"
+
+[[own]]
 glob = "crates/flowtilla-models/src/bpe.rs"
 owner = "LA5"
 why = "Qwen4-35B-A3B BPE tokenizer"
