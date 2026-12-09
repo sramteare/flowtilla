@@ -240,8 +240,6 @@ basalt @ 0db0a4faa. Each is a change to `flowtilla-engine`'s `generate.rs` types
   (basalt @ 0db0a4faa serve/service.py 364-365) names `reasoning_budget_tokens` (LC1 `budget_tokens`).
 - Thinking `budget_tokens` level: Python's `int()` takes `1e30` (big int) and `"1_0000"`; the Rust parse falls back to
   the server default for both.
-- Tool results are kept in the order sent; Python puts them back in call order (serve/frontend.py 640-661). The corpus
-  marks this one case `rust_differs`; LC1 leaves the reorder to the adapter.
 - `developer` role maps to System (LC1 `role_of`); Python keeps the role for the template.
 - Unknown `tool_choice` error text: LC1's JSON writer omits Python's `json.dumps` spacing and `\uXXXX` escapes (fix in
   LC1).
