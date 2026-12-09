@@ -244,8 +244,8 @@ fn count_error(case: &Value, variant: &str) -> Option<String> {
 }
 
 /// The reasoning `_count_tokens` renders with: the level the kwargs and the
-/// server's default name, and no budget at all. `_count_tokens`
-/// (basalt @ 0db0a4faa `serve/handler.py` 1584-1589) never calls
+/// server's default name, the ask's thinking switch, and no budget at all.
+/// `_count_tokens` (basalt @ 0db0a4faa `serve/handler.py` 1584-1589) never calls
 /// `Service.reasoning_budget`, so a budget the request names is not a 400 here and
 /// does not reach the prompt either.
 fn expected_count_reasoning(case: &Value, variant: &str, defaults: &ChatDefaults) -> ReasoningSpec {
@@ -291,8 +291,12 @@ fn defaults_of(case: &Value) -> ChatDefaults {
 
 /// The reasoning the expectations' kwargs and budget name, mapped the way
 /// `openai::request::reasoning_of` maps `enable_thinking: false` and
-/// `reasoning_effort`: an off leaves the effort unset (P0a's [`ReasoningSpec`]
-/// has no field of its own for the switch), and a level is the level.
+/// `reasoning_effort`: an off leaves the effort unset, and a level is the level.
+/// `thinking` is the expectations' own record - Python's `Service.thinking_on`
+/// (basalt @ 0db0a4faa `serve/service.py` 1383-1389) applied to the kwargs
+/// `anthropic_to_messages` built, `kwargs.get("enable_thinking", True) is not
+/// False`; the dialect's `none_effort` exception is out of scope, the captures
+/// assume a template without its own none level.
 fn expected_reasoning(case: &Value, variant: &str, defaults: &ChatDefaults) -> ReasoningSpec {
     let kwargs = &case[variant]["kwargs"];
     let off = kwargs.get("enable_thinking").and_then(Value::as_bool) == Some(false);
@@ -310,7 +314,12 @@ fn expected_reasoning(case: &Value, variant: &str, defaults: &ChatDefaults) -> R
             .as_u64()
             .and_then(|tokens| u32::try_from(tokens).ok())
             .or_else(|| explicit_opt_out(&case["req"])),
-        thinking: true,
+        thinking: case[variant]["thinking"].as_bool().unwrap_or_else(|| {
+            panic!(
+                "{}: the expectations must record a thinking for a translated request",
+                case["name"]
+            )
+        }),
         raw: false,
     }
 }

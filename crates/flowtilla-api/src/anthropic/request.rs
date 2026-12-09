@@ -174,7 +174,7 @@ pub fn messages_request(
 /// # Errors
 ///
 /// The `ValueError` text of those three, which is the message of the 400 the
-/// route answers with.
+/// route answers with, and [`effort_of`]'s unknown-server-default refusal.
 pub fn count_tokens_request(
     fields: &Map<String, Value>,
     defaults: &ChatDefaults,
@@ -195,11 +195,20 @@ pub fn count_tokens_request(
     // count route carries no budget at all - neither the request's nor the server's
     // default. The level a budget names is still there, because it comes from the
     // kwargs; and a budget the checker would refuse is not a 400 on this route.
+    let (effort, off) = effort_of(&translated.ask, defaults)?;
     let reasoning = ReasoningSpec {
-        effort: effort_of(&translated.ask, defaults),
-        budget_tokens: None,
-        thinking: true,
-        raw: false,
+        effort,
+        // The switch is [`effort_of`]'s: the ask's off is `enable_thinking:
+        // false` in the kwargs the count renders with, and a server default that
+        // means off names it too (serve/service.py 1401-1403), so it is Python's
+        // `thinking_on` (basalt @ 0db0a4faa serve/service.py 1383-1389) reading
+        // `kwargs.get("enable_thinking", True) is not False`. The dialect's
+        // `none_effort` exception (1389) is out of scope: the corpora assume a
+        // template without its own none level; `minimal_off` (1391-1395:
+        // `minimal` is thinking off for a template without that level) is
+        // template-dependent too, and out of scope.
+        thinking: !off,
+        ..ReasoningSpec::default()
     };
     Ok((translated.messages, tools, reasoning))
 }
@@ -255,31 +264,61 @@ fn thinking_ask(fields: &Map<String, Value>, think_unasked: bool) -> Result<Ask,
 
 /// The thinking ask mapped onto P0a's [`ReasoningSpec`] the way
 /// `openai::request::reasoning_of` maps `enable_thinking: false` and
-/// `reasoning_effort`: an off leaves the effort unset, and the server's default
-/// fills only a request that is on and names no level of its own.
+/// `reasoning_effort`: an off leaves the effort unset and turns the spec's
+/// `thinking` off, the server's default fills only a request that is on and
+/// names no level of its own, and a default that means off turns the switch off
+/// too ([`effort_of`], service.py 1401-1403). The ask's off is
+/// `enable_thinking: false` in the kwargs `anthropic_to_messages` built, so it
+/// is exactly Python's `thinking_on` (basalt @ 0db0a4faa `serve/service.py`
+/// 1383-1389) reading `kwargs.get("enable_thinking", True) is not False`; the
+/// dialect's `none_effort` exception (1389) is out of scope - the corpora assume
+/// a template without its own none level - and so is `minimal_off` (1391-1395:
+/// `minimal` is thinking off for a template without that level), template-
+/// dependent like it.
 ///
 /// # Errors
 ///
 /// `Service.reasoning_budget`' `reasoning_budget_tokens: expected a whole number
 /// (0 = none), not {value!r}` (basalt @ 0db0a4faa serve/service.py 363-364), through
-/// [`budget_tokens`].
+/// [`budget_tokens`], and [`effort_of`]'s unknown-default refusal.
 fn thinking_spec(ask: &Ask, fields: &Map<String, Value>, defaults: &ChatDefaults) -> Result<ReasoningSpec, String> {
     let budget = budget_tokens(fields)?.or_else(|| defaults.reasoning_budget_tokens.filter(|value| *value > 0));
+    let (effort, off) = effort_of(ask, defaults)?;
     Ok(ReasoningSpec {
-        effort: effort_of(ask, defaults),
+        effort,
         budget_tokens: budget,
-        thinking: true,
-        raw: false,
+        thinking: !off,
+        ..ReasoningSpec::default()
     })
 }
 
-/// The effort words of an ask: an off is no effort at all, and a request that
-/// names no level takes the server's default.
-fn effort_of(ask: &Ask, defaults: &ChatDefaults) -> Option<String> {
+/// The effort words of an ask and the thinking switch that goes with them: an
+/// off is no effort at all, and a request that names no level takes the server's
+/// default - through [`effort_kind`], because service.py 1401-1403 applies the
+/// default through `effort_kwargs`: a default that means off turns thinking off
+/// and a level fills the effort.
+///
+/// # Errors
+///
+/// [`effort_kind`]'s `unknown reasoning effort {value!r}: use none, low, medium,
+/// high or max`, for a server default that is not a word the dialect knows.
+fn effort_of(ask: &Ask, defaults: &ChatDefaults) -> Result<(Option<String>, bool), String> {
     if ask.off {
-        return None;
+        return Ok((None, true));
     }
-    ask.level.clone().or_else(|| defaults.reasoning_effort.clone())
+    if let Some(level) = &ask.level {
+        return Ok((Some(level.clone()), false));
+    }
+    if let Some(default) = &defaults.reasoning_effort {
+        let default = Value::String(default.clone());
+        if let Some((level, default_off)) = effort_kind(Some(&default))? {
+            if default_off {
+                return Ok((None, true));
+            }
+            return Ok((level, false));
+        }
+    }
+    Ok((None, false))
 }
 
 /// One thinking ask: the level it names and whether it turns thinking off.
@@ -1160,4 +1199,87 @@ pub fn unknown_model_body(name: Option<&str>) -> String {
         "{{\"type\": \"error\", \"error\": {{\"type\": \"not_found_error\", \"message\": {}}}}}",
         py_string(&message)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    // `messages_request`'s reasoning, panicking on a refusal the test does not want.
+    fn reasoning(body: Value, defaults: &ChatDefaults) -> ReasoningSpec {
+        let Value::Object(fields) = body else {
+            panic!("the body must be a JSON object, got: {body}")
+        };
+        match messages_request(&fields, None, defaults, false, true) {
+            Ok(request) => request.reasoning,
+            Err(message) => panic!("the body must translate, refused with: {message}"),
+        }
+    }
+
+    // `count_tokens_request`'s reasoning, panicking on a refusal the test does not want.
+    fn counted(body: Value, defaults: &ChatDefaults) -> ReasoningSpec {
+        let Value::Object(fields) = body else {
+            panic!("the body must be a JSON object, got: {body}")
+        };
+        match count_tokens_request(&fields, defaults, true) {
+            Ok((_messages, _tools, reasoning)) => reasoning,
+            Err(message) => panic!("the count must translate, refused with: {message}"),
+        }
+    }
+
+    #[test]
+    fn a_server_default_effort_that_means_off_turns_thinking_off() {
+        // basalt @ 0db0a4faa serve/service.py 1401-1403: prepare runs
+        // thinking_kwargs before thinking_on (1504/1628), and thinking_kwargs
+        // applies the server's default through effort_kwargs - so a default of
+        // "none" (one the EFFORT map answers None for, serve/frontend.py
+        // 111-112) names enable_thinking false for a request that names no
+        // effort and no switch, and thinking_on is false. The count route shares
+        // the switch: `_count_tokens` renders with the same kwargs through
+        // `encode_prompt` (serve/handler.py 1584-1589, serve/service.py 1409).
+        let defaults = ChatDefaults {
+            reasoning_effort: Some("none".to_string()),
+            ..ChatDefaults::default()
+        };
+        let body = json!({"messages": [{"role": "user", "content": "u"}]});
+        let got = reasoning(body.clone(), &defaults);
+        assert!(!got.thinking, "a server default effort of none is off");
+        assert_eq!(got.effort, None);
+        let counted = counted(body, &defaults);
+        assert!(!counted.thinking, "the count route shares the switch");
+        assert_eq!(counted.effort, None);
+    }
+
+    #[test]
+    fn a_request_effort_beats_a_server_default_that_means_off() {
+        // serve/service.py 1401: the default fills only a request that names no
+        // effort and no switch, so "high" beats a "none" default.
+        let defaults = ChatDefaults {
+            reasoning_effort: Some("none".to_string()),
+            ..ChatDefaults::default()
+        };
+        let body = json!({"messages": [{"role": "user", "content": "u"}],
+                          "output_config": {"effort": "high"}});
+        let got = reasoning(body, &defaults);
+        assert!(got.thinking);
+        assert_eq!(got.effort.as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn a_disabled_thinking_beats_a_server_default_that_means_off() {
+        // The request's own off is enable_thinking false in the kwargs
+        // (serve/frontend.py 827-828), so thinking_kwargs leaves it alone
+        // (serve/service.py 1401: "enable_thinking" in kwargs) and thinking_on
+        // is false whatever the default says.
+        let defaults = ChatDefaults {
+            reasoning_effort: Some("none".to_string()),
+            ..ChatDefaults::default()
+        };
+        let body = json!({"messages": [{"role": "user", "content": "u"}],
+                          "thinking": {"type": "disabled"}});
+        let got = reasoning(body, &defaults);
+        assert!(!got.thinking);
+        assert_eq!(got.effort, None);
+    }
 }
