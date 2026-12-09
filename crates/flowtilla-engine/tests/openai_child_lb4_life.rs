@@ -307,6 +307,26 @@ async fn wait_member(path: &Path) -> u32 {
     }
 }
 
+/// Bounded wait (10 s, 20 ms polls — a poll loop on the marker, not a sleep
+/// that decides an outcome) until the TERM-trap marker of
+/// [`a_child_that_ignores_term_is_killed`] exists AND reads non-empty: the
+/// child writes it only after `trap '' TERM` has run, so the TERM the stop
+/// ladder sends next is guaranteed to meet a child that ignores it.
+async fn wait_trapped(path: &Path) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if matches!(std::fs::read_to_string(path), Ok(text) if !text.is_empty()) {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the TERM-trap marker {} never became non-empty",
+            path.display()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 /// Waits until `/proc/<pid>` is gone, bounded: false when it never went.
 async fn wait_gone(pid: u32) -> bool {
     let proc = PathBuf::from(format!("/proc/{pid}"));
@@ -716,21 +736,28 @@ async fn a_child_that_ignores_term_is_killed() {
     let dir = scratch("ignore_term");
     // TERM ignored, KILL not: the ladder's last rung is the answer, and the
     // short kill bound is what keeps the test out of the production 20 s.
-    let backend = OpenAiChildBackend::new(
-        profile("lb4", &["sh", "-c", "trap '' TERM; sleep 600"], false),
-        dir.clone(),
-        "replica",
-    )
-    .with_bounds(bounds(
-        Duration::from_secs(5),
-        Duration::from_secs(60),
-        Duration::from_millis(200),
-        Duration::from_secs(2),
-    ));
+    // The readiness `start` waits for is the FAKE's (it answers 200 on the
+    // probe), not the child's: `start` can return before the shell has even
+    // run its `trap '' TERM`, and a TERM that early kills the child — the
+    // note then says SIGTERM, not SIGKILL (the flake under load). So the
+    // child announces the trap instead: the marker is written only AFTER the
+    // trap is installed, `exec` carries the ignored TERM into the `sleep`
+    // (an ignored trap survives exec), and the test waits for the non-empty
+    // marker before `unload`. The path is quoted for the shell.
+    let trapped = dir.join("trapped");
+    let cmd = format!("trap '' TERM; echo ready > '{}'; exec sleep 600", trapped.display());
+    let backend = OpenAiChildBackend::new(profile("lb4", &["sh", "-c", &cmd], false), dir.clone(), "replica")
+        .with_bounds(bounds(
+            Duration::from_secs(5),
+            Duration::from_secs(60),
+            Duration::from_millis(200),
+            Duration::from_secs(2),
+        ));
     let (report, seen) = spawn_report();
     bounded!(backend.start(&spec(fake.port), Generation(1), report.into_report())).expect("the child starts");
     let pid = seen.try_recv().expect("the spawn was reported").pids[0];
     let _guard = KillGuard::new(pid);
+    wait_trapped(&trapped).await;
 
     assert_eq!(bounded!(backend.unload()), Ok(()), "KILL ends what TERM could not");
     let exit = bounded!(backend.exited());
