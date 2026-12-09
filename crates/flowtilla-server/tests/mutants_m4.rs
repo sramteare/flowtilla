@@ -33,10 +33,14 @@ use tower::ServiceExt;
 
 // ---------------------------------------------------------------- fallback ----
 
-/// `routes/mod.rs:231:21: replace == with != in fallback`. A `GET` on a
-/// `POST_ONLY_PATHS` route the app does not mount is the `405` with
-/// `Allow: POST`; a `POST` on one of them (not under `/v1/`) is the bare
-/// `404 not found`. `!=` answers both the other way around.
+/// `routes/mod.rs:245:21: replace == with != in fallback`. A `GET` on a
+/// `POST_ONLY_PATHS` route is the `405` with `Allow: POST`; a `POST` on a path
+/// no Python list knows and that is not under `/v1/` is the bare `404 not
+/// found`. `!=` answers both the other way around. Since the phase-1 merge
+/// mounts `/v1/completions`, the GET half holds on that MOUNTED path through
+/// `app`'s `method_not_allowed_fallback`; the POST half uses `/not-a-route` - a
+/// path no Python list knows and not under `/v1/`, so it answers the 404 Python
+/// gives an unknown POST (unlike `/api/extra/tokencount`, which Python serves).
 #[tokio::test]
 async fn a_get_on_an_unmounted_post_only_path_answers_405_and_a_post_404() {
     let server = TestServer::start(&["A"], vec![fake_backend("A")])
@@ -53,8 +57,8 @@ async fn a_get_on_an_unmounted_post_only_path_answers_405_and_a_post_404() {
         body["error"]["message"], "/v1/completions answers a POST, not a GET",
         "{body}"
     );
-    let (status, body) = server.post_json("/detokenize", b"{}".to_vec(), &[]).await;
-    assert_eq!(status, 404, "POST /detokenize: {body}");
+    let (status, body) = server.post_json("/not-a-route", b"{}".to_vec(), &[]).await;
+    assert_eq!(status, 404, "POST /not-a-route: {body}");
     assert_eq!(body, json!({"error": {"message": "not found"}}), "{body}");
 }
 
