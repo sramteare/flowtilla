@@ -59,13 +59,20 @@ pub(super) enum SuspendState {
     /// The driver's resume has been claimed and the WAKE answer is outstanding
     /// (P817-822).
     Waking,
+    /// The engine is being ended where it sleeps: an evict's or a close's bare
+    /// kill is with the owner thread (Python's `discard` P691-702 and `close`
+    /// P2196-2205 both kill inside `with self.sleep_lock:`, so the engine is
+    /// never seen by a request while it dies - the fix run fe2 c NEW-1). No
+    /// request runs over the frozen process and no second sleep, wake, evict or
+    /// close interleaves with the kill.
+    Ending,
 }
 
 impl SuspendState {
-    /// Whether a sleep or wake is in progress: the states a second sleep, wake
-    /// or close must wait out (`Awake` and `Asleep` are stable).
+    /// Whether the sleep family is mid-operation: the states a second sleep,
+    /// wake, evict or close must wait out (`Awake` and `Asleep` are stable).
     fn in_progress(self) -> bool {
-        matches!(self, Self::GoingToSleep | Self::Waking)
+        matches!(self, Self::GoingToSleep | Self::Waking | Self::Ending)
     }
 }
 
@@ -146,9 +153,11 @@ impl SuspendBook {
     }
 
     /// Whether the engine may take a NEW request: true only when `Awake` -
-    /// never while a sleep is going in, while it sleeps, or while a wake is in
-    /// flight (Python: the FIFO and `sleep_lock` hold requests back across the
-    /// whole sleep, P788-805, P793, P812, P2196). The request side
+    /// never while a sleep is going in, while it sleeps, while a wake is in
+    /// flight, or while the engine is being ended where it sleeps (`Ending`,
+    /// the fix run fe2 c NEW-1) - Python: the FIFO and `sleep_lock` hold
+    /// requests back across the whole sleep and across the kill of a sleeping
+    /// engine, P788-805, P793, P812, P691-702, P2196). The request side
     /// (`session_wiring`) is meant to ask this before it lets a run start (the
     /// fix run fc S1/L14; that wiring is a later run's); inside the sleep family
     /// it is the `Awake` test of [`SuspendBook::claim_wake`].
@@ -200,17 +209,29 @@ impl SuspendBook {
         }
     }
 
-    /// The sleep landed: `GoingToSleep` -> `Asleep`, after the parked
-    /// measurement is stored (P803-804: `parked` first, `asleep` then).
-    pub(super) fn to_asleep(&self) {
-        self.state.send(SuspendState::Asleep).ok();
+    /// Claims an END: `Asleep` -> `Ending`, atomically, before the bare kill of
+    /// the sleeping engine goes to the owner thread, so no request opens behind
+    /// it and no second sleep, wake, evict or close interleaves with the kill
+    /// (the fix run fe2 c NEW-1: Python kills inside `sleep_lock`, P691-702 and
+    /// P2196-2205). `true` when this call claimed it; `Awake` (nothing sleeps,
+    /// nothing to end) and the in-progress states answer `false` - the caller
+    /// waits a claimed operation out and asks again ([`SuspendBook::wait_settled`]).
+    pub(super) fn claim_end(&self) -> bool {
+        self.state.send_if_modified(|state| {
+            if *state == SuspendState::Asleep {
+                *state = SuspendState::Ending;
+                return true;
+            }
+            false
+        })
     }
 
-    /// The engine is awake: every refused or failed sleep, and every wake that
-    /// woke or ended the engine, lands here (the failure paths of P788-805 and
-    /// P807-827 leave the book awake).
-    pub(super) fn to_awake(&self) {
-        self.state.send(SuspendState::Awake).ok();
+    /// The book in one landing state: where a claimed sleep, wake or end leaves
+    /// it (`Awake`, `Asleep`). The claim guards of the `sleep_claim` module
+    /// publish through this; `Awake` with the parked footprint cleared is
+    /// [`SuspendBook::reset_for_spawn`] (the guard calls that one itself).
+    pub(super) fn publish(&self, state: SuspendState) {
+        self.state.send(state).ok();
     }
 
     /// The book of a fresh engine process: `asleep = False`, `parked = None`
@@ -225,9 +246,14 @@ impl SuspendBook {
         self.state.send(SuspendState::Awake).ok();
     }
 
-    /// Waits out a sleep or wake in progress - the state is stable (`Awake` or
-    /// `Asleep`) or the book is gone when this answers. The lock-free shape of
-    /// "a second sleep, wake or close never interleaves" (S1/L14).
+    /// Waits out an operation in progress (`GoingToSleep`, `Waking`, `Ending`) -
+    /// the state is stable (`Awake` or `Asleep`) or the book is gone when this
+    /// answers. The lock-free shape of "a second sleep, wake, evict or close
+    /// never interleaves" (S1/L14, and the end claim of the fix run fe2 c NEW-1).
+    ///
+    /// The fix run fe2 c NEW-2: an operation whose future was dropped mid-await
+    /// is not left here forever - the claim guard of the `sleep_claim` module
+    /// lands the book on the way out, which is what makes this wait bounded.
     pub(super) async fn wait_settled(&self) {
         let mut seen = self.state.subscribe();
         loop {
@@ -259,12 +285,52 @@ mod tests {
                 footprint_mib: vec![(0, 900)],
             }))
             .ok();
-        book.to_asleep();
+        book.publish(SuspendState::Asleep);
         assert_eq!(book.state(), SuspendState::Asleep, "the book says it sleeps");
         assert!(!book.accepts_requests(), "a sleeping engine takes no request");
         book.reset_for_spawn();
         assert_eq!(book.state(), SuspendState::Awake, "a new process starts awake");
         assert!(book.accepts_requests(), "and takes requests");
         assert!(book.asleep.borrow().is_none(), "and remembers no parked footprint");
+    }
+
+    /// Fix run fe2 c NEW-1: an end is claimed out of `Asleep` only, and the
+    /// `Ending` state it lands on keeps requests out (the kill of the frozen
+    /// process is in flight) and waits a second sleep, wake or end out.
+    #[test]
+    fn claim_end_from_asleep_lands_ending_and_refuses_requests() {
+        let book = SuspendBook::default();
+        book.publish(SuspendState::Asleep);
+        assert!(book.claim_end(), "an engine that sleeps can be ended where it sleeps");
+        assert_eq!(book.state(), SuspendState::Ending, "the end is claimed");
+        assert!(
+            !book.accepts_requests(),
+            "no request runs over the frozen process the kill is for"
+        );
+        assert_eq!(
+            book.claim_sleep(),
+            SleepClaim::InProgress,
+            "a sleep waits the end out (never a second SLEEP to a frozen engine)"
+        );
+        assert_eq!(book.claim_wake(), WakeClaim::InProgress, "a wake waits the end out");
+        assert!(!book.claim_end(), "a second evict/close waits the end out too");
+        assert_eq!(book.state(), SuspendState::Ending, "and changes nothing");
+    }
+
+    /// Fix run fe2 c NEW-1: the states that are not `Asleep` never claim an end -
+    /// a running engine has nothing to end (its caller runs `stop_engine` as
+    /// ever), and a sleep or wake in progress is waited out first.
+    #[test]
+    fn claim_end_never_claims_from_awake_or_busy() {
+        let book = SuspendBook::default();
+        assert!(!book.claim_end(), "an awake engine has no sleep to end");
+        assert_eq!(book.state(), SuspendState::Awake, "and stays awake");
+        assert_eq!(book.claim_sleep(), SleepClaim::Claimed, "a sleep claims");
+        assert!(!book.claim_end(), "an end never cuts in on a sleep");
+        assert_eq!(book.state(), SuspendState::GoingToSleep, "and leaves it alone");
+        book.publish(SuspendState::Asleep);
+        assert_eq!(book.claim_wake(), WakeClaim::Claimed, "a wake claims");
+        assert!(!book.claim_end(), "an end never cuts in on a wake");
+        assert_eq!(book.state(), SuspendState::Waking, "and leaves it alone");
     }
 }

@@ -1,12 +1,15 @@
 //! The sleep family of [`BasaltBackend`] (R4, `logs/briefs/la4-r4-sleep.md`): the
 //! `VRAM`/`SLEEP`/`WAKE` commands through the session task (which owns stdin and the
 //! control lines, as Python's caller holds the FIFO and the control lines, P788-805),
-//! the wake with the VRAM room check FIRST and the driver's resume (P807-827), and
-//! the two ends of a sleeping engine: `discard` kills it where it sleeps (P691-702)
-//! while `close` resumes it first and kills it when the resume fails (P2196-2205).
-//! The park/sleep half - the SLEEP command, the fits check and the driver's
-//! suspend - lives in [`sleep_park`](super::sleep_park) (the fix run fc split it
-//! out under the 400-line rule).
+//! the wake with the VRAM room check FIRST and the driver's resume (P807-827), and the
+//! silent end of a wake whose GPU state cannot come back (P825-827). The park/sleep
+//! half - the SLEEP command, the fits check and the driver's suspend - lives in
+//! [`sleep_park`](super::sleep_park) (the fix run fc split it out under the 400-line
+//! rule), and the two ends of a sleeping engine - `discard`'s kill where it sleeps
+//! (P691-702) and `close`'s resume-then-kill (P2196-2205) with the close ladder - in
+//! [`sleep_end`](super::sleep_end) (the fix run fe2 split them out under the same rule).
+//! Every claim of the sleep book is guarded by [`ClaimGuard`](super::sleep_claim::ClaimGuard)
+//! so an abandoned operation cannot strand the book (the fix run fe2 c NEW-2).
 //!
 //! The parked per-card footprint comes from the injected reader fn (integrator
 //! decision 3: the engine crate may not read the hardware, so the wiring hands in
@@ -20,14 +23,12 @@ use std::time::Duration;
 use crate::backend::Parked;
 use crate::basalt::suspend::CheckpointDriver;
 use crate::outcome::{EngineError, EngineResult, ShortCard};
-use crate::process::stop::StopBounds;
 
-use super::conv::ConvFigures;
 use super::life::BasaltBackend;
-use super::owner_send;
 use super::session_task::{CtlOutcome, NOT_SENT};
 use super::sleep_book::{ParkedReader, SuspendState, WakeClaim};
-use super::state::{whole_secs, RunState};
+use super::sleep_claim::{self, ClaimGuard};
+use super::state::RunState;
 
 impl BasaltBackend {
     /// The checkpoint driver of the sleep family; without one (the default) the
@@ -91,12 +92,15 @@ impl BasaltBackend {
                 WakeClaim::InProgress => self.suspend.wait_settled().await,
             }
         }
-        // Claimed: `Waking`. Every way out lands either back on `Asleep`
-        // (nothing was touched) or on `Awake` (woke, or the engine ends).
+        // Claimed: `Waking`, and the [`ClaimGuard`] of the fix run fe2 c NEW-2
+        // from here on - every way out lands the book through it, and a future
+        // dropped mid-wake lands `Asleep` (or ends the engine, once a command is
+        // out) instead of leaving it `Waking` forever.
+        let mut guard = sleep_claim::claim(&self.suspend, SuspendState::Asleep);
         let footprint = self.asleep_state().map_or_else(Vec::new, |parked| parked.footprint_mib);
         let driver = Arc::clone(&self.suspend.driver);
         if !driver.available() {
-            self.suspend.to_asleep();
+            guard.finish(SuspendState::Asleep);
             return Err(EngineError::Unsupported("wake"));
         }
         let pid = match self.state() {
@@ -104,7 +108,7 @@ impl BasaltBackend {
             RunState::Down | RunState::Starting { .. } | RunState::Exited { .. } => {
                 // The sleeping process is gone: its GPU state is gone with it,
                 // and the book is as fresh as a new process starts with.
-                self.suspend.reset_for_spawn();
+                guard.finish(SuspendState::Awake);
                 return Err(EngineError::Died {
                     note: NOT_SENT.to_string(),
                 });
@@ -114,14 +118,22 @@ impl BasaltBackend {
         // driver, and the engine stays asleep.
         let short = free_mib.map_or_else(Vec::new, |free| short_cards(&footprint, &free));
         if !short.is_empty() {
-            self.suspend.to_asleep();
+            guard.finish(SuspendState::Asleep);
             return Err(EngineError::WakeBlocked { short });
+        }
+        // The half that touches the engine begins: the driver's resume is the
+        // first thing an abandoned wake cannot undo, and the WAKE behind it is a
+        // control command whose answer a dropped future never reads - which in
+        // Python RETIRES the engine (P848, P863-865). So the guard is armed before
+        // it: a wake dropped from here ends the engine (c NEW-2).
+        if let Some(tx) = self.commands() {
+            guard.arm_end(tx, "the wake was abandoned before the engine answered".to_string());
         }
         if let Some(why) = driver.resume(pid) {
             // P816-827 and P2196-2205: the state cannot come back and a frozen
             // process would never answer QUIT - it ends where it sleeps, and the
             // caller gets `EngineDied`.
-            return Err(self.wake_over(why).await);
+            return Err(self.wake_over(why, &mut guard).await);
         }
         // The book stays `Waking` across the WAKE (fix run fc M8): Python sends
         // it under `sleep_lock` with the FIFO held (P812, P819-822), so it is
@@ -130,16 +142,16 @@ impl BasaltBackend {
         match self.ctl("WAKE".to_string()).await {
             CtlOutcome::Figures(figures) => {
                 self.note_figures(&figures);
-                self.suspend.reset_for_spawn();
+                guard.finish(SuspendState::Awake);
                 Ok(())
             }
             // Anything but the VRAM line - the refusal, the death, and the Busy
             // that cannot happen in Python - is its ValueError of P822-826: the
             // caches could not come back, so asleep is cleared, the engine goes
             // silent, and the answer is `EngineDied`.
-            CtlOutcome::Refused(why) => Err(self.wake_over(why).await),
-            CtlOutcome::Dead(note) => Err(self.wake_over(note).await),
-            CtlOutcome::Busy => Err(self.wake_over(EngineError::Busy.to_string()).await),
+            CtlOutcome::Refused(why) => Err(self.wake_over(why, &mut guard).await),
+            CtlOutcome::Dead(note) => Err(self.wake_over(note, &mut guard).await),
+            CtlOutcome::Busy => Err(self.wake_over(EngineError::Busy.to_string(), &mut guard).await),
         }
     }
 
@@ -158,129 +170,27 @@ impl BasaltBackend {
         }
     }
 
-    /// The body of [`Backend::evict`] here: an engine that sleeps is killed where it
-    /// sleeps (Python's `discard`, P691-702 - the VRAM it left is another model's
-    /// now, and its RAM-only conversations are lost), and then unloaded as ever.
-    pub(super) async fn evict_engine(&self) -> EngineResult<()> {
-        // A sleep or wake in progress ends first (Python's `with self.sleep_lock:`,
-        // P691-702 as much as P2196).
-        self.suspend.wait_settled().await;
-        if self.suspend.state() == SuspendState::Asleep {
-            self.suspend.reset_for_spawn();
-            self.end_asleep().await?;
-        }
-        self.stop_engine().await
-    }
-
-    /// The body of [`Backend::unload`]: Python's `close` (P2192-2240) resumes a
-    /// sleeping engine first - QUIT runs CUDA calls - and kills it where it sleeps
-    /// when the resume fails (P2196-2205: it cannot run, so QUIT would never be
-    /// answered).
-    pub(super) async fn close_engine(&self) -> EngineResult<()> {
-        // A sleep in progress ends first (Python's `with self.sleep_lock:`, P2196).
-        self.suspend.wait_settled().await;
-        if self.suspend.state() == SuspendState::Asleep {
-            self.suspend.reset_for_spawn();
-            if self.resume_before_quit().is_some() {
-                self.end_asleep().await?;
-            }
-        }
-        self.stop_engine().await
-    }
-
-    /// The `close` resume of a sleeping engine: `None` once its GPU state is back.
-    fn resume_before_quit(&self) -> Option<String> {
-        let pid = match self.state() {
-            RunState::Running { pid, .. } => pid,
-            RunState::Down | RunState::Starting { .. } | RunState::Exited { .. } => return None,
-        };
-        self.suspend.driver.resume(pid)
-    }
-
-    /// The close of a failed wake (fix run fc S6/M8), Python's P825-827:
-    /// `asleep = False` FIRST (the retry must find "nothing to wake", never an
-    /// engine believed asleep), then the silent note (P826 - stored before the
-    /// kill, the R6 shape of `_mark_silent` + `_kill_silent`), then the bare
-    /// KILL of the engine whose GPU state cannot come back (it could never
-    /// answer QUIT, P2196-2205) - and `EngineDied` carrying the why.
-    async fn wake_over(&self, why: String) -> EngineError {
-        self.suspend.reset_for_spawn();
-        self.silent.send(Some(why.clone())).ok();
-        let _ = self.end_asleep().await;
-        EngineError::Died { note: why }
-    }
-
-    /// Ends a frozen engine where it sleeps with the BARE KILL: no QUIT (it could
-    /// never read it), no TERM (it could never run one, and a TERM left pending
-    /// would kill whatever it wakes into) - Python's `proc.kill()`, `proc.wait(20)`
-    /// of `discard` (P691-702) and `_kill_silent` (P2177-2179).
+    /// The close of a failed wake (fix run fc S6/M8), Python's P825-827: the
+    /// silent note FIRST (P826 - stored before the kill, the R6 shape of
+    /// `_mark_silent` + `_kill_silent`), then the bare KILL of the engine whose
+    /// GPU state cannot come back (it could never answer QUIT, P2196-2205) - and
+    /// `EngineDied` carrying the why.
     ///
-    /// The call order makes the follow-up close safe for the reaped pid: this
-    /// answers only AFTER the owner thread published `Exited` (`stop_owned`
-    /// sends the state before it answers the oneshot, `owner.rs`), so the
-    /// close ladder that [`Backend::evict`] and [`Backend::unload`] run next
-    /// (through `stop_engine`) sees `Exited` and returns `Ok(())` at once
-    /// without ever sending the close command: no QUIT/TERM ladder runs for
-    /// a pid this KILL reaped. A `Stuck` kill answers `Err` and the ladder is not
-    /// reached. The fire-and-forget silent kill (`owner_send::kill_silent`,
-    /// R6) has the same order: it publishes `Exited` on the owner thread too,
-    /// and any later `unload` is a `stop_engine` over that state.
-    async fn end_asleep(&self) -> EngineResult<()> {
-        let Some(tx) = self.commands() else {
-            return Ok(());
-        };
-        let kill_s = (*self.stop.borrow()).map_or_else(|| StopBounds::from_bounds().kill, |bounds| bounds.kill);
-        let outcome = owner_send::request_kill(&tx, kill_s).await;
-        owner_send::end_outcome_to_result(outcome, whole_secs(kill_s))
-    }
-
-    /// The close ladder both [`Backend::unload`] and [`Backend::evict`] end the
-    /// process with, once the sleep book has said its piece (R4). A child never
-    /// started or already ended is a success for both: nothing is left to release.
-    pub(super) async fn stop_engine(&self) -> EngineResult<()> {
-        match self.state() {
-            RunState::Running { .. } | RunState::Starting { .. } => {}
-            RunState::Down => return Ok(()),
-            // The process was there and is gone: Python's close skips the ladder
-            // but still reaches the figures' reset in its `finally` (P2224, P2240).
-            RunState::Exited { .. } => {
-                self.conv_figures.send_modify(ConvFigures::clear);
-                return Ok(());
-            }
-        }
-        let Some(tx) = self.commands() else {
-            // The claim has not reached a spawn yet: nothing to stop (Python's
-            // `close` with `proc is None` returns without the reset, P2194-2195).
-            return Ok(());
-        };
-        let stop_bounds = (*self.stop.borrow()).unwrap_or_else(StopBounds::from_bounds);
-        let ladder = stop_bounds.quit.unwrap_or(Duration::ZERO) + stop_bounds.term + stop_bounds.kill;
-        let outcome = match owner_send::request_stop(&tx, stop_bounds).await {
-            None => {
-                // The owner thread is gone (it stops its child on its way
-                // out) or never answered: (F) an outcome that stayed
-                // unknown is a timeout, never a silent Ok.
-                if matches!(self.state(), RunState::Running { .. } | RunState::Starting { .. }) {
-                    Err(EngineError::TimedOut {
-                        op: "unload",
-                        after_s: whole_secs(ladder),
-                    })
-                } else {
-                    Ok(())
-                }
-            }
-            outcome => owner_send::end_outcome_to_result(outcome, whole_secs(ladder)),
-        };
-        // P2240 (R5a, the fix run fc L13): the close ends with `conversation = {}`
-        // and `conversation_totals = None` - but only when the process ended:
-        // Python's `finally` clears under `if self.proc is not None and
-        // self.proc.poll() is not None` (P2224), so a `Stuck` or a timed-out
-        // ladder that left the engine running keeps its figures for the retry.
-        // `send_modify` answers in place, so nothing is held across an await.
-        if outcome.is_ok() {
-            self.conv_figures.send_modify(ConvFigures::clear);
-        }
-        outcome
+    /// The fix run fe2 c NEW-1: the book stays `Waking` while that kill runs -
+    /// P812 holds `sleep_lock` across the whole branch, and Python's `asleep =
+    /// False` (P825) is only ever seen by code the lock keeps out. So no request
+    /// reaches the frozen process, `Ok` lands the fresh book of a gone process,
+    /// and a kill that could not reap it goes back to `Asleep` - a retry then
+    /// reaches the bare kill again, never a QUIT ladder over a frozen engine.
+    async fn wake_over(&self, why: String, guard: &mut ClaimGuard<'_>) -> EngineError {
+        self.silent.send(Some(why.clone())).ok();
+        let ended = self.end_asleep().await;
+        guard.finish(if ended.is_ok() {
+            SuspendState::Awake
+        } else {
+            SuspendState::Asleep
+        });
+        EngineError::Died { note: why }
     }
 
     /// One `VRAM`/`SLEEP`/`WAKE` through the session task (P833-865).
