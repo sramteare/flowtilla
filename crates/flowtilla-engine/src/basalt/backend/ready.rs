@@ -47,21 +47,32 @@ pub(crate) struct ReadyOk {
     /// The control channel with the handshake's head read off; everything
     /// after READY is what R3 reads.
     pub control: UnboundedReceiver<RoutedLine>,
+    /// Every line read before READY that `log_unparsed` would log (the
+    /// `_ready_pump` half of P502-503, tested on every line, the routed
+    /// ones included). The handshake thread holds no log path, so the
+    /// start appends them - before anything else, on EVERY outcome.
+    pub unparsed: Vec<String>,
 }
 
-/// Why the handshake did not see READY.
+/// Why the handshake did not see READY. `unparsed` is every line it read
+/// that `log_unparsed` would log (P502-503): the handshake thread holds no
+/// log path, so the lines ride out here and the start appends them - on
+/// every outcome, READY included (see [`ReadyOk::unparsed`]).
 pub(crate) enum HandshakeFail {
     /// `READY` never came within `ready_s` (process.py:406-407: the kill
     /// branch; here the caller runs the stop ladder).
-    TimedOut,
+    TimedOut { unparsed: Vec<String> },
     /// Output closed before READY: `reason` is the trailing `ERR` line's
     /// text, `None` when the last line was no `ERR` (process.py:425-429).
-    Died { reason: Option<String> },
+    Died {
+        reason: Option<String>,
+        unparsed: Vec<String>,
+    },
     /// `READY` without a parsable context: Python's `int(f[1])`
     /// (process.py:383) raises; Rust refuses the start instead.
-    NoContext,
+    NoContext { unparsed: Vec<String> },
     /// The READY pump died between its READY line and the pipe hand-back.
-    NoPipe,
+    NoPipe { unparsed: Vec<String> },
 }
 
 /// `_ready_pump` (process.py:496-511): feed the lines up to READY to the
@@ -140,6 +151,11 @@ pub(crate) async fn handshake(
     // like the Python daemon thread (`_ready_pump`, process.py:495).
     std::thread::spawn(move || ready_pump(BufReader::new(stdout), pump_control, &pipe_back_tx, &eof_tx));
     let mut info = BTreeMap::new();
+    // The lines `log_unparsed` would write to the engine log (the
+    // `_ready_pump` half of P502-503: every line before READY is tested, the
+    // routed ones included). The handshake holds no log path, so it keeps
+    // them and the failed start appends them (see `HandshakeFail::unparsed`).
+    let mut unparsed: Vec<String> = Vec::new();
     let deadline = tokio::time::Instant::now() + ready_s;
     let (context, can_stop) = loop {
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -150,8 +166,11 @@ pub(crate) async fn handshake(
         tokio::select! {
             biased;
             line = control_rx.recv() => match line {
-                None => return Err(HandshakeFail::Died { reason: None }),
+                None => return Err(HandshakeFail::Died { reason: None, unparsed }),
                 Some(line) => {
+                    if reader::logged_unparsed(&line.text) {
+                        unparsed.push(line.text.clone());
+                    }
                     match line.dest {
                         // `auto flags:` is skipped here (process.py:377 relay).
                         Dest::Drop => {}
@@ -184,15 +203,15 @@ pub(crate) async fn handshake(
                     }
                 }
             },
-            reason = eof_rx.recv() => return Err(HandshakeFail::Died { reason: reason.flatten() }),
-            () = tokio::time::sleep(left) => return Err(HandshakeFail::TimedOut),
+            reason = eof_rx.recv() => return Err(HandshakeFail::Died { reason: reason.flatten(), unparsed }),
+            () = tokio::time::sleep(left) => return Err(HandshakeFail::TimedOut { unparsed }),
         }
     };
     let Some(max_context) = context else {
-        return Err(HandshakeFail::NoContext);
+        return Err(HandshakeFail::NoContext { unparsed });
     };
     let Ok(Some(pipe)) = tokio::time::timeout(PIPE_BACK, pipe_back_rx.recv()).await else {
-        return Err(HandshakeFail::NoPipe);
+        return Err(HandshakeFail::NoPipe { unparsed });
     };
     Ok(ReadyOk {
         max_context,
@@ -200,6 +219,7 @@ pub(crate) async fn handshake(
         info,
         pipe,
         control: control_rx,
+        unparsed,
     })
 }
 
@@ -209,6 +229,9 @@ pub(crate) async fn handshake(
 /// when the output ends (the `finally` at P574-583 - here: the senders'
 /// drop).
 pub(crate) fn pump(mut pipe: BufReader<ChildStdout>, sinks: Sinks, batch_slots: usize, owner_ctl: &Sender<Command>) {
+    // What Python's `line` variable and its finally carry (P518, P575-578):
+    // the last line read, kept as the trailing `ERR`'s text.
+    let mut state = ReaderState::default();
     let mut raw: Vec<u8> = Vec::new();
     loop {
         raw.clear();
@@ -225,6 +248,18 @@ pub(crate) fn pump(mut pipe: BufReader<ChildStdout>, sinks: Sinks, batch_slots: 
             break;
         }
         let line = String::from_utf8_lossy(&raw);
+        state.note_line(&line);
+        // `log_unparsed` (P520-521, the write half of P141-151): a line the
+        // router parses as nothing of the protocol is the engine talking to
+        // its log, and it goes there as it came. The pump thread holds no
+        // log path, so the owner thread - the log's other writer - appends
+        // it; the line keeps its own routing after this, exactly like the
+        // Python's `continue`-less fall-through.
+        if reader::logged_unparsed(&line) {
+            let _ = owner_ctl.send(Command::LogUnparsed {
+                line: wire::unframe(&line).to_string(),
+            });
+        }
         let text = wire::unframe(&line).to_string();
         let routed = reader::route(&line, batch_slots);
         let fatal = matches!(routed.dest, Dest::Fatal);
@@ -240,9 +275,14 @@ pub(crate) fn pump(mut pipe: BufReader<ChildStdout>, sinks: Sinks, batch_slots: 
             break;
         }
     }
-    // The `finally` half: dropping every sender is Python's `q.put(None)`
-    // for the control, prompt, trace and every slot queue (P579-583) - the
-    // EOF every receiver reads as `recv()` answering `None`. The trailing
-    // `ERR`'s last_err has no consumer before R3.
+    // The `finally` half (P575-583): a trailing `ERR` is why the engine
+    // exited, the way Python keeps it in `self.last_err` (P577-578), and it
+    // goes to the owner thread so the death note can say "after it
+    // reported: ..." (P657-658). Then dropping every sender is Python's
+    // `q.put(None)` for the control, prompt, trace and every slot queue
+    // (P579-583) - the EOF every receiver reads as `recv()` answering `None`.
+    if let Some(err) = state.on_eof() {
+        let _ = owner_ctl.send(Command::LastErr { text: err });
+    }
     drop(sinks);
 }

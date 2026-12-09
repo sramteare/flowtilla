@@ -25,7 +25,7 @@ use super::life::BasaltBackend;
 use super::lines::{self, split_lines};
 use super::owner::{self, Command, Owner};
 use super::owner_send::{self as send, StopOnDrop};
-use super::ready::{self, HandshakeFail};
+use super::ready;
 use super::state::{whole_secs, Bounds, Launch, RunState};
 
 /// What [`BasaltBackend::fork`] hands back once the child exists: the
@@ -163,25 +163,25 @@ impl BasaltBackend {
         let mut guard = forked.guard;
         let (control_tx, control_rx) = tokio::sync::mpsc::unbounded_channel();
         match ready::handshake(forked.stdout, &control_tx, control_rx, bounds.ready_s, &self.video).await {
-            Ok(ok) if ok.max_context > 0 => self.after_ready(ok, &mut guard, control_tx, pids, generation).await,
-            Ok(_no_context) => {
+            Ok(ok) if ok.max_context > 0 => {
+                // Python's `_ready_pump` logged every unparsed line as it read
+                // it, the good start included (P502-503): the handshake's
+                // collected lines go to the log before anything else, so they
+                // stand there when `start` returns.
+                owner::startfail::flush_unparsed(&self.log_path(), &ok.unparsed);
+                self.after_ready(ok, &mut guard, control_tx, pids, generation).await
+            }
+            Ok(no_context) => {
                 // The engine answered `READY` with no usable context: Python's
                 // `max_context <= 0` is a failed start (basalt @ 0db0a4faa,
-                // serve/engine/process.py P409) - end the child it just forked
-                // and refuse the start.
+                // serve/engine/process.py P409) - the unparsed lines first,
+                // then end the child it just forked and refuse the start.
+                owner::startfail::flush_unparsed(&self.log_path(), &no_context.unparsed);
+                drop(no_context);
                 Err(self.zero_ready_failure(&mut guard, bounds).await)
             }
             Err(fail) => Err(self.start_failure(fail, &mut guard, bounds).await),
         }
-    }
-
-    /// A `READY` with no usable context is Python's failed start (P409-435): the
-    /// child that reported it is ended on the stop ladder, and the start fails
-    /// with the words `start_failure` gives a context-less `READY`.
-    async fn zero_ready_failure(&self, guard: &mut StopOnDrop, bounds: Bounds) -> EngineError {
-        guard.armed = false;
-        let _ = send::request_stop(&guard.tx, bounds.stop()).await;
-        EngineError::Start("the engine reported READY with no usable context".to_string())
     }
 
     /// The fork half of [`BasaltBackend::start_engine`]: the
@@ -290,40 +290,6 @@ impl BasaltBackend {
             stdout,
             guard,
         })
-    }
-
-    /// The handshake failure mapped onto the start's verdict, the child's
-    /// end taken along the way (Python's P406-431).
-    async fn start_failure(&self, fail: HandshakeFail, guard: &mut StopOnDrop, bounds: Bounds) -> EngineError {
-        match fail {
-            HandshakeFail::TimedOut => {
-                // Python's kill branch (P406-412): end it so the turn is
-                // not held; the ladder's own answer does not change the
-                // start's verdict.
-                guard.armed = false;
-                let _ = send::request_stop(&guard.tx, bounds.stop()).await;
-                EngineError::TimedOut {
-                    op: "start",
-                    after_s: whole_secs(bounds.ready_s),
-                }
-            }
-            HandshakeFail::Died { reason } => {
-                // Python's failure branch (P425-431): the engine's own
-                // reason, else "exited before it was ready". If the child
-                // is gone the owner published it; the guard otherwise owes
-                // a child that closed its stdout but still runs.
-                if matches!(self.state(), RunState::Exited { .. }) {
-                    guard.armed = false;
-                }
-                EngineError::Start(reason.unwrap_or_else(|| "the engine exited before it was ready".to_string()))
-            }
-            HandshakeFail::NoContext => {
-                EngineError::Start("the engine reported READY with no usable context".to_string())
-            }
-            HandshakeFail::NoPipe => {
-                EngineError::Start("the READY reader ended before it handed the engine's output back".to_string())
-            }
-        }
     }
 
     /// Everything the Python does after READY and before serving
