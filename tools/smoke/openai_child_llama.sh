@@ -37,14 +37,20 @@
 #     --llama-server <llama.cpp build>/bin/llama-server \
 #     --model <a .gguf> [--alias NAME] [--work DIR]
 #
-# The job's own CUDA_VISIBLE_DEVICES does not place the engine: flowtilla's
-# supervisor sets the child's CUDA_VISIBLE_DEVICES from the card the router
-# booked for the model, and that is the entry's "gpu" - card 0 without it,
+# Nothing but the profile places the engine: the openai_child adapter hands the
+# spawner an EMPTY `cuda_order` on purpose, so the supervisor sets the child no
+# CUDA_VISIBLE_DEVICES of its own and the child sees every live card unless the
+# profile's `env` names them (crates/flowtilla-engine/src/openai_child/
+# backend.rs:446-451). So the profile env carries
+# `[["CUDA_DEVICE_ORDER","PCI_BUS_ID"],["CUDA_VISIBLE_DEVICES","{cards}"]]` and
+# the model entry books the reserved card as its "gpu" - card 0 without it,
 # which may well be the live router's card (`first_card`,
-# crates/flowtilla-server/src/main.rs:519-529). So the model entry is written
-# with the reserved card and `--gpu` is required. A `--gpu` that is missing, is
-# no card number, or names a card nvidia-smi does not list is an argument error:
-# exit 2 with the reason, before any step and before the work dir is made.
+# crates/flowtilla-server/src/main.rs:519-529); `--gpu` is required. A
+# CUDA_VISIBLE_DEVICES already in this script's environment must be empty or
+# exactly `--gpu`: another card says the job reserved a card other than the one
+# being booked. A `--gpu` that is missing, is no card number, or names a card
+# nvidia-smi does not list is an argument error: exit 2 with the reason, before
+# any step and before the work dir is made.
 #
 # The three paths are required and no default names a machine path; the script
 # builds nothing and takes the binaries as they come. It needs python3, curl
@@ -82,8 +88,9 @@ job's card to the script too - the same card on both sides:
 
 CARD is the physical card index as nvidia-smi numbers it, the one gpujob.sh
 reserved; it must be a card nvidia-smi lists. The model entry is written with
-it, because flowtilla's supervisor pins the child to the card the router booked
-from the entry's "gpu" and not to the job's CUDA_VISIBLE_DEVICES.
+it, and the profile's env renders it into the child's CUDA_VISIBLE_DEVICES -
+the openai_child adapter sets no cards itself. A CUDA_VISIBLE_DEVICES already
+set in this script's environment must be empty or exactly CARD.
 
 Needs python3, curl and nvidia-smi on PATH. Builds nothing. flowtilla listens
 on a free loopback port chosen at run time; 8000 and 8013 are never used.
@@ -132,7 +139,7 @@ fi
 # the one the queue job reserved and one flowtilla can place a model on. The
 # index space is the nvidia-smi one: the router books the entry's "gpu" as
 # given (`first_card`, crates/flowtilla-server/src/main.rs:519-529) and the
-# supervisor hands it to the child as CUDA_VISIBLE_DEVICES.
+# profile's env renders it into the child's CUDA_VISIBLE_DEVICES.
 if [[ ! $GPU =~ ^[0-9]+$ ]]; then
   printf -- '--gpu %s: expected a card index as nvidia-smi numbers it, like 0 or 1\n\n' "$GPU" >&2
   usage >&2
@@ -149,6 +156,20 @@ gpu_rows=$(nvidia-smi --query-gpu=index --format=csv,noheader 2>&1) || {
 if ! printf '%s\n' "$gpu_rows" | tr -d ' \t\r' | sed '/^$/d' | grep -qx -- "$GPU"; then
   printf -- '--gpu %s: nvidia-smi lists no such card (it lists: %s)\n' \
     "$GPU" "$(printf '%s\n' "$gpu_rows" | tr -d ' \t\r' | sed '/^$/d' | tr '\n' ',' | sed 's/,$//')" >&2
+  exit 2
+fi
+
+# The child's card comes from the profile's `{cards}`, i.e. from the entry's
+# "gpu": the adapter hands the spawner an empty cuda_order, so the supervisor
+# adds no CUDA_VISIBLE_DEVICES of its own (crates/flowtilla-engine/src/
+# openai_child/backend.rs:446-451) and the inherited device list is the only
+# other word on the card. A CUDA_VISIBLE_DEVICES naming another card means the
+# job reserved a card other than the one being booked, so the run would smoke
+# the wrong card: refused as an argument error.
+if [[ -n ${CUDA_VISIBLE_DEVICES-} && $CUDA_VISIBLE_DEVICES != "$GPU" ]]; then
+  printf -- '--gpu %s: the environment sets CUDA_VISIBLE_DEVICES=%s; the job and the script must name the same card\n\n' \
+    "$GPU" "$CUDA_VISIBLE_DEVICES" >&2
+  usage >&2
   exit 2
 fi
 
@@ -192,6 +213,9 @@ VRAM_BEFORE="$WORK/vram-before.rows"
 VRAM_LOADED="$WORK/vram-loaded.rows"
 VRAM_AFTER="$WORK/vram-after.rows"
 VRAM_READY=0
+# Set when the before-load snapshot is the step that failed: the boot is then
+# skipped, because there is nothing to compare the load's readings against.
+NO_VRAM_BASELINE=0
 
 record() {
   STEPS+=("$1")
@@ -213,21 +237,21 @@ fail() {
   FAILED=1
 }
 
-alive() { kill -0 "$1" 2>"$SINK"; }
+alive() { kill -0 "$1" 2>>"$SINK"; }
 
 # Alive and signallable, and not already dead-but-unreaped: our own flowtilla
 # child stays a zombie until this script waits for it, and a zombie is gone.
 running() {
   local state
   alive "$1" || return 1
-  state=$(sed -e 's/.*) //' -e 's/ .*//' "/proc/$1/stat" 2>"$SINK") || return 1
+  state=$(sed -e 's/.*) //' -e 's/ .*//' "/proc/$1/stat" 2>>"$SINK") || return 1
   [[ $state != Z ]]
 }
 
 children_of() {
   local pid=$1 file
   for file in /proc/"$pid"/task/*/children; do
-    { [[ -r $file ]] && cat "$file" 2>"$SINK" && printf ' '; } || true
+    { [[ -r $file ]] && cat "$file" 2>>"$SINK" && printf ' '; } || true
   done | tr ' ' '\n' | sed '/^$/d'
 }
 
@@ -247,12 +271,15 @@ record_children() {
 
 cleanup() {
   local pid waited=0 left=() still=()
-  for pid in "$FLOWTILLA_PID" "${CHILD_PIDS[@]:-}"; do
+  # First the children of the moment: one spawned since the last poll of the
+  # step that was running is then on the list this trap has to clear.
+  record_children
+  for pid in "$FLOWTILLA_PID" ${CHILD_PIDS[@]+"${CHILD_PIDS[@]}"}; do
     { [[ -n $pid ]] && running "$pid" && left+=("$pid"); } || true
   done
   ((${#left[@]} > 0)) || return 0
   for pid in "${left[@]}"; do
-    kill -TERM "$pid" 2>"$SINK" || true
+    kill -TERM "$pid" 2>>"$SINK" || true
   done
   while ((waited < 10)); do
     sleep 1
@@ -264,7 +291,7 @@ cleanup() {
     ((${#still[@]} > 0)) || return 0
     if ((waited == 10)); then
       for pid in "${still[@]}"; do
-        kill -KILL "$pid" 2>"$SINK" || true
+        kill -KILL "$pid" 2>>"$SINK" || true
       done
     fi
   done
@@ -319,15 +346,19 @@ fi
 # `write_config` (crates/flowtilla-server/tests/boot_openai_child.rs:127-150)
 # and the profile of docs/design.md:390-405.
 #
-# `env` is empty on purpose. `{cards}` is a legal placeholder in an env word
-# (crates/flowtilla-config/src/profile.rs:19-39), but the launch supervisor
-# sets CUDA_VISIBLE_DEVICES itself from the cards the scheduler picked, and a
-# launch that names cards *and* carries the variable in the profile env is
-# refused rather than resolved by precedence
-# (crates/flowtilla-engine/src/process/spawn.rs:325-332). The card pinning is
-# the queue job's (gpujob.sh) and the supervisor's, not the profile's - and the
-# card the supervisor picks is the one the model entry books, so the entry
-# carries the `--gpu` card and the job's own device list is left alone.
+# `env` carries the card pinning, and only the profile can: the openai_child
+# adapter hands the spawner an EMPTY `cuda_order` on purpose, so the supervisor
+# sets the child no CUDA_VISIBLE_DEVICES and `llama-server -ngl 999` would split
+# its layers over every live card of the router
+# (crates/flowtilla-engine/src/openai_child/backend.rs:446-451). `{cards}` is a
+# legal placeholder in an env word (crates/flowtilla-config/src/profile.rs:19-39)
+# and renders the entry's "gpu" in NVML numbers (crates/flowtilla-engine/src/
+# openai_child/profile.rs:15-23), which is exactly the pair the built-in
+# `llama_server` profile carries
+# (crates/flowtilla-engine/profiles/llama_server.json:14). The refusal of a
+# launch that names cards *and* carries the variable in the profile env
+# (crates/flowtilla-engine/src/process/spawn.rs:325-332) does not apply: this
+# adapter names no cards, so nothing competes with the profile word.
 #
 # The entry's "gpu" is a model option (`MODEL_OPTIONS`,
 # crates/flowtilla-config/src/schema.rs:25-26) and takes "a number, a list of
@@ -356,7 +387,8 @@ config = {
         "argv": [os.environ["LLAMA_BIN"], "--model", "{model_path}",
                  "--port", "{port}", "--host", "127.0.0.1",
                  "--alias", "{alias}", "-ngl", "999"],
-        "env": [],
+        "env": [["CUDA_DEVICE_ORDER", "PCI_BUS_ID"],
+                ["CUDA_VISIBLE_DEVICES", "{cards}"]],
         "health": {"path": "/health", "loading_status": [503], "ready_status": 200},
         "stop": "signals",
         "caps": {"tools": False, "grammar": False, "logprobs": False,
@@ -397,6 +429,34 @@ http() {
   printf '%s\n' "${code:-000}"
 }
 
+# The request bodies, written by json.dumps so an --alias with a quote or a
+# backslash reaches the engine as the one model name it is - a hand-made string
+# would break there. python3 is a prereq, so no jq fallback is needed.
+#   request_body <user content> <max_tokens> [stream]
+request_body() {
+  python3 - "$ALIAS" "$1" "$2" "${3-}" <<'PY'
+import json
+import sys
+
+body = dict(model=sys.argv[1],
+            messages=[{"role": "user", "content": sys.argv[2]}],
+            max_tokens=int(sys.argv[3]))
+if sys.argv[4] == "stream":
+    body["stream"] = True
+print(json.dumps(body))
+PY
+}
+
+# The body of POST /v1/unload, the same rule for the alias.
+unload_body() {
+  python3 - "$ALIAS" <<'PY'
+import json
+import sys
+
+print(json.dumps({"model": sys.argv[1]}))
+PY
+}
+
 # How a step says what the server answered, so a FAIL line carries the body.
 body_of() {
   if [[ ! -f $1 ]]; then
@@ -411,7 +471,7 @@ log_tail() {
     printf 'no flowtilla.log'
     return 0
   }
-  tail -c 400 "$WORK/flowtilla.log" 2>"$SINK" | tr '\n' '|'
+  tail -c 400 "$WORK/flowtilla.log" 2>>"$SINK" | tr '\n' '|'
 }
 
 # Used MiB per card, one `<index> <mib>` line per card nvidia-smi lists -
@@ -454,7 +514,9 @@ PY
 
 # The load on the given card alone: any card other than the `--gpu` one whose
 # used memory rose by more than 1024 MiB between the two snapshots is a FAIL
-# with its readings - the engine must sit on the card the job reserved.
+# with its readings - the engine must sit on the card the job reserved. And the
+# `--gpu` card itself has to be among the cards that rose: with no rise on it
+# there is nothing that puts the engine on the reserved card.
 vram_one_card() {
   python3 - "$1" "$2" "$3" <<'PY'
 import sys
@@ -472,7 +534,13 @@ def read(path):
 
 before, loaded = read(sys.argv[1]), read(sys.argv[2])
 card = sys.argv[3]
-foreign = sorted(c for c in before if c != card and c in loaded and loaded[c] - before[c] > 1024)
+raised = [c for c in before if c in loaded and loaded[c] - before[c] > 1024]
+foreign = sorted(c for c in raised if c != card)
+if card not in raised:
+    print("card %s did not rise by more than 1024 MiB on the load (card %s %s -> %s MiB), "
+          "so the engine is not on the card the job reserved" %
+          (card, card, before.get(card, "gone"), loaded.get(card, "gone")))
+    raise SystemExit(1)
 if foreign:
     print("the engine must sit on card %s alone (the --gpu card the job reserved): " % card +
           "; ".join("card %s %d -> %d MiB rose on the load" % (c, before[c], loaded[c])
@@ -549,14 +617,25 @@ raise SystemExit(0 if row and row.get("value") == "loaded" else 1)
 PY
 }
 
+STARTED=0
 if ((FAILED == 0)); then
   if vram_snapshot "$WORK/vram-before.raw" "$VRAM_BEFORE"; then
     VRAM_READY=1
   else
+    NO_VRAM_BASELINE=1
     fail vram_before "nvidia-smi did not answer (see $SINK)"
   fi
+fi
 
-  "$FLOWTILLA" --config "$WORK/config.json" --host 127.0.0.1 --port "$PORT" \
+if ((FAILED == 0)); then
+  # flowtilla keeps its own RAM ledger at $XDG_CACHE_HOME/flowtilla/
+  # ram-needs.json and the child logs in the `logs` dir beside it
+  # (crates/flowtilla-server/src/startup/hooks.rs:94-124,
+  # crates/flowtilla-server/src/main.rs:203-209); an absolute XDG_CACHE_HOME is
+  # the form the lookup accepts, and $WORK is absolute from the argument
+  # parsing. Without it both would land in $HOME/.cache of the job.
+  XDG_CACHE_HOME="$WORK/cache" \
+    "$FLOWTILLA" --config "$WORK/config.json" --host 127.0.0.1 --port "$PORT" \
     >"$WORK/flowtilla.log" 2>&1 &
   FLOWTILLA_PID=$!
 
@@ -581,17 +660,24 @@ if ((FAILED == 0)); then
       VRAM_READY=0
       fail vram_loaded "nvidia-smi did not answer (see $SINK)"
     fi
-    pass start
+    if ((${#CHILD_PIDS[@]} == 0)); then
+      fail start "the model reads loaded but no child pid was ever recorded under pid $FLOWTILLA_PID: the unload and stop steps have nothing to look for"
+    else
+      pass start
+      STARTED=1
+    fi
   elif ! running "$FLOWTILLA_PID"; then
     fail start "flowtilla (pid $FLOWTILLA_PID) exited before the model loaded: $(log_tail)"
   else
     fail start "no loaded model within 600 s: health body [$(body_of "$WORK/health.body")] metrics body [$(body_of "$WORK/metrics.body")]"
   fi
 else
-  fail start "not reached"
+  if ((NO_VRAM_BASELINE == 1)); then
+    fail start "not reached: no VRAM baseline"
+  else
+    fail start "not reached"
+  fi
 fi
-
-STARTED=$((FAILED == 0))
 
 # --------------------------------------------------------------------------------
 # 2. chat: a non-streaming completion answers with content
@@ -599,7 +685,7 @@ STARTED=$((FAILED == 0))
 
 if ((STARTED == 1)); then
   code=$(http POST /v1/chat/completions "$WORK/chat.body" \
-    "{\"model\":\"$ALIAS\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with the single word ready.\"}],\"max_tokens\":16}" 180)
+    "$(request_body "Reply with the single word ready." 16)" 120)
   if [[ $code != 200 ]]; then
     fail chat "HTTP $code: $(body_of "$WORK/chat.body")"
   elif ! python3 - "$WORK/chat.body" <<'PY'
@@ -626,7 +712,7 @@ fi
 
 if ((STARTED == 1)); then
   code=$(http POST /v1/chat/completions "$WORK/stream.body" \
-    "{\"model\":\"$ALIAS\",\"messages\":[{\"role\":\"user\",\"content\":\"Count from one to five.\"}],\"max_tokens\":64,\"stream\":true}" 180)
+    "$(request_body "Count from one to five." 64 stream)" 120)
   if [[ $code != 200 ]]; then
     fail stream "HTTP $code: $(body_of "$WORK/stream.body")"
   elif ! python3 - "$WORK/stream.body" <<'PY'
@@ -652,22 +738,29 @@ fi
 
 if ((STARTED == 1)); then
   # The client hangs up on the first frame: curl's own bound cuts the transfer
-  # (exit 28), which is the cancellation the adapter has to survive.
+  # (exit 28), which is the cancellation the adapter has to survive. A stream
+  # that got through its whole answer inside the bound - curl exit not 28, or a
+  # `data: [DONE]` among the frames that were written - never met a hang-up, so
+  # it cannot test the cancellation; 8000 tokens is what keeps a real answer
+  # from fitting into the 5 s.
+  curl_code=0
   curl -sS -N --max-time 5 \
     -o "$WORK/cancel.body" -w '%{http_code}' \
     -X POST "http://127.0.0.1:$PORT/v1/chat/completions" \
     -H 'Content-Type: application/json' \
-    -d "{\"model\":\"$ALIAS\",\"messages\":[{\"role\":\"user\",\"content\":\"Write a very long story.\"}],\"max_tokens\":4000,\"stream\":true}" \
-    >"$WORK/cancel.code" 2>>"$SINK" || true
-  if ! grep -q '^data:' "$WORK/cancel.body" 2>"$SINK"; then
-    fail cancel "the cut stream never produced a data: frame (HTTP $(cat "$WORK/cancel.code" 2>"$SINK" || true)): $(body_of "$WORK/cancel.body")"
+    -d "$(request_body "Write a very long story." 8000 stream)" \
+    >"$WORK/cancel.code" 2>>"$SINK" || curl_code=$?
+  if ((curl_code != 28)) || grep -q 'data: \[DONE\]' "$WORK/cancel.body" 2>>"$SINK"; then
+    fail cancel "the stream ended before the client hung up: cancellation not tested (curl exit $curl_code, HTTP $(cat "$WORK/cancel.code" 2>>"$SINK" || true)): $(body_of "$WORK/cancel.body")"
+  elif ! grep -q '^data:' "$WORK/cancel.body" 2>>"$SINK"; then
+    fail cancel "the cut stream never produced a data: frame (HTTP $(cat "$WORK/cancel.code" 2>>"$SINK" || true)): $(body_of "$WORK/cancel.body")"
   else
     # Within 10 s of the hang-up a new short chat has to answer 200.
     again=0
     deadline=$((SECONDS + 10))
     while ((SECONDS < deadline)); do
       code=$(http POST /v1/chat/completions "$WORK/after-cancel.body" \
-        "{\"model\":\"$ALIAS\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with the single word ok.\"}],\"max_tokens\":8}" \
+        "$(request_body "Reply with the single word ok." 8)" \
         "$((deadline - SECONDS > 1 ? deadline - SECONDS : 1))")
       [[ $code == 200 ]] && {
         again=1
@@ -696,8 +789,9 @@ fi
 # (crates/flowtilla-server/src/routes/status.rs:95-105).
 if ((STARTED == 1)); then
   record_children
-  children=("${CHILD_PIDS[@]:-}")
-  code=$(http POST /v1/unload "$WORK/unload.body" "{\"model\":\"$ALIAS\"}" 60)
+  # All recorded pids, not just the first: `${children-}` is element 0 alone.
+  children=(${CHILD_PIDS[@]+"${CHILD_PIDS[@]}"})
+  code=$(http POST /v1/unload "$WORK/unload.body" "$(unload_body)" 60)
   if [[ $code != 200 ]]; then
     fail unload "HTTP $code: $(body_of "$WORK/unload.body")"
   else
@@ -705,7 +799,7 @@ if ((STARTED == 1)); then
     deadline=$((SECONDS + 60))
     while ((SECONDS < deadline)); do
       still_running=0
-      for pid in ${children-}; do
+      for pid in ${children[@]+"${children[@]}"}; do
         { [[ -n $pid ]] && running "$pid" && still_running=1; } || true
       done
       [[ $(children_of "$FLOWTILLA_PID" | wc -l) -eq 0 ]] || still_running=1
@@ -757,9 +851,9 @@ fi
 # --------------------------------------------------------------------------------
 
 if ((STARTED == 1)); then
-  stop_children=("${CHILD_PIDS[@]:-}")
+  stop_children=(${CHILD_PIDS[@]+"${CHILD_PIDS[@]}"})
   if running "$FLOWTILLA_PID"; then
-    kill -TERM "$FLOWTILLA_PID" 2>"$SINK" || true
+    kill -TERM "$FLOWTILLA_PID" 2>>"$SINK" || true
   fi
   rc=0
   deadline=$((SECONDS + 30))
@@ -770,9 +864,9 @@ if ((STARTED == 1)); then
   if running "$FLOWTILLA_PID"; then
     fail stop "flowtilla (pid $FLOWTILLA_PID) still alive 30 s after SIGTERM: $(log_tail)"
   else
-    wait "$FLOWTILLA_PID" 2>"$SINK" || rc=$?
+    wait "$FLOWTILLA_PID" 2>>"$SINK" || rc=$?
     left_over=()
-    for pid in ${stop_children-}; do
+    for pid in ${stop_children[@]+"${stop_children[@]}"}; do
       { [[ -n $pid ]] && running "$pid" && left_over+=("$pid"); } || true
     done
     if ((rc != 0)); then
@@ -797,6 +891,7 @@ for index in "${!STEPS[@]}"; do
 done
 printf '\nlogs: %s\n' "$WORK"
 printf '  flowtilla     %s\n' "$WORK/flowtilla.log"
+printf '  child logs    %s\n' "$WORK/cache/flowtilla/logs"
 printf '  config        %s\n' "$WORK/config.json"
 printf '  responses     %s\n' "$WORK/chat.body, $WORK/stream.body, $WORK/cancel.body, $WORK/unload.body"
 printf '  vram rows     %s\n' "$WORK/vram-before.rows, $WORK/vram-loaded.rows, $WORK/vram-after.rows"
