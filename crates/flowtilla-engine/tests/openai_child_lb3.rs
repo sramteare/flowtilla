@@ -124,6 +124,7 @@ fn golden_req() -> GenRequest {
         reasoning: ReasoningSpec {
             effort: Some("low".to_string()),
             budget_tokens: Some(8),
+            raw: false,
         },
     }
 }

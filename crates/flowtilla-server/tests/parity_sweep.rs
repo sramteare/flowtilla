@@ -22,39 +22,59 @@ use std::time::Duration;
 use flowtilla_server::testing::{fake_backend, TestServer};
 use serde_json::{json, Value};
 
-/// Python: adapted: `tests/test_router.py::Routing::test_a_get_on_a_post_only_route_names_the_method`
-/// (adapted: the chat routes arrive with task 6b-2, so the probe runs on the
-/// POST-only routes that are mounted - every one of them answers the method
-/// mistake with 405 and `Allow: POST`, and an unknown path is still 404, not
-/// 405 (#1220's point). The Python's own `answers a POST` body is 6b-2's
-/// `POST_ONLY_PATHS` message.)
+/// Python: `serve/tests/test_router.py::Routing::test_a_get_on_a_post_only_route_names_the_method`
+/// 384-390, from `serve/handler.py` 48-53 `POST_ONLY_PATHS` and its `do_GET`
+/// tail 608-614: a GET on a `POST_ONLY_PATHS` route is the 405 with `Allow: POST`
+/// and the `answers a POST` body (608-610), and every other non-family path -
+/// an unknown path AND a control route with no `do_GET` of its own - is the bare
+/// 404 `{"error": {"message": "not found"}}` (612-614).
 #[tokio::test]
 async fn a_get_on_a_post_only_route_names_the_method() {
     let server = TestServer::start(&["A"], vec![fake_backend("A")])
         .await
         .expect("server");
+    // Every POST_ONLY_PATHS entry, copied from Python serve/handler.py 50-53 -
+    // mounted or not - answers the 405 with `Allow: POST` and the body
+    // "<path> answers a POST, not a GET" (serve/handler.py 608-610). The list is
+    // a literal here, not read from the code under test, so the test fails if the
+    // server's own POST_ONLY_PATHS drifts from Python's.
     for path in [
-        "/sleep",
-        "/wake",
-        "/load",
-        "/unload",
-        "/v1/load",
-        "/v1/unload",
-        "/models/load",
-        "/models/unload",
+        "/v1/chat/completions",
+        "/v1/completions",
+        "/v1/messages",
+        "/v1/messages/count_tokens",
+        "/v1/responses",
+        "/tokenize",
+        "/detokenize",
+        "/api/v1/generate",
+        "/api/extra/generate/stream",
+        "/api/extra/tokencount",
     ] {
-        let (status, _body, headers) = server.get_headers(path).await;
-        assert_eq!(status, 405, "{path}: a GET on a POST-only route is a method mistake");
+        let (status, body, headers) = server.get_headers(path).await;
+        assert_eq!(
+            status, 405,
+            "GET {path}: a GET on a POST-only route is a method mistake: {body}"
+        );
         assert_eq!(
             headers.get("allow").and_then(|value| value.to_str().ok()),
             Some("POST"),
-            "{path}: the answer names the method the route takes"
+            "{path}: the answer names the method the route takes: {headers:?}"
+        );
+        assert_eq!(
+            body["error"]["message"],
+            format!("{path} answers a POST, not a GET"),
+            "{path}: the 405 carries the `answers a POST` body: {body}"
         );
     }
     let (status, body) = server.get_json("/v1/not-a-route").await;
     assert_eq!(status, 404, "{body}");
     let (status, body) = server.get_json("/not-a-route").await;
     assert_eq!(status, 404, "{body}");
+    // A control route has no GET in Python's `do_GET`, so it is not in
+    // `POST_ONLY_PATHS` and the tail answers the bare 404, not a method mistake.
+    let (status, body) = server.get_json("/sleep").await;
+    assert_eq!(status, 404, "GET /sleep: {body}");
+    assert_eq!(body, json!({"error": {"message": "not found"}}), "{body}");
 }
 
 /// Python: adapted: `tests/test_router.py::Routing::test_models_lists_every_one_loaded_or_not`

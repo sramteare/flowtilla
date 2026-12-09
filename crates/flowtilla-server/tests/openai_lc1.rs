@@ -285,7 +285,15 @@ impl Normalizer {
                 let mut out = serde_json::Map::new();
                 for (key, val) in map {
                     if self.mask_keys.iter().any(|masked| masked == key) {
-                        out.insert(key.clone(), Value::String("<masked>".to_string()));
+                        let kind = match val {
+                            Value::Null => "null",
+                            Value::Bool(_) => "bool",
+                            Value::Number(_) => "number",
+                            Value::String(_) => "string",
+                            Value::Array(_) => "array",
+                            Value::Object(_) => "object",
+                        };
+                        out.insert(key.clone(), Value::String(format!("<masked:{kind}>")));
                     } else {
                         out.insert(key.clone(), self.normalize(val));
                     }

@@ -33,6 +33,8 @@ mod chat;
 mod control;
 mod gates;
 mod status;
+mod turn;
+mod util;
 
 /// How the `/slots` read gets one replica's per-slot engine rows (rule R5.4:
 /// the (resident, replica, cards, mode) snapshot comes from the owner, the
@@ -111,11 +113,22 @@ pub struct ServerConfig {
     /// request's grammar is then the 400 "start the server with
     /// --gbnf-grammar on" (`serve/handler.py:1261-1262`).
     pub gbnf_grammar: bool,
+    /// Each model's tokenizer and chat template
+    /// ([`crate::model_text::ModelText`]): what `/tokenize`, `/detokenize` and
+    /// `/apply-template` read. Empty by default - LC5 fills it from
+    /// flowtilla-models; a model with none answers those routes 503.
+    pub model_text: std::collections::BTreeMap<ModelId, Arc<dyn crate::model_text::ModelText>>,
+    /// Each model's engine facts ([`crate::facts::Facts`]): what `/props` and
+    /// `/v1/status` add beyond the core's books. `None` for a model is "no
+    /// facts" and both routes answer as without them; the default answers `None`
+    /// for every model - LC5 fills it, as it fills `slot_rows`.
+    pub engine_facts: crate::facts::EngineFacts,
 }
 
 impl Default for ServerConfig {
     fn default() -> Self {
         let empty_rows: SlotRows = Arc::new(|_replica| Vec::new());
+        let no_facts: crate::facts::EngineFacts = Arc::new(|_model| None);
         Self {
             models: Vec::new(),
             api_key: String::new(),
@@ -133,6 +146,8 @@ impl Default for ServerConfig {
             created: 0,
             slot_rows: empty_rows,
             gbnf_grammar: false,
+            model_text: std::collections::BTreeMap::new(),
+            engine_facts: no_facts,
         }
     }
 }
@@ -151,9 +166,11 @@ pub(crate) struct Shared {
 }
 
 /// The app: every route task 6b-1 owns (`docs/plan.md` §6). A GET on a POST
-/// route answers axum's 405 until task 6b-2's chat routes add the Python's
-/// `POST_ONLY_PATHS` body; unknown paths answer 404 `{"error": {"message":
-/// "not found"}}` like the Python's default.
+/// route is answered by [`fallback`], which gives the Python's `POST_ONLY_PATHS`
+/// 405 with `Allow: POST` - both the unmounted paths (through `.fallback`) and
+/// the mounted `.route(p, post(h))` ones (through `.method_not_allowed_fallback`);
+/// unknown paths answer 404 `{"error": {"message": "not found"}}` like the
+/// Python's default.
 pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
     let startup = handle.startup();
     let shared = Shared {
@@ -180,7 +197,12 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
         .route("/models/load", post(control::v1_load))
         .route("/models/unload", post(control::v1_unload))
         .route("/v1/chat/completions", post(chat::chat_completions))
+        .route("/v1/completions", post(util::completions))
+        .route("/tokenize", post(util::tokenize))
+        .route("/detokenize", post(util::detokenize))
+        .route("/apply-template", post(util::apply_template))
         .fallback(fallback)
+        .method_not_allowed_fallback(fallback)
         .layer(axum::middleware::from_fn_with_state(shared.clone(), gates::edge))
         .with_state(shared)
 }
@@ -201,10 +223,11 @@ const POST_ONLY_PATHS: [&str; 10] = [
     "/api/extra/tokencount",
 ];
 
-/// Python: `serve/handler.py` 610-618 (the `do_GET` tail) and 838-843 (the
-/// `do_POST` 404s): a GET on a `POST_ONLY_PATHS` route answers 405 with
-/// `Allow: POST`, an unknown `/v1/` POST the `OpenAI` 404, and anything else the
-/// bare `{"error": {"message": "not found"}}`.
+/// Python: `serve/handler.py` 610-618 (the `do_GET` tail) and 619-665, 795-812,
+/// 838-850 (the `do_POST` tail): a GET on a `POST_ONLY_PATHS` route answers 405
+/// with `Allow: POST`, a GET on an unimplemented family path answers the 501
+/// (`routes::util`), an unknown `/v1/` POST the `OpenAI` 404 and anything else
+/// the bare `{"error": {"message": "not found"}}`.
 ///
 /// A POST is gated before it is answered, as `do_POST` gates it (621-626):
 /// `_authorized` first, then the `/v1` and tokenizer page check. Without that
@@ -213,22 +236,19 @@ const POST_ONLY_PATHS: [&str; 10] = [
 /// 404 instead of the 401 - the key was never asked for on a path that does not
 /// exist. The own-page check does not run here: `do_POST` reads
 /// `OWN_PAGE_ROUTES.get(path)` (628) and an unmounted path is in no such route,
-/// so Python skips it too. A GET is not gated, as `do_GET` does not gate one
-/// (610-618 checks the key only for an unimplemented family).
+/// so Python skips it too. After the gates the POST is `routes::util`'s: the
+/// body (the 400 "send a JSON object"), the model resolution and only then the
+/// family 501 / `unknown_url` 404 / not-found answers (`do_POST` 795-850). A
+/// GET is gated only for the key on a family path, as `do_GET` gates it (613).
 async fn fallback(State(shared): State<Shared>, req: Request) -> Response {
-    let path = req.uri().path();
+    let path = req.uri().path().to_string();
     if req.method() == Method::POST {
-        if let Err(deny) = gates::api_gates(&shared, path, req.headers()) {
+        if let Err(deny) = gates::api_gates(&shared, &path, req.headers()) {
             return deny;
         }
+        return util::post_unmounted(&shared, req).await;
     }
-    if req.method() == Method::POST && path.starts_with("/v1/") {
-        return body::json_response(
-            StatusCode::NOT_FOUND,
-            &body::err_body("invalid_request_error", &format!("Invalid URL (POST {path})")),
-        );
-    }
-    if req.method() == Method::GET && POST_ONLY_PATHS.contains(&path) {
+    if req.method() == Method::GET && POST_ONLY_PATHS.contains(&path.as_str()) {
         let mut response = body::json_response(
             StatusCode::METHOD_NOT_ALLOWED,
             &body::err_body("invalid_request_error", &format!("{path} answers a POST, not a GET")),
@@ -237,6 +257,11 @@ async fn fallback(State(shared): State<Shared>, req: Request) -> Response {
             response.headers_mut().insert(header::ALLOW, value);
         }
         return response;
+    }
+    if req.method() == Method::GET {
+        if let Some(answer) = util::get_family(&shared, &path, req.headers()) {
+            return answer;
+        }
     }
     body::json_response(StatusCode::NOT_FOUND, &body::msg_body("not found"))
 }
