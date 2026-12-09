@@ -125,6 +125,11 @@ fn record(args: &RecordArgs) -> i32 {
     let golden = args.golden_dir.join(&args.target);
     let staging = args.golden_dir.join(format!("{}.new", args.target));
     let old = args.golden_dir.join(format!("{}.old", args.target));
+    if let Err(e) = restore_interrupted_swap(&golden, &old) {
+        eprintln!("error: {e}");
+        runner::halt_if_signal_received();
+        return 2;
+    }
     for stale in [&staging, &old] {
         if let Err(e) = remove_tree(stale) {
             eprintln!("error: {e}");
@@ -167,6 +172,27 @@ fn record(args: &RecordArgs) -> i32 {
             2
         }
     }
+}
+
+/// Undo a golden swap killed between its two renames: `swap_golden` moves the
+/// previous goldens to `old` and then `staging` into `golden`, so a SIGKILL in
+/// that window leaves `golden` missing and the previous goldens parked in
+/// `old`. Re-park them back under `golden` before the stale cleanup of the
+/// next `record` would delete `old` for good. When `golden` exists, `old` is
+/// simply stale (the swap finished, or this restore already ran) and the
+/// cleanup removes it as usual. Returns whether a restore happened.
+fn restore_interrupted_swap(golden: &Path, old: &Path) -> Result<bool, String> {
+    if golden.exists() || !old.exists() {
+        return Ok(false);
+    }
+    std::fs::rename(old, golden)
+        .map_err(|e| format!("cannot restore {} from {}: {e}", golden.display(), old.display()))?;
+    println!(
+        "record: restored the goldens of an interrupted swap from {} to {}",
+        old.display(),
+        golden.display()
+    );
+    Ok(true)
 }
 
 /// The swap decision of `record`: the staged set goes in only when every

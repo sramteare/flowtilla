@@ -703,6 +703,65 @@ fn a_failing_record_leaves_the_previous_goldens_untouched() {
 }
 
 #[test]
+fn record_restores_goldens_parked_by_an_interrupted_swap() {
+    let (root, _scenarios, shared) = setup(
+        "record-swap-recovery",
+        &[(
+            "001-x.json",
+            r#"{"name": "001-x", "steps": [{"method": "GET", "path": "/v1/models"}]}"#,
+        )],
+        &json!({"crasher": {"cmd": ["sh", "-c", "exit 3"], "cwd": ".", "env": {}}}),
+    );
+    let shared: Vec<&str> = shared.iter().map(String::as_str).collect();
+    let golden = root.join("golden");
+    // The state a swap killed between its two renames leaves behind: no
+    // `<target>`, the previous goldens parked in `<target>.old`, and the
+    // interrupted run's staging still in `<target>.new`.
+    let parked = golden.join("crasher.old");
+    std::fs::create_dir_all(&parked).unwrap();
+    std::fs::write(parked.join("001-x.json"), b"parked golden bytes\n").unwrap();
+    std::fs::write(parked.join("001-x.raw.json"), b"parked raw bytes\n").unwrap();
+    let parked_before = tree_bytes(&parked);
+    let stale_new = golden.join("crasher.new");
+    std::fs::create_dir_all(&stale_new).unwrap();
+    std::fs::write(stale_new.join("001-x.json"), b"stale staging\n").unwrap();
+    assert!(!golden.join("crasher").exists());
+
+    // A record that fails outright (the target never starts), so no swap
+    // happens - but the goldens parked by the interrupted swap must not be
+    // deleted as stale on the way in.
+    let crasher_cmd = record_args("crasher", &golden, "basalt-test @ 0db0a4fa");
+    let mut record_line = as_args(&crasher_cmd);
+    record_line.extend(shared.iter().copied());
+    let record = run_harness_served(&record_line, &root, "record-swap-recovery", false, Variant::A, &[]);
+    assert_eq!(record.status.code(), Some(1), "{}", record.stdout);
+    assert!(
+        record.stdout.contains("at least one scenario failed"),
+        "{}",
+        record.stdout
+    );
+    assert!(
+        golden.join("crasher").is_dir(),
+        "the goldens parked in crasher.old were not restored: {}",
+        record.stdout
+    );
+    assert_eq!(
+        tree_bytes(&golden.join("crasher")),
+        parked_before,
+        "the restored goldens differ from the parked ones"
+    );
+    assert!(
+        !golden.join("crasher.old").exists(),
+        "crasher.old must be gone once it was restored"
+    );
+    assert!(
+        record.stdout.contains("restored"),
+        "the restore of the interrupted swap was not announced: {}",
+        record.stdout
+    );
+}
+
+#[test]
 fn record_stamps_the_reference_and_compare_ignores_it() {
     let (root, scenarios, shared) = setup(
         "reference",
