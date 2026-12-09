@@ -1353,6 +1353,11 @@ fn first_error_is_the_part(case: &Value) -> bool {
 /// so only these and a document are the ones it cannot.
 const VIDEO_PART_KINDS: [&str; 3] = ["video_url", "input_video", "video"];
 
+/// The part types that are images, as the Python names them (basalt @ 0db0a4faa
+/// `serve/frontend.py` 105). With `input_file` these are the only types a bare
+/// `output` object is a content part for; see [`bare_output_refusal`].
+const IMAGE_PART_KINDS: [&str; 3] = ["image_url", "input_image", "image"];
+
 /// Whether a part field carries a value, as Python's truthiness does for the data URLs
 /// and flags the corpus puts there: missing, null, the empty string and `false` are not.
 fn carries(value: Option<&Value>) -> bool {
@@ -1388,22 +1393,58 @@ fn refusal_in(parts: &[Value]) -> Option<&'static str> {
     parts.iter().filter_map(Value::as_object).find_map(refusal_of)
 }
 
+/// The refusal a tool result's `output` gives when it is a bare object rather than a
+/// list: `_tool_output` wraps such an object as a content part only when its type is an
+/// image type or `input_file`, and `json.dumps`es it to text for any other type (basalt
+/// @ 0db0a4faa `serve/api/responses.py` 150-156). The translation does the same, so a
+/// bare video object is text and refuses nothing. Of the types that are wrapped, only a
+/// document carrying bytes or a URL is one the frozen [`ContentPart`] cannot hold - an
+/// image is one it can.
+fn bare_output_refusal(part: &Map<String, Value>) -> Option<&'static str> {
+    let kind = part.get("type").and_then(Value::as_str)?;
+    if !(IMAGE_PART_KINDS.contains(&kind) || kind == "input_file") {
+        return None;
+    }
+    refusal_of(part)
+}
+
+/// Whether a value is truthy to Python, which is what `item.get("type") or (...)`
+/// tests: a missing value, null, false, 0, the empty list and the empty object are not,
+/// and everything else is.
+fn truthy(value: Option<&Value>) -> bool {
+    let Some(value) = value else { return false };
+    if value.is_null() {
+        return false;
+    }
+    if let Some(flag) = value.as_bool() {
+        return flag;
+    }
+    if let Some(text) = value.as_str() {
+        return !text.is_empty();
+    }
+    if let Some(array) = value.as_array() {
+        return !array.is_empty();
+    }
+    if let Some(object) = value.as_object() {
+        return !object.is_empty();
+    }
+    // Every value left is a number: non-zero is truthy and zero is not.
+    value.as_f64().is_some_and(|number| number != 0.0)
+}
+
 /// Whether `input_messages` reads this item as a message, and so reads its `content`
 /// (basalt @ 0db0a4faa `serve/api/responses.py` 186-188). The kind it computes is
 /// `item.get("type") or ("message" if "role" in item else None)` and it reads content
-/// only for `"message"`, so the type is that string, or it is falsy - missing, null or
-/// empty - and the item carries a `role`. An item of any other kind is not read for
-/// content at all, however much content it carries.
+/// only for `"message"`, so a truthy `type` is compared to that string on its own, and
+/// a falsy one - missing, null, false, 0, the empty list, the empty object or the empty
+/// string - falls back to the item carrying a `role`. An item whose kind is neither is
+/// not read for content at all, however much content it carries.
 fn is_message_item(item: &Map<String, Value>) -> bool {
     let declared = item.get("type");
-    if declared.is_none_or(|value| value.is_null() || value.as_str() == Some("")) {
+    if !truthy(declared) {
         return item.contains_key("role");
     }
-    if let Some(text) = declared.and_then(Value::as_str) {
-        return text == "message";
-    }
-    // A type that is neither null nor a string is truthy to Python and is not "message".
-    false
+    declared.and_then(Value::as_str) == Some("message")
 }
 
 /// The refusal a [`DIFFERS_PART`] case with no Python `first_error` must give: the one
@@ -1414,10 +1455,11 @@ fn is_message_item(item: &Map<String, Value>) -> bool {
 /// Read off the case's recorded request and not off the Rust, so the assertion says
 /// which part the request leads with rather than which one the translation happened to
 /// reach: refusing a later part, or the other kind of part, is a bug this catches. The
-/// shapes it walks are the ones the Python reads - a field is content only when it is a
-/// list, since `_content` refuses anything else, and a tool output's bare object is a
-/// part only where `_tool_output` wraps one (basalt @ 0db0a4faa `serve/api/responses.py`
-/// 58-64 and 150-156); an image or a non-media object refuses nothing either way.
+/// shapes it walks are the ones the Python reads - a field carries content parts only
+/// when it is a list, since `_content` refuses anything else (basalt @ 0db0a4faa
+/// `serve/api/responses.py` 58-64), and a tool output's bare object is a part only for
+/// an image type or `input_file`, which is where `_tool_output` wraps one and anywhere
+/// else it is `json.dumps`'d text (150-156); see [`bare_output_refusal`].
 fn expected_part_refusal(case: &Value) -> Option<&'static str> {
     let request = &case["request"];
     if let Some(Value::Array(parts)) = request.get("instructions") {
@@ -1447,13 +1489,106 @@ fn expected_part_refusal(case: &Value) -> Option<&'static str> {
                 }
             }
             if let Some(Value::Object(out)) = item.get("output") {
-                if let Some(refusal) = refusal_of(out) {
+                if let Some(refusal) = bare_output_refusal(out) {
                     return Some(refusal);
                 }
             }
         }
     }
     None
+}
+
+/// The two rules above, checked on the shapes that exercise them. The corpus reaches
+/// neither: it has no bare video object in a tool result, and no input item whose `type`
+/// is falsy rather than missing, so a wrong rule here would pass the corpus unnoticed.
+///
+/// `_tool_output` wraps a bare `output` object as a content part only for an image type
+/// or `input_file`, and `json.dumps`es it to text for any other type (basalt @ 0db0a4faa
+/// `serve/api/responses.py` 150-156) - so a bare video object is text, not a part.
+#[test]
+fn a_bare_output_object_is_a_part_only_when_tool_output_wraps_it() {
+    let call = json!({"type": "function_call", "name": "f", "call_id": "c"});
+    let bare_video = json!({"request": {"input": [call.clone(), {
+        "type": "function_call_output", "call_id": "c",
+        "output": {"type": "input_video", "video_url": MP4_DATA},
+    }]}});
+    assert_eq!(
+        expected_part_refusal(&bare_video),
+        None,
+        "a bare video object is json.dumps'd text, not a content part"
+    );
+    let bare_file = json!({"request": {"input": [call.clone(), {
+        "type": "function_call_output", "call_id": "c",
+        "output": {"type": "input_file", "file_data": PNG_DATA},
+    }]}});
+    assert_eq!(
+        expected_part_refusal(&bare_file),
+        Some(REFUSAL_FILE),
+        "a bare document is a content part the engine cannot carry"
+    );
+    let bare_image = json!({"request": {"input": [call, {
+        "type": "function_call_output", "call_id": "c",
+        "output": {"type": "input_image", "image_url": PNG_DATA},
+    }]}});
+    assert_eq!(
+        expected_part_refusal(&bare_image),
+        None,
+        "a bare image is a content part, but one the engine can carry"
+    );
+}
+
+/// [`is_message_item`] follows Python's truthiness for `type`: the kind it computes is
+/// `item.get("type") or ("message" if "role" in item else None)`, so every falsy type
+/// falls back to the role test and a truthy one is compared to `"message"` on its own
+/// (basalt @ 0db0a4faa `serve/api/responses.py` 186-188).
+#[test]
+fn a_message_item_follows_pythons_truthiness_for_type() {
+    // Every falsy `type` falls back to the role test, with a role and without one.
+    for declared in [json!(null), json!(false), json!(0), json!([]), json!({}), json!("")] {
+        let mut with_role = Map::new();
+        with_role.insert("role".to_string(), json!("user"));
+        with_role.insert("type".to_string(), declared.clone());
+        assert!(
+            is_message_item(&with_role),
+            "a falsy type beside a role is a message, whatever the type: {declared}"
+        );
+
+        let mut without_role = Map::new();
+        without_role.insert("type".to_string(), declared);
+        assert!(
+            !is_message_item(&without_role),
+            "a falsy type with no role is not a message: {without_role:?}"
+        );
+    }
+
+    // No `type` key at all is the same fall-back.
+    let mut role_only = Map::new();
+    role_only.insert("role".to_string(), json!("user"));
+    assert!(is_message_item(&role_only), "no type at all, a role: a message");
+    assert!(
+        !is_message_item(&Map::new()),
+        "neither a type nor a role: not a message"
+    );
+
+    // A truthy `type` stands on its own, role or no role: only the string "message" is
+    // read as a message, so an item Python reads as something else is never scanned.
+    for (declared, expected, why) in [
+        (json!("message"), true, "the type \"message\""),
+        (json!("reasoning"), false, "a truthy type that is not \"message\""),
+        (json!(5), false, "a truthy non-string type"),
+        (json!(true), false, "the boolean true"),
+        (json!({"k": 1}), false, "a non-empty object"),
+        (json!([1]), false, "a non-empty list"),
+    ] {
+        let mut item = Map::new();
+        item.insert("type".to_string(), declared.clone());
+        item.insert("role".to_string(), json!("user"));
+        assert_eq!(is_message_item(&item), expected, "{why}, beside a role");
+
+        let mut bare = Map::new();
+        bare.insert("type".to_string(), declared);
+        assert_eq!(is_message_item(&bare), expected, "{why}, with no role");
+    }
 }
 
 /// One corpus case's `forced_call` against the tool choice the translation sent.
@@ -1466,8 +1601,10 @@ fn expected_part_refusal(case: &Value) -> Option<&'static str> {
 /// The recorded outcome alone cannot answer it: `"none"` and a free choice over a
 /// request with no tools both answer `(None, None)`. So the choice is read off the
 /// request the generator recorded verbatim - absent or null is free, a word is that
-/// word, an object names a tool - and the name a named choice must force is the one
-/// `forced_call` itself wrote into its opening, not one re-derived here.
+/// word, an object names a tool - and the name a named choice must force is
+/// `forced.chosen`, which the generator works out from that request with the same
+/// `tool_choice_of` `forced_call` calls (basalt @ 0db0a4faa `serve/frontend.py`
+/// 987-1009), not one read back out of the opening it wrote.
 ///
 /// `"required"` over a single tool is not a difference in the *choice*:
 /// `forced_call` fills the name in for the opening, but Python's own grammar call
