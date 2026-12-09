@@ -126,7 +126,7 @@ impl Engine {
             Ok(lines) => lines,
             Err(e) => panic!("the Lines were handed out: {e:?}"),
         };
-        let sinks: flowtilla_engine::basalt::backend::session_task::SinkMaker = Arc::new(|| Box::new(ByteSink::new()));
+        let sinks: flowtilla_engine::basalt::backend::session_task::SinkMaker = Arc::new(|_| Box::new(ByteSink::new()));
         match backend.spawn_session(lines, &ready, REPLICA, sinks) {
             Some(_) => {}
             None => panic!("the task attaches to the running process"),

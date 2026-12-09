@@ -547,6 +547,38 @@ glob = "crates/flowtilla-engine/tests/basalt_le2*.rs"
 owner = "LE2"
 why = "LE2's tests against the basalt_la4 fakes"
 
+# LE1 (ShaperSink: the production TokenSink over LA7's Shaper).
+[[own]]
+glob = "crates/flowtilla-engine/src/shaping/sink.rs"
+owner = "LE1"
+why = "ShaperSink and ShapeModel: the production per-request sink"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/shaping/sink/**"
+owner = "LE1"
+why = "LE1's submodules"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/shaping_le1*.rs"
+owner = "LE1"
+why = "LE1's tests"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/shaping_le1/**"
+owner = "LE1"
+why = "LE1's test helpers and goldens"
+
+# LE3 (MockBackend over the LE1 sink, for --mock-engine).
+[[own]]
+glob = "crates/flowtilla-engine/src/mock/**"
+owner = "LE3"
+why = "MockBackend: the Rust mock engine as a Backend"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/mock_le3*.rs"
+owner = "LE3"
+why = "LE3's tests"
+
 # --- Lane task tests and module roots (2026-12-07, ready queue) ---
 # Module roots (`mod` lines) are shared by several lane tasks: integrator-owned;
 # a worker lists its one-line `mod x;` additions in its hand-over as approved hooks.
@@ -713,8 +745,8 @@ why = "LC2: completions, tokenize/apply-template, props/status/metrics, the 501 
 
 [[own]]
 glob = "crates/flowtilla-server/src/routes/turn.rs"
-owner = "LC2"
-why = "LC2: completions, tokenize/apply-template, props/status/metrics, the 501 list and the shared turn machinery"
+owner = "LD0"
+why = "LD0: the shared turn machinery and its per-answer writer (from LC2: completions, tokenize/apply-template, props/status/metrics and the 501 list landed there)"
 
 [[own]]
 glob = "crates/flowtilla-server/src/model_text.rs"
