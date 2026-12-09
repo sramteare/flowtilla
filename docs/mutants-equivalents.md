@@ -51,6 +51,42 @@ crates/flowtilla-api/src/openai/request.rs:1874:18: replace > with >= in budget_
 
 crates/flowtilla-api/src/openai/request.rs:1889:37: replace > with >= in budget_tokens -- the same boundary in Anthropic's `thinking.budget_tokens` arm: at `whole == 0` the mutant's `>=` arm computes `u32::try_from(0).unwrap_or(u32::MAX)` = 0, the `else` arm's own 0, so both give `Some(0)`, and `whole > 0` and `whole < 0` pick the same arm in both. Asserted by `thinking_budgets_are_read`'s `thinking.budget_tokens: 0` giving `Some(0)`.
 
+## Round m2b: `crates/flowtilla-models/src/parse.rs` (part 2 of its survivors)
+
+Ran on the phase1 tip (4bf4209) from the first phase1-close cut. Of the part's 51 survivors, 36 are killed by `crates/flowtilla-models/tests/mutants_parse_b.rs`, and no bug was found. The other 15 are equivalent:
+
+### Equivalent
+
+crates/flowtilla-models/src/parse.rs:881:35: replace + with * in parse_tool_call -- rest becomes ">" + rest; a "<parameter=" match cannot start at the '>' or inside that prefix, and the first slice `rest[rel + PARAM_START.len()..]` consumes the prefix, so every later offset and value is unchanged.
+
+crates/flowtilla-models/src/parse.rs:881:35: replace + with - in parse_tool_call -- rest becomes "C>" + rest (C = last char of the name); a match cannot start at position 0 or 1 (position 1 is '>' which != 'p' of "<parameter="), and the first slice consumes the prefix, so behaviour is identical.
+
+crates/flowtilla-models/src/parse.rs:908:19: delete - in parse_tool_call -- the guard is dead: param_end returns a negative value or the start of a whole "</parameter" match inside rest + "\n</tool_call>", and the appended suffix (newline + "</tool_call>") can never host such a match (its only '<' is followed by "/tool", not "/para"), so end >= ilen(rest) never holds and `end = -1` never runs.
+
+crates/flowtilla-models/src/parse.rs:969:24: replace || with && in hold_back -- with empty text the code still returns 0 via `chars().next_back()` = None, and with empty tags via `prefixes.get` = None on the empty bucket map, so both operators only pick which early return fires and every input still yields 0.
+
+crates/flowtilla-models/src/parse.rs:1111:17: replace < with <= in JsonPrefix::feed -- with i == n the body still runs once, but text[n..] is empty so chars().next() is None and the loop breaks with no side effect; i never exceeds n otherwise, so the wider condition changes nothing.
+
+crates/flowtilla-models/src/parse.rs:1111:21: replace && with || in JsonPrefix::feed -- for i < n the body's End|Bad match arm breaks immediately and for i == n the empty slice breaks; i > n is only reachable via read_structure's usize::MAX empty-stack guard, which is dead because after_value sets End whenever the stack is empty, so state After implies a non-empty stack.
+
+crates/flowtilla-models/src/parse.rs:1187:24: replace + with * in JsonPrefix::read_unicode -- at = i*cw stalls the scan on the 4th hex digit, but the state is String and the next read_string re-scans from that digit (a hex digit is never a quote/backslash) to the same quote/backslash and marks the same safe; key strings mark on neither path, so the final pos/safe/closer/state are identical.
+
+crates/flowtilla-models/src/parse.rs:1301:15: replace += with *= in json_word_ok -- k *= 1 leaves k at the first digit, but the while loop right after recounts every leading digit from there, so k ends at the same offset for every word (the Some(b'0') arm and the sign skip are untouched by this mutation).
+
+crates/flowtilla-models/src/parse.rs:1958:62: replace - with + in OutputParser::set_buf -- param.tail is only ever consumed as tail + delta tested with contains(PARAM_END): a 13-byte window adds bytes that are either part of a whole tag already in the window (which sets has_end and gates that path off) or older history, and any split-tag occurrence starts within the last 10 bytes of the window, which a window of >= 11 bytes keeps, so detection is identical.
+
+crates/flowtilla-models/src/parse.rs:1958:62: replace - with / in OutputParser::set_buf -- PARAM_END.len() / 1 is 12: same argument as the + mutant, a 12-byte tail detects exactly the same occurrences as the 11-byte one.
+
+crates/flowtilla-models/src/parse.rs:2081:72: replace - with + in OutputParser::scan_between -- same as parse.rs:1958:62: a 13-byte param.tail detects exactly the same tail + delta occurrences as the 11-byte one (whole tags in the window gate the path via has_end; split tags start within the last 10 bytes).
+
+crates/flowtilla-models/src/parse.rs:2081:72: replace - with / in OutputParser::scan_between -- same as parse.rs:1958:62 for the 12-byte window: identical detection set.
+
+crates/flowtilla-models/src/parse.rs:2085:26: replace += with *= in OutputParser::scan_between -- this branch sets ss = Done unconditionally, and every reader of scan.sp (the scan dispatch, rest(), start_str_value, sync_param_window) is gated on ss != Done or runs before reset_scan zeroes sp, so the rewritten sp is never read before it is discarded.
+
+crates/flowtilla-models/src/parse.rs:2085:26: replace += with -= in OutputParser::scan_between -- same as the * mutant: sp >= 11 here so -= cannot underflow, and the value is never read after this branch sets ss = Done.
+
+crates/flowtilla-models/src/parse.rs:2101:12: delete ! in OutputParser::scan_str -- whenever view && !has_end the window holds no whole PARAM_END (feed_track's view path re-checks tail + delta on every delta and the Str entry syncs the flag), so the partial branch and the fall-through hold path emit the same text and set the same fields for both final_ values; the one residual difference (wait_tags left true on a final feed) needs a -2 candidate tag behind sp, unreachable because sp only advances past tag-free windows.
+
 ## Round m2c: `crates/flowtilla-models/src/parse.rs` (part 3 of its survivors)
 
 Ran on 866c236.
