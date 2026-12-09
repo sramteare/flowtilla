@@ -373,7 +373,7 @@ pub fn chat_request(
     let max_new = max_new_of(fields)?;
     // 1047: _explicit_grammar - the request's own grammar, or what its tools
     // and response format ask for.
-    let grammar = grammar_of(fields, &tools, &tool_choice, &response_format, defaults, gbnf_grammar)?;
+    let grammar = chat_grammar_of(fields, &tools, &tool_choice, &response_format, defaults, gbnf_grammar)?;
     // 1048: reasoning_budget - a bad value is a 400.
     let reasoning = reasoning_of(fields, defaults)?;
     // 1049: stop_strings - likewise a bad stop.
@@ -483,6 +483,9 @@ pub fn completions_request(
         session,
         reasoning: ReasoningSpec {
             raw: true,
+            // Python's completions run raw (`run_raw`), with no thinking at
+            // all (serve/handler.py 1430).
+            thinking: false,
             ..ReasoningSpec::default()
         },
     })
@@ -1281,10 +1284,38 @@ pub(crate) fn grammar_of(
     defaults: &ChatDefaults,
     gbnf_grammar: bool,
 ) -> Result<Option<String>, String> {
+    route_grammar_of(false, fields, tools, tool_choice, format, defaults, gbnf_grammar)
+}
+
+/// [`grammar_of`] for the chat route (`serve/handler.py` 1100-1101): its
+/// grammar's tool objects are the request's tools as received - `_as_function`
+/// (`serve/api/grammar.py` 28-31, 49) passes each one through, so a tool
+/// without a `description` has no `description` key.
+pub(crate) fn chat_grammar_of(
+    fields: &Map<String, Value>,
+    tools: &[ToolSpec],
+    tool_choice: &ToolChoice,
+    format: &ResponseFormat,
+    defaults: &ChatDefaults,
+    gbnf_grammar: bool,
+) -> Result<Option<String>, String> {
+    route_grammar_of(true, fields, tools, tool_choice, format, defaults, gbnf_grammar)
+}
+
+/// [`grammar_of`] with the route: `chat` holds the tool objects as received.
+fn route_grammar_of(
+    chat: bool,
+    fields: &Map<String, Value>,
+    tools: &[ToolSpec],
+    tool_choice: &ToolChoice,
+    format: &ResponseFormat,
+    defaults: &ChatDefaults,
+    gbnf_grammar: bool,
+) -> Result<Option<String>, String> {
     // `_explicit_grammar`: the request's own grammar first.
     let explicit = request_grammar(fields, gbnf_grammar)?;
     // `grammar_for` -> `grammar_spec`: what the tools and response format ask.
-    let own = grammar_spec(defaults.grammar, tools, tool_choice, fields, format);
+    let own = grammar_spec(chat, defaults.grammar, tools, tool_choice, fields, format);
     let Some(explicit) = explicit else {
         return compact(own);
     };
@@ -1343,8 +1374,11 @@ fn request_grammar(fields: &Map<String, Value>, gbnf_grammar: bool) -> Result<Op
 /// `grammar_spec` (`serve/api/grammar.py` 34-58): the grammar the tools and
 /// response format ask for, or None. `enabled` is `--grammar`; the tools are
 /// the offered [`ToolSpec`]s and `raw_tools` the request's tools as received
-/// (for `strict`).
+/// (for `strict`). On the chat route (`chat`) the tool objects are held as
+/// received: a `description` key goes in only when one was sent
+/// (`_as_function`, `serve/api/grammar.py` 28-31, 49).
 fn grammar_spec(
+    chat: bool,
     enabled: bool,
     tools: &[ToolSpec],
     tool_choice: &ToolChoice,
@@ -1372,12 +1406,26 @@ fn grammar_spec(
     let calls: Vec<Value> = tools
         .iter()
         .map(|tool| {
-            serde_json::json!({
-                "type": "function",
-                "function": {"name": tool.name, "description": tool.description,
-                             "parameters": serde_json::from_str::<Value>(&tool.parameters_json)
-                                 .unwrap_or(Value::Object(Map::new()))},
-            })
+            // `chat`: `_as_function` (`serve/api/grammar.py` 28-31) passes the
+            // tool through as received - without a sent description there is
+            // no description key. The key order is the one the object built
+            // from a request that did send one has: name, description,
+            // parameters.
+            let mut function = Map::new();
+            function.insert("name".to_string(), Value::String(tool.name.clone()));
+            if let Some(description) = &tool.description {
+                function.insert("description".to_string(), Value::String(description.clone()));
+            } else if !chat {
+                function.insert("description".to_string(), Value::Null);
+            }
+            function.insert(
+                "parameters".to_string(),
+                serde_json::from_str::<Value>(&tool.parameters_json).unwrap_or(Value::Object(Map::new())),
+            );
+            let mut call = Map::new();
+            call.insert("type".to_string(), Value::String("function".to_string()));
+            call.insert("function".to_string(), Value::Object(function));
+            Value::Object(call)
         })
         .collect();
     let kind_tc = match tool_choice {
@@ -1839,11 +1887,13 @@ pub(crate) fn reasoning_of(fields: &Map<String, Value>, defaults: &ChatDefaults)
         effort = level;
         off = budget_off;
     }
-    // {..., **effort_kwargs(reasoning_effort or reasoning.effort)} (719-720).
-    let asked = fields
-        .get("reasoning_effort")
-        .filter(|v| !v.is_null())
-        .or_else(|| reasoning.and_then(|r| r.get("effort")).filter(|v| !v.is_null()));
+    // {..., **effort_kwargs(reasoning_effort or reasoning.effort)} (719-721):
+    // a FALSY top-level value falls through to the reasoning object's effort,
+    // which is used as it stands even when it too is falsy.
+    let asked = match fields.get("reasoning_effort") {
+        Some(value) if !py_falsy(value) => Some(value),
+        _ => reasoning.and_then(|r| r.get("effort")),
+    };
     if let Some((level, asked_off)) = effort_kind(asked)? {
         if asked_off {
             off = true;
@@ -1861,20 +1911,38 @@ pub(crate) fn reasoning_of(fields: &Map<String, Value>, defaults: &ChatDefaults)
             }
         }
     }
-    // The off switches (721-733): reasoning.enabled, the top-level
-    // enable_thinking, the template's enable_thinking / thinking.
+    // The off switches (721-733): reasoning.enabled and the top-level
+    // enable_thinking. The template's own words (737-740) are read below:
+    // `thinking` is Qwen4's name for `enable_thinking` and wins over it, so
+    // `enable_thinking` counts only when `thinking` is absent.
     let is_false = |v: Option<&Value>| v.and_then(Value::as_bool) == Some(false);
+    // The template's own words (737-740) are Python `not` tests, so any falsy
+    // value (null, false, 0, "", [] and {}) is the off switch, not only false.
+    let template_off = match template_kw.get("thinking") {
+        Some(thinking) => py_falsy(thinking),
+        None => template_kw.get("enable_thinking").is_some_and(py_falsy),
+    };
     off = off
         || is_false(reasoning.and_then(|r| r.get("enabled")))
         || is_false(fields.get("enable_thinking"))
-        || is_false(template_kw.get("enable_thinking"))
-        || is_false(template_kw.get("thinking"));
+        || template_off;
     // 734-735: an off wins, so the server's default fills only a request that
-    // is on and names no level of its own.
+    // is on and names no level of its own. service.py 1401-1403 applies that
+    // default through effort_kwargs, so a default that means off turns
+    // thinking off and a level fills the effort.
     if off {
         effort = None;
     } else if effort.is_none() {
-        effort.clone_from(&defaults.reasoning_effort);
+        if let Some(default) = &defaults.reasoning_effort {
+            let default = Value::String(default.clone());
+            if let Some((level, default_off)) = effort_kind(Some(&default))? {
+                if default_off {
+                    off = true;
+                } else {
+                    effort = level;
+                }
+            }
+        }
     }
     // The raw cap (serve/service.py S345-373), the request's then the server's.
     // An explicit `Some(0)` opt-out is left alone by `.or`, so a request that
@@ -1882,15 +1950,30 @@ pub(crate) fn reasoning_of(fields: &Map<String, Value>, defaults: &ChatDefaults)
     // budget at all (S345-373 return None, `explicit` false), not an opt-out, so
     // the filter drops it and the answer room stays.
     let budget = budget_tokens(fields)?.or(defaults.reasoning_budget_tokens.filter(|d| *d > 0));
-    // P0a's `ReasoningSpec` carries the effort word and the budget; a thinking
-    // switch off has no field of its own here, so it leaves the effort unset
-    // (the dialect/shaping layer, LA7, reads the switch - a follow-up names the
-    // gap).
+    // The switch itself: `thinking_on` (serve/service.py 1388) reads
+    // `kwargs.get("enable_thinking", True) is not False`, so an off names the
+    // field false and everything else leaves thinking on. The engine side
+    // still combines it with the dialect's own `none` level.
     Ok(ReasoningSpec {
         effort,
         budget_tokens: budget,
+        thinking: !off,
         raw: false,
     })
+}
+
+/// Python truthiness on a JSON value (basalt @ 0db0a4faa, serve/frontend.py
+/// 720-721, 737-740): null, false, a number equal to zero, an empty string,
+/// array or object are falsy; everything else is truthy.
+fn py_falsy(value: &Value) -> bool {
+    match value {
+        Value::Null | Value::Bool(false) => true,
+        Value::Bool(true) => false,
+        Value::Number(number) => number.as_f64() == Some(0.0),
+        Value::String(text) => text.is_empty(),
+        Value::Array(items) => items.is_empty(),
+        Value::Object(map) => map.is_empty(),
+    }
 }
 
 /// `effort_kwargs` (`serve/frontend.py` 104-116): a client's reasoning effort
@@ -2254,6 +2337,180 @@ mod tests {
         assert_eq!(
             reasoning_spec(json!({"reasoning_budget_tokens": 0}), &zero_default).budget_tokens,
             Some(0)
+        );
+    }
+
+    #[test]
+    fn each_off_switch_alone_turns_thinking_off() {
+        // frontend.py 726-740: every off switch alone - the top-level
+        // enable_thinking, reasoning.enabled, the template's enable_thinking /
+        // thinking, an effort that means off - turns thinking off (IR-6 r1).
+        for (what, body) in [
+            ("enable_thinking", json!({"enable_thinking": false})),
+            ("reasoning.enabled", json!({"reasoning": {"enabled": false}})),
+            (
+                "chat_template_kwargs.enable_thinking",
+                json!({"chat_template_kwargs": {"enable_thinking": false}}),
+            ),
+            (
+                "chat_template_kwargs.thinking",
+                json!({"chat_template_kwargs": {"thinking": false}}),
+            ),
+            ("reasoning_effort none", json!({"reasoning_effort": "none"})),
+        ] {
+            assert!(
+                !reasoning_spec(body, &ChatDefaults::default()).thinking,
+                "{what} must turn thinking off"
+            );
+        }
+    }
+
+    #[test]
+    fn a_request_naming_no_off_switch_leaves_thinking_on() {
+        // service.py 1388: `kwargs.get("enable_thinking", True) is not False` -
+        // no switch and an explicit true both leave thinking on (IR-6 r1).
+        assert!(reasoning_spec(json!({}), &ChatDefaults::default()).thinking);
+        assert!(reasoning_spec(json!({"enable_thinking": true}), &ChatDefaults::default()).thinking);
+    }
+
+    #[test]
+    fn the_templates_thinking_word_beats_its_enable_thinking() {
+        // frontend.py 736-740: chat_template_kwargs.thinking is Qwen4's own
+        // name for enable_thinking and wins over it, so `{"thinking": true,
+        // "enable_thinking": false}` stays on (IR-6 r1).
+        let got = reasoning_spec(
+            json!({"chat_template_kwargs": {"thinking": true, "enable_thinking": false}}),
+            &ChatDefaults::default(),
+        );
+        assert!(
+            got.thinking,
+            "the template's thinking true wins over its enable_thinking false"
+        );
+    }
+
+    #[test]
+    fn a_completions_request_leaves_thinking_off() {
+        // handler.py 1430: the completions route runs `run_raw` - the raw
+        // prompt continues with no template and no thinking, so the spec
+        // leaves thinking off (IR-6 r1).
+        let req = match completions_request(&obj(json!({"prompt": "hi"})), None, &ChatDefaults::default(), false) {
+            Ok(req) => req,
+            Err(e) => panic!("a valid completion must translate: {e}"),
+        };
+        assert!(req.reasoning.raw);
+        assert!(!req.reasoning.thinking, "a raw completion has no thinking");
+    }
+
+    #[test]
+    fn the_default_spec_leaves_thinking_on() {
+        // thinking defaults ON: a request that says nothing leaves the
+        // template's thinking as it is (IR-6 r1).
+        assert!(ReasoningSpec::default().thinking);
+    }
+
+    #[test]
+    fn a_falsy_template_switch_word_turns_thinking_off() {
+        // basalt @ 0db0a4faa, serve/frontend.py 737-740: the template words are
+        // Python `not` tests, so null, 0 and "" are off like false (IR-6 r2).
+        for (what, body) in [
+            (
+                "enable_thinking null",
+                json!({"chat_template_kwargs": {"enable_thinking": null}}),
+            ),
+            (
+                "enable_thinking 0",
+                json!({"chat_template_kwargs": {"enable_thinking": 0}}),
+            ),
+            (
+                "enable_thinking empty string",
+                json!({"chat_template_kwargs": {"enable_thinking": ""}}),
+            ),
+            (
+                "thinking null over enable_thinking true",
+                json!({"chat_template_kwargs": {"thinking": null, "enable_thinking": true}}),
+            ),
+            (
+                "thinking false over enable_thinking true",
+                json!({"chat_template_kwargs": {"thinking": false, "enable_thinking": true}}),
+            ),
+        ] {
+            assert!(
+                !reasoning_spec(body, &ChatDefaults::default()).thinking,
+                "{what} must turn thinking off"
+            );
+        }
+    }
+
+    #[test]
+    fn a_truthy_template_thinking_word_leaves_thinking_on() {
+        // basalt @ 0db0a4faa, serve/frontend.py 739-740: `not` of a truthy
+        // thinking (1) is False, so thinking stays on (IR-6 r2).
+        let got = reasoning_spec(
+            json!({"chat_template_kwargs": {"thinking": 1}}),
+            &ChatDefaults::default(),
+        );
+        assert!(got.thinking, "a truthy template thinking (1) leaves thinking on");
+    }
+
+    #[test]
+    fn a_falsy_top_level_enable_thinking_still_leaves_thinking_on() {
+        // basalt @ 0db0a4faa, serve/frontend.py 726 is `is False`, not `not`:
+        // a null or 0 top-level enable_thinking is not the off switch (IR-6 r2).
+        assert!(
+            reasoning_spec(json!({"enable_thinking": null}), &ChatDefaults::default()).thinking,
+            "a null top-level enable_thinking is not `is False`"
+        );
+        assert!(
+            reasoning_spec(json!({"enable_thinking": 0}), &ChatDefaults::default()).thinking,
+            "a 0 top-level enable_thinking is not `is False`"
+        );
+    }
+
+    #[test]
+    fn a_server_default_effort_that_means_off_turns_thinking_off() {
+        // basalt @ 0db0a4faa, serve/service.py 1401-1403: the default effort is
+        // applied through effort_kwargs, so a default of "none" turns thinking
+        // off (IR-6 r2).
+        let defaults = ChatDefaults {
+            reasoning_effort: Some("none".to_string()),
+            ..Default::default()
+        };
+        let got = reasoning_spec(json!({}), &defaults);
+        assert!(!got.thinking, "a server default effort of none is off");
+        assert_eq!(got.effort, None);
+    }
+
+    #[test]
+    fn a_request_effort_beats_a_server_default_that_means_off() {
+        // basalt @ 0db0a4faa, serve/service.py 1401-1403: the default fills only
+        // a request that names no level, so "high" beats a "none" default
+        // (IR-6 r2).
+        let defaults = ChatDefaults {
+            reasoning_effort: Some("none".to_string()),
+            ..Default::default()
+        };
+        let got = reasoning_spec(json!({"reasoning_effort": "high"}), &defaults);
+        assert!(got.thinking);
+        assert_eq!(got.effort.as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn a_falsy_reasoning_effort_falls_back_to_the_reasoning_object() {
+        // basalt @ 0db0a4faa, serve/frontend.py 720-721: `reasoning_effort or
+        // reasoning.effort` - a falsy top-level value falls through (IR-6 r2).
+        let got = reasoning_spec(
+            json!({"reasoning_effort": "", "reasoning": {"effort": "none"}}),
+            &ChatDefaults::default(),
+        );
+        assert!(
+            !got.thinking,
+            "an empty reasoning_effort falls back to reasoning.effort none"
+        );
+        // A false reasoning_effort is falsy too, so it falls through to the
+        // absent reasoning.effort and is not itself the off switch (720-721).
+        assert!(
+            reasoning_spec(json!({"reasoning_effort": false}), &ChatDefaults::default()).thinking,
+            "a false reasoning_effort falls through to the absent reasoning.effort"
         );
     }
 }
