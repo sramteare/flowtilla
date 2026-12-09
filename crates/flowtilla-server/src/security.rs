@@ -701,6 +701,56 @@ mod tests {
         assert!(err.starts_with("--api-key-file"), "{err}");
     }
 
+    // The bound of `api_key_from_file` (line 72) is one condition with three
+    // parts - a line that ends without its newline, and one that reached
+    // `KEY_LINE_MAX` - and `cargo-mutants` found three flips of it that no test
+    // caught: `&&` to `||`, the `!` dropped, `>=` to `<`. The three below pin it.
+    //
+    // A key file whose first line never ends is the shortest line that reaches the
+    // check: one byte, `k`. Under `||` or under `<` that file is refused, so the
+    // key must come back whole - which is also what `security.py:41`'s
+    // `f.readline()` hands a file with no trailing newline.
+    #[test]
+    fn a_key_file_without_a_final_newline_gives_its_key() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp");
+        std::fs::create_dir_all(&dir).expect("logs/tmp exists");
+        let path = dir.join("lc3-key-file-no-final-newline.txt");
+        std::fs::write(&path, "k").expect("the key file writes");
+        assert_eq!(api_key_of(&api_key_from_file(&path).unwrap()).unwrap(), "k");
+    }
+
+    // The other side of the bound: the first line *is* `KEY_LINE_MAX` bytes long,
+    // and it ends with its newline, so nothing was truncated and it is a key.
+    // Dropping the `!` makes this line's own length enough to refuse it - the
+    // length is only a problem when the read ran out mid-line.
+    #[test]
+    fn a_first_line_of_exactly_the_cap_with_its_newline_is_accepted() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp");
+        std::fs::create_dir_all(&dir).expect("logs/tmp exists");
+        let path = dir.join("lc3-key-file-at-the-cap.txt");
+        let mut line = "a".repeat(KEY_LINE_MAX - 1);
+        line.push('\n');
+        assert_eq!(line.len(), KEY_LINE_MAX);
+        std::fs::write(&path, &line).expect("the key file writes");
+        let read = api_key_from_file(&path).expect("the capped line is accepted");
+        assert_eq!(read, line);
+        assert_eq!(api_key_of(&read).unwrap(), line.trim_end_matches('\n'));
+    }
+
+    // And the refusal itself: the read stops at `KEY_LINE_MAX` bytes with no
+    // newline in them, so the first line ran past the bound and the error says so
+    // rather than handing up a truncated one. `>=` to `<` turns this into an
+    // `Ok`, which is the truncated key the bound exists to prevent.
+    #[test]
+    fn a_first_line_past_the_cap_is_refused() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp");
+        std::fs::create_dir_all(&dir).expect("logs/tmp exists");
+        let path = dir.join("lc3-key-file-past-the-cap.txt");
+        std::fs::write(&path, "a".repeat(KEY_LINE_MAX)).expect("the key file writes");
+        let err = api_key_from_file(&path).unwrap_err();
+        assert!(err.contains("longer than"), "{err}");
+    }
+
     // S1 (the LC3 review round): the key file is read up to its first newline
     // and not to the end of the source, as `security.py:41`'s `f.readline()`
     // reads. A FIFO whose writer hands over the line and then stays open is the
