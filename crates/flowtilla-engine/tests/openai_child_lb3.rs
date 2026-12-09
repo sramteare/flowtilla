@@ -14,7 +14,6 @@
 #[path = "fake_openai/fake.rs"]
 mod fake;
 
-use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -40,17 +39,13 @@ fn approx(a: f64, b: f64) -> bool {
 }
 
 fn chat_req() -> GenRequest {
-    GenRequest {
-        input: Prompt::Messages(vec![ChatMessage {
-            role: Role::User,
-            content: vec![ContentPart::Text("hi".to_string())],
-            tool_calls: Vec::new(),
-            tool_call_id: None,
-            name: None,
-        }]),
-        max_new: 16,
-        ..GenRequest::text(String::new(), 0)
-    }
+    GenRequest::new(
+        Prompt::Messages(vec![ChatMessage::new(
+            Role::User,
+            vec![ContentPart::Text("hi".to_string())],
+        )]),
+        16,
+    )
 }
 
 // ------------------------------------------------------------ child_chat_body
@@ -58,46 +53,6 @@ fn chat_req() -> GenRequest {
 /// The request whose body is the golden of the Messages path.
 fn golden_req() -> GenRequest {
     GenRequest {
-        input: Prompt::Messages(vec![
-            ChatMessage {
-                role: Role::System,
-                content: vec![ContentPart::Text("be brief".to_string())],
-                tool_calls: Vec::new(),
-                tool_call_id: None,
-                name: None,
-            },
-            ChatMessage {
-                role: Role::User,
-                content: vec![
-                    ContentPart::Text("look".to_string()),
-                    ContentPart::Image {
-                        url: "http://x/y.png".to_string(),
-                    },
-                ],
-                tool_calls: Vec::new(),
-                tool_call_id: None,
-                name: None,
-            },
-            ChatMessage {
-                role: Role::Assistant,
-                content: Vec::new(),
-                tool_calls: vec![ToolCall {
-                    id: "c1".to_string(),
-                    name: "lookup".to_string(),
-                    arguments: "{\"q\":\"x\"}".to_string(),
-                }],
-                tool_call_id: None,
-                name: None,
-            },
-            ChatMessage {
-                role: Role::Tool,
-                content: vec![ContentPart::Text("ok".to_string())],
-                tool_calls: Vec::new(),
-                tool_call_id: Some("c1".to_string()),
-                name: Some("lookup".to_string()),
-            },
-        ]),
-        max_new: 64,
         sampling: Sampling {
             temperature: Some(0.7),
             top_p: Some(0.9),
@@ -106,17 +61,15 @@ fn golden_req() -> GenRequest {
             repeat_penalty: Some(1.1),
             presence_penalty: Some(0.2),
             frequency_penalty: Some(0.3),
-            penalty_last_n: None,
             seed: Some(7),
             logit_bias: vec![(42, 1.5)],
-            extra: BTreeMap::new(),
+            ..Sampling::default()
         },
         stop: vec!["END".to_string()],
         logprobs: Some(2),
         tools: vec![ToolSpec {
-            name: "lookup".to_string(),
             description: Some("look it up".to_string()),
-            parameters_json: r#"{"type":"object"}"#.to_string(),
+            ..ToolSpec::new("lookup".to_string(), r#"{"type":"object"}"#.to_string())
         }],
         tool_choice: ToolChoice::Named("lookup".to_string()),
         grammar: Some("root ::= \"a\"".to_string()),
@@ -124,9 +77,36 @@ fn golden_req() -> GenRequest {
         reasoning: ReasoningSpec {
             effort: Some("low".to_string()),
             budget_tokens: Some(8),
-            thinking: true,
-            raw: false,
+            ..ReasoningSpec::default()
         },
+        ..GenRequest::new(
+            Prompt::Messages(vec![
+                ChatMessage::new(Role::System, vec![ContentPart::Text("be brief".to_string())]),
+                ChatMessage::new(
+                    Role::User,
+                    vec![
+                        ContentPart::Text("look".to_string()),
+                        ContentPart::Image {
+                            url: "http://x/y.png".to_string(),
+                        },
+                    ],
+                ),
+                ChatMessage {
+                    tool_calls: vec![ToolCall {
+                        id: "c1".to_string(),
+                        name: "lookup".to_string(),
+                        arguments: "{\"q\":\"x\"}".to_string(),
+                    }],
+                    ..ChatMessage::new(Role::Assistant, Vec::new())
+                },
+                ChatMessage {
+                    tool_call_id: Some("c1".to_string()),
+                    name: Some("lookup".to_string()),
+                    ..ChatMessage::new(Role::Tool, vec![ContentPart::Text("ok".to_string())])
+                },
+            ]),
+            64,
+        )
     }
 }
 
@@ -262,11 +242,7 @@ fn child_chat_body_tokens_prompt_is_int_array() {
 }
 
 fn tool(name: &str) -> ToolSpec {
-    ToolSpec {
-        name: name.to_string(),
-        description: None,
-        parameters_json: "{}".to_string(),
-    }
+    ToolSpec::new(name.to_string(), "{}".to_string())
 }
 
 #[test]
@@ -371,11 +347,7 @@ fn child_chat_body_sends_both_repeat_penalty_names() {
 #[test]
 fn child_chat_body_refuses_a_tool_with_bad_schema() {
     let mut req = chat_req();
-    req.tools = vec![ToolSpec {
-        name: "broken".to_string(),
-        description: None,
-        parameters_json: "{oops".to_string(),
-    }];
+    req.tools = vec![ToolSpec::new("broken".to_string(), "{oops".to_string())];
     let err = child_chat_body("m", &req).expect_err("a schema that is not valid JSON is refused");
     let EngineError::Failed { status, kind, message } = err else {
         panic!("not a Failed: {err:?}");
@@ -520,7 +492,7 @@ fn parse_chunk_of_every_engine_ok_stream() {
             Some(Usage {
                 prompt_tokens: 12,
                 completion_tokens: 4,
-                cached_tokens: 0
+                ..Usage::default()
             }),
             "{dir}: usage"
         );
@@ -795,7 +767,7 @@ async fn forward_streams_each_engines_ok_stream() {
                         Usage {
                             prompt_tokens: 12,
                             completion_tokens: 4,
-                            cached_tokens: 0
+                            ..Usage::default()
                         },
                         "{dir}: usage"
                     );

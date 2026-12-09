@@ -59,13 +59,7 @@ fn one_user_message_is_one_turn_with_no_tools_and_the_default_ask() {
     assert_eq!(messages.len(), 1);
     assert_eq!(
         messages[0],
-        ChatMessage {
-            role: Role::User,
-            content: vec![ContentPart::Text("hi".to_string())],
-            tool_calls: Vec::new(),
-            tool_call_id: None,
-            name: None,
-        }
+        ChatMessage::new(Role::User, vec![ContentPart::Text("hi".to_string())])
     );
     assert!(tools.is_empty(), "a body with no `tools` offers none");
     assert_eq!(
