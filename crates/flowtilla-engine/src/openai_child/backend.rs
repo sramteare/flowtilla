@@ -350,11 +350,21 @@ impl OpenAiChildBackend {
         }
     }
 
-    /// Render argv/env, pick the port, build the fingerprint — every refusal
-    /// here happens before the fork, so a failure needs to clean nothing up.
+    /// Pick the port, then render argv/env from it — every refusal here
+    /// happens before the fork, so a failure needs to clean nothing up. The
+    /// port is settled FIRST because `{port}` renders FROM the spec: a launch
+    /// the router gave no port gets the picked one rendered into argv/env, so
+    /// the child and the readiness poll name the same port. The FINGERPRINT
+    /// is built from argv/env rendered with the spec's OWN port, not the
+    /// picked one: a spec with no port renders `{port}` as `0` ("the router
+    /// named no port" — 0 is never bound, it only enters the fingerprint
+    /// text), so the same profile and spec always render the same fingerprint
+    /// and two portless starts of one launch never split into two resident
+    /// identities ([`fingerprint_of`], [`Backend::launch_fingerprint`]). No
+    /// EADDRINUSE retry calls this yet (`process::port::is_address_in_use`
+    /// has no caller); a picked port taken between the pick and the child's
+    /// bind fails the start.
     fn plan_launch(&self, spec: &LaunchSpec) -> LaunchPlan {
-        let argv = render_argv(&self.profile, spec)?;
-        let env = render_env(&self.profile, spec)?;
         let port = match spec.port {
             Some(port) => {
                 if is_reserved(port) {
@@ -367,7 +377,15 @@ impl OpenAiChildBackend {
             }
             None => pick_port().map_err(|e| format!("no free port for the engine: {e}"))?,
         };
-        let fingerprint = fingerprint_of(&argv, &env, launch_cwd(&self.profile).as_deref());
+        let planned = spec.clone().with_port(Some(port));
+        let argv = render_argv(&self.profile, &planned)?;
+        let env = render_env(&self.profile, &planned)?;
+        let named = spec.clone().with_port(Some(spec.port.unwrap_or(0)));
+        let fingerprint = fingerprint_of(
+            &render_argv(&self.profile, &named)?,
+            &render_env(&self.profile, &named)?,
+            launch_cwd(&self.profile).as_deref(),
+        );
         Ok((argv, env, port, fingerprint))
     }
 
@@ -1260,11 +1278,12 @@ fn whole_secs(bound: Duration) -> u64 {
 
 impl Backend for OpenAiChildBackend {
     /// Start the engine: atomically claim this backend (`Starting`), refuse a
-    /// second process, a concurrent start and a reused generation, render the
-    /// profile's argv/env, pick a port the router did not name, hand the
-    /// launch to a dedicated owner thread (the one that forks), report the
-    /// pid tree, and poll the profile's health endpoint until the engine says
-    /// ready. A future dropped after the fork stops its child; the failed
+    /// second process, a concurrent start and a reused generation, pick the
+    /// port the router did not name and render the profile's argv/env from it
+    /// ([`Self::plan_launch`]), hand the launch to a dedicated owner thread
+    /// (the one that forks), report the pid tree, and poll the profile's
+    /// health endpoint until the engine says ready. A future dropped after the
+    /// fork stops its child; the failed
     /// start's state is `Exited` when a process ended and `Down` when none
     /// ever existed.
     fn start(
@@ -1408,10 +1427,12 @@ impl Backend for OpenAiChildBackend {
         meta.is_file().then_some(meta.len())
     }
 
-    /// The launch configuration: the rendered argv + env + cwd of the last
-    /// start (stable for the same profile and spec, kept across the child's
-    /// end). Before any start the model is not known yet — it arrives with the
-    /// spec — so this answers the profile name alone.
+    /// The launch configuration: argv + env + cwd rendered with the last
+    /// start's spec's OWN port (`Self::plan_launch`, so `{port}` of a portless
+    /// spec is 0 here even when the child runs on a picked one — stable for
+    /// the same profile and spec, kept across the child's end). Before any
+    /// start the model is not known yet — it arrives with the spec — so this
+    /// answers the profile name alone.
     fn launch_fingerprint(&self) -> String {
         self.launch.borrow().as_ref().map_or_else(
             || {

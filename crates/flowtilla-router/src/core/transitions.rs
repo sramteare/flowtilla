@@ -130,7 +130,7 @@ fn turn_runs_on(core: &Core, replica: ReplicaId) -> bool {
 /// A replica the core does not know carries no engine and no turn, so it may be
 /// ended - there is nothing to wait for.
 ///
-/// Tests: `may_end::a_running_preload_blocks_the_end`,
+/// Tests: `may_end::a_running_load_turn_blocks_the_end`,
 /// `may_end::a_running_request_blocks_the_end`,
 /// `may_end::nothing_running_leaves_the_end_open`,
 /// `may_end::an_op_standing_blocks_the_end`.

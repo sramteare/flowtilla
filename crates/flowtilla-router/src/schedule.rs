@@ -506,7 +506,7 @@ pub fn on_unload(core: &mut Core, unload: Unload, now: Instant) -> Vec<Effect> {
 /// fifo, which every ending waits on (`Service._take_turn`, `serve/service.py`
 /// L710-716, taken at L738 and L784).
 ///
-/// Tests: `failed_loads::an_unload_under_a_running_preload_is_busy`.
+/// Tests: `pr2_preload::a_request_on_the_preloaded_model_still_holds_the_unload_gate`, `failed_loads::an_unload_after_a_preload_succeeds`.
 fn unload_resident(core: &mut Core, model: ModelId, targeted: Option<ReplicaId>, now: Instant) -> Vec<Effect> {
     if core.running_by.get(&model).copied().unwrap_or(0) > 0 || !may_end_model(core, model) {
         return vec![Effect::Reply(Reply::Unloaded {
@@ -1303,7 +1303,13 @@ fn schedule(core: &mut Core, now: Instant) -> Vec<Effect> {
             // T13 step 2: whatever the residents can be granted goes before the
             // pass decides to wait or to load, and before the unload check, which
             // holds only the model being unloaded back (T5).
-            admit_residents(core, now, &mut effects);
+            let mut preloaded = Vec::new();
+            admit_residents(core, now, &mut effects, &mut preloaded);
+            // Morning question 11 (b): a preload turn ENDS at its grant, through
+            // the one leave rule (T11) - see the batch below for the whole note.
+            for turn in preloaded {
+                effects.extend(on_leave(core, turn, now));
+            }
         }
         if core.unloading.is_some() {
             // T13 step 4: a model being unloaded holds the pass until its op ends.
@@ -1352,7 +1358,30 @@ fn schedule(core: &mut Core, now: Instant) -> Vec<Effect> {
             continue;
         }
         if core.current == Some(head) {
-            if grant_batch(core, head, now, &mut effects) > 0 {
+            let mut preloaded = Vec::new();
+            let granted = grant_batch(core, head, now, &mut effects, &mut preloaded);
+            // Morning question 11 (b), F8: a preload turn ENDS at its grant - the
+            // Python's preload turn is a `Turn(svc, holds=False)` that blocks
+            // nothing once granted (`Router.preload`, `serve/router.py`
+            // L882-889 @ basalt 0db0a4faa) - so each turn the batch granted as
+            // `Preloaded` leaves right here, through the one leave rule (T11):
+            // `on_leave` moves the same books a normal leave moves - the tombstone
+            // (`record`), the drain's and the swap's and the idle sleep's read of
+            // the engine (`may_end`), the pick cleanup - and takes the turn out of
+            // no running total because it never entered one (T1: a preload holds
+            // nothing). This is no recursion into the pass: `on_leave` never runs
+            // the pass itself (it is dispatch's, once per event - see its doc), so
+            // the leave only moves books and returns the (empty for a granted
+            // preload) effects of its own. Standing `Running` it would instead
+            // hold the engine's end gate forever: the server preloads its first
+            // entry at start-up (`serve/server.py` L824-834 @ basalt 0db0a4faa),
+            // and `/v1/unload` would answer `Busy` (option (a)'s `may_end_model`
+            // gate, kept exactly as it is - a request's turn still guards the
+            // engine) for as long as that turn stood.
+            for turn in preloaded {
+                effects.extend(on_leave(core, turn, now));
+            }
+            if granted > 0 {
                 continue;
             }
             // F7 / `Service.load` (`serve/service.py` L718-728): a resident head

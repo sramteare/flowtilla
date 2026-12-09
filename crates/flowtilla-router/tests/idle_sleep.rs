@@ -29,10 +29,11 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+use flowtilla_router::bounds::OP_DEADLINE;
 use flowtilla_router::core::state::{Config, Model, Replica};
 use flowtilla_router::core::types::{
-    Effect, Event, Hold, HoldState, ModelId, Need, OpId, OpKind, OpResult, Outcome, ReplicaId, ReplicaState, Reply,
-    Swap, SwapPhase, Turn, TurnId, TurnKind, TurnState,
+    Effect, Event, Hold, HoldState, Load, LoadKind, ModelId, Need, Op, OpId, OpKind, OpResult, Outcome, ReplicaId,
+    ReplicaState, Reply, Swap, SwapPhase, Turn, TurnId, TurnKind, TurnState,
 };
 use flowtilla_router::driver::Driver;
 use flowtilla_router::sleep::{self, IdleBounds};
@@ -814,62 +815,116 @@ fn a_model_that_never_served_idles_from_its_load_time() {
     d.assert_invariants();
 }
 
+/// A `/v1/load` turn (F9) granted on `m`'s up engine over a load the command
+/// found under way on a second engine: the turn runs, holds nothing, answers
+/// nothing of its own. The second engine's claim is the hand-built one
+/// `core_driver.rs` builds (the `Loading` state carrying its op, the table its
+/// record), withdrawn once the grant stands so the sleep check reads the single
+/// engine the test opened.
+fn load_turn_running_on(driver: &mut Driver, model: ModelId) -> TurnId {
+    let loading = driver.core_mut().next_replica();
+    let op = driver.core_mut().next_op();
+    let generation = driver.core_mut().next_generation();
+    driver.core_mut().replicas.insert(
+        loading,
+        Replica {
+            model,
+            state: ReplicaState::Loading {
+                op,
+                placement: None,
+                generation,
+                pid: None,
+                kind: LoadKind::Weights,
+            },
+            ram_need: Need::Unmeasured,
+            size_bytes: None,
+            cards: Some(BTreeSet::from([1])),
+        },
+    );
+    driver
+        .core_mut()
+        .models
+        .get_mut(&model)
+        .expect("the model")
+        .replicas
+        .push(loading);
+    let deadline = driver.now() + OP_DEADLINE;
+    driver.core_mut().ops.insert(
+        op,
+        Op {
+            target: loading,
+            kind: OpKind::Load,
+            deadline,
+        },
+    );
+    let turn = driver.core().next_turn();
+    driver.step(Event::Load(Load { turn, model }));
+    assert!(
+        matches!(
+            driver.core().turns.get(&turn),
+            Some(entry) if matches!(entry.state, TurnState::Running { .. })
+        ),
+        "the `/v1/load` turn is granted on the up engine over the load under way (F9)"
+    );
+    assert_eq!(
+        driver.core().running_by.get(&model).copied().unwrap_or(0),
+        0,
+        "a Load turn holds nothing, so no running total counts it (T1)"
+    );
+    driver.core_mut().ops.remove(&op);
+    driver.core_mut().replicas.remove(&loading);
+    driver
+        .core_mut()
+        .models
+        .get_mut(&model)
+        .expect("the model")
+        .replicas
+        .retain(|one| *one != loading);
+    turn
+}
+
 /// The idle check must not sleep a resident model while a turn of it still
 /// runs, even when that turn holds nothing and is therefore counted in no
-/// running total (T1, F8: a granted preload, or a `/v1/load` turn): sleeping
-/// the engine takes the replica out of `Resident` under a `Running` turn,
-/// which is the invariant `RunningTurnNotResident`. Once the turn has ended
-/// and the bound is past, the sleep opens.
+/// running total (T1: a granted `/v1/load` turn): sleeping the engine takes the
+/// replica out of `Resident` under a `Running` turn, which is the invariant
+/// `RunningTurnNotResident`. Once the turn has ended and the bound is past, the
+/// sleep opens.
 ///
 /// Python: `serve/router.py` idle sleep - the `Service._take_turn` fifo of the
 /// model (`serve/service.py` L710-716), which every ending waits on: `sleep`
-/// answers `busy` while a turn holds the fifo (L846-847), the preload turn
-/// included.
+/// answers `busy` while a turn holds the fifo (L846-847).
+///
+/// was a running preload until Q11(b); a granted Load turn is the hold-nothing
+/// running turn now.
 #[test]
 fn nothing_sleeps_under_a_running_turn_that_holds_nothing() {
     let mut d = driver();
     let m = loaded(&mut d, "m");
-    // A preload of the resident: granted at once, it runs on its engine and
-    // holds nothing, so the running totals say nothing is running (T1, F8).
-    let turn = d.core().next_turn();
-    d.step(Event::Preload(flowtilla_router::core::types::Preload {
-        turn,
-        model: m,
-    }));
-    assert!(
-        matches!(
-            d.core().turns.get(&turn),
-            Some(entry) if matches!(entry.state, TurnState::Running { .. })
-        ),
-        "the resident's engine is up: the preload is granted"
-    );
-    assert_eq!(
-        d.core().running_by.get(&m).copied().unwrap_or(0),
-        0,
-        "a preload turn holds nothing, so no running total counts it"
-    );
+    // A `/v1/load` turn of the resident: granted on its up engine, it runs
+    // there and holds nothing, so the running totals say nothing is running.
+    let turn = load_turn_running_on(&mut d, m);
 
-    // Idle past the sleep bound while the preload still runs: no sleep opens.
+    // Idle past the sleep bound while the turn still runs: no sleep opens.
     let bound = IdleBounds::sleep_after(Duration::from_secs(3600));
     d.advance(Duration::from_secs(3600));
     let e = check(&mut d, &bound);
     assert!(
         started_of(&e, OpKind::Sleep).is_empty(),
-        "the idle check slept a model under a running preload"
+        "the idle check slept a model under a running turn"
     );
     assert!(
         matches!(replica_state(&d, m), ReplicaState::Resident { .. }),
-        "the engine stays resident under the running preload"
+        "the engine stays resident under the running turn"
     );
 
-    // The preload's `RequestEnded` runs the pass; the bound is still past, so
-    // the next round sleeps it.
+    // The turn's `RequestEnded` runs the pass; the bound is still past, so the
+    // next round sleeps it.
     ended(&mut d, turn);
     let e = check(&mut d, &bound);
     assert_eq!(
         started_of(&e, OpKind::Sleep).len(),
         1,
-        "the sleep opens once the preload has ended"
+        "the sleep opens once the running turn has ended"
     );
 }
 

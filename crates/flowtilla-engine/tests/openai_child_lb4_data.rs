@@ -864,6 +864,9 @@ async fn a_wake_after_the_child_died_is_died() {
         )
         .await;
         let pid = spawned.pids[0];
+        // The guard opens its pidfd from the spawn report, while the child
+        // is certainly alive and ours; the KILL below goes through it.
+        let guard = KillGuard::new(pid);
         std::fs::write(&release, b"").expect("the member fork is released");
         let member_pid = wait_member(&member).await;
         let _member_guard = KillGuard::new(member_pid);
@@ -876,8 +879,8 @@ async fn a_wake_after_the_child_died_is_died() {
             "the member was forked after the spawn's tree read: {:?} vs {member_pid}",
             spawned.pids
         );
-        let killed = Command::new("kill").args(["-9", &pid.to_string()]).status();
-        assert!(killed.is_ok_and(|s| s.success()), "kill -9 the child");
+        let killed = signal::to_pidfd(&guard.pidfd, Signal::KILL);
+        assert!(killed.is_ok(), "kill -9 the child");
         assert!(wait_gone(pid).await, "the child is gone");
         // The owner thread notices the death on its reap tick; wait, bounded,
         // until the state carries the death note.
@@ -936,6 +939,9 @@ async fn a_wake_whose_child_dies_mid_the_call_is_died() {
         )
         .await;
         let pid = spawned.pids[0];
+        // The guard opens its pidfd from the spawn report, while the child
+        // is certainly alive and ours; the KILL below goes through it.
+        let guard = KillGuard::new(pid);
         std::fs::write(&release, b"").expect("the member fork is released");
         let member_pid = wait_member(&member).await;
         let _member_guard = KillGuard::new(member_pid);
@@ -970,10 +976,8 @@ async fn a_wake_whose_child_dies_mid_the_call_is_died() {
                 () = tokio::time::sleep(Duration::from_millis(5)) => {}
             }
         }
-        Command::new("kill")
-            .args(["-9", &pid.to_string()])
-            .status()
-            .expect("kill the child while its wake is in flight");
+        // KILL through the guard's verified pidfd, never the bare number.
+        signal::to_pidfd(&guard.pidfd, Signal::KILL).expect("kill the child while its wake is in flight");
         let err = bounded!(wake).expect_err("a wake that died through is an error");
         assert!(
             matches!(&err, EngineError::Died { note }
@@ -1340,10 +1344,8 @@ fn a_killguard_never_reaches_a_recycled_pid() {
         .expect("the original child spawns");
     let original_pid = original.id();
     let mut guard = KillGuard::new(original_pid);
-    Command::new("kill")
-        .args(["-9", &original_pid.to_string()])
-        .status()
-        .expect("kill the original");
+    // KILL through the guard's own verified pidfd, never the bare number.
+    signal::to_pidfd(&guard.pidfd, Signal::KILL).expect("kill the original");
     assert_eq!(
         original.wait().expect("the original reaps").signal(),
         Some(9),
