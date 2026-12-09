@@ -310,7 +310,7 @@ pub struct Sampling {
 /// `thinking.budget_tokens`; 0 or less is none) and the effort
 /// (L1344-1404, `template_args` to `thinking_kwargs`: the request's `reasoning_effort` or the server's default,
 /// `EFFORT_TEXT` L55-58).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReasoningSpec {
     /// The reasoning effort (`"low"`, `"medium"`, ...; the template's words).
     pub effort: Option<String>,
@@ -321,11 +321,30 @@ pub struct ReasoningSpec {
     /// explicit-and-None as the opt-out, S400-423); `Some(n)`, n >= 1, is a
     /// real budget.
     pub budget_tokens: Option<u32>,
+    /// The request leaves thinking ON: Python's `kwargs.get("enable_thinking", True) is not False` after
+    /// `thinking_kwargs` (serve/service.py 1383-1403; the off switches of serve/frontend.py 726-742). `false` when the
+    /// request turned thinking off (`enable_thinking: false`, `reasoning.enabled: false`, `chat_template_kwargs`
+    /// `enable_thinking`/`thinking` false, an effort level that means off) and for a completions request, which runs
+    /// raw (`run_raw`, serve/handler.py 1430). The engine side combines it with the dialect: a template with its own
+    /// `none` level still opens a short block (`thinking_on`'s `dialect.none_effort`). Default `true`.
+    pub thinking: bool,
     /// The reply is one text, with no thinking split: an engine that splits
     /// thinking from the answer leaves a `raw` request whole, in
     /// `Delta::content` (golden 030 carries the `</think>` inside its `text`;
     /// Python: `serve/handler.py` `_completions`). Default `false`.
     pub raw: bool,
+}
+
+impl Default for ReasoningSpec {
+    // thinking defaults ON: a request that says nothing leaves the template's thinking as it is.
+    fn default() -> Self {
+        Self {
+            effort: None,
+            budget_tokens: None,
+            thinking: true,
+            raw: false,
+        }
+    }
 }
 
 /// What one request asks the engine to generate.
