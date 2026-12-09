@@ -94,7 +94,7 @@ mod tests {
     }
 
     /// The floor: how many scenarios this round ships; raised when scenarios are added, never lowered.
-    const SCENARIO_FLOOR: usize = 43;
+    const SCENARIO_FLOOR: usize = 54;
 
     /// How many `*.json` files sit directly in `dir`: the same filter `load_dir`
     /// reads with (a directory entry that is a file whose extension is `json`),
