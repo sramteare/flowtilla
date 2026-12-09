@@ -1,7 +1,9 @@
 //! The send half of the owner thread's door (R6 split of [`owner`], the
 //! 400-line rule): every way the async world asks the owner to write the
 //! engine's stdin or end its child, each bounded, and the silent-note
-//! variants of the end.
+//! variants of the end. The writes themselves run on the owner's writer
+//! thread ([`WriteSide`](super::owner::owner_stdin::WriteSide)), never on
+//! the owner thread that runs the stop ladder.
 //!
 //! Python: the calls that end the engine - `_kill_silent`'s `proc.kill()`
 //! with the `silent_note` stored first (P2165-2180), the pump's FATAL branch
@@ -53,10 +55,12 @@ pub(crate) async fn request_stop(tx: &Sender<Command>, stop_bounds: StopBounds) 
         .and_then(Result::ok)
 }
 
-/// Send one line to the engine's stdin and wait, bounded, for the owner
-/// thread's wrote-or-not answer. `false` when nobody wrote (stdin closed,
-/// owner gone, answer lost): like the Python's STATS write, a failure here
-/// is not an error, only an answer (process.py:485-491).
+/// Send one line to the engine's stdin and wait, bounded, for the writer
+/// thread's wrote-or-not answer (the owner thread only hands the bytes on,
+/// so this is the one wait a wedged engine can make - and it is a bound).
+/// `false` when nobody wrote (stdin closed, owner gone, answer lost): like
+/// the Python's STATS write, a failure here is not an error, only an answer
+/// (process.py:485-491).
 pub(crate) async fn request_write(tx: &Sender<Command>, text: &str) -> bool {
     request_write_bytes(tx, text.as_bytes()).await
 }
@@ -105,15 +109,16 @@ pub(crate) fn kill_silent(tx: &Sender<Command>, note: String) {
     });
 }
 
-/// The pump's FATAL branch (process.py P546-554): store the
-/// `"unrecoverable verification failure: "` note, then end the engine -
-/// Python's `terminate()` here means the full ladder, QUIT first, the
-/// Basalt engine that writes a FATAL line is still reading its stdin.
+/// The pump's FATAL branch (process.py P547-555): store the
+/// `"unrecoverable verification failure: "` note, then end the engine with
+/// TERM, then KILL - no QUIT. Python's `proc.terminate()` (P552) is a BARE
+/// SIGTERM: the pump writes nothing to stdin, and its `ended = True` (P550)
+/// marks the engine gone at once; the KILL rung is this port's bound on a
+/// process that would ignore the TERM.
 pub(crate) fn stop_fatal(tx: &Sender<Command>, note: String) {
     let (reply, _unread) = oneshot::channel();
-    let _ = tx.send(Command::Stop {
+    let _ = tx.send(Command::StopTermKill {
         reply,
-        bare: false,
         silent: Some(note),
     });
 }

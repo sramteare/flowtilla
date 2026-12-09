@@ -13,8 +13,19 @@
 //! `Stdin::Piped` (its `write_quit` and R3's commands go through
 //! [`Command::WriteLine`]) and `Stdout::Piped`: the spawn answer carries the
 //! stdout pipe to the backend, whose reader thread reads the protocol.
+//!
+//! The `WriteLine` bytes do not run on this thread: the owner hands every
+//! body to the writer thread of [`owner_stdin`], because an engine that
+//! stopped reading parks a big write on the full pipe. Python never lets an
+//! end wait behind a write: `close` writes QUIT on the caller's thread and a
+//! failed write falls to `terminate()` (`basalt @ 0db0a4faa,
+//! serve/engine/process.py` P2208-2213), and `_kill_silent`'s `proc.kill()`
+//! (P2178) is a plain call that takes no writer lock. Here the stop ladder,
+//! the bare kill and the reap tick run on this thread - with the writes on
+//! their own thread they never wait on one.
 
-use std::io::Write;
+pub(crate) mod owner_stdin;
+
 use std::path::{Path, PathBuf};
 use std::process::ChildStdout;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -31,6 +42,8 @@ use crate::process::tree::read_tree;
 
 use super::facts;
 use super::state::RunState;
+
+use owner_stdin::WriteSide;
 
 /// How often the owner thread ticks: [`std::sync::mpsc::Receiver::recv_timeout`]
 /// doubles as the reap poll (a `try_wait`, free while the child runs), so a
@@ -65,12 +78,25 @@ pub(crate) enum Command {
         /// (P629-630).
         silent: Option<String>,
     },
-    /// One write to the engine's stdin, the sole writer being this thread
-    /// (R1 sends `STATS`; R3's stdin commands follow the same door). Raw
+    /// The pump's FATAL branch (P547-555): store the note, then TERM, then
+    /// KILL. Python's `proc.terminate()` (P552) is a BARE SIGTERM and no
+    /// QUIT is ever written for a FATAL line - the engine that wrote one is
+    /// already going down, and Python does not ask it (its `ended = True`,
+    /// P550, marks it gone at once).
+    StopTermKill {
+        /// Where the outcome goes: `Err` only when the rungs failed.
+        reply: oneshot::Sender<Result<StopOutcome, String>>,
+        /// The FATAL note to store before the end (P549).
+        silent: Option<String>,
+    },
+    /// One write to the engine's stdin, carried out by the owner's writer
+    /// thread ([`WriteSide`]) - this thread never writes stdin, so a body
+    /// the engine will not read parks the writer and never the owner. Raw
     /// bytes because a `GENT`/`PROMPT` body is bytes and carries no trailing
     /// newline of its own (process.py:1877-1878). The answer is whether the
     /// write happened - a closed stdin is not an error (Python's `except
-    /// OSError: pass`, process.py:490-491).
+    /// OSError: pass`, process.py:490-491) - and it goes out from the writer
+    /// thread, or `false` from here when no writer is left to take it.
     WriteLine {
         /// The bytes to write, header newline included when there is a header.
         bytes: Vec<u8>,
@@ -82,7 +108,8 @@ pub(crate) enum Command {
 /// The one owner of a child process: the sole holder of its [`Supervised`]
 /// handle, one of the writers of the [`RunState`] (publishes `Running` right
 /// after the fork and `Exited` when the child is gone), and the only thread
-/// that may signal it or write its stdin.
+/// that may signal it - its stdin writes run on the writer thread the fork
+/// starts, so they can never park the commands served here.
 pub(crate) struct Owner {
     /// The commands for this child; disconnected means the backend is gone.
     pub rx: Receiver<Command>,
@@ -111,9 +138,10 @@ impl Owner {
     /// inline on this thread - `spawn`, `read_tree`, the `try_wait` reap
     /// tick and the stop ladder are all plain syscalls, and it is exactly
     /// this thread that the child's `PR_SET_PDEATHSIG` follows, so it lives
-    /// as long as the child must. The thread ends only after its child was
-    /// reaped or stopped.
-    pub fn run(self) {
+    /// as long as the child must. The stdin writes do not: they run on the
+    /// `writer_name` thread, so no write can park the commands served here.
+    /// The thread ends only after its child was reaped or stopped.
+    pub fn run(self, writer_name: String) {
         let Owner {
             rx,
             reply,
@@ -140,13 +168,15 @@ impl Owner {
         // backend, not in the child - report it as a start error and let
         // the handle's Drop end the child.
         let Some(stdout) = child.take_stdout() else {
-            // A spawn built without `Stdout::Piped` is a bug in this
-            // backend, not in the child: report a start error and let the
-            // handle's Drop end the child.
             run.send(RunState::Down).ok();
             let _ = reply.send(Err("the engine was spawned without a piped stdout".to_string()));
             return;
         };
+        // The writer thread (H2): it carries every `WriteLine` over its own
+        // handle to the engine's stdin, so the Python's caller-thread writes
+        // (P2208) can never park the thread that runs the ladder, the bare
+        // kill and the reap tick here.
+        let side = WriteSide::start(&mut child, writer_name);
         // The tree: the engine plus the children it forked, so the report
         // covers them and the ladder signals the whole group.
         let pids = read_tree(pid).unwrap_or_else(|_| vec![pid]);
@@ -177,57 +207,37 @@ impl Owner {
                     bare,
                     silent: note,
                 }) => {
-                    // R6: the silent note is stored BEFORE the kill (P2172, P549),
-                    // so the `Exited` published below and `death_note` both read it.
-                    if let Some(note) = note {
-                        silent.send(Some(note)).ok();
-                    }
-                    // The slot read once: the ladder must not hold the watch borrow.
-                    let slot = silent.borrow().clone();
-                    let outcome = stop_owned(&mut child, &ending, &stop_bounds, bare, slot.as_deref());
-                    let ended = matches!(outcome, Ok(StopOutcome::Exited { .. } | StopOutcome::Killed { .. }));
-                    let _ = answer.send(match &outcome {
-                        Ok(outcome) => Ok(outcome.clone()),
-                        Err(note) => Err(note.clone()),
-                    });
-                    if ended {
+                    let rung = if bare { Rung::Kill } else { Rung::Full };
+                    let outcome = end_child(&mut child, &ending, &stop_bounds, rung, &side, &silent, note);
+                    if answer_end(answer, &outcome) {
                         return;
                     }
                 }
-                Ok(Command::WriteLine { bytes, reply: answer }) => {
-                    let written = child
-                        .stdin_mut()
-                        .is_some_and(|stdin| stdin.write_all(&bytes).and_then(|()| stdin.flush()).is_ok());
-                    let _ = answer.send(written);
+                Ok(Command::StopTermKill {
+                    reply: answer,
+                    silent: note,
+                }) => {
+                    let outcome = end_child(&mut child, &ending, &stop_bounds, Rung::TermKill, &side, &silent, note);
+                    if answer_end(answer, &outcome) {
+                        return;
+                    }
                 }
+                Ok(Command::WriteLine { bytes, reply: answer }) => side.forward(bytes, answer),
                 Err(RecvTimeoutError::Timeout) => {
-                    // Ended on its own: the death note is this backend's to
-                    // give, and the thread ends with the reap. The silent
-                    // note holds first even here (P629): the kill the slot
-                    // promises is on its way to a process already gone.
-                    let slot = silent.borrow().clone();
-                    let ended = match child.reap() {
-                        Ok(status) => status.map(|status| {
-                            facts::death_note_of(&log_path, &ExitSummary::of(&status), slot.as_deref(), None)
-                        }),
-                        Err(e) => Some(format!("the engine could not be waited for: {e}")),
-                    };
-                    let Some(note) = ended else {
-                        continue;
-                    };
-                    run.send(RunState::Exited {
-                        exit: Exit { pid, generation, note },
-                        by_request: false,
-                    })
-                    .ok();
-                    return;
+                    if let Some(exit) = reap_tick(&mut child, &log_path, &silent, pid, generation) {
+                        run.send(RunState::Exited {
+                            exit,
+                            by_request: false,
+                        })
+                        .ok();
+                        return;
+                    }
                 }
                 Err(RecvTimeoutError::Disconnected) => {
                     // The backend is gone: leave nothing running behind it.
                     // A `std` thread is immune to the runtime's shutdown -
                     // this is the path that makes the drop clean.
-                    let slot = silent.borrow().clone();
-                    let _ = stop_owned(&mut child, &ending, &stop_bounds, false, slot.as_deref());
+                    let _ = end_child(&mut child, &ending, &stop_bounds, Rung::Full, &side, &silent, None);
                     return;
                 }
             }
@@ -236,11 +246,13 @@ impl Owner {
 }
 
 /// The owner thread for one child: its spawn error is a `Start` error, never
-/// a panic.
+/// a panic. The child's stdin gets a writer thread of its own, named after
+/// the owner's thread.
 pub(crate) fn spawn_owner(name: String, owner: Owner) -> Result<(), String> {
+    let writer_name = format!("{name}-stdin");
     std::thread::Builder::new()
         .name(name)
-        .spawn(move || owner.run())
+        .spawn(move || owner.run(writer_name))
         .map(|_| ())
         .map_err(|e| format!("the engine's owner thread could not start: {e}"))
 }
@@ -258,23 +270,103 @@ struct Ending<'a> {
     run: &'a watch::Sender<RunState>,
 }
 
-/// End the child on the owner thread - the stop ladder, or the bare KILL of
-/// a process that reads no command (`bare`) - publish `Exited`
-/// (`by_request: true`) when it ended, and answer how it ended. The silent
-/// note of the slot (`silent`, stored before this runs, P2172) is the death
-/// note while it holds (P629-630); a child that survives the ladder
+/// Which rungs an end runs: the whole close ladder (`Full`), the FATAL
+/// branch's TERM then KILL with no QUIT (`TermKill`, P552), or the bare KILL
+/// of a process that reads no command (`Kill`, P2178, P697).
+#[derive(Clone, Copy)]
+enum Rung {
+    Full,
+    TermKill,
+    Kill,
+}
+
+/// Send the stop answer and say whether the child is gone - the owner
+/// thread's way out.
+fn answer_end(answer: oneshot::Sender<Result<StopOutcome, String>>, outcome: &Result<StopOutcome, String>) -> bool {
+    let ended = matches!(outcome, Ok(StopOutcome::Exited { .. } | StopOutcome::Killed { .. }));
+    let _ = answer.send(match outcome {
+        Ok(outcome) => Ok(outcome.clone()),
+        Err(note) => Err(note.clone()),
+    });
+    ended
+}
+
+/// The shape every end of this thread shares: store the silent note BEFORE
+/// the kill (R6: P2172, P549) so the `Exited` published by the rungs and
+/// `death_note` both read it, close the writer's half of the stdin when the
+/// QUIT ladder will run (the EOF the engine must see before shutdown,
+/// P2203 - neither the bare kill nor the FATAL terminate touches the stdin,
+/// as neither of Python's does), and run the rungs.
+fn end_child(
+    child: &mut Supervised,
+    ending: &Ending<'_>,
+    bounds: &StopBounds,
+    rung: Rung,
+    side: &WriteSide,
+    silent: &watch::Sender<Option<String>>,
+    note: Option<String>,
+) -> Result<StopOutcome, String> {
+    if let Some(note) = note {
+        silent.send(Some(note)).ok();
+    }
+    // The slot read once: the ladder must not hold the watch borrow.
+    let slot = silent.borrow().clone();
+    if matches!(rung, Rung::Full) {
+        side.close();
+    }
+    stop_owned(child, ending, bounds, rung, side, slot.as_deref())
+}
+
+/// The reap tick: the child's own death, noticed within [`REAP_POLL`] of it,
+/// answered as the `Exit` to publish - the silent note holds first even here
+/// (P629): the kill the slot promises is on its way to a process already
+/// gone. `None` while the child still runs.
+fn reap_tick(
+    child: &mut Supervised,
+    log_path: &Path,
+    silent: &watch::Sender<Option<String>>,
+    pid: u32,
+    generation: Generation,
+) -> Option<Exit> {
+    let slot = silent.borrow().clone();
+    let ended = match child.reap() {
+        Ok(status) => {
+            status.map(|status| facts::death_note_of(log_path, &ExitSummary::of(&status), slot.as_deref(), None))
+        }
+        Err(e) => Some(format!("the engine could not be waited for: {e}")),
+    };
+    ended.map(|note| Exit { pid, generation, note })
+}
+
+/// End the child on the owner thread with the rungs `rung` names, publish
+/// `Exited` (`by_request: true`) when it ended, and answer how it ended. The
+/// silent note of the slot (`silent`, stored before this runs, P2172) is the
+/// death note while it holds (P629-630); a child that survives its rungs
 /// (`Stuck`) keeps its `Running` state.
+///
+/// With a write still on its way to the engine ([`WriteSide::busy`]) the
+/// QUIT rung of the full ladder is skipped: the QUIT could not overtake the
+/// body already filling the pipe, and where the Python's `close` would
+/// simply block on that write (P2208) this ladder falls to TERM, exactly as
+/// it does for a QUIT write that fails (P2212-2213).
 fn stop_owned(
     child: &mut Supervised,
     ending: &Ending<'_>,
     bounds: &StopBounds,
-    bare: bool,
+    rung: Rung,
+    side: &WriteSide,
     silent: Option<&str>,
 ) -> Result<StopOutcome, String> {
-    let outcome = if bare {
-        kill_bounded(child, bounds.kill)
-    } else {
-        stop(child, bounds)
+    let outcome = match rung {
+        Rung::Kill => kill_bounded(child, bounds.kill),
+        Rung::TermKill => stop(child, &StopBounds { quit: None, ..*bounds }),
+        Rung::Full => {
+            let mut bounds = *bounds;
+            if side.busy() {
+                bounds.quit = None;
+            }
+            stop(child, &bounds)
+        }
     }
     .map_err(|e| format!("stopping the engine failed: {e}"))?;
     // A child the ladder ended publishes `Exited` (by request); one that
