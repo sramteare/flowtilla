@@ -335,7 +335,7 @@ owner = "LC5"
 why = "wiring"
 
 [[own]]
-glob = "crates/flowtilla-server/src/startup.rs"
+glob = "crates/flowtilla-server/src/startup/**"
 owner = "LC5"
 why = "start-up wiring: settings, hooks, telemetry (integrator 2026-12-08)"
 
