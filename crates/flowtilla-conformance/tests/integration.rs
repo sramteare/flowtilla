@@ -749,18 +749,17 @@ fn record_restores_goldens_parked_by_an_interrupted_swap() {
     );
     let shared: Vec<&str> = shared.iter().map(String::as_str).collect();
     let golden = root.join("golden");
-    // The state a swap killed between its two renames leaves behind: no
-    // `<target>`, the previous goldens parked in `<target>.old`, and the
-    // interrupted run's staging still in `<target>.new`.
+    // The previous goldens parked in `<target>.old` with no `<target>`: the
+    // staged dir is gone (consumed or cleaned), so only the parked set can
+    // be put back. The kill-between-the-renames state WITH the staged dir
+    // still present is the next test's.
     let parked = golden.join("crasher.old");
     std::fs::create_dir_all(&parked).unwrap();
     std::fs::write(parked.join("001-x.json"), b"parked golden bytes\n").unwrap();
     std::fs::write(parked.join("001-x.raw.json"), b"parked raw bytes\n").unwrap();
     let parked_before = tree_bytes(&parked);
-    let stale_new = golden.join("crasher.new");
-    std::fs::create_dir_all(&stale_new).unwrap();
-    std::fs::write(stale_new.join("001-x.json"), b"stale staging\n").unwrap();
     assert!(!golden.join("crasher").exists());
+    assert!(!golden.join("crasher.new").exists());
 
     // A record that fails outright (the target never starts), so no swap
     // happens - but the goldens parked by the interrupted swap must not be
@@ -789,11 +788,184 @@ fn record_restores_goldens_parked_by_an_interrupted_swap() {
         !golden.join("crasher.old").exists(),
         "crasher.old must be gone once it was restored"
     );
-    assert!(
-        record.stdout.contains("restored"),
-        "the restore of the interrupted swap was not announced: {}",
+    assert_eq!(
+        count_exact_line(
+            &record.stdout,
+            &restore_line(&golden.join("crasher.old"), &golden.join("crasher"))
+        ),
+        1,
+        "the restore of the interrupted swap was not announced exactly once: {}",
         record.stdout
     );
+}
+
+/// The exact stdout line `record` prints when it restores a parked `.old`.
+fn restore_line(old: &Path, golden: &Path) -> String {
+    format!(
+        "record: restored the goldens of an interrupted swap from {} to {}",
+        old.display(),
+        golden.display()
+    )
+}
+
+/// The exact stdout line `record` prints when it finishes a swap killed
+/// between its two renames by promoting the staged `.new`.
+fn finish_line(staging: &Path, golden: &Path) -> String {
+    format!(
+        "record: finished the interrupted swap: promoted {} to {}",
+        staging.display(),
+        golden.display()
+    )
+}
+
+/// How many stdout lines are exactly `line`.
+fn count_exact_line(stdout: &str, line: &str) -> usize {
+    stdout.lines().filter(|text| *text == line).count()
+}
+
+#[test]
+fn record_finishes_the_interrupted_swap_from_the_staged_dir() {
+    let (root, _scenarios, shared) = setup(
+        "record-swap-finish",
+        &[(
+            "001-x.json",
+            r#"{"name": "001-x", "steps": [{"method": "GET", "path": "/v1/models"}]}"#,
+        )],
+        &json!({"crasher": {"cmd": ["sh", "-c", "exit 3"], "cwd": ".", "env": {}}}),
+    );
+    let shared: Vec<&str> = shared.iter().map(String::as_str).collect();
+    let golden = root.join("golden");
+    // The exact state of a SIGKILL landing between the two renames of
+    // `swap_golden`: no `<target>`, the previous goldens parked in
+    // `<target>.old`, and — because the kill came BEFORE the second rename —
+    // the COMPLETE new recording still staged in `<target>.new`. The staged
+    // set is good, so `record` must FINISH the swap instead of resurrecting
+    // the stale `.old` and then deleting the good staging as stale.
+    let parked = golden.join("crasher.old");
+    std::fs::create_dir_all(&parked).unwrap();
+    std::fs::write(parked.join("payload"), b"old bytes\n").unwrap();
+    let staged = golden.join("crasher.new");
+    std::fs::create_dir_all(&staged).unwrap();
+    std::fs::write(staged.join("payload"), b"new bytes\n").unwrap();
+    let staged_before = tree_bytes(&staged);
+    assert!(!golden.join("crasher").exists());
+
+    let crasher_cmd = record_args("crasher", &golden, "basalt-test @ 0db0a4fa");
+    let mut record_line = as_args(&crasher_cmd);
+    record_line.extend(shared.iter().copied());
+    let record = run_harness(&record_line, &root, "record-swap-finish");
+    assert_eq!(record.status.code(), Some(1), "{}", record.stdout);
+    assert_eq!(
+        tree_bytes(&golden.join("crasher")),
+        staged_before,
+        "the staged recording of the interrupted swap must be promoted, not the parked .old: {}",
+        record.stdout
+    );
+    assert!(
+        !golden.join("crasher.old").exists(),
+        "the stale .old must be gone once the swap was finished: {}",
+        record.stdout
+    );
+    assert_eq!(
+        count_exact_line(&record.stdout, &finish_line(&staged, &golden.join("crasher"))),
+        1,
+        "the finished swap was not announced exactly once: {}",
+        record.stdout
+    );
+    assert_eq!(
+        count_exact_line(&record.stdout, &restore_line(&parked, &golden.join("crasher"))),
+        0,
+        "the stale .old must not be announced as restored: {}",
+        record.stdout
+    );
+    // What remains in `<target>.new` now is THIS failing record's own fresh
+    // staging, kept for inspection like any failed record's — never the
+    // promoted "new bytes" payload again.
+    assert_eq!(
+        read_json(&golden.join("crasher.new/001-x.json"))["error"]["kind"],
+        json!("did_not_start")
+    );
+}
+
+#[test]
+fn record_keeps_an_existing_golden_and_only_clears_stale_swap_dirs() {
+    let (root, _scenarios, shared) = setup(
+        "record-swap-stale",
+        &[(
+            "001-x.json",
+            r#"{"name": "001-x", "steps": [{"method": "GET", "path": "/v1/models"}]}"#,
+        )],
+        &json!({"crasher": {"cmd": ["sh", "-c", "exit 3"], "cwd": ".", "env": {}}}),
+    );
+    let shared: Vec<&str> = shared.iter().map(String::as_str).collect();
+    let golden = root.join("golden");
+    // A present `golden` means any `.old` is merely stale (the swap
+    // finished): the golden stays untouched, the cleanup deletes the
+    // leftovers, and no swap-recovery line is printed.
+    let current = golden.join("crasher");
+    std::fs::create_dir_all(&current).unwrap();
+    std::fs::write(current.join("payload"), b"current bytes\n").unwrap();
+    let stale_old = golden.join("crasher.old");
+    std::fs::create_dir_all(&stale_old).unwrap();
+    std::fs::write(stale_old.join("payload"), b"stale parked bytes\n").unwrap();
+    let before = tree_bytes(&current);
+
+    let crasher_cmd = record_args("crasher", &golden, "basalt-test @ 0db0a4fa");
+    let mut record_line = as_args(&crasher_cmd);
+    record_line.extend(shared.iter().copied());
+    let record = run_harness(&record_line, &root, "record-swap-stale");
+    assert_eq!(record.status.code(), Some(1), "{}", record.stdout);
+    assert_eq!(tree_bytes(&current), before, "a present golden must not be touched");
+    assert!(!golden.join("crasher.old").exists(), "the stale .old must be cleaned");
+    assert!(
+        !record.stdout.contains("restored") && !record.stdout.contains("finished"),
+        "no swap-recovery line with a present golden: {}",
+        record.stdout
+    );
+}
+
+#[test]
+fn record_restores_the_parked_goldens_and_a_later_successful_record_swaps_them_out() {
+    let root_dir = scratch("record-swap-after-restore");
+    let (root, _scenarios, shared) = setup(
+        "record-swap-after-restore",
+        &[(
+            "001-x.json",
+            r#"{"name": "001-x", "steps": [{"method": "GET", "path": "/v1/models"}]}"#,
+        )],
+        &json!({"fake": fake_target("A", &root_dir)}),
+    );
+    let shared: Vec<&str> = shared.iter().map(String::as_str).collect();
+    let golden = root.join("golden");
+    // Parked `.old` and no golden: the record first restores the parked
+    // set (so the run below swaps THAT out, not nothing), then records
+    // successfully and swaps the new recording in.
+    let parked = golden.join("fake.old");
+    std::fs::create_dir_all(&parked).unwrap();
+    std::fs::write(parked.join("001-x.json"), b"parked golden bytes\n").unwrap();
+    assert!(!golden.join("fake").exists());
+
+    let fake_cmd = record_args("fake", &golden, "basalt-test @ 0db0a4fa");
+    let mut record_line = as_args(&fake_cmd);
+    record_line.extend(shared.iter().copied());
+    let record = run_harness(&record_line, &root, "record-swap-then-swap");
+    assert_eq!(record.status.code(), Some(0), "{}", record.stdout);
+    assert_eq!(
+        count_exact_line(&record.stdout, &restore_line(&parked, &golden.join("fake"))),
+        1,
+        "the restore of the parked goldens was not announced exactly once: {}",
+        record.stdout
+    );
+    let recorded = read_json(&golden.join("fake/001-x.json"));
+    assert_eq!(recorded["steps"][0]["status"], json!(200), "{recorded}");
+    assert!(
+        tree_bytes(&golden)
+            .iter()
+            .all(|(name, _)| !name.contains(".old") && !name.contains(".new")),
+        "no swap leftovers may survive next to or inside the golden"
+    );
+    assert!(!golden.join("fake.old").exists(), "the restored .old must be gone");
+    assert!(!golden.join("fake.new").exists(), "a successful swap leaves no .new");
 }
 
 #[test]

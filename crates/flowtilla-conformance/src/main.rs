@@ -125,7 +125,7 @@ fn record(args: &RecordArgs) -> i32 {
     let golden = args.golden_dir.join(&args.target);
     let staging = args.golden_dir.join(format!("{}.new", args.target));
     let old = args.golden_dir.join(format!("{}.old", args.target));
-    if let Err(e) = restore_interrupted_swap(&golden, &old) {
+    if let Err(e) = restore_interrupted_swap(&golden, &old, &staging) {
         eprintln!("error: {e}");
         runner::halt_if_signal_received();
         return 2;
@@ -174,16 +174,37 @@ fn record(args: &RecordArgs) -> i32 {
     }
 }
 
-/// Undo a golden swap killed between its two renames: `swap_golden` moves the
-/// previous goldens to `old` and then `staging` into `golden`, so a SIGKILL in
-/// that window leaves `golden` missing and the previous goldens parked in
-/// `old`. Re-park them back under `golden` before the stale cleanup of the
-/// next `record` would delete `old` for good. When `golden` exists, `old` is
-/// simply stale (the swap finished, or this restore already ran) and the
-/// cleanup removes it as usual. Returns whether a restore happened.
-fn restore_interrupted_swap(golden: &Path, old: &Path) -> Result<bool, String> {
+/// Recover a golden swap killed between its two renames. `swap_golden` moves
+/// the previous goldens to `old` and then `staging` into `golden`, so a
+/// SIGKILL in that window leaves `golden` missing with BOTH `old` (the
+/// previous goldens) and `staging` (the incoming recording) beside it. The
+/// kill came before the second rename, so `staging` holds a complete, good
+/// recording: FINISH the interrupted swap — promote `staging` to `golden`
+/// and let the caller's stale cleanup remove `old`; restoring `old` instead
+/// would resurrect the stale set and then delete the good one as stale.
+/// When only `old` is present (the staged dir was already consumed or
+/// cleaned), re-park `old` under `golden` instead, before the stale cleanup
+/// of the next `record` would delete it for good. When `golden` exists,
+/// `old` and `staging` are simply stale leftovers (the swap finished, or a
+/// recovery already ran) and the cleanup removes them as usual.
+fn restore_interrupted_swap(golden: &Path, old: &Path, staging: &Path) -> Result<(), String> {
     if golden.exists() || !old.exists() {
-        return Ok(false);
+        return Ok(());
+    }
+    if staging.exists() {
+        std::fs::rename(staging, golden).map_err(|e| {
+            format!(
+                "cannot finish the interrupted swap: cannot move {} to {}: {e}",
+                staging.display(),
+                golden.display()
+            )
+        })?;
+        println!(
+            "record: finished the interrupted swap: promoted {} to {}",
+            staging.display(),
+            golden.display()
+        );
+        return Ok(());
     }
     std::fs::rename(old, golden)
         .map_err(|e| format!("cannot restore {} from {}: {e}", golden.display(), old.display()))?;
@@ -192,7 +213,7 @@ fn restore_interrupted_swap(golden: &Path, old: &Path) -> Result<bool, String> {
         old.display(),
         golden.display()
     );
-    Ok(true)
+    Ok(())
 }
 
 /// The swap decision of `record`: the staged set goes in only when every
