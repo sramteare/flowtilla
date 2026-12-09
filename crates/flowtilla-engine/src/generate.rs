@@ -9,9 +9,13 @@
 //! One request owns one **bounded** token channel. The engine side never awaits
 //! it: a request whose channel is full is cancelled as too slow, so one stalled
 //! client can never stall the session, the stdout reader or the engine's pipe
-//! (`docs/design.md` §3.2). Dropping the [`GenStream`] cancels the request —
-//! the Python's `chunks.close()` ahead of `router.leave` (`serve/handler.py`
-//! L1108) — and the engine side reports the end once, through [`GenEvent`].
+//! (`docs/design.md` §3.2). Dropping the [`GenStream`] **before its end** is
+//! the Python's `chunks.close()` ahead of `router.leave` (`basalt @ 0db0a4faa,
+//! serve/handler.py 1128-1130`): a [`GenState::leave`] - the consumer gone,
+//! not merely a cancel the still-present consumer raised. A drop **after** the
+//! stream delivered its terminal [`GenEvent`] does nothing: Python's
+//! `close()` on an exhausted generator raises no `GeneratorExit`. Either way
+//! the engine side reports the end once, through [`GenEvent`].
 //!
 //! This module depends on nothing but [`crate::outcome`] and
 //! `flowtilla_config::sampling` (the [`SamplingValue`] of [`Sampling::extra`],
@@ -620,19 +624,26 @@ impl GenState {
     }
 }
 
-/// A generation in flight: the tokens as they come, and the cancel that ends
-/// them.
+/// A generation in flight: the tokens as they come, and the end the engine
+/// reports.
 ///
-/// Dropping it cancels the request (`docs/design.md` §3.2: dropping the
-/// handler's guard only sends the cancel; the engine side still reports the
-/// end). The engine side owns the request from then on.
+/// Dropping it **before its end** is the Python's `chunks.close()` -
+/// [`GenState::leave`], the consumer gone, not a plain cancel the
+/// still-present consumer raised (`basalt @ 0db0a4faa, serve/handler.py
+/// 1128-1130`; `docs/design.md` §3.2: dropping the handler's guard only
+/// signals the leaving; the engine side still reports the end and owns the
+/// request from then on). Dropping it **after** it delivered
+/// [`GenEvent::Done`] or [`GenEvent::Error`] does nothing: the request has
+/// ended, and Python's `close()` on an exhausted generator raises no
+/// `GeneratorExit`.
 #[derive(Debug)]
 pub struct GenStream {
     events: mpsc::Receiver<GenEvent>,
     state: Arc<GenState>,
     /// Whether a terminal event has been handed out - through the channel or
     /// from [`GenState`]'s slot. The slot is read once, after the channel is
-    /// spent, and never twice.
+    /// spent, and never twice. [`Drop`] reads it: an end already handed out
+    /// means the request has ended, so the drop is silent.
     terminal_delivered: bool,
 }
 
@@ -679,10 +690,17 @@ impl GenStream {
 }
 
 impl Drop for GenStream {
-    /// Dropping the stream is the Python's `chunks.close()` (`serve/handler.py`
-    /// L1108): the consumer is gone, not merely asking to stop - [`GenState::leave`].
+    /// Dropping a stream that has not delivered its end is the Python's
+    /// `chunks.close()` (`basalt @ 0db0a4faa, serve/handler.py 1128-1130`):
+    /// the consumer is gone, not merely asking to stop - [`GenState::leave`].
+    /// After a [`GenEvent::Done`] or [`GenEvent::Error`] was handed out the
+    /// request has ended and the drop does nothing: Python's `close()` on an
+    /// exhausted generator raises no `GeneratorExit` (the responses path's
+    /// `closing`, L1155, closes the ended generator silently).
     fn drop(&mut self) {
-        self.state.leave();
+        if !self.terminal_delivered {
+            self.state.leave();
+        }
     }
 }
 
