@@ -9,21 +9,32 @@ Usage:
 
 Writes crates/flowtilla-api/tests/data/responses/request/translate.json:
 
-    {"cases": [{"name": <str>, "request": {...}, "first_error": <err|null>,
+    {"cases": [{"name": <str>, "request": {...}, "first_error": <err|null>, "rust_differs": <str|null>,
                 "messages": <[msg]|null>, "tools": <[tool]|null>, "names": {...}|null,
                 "skipped": [...]|null, "text_format": <...|null>, "logprobs": <...|null>,
-                "kwargs": {...}|null}, ...]}
+                "kwargs": {...}|null, "forced": {"tools":..., "opening":..., "name":...}|null,
+                "check_request": ..., "messages_error": ..., "tools_error": ..., "kwargs_error": ...,
+                "text_format_error": ..., "logprobs_error": ...}, ...]}
+
+Every field is the Python's output recorded as produced: nothing is filtered, mapped or invented, and a difference the
+Rust cannot match is marked `rust_differs` rather than edited away. Most of those marks are a design choice - the
+engine's frozen shapes have no field for it, or this crate refuses a part it cannot carry - but the two `more-samplers
+gate` marks are not: they are a known gap, the server's `--more-samplers` config this translation does not read yet
+(LC5). One test in `tests/responses_ld3_request.rs` pins the full list of marked cases and their reasons.
 
 Each case runs the request half of basalt @ 0db0a4faa serve/api/responses.py against a request dict and records what
-the Python produces - `check_request`, `input_messages`, `request_tools`, `text_format`, `requested_logprobs` and
-`template_kwargs` - or the `ResponsesError`'s (message, param, code, status, kind). `first_error` is the first
-`ResponsesError` the check order of serve/handler.py 1243-1306 raises for that request, so the Rust translation of
+the Python produces - `check_request`, `input_messages`, `request_tools`, `forced_call`, `text_format`,
+`requested_logprobs` and `template_kwargs` - or the `ResponsesError`'s (message, param, code, status, kind). The
+per-step `*_error` fields are each step's own error, unwrapped; `first_error` is the first `ResponsesError` the check
+order of serve/handler.py 1243-1306 raises for that request, in the route's own wrapping, so the Rust translation of
 `responses_request` can be compared against it error for error.
 
-`input_messages` is recorded with each tool message's private `_call_id` kept (the Python's `_order_tool_results`
-drops it at the end); the Rust `ChatMessage.tool_call_id` carries that id, so the fixture must too. `stable_tool_order`
-is reset before every `request_tools` call: the Rust translation is a pure function and keeps the tool order the client
-sent, which is what `stable_tool_order` answers for a first-seen tool set.
+`input_messages` is recorded with each tool message's private `_call_id` kept: `_order_tool_results` drops it at the
+end, so a spy reads the ids off the message objects before the real function runs and puts them back on those same
+objects after - the real function does the sorting and the dropping, unchanged. The Rust `ChatMessage.tool_call_id` and
+`ToolCall.id` carry that id, so the fixture must too. `stable_tool_order` is reset before every `request_tools` call:
+the Rust translation is a pure function and keeps the tool order the client sent, which is what `stable_tool_order`
+answers for a first-seen tool set.
 """
 
 import base64
@@ -79,6 +90,12 @@ CODEX_INPUT = [
 
 TOOLS = [{"type": "function", "name": "exec_command", "description": "Runs a command.", "strict": False,
           "parameters": {"type": "object", "properties": {"cmd": {"type": "string"}}, "required": ["cmd"]}}]
+
+# A video part's source and a text document's bytes, as data: URLs. The Python keeps a video as a video item and
+# expands a document to its text (`serve/frontend.py` 231-233, `serve/api/documents.py` 52-70); the engine's
+# ContentPart is text and images only, so the Rust refuses both and the case is marked.
+VIDEO_DATA = "data:video/mp4;base64,AAAA"
+TEXT_DATA = "data:text/plain;base64," + base64.b64encode(b"hello document").decode()
 
 
 def corpus():
@@ -220,6 +237,23 @@ def corpus():
         {"role": "user", "content": [{"type": "audio", "audio": "x"}]}]})
     add("content-input-file-no-data", {"input": [
         {"role": "user", "content": [{"type": "input_file", "file_id": "f"}]}]})
+    # ---- the parts the engine's ContentPart cannot carry ----
+    # The Python keeps a video as a video item and expands a document to its text; both are recorded as produced and
+    # the case is marked "rust_differs", because the Rust refuses them instead.
+    add("content-video-part", {"input": [
+        {"role": "user", "content": [{"type": "input_video", "video_url": VIDEO_DATA}]}]})
+    add("content-video-url-spelling", {"input": [
+        {"role": "user", "content": [{"type": "video", "video_url": VIDEO_DATA}]}]})
+    add("content-video-in-tool-output", {"input": [
+        {"type": "function_call", "name": "f", "call_id": "c"},
+        {"type": "function_call_output", "call_id": "c",
+         "output": [{"type": "input_video", "video_url": VIDEO_DATA}]}]})
+    add("content-input-file-with-data", {"input": [
+        {"role": "user", "content": [{"type": "input_file", "file_data": TEXT_DATA, "filename": "a.txt"}]}]})
+    add("content-input-file-with-data-in-tool-output", {"input": [
+        {"type": "function_call", "name": "f", "call_id": "c"},
+        {"type": "function_call_output", "call_id": "c",
+         "output": {"type": "input_file", "file_data": TEXT_DATA, "filename": "a.txt"}}]})
     add("content-string-part", {"input": [{"role": "user", "content": [{"type": "text", "text": "x"}, "plain"]}]})
     add("content-not-string-or-array", {"instructions": 5, "input": "q"})
 
@@ -241,6 +275,12 @@ def corpus():
     add("tools-parameters-not-object", {"input": "q", "tools": [
         {"type": "function", "name": "f", "parameters": "x"}]})
     add("tools-parameters-null", {"input": "q", "tools": [{"type": "function", "name": "f", "parameters": None}]})
+    # `params = params or {"type": "object", "properties": {}}` (serve/api/responses.py 301): an empty schema is the
+    # falsy one, so it takes the default and does not stay `{}`.
+    add("tools-parameters-empty-object", {"input": "q", "tools": [
+        {"type": "function", "name": "f", "parameters": {}}]})
+    add("tools-parameters-empty-object-in-namespace", {"input": "q", "tools": [
+        {"type": "namespace", "name": "ns", "tools": [{"type": "function", "name": "f", "parameters": {}}]}]})
     add("tools-no-name", {"input": "q", "tools": [{"type": "function"}]})
     add("tools-description-not-string", {"input": "q", "tools": [
         {"type": "function", "name": "f", "description": 123}]})
@@ -254,6 +294,17 @@ def corpus():
         {"type": "namespace", "name": "ns", "tools": "bad"}]})
     add("tools-namespace-member-not-function", {"input": "q", "tools": [
         {"type": "namespace", "name": "ns", "tools": [{"type": "web_search"}]}]})
+    # `member.get("type", "function")` (serve/api/responses.py 333-334): the default stands only when the key is
+    # absent, so an explicit null or a non-string is refused, and a member with neither type nor name is refused by
+    # `add` for its name.
+    add("tools-namespace-member-type-null", {"input": "q", "tools": [
+        {"type": "namespace", "name": "ns", "tools": [{"type": None, "name": "f"}]}]})
+    add("tools-namespace-member-type-number", {"input": "q", "tools": [
+        {"type": "namespace", "name": "ns", "tools": [{"type": 5, "name": "f"}]}]})
+    add("tools-namespace-member-no-type-no-name", {"input": "q", "tools": [
+        {"type": "namespace", "name": "ns", "tools": [{}]}]})
+    add("tools-namespace-member-custom", {"input": "q", "tools": [
+        {"type": "namespace", "name": "ns", "tools": [{"type": "custom", "name": "c"}]}]})
     add("tools-custom-grammar-definition-not-string", {"input": "q", "tools": [
         {"type": "custom", "name": "c", "format": {"type": "grammar", "definition": 5}}]})
 
@@ -267,6 +318,10 @@ def corpus():
         "tool_choice": {"type": "function", "name": "f", "namespace": "ns"}})
     add("tool-choice-unsupported", {"input": "q", "tool_choice": "maybe"})
     add("tool-choice-required-with-tools", {"input": "q", "tools": TOOLS, "tool_choice": "required"})
+    # `forced_call` names the only tool when `required` has one, and names none when it has two
+    # (serve/frontend.py 1025-1034); the generator records the opening and the name it wrote.
+    add("tool-choice-required-two-tools", {"input": "q", "tools": [*TOOLS, {
+        "type": "function", "name": "other", "parameters": {"type": "object"}}], "tool_choice": "required"})
 
     # ---- text.format ----
     add("text-format-text", {"input": "q", "text": {"format": {"type": "text"}}})
@@ -316,6 +371,13 @@ def corpus():
     add("stop-bad", {"input": "q", "stop": 5})
     add("stop-good", {"input": "q", "stop": ["a", "b"]})
 
+    # ---- the --more-samplers gate (serve/handler.py 1283-1287, serve/service.py 703-707) ----
+    # A sampler the server was not started for is refused rather than served without it. The Rust translation has no
+    # such gate (a known gap, LC5 config), so the case is marked.
+    add("more-samplers-xtc-probability", {"input": "q", "xtc_probability": 0.5})
+    add("more-samplers-tfs", {"input": "q", "tfs": 0.5})
+    add("more-samplers-off-is-not-refused", {"input": "q", "xtc_probability": 0})
+
     # ---- Codex-shaped and combined ----
     add("codex-shaped", {"model": "basalt", "instructions": "You are Codex.", "input": CODEX_INPUT,
                          "tools": TOOLS, "stream": False, "store": False})
@@ -335,33 +397,33 @@ def corpus():
 
 
 # `_order_tool_results` reorders a run of tool results and then drops the private `_call_id`; the Rust
-# `ChatMessage.tool_call_id` keeps that id, so the fixture records it. Patching the reorder to skip the drop keeps the
-# id; the real function still runs for everything the Rust does not carry.
+# `ChatMessage.tool_call_id` and `ToolCall.id` keep that id, so the fixture records it. The real function runs unchanged
+# behind a spy: the ids are read off the message objects before it runs and put back on those same objects afterwards,
+# by identity, because the reorder moves the very dicts it sorts. Nothing of the function's own behaviour is replaced
+# or re-implemented here - the sort, the ranks and the drop are all the Python's.
 _ORIG_ORDER = ra._order_tool_results
 
 
-def _order_keep_ids(messages):
-    i = 0
-    while i < len(messages):
-        if messages[i]["role"] != "tool":
-            i += 1
-            continue
-        j = i
-        while j < len(messages) and messages[j]["role"] == "tool":
-            j += 1
-        prev = messages[i - 1] if i else {}
-        order = [c.get("_call_id") for c in prev.get("tool_calls") or []]
-        rank = {cid: k for k, cid in enumerate(order) if isinstance(cid, str) and cid}
-        messages[i:j] = sorted(
-            messages[i:j],
-            key=lambda m: rank.get(m.get("_call_id"), len(order)) if isinstance(m.get("_call_id"), str) else len(order),
-        )
-        i = j
-        # no drop: the `_call_id` stays for the fixture
+def _order_spy(messages):
+    """The real `_order_tool_results`, with the `_call_id`s it drops read back onto the messages it reordered."""
+    kept_messages = {id(m): m["_call_id"] for m in messages if isinstance(m.get("_call_id"), str)}
+    kept_calls = {
+        id(call): call["_call_id"]
+        for m in messages
+        for call in (m.get("tool_calls") or [])
+        if isinstance(call.get("_call_id"), str)
+    }
+    _ORIG_ORDER(messages)
+    for m in messages:
+        if id(m) in kept_messages:
+            m["_call_id"] = kept_messages[id(m)]
+        for call in m.get("tool_calls") or []:
+            if id(call) in kept_calls:
+                call["_call_id"] = kept_calls[id(call)]
 
 
 def input_messages_keep_ids(req):
-    ra._order_tool_results = _order_keep_ids
+    ra._order_tool_results = _order_spy
     try:
         return ra.input_messages(req)
     finally:
@@ -371,6 +433,72 @@ def input_messages_keep_ids(req):
 def error_of(exc):
     """A ResponsesError as (message, param, code, status, kind)."""
     return {"message": str(exc), "param": exc.param, "code": exc.code, "status": exc.status, "kind": exc.kind}
+
+
+# The reasons a case carries `rust_differs`: each is a difference the Rust cannot match - by design, except the
+# more-samplers gate, a known gap (LC5) - recorded as it is and marked rather than edited away. One test in
+# tests/responses_ld3_request.rs pins the full list of marked cases.
+DIFFERS_IR3 = "IR-3 reasoning_content not carried"
+DIFFERS_IR6 = "IR-6 thinking off (filed by the integrator)"
+DIFFERS_PART = "deliberate refusal: the engine has no file or video part"
+DIFFERS_SAMPLERS = "more-samplers gate (known gap, LC5 config)"
+
+MORE_SAMPLERS_TAIL = ": start the server with --more-samplers on"
+
+
+def _forced_name(opening):
+    """The tool name `forced_call` wrote into the opening it returns, or None when it wrote no name.
+
+    `forced_call` answers `(tools, opening)` and nothing else, so the name it forced is read back out of the opening it
+    built (`CALL_START + "\\n<function={name}>\\n"`, serve/frontend.py 858 and 1034)."""
+    if opening is None:
+        return None
+    _, marker, rest = opening.partition("<function=")
+    if not marker or not rest:
+        return None
+    return rest.partition(">")[0]
+
+
+def _carries_unfreezable_part(req):
+    """True when the request names a content part the engine's [`ContentPart`] cannot carry: a video, or an
+    `input_file` with its bytes or a URL.
+
+    The Python keeps both - a video as a video item (serve/frontend.py 231-233) and a document expanded to its text
+    and page images (serve/api/documents.py 52-70) - and the Rust refuses them, so the case is marked."""
+    def walk(value):
+        if isinstance(value, dict):
+            kind = value.get("type")
+            if kind in frontend.VIDEO_PARTS:
+                return True
+            if kind == "input_file" and (value.get("file_data") or value.get("file_url")):
+                return True
+            return any(walk(inner) for inner in value.values())
+        if isinstance(value, list):
+            return any(walk(inner) for inner in value)
+        return False
+
+    return walk(req)
+
+
+def marks_for(name, req, case):
+    """The one reason `case` is marked `rust_differs`, or None.
+
+    A case carries at most one: the mark is a single string, so a request that would need two is a corpus bug and
+    stops the generator here rather than picking one silently."""
+    reasons = []
+    first = case["first_error"]
+    if first is not None and str(first["message"]).endswith(MORE_SAMPLERS_TAIL):
+        reasons.append(DIFFERS_SAMPLERS)
+    if _carries_unfreezable_part(req):
+        reasons.append(DIFFERS_PART)
+    if any(isinstance(m, dict) and "reasoning_content" in m for m in case["messages"] or []):
+        reasons.append(DIFFERS_IR3)
+    kwargs = case["kwargs"]
+    if isinstance(kwargs, dict) and kwargs.get("enable_thinking") is False:
+        reasons.append(DIFFERS_IR6)
+    if len(reasons) > 1:
+        raise AssertionError(f"{name}: needs more than one rust_differs mark {reasons}; the field is one string")
+    return reasons[0] if reasons else None
 
 
 def call(fn, *args):
@@ -404,8 +532,10 @@ def run_case(name, req):
 
     frontend._TOOL_ORDERS.clear()
     ok, tools_result = call(ra.request_tools, req)
+    template_tools = None
     if ok:
         tools, names, skipped = tools_result
+        template_tools = tools
         case["tools"] = tools
         case["names"] = names
         case["skipped"] = skipped
@@ -415,6 +545,12 @@ def run_case(name, req):
         case["names"] = None
         case["skipped"] = None
         case["tools_error"] = tools_result
+
+    # `forced_call` (serve/frontend.py 1014-1034) on the tools the request offers: the tools to offer, the text that
+    # opens the call the reply must make, and the name it wrote into that opening.
+    ok, forced = call(forced_call, req.get("tool_choice"), template_tools, None)
+    case["forced"] = None if not ok else {"tools": forced[0], "opening": forced[1], "name": _forced_name(forced[1])}
+    case["forced_error"] = None if ok else forced
 
     ok, kwargs = call(ra.template_kwargs, req)
     case["kwargs"] = kwargs if ok else None
@@ -428,18 +564,22 @@ def run_case(name, req):
     case["logprobs"] = logprobs if ok else None
     case["logprobs_error"] = None if ok else logprobs
 
-    # The first error of the route's check order (serve/handler.py 1243-1306), as far as the pure functions go:
-    # check_request, input_messages, request_tools, forced_call, template_kwargs, check_format(text.format),
-    # requested_logprobs, checked_sampling, stop_strings. `require_grammar`, the grammar and the reasoning budget need
-    # the Service, and the corpus keeps them off the first-error path.
+    # The first error of the route's check order (serve/handler.py 1243-1306), as far as the pure functions and the
+    # Service stub go: check_request, input_messages, request_tools, forced_call, template_kwargs,
+    # check_format(text.format), require_grammar, the reasoning budget, checked_sampling with require_more_samplers in
+    # the same try, requested_logprobs and stop_strings. The grammar itself (`_explicit_grammar`) is a handler method
+    # and needs the request's own `grammar` field, which the corpus never sends.
     case["first_error"] = first_error(req)
+    case["rust_differs"] = marks_for(name, req, case)
     return case
 
 
 def first_error(req):
     """The first ResponsesError the route's check order (serve/handler.py 1243-1306) raises, with the param and code
-    the route gives it, or None. `require_grammar`, the grammar and the reasoning budget need the Service and the
-    corpus keeps them off the first-error path; the rest is the route's own wrapping."""
+    the route gives it, or None. The Service-backed checks - `require_grammar`, `reasoning_budget` and
+    `require_more_samplers` - run against `_ServiceStub`, the server's own defaults with the grammar on and
+    `--more-samplers` off; the grammar itself is a handler method the corpus never reaches. Everything else is the
+    route's own wrapping of the raiser's error."""
     with contextlib.redirect_stdout(io.StringIO()):
         return _first_error(req)
 
@@ -483,7 +623,10 @@ def _first_error(req):
     except ValueError as exc:
         return _wrapped(exc, "reasoning_budget_tokens")
     try:
+        # handler.py 1283-1287 puts both in one try, and names the text before the first `:` of the raiser's own
+        # message - which for the more-samplers gate is the sampler's name.
         checked_sampling(req)
+        Service.require_more_samplers(_ServiceStub(), req)
     except ValueError as exc:
         return _wrapped(exc, str(exc).split(":")[0])
     try:

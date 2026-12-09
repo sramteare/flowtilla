@@ -1282,7 +1282,9 @@ type OfferedTools = (Option<Vec<ToolSpec>>, Vec<(String, ToolName)>, Vec<String>
 /// The request's `tools` as the template tools, the flat-name to client-tool
 /// map, and the hosted tool types left out.
 ///
-/// A function tool keeps its parameters schema; a custom tool takes the `input`
+/// A function tool keeps its parameters schema - an empty one, or none at all,
+/// takes the default `{"type": "object", "properties": {}}` rather than staying
+/// `{}`; a custom tool takes the `input`
 /// string schema and, when it declares a grammar, the grammar sentence in its
 /// description; a namespace's members are flattened to `ns.name` under the
 /// namespace's description; any other string type is a hosted tool the model
@@ -1357,8 +1359,16 @@ fn request_tools(fields: &Map<String, Value>) -> Result<OfferedTools, ResponsesE
                             None,
                         ));
                     };
-                    let kind = member.get("type").and_then(Value::as_str).unwrap_or("function");
-                    if !matches!(kind, "function" | "custom") {
+                    // `member.get("type", "function")` (basalt @ 0db0a4faa
+                    // `serve/api/responses.py` 333-334): the default stands only when
+                    // the key is absent, so a member whose `type` is an explicit null or
+                    // a non-string is refused with the Python's own message, its param
+                    // and no code.
+                    let kind = match member.get("type") {
+                        None => Some("function"),
+                        Some(value) => value.as_str(),
+                    };
+                    if !matches!(kind, Some("function" | "custom")) {
                         return Err(ResponsesError::refuse(
                             "a namespace holds function tools",
                             Some(&member_param),
@@ -1451,8 +1461,12 @@ fn add_tool(
     }
     let parameters = if kind == "function" {
         match tool.get("parameters").filter(|v| !v.is_null()) {
-            None => json!({"type": "object", "properties": {}}),
-            Some(Value::Object(schema)) => Value::Object(schema.clone()),
+            Some(Value::Object(schema)) if !schema.is_empty() => Value::Object(schema.clone()),
+            // `params = params or {"type": "object", "properties": {}}` (basalt @
+            // 0db0a4faa `serve/api/responses.py` 301): an empty schema is the falsy
+            // one, so it takes the default and does not stay `{}` - as does a schema
+            // left out or null.
+            None | Some(Value::Object(_)) => json!({"type": "object", "properties": {}}),
             Some(_) => {
                 return Err(ResponsesError::refuse(
                     format!("tool \"{name}\": \"parameters\" must be an object (its JSON schema)"),

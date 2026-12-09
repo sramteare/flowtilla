@@ -819,18 +819,29 @@ fn a_video_object_tool_output_is_text_not_refused() {
 
 // ---- the corpus of tools/ld3_fixtures.py -----------------------------------------------------------------------
 
-/// One canonical content piece: the text a message carries, or an image's URL.
-/// The Python's `_parts_of` joins the text of a message without images into one
-/// string and keeps a message with images as a list, so both sides are merged
-/// and emptied before they are compared.
+/// One canonical content piece: the text a message carries, an image's URL or a
+/// video's source.
+///
+/// Every kind `_parts_of` produces is kept, so a part the Rust cannot carry shows
+/// up as a difference instead of vanishing from the comparison. The Python's
+/// `_parts_of` (basalt @ 0db0a4faa `serve/frontend.py` 216-241) answers a string
+/// for a message with no images or videos, else a list of `text`, `image` and
+/// `video` items - a document having become its text and page images first
+/// (`serve/api/documents.py` 52-70).
+///
+/// The two sides are merged and emptied before they are compared: `_parts_of`
+/// joins the text of a message without images into one string, while the engine
+/// carries the parts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Canon {
     Text(String),
     Image(String),
+    Video(String),
 }
 
 /// Merge consecutive text and drop empty text, so a joined string and the parts
-/// that joined into it compare equal.
+/// that joined into it compare equal. An image or a video is never merged into
+/// text and never dropped.
 fn normalize(parts: Vec<Canon>) -> Vec<Canon> {
     let mut out: Vec<Canon> = Vec::new();
     for part in parts {
@@ -838,28 +849,30 @@ fn normalize(parts: Vec<Canon>) -> Vec<Canon> {
             Canon::Text(text) if text.is_empty() => {}
             Canon::Text(text) => match out.last_mut() {
                 Some(Canon::Text(previous)) => previous.push_str(&text),
-                Some(Canon::Image(_)) | None => out.push(Canon::Text(text)),
+                Some(Canon::Image(_) | Canon::Video(_)) | None => out.push(Canon::Text(text)),
             },
             Canon::Image(url) => out.push(Canon::Image(url)),
+            Canon::Video(source) => out.push(Canon::Video(source)),
         }
     }
     out
 }
 
 /// The fixture's content (a string, or `_parts_of`' list) as canonical pieces.
+///
+/// A part kind this does not know is a failure, not an empty list: dropping it
+/// would let a part the Rust cannot carry - or one the Python grew - pass as if
+/// both sides agreed.
 fn canon_from_fixture(content: &Value) -> Vec<Canon> {
     match content {
         Value::String(text) => vec![Canon::Text(text.clone())],
         Value::Array(items) => items
             .iter()
-            .filter_map(|item| match item.get("type").and_then(Value::as_str) {
-                Some("text") => Some(Canon::Text(
-                    item.get("text").and_then(Value::as_str).unwrap_or("").to_string(),
-                )),
-                Some("image") => Some(Canon::Image(
-                    item.get("source").and_then(Value::as_str).unwrap_or("").to_string(),
-                )),
-                None | Some(_) => None,
+            .map(|item| match item.get("type").and_then(Value::as_str) {
+                Some("text") => Canon::Text(item.get("text").and_then(Value::as_str).unwrap_or("").to_string()),
+                Some("image") => Canon::Image(item.get("source").and_then(Value::as_str).unwrap_or("").to_string()),
+                Some("video") => Canon::Video(item.get("source").and_then(Value::as_str).unwrap_or("").to_string()),
+                other => panic!("the fixture's content holds a part kind nothing compares: {other:?}"),
             })
             .collect(),
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_) => Vec::new(),
@@ -905,53 +918,139 @@ fn role_of(word: &str) -> Role {
     }
 }
 
+/// One way a case's translation differs from the Python's: the comparison that
+/// differs, and what differs.
+///
+/// The comparisons collect differences instead of stopping at the first, so one
+/// case reports every way it differs and a `rust_differs` mark can be checked
+/// against all of them rather than the first.
+#[derive(Debug, PartialEq, Eq)]
+struct Diff {
+    /// The comparison that differs: one of the fields [`covered`] names.
+    field: &'static str,
+    /// What differs, for the failure message.
+    detail: String,
+}
+
+/// Record a difference when two values differ.
+fn differs<T: PartialEq + core::fmt::Debug>(
+    out: &mut Vec<Diff>,
+    field: &'static str,
+    what: &str,
+    got: &T,
+    expected: &T,
+) {
+    if got != expected {
+        out.push(Diff {
+            field,
+            detail: format!("{what}: {got:?} vs {expected:?}"),
+        });
+    }
+}
+
 /// One corpus case's conversation against the Python's `input_messages`.
-fn check_messages(name: &str, expected: &Value, ask: &ResponsesAsk) {
+///
+/// Two fields have no Rust counterpart and are reported rather than compared.
+/// `reasoning_content` (basalt @ 0db0a4faa `serve/api/responses.py` 182) is the
+/// thinking of the turn it belongs to, and [`ChatMessage`] has no field for it
+/// (engine interface IR-3, `docs/followups.md`), so a case that carries one is
+/// marked. `name` is the tool's name on a tool turn, and `input_messages` never
+/// sets one - the fixture's messages carry `role`, `content`, `tool_calls`,
+/// `reasoning_content` and the private `_call_id`, and no `name` - so a name here
+/// would be one the Rust invented.
+fn check_messages(name: &str, expected: &Value, ask: &ResponsesAsk, out: &mut Vec<Diff>) {
     let expected = expected
         .as_array()
         .unwrap_or_else(|| panic!("{name}: the fixture's messages must be a list"));
     let got = messages(ask);
-    assert_eq!(got.len(), expected.len(), "{name}: the message count");
+    differs(
+        out,
+        "messages",
+        &format!("{name}: the message count"),
+        &got.len(),
+        &expected.len(),
+    );
     for (index, (got, expected)) in got.iter().zip(expected).enumerate() {
         let at = format!("{name}[{index}]");
-        assert_eq!(
-            got.role,
-            role_of(expected["role"].as_str().unwrap_or("?")),
-            "{at}: the role"
+        differs(
+            out,
+            "messages",
+            &format!("{at}: the role"),
+            &got.role,
+            &role_of(expected["role"].as_str().unwrap_or("?")),
         );
-        assert_eq!(
-            normalize(canon_from_parts(&got.content)),
-            normalize(canon_from_fixture(&expected["content"])),
-            "{at}: the content"
+        differs(
+            out,
+            "messages",
+            &format!("{at}: the content"),
+            &normalize(canon_from_parts(&got.content)),
+            &normalize(canon_from_fixture(&expected["content"])),
         );
-        assert_eq!(
-            got.tool_call_id,
-            expected.get("_call_id").and_then(Value::as_str).map(String::from),
-            "{at}: the tool_call_id"
+        differs(
+            out,
+            "messages",
+            &format!("{at}: the tool_call_id"),
+            &got.tool_call_id,
+            &expected.get("_call_id").and_then(Value::as_str).map(String::from),
         );
+        differs(
+            out,
+            "messages",
+            &format!("{at}: the name"),
+            &got.name,
+            &expected.get("name").and_then(Value::as_str).map(String::from),
+        );
+        // This Diff is structural, not a comparison: `ChatMessage` has no field for
+        // the reasoning, so there is nothing on the Rust side to set against the
+        // Python's and the mark covers the absence. When the engine grows one, this
+        // must compare the two - the Python's `reasoning_content` against that field -
+        // and not go on reporting a difference that can now be checked.
+        if let Some(reasoning) = expected.get("reasoning_content").and_then(Value::as_str) {
+            out.push(Diff {
+                field: "messages.reasoning_content",
+                detail: format!(
+                    "{at}: the Python carries reasoning_content {reasoning:?}; the engine has no field \
+                             for it (IR-3)",
+                ),
+            });
+        }
         let calls = expected["tool_calls"].as_array();
-        assert_eq!(
-            got.tool_calls.len(),
-            calls.map_or(0, Vec::len),
-            "{at}: the tool call count"
+        differs(
+            out,
+            "messages",
+            &format!("{at}: the tool call count"),
+            &got.tool_calls.len(),
+            &calls.map_or(0, Vec::len),
         );
         for (position, (got, expected)) in got.tool_calls.iter().zip(calls.into_iter().flatten()).enumerate() {
             let call_at = format!("{at}.tool_calls[{position}]");
-            assert_eq!(
-                got.name,
-                expected["function"]["name"].as_str().unwrap_or("?"),
-                "{call_at}: the name"
+            differs(
+                out,
+                "messages",
+                &format!("{call_at}: the name"),
+                &got.name,
+                &expected["function"]["name"].as_str().unwrap_or("?").to_string(),
             );
             let arguments = serde_json::from_str::<Value>(&got.arguments).unwrap_or_else(|e| panic!("{call_at}: {e}"));
-            assert!(
-                json_eq(&arguments, &expected["function"]["arguments"]),
-                "{call_at}: the arguments {arguments} vs {}",
-                expected["function"]["arguments"]
-            );
-            assert_eq!(
-                got.id,
-                expected.get("_call_id").and_then(Value::as_str).unwrap_or(""),
-                "{call_at}: the id"
+            if !json_eq(&arguments, &expected["function"]["arguments"]) {
+                out.push(Diff {
+                    field: "messages",
+                    detail: format!(
+                        "{call_at}: the arguments {arguments} vs {}",
+                        expected["function"]["arguments"]
+                    ),
+                });
+            }
+            differs(
+                out,
+                "messages",
+                &format!("{call_at}: the id"),
+                &got.id,
+                &expected
+                    .get("_call_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
             );
         }
     }
@@ -959,44 +1058,73 @@ fn check_messages(name: &str, expected: &Value, ask: &ResponsesAsk) {
 
 /// One corpus case's tools, name map and hosted list against the Python's
 /// `request_tools`.
-fn check_tools(name: &str, case: &Value, ask: &ResponsesAsk) {
+fn check_tools(name: &str, case: &Value, ask: &ResponsesAsk, out: &mut Vec<Diff>) {
     let expected = case["tools"].as_array();
     let got = &ask.gen.tools;
-    assert_eq!(got.len(), expected.map_or(0, Vec::len), "{name}: the tool count");
+    differs(
+        out,
+        "tools",
+        &format!("{name}: the tool count"),
+        &got.len(),
+        &expected.map_or(0, Vec::len),
+    );
     for (index, (got, expected)) in got.iter().zip(expected.into_iter().flatten()).enumerate() {
         let at = format!("{name}.tools[{index}]");
-        assert_eq!(got.name, expected["name"].as_str().unwrap_or("?"), "{at}: the name");
-        assert_eq!(
-            got.description.as_deref().unwrap_or(""),
-            expected["description"].as_str().unwrap_or(""),
-            "{at}: the description"
+        differs(
+            out,
+            "tools",
+            &format!("{at}: the name"),
+            &got.name,
+            &expected["name"].as_str().unwrap_or("?").to_string(),
+        );
+        differs(
+            out,
+            "tools",
+            &format!("{at}: the description"),
+            &got.description.as_deref().unwrap_or(""),
+            &expected["description"].as_str().unwrap_or(""),
         );
         let parameters = serde_json::from_str::<Value>(&got.parameters_json).unwrap_or_else(|e| panic!("{at}: {e}"));
-        assert!(
-            json_eq(&parameters, &expected["parameters"]),
-            "{at}: the parameters {parameters} vs {}",
-            expected["parameters"]
-        );
+        if !json_eq(&parameters, &expected["parameters"]) {
+            out.push(Diff {
+                field: "tools",
+                detail: format!("{at}: the parameters {parameters} vs {}", expected["parameters"]),
+            });
+        }
     }
     let expected_names = case["names"]
         .as_object()
         .unwrap_or_else(|| panic!("{name}: the names must be an object"));
-    assert_eq!(ask.names.len(), expected_names.len(), "{name}: the name map count");
+    differs(
+        out,
+        "names",
+        &format!("{name}: the name map count"),
+        &ask.names.len(),
+        &expected_names.len(),
+    );
     for ((got_flat, got), (expected_flat, expected)) in ask.names.iter().zip(expected_names) {
-        assert_eq!(got_flat, expected_flat, "{name}: the name map key");
+        differs(
+            out,
+            "names",
+            &format!("{name}: the name map key"),
+            got_flat,
+            expected_flat,
+        );
         let kind = match expected[2].as_str() {
             Some("function") => ToolKind::Function,
             Some("custom") => ToolKind::Custom,
             other => panic!("{name}: the fixture names an unknown tool kind {other:?}"),
         };
-        assert_eq!(
-            *got,
-            ToolName {
+        differs(
+            out,
+            "names",
+            &format!("{name}: the name map entry"),
+            got,
+            &ToolName {
                 namespace: expected[0].as_str().map(String::from),
                 name: expected[1].as_str().unwrap_or("?").to_string(),
                 kind,
             },
-            "{name}: the name map entry"
         );
     }
     let expected_skipped: Vec<&str> = case["skipped"]
@@ -1006,49 +1134,107 @@ fn check_tools(name: &str, case: &Value, ask: &ResponsesAsk) {
         .filter_map(Value::as_str)
         .collect();
     let got_skipped: Vec<&str> = ask.hosted_skipped.iter().map(String::as_str).collect();
-    assert_eq!(got_skipped, expected_skipped, "{name}: the hosted list");
+    differs(
+        out,
+        "hosted",
+        &format!("{name}: the hosted list"),
+        &got_skipped,
+        &expected_skipped,
+    );
 }
 
-/// One corpus case's `template_kwargs` against the effort the translation sent.
+/// One corpus case's `template_kwargs` against the reasoning the translation sent.
 ///
 /// Python: `template_kwargs` (basalt @ 0db0a4faa `serve/api/responses.py`
 /// 404-408) is `effort_kwargs` (`serve/frontend.py` 115-128), which answers `{}`
 /// for no effort, `{"enable_thinking": false}` for one that turns thinking off,
 /// and `{"reasoning_effort": level}` for a level - a word, or a number 1 to 100
-/// the dialect takes as its own. The engine carries that level in
-/// [`ReasoningSpec`](flowtilla_engine::generate::ReasoningSpec)'s `effort`, so a
-/// recorded `reasoning_effort` is the level and the other two answers are no
-/// level.
+/// the dialect takes as its own.
 ///
-/// The corpus runs at the server's own defaults (`ChatDefaults::default()`: no
-/// effort), where "no effort named" and "an effort that turns thinking off" both
-/// answer `None`. The difference between them - an effort that turns thinking off
-/// does not take the server's default, an absent one does - is not observable at
-/// these defaults and is pinned by `effort_and_text_format` instead.
-fn check_kwargs(name: &str, case: &Value, ask: &ResponsesAsk) {
+/// The recorded kwargs are compared as recorded: a `reasoning_effort` is the
+/// level the engine's [`ReasoningSpec`](flowtilla_engine::generate::ReasoningSpec)
+/// carries, and anything else is no level. That last is where the two answers of
+/// the Python's differ and the Rust cannot follow: `{"enable_thinking": false}`
+/// says thinking is OFF for this request and the server's default must not fill
+/// it, while `{}` says nothing was asked and the default does apply.
+/// `ReasoningSpec` has only `effort: Option<String>`, so "off" and "unasked" are
+/// the same `None` here and the distinction is lost - IR-6, filed by the
+/// integrator. A case whose kwargs turn thinking off is therefore marked
+/// `rust_differs` rather than mapped to `None`, which would let the loss pass as
+/// agreement.
+fn check_kwargs(name: &str, case: &Value, ask: &ResponsesAsk, out: &mut Vec<Diff>) {
     let kwargs = case["kwargs"]
         .as_object()
         .unwrap_or_else(|| panic!("{name}: the fixture's kwargs must be an object"));
-    let expected = match kwargs.get("reasoning_effort") {
-        Some(Value::String(level)) => Some(level.clone()),
-        Some(other) => Some(other.to_string()),
-        None => None,
-    };
-    assert_eq!(
-        ask.gen.reasoning.effort, expected,
-        "{name}: the effort ({})",
-        case["kwargs"]
-    );
+    let recorded = case["kwargs"].clone();
+    match kwargs.get("reasoning_effort") {
+        // A level the Python named: the engine carries that word.
+        Some(level) => {
+            let expected = match level {
+                Value::String(text) => Some(text.clone()),
+                Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_) => {
+                    Some(level.to_string())
+                }
+            };
+            differs(
+                out,
+                "kwargs",
+                &format!("{name}: the effort ({recorded})"),
+                &ask.gen.reasoning.effort,
+                &expected,
+            );
+        }
+        // No level named, and the Python says thinking is off. The IR-6 difference
+        // is reported - `ReasoningSpec` has no field for off - but the effort itself
+        // is still compared, against no level at all. Without that comparison this
+        // arm would pass whatever the Rust sent, an effort and none alike, and the
+        // mark would cover a check that never looked.
+        //
+        // The two diffs carry different fields on purpose: `covered` lets the IR-6
+        // mark stand for the whole of `"kwargs"`, so an effort diff filed under that
+        // field would be covered too and this arm could not fail. An effort the
+        // engine sent for a request that asked for no thinking is not IR-6 - the
+        // engine cannot say "off", it can only say nothing - so it is filed under
+        // `"kwargs.effort"`, which no mark covers.
+        None if kwargs.get("enable_thinking").is_some() => {
+            differs(
+                out,
+                "kwargs.effort",
+                &format!("{name}: the effort for the thinking the Python turned off ({recorded})"),
+                &ask.gen.reasoning.effort,
+                &None,
+            );
+            out.push(Diff {
+                field: "kwargs",
+                detail: format!(
+                    "{name}: the Python turned thinking off ({recorded}); ReasoningSpec has no field for off (IR-6)"
+                ),
+            });
+        }
+        None => differs(
+            out,
+            "kwargs",
+            &format!("{name}: the effort ({recorded})"),
+            &ask.gen.reasoning.effort,
+            &None,
+        ),
+    }
 }
 
 /// One corpus case's `requested_logprobs` against the logprobs the translation
 /// sent (basalt @ 0db0a4faa `serve/api/responses.py` 399-408: `top_logprobs` when
 /// `include` names `message.output_text.logprobs`, else none).
-fn check_logprobs(name: &str, case: &Value, ask: &ResponsesAsk) {
+fn check_logprobs(name: &str, case: &Value, ask: &ResponsesAsk, out: &mut Vec<Diff>) {
     let expected = case["logprobs"].as_u64().map(|wanted| {
         u8::try_from(wanted).unwrap_or_else(|_| panic!("{name}: the fixture's top_logprobs {wanted} does not fit a u8"))
     });
-    assert_eq!(ask.gen.logprobs, expected, "{name}: the logprobs");
+    differs(
+        out,
+        "logprobs",
+        &format!("{name}: the logprobs"),
+        &ask.gen.logprobs,
+        &expected,
+    );
 }
 
 /// One corpus case's `text_format` against the grammar the translation sent.
@@ -1063,44 +1249,297 @@ fn check_logprobs(name: &str, case: &Value, ask: &ResponsesAsk) {
 /// grammar the format is merged into or replaced by, and re-deriving that here
 /// would duplicate it. The recorded format's refusals are compared through
 /// `first_error`, which is the route's own wrapping of them.
-fn check_text_format(name: &str, case: &Value, ask: &ResponsesAsk) {
+fn check_text_format(name: &str, case: &Value, ask: &ResponsesAsk, out: &mut Vec<Diff>) {
     if case["request"].get("tools").is_some() {
         return;
     }
     let format = &case["text_format"];
-    let grammar = match format.get("type").and_then(Value::as_str) {
+    let recorded = match format.get("type").and_then(Value::as_str) {
         // No format, or a `text` one: the translation sends no grammar.
         None => {
-            assert_eq!(ask.gen.grammar, None, "{name}: a text format asks for no grammar");
+            differs(
+                out,
+                "text_format",
+                &format!("{name}: a text format asks for no grammar"),
+                &ask.gen.grammar,
+                &None,
+            );
             return;
         }
-        Some("json_object" | "json_schema") => ask
-            .gen
-            .grammar
-            .as_deref()
-            .unwrap_or_else(|| panic!("{name}: a {} format asks for a grammar", format["type"])),
+        Some("json_object" | "json_schema") => format["type"].as_str().unwrap_or("?").to_string(),
         Some(other) => panic!("{name}: the fixture records an unknown text.format.type {other:?}"),
     };
+    let Some(grammar) = ask.gen.grammar.as_deref() else {
+        out.push(Diff {
+            field: "text_format",
+            detail: format!("{name}: a {recorded} format asks for a grammar and the translation sent none"),
+        });
+        return;
+    };
     let parsed: Value = serde_json::from_str(grammar).unwrap_or_else(|e| panic!("{name}: the grammar is JSON: {e}"));
-    assert_eq!(parsed["kind"], format["type"], "{name}: the grammar's kind");
-    if format["type"] == json!("json_schema") {
-        assert!(
-            json_eq(&parsed["schema"], &format["json_schema"]["schema"]),
-            "{name}: the grammar's schema {} vs {}",
-            parsed["schema"],
-            format["json_schema"]["schema"]
+    if parsed["kind"] != format["type"] {
+        out.push(Diff {
+            field: "text_format",
+            detail: format!("{name}: the grammar's kind {} vs {}", parsed["kind"], format["type"]),
+        });
+    }
+    if recorded == "json_schema" && !json_eq(&parsed["schema"], &format["json_schema"]["schema"]) {
+        out.push(Diff {
+            field: "text_format",
+            detail: format!(
+                "{name}: the grammar's schema {} vs {}",
+                parsed["schema"], format["json_schema"]["schema"]
+            ),
+        });
+    }
+}
+
+/// The reasons the generator marks a case `rust_differs`: a difference the Rust
+/// cannot match by design, recorded as it is rather than mapped away.
+const DIFFERS_IR3: &str = "IR-3 reasoning_content not carried";
+const DIFFERS_IR6: &str = "IR-6 thinking off (filed by the integrator)";
+const DIFFERS_PART: &str = "deliberate refusal: the engine has no file or video part";
+const DIFFERS_SAMPLERS: &str = "more-samplers gate (known gap, LC5 config)";
+
+/// The two refusals a [`DIFFERS_PART`] case must answer with: the mark says the
+/// Rust refuses on purpose, so it must refuse with the refusal it designed.
+const REFUSAL_FILE: &str = "input_file content parts are not supported yet";
+const REFUSAL_VIDEO: &str = "video content parts are not supported yet";
+
+/// The comparisons a mark allows to differ, and nothing else: a difference outside
+/// them is a bug the mark must not hide.
+fn covered(mark: &str, diff: &Diff) -> bool {
+    match mark {
+        // The Python puts the thinking of a turn on the message; the engine has no
+        // field for it.
+        DIFFERS_IR3 => diff.field == "messages.reasoning_content",
+        // The Python says thinking is off for this request; the engine's effort
+        // cannot say off.
+        DIFFERS_IR6 => diff.field == "kwargs",
+        // Both of these are the Rust refusing a request the Python answers: the
+        // refusal is the difference, and with no translation there is nothing else
+        // to compare.
+        DIFFERS_PART | DIFFERS_SAMPLERS => diff.field == "first_error",
+        other => panic!("the fixture marks a case with a reason nothing covers: {other:?}"),
+    }
+}
+
+/// One corpus case's `forced_call` against the tool choice the translation sent.
+///
+/// Python: `forced_call` (basalt @ 0db0a4faa `serve/frontend.py` 1014-1034) answers
+/// the tools to offer and the text that opens the call the reply must make. The
+/// opening is prompt text the route writes (`LD0`/`LD6`) and `GenRequest` carries
+/// the choice, so the choice is what is compared.
+///
+/// The recorded outcome alone cannot answer it: `"none"` and a free choice over a
+/// request with no tools both answer `(None, None)`. So the choice is read off the
+/// request the generator recorded verbatim - absent or null is free, a word is that
+/// word, an object names a tool - and the name a named choice must force is the one
+/// `forced_call` itself wrote into its opening, not one re-derived here.
+///
+/// `"required"` over a single tool is not a difference in the *choice*:
+/// `forced_call` fills the name in for the opening, but Python's own grammar call
+/// passes the request's raw `tool_choice` (`serve/handler.py` 1261-1262), so the
+/// engine is asked for `"required"` there too and the name reaches the model through
+/// the opening text. What makes `Required` the same ask as naming that tool is that
+/// it is the only one offered, so the name is checked where it can be: the tool the
+/// Rust offered must be the one Python named (basalt @ 0db0a4faa
+/// `serve/frontend.py` 1025-1029).
+fn check_forced(name: &str, case: &Value, ask: &ResponsesAsk, out: &mut Vec<Diff>) {
+    let Some(forced) = case["forced"].as_object() else {
+        // `forced_call` refused: the route wraps it as a `tool_choice` error, which
+        // `first_error` carries.
+        return;
+    };
+    let expected = match case["request"].get("tool_choice") {
+        None | Some(Value::Null) => ToolChoice::Auto,
+        Some(Value::String(word)) => match word.as_str() {
+            "none" => ToolChoice::None,
+            "auto" => ToolChoice::Auto,
+            "required" => ToolChoice::Required,
+            other => panic!("{name}: the fixture's request names an unknown tool_choice {other:?}"),
+        },
+        Some(asked) if asked.is_object() => ToolChoice::Named(
+            forced["name"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{name}: a named choice forced no name"))
+                .to_string(),
+        ),
+        Some(other) => panic!("{name}: the fixture's request names a tool_choice of an unknown shape {other}"),
+    };
+    differs(
+        out,
+        "tool_choice",
+        &format!("{name}: the tool choice"),
+        &ask.gen.tool_choice,
+        &expected,
+    );
+    // `required` over a single tool: Python's `forced_call` names that tool in the
+    // opening it writes, and the name is what makes `Required` the same ask. So the
+    // names the Rust offered are compared against the one it named - which checks the
+    // count and the name at once, since a second tool, no tool or another name all
+    // differ. With no name in the opening (more than one tool) there is nothing extra.
+    if case["request"]["tool_choice"].as_str() == Some("required") {
+        if let Some(named) = forced["name"].as_str() {
+            let offered: Vec<&str> = ask.gen.tools.iter().map(|tool| tool.name.as_str()).collect();
+            let named_only: Vec<&str> = vec![named];
+            differs(
+                out,
+                "tool_choice",
+                &format!("{name}: the one tool `required` names is the one offered"),
+                &offered,
+                &named_only,
+            );
+        }
+    }
+}
+
+/// One corpus case's refusal against the route's `first_error`, field for field.
+fn check_errors(name: &str, case: &Value, error: &ResponsesError, out: &mut Vec<Diff>) {
+    let expected = &case["first_error"];
+    differs(
+        out,
+        "first_error",
+        &format!("{name}: the message"),
+        &error.message,
+        &expected["message"].as_str().unwrap_or("?").to_string(),
+    );
+    differs(
+        out,
+        "first_error",
+        &format!("{name}: the param"),
+        &error.param,
+        &expected["param"].as_str().map(String::from),
+    );
+    differs(
+        out,
+        "first_error",
+        &format!("{name}: the code"),
+        &error.code,
+        &expected["code"].as_str().map(String::from),
+    );
+    differs(
+        out,
+        "first_error",
+        &format!("{name}: the status"),
+        &u64::from(error.status),
+        &expected["status"].as_u64().unwrap_or(0),
+    );
+    differs(
+        out,
+        "first_error",
+        &format!("{name}: the kind"),
+        &error.kind,
+        &expected["kind"].as_str().unwrap_or("?"),
+    );
+}
+
+/// The per-step errors the generator records, against the translation's own error
+/// where Rust reaches the same step.
+///
+/// Rust stops at the first refusal, so a step's recorded error is comparable only
+/// where that step is the one it stopped at - the one whose message is
+/// `first_error`'s. Two steps the route rewrites are left to `first_error`, which
+/// carries the wrapped form: `forced_call` (param `tool_choice`) and `text.format`
+/// (param `text.format`, the message's `response_format` rewritten). The rest keep
+/// their own param, code, status and kind through unchanged.
+///
+/// A case whose `first_error` came from a step the generator does not record on
+/// its own - the grammar, the reasoning budget, the sampling, the stop strings,
+/// the more-samplers gate - has no recorded step to compare, and says nothing.
+fn check_steps(name: &str, case: &Value, error: &ResponsesError, out: &mut Vec<Diff>) {
+    let first = case["first_error"]["message"].as_str().unwrap_or("");
+    let steps = [
+        (case["check_request"]["error"].clone(), "check_request", false),
+        (case["messages_error"].clone(), "input_messages", false),
+        (case["tools_error"].clone(), "request_tools", false),
+        (case["forced_error"].clone(), "forced_call", true),
+        (case["kwargs_error"].clone(), "template_kwargs", false),
+        (case["text_format_error"].clone(), "text_format", true),
+        (case["logprobs_error"].clone(), "requested_logprobs", false),
+    ];
+    for (recorded, step, rewritten) in steps {
+        if recorded.is_null() || rewritten || recorded["message"].as_str().unwrap_or("") != first {
+            continue;
+        }
+        let at = format!("{name}: the {step} step");
+        differs(
+            out,
+            "steps",
+            &format!("{at} param"),
+            &error.param,
+            &recorded["param"].as_str().map(String::from),
+        );
+        differs(
+            out,
+            "steps",
+            &format!("{at} code"),
+            &error.code,
+            &recorded["code"].as_str().map(String::from),
+        );
+        differs(
+            out,
+            "steps",
+            &format!("{at} status"),
+            &u64::from(error.status),
+            &recorded["status"].as_u64().unwrap_or(0),
+        );
+        differs(
+            out,
+            "steps",
+            &format!("{at} kind"),
+            &error.kind,
+            &recorded["kind"].as_str().unwrap_or("?"),
         );
     }
 }
 
+/// Every way one corpus case's translation differs from the Python's.
+fn differences(case: &Value) -> Vec<Diff> {
+    let name = case["name"].as_str().unwrap_or("?");
+    let mut out = Vec::new();
+    let result = responses_request(&obj(case["request"].clone()), None, &ChatDefaults::default(), false);
+    match (&result, case["first_error"].is_null()) {
+        (Ok(ask), true) => {
+            check_messages(name, &case["messages"], ask, &mut out);
+            check_tools(name, case, ask, &mut out);
+            check_forced(name, case, ask, &mut out);
+            check_kwargs(name, case, ask, &mut out);
+            check_text_format(name, case, ask, &mut out);
+            check_logprobs(name, case, ask, &mut out);
+        }
+        (Err(error), false) => {
+            check_errors(name, case, error, &mut out);
+            check_steps(name, case, error, &mut out);
+        }
+        (Ok(_), false) => out.push(Diff {
+            field: "first_error",
+            detail: format!(
+                "{name}: the Python refused with {:?} and the translation answered",
+                case["first_error"]["message"]
+            ),
+        }),
+        (Err(error), true) => out.push(Diff {
+            field: "first_error",
+            detail: format!(
+                "{name}: the Python translated and the translation refused with {:?} (param {:?})",
+                error.message, error.param
+            ),
+        }),
+    }
+    out
+}
+
 /// The whole corpus: every request translates, or is refused with exactly the
 /// first error the route's check order raises, and a translation matches the
-/// Python's messages, tools, name map and hosted list piece for piece.
+/// Python's messages, tools, name map, hosted list, forced choice, reasoning,
+/// format, logprobs and per-step errors piece for piece.
+///
+/// A case the generator marks `rust_differs` may differ only in the comparisons
+/// its reason covers; every other case must match exactly.
 #[test]
 fn the_corpus_translates_as_python_does() {
-    let corpus: Value =
-        serde_json::from_str(include_str!("data/responses/request/translate.json")).expect("the fixture is JSON");
-    let cases = corpus["cases"].as_array().expect("the fixture lists cases");
+    let cases = corpus();
     assert!(
         cases.len() >= 50,
         "the corpus must cover at least 50 requests, has {}",
@@ -1108,48 +1547,133 @@ fn the_corpus_translates_as_python_does() {
     );
     for case in cases {
         let name = case["name"].as_str().unwrap_or("?");
-        let request = case["request"].clone();
-        let result = responses_request(&obj(request), None, &ChatDefaults::default(), false);
-        let expected = &case["first_error"];
-        if expected.is_null() {
-            let ask = match result {
-                Ok(ask) => ask,
-                Err(error) => panic!(
-                    "{name}: must translate, refused with {:?} (param {:?})",
-                    error.message, error.param
-                ),
-            };
-            check_messages(name, &case["messages"], &ask);
-            check_tools(name, case, &ask);
-            check_kwargs(name, case, &ask);
-            check_text_format(name, case, &ask);
-            check_logprobs(name, case, &ask);
-        } else {
-            match result {
-                Ok(ask) => panic!("{name}: must be refused, it translated to {:?}", ask.gen),
-                Err(error) => {
-                    assert_eq!(
-                        error.message,
-                        expected["message"].as_str().unwrap_or("?"),
-                        "{name}: the message"
+        let diffs = differences(&case);
+        match case["rust_differs"].as_str() {
+            None => assert!(diffs.is_empty(), "{name}: differs from the Python: {diffs:#?}"),
+            Some(mark) => {
+                for diff in &diffs {
+                    assert!(
+                        covered(mark, diff),
+                        "{name}: {diff:?} is not covered by the mark {mark:?}"
                     );
-                    assert_eq!(
-                        error.param,
-                        expected["param"].as_str().map(String::from),
-                        "{name}: the param"
-                    );
-                    assert_eq!(
-                        error.code,
-                        expected["code"].as_str().map(String::from),
-                        "{name}: the code"
-                    );
-                    assert_eq!(
-                        u64::from(error.status),
-                        expected["status"].as_u64().unwrap_or(0),
-                        "{name}: the status"
+                }
+                if mark == DIFFERS_PART {
+                    // A deliberate refusal must be the refusal this crate designs,
+                    // not any refusal.
+                    let error = refuses(case["request"].clone());
+                    assert!(
+                        error.message == REFUSAL_FILE || error.message == REFUSAL_VIDEO,
+                        "{name}: the marked refusal is {:?}, neither designed refusal",
+                        error.message
                     );
                 }
             }
         }
     }
+}
+
+/// The full list of cases the Rust cannot match by design, and why.
+///
+/// Pinned two ways, because a list alone proves nothing: these are exactly the
+/// cases the fixture marks, and every one of them must really differ - a mark
+/// nothing differs on means the comparison that should show it has stopped
+/// looking, which is how a mapping that hides a difference slips back in.
+#[test]
+fn the_rust_differs_marks_are_pinned() {
+    const PINNED: &[(&str, &str)] = &[
+        ("reasoning-text-joined", DIFFERS_IR3),
+        ("reasoning-encrypted-content-basalt-r1", DIFFERS_IR3),
+        ("reasoning-starts-new-turn-after-content", DIFFERS_IR3),
+        ("function-call-after-reasoning-new-turn", DIFFERS_IR3),
+        ("content-video-part", DIFFERS_PART),
+        ("content-video-url-spelling", DIFFERS_PART),
+        ("content-video-in-tool-output", DIFFERS_PART),
+        ("content-input-file-with-data", DIFFERS_PART),
+        ("content-input-file-with-data-in-tool-output", DIFFERS_PART),
+        ("effort-none", DIFFERS_IR6),
+        ("more-samplers-xtc-probability", DIFFERS_SAMPLERS),
+        ("more-samplers-tfs", DIFFERS_SAMPLERS),
+        ("codex-shaped", DIFFERS_IR3),
+        ("codex-shaped-with-namespace-and-custom", DIFFERS_IR3),
+        ("everything-at-once", DIFFERS_IR3),
+    ];
+    let cases = corpus();
+    let marked: Vec<(&str, &str)> = cases
+        .iter()
+        .filter_map(|case| {
+            let name = case["name"].as_str()?;
+            let mark = case["rust_differs"].as_str()?;
+            Some((name, mark))
+        })
+        .collect();
+    assert_eq!(marked, PINNED, "the cases the fixture marks rust_differs");
+    for (name, _mark) in PINNED {
+        let case = cases
+            .iter()
+            .find(|case| case["name"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("{name}: the pinned case is not in the corpus"));
+        assert!(
+            !differences(case).is_empty(),
+            "{name}: marked rust_differs but nothing differs, so the comparison that should show it has stopped \
+             looking"
+        );
+    }
+}
+
+/// The fixture, read once.
+fn corpus() -> Vec<Value> {
+    let corpus: Value =
+        serde_json::from_str(include_str!("data/responses/request/translate.json")).expect("the fixture is JSON");
+    corpus["cases"].as_array().expect("the fixture lists cases").clone()
+}
+
+/// A video part the Python keeps is a kind the comparison must know: every video
+/// case's content canonicalises with its video, so dropping the kind would let the
+/// part vanish and the case look like agreement.
+#[test]
+fn the_corpus_video_cases_keep_their_video_part() {
+    let mut seen = 0;
+    for case in corpus() {
+        let name = case["name"].as_str().unwrap_or("?");
+        for message in case["messages"].as_array().into_iter().flatten() {
+            let Some(content) = message["content"].as_array() else {
+                continue;
+            };
+            for part in content {
+                if part.get("type").and_then(Value::as_str) != Some("video") {
+                    continue;
+                }
+                seen += 1;
+                let source = part["source"].as_str().unwrap_or("?");
+                assert!(
+                    canon_from_fixture(&message["content"]).contains(&Canon::Video(source.to_string())),
+                    "{name}: the video part {source} did not survive the comparison"
+                );
+            }
+        }
+    }
+    assert!(seen > 0, "the corpus must carry at least one video part");
+}
+
+/// A part kind the comparison does not know is a failure, not an empty list: a
+/// kind that vanished would let a part the Rust cannot carry pass as agreement.
+#[test]
+#[should_panic(expected = "a part kind nothing compares")]
+fn an_unknown_content_part_kind_fails_the_comparison() {
+    canon_from_fixture(&json!([{"type": "audio", "audio": "x"}]));
+}
+
+/// An `input_file` named by URL is refused as the one with bytes is. It is not a
+/// corpus case: outside a `sources()` context the Python answers a bare
+/// `ValueError` - no param, no code, no status, no kind - whose text depends on
+/// the server's own `--image-url-host` policy (`serve/api/documents.py` 84-91,
+/// 125-127), so there is no stable golden to record for it.
+#[test]
+fn an_input_file_named_by_a_url_is_refused() {
+    let error = refuses(json!({"input": [
+        {"role": "user", "content": [{"type": "input_file", "file_url": "https://example.com/a.txt"}]},
+    ]}));
+    assert_eq!(error.message, REFUSAL_FILE);
+    assert_eq!(error.param.as_deref(), Some("input[0].content[0]"));
+    assert_eq!(error.code.as_deref(), Some("unsupported_parameter"));
 }
