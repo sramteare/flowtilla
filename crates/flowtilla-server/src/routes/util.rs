@@ -16,16 +16,14 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use flowtilla_api::affinity::{pool_prefix, session_digest, session_key};
-use flowtilla_api::openai::request::{
-    completions_request, py_repr, template_request, truthy, unknown_model_body, ChatDefaults,
-};
+use flowtilla_api::openai::request::{completions_request, template_request, truthy, unknown_model_body, ChatDefaults};
 use flowtilla_api::openai::response::{openai_finish, Collected};
 use flowtilla_engine::generate::{Delta, FinishReason, Usage};
 use flowtilla_router::api::{ModelId, TurnId};
 use serde_json::{json, Map, Value};
 
 use super::body::{self, err_body, json_response, q};
-use super::turn::{self, Ask, Format, Meta};
+use super::turn::{self, py_str, Ask, Format, Meta};
 use super::{await_generation_name, gates, shown_model, Shared};
 use crate::model_text::ModelText;
 
@@ -134,22 +132,31 @@ pub(crate) async fn post_unmounted(shared: &Shared, req: Request) -> Response {
         Ok(fields) => fields,
         Err(answer) => return answer,
     };
-    match fields.get("model").and_then(Value::as_str) {
-        Some(name) => {
+    match fields.get("model") {
+        Some(Value::String(name)) => {
             if let Err(answer) = await_generation_name(shared, name).await {
-                return unknown_model(Some(name), answer);
+                return unknown_model(Some(name.as_str()), answer);
             }
+        }
+        // A name that is neither a string nor null resolves to nothing, and the
+        // single-model fallback is `isinstance(requested, str)` only
+        // (`serve/handler.py:806`), so even a one-model server answers the 404
+        // naming it the way Python's `str()` puts it (`serve/handler.py:1066`) -
+        // before the family 501 or the `unknown_url` 404 below.
+        Some(other @ (Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_))) => {
+            return json_response(StatusCode::NOT_FOUND, &unknown_model_body(Some(&py_str(other))));
         }
         // `service_for(None)` (`serve/router.py:737-741`): a server with one
         // model has nowhere else to route an unnamed request, so its shown
         // model serves it; only a multi-model server - or a server with nothing
-        // shown at all - answers "model is required".
-        None if shared.cfg.models.len() <= 1 => {
+        // shown at all - answers "model is required". An absent field and a JSON
+        // `null` are the same `None` name.
+        None | Some(Value::Null) if shared.cfg.models.len() <= 1 => {
             if shown_model(shared).is_none() {
                 return json_response(StatusCode::NOT_FOUND, &unknown_model_body(None));
             }
         }
-        None => return json_response(StatusCode::NOT_FOUND, &unknown_model_body(None)),
+        None | Some(Value::Null) => return json_response(StatusCode::NOT_FOUND, &unknown_model_body(None)),
     }
     if let Some(family) = unimplemented_family(&path) {
         return unsupported(family);
@@ -435,10 +442,10 @@ async fn raw_optional_model(shared: &Shared, fields: &Map<String, Value>) -> Res
             .map_err(|answer| unknown_model(Some(name), answer)),
         // A name that is neither a string nor null resolves to nothing, and the
         // fallback is `isinstance(requested, str)` only (806), so the 404 names
-        // it the way Python's f-string puts it (`serve/handler.py:1066`).
+        // it the way Python's `str()` puts it (`serve/handler.py:1066`).
         Some(other) => Err(json_response(
             StatusCode::NOT_FOUND,
-            &unknown_model_body(Some(&py_repr(other))),
+            &unknown_model_body(Some(&py_str(other))),
         )),
     }
 }

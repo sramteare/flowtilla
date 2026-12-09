@@ -481,6 +481,57 @@ pub(super) fn header_pairs(headers: &HeaderMap) -> Vec<(String, String)> {
         .collect()
 }
 
+// The name helpers: `py_str` is the shared Python-`str()` of a `model` field
+// that is neither a string nor null, the one the generation routes share to
+// build `_unknown_model`'s 404 text. It lives with the other shared route
+// helpers so the handlers reach it as a helper, not a sibling handler.
+
+/// Python's `str()` of a `json.loads` value: the name `_unknown_model` puts in
+/// its `The model '<name>' does not exist` (`serve/handler.py:1066`) when the
+/// request's `model` is neither a string nor null. A top-level string is its
+/// text as is; every other value takes Python's `repr` (`py_str_repr`), which is
+/// what `str()` of a non-string is.
+pub(crate) fn py_str(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_) => py_str_repr(value),
+    }
+}
+
+/// Python's `repr()` of a `json.loads` value: `True`/`False`/`None`, a whole
+/// integer as it stands, a float by [`flowtilla_models::pyfmt::repr`], a string
+/// single-quoted by [`flowtilla_models::pyfmt::py_repr_str`], and containers
+/// joined with `, ` (`[a, b]`, `{'k': v}`).
+fn py_str_repr(value: &Value) -> String {
+    match value {
+        Value::Null => "None".to_string(),
+        Value::Bool(true) => "True".to_string(),
+        Value::Bool(false) => "False".to_string(),
+        // `json.loads` makes an int for a whole number and a float otherwise;
+        // serde keeps that split, so an integer prints as it stands and a float
+        // goes through Python's `repr(float)`.
+        Value::Number(number) => {
+            if number.is_i64() || number.is_u64() {
+                number.to_string()
+            } else {
+                flowtilla_models::pyfmt::repr(number.as_f64().unwrap_or_default())
+            }
+        }
+        Value::String(text) => flowtilla_models::pyfmt::py_repr_str(text),
+        Value::Array(items) => {
+            let parts: Vec<String> = items.iter().map(py_str_repr).collect();
+            format!("[{}]", parts.join(", "))
+        }
+        Value::Object(fields) => {
+            let parts: Vec<String> = fields
+                .iter()
+                .map(|(key, value)| format!("{}: {}", flowtilla_models::pyfmt::py_repr_str(key), py_str_repr(value)))
+                .collect();
+            format!("{{{}}}", parts.join(", "))
+        }
+    }
+}
+
 // The answers.
 
 /// An `EngineError` as the wire's answer: `flowtilla-api`'s one mapping
@@ -1382,6 +1433,30 @@ impl Stream for FrameStream {
 mod tests {
     use super::*;
     use futures_util::{stream, StreamExt};
+
+    /// `py_str` is Python's `str()` of a `json.loads` value, the name
+    /// `_unknown_model` puts in its 404 text (`serve/handler.py:1066`). The
+    /// expected strings are real Python 3 (`str(json.loads(raw))`); the `json!`
+    /// literals are the values `json.loads` of those raw texts yields. The last
+    /// case pins Python's insertion order (real Python keeps it: `b` before `a`).
+    #[test]
+    fn py_str_is_pythons_str_of_a_json_value() {
+        let cases: [(Value, &str); 7] = [
+            (serde_json::json!(5), "5"),
+            (serde_json::json!(true), "True"),
+            (serde_json::json!(1.5), "1.5"),
+            (serde_json::json!(1e20), "1e+20"),
+            (serde_json::json!([1, "a"]), "[1, 'a']"),
+            (
+                serde_json::json!({"a": 1, "b": [true, null]}),
+                "{'a': 1, 'b': [True, None]}",
+            ),
+            (serde_json::json!({"b": 1, "a": 2}), "{'b': 1, 'a': 2}"),
+        ];
+        for (value, want) in cases {
+            assert_eq!(py_str(&value), want, "str() of {value}");
+        }
+    }
 
     /// A body that sends `first` and then stops arriving, as a stalled client
     /// does on the wire.
