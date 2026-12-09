@@ -33,14 +33,15 @@ use tower::ServiceExt;
 
 // ---------------------------------------------------------------- fallback ----
 
-/// `routes/mod.rs:245:21: replace == with != in fallback`. A `GET` on a
-/// `POST_ONLY_PATHS` route is the `405` with `Allow: POST`; a `POST` on a path
-/// no Python list knows and that is not under `/v1/` is the bare `404 not
-/// found`. `!=` answers both the other way around. Since the phase-1 merge
-/// mounts `/v1/completions`, the GET half holds on that MOUNTED path through
-/// `app`'s `method_not_allowed_fallback`; the POST half uses `/not-a-route` - a
-/// path no Python list knows and not under `/v1/`, so it answers the 404 Python
-/// gives an unknown POST (unlike `/api/extra/tokencount`, which Python serves).
+/// `routes/mod.rs:245:21: replace == with != in fallback`. Only the GET half
+/// kills the mutant. Under `!=` the GET on `/v1/completions` is taken by the
+/// flipped POST arm - `req.method() != Method::POST` is true for a GET - and is
+/// answered as an unmounted POST instead of the 405, so the GET assertions fail.
+/// The POST half does NOT kill it: under `!=` a POST skips the flipped arm and
+/// still falls through to the final bare 404, so `POST /not-a-route` - a path no
+/// Python list knows and not under `/v1/`, answering the 404 Python gives an
+/// unknown POST (unlike `/api/extra/tokencount`, which Python serves) - only pins
+/// that bare 404. Both halves keep the current answer when `==` stands.
 #[tokio::test]
 async fn a_get_on_an_unmounted_post_only_path_answers_405_and_a_post_404() {
     let server = TestServer::start(&["A"], vec![fake_backend("A")])
