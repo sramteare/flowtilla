@@ -12,11 +12,21 @@
 //! [`init_telemetry`]. Basalt's `[server]` console lines are not kept
 //! (docs/design.md line 87: no tool parses them) - nothing here prints, every
 //! line is a `tracing` event.
+//!
+//! And it holds the router's production machine hooks (plan §12 item 5):
+//! [`KillTree`] ends the processes `Effect::Kill` names, [`LedgerFile`]
+//! writes `ram-needs.json`, [`ledger_path`] says where that ledger lives and
+//! [`read_ledger`] reads it into a [`Setup`], and [`production_hooks`]
+//! assembles the pair the server spawns the actor with.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use flowtilla_config::cli::{Cli, ModelSettings};
+use flowtilla_router::api::{serialize_ledger, Hooks, KillHook, PersistHook, RamNeeds, Setup};
+use rustix::process::Signal;
 #[cfg(not(feature = "otel"))]
 use tracing_subscriber::layer::Identity;
 use tracing_subscriber::layer::SubscriberExt;
@@ -300,10 +310,165 @@ fn otlp_provider(traces_url: &str) -> Result<SdkTracerProvider, String> {
         .build())
 }
 
+/// The process ends the router asks for (`Effect::Kill`, design.md §4.1:
+/// "only the actor kills"): SIGKILL to the process group `pid` leads
+/// (`flowtilla_engine::process::signal::to_group`) and SIGKILL to `pid`
+/// itself (`flowtilla_engine::process::signal::to_process`). The core emits
+/// one `Effect::Kill` per pid of the engine's process tree
+/// (`flowtilla-router/src/placements.rs` lines 5-14), so a member that left
+/// the group (`setsid`, as a `vLLM` or `SGLang` worker may) is still reached
+/// through its own pid while the group signal takes the members still in it.
+///
+/// The hook runs in the actor's loop (`KillHook`): `kill(2)` never waits, and
+/// a process or group that is already gone reads `Ok` inside the two engine
+/// wrappers (their review B5: ESRCH is an answer, not a failure), so this
+/// never blocks and never panics - a refusal for another reason (a permission
+/// problem) is a `tracing::warn!` naming the pid and the error.
+pub struct KillTree;
+
+impl KillHook for KillTree {
+    fn kill(&self, pid: u32) {
+        if let Err(err) = flowtilla_engine::process::signal::to_group(pid, Signal::KILL) {
+            tracing::warn!("SIGKILL to the process group of {pid} failed ({err})");
+        }
+        if let Err(err) = flowtilla_engine::process::signal::to_process(pid, Signal::KILL) {
+            tracing::warn!("SIGKILL to the process {pid} failed ({err})");
+        }
+    }
+}
+
+/// Where flowtilla keeps its OWN `ram-needs.json` ledger, read through the
+/// given lookup: `XDG_CACHE_HOME` when it is set, non-blank and absolute
+/// (the XDG base directory spec ignores a relative value) joined with
+/// `flowtilla/ram-needs.json`; else `HOME` when non-blank joined with
+/// `.cache/flowtilla/ram-needs.json`; else `None` - the server then runs
+/// with no ledger file at all.
+///
+/// The path is flowtilla's own, an intentional divergence from the Python's
+/// `cache_root()/ram-needs.json` (`serve/server.py:687`,
+/// `serve/engine/modelfile.py:26` @ basalt 0db0a4faa): during parallel
+/// operation both servers run at once, and a last-writer-wins rename onto a
+/// shared path would drop the other server's records. The record format is
+/// the same, so a one-time copy of the Python's file seeds this one at
+/// cutover.
+#[must_use]
+pub fn ledger_path(var: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let value = |name: &str| {
+        var(name)
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    };
+    if let Some(xdg) = value("XDG_CACHE_HOME") {
+        if Path::new(&xdg).is_absolute() {
+            return Some(PathBuf::from(xdg).join("flowtilla").join("ram-needs.json"));
+        }
+    }
+    value("HOME").map(|home| {
+        PathBuf::from(home)
+            .join(".cache")
+            .join("flowtilla")
+            .join("ram-needs.json")
+    })
+}
+
+/// The counter behind the temp names of [`LedgerFile`]: one process may
+/// persist twice before a rename lands, and two processes never share a
+/// process id (the other half of the name).
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// The ledger seam (`Effect::PersistRamNeeds`, rule R4.4): [`serialize_ledger`]
+/// written to one path exactly as the Python's `_write_ram_needs` does it
+/// (`serve/router.py:237-251` @ basalt 0db0a4faa) - the parent dir created,
+/// the text written to a unique temp file named
+/// `.ram-needs.json.PID.COUNTER.tmp` (PID the process id, COUNTER a
+/// process-wide counter) IN THE SAME DIRECTORY as the target, where a rename
+/// is atomic, and the temp `rename`d over the target. Any error removes the
+/// temp file and answers `Err` naming the path and the error; the core only
+/// logs that (R4.4: a ledger that will not write must not fail a load).
+pub struct LedgerFile {
+    path: PathBuf,
+}
+
+impl LedgerFile {
+    /// Write the ledger at `path`.
+    #[must_use]
+    pub fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+}
+
+impl PersistHook for LedgerFile {
+    fn persist(&self, needs: &RamNeeds) -> Result<(), String> {
+        write_atomic(&self.path, &serialize_ledger(&needs.ledger))
+            .map_err(|err| format!("writing the RAM needs to {} failed ({err})", self.path.display()))
+    }
+}
+
+/// The Python's `_write_ram_needs` (`serve/router.py:237-251
+/// @ basalt 0db0a4faa`): create the parent dir, write `text` to a unique
+/// temp file in the target's own directory, `rename` it over `path`; whatever
+/// fails, the temp file is removed before the error comes back.
+fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    let temp = parent.unwrap_or_else(|| Path::new(".")).join(format!(
+        ".ram-needs.json.{}.{}.tmp",
+        std::process::id(),
+        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed),
+    ));
+    let done = (|| -> std::io::Result<()> {
+        if let Some(parent) = parent {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&temp, text)?;
+        std::fs::rename(&temp, path)
+    })();
+    if done.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    done
+}
+
+/// The start-up read of the ledger file (the Python's `_read_ram_needs`,
+/// `serve/router.py:169-201` @ basalt 0db0a4faa), the text handed to
+/// [`Setup::load_ledger`]: a missing file is no records and says nothing (the
+/// Python's `FileNotFoundError` branch - the empty `Vec`), any other read
+/// error answers one warning line naming the path and the error, and what
+/// `load_ledger` makes of the text (its one corrupt warning line included)
+/// comes back as-is. Must run before [`Setup::spawn`].
+pub fn read_ledger(setup: &mut Setup, path: &Path) -> Vec<String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(err) => return vec![format!("warning: RAM needs file {} not read ({err})", path.display())],
+    };
+    setup.load_ledger(&path.display().to_string(), &text)
+}
+
+/// The machine hooks a production router runs with: [`KillTree`] for
+/// `Effect::Kill`, and `Effect::PersistRamNeeds` to a [`LedgerFile`] when a
+/// ledger path is given (from [`ledger_path`]) - without one the persist half
+/// is the logging stand-in of [`Hooks::logging`] (it warns and writes
+/// nothing), whose kill half is dropped here because the real one stands.
+#[must_use]
+pub fn production_hooks(ledger: Option<PathBuf>) -> Hooks {
+    let persist: Arc<dyn PersistHook> = match ledger {
+        Some(path) => Arc::new(LedgerFile::new(path)),
+        None => Hooks::logging().persist,
+    };
+    Hooks {
+        kill: Arc::new(KillTree),
+        persist,
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+
+    use flowtilla_router::api::Config;
 
     /// The two inputs the way `flowtilla-config` builds them:
     /// `parse_server_cli` over the words, `model_settings` over the empty
@@ -334,6 +499,23 @@ mod tests {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp");
         std::fs::create_dir_all(&dir).expect("logs/tmp exists");
         dir
+    }
+
+    /// The scratch directory of ONE test under `logs/tmp/` (`lc5-` + the
+    /// test's name), removed and re-created fresh.
+    fn test_dir(name: &str) -> std::path::PathBuf {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp").join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("logs/tmp holds the test dir");
+        dir
+    }
+
+    /// Whether `dir` holds a leftover temp file of a ledger write.
+    fn dir_has_tmp(dir: &Path) -> bool {
+        std::fs::read_dir(dir)
+            .expect("the test dir reads")
+            .filter_map(Result::ok)
+            .any(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
     }
 
     // The empty `--api-key` word: `--api-key ""` and `--api-key=`.
@@ -494,5 +676,117 @@ mod tests {
         let provider =
             otlp_provider("http://127.0.0.1:4318/v1/traces").expect("the exporter half builds with nothing listening");
         let _ = provider.shutdown();
+    }
+
+    // `ledger_path`: an absolute `XDG_CACHE_HOME` wins, a relative one is
+    // ignored (the XDG spec), a blank one falls back too, `HOME` alone gives
+    // the cache path under it, and neither gives `None`.
+    #[test]
+    fn ledger_path_prefers_absolute_xdg_then_home() {
+        let env = |pairs: &[(&str, &str)]| {
+            let owned: Vec<(String, String)> = pairs
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect();
+            move |key: &str| {
+                owned
+                    .iter()
+                    .find(|(name, _)| name == key)
+                    .map(|(_, value)| value.clone())
+            }
+        };
+        assert_eq!(
+            ledger_path(env(&[("XDG_CACHE_HOME", "/xdg/cache"), ("HOME", "/home/u")])),
+            Some(PathBuf::from("/xdg/cache/flowtilla/ram-needs.json"))
+        );
+        assert_eq!(
+            ledger_path(env(&[("XDG_CACHE_HOME", "relative/cache"), ("HOME", "/home/u")])),
+            Some(PathBuf::from("/home/u/.cache/flowtilla/ram-needs.json"))
+        );
+        assert_eq!(
+            ledger_path(env(&[("XDG_CACHE_HOME", "  "), ("HOME", "/home/u")])),
+            Some(PathBuf::from("/home/u/.cache/flowtilla/ram-needs.json"))
+        );
+        assert_eq!(ledger_path(env(&[])), None);
+    }
+
+    // The ledger read at start rides the actor and lands back on disk:
+    // `read_ledger` loads the file's two records with no warning, the stopped
+    // core hands `ram_needs` to `LedgerFile::persist`, the written file
+    // parses to the same JSON value as the input, and the directory holds no
+    // temp file afterwards.
+    #[tokio::test]
+    async fn persisted_ledger_round_trips_through_the_actor() {
+        let dir = test_dir("lc5-persisted_ledger_round_trips_through_the_actor");
+        let input = dir.join("in.json");
+        let text = "[\
+            {\"pack\": \"/packs/a.gguf\", \"size_bytes\": 1024, \"cards\": [0], \"flags\": \"aaaa00000000\", \"need_mib\": 4096},\
+            {\"pack\": \"/packs/b.gguf\", \"size_bytes\": 2048, \"cards\": [1, 2], \"flags\": \"bbbb11111111\", \"need_mib\": 8192}\
+        ]";
+        std::fs::write(&input, text).expect("the ledger text is written");
+        let mut setup = Setup::new(Config::default());
+        assert!(
+            read_ledger(&mut setup, &input).is_empty(),
+            "a good file answers no warning"
+        );
+        let handle = setup.spawn(BTreeMap::new(), None, production_hooks(None));
+        let core = handle.stop().await.expect("the actor hands the core back");
+        let out = dir.join("out.json");
+        LedgerFile::new(out.clone())
+            .persist(&core.ram_needs)
+            .expect("the ledger writes");
+        let written = std::fs::read_to_string(&out).expect("the ledger file is there");
+        let value = |t: &str| serde_json::from_str::<serde_json::Value>(t).expect("both texts are JSON");
+        assert_eq!(value(&written), value(text));
+        assert!(!dir_has_tmp(&dir), "no temp file is left behind");
+    }
+
+    // A path whose parent is a FILE (not a directory) is refused: the `Err`
+    // names the path, and no temp file is left behind.
+    #[test]
+    fn persist_refuses_a_parent_that_is_a_file() {
+        let dir = test_dir("lc5-persist_refuses_a_parent_that_is_a_file");
+        let blocker = dir.join("notadir");
+        std::fs::write(&blocker, "I am a file").expect("the blocker is written");
+        let out = blocker.join("out.json");
+        let err = LedgerFile::new(out.clone())
+            .persist(&RamNeeds::default())
+            .expect_err("the write must be refused");
+        assert!(err.contains(&out.display().to_string()), "{err} must name the path");
+        assert!(!dir_has_tmp(&dir), "no temp file is left behind");
+    }
+
+    // `read_ledger`: a missing file says nothing (the Python's
+    // `FileNotFoundError` branch), corrupt text answers exactly the core's
+    // one warning line.
+    #[test]
+    fn read_ledger_is_silent_when_missing_and_warns_once_when_corrupt() {
+        let dir = test_dir("lc5-read_ledger");
+        let mut setup = Setup::new(Config::default());
+        let absent = read_ledger(&mut setup, &dir.join("absent.json"));
+        assert_eq!(absent, Vec::<String>::new(), "a missing file says nothing");
+        let corrupt = dir.join("corrupt.json");
+        std::fs::write(&corrupt, "this is not json").expect("the corrupt text is written");
+        let lines = read_ledger(&mut setup, &corrupt);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("not read (corrupt)"), "{}", lines[0]);
+    }
+
+    // `KillTree`: a `sleep 30` in a process group of its own dies by signal
+    // 9, and pid 0 is survived - `as_pid(0)` is `None`, so it signals
+    // nothing. Only pids this test still owns are ever signalled: a pid the
+    // test has reaped can be handed to any other process on the machine,
+    // and `KillTree` would SIGKILL that stranger and its group.
+    #[test]
+    fn kill_tree_sigkills_its_group_and_ignores_pid_zero() {
+        let mut sleeper = std::process::Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .expect("`sleep 30` spawns");
+        KillTree.kill(sleeper.id());
+        let status = sleeper.wait().expect("the sleeper is waited for");
+        assert_eq!(status.signal(), Some(9), "SIGKILL must end the sleeper");
+        KillTree.kill(0);
     }
 }
