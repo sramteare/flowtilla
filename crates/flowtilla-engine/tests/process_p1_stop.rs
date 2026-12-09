@@ -250,8 +250,9 @@ fn the_http_child_ladder_skips_the_quit_rung_at_once() {
 /// ladder must KILL the group before it answers. The Python signals the
 /// child alone (`process.py` L2206-2211), so this is the Rust's own half.
 ///
-/// The worker's trap is installed before the ready marker is written, so
-/// TERM never races it.
+/// The worker installs its trap and renames its own pid into the pid file
+/// before the ready marker is written, so TERM never races the trap and the
+/// marker implies a whole pid file.
 #[test]
 fn a_worker_that_ignores_term_is_killed_before_the_ladder_answers() {
     let dir = scratch_dir("stop_worker");
