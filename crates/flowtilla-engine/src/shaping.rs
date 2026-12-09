@@ -50,6 +50,7 @@ mod shaper_end;
 mod shaper_pass;
 mod shaper_token;
 mod stops;
+mod tool_calls;
 
 pub use budget::{
     answer_budget, answer_reserve, reasoning_budget, request_budget, wrap_up_fits, AnswerRoom, RequestBudget,
