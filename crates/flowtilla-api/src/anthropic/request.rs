@@ -198,6 +198,7 @@ pub fn count_tokens_request(
     let reasoning = ReasoningSpec {
         effort: effort_of(&translated.ask, defaults),
         budget_tokens: None,
+        thinking: true,
         raw: false,
     };
     Ok((translated.messages, tools, reasoning))
@@ -267,6 +268,7 @@ fn thinking_spec(ask: &Ask, fields: &Map<String, Value>, defaults: &ChatDefaults
     Ok(ReasoningSpec {
         effort: effort_of(ask, defaults),
         budget_tokens: budget,
+        thinking: true,
         raw: false,
     })
 }

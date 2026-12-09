@@ -258,6 +258,7 @@ fn expected_reasoning(case: &Value, variant: &str, defaults: &ChatDefaults) -> R
             .as_u64()
             .and_then(|tokens| u32::try_from(tokens).ok())
             .or_else(|| explicit_opt_out(&case["req"])),
+        thinking: true,
         raw: false,
     }
 }
@@ -324,6 +325,7 @@ fn rust_differs(case: &Value) -> Option<String> {
 fn expected_count_reasoning(case: &Value, variant: &str, defaults: &ChatDefaults) -> ReasoningSpec {
     ReasoningSpec {
         budget_tokens: None,
+        thinking: true,
         raw: false,
         ..expected_reasoning(case, variant, defaults)
     }
@@ -1665,6 +1667,7 @@ fn test_anthropic_thinks_only_when_asked() {
         ReasoningSpec {
             effort: Some("low".to_string()),
             budget_tokens: Some(2048),
+            thinking: true,
             raw: false,
         }
     );
@@ -2134,6 +2137,7 @@ fn the_count_route_carries_no_reasoning_budget() {
         ReasoningSpec {
             effort: Some("low".to_string()),
             budget_tokens: None,
+            thinking: true,
             raw: false,
         }
     );
@@ -2144,6 +2148,7 @@ fn the_count_route_carries_no_reasoning_budget() {
         ReasoningSpec {
             effort: Some("low".to_string()),
             budget_tokens: Some(30),
+            thinking: true,
             raw: false,
         }
     );
