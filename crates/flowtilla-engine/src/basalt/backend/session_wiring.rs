@@ -26,6 +26,16 @@ impl BasaltBackend {
     ///
     /// [`Backend::generate`]: crate::backend::Backend::generate
     pub(super) fn generate_engine(&self, lease: Lease, request: GenRequest) -> EngineResult<GenStream> {
+        // S2 (fix run fb2): the backend never writes to a suspended process. Python's service
+        // wakes the engine before any request (`basalt @ 0db0a4faa, serve/service.py` 489-490)
+        // and holds its FIFO across the sleep (serve/engine/process.py P788-805), so the request
+        // waits and runs on the woken engine. This engine has no FIFO to hold it in: the
+        // intentional divergence ends the request at once with `Asleep` - "wake, then retry",
+        // never a client failure - while the sleep book (`SuspendBook::accepts_requests`) says
+        // the engine is asleep or going to sleep.
+        if !self.suspend.accepts_requests() {
+            return Err(EngineError::Asleep);
+        }
         let running = match self.state() {
             RunState::Running { generation, .. } => generation.0,
             RunState::Down | RunState::Starting { .. } | RunState::Exited { .. } => {
@@ -76,8 +86,9 @@ impl BasaltBackend {
 
     /// The wiring's way in (R3a): the session task of the process whose [`Lines`] the
     /// [`LinesInbox`](super::lines::LinesInbox) handed over, started on this backend's stdin door
-    /// and attached with [`BasaltBackend::attach_session`]. `None` when no process runs - the
-    /// [`Lines`] of a process that is not the live one have no task to own them.
+    /// and attached with [`BasaltBackend::attach_session`]. `None` when no process runs, or when
+    /// the [`Lines`] belong to another generation (fix run fb2 M7) - the [`Lines`] of a process
+    /// that is not the live one have no task to own them.
     ///
     /// `sinks` is the integrator's decision 4: one sink per request, the detokenizer, parser and
     /// shaper behind it.
@@ -103,6 +114,13 @@ impl BasaltBackend {
             RunState::Running { generation, .. } => generation.0,
             RunState::Down | RunState::Starting { .. } | RunState::Exited { .. } => return None,
         };
+        // M7 (fix run fb2): one queue set, one process (P441-457, P478). `Lines` of a start that
+        // was dropped, or of the process before a restart, are dropped here: attaching them to
+        // the CURRENT generation would hand it a task reading dead queues.
+        if lines.generation != generation {
+            drop(lines);
+            return None;
+        }
         let door = self.commands()?;
         let handle = SessionTask::spawn(
             lines,

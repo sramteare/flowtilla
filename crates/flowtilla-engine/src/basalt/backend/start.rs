@@ -289,7 +289,15 @@ impl BasaltBackend {
             .and_then(|value| value.parse::<usize>().ok())
             .unwrap_or(0);
         let slots = u32::try_from(batch).unwrap_or(u32::MAX);
-        let (lines, sinks) = split_lines(ok.control, &control_tx, batch, ok.can_stop);
+        // (M7, fix run fb2) The queues are born under THIS start's generation - the number the
+        // claim stamped at the top of `start_engine` - so the wiring can tell a stale set down.
+        let (lines, sinks) = split_lines(
+            ok.control,
+            &control_tx,
+            batch,
+            ok.can_stop,
+            self.last_generation.load(Ordering::SeqCst),
+        );
         // `self.pump = threading.Thread(target=self._pump); .start()`
         // (process.py:479-480), now with the engine's real slot count.
         let pump_ctl = guard.tx.clone();

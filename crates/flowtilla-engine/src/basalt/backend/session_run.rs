@@ -77,6 +77,9 @@ impl SessionTask {
             conv,
             trace,
             fatal,
+            // The wiring (fix run fb2 M7) has dropped any set of another generation before the
+            // task is built; the task itself has no use for the number.
+            generation: _,
             can_stop,
             // The `batch_progress` mirror for the batch silence (P1757) is not wired: the
             // reader's stamp is wall-clock microseconds and the cores watch the task's

@@ -26,7 +26,7 @@ use flowtilla_engine::basalt::backend::lines::Lines;
 use flowtilla_engine::basalt::backend::session_task::ByteSink;
 use flowtilla_engine::basalt::backend::state::Bounds;
 use flowtilla_engine::basalt::suspend::FakeDriver;
-use flowtilla_engine::generate::{GenEvent, GenRequest, GenStream, Lease, Prompt};
+use flowtilla_engine::generate::{GenRequest, GenStream, Lease, Prompt};
 use flowtilla_engine::outcome::{EngineError, ShortCard};
 use flowtilla_engine::process::tree;
 
@@ -196,10 +196,12 @@ impl Engine {
         }
     }
 
-    /// A running request on this engine: the stub streams one token per window,
-    /// so the control lines stay busy for seconds after the first delta.
-    async fn generate(&self, max_new: u32) -> GenStream {
-        match bounded!(self.backend.generate(
+    /// A request on this engine, as the backend answers it: on a running engine
+    /// the stub streams one token per window, so the control lines stay busy for
+    /// seconds after the first delta; on a sleeping one the gate of fix run fb2
+    /// (item S2) ends it with `Asleep` before it touches the engine.
+    async fn generate(&self, max_new: u32) -> Result<GenStream, flowtilla_engine::outcome::EngineError> {
+        bounded!(self.backend.generate(
             Lease {
                 replica: REPLICA,
                 generation: 1,
@@ -208,10 +210,7 @@ impl Engine {
                 input: Prompt::Tokens(vec![65, 66, 67]),
                 ..GenRequest::text(String::new(), max_new)
             }
-        )) {
-            Ok(stream) => stream,
-            Err(e) => panic!("a lease of the running generation is taken: {e:?}"),
-        }
+        ))
     }
 
     /// The engine ends and the exit is reported: the child is gone.
@@ -296,35 +295,40 @@ async fn a_failed_resume_clears_the_sleep_and_goes_silent() {
     engine.expect_exited().await;
 }
 
-/// A WAKE the engine cannot answer now (a request owns the control lines:
-/// Python cannot reach this, its FIFO and `sleep_lock` hold requests back
-/// across the wake, P812, P788-805) is Python's `ValueError` of P822-826: the
-/// engine is marked silent and ends, and the retry must not find it "awake"
-/// without a WAKE ever having been sent (fix run fc M8). Red: the Busy answer
-/// leaves a cleared-asleep, alive engine, and the retry answers Ok.
+/// A WAKE can no longer find the control lines busy (the fix run fc M8 scenario
+/// needed the request-side gate to be missing, and its own words said that gate
+/// "is a later run's wiring"): with the gate in place (fix run fb2 item S2 -
+/// `generate_engine` ends a request of a sleeping engine with `Asleep` at once)
+/// a request never reaches the sleeping engine's control lines, exactly as in
+/// Python, whose FIFO and `sleep_lock` hold requests back across the wake
+/// (P812, P788-805). This pins the new shape: the request answers `Asleep`
+/// while the engine sleeps and none of it reaches the engine's stdin, and the
+/// wake of the still-sleeping engine lands clean (resume, then WAKE).
 #[tokio::test]
-async fn a_busy_wake_ends_the_engine_and_goes_silent() {
-    let engine = Engine::stub("busy-wake", &[]).await;
+async fn a_request_of_a_sleeping_engine_never_busy_wakes_it() {
+    let engine = Engine::stub("gate-before-wake", &[]).await;
     engine.park().await;
-    // The request-side gate (the fix run fc S1) is a later run's wiring; here
-    // the run starts over the sleeping engine on purpose, so the wake's WAKE
-    // command finds the control lines busy.
-    let mut stream = engine.generate(200).await;
-    match bounded!(stream.next()) {
-        Some(GenEvent::Delta(_)) => {}
-        other => panic!("the stub streams one token per window: {other:?}"),
+    match engine.generate(200).await {
+        Err(EngineError::Asleep) => {}
+        other => panic!("the gate ends a request of a sleeping engine with `Asleep`: {other:?}"),
     }
-    let err = bounded!(engine.backend.wake(&[(0, 1000)]));
-    match err {
-        Err(EngineError::Died { note }) => {
-            assert_eq!(note, "the engine is busy", "the Busy answer is the why");
-        }
-        other => panic!("a WAKE that cannot be answered ends the engine (P822-827): {other:?}"),
+    engine.wait_log("SLEEP").await;
+    let stdin = std::fs::read_to_string(&engine.log).unwrap_or_default();
+    assert!(
+        !stdin
+            .lines()
+            .any(|line| line.starts_with("GEN") || line.starts_with("PROMPT")),
+        "the refused request never reached the engine's stdin: {stdin}"
+    );
+    match bounded!(engine.backend.wake(&[(0, 1000)])) {
+        Ok(()) => {}
+        Err(e) => panic!("the sleep the gate kept intact wakes clean: {e:?}"),
     }
-    assert_eq!(
-        engine.backend.death_note().as_deref(),
-        Some("the engine is busy"),
-        "the server ended the engine silently (P826)"
+    assert_eq!(engine.fake.calls(), vec!["suspend", "resume"], "resume, then WAKE");
+    engine.wait_log("WAKE").await;
+    assert!(
+        matches!(bounded!(engine.backend.unload()), Ok(())),
+        "the awake engine unloads"
     );
     engine.expect_exited().await;
 }

@@ -53,6 +53,12 @@ pub struct Lines {
     pub trace: UnboundedReceiver<RoutedLine>,
     /// The `FATAL_PREFIXES` line that ended the engine (process.py:546-554).
     pub fatal: UnboundedReceiver<RoutedLine>,
+    /// The generation of the process these queues belong to: Python's `restart` builds one
+    /// fresh queue set per process (P441-457, `self.lines` at P442) under the process number it
+    /// stamps at P478 (`self.gen = self.__dict__.get("gen", 0) + 1`), so a set can never be read
+    /// as another generation's. The wiring drops a set that is not the live process's
+    /// (fix run fb2 M7).
+    pub generation: u64,
     /// `self.can_stop` (process.py:384): the READY line's `stop` flag.
     pub can_stop: bool,
     /// `self.batch_progress` (process.py:558-559): the wall clock of the
@@ -107,12 +113,15 @@ impl Counters {
 
 /// Builds one process's queue set: `control_slots` is the READY line's slot
 /// count (`INFO batch_slots`, process.py:449). The control channel comes in
-/// already built: the handshake read its head before READY.
+/// already built: the handshake read its head before READY. `generation` is
+/// the process number the queues are born under (P478, see
+/// [`Lines::generation`]).
 pub(crate) fn split_lines(
     control: UnboundedReceiver<RoutedLine>,
     control_tx: &UnboundedSender<RoutedLine>,
     batch_slots: usize,
     can_stop: bool,
+    generation: u64,
 ) -> (Lines, Sinks) {
     let (prompt_tx, prompt) = mpsc::unbounded_channel();
     let (info_tx, info) = mpsc::unbounded_channel();
@@ -135,6 +144,7 @@ pub(crate) fn split_lines(
         conv,
         trace,
         fatal,
+        generation,
         can_stop,
         progress_at: Arc::clone(&counters.progress_at),
         slot_ends: Arc::clone(&counters.slot_ends),

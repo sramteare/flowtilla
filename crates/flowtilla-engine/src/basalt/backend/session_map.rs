@@ -46,9 +46,18 @@ pub(super) fn facts_of(ready: &Ready, can_stop: bool, silence_s: f64) -> EngineF
             slot_cache: on("slot_cache"),
             prefill_yield_media: on("prefill_yield_media"),
         },
-        // `slot_ctx = int(info.get("slot_context") or 0) or self.max_context` (P1660); an engine
-        // that takes no slots has no slot context.
-        slot_context: (word("batch_slots") > 0).then(|| word("slot_context").max(i64::from(ready.max_context))),
+        // `slot_ctx = int(info.get("slot_context") or 0) or self.max_context` (P1660): the slot's
+        // OWN context whenever it is above 0, the engine's only when the word is 0 or missing -
+        // never the larger of the two (fix run fb2 F6). An engine that takes no slots has no
+        // slot context.
+        slot_context: (word("batch_slots") > 0).then(|| {
+            let own = word("slot_context");
+            if own > 0 {
+                own
+            } else {
+                i64::from(ready.max_context)
+            }
+        }),
     }
 }
 
