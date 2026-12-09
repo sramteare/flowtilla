@@ -279,3 +279,18 @@ basalt @ 0db0a4faa. Each is a change to `flowtilla-engine`'s `generate.rs` types
 - Reasoning text is decoded for turn grouping but not carried (IR-3: `ChatMessage` has no reasoning field).
 - Tests: `check_text_format` skips any request with a `tools` key. (The generator's `_order_spy` now runs the real
   `_order_tool_results` and only restores the ids around it, so the old copy's drift risk is gone.)
+
+## Lane D: IR-5 and LD4 (Responses assembler) LOW review items (2026-12-09)
+
+- IR-5 (engine interface, for its owner): a per-call "closed" mark on `Delta` (Python's `tool_call` event, basalt @
+  0db0a4faa serve/api/responses.py 577-584, serve/api/anthropic.py 96-98). Until then LD4 and LD2 read a call still
+  open at the end as whole when its arguments parse as a JSON object, or are empty under `FinishReason::ToolCalls`;
+  the cases marked IR-5 list where Python differs.
+- Floats in echoed request fields and re-dumped custom input render as serde_json writes them (`1e30`, not `1e+30`).
+- `echoed()` treats `0.0` as present; Python's `0.0 or []` falls back.
+- A reported `prompt_tokens` of 0 is read as missing (Python falls back only when the key is absent,
+  serve/api/responses.py 617).
+- Fragments are keyed by the open call's index: an out-of-order fragment opens a new empty call where Python drops
+  it (responses.py 566-567).
+- `FinishReason::Error` ends in `response.completed`; the route (LD6) sends every event of `failed()` (a `Vec`) on its
+  error path, as Python's handler does.
