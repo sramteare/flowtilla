@@ -280,6 +280,8 @@ pub fn responses_request(
     let reasoning = ReasoningSpec {
         effort,
         budget_tokens: budget.or(defaults.reasoning_budget_tokens.filter(|d| *d > 0)),
+        // Responses is a chat route: the thinking split stands (raw is completions only).
+        raw: false,
     };
     // The server's sampling defaults under the request's own values (F2).
     let sampling = with_defaults(&sampling, &defaults.sampling);
