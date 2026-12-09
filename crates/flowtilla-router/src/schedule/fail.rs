@@ -561,8 +561,21 @@ fn release_load_claims(core: &mut Core, target: ModelId) {
 /// has no answer yet (task 12b), not something this cleanup can see.
 ///
 /// A parked or asleep engine is not woken to be ended (R1.7 step 3, F7: a blocked
-/// wake touches nothing); the placement of a model with none of its copies
-/// standing is simply dropped.
+/// wake touches nothing): the loop skips those replicas, so they keep their pids
+/// and their place on the placement, and a model with one of them standing keeps
+/// its `active` placement and its pick - the placement of a model with NONE of its
+/// copies standing is simply dropped.
+///
+/// A2-2 (PR #2 review, MEDIUM): the skip is per replica and not a return for the
+/// whole model. An early return on "any replica is Parked or Asleep" also skipped
+/// the kill, and a POOL replica whose load failed with `EngineStuck` is left
+/// `Stuck{pid}` by [`release_load_claims`] above with a live process nobody ever
+/// kills: its op left the table with the state that carried it, so the deadline
+/// sweep never sees it, and the stop's order - the residents' replicas and the
+/// cached copies - does not carry a model whose load failed. Every other
+/// non-`Resident` replica is ended and killed as it always was;
+/// `fail_pool_kill::a_failed_load_kills_the_replica_that_failed_beside_a_parked_one`
+/// is that replica's test.
 ///
 /// The placement ends whatever the bound the start ran under: an op that ran out
 /// its deadline is reported by `crate::core::dispatch`'s sweep, and the cleanup
@@ -576,18 +589,20 @@ pub(crate) fn end_placement(core: &mut Core, model: ModelId, now: Instant) -> Ve
     let Some(entry) = core.models.get(&model) else {
         return Vec::new();
     };
-    if core.replicas.values().any(|replica| {
-        replica.model == model && matches!(replica.state, ReplicaState::Parked { .. } | ReplicaState::Asleep { .. })
-    }) {
-        return Vec::new();
-    }
     let replicas: Vec<ReplicaId> = entry.replicas.clone();
     let mut effects = Vec::new();
     let mut seen: Vec<u32> = Vec::new();
+    // A copy the cache holds asleep is not woken to be ended (R1.7 step 3): it is
+    // skipped here, and `held_aside` keeps the placement and the pick for it below.
+    let mut held_aside = false;
     for replica in &replicas {
         let Some(one) = core.replicas.get_mut(replica) else {
             continue;
         };
+        if matches!(one.state, ReplicaState::Parked { .. } | ReplicaState::Asleep { .. }) {
+            held_aside = true;
+            continue;
+        }
         // The cleanup owns the books of the load that failed: its op leaves the
         // table with the state that carried it, so no later Tick finds an op
         // on a replica that is no longer loading (design.md §4.1). An op that ran
@@ -633,6 +648,12 @@ pub(crate) fn end_placement(core: &mut Core, model: ModelId, now: Instant) -> Ve
         if matches!(one.state, ReplicaState::Loading { .. }) {
             one.state = ReplicaState::Cold;
         }
+    }
+    // A copy the cache holds asleep keeps the placement it wakes in later and the
+    // pick that stands on it (R1.7 step 3: a blocked wake touches nothing), which
+    // is what the whole-model early return this replaced left them at.
+    if held_aside {
+        return effects;
     }
     if let Some(entry) = core.models.get_mut(&model) {
         entry.active = None;

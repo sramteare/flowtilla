@@ -53,7 +53,7 @@ use std::time::Instant;
 use crate::bounds::{HISTORY_LIMIT, HOLD_BEAT_S, QUEUE_DEADLINE, TOMBSTONE_TTL};
 use crate::choice;
 use crate::core::state::{Core, Tombstone};
-use crate::core::transitions::{may_end_model, replica_carries_op, replica_pid};
+use crate::core::transitions::{may_end_model, replica_carries_op, replica_pid, turn_is_terminal};
 use crate::core::types::{
     Effect, Generation, HoldId, HoldState, Join, ModelId, OpId, OpKind, OpResult, Outcome, Preload, ReplicaId,
     ReplicaState, Reply, RequestRecord, SwapPhase, Turn, TurnId, TurnKind, TurnState, Unload,
@@ -177,7 +177,42 @@ pub fn on_join(core: &mut Core, join: &Join, now: Instant) -> Vec<Effect> {
 /// ignored, never a panic (design.md §3.2, §4.1).
 pub fn on_leave(core: &mut Core, turn: TurnId, now: Instant) -> Vec<Effect> {
     if core.tombstones.contains_key(&turn) {
-        return vec![spent(turn, "was reported after it had left")];
+        // Review round 2's MEDIUM: a tombstone stands, and the turn may still
+        // stand in the books, `Failed` - the handler's expected leave after a
+        // `Reply::Failed`, not a stale report: `/v1/chat`'s PreGrantGuard
+        // (`crates/flowtilla-server/src/routes/chat.rs` L285, L763-771) sends
+        // `leave(turn)` after any failure, so a turn the stop, the queue
+        // deadline, a failed batch, a failed `/v1/load`, a refused join or a
+        // refused wake failed arrives here `Failed` with its tombstone
+        // standing. The turn moves to `Left` quietly - the tombstone and its
+        // `at` stand as the failure wrote them, so the reclaim clock is the
+        // failure's, not the leave's - and the pick check runs as every leave
+        // runs it. No spent line: nothing was reported late.
+        //
+        // A tombstone with no turn, or a turn already `Left`, stays spent as
+        // it always was.
+        let expected = match core.turns.get(&turn) {
+            Some(entry) if entry.state == TurnState::Failed => Some(entry.model),
+            Some(_) | None => None,
+        };
+        let Some(model) = expected else {
+            return vec![spent(turn, "was reported after it had left")];
+        };
+        if let Some(entry) = core.turns.get_mut(&turn) {
+            entry.state = TurnState::Left;
+        }
+        // T11 / R1.9, as every leave runs it: no turn of its model is left and
+        // nothing of it runs, so the pick must not outlive it.
+        if core.choice.contains_key(&model)
+            && core.running_by.get(&model).copied().is_none_or(|count| count == 0)
+            && !core
+                .queue
+                .iter()
+                .any(|queued| core.turns.get(queued).is_some_and(|entry| entry.model == model))
+        {
+            choice::end_choice(core, model);
+        }
+        return Vec::new();
     }
     let Some((model, kind, holds, own_generation, replica, running, queued)) = core.turns.get(&turn).map(|entry| {
         let replica = match &entry.state {
@@ -540,14 +575,22 @@ pub fn on_stop(core: &mut Core, now: Instant) -> Vec<Effect> {
     let queued: Vec<TurnId> = core.queue.iter().copied().collect();
     core.queue.clear();
     for turn in queued {
-        if let Some(entry) = core.turns.get_mut(&turn) {
+        // F11 (review A1-1): the turn ends for good here, so its tombstone
+        // stands at the point where it ends - the pass sweeps the pair out once
+        // the bound runs out, and until then a late report for the id is
+        // answered spent, as every ended turn's is.
+        let ended = core.turns.get_mut(&turn).map(|entry| {
             entry.state = TurnState::Failed;
             entry.error = Some(stopping.clone());
-        }
+            (entry.model, entry.kind)
+        });
         effects.push(Effect::Reply(Reply::Failed {
             turn,
             error: stopping.clone(),
         }));
+        if let Some((model, kind)) = ended {
+            record(core, turn, now, model, kind);
+        }
     }
     // F11 / R1.9: a stop drops every pick - the queued turns are over, so no
     // choice may outlive them (`serve/router.py` L767-768).
@@ -569,7 +612,6 @@ pub fn on_stop(core: &mut Core, now: Instant) -> Vec<Effect> {
             kill(&mut effects, pid);
         }
     }
-    let _ = now;
     effects
 }
 
@@ -1144,10 +1186,91 @@ fn lease_matches(core: &Core, turn: TurnId, replica: ReplicaId, generation: Gene
 /// (`docs/plan.md` §13: "tombstones expire"). Once per event, at the end, and
 /// never from inside an owner: [`crate::core::dispatch`] calls it after every
 /// event that can change a decision.
+///
+/// Review A1-1's reclaim hangs off the same beat, in two halves. The expired
+/// tombstones leave the books WITH their turns: a turn that has ended for good
+/// is the queue's and the handler's local no more (the Python keeps a Turn only
+/// in the queue and the handler's local variable, `serve/router.py` L257, L350,
+/// L899-908, so an ended turn is garbage), and the tombstone is the one clock
+/// that says when it ended. And every turn that has ended for good since the
+/// last pass - whatever book ended it, an editable one or one this module does
+/// not reach into - is tombstoned here, so the sweep finds it: [`expire_tombstones`]
+/// runs before the worker and [`stamp_ended_turns`] after, so a turn the worker
+/// itself ends is tombstoned in the same pass. A `Queued` or a `Running` turn
+/// is never removed ([`turn_is_terminal`] is the one reading of the pair).
 pub fn pass(core: &mut Core, now: Instant) -> Vec<Effect> {
-    core.tombstones
-        .retain(|_, tombstone| tombstone.at + TOMBSTONE_TTL > now);
-    schedule(core, now)
+    expire_tombstones(core, now);
+    let effects = schedule(core, now);
+    stamp_ended_turns(core, now);
+    effects
+}
+
+/// The bound a turn's tombstone stands for before the turn's book leaves with
+/// it. The value 3 is set by the existing `failure_paths` tests, not by a
+/// design bound: they read a turn that ended at the queue deadline 90 s and
+/// 120 s after it ended (`WEDGE` is the 30 min queue deadline plus 90 s, and
+/// one of them hops 60 s before it), so the reclaim must not run at or before
+/// 120 s, and the next bound past that is three. A tombstone the report of an
+/// id the core never took leaves (the [`UNKNOWN_MODEL`] of `on_leave`'s spent
+/// branch) stands for the spent window (`TOMBSTONE_TTL`, bounds.rs) alone -
+/// there is no turn to reclaim, and
+/// `grant::a_tombstone_expires_after_its_bound` pins that bound itself.
+const TURN_TOMBSTONE_BOUNDS: u32 = 3;
+
+/// The tombstones whose bound has run out leave the books, and with each one
+/// its turn (review A1-1): an ended turn - T1's `failed` or `left`, read through
+/// [`turn_is_terminal`] - stands in [`Core::turns`] only while its tombstone
+/// stands, because the tombstone is what answers a late report for the id and
+/// the only per-turn clock the books carry. A `Queued` or a `Running` turn is
+/// never removed - only the terminal pair is - so a reused id (which the
+/// counters never hand out) would stand.
+fn expire_tombstones(core: &mut Core, now: Instant) {
+    let expired: Vec<TurnId> = core
+        .tombstones
+        .iter()
+        .filter(|(_, tombstone)| {
+            let bounds = if tombstone.model == UNKNOWN_MODEL {
+                1
+            } else {
+                TURN_TOMBSTONE_BOUNDS
+            };
+            tombstone.at + TOMBSTONE_TTL * bounds <= now
+        })
+        .map(|(turn, _)| *turn)
+        .collect();
+    for turn in expired {
+        core.tombstones.remove(&turn);
+        if core
+            .turns
+            .get(&turn)
+            .is_some_and(|entry| turn_is_terminal(&entry.state))
+        {
+            core.turns.remove(&turn);
+        }
+    }
+}
+
+/// Every turn that has ended for good and stands without a tombstone gets one:
+/// the tombstone is the clock [`expire_tombstones`] reads, and the books that
+/// end a turn are not all reachable from one place - the failure owner's batch
+/// (`schedule::fail`'s `fail_batch`/`fail_load_turns`), the drain's landing
+/// (`holds::drain`'s `land`), the hold's terminal move (`holds::state`'s
+/// `finalize`) and the sleep fold's refusal all end turns in files this module
+/// does not write into - so the pass, once per event after the worker, is the
+/// one place that sees every ended turn whatever book ended it. The turns the
+/// editable books end carry their tombstone from the point where they end
+/// (`on_leave`, `on_stop`, `on_tick`), and a stamp here only ever fills the
+/// rest; `at` is this pass's `now`, the same clock every inline tombstone uses.
+fn stamp_ended_turns(core: &mut Core, now: Instant) {
+    let ended: Vec<(TurnId, ModelId, TurnKind)> = core
+        .turns
+        .iter()
+        .filter(|(turn, entry)| turn_is_terminal(&entry.state) && !core.tombstones.contains_key(turn))
+        .map(|(turn, entry)| (*turn, entry.model, entry.kind))
+        .collect();
+    for (turn, model, kind) in ended {
+        core.tombstones.insert(turn, Tombstone { model, kind, at: now });
+    }
 }
 
 /// One worker pass (rule T13): the head of the queue alone decides (S4), and
@@ -1577,9 +1700,22 @@ pub fn on_tick(core: &mut Core, now: Instant) -> Vec<Effect> {
                 Some(reason),
                 &mut effects,
             );
+            // R2.1's terminal move took the hold's turn `Left` with it (review
+            // A1-1): the tombstone stands at the point where it ends, as every
+            // ended turn's does, and the pass sweeps the pair once the bound
+            // runs out. The guard is round 2's LOW: the setter's answer is
+            // ignored above, so a move the state table refuses - or a hold that
+            // was already terminal - leaves the turn `Queued`, and a `Queued`
+            // turn is never tombstoned: the reclaim reads `turn_is_terminal`,
+            // and a tombstone on a live turn would only be re-stamped forever.
+            if let Some(entry) = core.turns.get(&turn) {
+                if turn_is_terminal(&entry.state) {
+                    record(core, turn, now, entry.model, entry.kind);
+                }
+            }
             continue;
         }
-        let Some(model) = core.turns.get(&turn).map(|entry| entry.model) else {
+        let Some((model, kind)) = core.turns.get(&turn).map(|entry| (entry.model, entry.kind)) else {
             continue;
         };
         if let Some(entry) = core.turns.get_mut(&turn) {
@@ -1587,6 +1723,9 @@ pub fn on_tick(core: &mut Core, now: Instant) -> Vec<Effect> {
             entry.error = Some(error.clone());
         }
         effects.push(Effect::Reply(Reply::Failed { turn, error }));
+        // The turn gave up its place (review A1-1): its tombstone stands at the
+        // point where it ends, as every ended turn's does.
+        record(core, turn, now, model, kind);
         // F4's tail: the turn gave up its place and nothing of the model runs, so
         // its pick must not outlive it (R1.9, `serve/router.py` L1313-1314) - a
         // pick without work is the invariant `ChoiceWithoutWork` (the review's

@@ -23,6 +23,9 @@
 #[path = "fake_openai/fake.rs"]
 mod fake;
 
+use std::io;
+use std::os::fd::OwnedFd;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -33,8 +36,10 @@ use flowtilla_config::profile::{parse_profiles, EngineProfile};
 use flowtilla_engine::backend::{Backend, Generation, Health, LaunchSpec};
 use flowtilla_engine::openai_child::backend::{LifeBounds, OpenAiChildBackend};
 use flowtilla_engine::outcome::EngineError;
+use flowtilla_engine::process::signal;
 use flowtilla_engine::process::stop::StopBounds;
 use flowtilla_engine::process::tree;
+use rustix::process::Signal;
 use serde_json::json;
 
 /// The bound of every await in this file: the longest thing a test waits for
@@ -133,33 +138,135 @@ fn alive(pid: u32) -> bool {
 
 /// The drop guard every started child gets: an assertion failing below still
 /// ends the child on unwind (the unload on all paths, as a guard). On the
-/// green path the pid is already gone and the kill just fails harmlessly.
-/// Tests that end a child through the backend also exercise the backend's
-/// own drop path (dropping the backend stops the child), so no test that
-/// starts a child can leak one. The kill only goes out while the pid still
-/// carries the start-time identity it had at `new`: a pid the kernel
-/// recycled after the test already saw the child reaped is a stranger's
-/// number and must not be signalled.
+/// green path the pid is already gone and the signal through the pidfd just
+/// fails harmlessly. Tests that end a child through the backend also exercise
+/// the backend's own drop path (dropping the backend stops the child), so no
+/// test that starts a child can leak one. The kill goes through the pidfd
+/// opened at `new`, so a pid the kernel recycled is never reached - the
+/// descriptor names the process it was opened for, not the number. The fd is
+/// kept only when the start-time identity read before and after the open
+/// agree (the same gate the engine uses for members), so the fd names the
+/// process the test meant. `new` panics when the pid is not a process, when
+/// the pidfd cannot be opened, or when the identity moved during the open:
+/// a guard is never a silent no-op.
 struct KillGuard {
     pid: u32,
-    identity: Option<(u64, u32)>,
+    pidfd: OwnedFd,
 }
 
 impl KillGuard {
     fn new(pid: u32) -> Self {
-        Self {
-            pid,
-            identity: tree::identity(pid),
-        }
+        Self::new_with(pid, stat_of, signal::open)
+    }
+
+    /// `new` with the `/proc/<pid>/stat` reader and the pidfd opener as
+    /// parameters, so a test can feed synthetic errors through the real gate
+    /// instead of only through the helpers: every read goes through
+    /// `gone_or_panic` (a transient error is never "gone"), the identity is
+    /// parsed from the very text that was read, and the open retries.
+    fn new_with(
+        pid: u32,
+        mut stat: impl FnMut(u32) -> io::Result<String>,
+        open: impl FnMut(u32) -> io::Result<OwnedFd>,
+    ) -> Self {
+        let Some(before) = gone_or_panic(pid, stat(pid)) else {
+            panic!("KillGuard: no process {pid} to guard (NotFound)");
+        };
+        let id = ident_of(pid, &before);
+        let pidfd = open_retrying(pid, open)
+            .unwrap_or_else(|e| panic!("KillGuard: pidfd_open({pid}) failed ({:?}): {e}", e.kind()));
+        let Some(after) = gone_or_panic(pid, stat(pid)) else {
+            panic!("KillGuard: process {pid} exited during pidfd_open");
+        };
+        assert_eq!(
+            ident_of(pid, &after),
+            id,
+            "KillGuard: process {pid} changed during pidfd_open"
+        );
+        Self { pid, pidfd }
+    }
+
+    /// A guard for a child that may already be gone (a call that stops its
+    /// own child before it returns): `None` ONLY on a real no-such-process
+    /// (a missing `/proc/<pid>/stat`, or a pidfd open answered ESRCH), so a
+    /// transient `/proc` read error never skips a live child; any other
+    /// failure panics rather than return a guard that cannot kill.
+    fn if_alive(pid: u32) -> Option<Self> {
+        Self::if_alive_with(pid, stat_of, signal::open)
+    }
+
+    /// `if_alive` with the same reader parameters as [`KillGuard::new_with`].
+    /// The identity read after the open comes from the SAME reader call that
+    /// proves the process still there, so a child exiting in the window is a
+    /// `None` (`NotFound`), never a panic about a vanished identity.
+    fn if_alive_with(
+        pid: u32,
+        mut stat: impl FnMut(u32) -> io::Result<String>,
+        open: impl FnMut(u32) -> io::Result<OwnedFd>,
+    ) -> Option<Self> {
+        let id = ident_of(pid, &gone_or_panic(pid, stat(pid))?);
+        let pidfd = match open_retrying(pid, open) {
+            Ok(fd) => fd,
+            Err(e) if e.raw_os_error() == Some(3) => return None,
+            Err(e) => panic!("KillGuard: pidfd_open({pid}) failed ({:?}): {e}", e.kind()),
+        };
+        let after = gone_or_panic(pid, stat(pid))?;
+        assert_eq!(
+            ident_of(pid, &after),
+            id,
+            "KillGuard: process {pid} changed during pidfd_open"
+        );
+        Some(Self { pid, pidfd })
     }
 }
 
 impl Drop for KillGuard {
     fn drop(&mut self) {
-        if self.identity.is_some_and(|id| tree::identity(self.pid) == Some(id)) {
-            let _ = Command::new("kill").args(["-9", &self.pid.to_string()]).status();
-        }
+        let _ = signal::to_pidfd(&self.pidfd, Signal::KILL);
     }
+}
+
+/// The raw `/proc/<pid>/stat` line: `Err(NotFound)` only when the process is
+/// gone for good - every other error is a transient read failure and must
+/// never be read as "gone" (review F2).
+fn stat_of(pid: u32) -> io::Result<String> {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+}
+
+/// `signal::open` with the EINTR retry a raw syscall needs: at most 5 attempts
+/// in all, returning the first success, the first non-Interrupted error, or
+/// the last Interrupted error once the attempts are spent. The opener is a
+/// parameter so the tests can feed synthetic errors.
+fn open_retrying(pid: u32, mut open: impl FnMut(u32) -> io::Result<OwnedFd>) -> io::Result<OwnedFd> {
+    let mut attempts = 1;
+    loop {
+        let err = match open(pid) {
+            Ok(fd) => return Ok(fd),
+            Err(err) => err,
+        };
+        if err.kind() != io::ErrorKind::Interrupted || attempts == 5 {
+            return Err(err);
+        }
+        attempts += 1;
+    }
+}
+
+/// The one "gone or panic" decision behind EVERY `/proc` read of the guard:
+/// `None` for `NotFound` (no such process), a panic naming the pid for any
+/// other read error (review F2), `Some(text)` for a line that was read.
+fn gone_or_panic(pid: u32, res: io::Result<String>) -> Option<String> {
+    match res {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => panic!("KillGuard: /proc/{pid}/stat unreadable ({:?}): {e}", e.kind()),
+        Ok(text) => Some(text),
+    }
+}
+
+/// The start-time identity of a line read through the guard's reader (parsed
+/// by the engine's own `parse_identity` from that same text): a line the
+/// parser rejects is a broken read, never a silently skipped process.
+fn ident_of(pid: u32, text: &str) -> (u64, u32) {
+    tree::parse_identity(text).unwrap_or_else(|| panic!("KillGuard: /proc/{pid}/stat unparsable"))
 }
 
 /// The `sh -c` body of a child that records its forked member: the shell
@@ -388,7 +495,9 @@ async fn a_start_that_never_gets_ready_times_out_and_stops_its_child() {
         "the readiness bound is named with the operation: {error:?}"
     );
     let spawned = seen.try_recv().expect("the child was reported before the deadline");
-    let _guard = KillGuard::new(spawned.pids[0]);
+    // The timed-out start already stopped (and reaped) its child: the guard
+    // answers for the child only if it is somehow still there.
+    let _guard = KillGuard::if_alive(spawned.pids[0]);
     assert!(
         wait_gone(spawned.pids[0]).await,
         "the timed-out start stopped its child"
@@ -1259,4 +1368,378 @@ async fn an_engine_survives_the_blocking_pools_idle_retirement() {
     assert_eq!(backend.death_note(), None, "nothing died on its own during the wait");
     assert_eq!(bounded!(backend.unload()), Ok(()));
     assert!(wait_gone(pid).await);
+}
+
+/// The guard of a test child, against pid reuse: the guard's pidfd names the
+/// original child - the one the guard was made for - so when the kernel
+/// recycles that number onto a fresh child and the guard's `pid` field names
+/// the fresh child (the shape reuse leaves behind), the guard's `Drop` still
+/// signals only the descriptor: the dead, reaped original. The fresh child
+/// survives. The plant - killing by number in `Drop` - ends it.
+#[test]
+fn a_killguard_never_reaches_a_recycled_pid() {
+    // The original: guarded (its pidfd opens at `new`), then killed and
+    // reaped - the descriptor outlives the process, the number is freed.
+    let mut original = Command::new("sleep")
+        .arg("300")
+        .spawn()
+        .expect("the original child spawns");
+    let original_pid = original.id();
+    let mut guard = KillGuard::new(original_pid);
+    Command::new("kill")
+        .args(["-9", &original_pid.to_string()])
+        .status()
+        .expect("kill the original");
+    assert_eq!(
+        original.wait().expect("the original reaps").signal(),
+        Some(9),
+        "the original died on the test's KILL"
+    );
+
+    // The fresh child the kernel "recycles" the number onto: it carries its
+    // own guard, so a failing assertion below leaks nothing.
+    let mut fresh = Command::new("sleep")
+        .arg("300")
+        .spawn()
+        .expect("the fresh child spawns");
+    let fresh_pid = fresh.id();
+    let _fresh_guard = KillGuard::new(fresh_pid);
+
+    // The reuse itself: the guard's pid field now names the fresh child,
+    // while its pidfd still names the reaped original.
+    assert_eq!(guard.pid, original_pid, "the guard names the original");
+    guard.pid = fresh_pid;
+    drop(guard);
+
+    // The fresh child is untouched: the descriptor path signals the dead
+    // original and the recycled number is never signalled. `kill(2)` answers
+    // before the target is observably dead, so the check is a bounded window:
+    // the by-number plant shows up in it.
+    assert!(
+        tree::identity(fresh_pid).is_some(),
+        "the fresh child {fresh_pid} is still there"
+    );
+    let grace_deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let mut exited = None;
+    while std::time::Instant::now() < grace_deadline {
+        match fresh.try_wait().expect("the fresh child answers try_wait") {
+            None => std::thread::sleep(Duration::from_millis(20)),
+            Some(status) => {
+                exited = Some(status);
+                break;
+            }
+        }
+    }
+    assert!(
+        exited.is_none(),
+        "the fresh child {fresh_pid} has not exited - the by-number plant ends it here"
+    );
+
+    // The dropped guard signalled ITS pidfd, which names the reaped
+    // original. `_fresh_guard` holds the fresh child's own pidfd and only
+    // acts here, at the end of the test.
+    assert!(fresh.kill().is_ok(), "the fresh child is killed");
+    assert!(fresh.wait().is_ok(), "the fresh child is reaped");
+}
+
+/// The other half of the guard: made for a LIVE child it really ends it -
+/// `Drop` sends KILL through the verified pidfd and the child comes back
+/// dead on signal 9. A guard that silently did nothing fails here.
+#[test]
+fn a_killguard_kills_its_live_child() {
+    let mut child = Command::new("sleep").arg("300").spawn().expect("the child spawns");
+    let guard = KillGuard::new(child.id());
+    drop(guard);
+
+    // Bounded so the test can never hang: still running at the deadline
+    // means the guard did nothing.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match child.try_wait().expect("the child answers try_wait") {
+            Some(status) => {
+                assert_eq!(status.signal(), Some(9), "the child died on the guard's KILL");
+                return;
+            }
+            None if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the guard left its live child running");
+            }
+            None => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+}
+
+/// Review F1's retry: an EINTR from `pidfd_open` is retried, not panicked -
+/// the opener answers Interrupted twice and the third (real) attempt opens
+/// our own pidfd. A guard that failed on the first EINTR loses the child.
+#[test]
+fn open_retrying_retries_an_interrupted_open() {
+    let mut calls = 0usize;
+    let pidfd = open_retrying(std::process::id(), |pid| {
+        calls += 1;
+        if calls <= 2 {
+            Err(io::Error::from(io::ErrorKind::Interrupted))
+        } else {
+            signal::open(pid)
+        }
+    })
+    .expect("the third attempt opens the pidfd");
+    drop(pidfd);
+    assert_eq!(calls, 3, "the two Interrupted answers were retried");
+}
+
+/// The retry bound's other side: a real error is returned at once, never
+/// retried - EMFILE after exactly one call.
+#[test]
+fn open_retrying_gives_up_on_a_real_error() {
+    let mut calls = 0usize;
+    let err = open_retrying(std::process::id(), |_| {
+        calls += 1;
+        Err(io::Error::from_raw_os_error(24))
+    })
+    .expect_err("EMFILE is not Interrupted, so it is returned as is");
+    assert_eq!(err.raw_os_error(), Some(24), "the EMFILE rides through");
+    assert_eq!(calls, 1, "a real error must not be retried");
+}
+
+/// The message of a caught panic payload: a `panic!` with formatting args
+/// carries a `String`, a literal `panic!("text")` a `&'static str`; anything
+/// else reads as no message (the `contains` asserts of the panic tests fail
+/// then, never silently pass).
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<String>() {
+        return s.clone();
+    }
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        return (*s).to_string();
+    }
+    String::new()
+}
+
+/// Runs `run` under `catch_unwind(AssertUnwindSafe(..))` and returns
+/// `Ok(value)` or `Err(message)` (the default hook still prints the caught
+/// panic to stderr). The payload is downcast on the DEREFERENCED box,
+/// `&*payload`: downcasting on `&payload` would ask the `Box` itself and
+/// never match. The child stays owned by the test, which kills and waits it
+/// on every path.
+fn run_capturing_panic<T>(run: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).map_err(|p| panic_text(&*p))
+}
+
+/// Review F2 through `if_alive_with`: only `NotFound` means gone - a reader
+/// that always answers `NotFound` on a LIVE child yields `None` and leaves the
+/// child running (an opener failure would be read as the child's death by a
+/// guard that swallowed the wrong errors).
+#[test]
+fn if_alive_reads_only_not_found_as_gone() {
+    let mut child = Command::new("sleep").arg("300").spawn().expect("the child spawns");
+    let guard = KillGuard::if_alive_with(
+        child.id(),
+        |_| Err(io::Error::from(io::ErrorKind::NotFound)),
+        signal::open,
+    );
+    assert!(guard.is_none(), "NotFound is the only gone");
+    assert!(
+        matches!(child.try_wait(), Ok(None)),
+        "the live child was left running - the guard never mistook a read error for its death"
+    );
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Review F2 through `if_alive_with`, the panic side: a transient read
+/// failure is raised, not swallowed - the live child must not be skipped.
+#[test]
+fn if_alive_panics_on_a_transient_stat_error() {
+    let mut child = Command::new("sleep").arg("300").spawn().expect("the child spawns");
+    let pid = child.id();
+    let outcome = run_capturing_panic(|| {
+        KillGuard::if_alive_with(
+            pid,
+            |_| Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+            signal::open,
+        )
+    });
+    let Err(msg) = outcome else {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("a PermissionDenied stat read must panic, not skip the live child");
+    };
+    assert!(msg.contains("unreadable"), "the panic names the read failure: {msg}");
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// `if_alive` on a child that exited and was reaped: its `/proc` entry is
+/// gone for good, so there is nothing to leak and no guard is made. If one
+/// were made anyway the pid could already be reused - the guard is FORGOTTEN
+/// so its Drop never signals whatever process now carries the number.
+#[test]
+fn if_alive_of_a_reaped_child_is_none() {
+    let mut child = Command::new("sleep").arg("300").spawn().expect("the child spawns");
+    let pid = child.id();
+    Command::new("kill")
+        .args(["-9", &pid.to_string()])
+        .status()
+        .expect("kill the child");
+    assert_eq!(
+        child.wait().expect("the child reaps").signal(),
+        Some(9),
+        "the child died on the test's KILL"
+    );
+    if let Some(guard) = KillGuard::if_alive(pid) {
+        std::mem::forget(guard);
+        panic!("the reaped child {pid} is gone, so there is nothing to guard");
+    }
+}
+
+/// A transient `/proc` read failure inside `new` panics ("unreadable")
+/// instead of being read as "no process": a guard whose first read hit a
+/// transient error would otherwise never be made for a live child. Through
+/// `new_with`, so a call site reverted to `tree::identity` fails here.
+#[test]
+fn new_panics_on_a_transient_stat_error() {
+    let mut child = Command::new("sleep").arg("300").spawn().expect("the child spawns");
+    let pid = child.id();
+    let outcome = run_capturing_panic(|| {
+        KillGuard::new_with(
+            pid,
+            |_| Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+            signal::open,
+        )
+    });
+    let Err(msg) = outcome else {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("a PermissionDenied stat read must panic, not read as gone");
+    };
+    assert!(msg.contains("unreadable"), "the panic names the read failure: {msg}");
+    assert!(
+        !msg.contains("no process"),
+        "a transient failure is never read as gone: {msg}"
+    );
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// `new` goes through `open_retrying`: an EINTR `pidfd_open` is retried, not
+/// panicked, and the guard the third attempt produces really kills its child.
+#[test]
+fn new_retries_an_interrupted_open() {
+    let mut child = Command::new("sleep").arg("300").spawn().expect("the child spawns");
+    let pid = child.id();
+    let mut calls = 0usize;
+    let guard = KillGuard::new_with(pid, stat_of, |p| {
+        calls += 1;
+        if calls <= 2 {
+            Err(io::Error::from(io::ErrorKind::Interrupted))
+        } else {
+            signal::open(p)
+        }
+    });
+    assert_eq!(calls, 3, "the two Interrupted answers were retried");
+    drop(guard);
+
+    // Bounded so the test can never hang: still running at the deadline
+    // means the guard did nothing.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match child.try_wait().expect("the child answers try_wait") {
+            Some(status) => {
+                assert_eq!(status.signal(), Some(9), "the child died on the retried guard's KILL");
+                return;
+            }
+            None if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the retried guard left its live child running");
+            }
+            None => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+}
+
+/// A pidfd open that fails for a real reason panics with the error: a guard
+/// that could not open its descriptor would be a silent no-op.
+#[test]
+fn new_panics_with_the_open_error() {
+    let mut child = Command::new("sleep").arg("300").spawn().expect("the child spawns");
+    let pid = child.id();
+    let outcome = run_capturing_panic(|| KillGuard::new_with(pid, stat_of, |_| Err(io::Error::from_raw_os_error(24))));
+    let Err(msg) = outcome else {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("an EMFILE pidfd_open must panic, not guard");
+    };
+    assert!(msg.contains("os error 24"), "the panic carries the open error: {msg}");
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// `if_alive` on a LIVE child (the plain call site): a guard is made, and
+/// dropping it ends the child on KILL through the verified pidfd.
+#[test]
+fn if_alive_of_a_live_child_guards_and_kills_it() {
+    let mut child = Command::new("sleep").arg("300").spawn().expect("the child spawns");
+    let guard = KillGuard::if_alive(child.id()).expect("a live child gets a guard");
+    drop(guard);
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match child.try_wait().expect("the child answers try_wait") {
+            Some(status) => {
+                assert_eq!(status.signal(), Some(9), "the child died on the guard's KILL");
+                return;
+            }
+            None if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the guard left its live child running");
+            }
+            None => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+}
+
+/// The open's ESRCH (the child exited while `if_alive` was deciding): the
+/// child is gone, so no guard is made - not a panic.
+#[test]
+fn if_alive_of_an_esrch_open_is_none() {
+    let mut child = Command::new("sleep").arg("300").spawn().expect("the child spawns");
+    let guard = KillGuard::if_alive_with(child.id(), stat_of, |_| Err(io::Error::from_raw_os_error(3)));
+    assert!(
+        guard.is_none(),
+        "an ESRCH pidfd_open is an exit in the window, not a failure"
+    );
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// A child exiting in the window between the identity read and the read that
+/// follows the open: the second read answers `NotFound`, so `if_alive` returns
+/// `None` - it must not re-read identity separately and panic "vanished".
+#[test]
+fn if_alive_of_a_child_exiting_in_the_window_is_none() {
+    let mut child = Command::new("sleep").arg("300").spawn().expect("the child spawns");
+    let pid = child.id();
+    let mut calls = 0usize;
+    let guard = KillGuard::if_alive_with(
+        pid,
+        |p| {
+            calls += 1;
+            if calls == 1 {
+                stat_of(p)
+            } else {
+                Err(io::Error::from(io::ErrorKind::NotFound))
+            }
+        },
+        signal::open,
+    );
+    assert!(
+        guard.is_none(),
+        "a NotFound after the open is an exit in the window, not a vanished panic"
+    );
+    let _ = child.kill();
+    let _ = child.wait();
 }
