@@ -335,6 +335,11 @@ owner = "LC5"
 why = "wiring"
 
 [[own]]
+glob = "crates/flowtilla-server/tests/boot_lc5_stop.rs"
+owner = "LC5"
+why = "LC5a F1/F4: boot tests of the stop order, second-signal handling and the failed-first-load exit"
+
+[[own]]
 glob = "crates/flowtilla-engine/tests/openai_child_lc5_firsts.rs"
 owner = "LC5"
 why = "tests of openai_child's first-fragment-only tool-call id and name (LC5a)"
