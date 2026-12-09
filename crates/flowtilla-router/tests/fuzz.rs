@@ -2003,7 +2003,12 @@ impl Run {
         }
         // Every join the run made was answered: granted and then released, or
         // failed. A turn still queued is one no client ever got an answer for,
-        // and a running one a request the engine never released.
+        // and a running one a request the engine never released. A turn the
+        // reclaim (review A1-1) took out of the books is the same question:
+        // only a terminal turn is ever removed, and `answered` records every
+        // grant and failure the core gave, so a reclaimed turn that was never
+        // answered is a finding, not a skip (the `?` that used to be here made
+        // it one - the liveness blind spot round 2's review names).
         let unanswered: Vec<(TurnId, String)> = if self.queue_blocked() {
             Vec::new()
         } else {
@@ -2011,7 +2016,13 @@ impl Run {
                 .clone()
                 .into_iter()
                 .filter_map(|turn| {
-                    let entry = self.driver.core().turns.get(&turn)?;
+                    let Some(entry) = self.driver.core().turns.get(&turn) else {
+                        return if self.answered.contains(&turn) {
+                            None
+                        } else {
+                            Some((turn, "reclaimed without an answer".to_string()))
+                        };
+                    };
                     let model = self.model_of(entry.model)?;
                     if self.an_engine_cannot_end(&model) {
                         return None;

@@ -1350,27 +1350,30 @@ fn sampling_of(fields: &Map<String, Value>) -> Result<Sampling, String> {
         |v| (0..=4096).contains(&v),
     )?;
     s.penalty_last_n = last_n;
-    let seed = whole_field(fields, "seed", "an integer", |_| true)?;
+    let seed = seed_field(fields)?;
     s.seed = seed;
-    // `mirostat` (`serve/config.py` 585-587): its state spans the reply, which
-    // the speculative windows cannot follow, so anything above zero is refused.
-    if let Some(m) = fields.get("mirostat") {
-        if !m.is_null() {
-            let num = number(m).ok_or_else(|| mirostat_message(m))?;
-            if num > 0.0 {
-                return Err(mirostat_message(m));
-            }
+    // `mirostat` (basalt @ 0db0a4faa, `serve/config.py` 585-587): Python reads
+    // `m is not None and _num(m) and m > 0`, so a number above zero is refused -
+    // its state spans the reply, which the speculative windows cannot follow -
+    // and a value that is not a number is not checked at all: a string, a bool or
+    // a list passes through as Python ignores it, as do a null, zero and a
+    // negative.
+    if let Some(num) = fields.get("mirostat").and_then(number) {
+        if num > 0.0 {
+            return Err(mirostat_message());
         }
     }
     Ok(s)
 }
 
-fn mirostat_message(value: &Value) -> String {
-    format!(
-        "mirostat: not supported (its state spans the reply, which the speculative windows cannot \
-         follow); use top_k/top_p/min_p or the horde list filters, not {}",
-        py_repr(value)
-    )
+/// The `mirostat` refusal, byte for byte Python's (basalt @ 0db0a4faa,
+/// `serve/config.py` 585-587): `checked_sampling` raises this one text for
+/// every `mirostat` above zero, so it names no value and carries no
+/// ", not {value}" tail - the value is not part of the message on either side.
+fn mirostat_message() -> String {
+    "mirostat: not supported (its state spans the reply, which the speculative windows cannot \
+     follow); use top_k/top_p/min_p or the horde list filters"
+        .to_string()
 }
 
 /// A named float sampling field: `_num` and the key's range, or the 400.
@@ -1413,11 +1416,53 @@ fn whole_field(
     Ok(Some(whole))
 }
 
-/// Python's `_num` (`serve/config.py` 511-516): an int or a finite float, no
-/// bool.
+/// The request's `seed`: [`whole_field`]'s `_whole` and "an integer", over the
+/// range the engine's seed field carries.
+///
+/// Python's int is unbounded and its seed range runs to `2**64 - 1` (basalt @
+/// 0db0a4faa, `serve/config.py` 540: `-2**63 <= v < 2**64`), but
+/// [`Sampling::seed`] is an `i64` and the engine is sent what that field holds.
+/// [`whole`]'s `u64` arm would clamp `18446744073709551615` to `i64::MAX`, which
+/// is a different seed than the request named and a different reply, so this key
+/// refuses the value instead of clamping it - the one whole key whose clamp is
+/// not the value.
+///
+/// # Errors
+///
+/// `seed: expected an integer, not {value!r}` for a value that is not whole, and
+/// `seed: expected an integer from -2**63 to 2**63-1 (the engine's seed is a
+/// signed 64-bit integer), not {value!r}` for one past `i64::MAX`.
+fn seed_field(fields: &Map<String, Value>) -> Result<Option<i64>, String> {
+    let Some(value) = fields.get("seed") else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    // A JSON integer the engine's `i64` cannot hold. Python accepts up to
+    // 2**64 - 1 and its int is unbounded, so it takes values this refuses; the
+    // engine's field is an `i64` and is sent what it holds, so a clamp would
+    // answer with a seed the request never named.
+    if value.as_u64().is_some_and(|big| i64::try_from(big).is_err()) {
+        return Err(format!(
+            "seed: expected an integer from -2**63 to 2**63-1 (the engine's seed is a signed 64-bit \
+             integer), not {}",
+            py_repr(value)
+        ));
+    }
+    whole_field(fields, "seed", "an integer", |_| true)
+}
+
+/// Python's `_num` (basalt @ 0db0a4faa, `serve/config.py` 511-516): an int or a
+/// finite float, no bool. Python's ints are unbounded, so a JSON integer past
+/// `i64::MAX` is a number here too - `serde_json` holds it as a `u64`, which is
+/// neither `is_i64` nor `is_f64`, so the `u64` arm is what lets
+/// `18446744073709551615` through where Python's `_num` lets it through. It
+/// arrives as the `f64` it rounds to, the number Python's `float(v)`
+/// converters read of the same int.
 fn number(value: &Value) -> Option<f64> {
     match value {
-        Value::Number(n) if n.is_i64() || n.is_f64() => {
+        Value::Number(n) if n.is_i64() || n.is_u64() || n.is_f64() => {
             let num = n.as_f64()?;
             if num.is_finite() {
                 Some(num)
@@ -1429,13 +1474,23 @@ fn number(value: &Value) -> Option<f64> {
     }
 }
 
-/// Python's `_whole` (`serve/config.py` 519-524): `_num` and a whole value. A
-/// whole float (`256.0`) is the integer it is; the conversion goes through the
-/// decimal text so no `f64 as i64` cast (and its lint) is needed.
+/// Python's `_whole` (basalt @ 0db0a4faa, `serve/config.py` 519-524): `_num`
+/// and a whole value. A whole float (`256.0`) is the integer it is; the
+/// conversion goes through the decimal text so no `f64 as i64` cast (and its
+/// lint) is needed.
+///
+/// Python's ints are unbounded and `_whole` takes any of them, so a JSON
+/// integer past `i64::MAX` is whole here too. It rides as the largest `i64` the
+/// field can carry - [`max_new_of`]'s `u64` arm - and each key's own range still
+/// judges it: `penalty_last_n`'s `0..4096` refuses it. The clamp means the same
+/// thing where the value is a cut or a cap (`top_k`'s `>= -1`, and the reasoning
+/// budgets, which saturate to `u32::MAX` past that) and a different value where
+/// the value is the value: `seed`, which [`seed_field`] refuses instead.
 fn whole(value: &Value) -> Option<i64> {
     match value {
         Value::Number(n) => n
             .as_i64()
+            .or_else(|| n.as_u64().map(|big| i64::try_from(big).unwrap_or(i64::MAX)))
             .or_else(|| n.as_f64().and_then(|num| num.to_string().parse::<i64>().ok())),
         Value::Null | Value::Bool(_) | Value::String(_) | Value::Array(_) | Value::Object(_) => None,
     }
@@ -1493,14 +1548,54 @@ fn with_defaults(request: &Sampling, defaults: &Sampling) -> Sampling {
     out
 }
 
+/// A `logit_bias` key as a run of ASCII digits: Python's
+/// `re.fullmatch(r"[0-9]+", str(key))` (basalt @ 0db0a4faa,
+/// `serve/api/logit_bias.py` 20). The key is its digits and nothing else -
+/// leading zeros are zeros, `"007"` is token 7 as `int("007")` is - and the run
+/// is a token id however long it is, Python's `int` being unbounded.
+fn is_token_key(key: &str) -> bool {
+    !key.is_empty() && key.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// A `logit_bias` key as a token id: [`is_token_key`] and the parse of its
+/// digits, so the parse sees no sign and no separator. `None` is either a key
+/// that is not a run of digits at all - an empty key, a sign (`"+7"`, `"-1"`), a
+/// space, a non-digit (`"7a"`, `"1.5"`, `"0x7"`), a digit outside ASCII as
+/// Python's `[0-9]` keeps the class ASCII - or a run of digits [`token_id_beyond`]
+/// names for the refusal, one `u64` cannot hold.
+fn token_id_of(key: &str) -> Option<u64> {
+    if !is_token_key(key) {
+        return None;
+    }
+    key.parse::<u64>().ok()
+}
+
+/// A `logit_bias` key `u64` cannot hold, as Python's `int(key)` prints it
+/// (`serve/api/logit_bias.py` 22-24): the digits with their leading zeros gone,
+/// so `"00099999999999999999999"` reads `99999999999999999999`. Every key that
+/// reaches it is above the bound Python checks at 23 (`token > 2**31 - 1`), so
+/// the refusal is always the out-of-vocabulary one.
+fn token_id_beyond(key: &str) -> &str {
+    let digits = key.trim_start_matches('0');
+    // A run of zeros only parses as 0 and never reaches here; the fallback keeps
+    // the text a number whatever the key.
+    if digits.is_empty() {
+        "0"
+    } else {
+        digits
+    }
+}
+
 /// The request's `logit_bias` (`serve/api/logit_bias.py` 11-40 `normalize`,
 /// without the engine's vocabulary): {token id: bias}, each bias -100..100 and
-/// each id a non-negative whole number.
+/// each id a non-negative whole number - a run of ASCII digits, its leading
+/// zeros included ([`token_id_of`]), however long a run is.
 ///
 /// # Errors
 ///
 /// `logit_bias: expected an object mapping token ids to biases`,
 /// `logit_bias: {key!r} is not a token id (a non-negative whole number)`,
+/// `logit_bias: token id {token} is outside the model's vocabulary`,
 /// `logit_bias: the bias of token {token} must be a number from -100 to 100`
 /// and `logit_bias: token id {token} appears twice`, the Python's own.
 fn logit_bias_of(fields: &Map<String, Value>) -> Result<Vec<(u32, f64)>, String> {
@@ -1517,14 +1612,21 @@ fn logit_bias_of(fields: &Map<String, Value>) -> Result<Vec<(u32, f64)>, String>
     let mut seen: std::collections::BTreeSet<u64> = std::collections::BTreeSet::new();
     for (key, bias) in map {
         // The id: a non-negative whole number (a JSON object key is a string).
-        let token: u64 = match key.parse::<u64>() {
-            Ok(token) if token.to_string() == *key => token,
-            _ => {
+        let Some(token) = token_id_of(key) else {
+            // A run of digits `u64` cannot hold is still an id to Python, whose
+            // `int` is unbounded: it reads the value and answers its
+            // out-of-vocabulary text for it, the bound at
+            // `serve/api/logit_bias.py` 23 being far below any `u64`.
+            if is_token_key(key) {
                 return Err(format!(
-                    "logit_bias: {} is not a token id (a non-negative whole number)",
-                    py_repr(&Value::String(key.clone()))
-                ))
+                    "logit_bias: token id {} is outside the model's vocabulary",
+                    token_id_beyond(key)
+                ));
             }
+            return Err(format!(
+                "logit_bias: {} is not a token id (a non-negative whole number)",
+                py_repr(&Value::String(key.clone()))
+            ));
         };
         // Python's bound (`serve/api/logit_bias.py` 23): an id above 2**31 - 1
         // is outside the model's vocabulary; the conversion cannot fail after it.
@@ -1553,7 +1655,7 @@ fn logit_bias_of(fields: &Map<String, Value>) -> Result<Vec<(u32, f64)>, String>
 
 // The reasoning words (task LC1 step 2): `effort_kwargs`/`llama_budget`
 // (`serve/frontend.py` 104-141) and the thinking budget
-// (`serve/service.py` 321-341) as a [`ReasoningSpec`].
+// (`serve/service.py` S345-373) as a [`ReasoningSpec`].
 
 /// The request's reasoning words as a [`ReasoningSpec`]: the effort
 /// (`reasoning_effort`, `reasoning.effort`, `chat_template_kwargs`) and the
@@ -1625,8 +1727,12 @@ fn reasoning_of(fields: &Map<String, Value>, defaults: &ChatDefaults) -> Result<
     } else if effort.is_none() {
         effort.clone_from(&defaults.reasoning_effort);
     }
-    // The raw cap (serve/service.py 321-341), the request's then the server's.
-    let budget = budget_tokens(fields)?.or(defaults.reasoning_budget_tokens);
+    // The raw cap (serve/service.py S345-373), the request's then the server's.
+    // An explicit `Some(0)` opt-out is left alone by `.or`, so a request that
+    // named 0 or less gets no default. And a server default of 0 or less is no
+    // budget at all (S345-373 return None, `explicit` false), not an opt-out, so
+    // the filter drops it and the answer room stays.
+    let budget = budget_tokens(fields)?.or(defaults.reasoning_budget_tokens.filter(|d| *d > 0));
     // P0a's `ReasoningSpec` carries the effort word and the budget; a thinking
     // switch off has no field of its own here, so it leaves the effort unset
     // (the dialect/shaping layer, LA7, reads the switch - a follow-up names the
@@ -1726,10 +1832,13 @@ fn llama_budget(value: Option<&Value>) -> Result<Option<(Option<String>, bool)>,
     Ok(Some((Some(level.to_string()), false)))
 }
 
-/// The thinking budget in tokens (`serve/service.py` 321-341
+/// The thinking budget in tokens (`serve/service.py` S345-373
 /// `reasoning_budget`): `reasoning_budget_tokens`, `thinking_budget_tokens`,
 /// llama.cpp's `reasoning_budget`, then Anthropic's `thinking.budget_tokens`;
-/// 0 or less is none, a non-integer is the 400.
+/// an explicit 0 or less is the opt-out `Some(0)` - Python returns None for it
+/// and does NOT fall back to the server default, which `reasoning_of`'s
+/// `.or(defaults)` reproduces by leaving `Some(0)` alone; a value above
+/// `u32::MAX` saturates (Python keeps the large int), a non-integer is the 400.
 ///
 /// # Errors
 ///
@@ -1760,11 +1869,12 @@ fn budget_tokens(fields: &Map<String, Value>) -> Result<Option<u32>, String> {
                 )
             });
         };
-        // 0 or less is none.
+        // An explicit 0 or less is the opt-out, Some(0), not None: the default
+        // is read only when no field is present.
         if whole > 0 {
-            return Ok(u32::try_from(whole).ok());
+            return Ok(Some(u32::try_from(whole).unwrap_or(u32::MAX)));
         }
-        return Ok(None);
+        return Ok(Some(0));
     }
     // Anthropic's `thinking.budget_tokens`.
     if let Some(Value::Object(thinking)) = fields.get("thinking") {
@@ -1776,9 +1886,11 @@ fn budget_tokens(fields: &Map<String, Value>) -> Result<Option<u32>, String> {
                     py_repr(&value)
                 ));
             };
-            if whole > 0 {
-                return Ok(u32::try_from(whole).ok());
-            }
+            return Ok(Some(if whole > 0 {
+                u32::try_from(whole).unwrap_or(u32::MAX)
+            } else {
+                0
+            }));
         }
     }
     Ok(None)
@@ -1942,5 +2054,56 @@ mod tests {
             &ChatDefaults::default(),
         );
         assert_eq!(got.effort.as_deref(), Some("low"));
+    }
+
+    #[test]
+    fn budget_opt_out_is_some_zero() {
+        // service.py S345-373: an explicit 0 or less returns None and does NOT
+        // fall back to the server default (the default is read only when no
+        // field is present); the spec carries that opt-out as Some(0), so the
+        // `.or(defaults)` in reasoning_of leaves it alone. A value above
+        // u32::MAX saturates where Python keeps the large int.
+        let defaults = ChatDefaults {
+            reasoning_budget_tokens: Some(500),
+            ..Default::default()
+        };
+        assert_eq!(reasoning_spec(json!({}), &defaults).budget_tokens, Some(500));
+        assert_eq!(
+            reasoning_spec(json!({"reasoning_budget_tokens": 0}), &defaults).budget_tokens,
+            Some(0)
+        );
+        assert_eq!(
+            reasoning_spec(json!({"thinking_budget_tokens": -3}), &defaults).budget_tokens,
+            Some(0)
+        );
+        assert_eq!(
+            reasoning_spec(json!({"thinking": {"budget_tokens": 0}}), &defaults).budget_tokens,
+            Some(0)
+        );
+        assert_eq!(
+            reasoning_spec(json!({"reasoning_budget_tokens": 300}), &defaults).budget_tokens,
+            Some(300)
+        );
+        assert_eq!(
+            reasoning_spec(json!({"reasoning_budget_tokens": 5_000_000_000i64}), &defaults).budget_tokens,
+            Some(u32::MAX)
+        );
+        // reasoning_budget 0 also turns thinking off through llama_budget: both
+        // effects stay (frontend.py 137-138).
+        let got = reasoning_spec(json!({"reasoning_budget": 0}), &defaults);
+        assert_eq!(got.budget_tokens, Some(0));
+        assert_eq!(got.effort, None);
+        // A server default of 0 is no budget, not an opt-out (S345-373 return
+        // None, `explicit` false), so a request naming no field stays None while
+        // an explicit 0 still reads as the Some(0) opt-out.
+        let zero_default = ChatDefaults {
+            reasoning_budget_tokens: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(reasoning_spec(json!({}), &zero_default).budget_tokens, None);
+        assert_eq!(
+            reasoning_spec(json!({"reasoning_budget_tokens": 0}), &zero_default).budget_tokens,
+            Some(0)
+        );
     }
 }
