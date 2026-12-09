@@ -349,11 +349,6 @@ glob = "crates/flowtilla-server/src/startup/**"
 owner = "LC5"
 why = "start-up wiring: settings, hooks, telemetry (integrator 2026-12-08)"
 
-[[own]]
-glob = "crates/flowtilla-engine/src/mock_backend.rs"
-owner = "LC5"
-why = "the Backend over MockEngine for --mock-engine (integrator 2026-12-08)"
-
 # --- Phase-2 prep (ready queue, user 2026-12-07): test data the lane workers build before P0a/P0b ---
 
 [[own]]
