@@ -132,3 +132,89 @@ LOW review findings that did not block a commit. Newest first.
   - (DeepSeek w5b re-check, R3-REM-1 closed): NO-HANG LOW a hypothetical persistent non-ECHILD waitid error loops Ok(None), bounded by wait_bounded's deadline; TEST-GAP LOW the R3-REM-1 test covers only the predicate waitid_falls_through, not reap()'s match arm (reverting the arm keeps tests green) - add a reap()-level test.
   - lb4 flake (openai_child_lb4_data, member forked before the spawn's tree read under load): fixed by 3f520ef (the member forks only after a release file the test writes after start()).
   - T2 (tests' KillGuard via pidfd, lane-bc/t2 f323fea): not yet reviewed; next PR.
+
+## LA4 (Basalt backend), open items (2026-12-09, lane-a/la4 at a572664)
+
+Open LOWs and notes only; every confirmed HIGH/MEDIUM is fixed (each with a red-first test) and the DeepSeek
+re-checks on 90f90cb and 8286921 found no open HIGH/MEDIUM. Python is basalt @ 0db0a4faa, `serve/`; P<n> are its lines.
+
+Known gaps and intentional divergences
+- LA4-G1 (gap, open until LC5): a request to an asleep or going-to-sleep engine answers `EngineError::Asleep`
+  (client 503, `GpuBusy{engine_refused:false}`); Python holds it in its FIFO and wakes the engine (service.py 489-490).
+  LC5 wiring: catch Asleep, wake, retry.
+- LA4-G2 (gap, open): `answer_now` stays Unsupported: a Lease names a replica and a generation, not a request. The
+  router/LC5 needs a request handle (or answer_now on the GenStream) to wire /v1/answer_now.
+- LA4-D1 (intentional divergence): a deleted conversation folder heals (recursive `DirBuilder`, 0o700, never chmods an
+  existing dir, a named error for a non-dir); modelfile.py:107 does not heal.
+- LA4-D2 (intentional divergence, LOW): an unknown free VRAM counts as short (refuse a wake rather than risk OOM);
+  service.py:853-855 treats None as not short. The trait has no "unknown" value; add an Option if parity is wanted.
+- LA4-D3 (intentional divergence, LOW): READY 0 runs the stop ladder; Python waits 5 s for the exit, closes the
+  streams and kills only on a timeout (P409-421).
+- LA4-D4 (intentional divergence, LOW): when the engine log holds nothing, the start-failure text falls back to the
+  stdout ERR; Python reads only the log (P431-435).
+
+Open LOWs
+- LA4-L1 (r1b): the death note splits the log tail with `str::lines`; Python's `splitlines()` also splits on
+  \v, \f, \x1c-\x1e, \x85 and U+2028/2029 (P645). Differs only for logs with those bytes.
+- LA4-L2 (r3a): a core dropped at its End (not at finished()) has no end-to-end test; it is observable through LA3's
+  slot release (SlotReleaseBg). Needs a stub that delays the BDONE past 2 s and a consumer that leaves mid-stream.
+- LA4-L3 (la4a-6): `RunState::Down` maps to `Health::Loading` (openai_child maps it to Failed).
+- LA4-L4 (la4a-7): start error texts and types differ from Python (EngineStartError vs TimedOut; nested texts).
+- LA4-L5 (la4d-2): `take_stdout` has no drain guarantee; a Piped spawn whose pipe is not read wedges the child.
+- LA4-L6 (la4d-4): `leave()` also sets STOP_CANCEL, so a `cancelled()`-only reader sees a consumer that left as a cancel.
+- LA4-L7 (la4d-6): `kill_bounded` computes `until` before the leader's KILL wait; forked workers get no grace; no
+  Stuck test.
+- LA4-L8 (L15): post-READY INFO lines are drained, not merged into info (P523-526).
+- LA4-L9 (fb1): at the task exit a core that was mid-stream ends with the not-sent text, not a death note
+  (session_run_teardown.rs end_core).
+- LA4-L10 (fb2): since the S2 gate, the wake_over path (WAKE answered by a non-VRAM line -> silent -> KILL -> Died)
+  has no test of its own. Test it with a stub that answers WAKE with a stray line, or document it as defensive.
+- LA4-L11 (fa3): the trailing ERR reaches the owner as `Command::LastErr` after the pump's EOF; the reap tick can
+  reap first, and the death note then misses "after it reported: ..." (Python reads `last_err` lazily, P657).
+- LA4-L12 (fa3): the start-failure text reads the whole engine log (no per-start offset), where Python reads from
+  `log_start`; the log rotates at start, so the two agree in practice.
+- LA4-L13 (DS re-check 1, a): the writer thread's stdin dup keeps stdin open, so QUIT's EOF waits for the queued Close
+  to reach the writer; the reap publishes `Exited` before it drains `LastErr`/`LogUnparsed` (see LA4-L11).
+- LA4-L14 (DS re-check 1, b): teardown ends streamed cores as "not sent" `Died`, though they already streamed tokens.
+- LA4-L15 (DS re-check 1, c): two stale comments in the sleep family.
+- LA4-L16 (DS re-check 1, d): a stale test doc; errors.rs's per-variant table has no `Asleep` row; the router's
+  `Asleep` arm is unreachable until LC5 wires the wake.
+- LA4-L17 (DS re-check 2, sa F1): when `pids.first()` is None the `Running` publish is skipped but the `Lines` still go
+  out, so a child left in `Starting` gets no session (the owner never answers `Spawned{pids:[]}` today).
+- LA4-L18 (DS re-check 2, sa F2): write_stub.rs's temp path is a fixed `<name>.tmp`; two writers to one dir/name would
+  clobber each other (no tests share one today).
+- LA4-L19 (DS re-check 2, sa F3): an unreadable or non-UTF-8 engine log becomes "" in the start-failure message (use
+  a lossy read).
+- LA4-L20 (DS re-check 2, sa F4/F5, sb F3): review-only claims with no red test: fe1's publish that loses to `Exited`
+  and a drop during the STATS write; fe3's queued SLEEP answering `Busy`; an abandoned WAKE's armed drop; a failed
+  bare kill landing `Asleep` and its retry re-sending the bare kill.
+- LA4-L21 (DS re-check 2, sb F1): `arm_end` is set just before the SLEEP/WAKE write, while `Drop` reads "armed" as
+  "the command went out": a panic in that window bare-kills an untouched awake engine and lands `Asleep`.
+- LA4-L22 (DS re-check 2, sb F2): after an armed drop lands `Asleep` with its kill still in flight, a concurrent
+  sleep/park sees `Asleep` and answers `Slept`/`Parked` for a process being killed.
+- LA4-L23 (DS re-check 2, sb F4): evict publishes `Awake` before its `stop_engine`, close after: harmless today (the
+  `Exited` branch has no await) but asymmetric.
+
+Test flake
+- LA4-F1 (open, cause unknown): `basalt_la4_fix_la4_fa3_stdout_log::a_non_protocol_line_after_ready_reaches_the_log`
+  failed 1 in 301 runs ("the engine exited before it was ready", empty log), 0 in the 300 runs since. ETXTBSY, the
+  process_p1 sweep and a thread-exit PDEATHSIG are ruled out; fl1 (atomic stub writer) makes the next failure print
+  the exit status or signal and the engine log.
+## Engine-interface requests from lane D (2026-12-08, for the engine interface owner)
+
+Found while designing the phase-3 Anthropic messages and Responses APIs (plan §6, lane D). Reference:
+basalt @ 0db0a4faa. Each is a change to `flowtilla-engine`'s `generate.rs` types and their producers.
+
+- IR-1: `GenEvent::Done` carries the matched stop string (`stop_sequence: Option<String>`); the stop matcher in
+  `shaping/stops.rs` already knows the hit. Needed for Anthropic `stop_reason: "stop_sequence"` with its
+  `stop_sequence` (serve/api/anthropic.py 96-98) and for the OpenAI `stop_reason` LC2 leaves null. Wanted before cutover.
+- IR-2: `Usage.reasoning_tokens`: Responses `usage.output_tokens_details.reasoning_tokens`
+  (serve/api/responses.py 622-625). Until then 0, as the Python gives when the engine reports none.
+- IR-3: `ChatMessage.reasoning: Option<String>`: Anthropic `thinking` blocks and Responses `reasoning` items go back
+  into the template as `reasoning_content` (serve/frontend.py 803-817, serve/api/responses.py 178-183). Without it the
+  re-rendered prompt differs from the Python's and the conversation cache misses on Claude Code and Codex turns. LC1
+  checks and drops `reasoning_content` today for the same reason. Wanted before cutover.
+- IR-4: an early prompt-count event (`GenEvent::Counted(u32)` or a count before the first delta): Anthropic
+  `message_start` carries `usage.input_tokens` and the Python delays it until the prompt is counted
+  (serve/api/anthropic.py 22-26). Until then lane D counts with the model's `ModelText` port where there is one, and
+  sends 0 at the start (the real count in `message_delta`) where there is none.

@@ -9,9 +9,13 @@
 //! One request owns one **bounded** token channel. The engine side never awaits
 //! it: a request whose channel is full is cancelled as too slow, so one stalled
 //! client can never stall the session, the stdout reader or the engine's pipe
-//! (`docs/design.md` §3.2). Dropping the [`GenStream`] cancels the request —
-//! the Python's `chunks.close()` ahead of `router.leave` (`serve/handler.py`
-//! L1108) — and the engine side reports the end once, through [`GenEvent`].
+//! (`docs/design.md` §3.2). Dropping the [`GenStream`] **before its end** is
+//! the Python's `chunks.close()` ahead of `router.leave` (`basalt @ 0db0a4faa,
+//! serve/handler.py 1128-1130`): a [`GenState::leave`] - the consumer gone,
+//! not merely a cancel the still-present consumer raised. A drop **after** the
+//! stream delivered its terminal [`GenEvent`] does nothing: Python's
+//! `close()` on an exhausted generator raises no `GeneratorExit`. Either way
+//! the engine side reports the end once, through [`GenEvent`].
 //!
 //! This module depends on nothing but [`crate::outcome`] and
 //! `flowtilla_config::sampling` (the [`SamplingValue`] of [`Sampling::extra`],
@@ -26,7 +30,7 @@
 //! and the `SwapEngine.generate` reply hold of `serve/tests/test_router.py`.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -490,6 +494,18 @@ pub enum GenEvent {
     Error(EngineError),
 }
 
+/// [`GenState::stopped`]'s bit for "asked to stop": the client went away, the
+/// handler let go, or the token channel filled. The session task delivers it as
+/// [`Input::Cancel`](crate::basalt::session::Input::Cancel).
+pub(crate) const STOP_CANCEL: u8 = 1;
+
+/// [`GenState::stopped`]'s bit for "the stream itself is gone": Python's
+/// `chunks.close()` raising `GeneratorExit` at the generator's current yield
+/// (`serve/handler.py` L1108) rather than a cancel the still-present consumer
+/// raised. The session task delivers it as
+/// [`Input::ConsumerLeft`](crate::basalt::session::Input::ConsumerLeft).
+pub(crate) const STOP_LEFT: u8 = 2;
+
 /// The shared half of one request: the cancel the consumer raises, the end
 /// the engine side reports, and the **terminal event carried outside the
 /// bounded token channel**.
@@ -500,9 +516,15 @@ pub enum GenEvent {
 /// event that gets dropped - Python's per-request queue is unbounded and its
 /// stream always ends (`serve/handler.py` 1070-1083 always writes `[DONE]`).
 /// The [`GenStream`] reads this slot at its tail, after the channel is spent.
+///
+/// The two ways out are kept apart (`stopped`'s bits): a `cancel()` the
+/// consumer raised while it still reads, and a `leave()` - the stream dropped
+/// and with it the consumer. An engine adapter acts on them differently
+/// (LA4's session core takes `Input::Cancel` for the first, `Input::ConsumerLeft`
+/// for the second, mirroring the Python's cancel event vs `gen.close()`).
 #[derive(Debug, Default)]
 pub struct GenState {
-    cancel: AtomicBool,
+    stopped: AtomicU8,
     ended: AtomicBool,
     notify: Notify,
     terminal: std::sync::OnceLock<GenEvent>,
@@ -518,14 +540,56 @@ impl GenState {
     /// Ask the request to stop: the client went away, the handler let go, or
     /// the token channel filled.
     pub fn cancel(&self) {
-        self.cancel.store(true, Ordering::SeqCst);
+        self.stopped.fetch_or(STOP_CANCEL, Ordering::SeqCst);
         self.notify.notify_waiters();
     }
 
     /// Whether a cancel was asked for.
     #[must_use]
     pub fn cancelled(&self) -> bool {
-        self.cancel.load(Ordering::SeqCst)
+        self.stopped.load(Ordering::SeqCst) & STOP_CANCEL != 0
+    }
+
+    /// The consumer left: the [`GenStream`] was dropped, cancel included. The
+    /// Python's `chunks.close()` ahead of `router.leave` (`serve/handler.py`
+    /// L1108): the request does not merely stop, its generator is gone.
+    pub fn leave(&self) {
+        self.stopped.fetch_or(STOP_CANCEL | STOP_LEFT, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+
+    /// Whether the consumer left (a plain [`Self::cancel`] says nothing here).
+    #[must_use]
+    pub fn consumer_left(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst) & STOP_LEFT != 0
+    }
+
+    /// A notification waited for when the request was stopped or ended.
+    ///
+    /// The engine side's way to watch for the stop without polling. The rule:
+    /// the returned [`Notified`](tokio::sync::futures::Notified) **must be
+    /// [`enable`](tokio::sync::futures::Notified::enable)d before the caller
+    /// reads the bits** ([`cancelled`](Self::cancelled),
+    /// [`consumer_left`](Self::consumer_left)) - `notify_waiters` wakes only
+    /// already-registered waits and stores no permit, so a wait registered
+    /// after a `cancel`/`leave`/`end` sleeps through it. The pattern:
+    ///
+    /// ```text
+    /// let mut stopped = std::pin::pin!(state.stopped_notify());
+    /// stopped.as_mut().enable(); // 1. register the wait
+    /// if state.cancelled() || state.consumer_left() {
+    ///     return; // 2. a stop that landed before the check
+    /// }
+    /// stopped.await; // 3. a stop that lands from here on wakes it
+    /// ```
+    ///
+    /// The session task's one use follows this exact order: `stop_wake`
+    /// (`crate::basalt::backend::session_run`) `enable()`s every watched
+    /// request's wait, then reads the bits, then polls. A caller that will
+    /// not register first rechecks the bits itself instead, polling bounded
+    /// like [`wait_ended`](Self::wait_ended) does.
+    pub fn stopped_notify(&self) -> tokio::sync::futures::Notified<'_> {
+        self.notify.notified()
     }
 
     /// Report that the engine has released the request, whatever ended it.
@@ -560,19 +624,26 @@ impl GenState {
     }
 }
 
-/// A generation in flight: the tokens as they come, and the cancel that ends
-/// them.
+/// A generation in flight: the tokens as they come, and the end the engine
+/// reports.
 ///
-/// Dropping it cancels the request (`docs/design.md` §3.2: dropping the
-/// handler's guard only sends the cancel; the engine side still reports the
-/// end). The engine side owns the request from then on.
+/// Dropping it **before its end** is the Python's `chunks.close()` -
+/// [`GenState::leave`], the consumer gone, not a plain cancel the
+/// still-present consumer raised (`basalt @ 0db0a4faa, serve/handler.py
+/// 1128-1130`; `docs/design.md` §3.2: dropping the handler's guard only
+/// signals the leaving; the engine side still reports the end and owns the
+/// request from then on). Dropping it **after** it delivered
+/// [`GenEvent::Done`] or [`GenEvent::Error`] does nothing: the request has
+/// ended, and Python's `close()` on an exhausted generator raises no
+/// `GeneratorExit`.
 #[derive(Debug)]
 pub struct GenStream {
     events: mpsc::Receiver<GenEvent>,
     state: Arc<GenState>,
     /// Whether a terminal event has been handed out - through the channel or
     /// from [`GenState`]'s slot. The slot is read once, after the channel is
-    /// spent, and never twice.
+    /// spent, and never twice. [`Drop`] reads it: an end already handed out
+    /// means the request has ended, so the drop is silent.
     terminal_delivered: bool,
 }
 
@@ -619,8 +690,17 @@ impl GenStream {
 }
 
 impl Drop for GenStream {
+    /// Dropping a stream that has not delivered its end is the Python's
+    /// `chunks.close()` (`basalt @ 0db0a4faa, serve/handler.py 1128-1130`):
+    /// the consumer is gone, not merely asking to stop - [`GenState::leave`].
+    /// After a [`GenEvent::Done`] or [`GenEvent::Error`] was handed out the
+    /// request has ended and the drop does nothing: Python's `close()` on an
+    /// exhausted generator raises no `GeneratorExit` (the responses path's
+    /// `closing`, L1155, closes the ended generator silently).
     fn drop(&mut self) {
-        self.state.cancel();
+        if !self.terminal_delivered {
+            self.state.leave();
+        }
     }
 }
 

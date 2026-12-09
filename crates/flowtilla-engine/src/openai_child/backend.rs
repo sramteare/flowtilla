@@ -47,7 +47,7 @@ use crate::outcome::{EngineError, EngineResult};
 use crate::process::exit::ExitSummary;
 use crate::process::logs::death_note_of;
 use crate::process::port::{is_reserved, pick_port};
-use crate::process::spawn::{spawn, SpawnRequest, Stdin, Supervised};
+use crate::process::spawn::{spawn, SpawnRequest, Stdin, Stdout, Supervised};
 use crate::process::stop::{stop, StopBounds, StopOutcome};
 use crate::process::tree::read_tree;
 
@@ -453,6 +453,9 @@ impl OpenAiChildBackend {
             log_name: self.log_name.clone(),
             // The generic HTTP child reads no commands on stdin (plan §6 P1).
             stdin: Stdin::Null,
+            // Its stdout stays in the log: the pipe is the Basalt adapter's
+            // opt-in (`Stdout::Piped`), not this child's (LA4).
+            stdout: Stdout::Log,
             // The working directory the profile names (Maya runs its launcher
             // from its checkout); `None` inherits the router's cwd. The owner
             // thread forks with it: `spawn` refuses a cwd that does not exist
@@ -674,7 +677,8 @@ impl OpenAiChildBackend {
             | EngineError::Stuck { .. }
             | EngineError::WakeBlocked { .. }
             | EngineError::Unsupported(_)
-            | EngineError::Busy => false,
+            | EngineError::Busy
+            | EngineError::Asleep => false,
         }
     }
 
