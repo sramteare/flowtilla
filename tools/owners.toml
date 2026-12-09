@@ -335,6 +335,11 @@ owner = "LC5"
 why = "wiring"
 
 [[own]]
+glob = "crates/flowtilla-engine/tests/openai_child_lc5_firsts.rs"
+owner = "LC5"
+why = "tests of openai_child's first-fragment-only tool-call id and name (LC5a)"
+
+[[own]]
 glob = "crates/flowtilla-server/src/startup/**"
 owner = "LC5"
 why = "start-up wiring: settings, hooks, telemetry (integrator 2026-12-08)"
