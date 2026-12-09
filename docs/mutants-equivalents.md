@@ -41,6 +41,16 @@ crates/flowtilla-api/src/openai/request.rs:1490:8: delete ! in with_defaults -- 
   `a_temperature_beyond_i64_is_refused` in the new test file, which pins the
   current refusal; the source is not fixed here (this round changed tests only) - the test and this
   row name the gap, and the test must change with any fix.
+### Equivalent after the request parity fixes (re-checked on 06aca00)
+
+The three above now sit at 1545:8 (`with_defaults`), 1773:24 (`effort_kind`) and 1820:10 (`llama_budget`). The parity fixes added three more equivalents:
+
+crates/flowtilla-api/src/openai/request.rs:1465:29: replace match guard n.is_i64() || n.is_u64() || n.is_f64() with true in number -- serde_json 1.0.157's `Number` is one of three variants (`src/number.rs` 29-33: `PosInt(u64)`, `NegInt(i64)`, `Float(f64)`) and each makes one of the three predicates true - `PosInt` by `is_u64` (96), `NegInt` by `is_i64` (81), `Float` by `is_f64` (113) - so the guard holds for every `Value::Number` and the mutant changes nothing but leaving the fall-through arm's `Value::Number(_)` unreachable; it compiled and every test passed. `arbitrary_precision`, the one feature that would store a number as text and could make all three false (`1e400` parses to an infinite `f64`), is enabled by no manifest here (`cargo tree -e features -i serde_json`: default, std, alloc, preserve_order only), so no fourth representation exists to reach.
+
+crates/flowtilla-api/src/openai/request.rs:1874:18: replace > with >= in budget_tokens -- the two conditions differ only at the boundary `whole == 0`, and there both answer `Some(0)`: the mutant takes the `if` arm, whose `u32::try_from(0i64)` is `Ok(0)` so `unwrap_or(u32::MAX)` yields 0 - the very value the original's fall-through `return Ok(Some(0))` gives - while `whole > 0` and `whole < 0` pick the same arm in both. No input tells them apart, so no test can. The boundary is asserted anyway by `thinking_budgets_are_read` in `crates/flowtilla-api/tests/mutants_request.rs` (`reasoning_budget_tokens: 0` gives `Some(0)`; Python's `reasoning_budget` ends `return value if value > 0 else None`, serve/service.py 366, and the `Some(0)` is the explicit opt-out `ReasoningSpec::budget_tokens` documents, which does not fall back to the server's default).
+
+crates/flowtilla-api/src/openai/request.rs:1889:37: replace > with >= in budget_tokens -- the same boundary in Anthropic's `thinking.budget_tokens` arm: at `whole == 0` the mutant's `>=` arm computes `u32::try_from(0).unwrap_or(u32::MAX)` = 0, the `else` arm's own 0, so both give `Some(0)`, and `whole > 0` and `whole < 0` pick the same arm in both. Asserted by `thinking_budgets_are_read`'s `thinking.budget_tokens: 0` giving `Some(0)`.
+
 ## Round m2c: `crates/flowtilla-models/src/parse.rs` (part 3 of its survivors)
 
 Ran on 866c236.
