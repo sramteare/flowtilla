@@ -207,6 +207,15 @@ field, event or bound asks for it before the batch starts. After each batch an i
 runs the whole suite and the invariant checker, and fixes conflicts. From the plan review on, ownership is written
 down in `tools/owners.toml`; the `owners` step of `tools/check.sh` checks it (closing task C6, §8a).
 
+**One PR per item (the user, 2026-12-08).** From phase 1's close on, every handed-over item lands in its own small
+pull request: each lane task, fix round, mutants round and review fix. Phase-sized PRs are not used again. The
+integrator may merge an item's PR once it has (1) an independent Claude agent review and a DeepSeek review (short or
+split by area) with no open HIGH or MEDIUM, (2) a passing `tools/check.sh` gate, and (3) a body that lists its known
+LOW gaps, names any item it depends on, and ends with the Claude Code line. Until the `phase1` -> `main` PR merges
+(after mutants task (a) and the user's own go), item PRs target `phase1`, so each diff shows only its own work, and
+none of them merges. After that they are retargeted to `main` and merged one at a time in dependency order (LC4
+before LC2), rebased or re-gated where `main` has moved. A branch someone has reviewed is never force-pushed.
+
 ### Batch A (foundations, parallel)
 
 | # | Task | Ported tests / acceptance | Single source |
@@ -330,6 +339,28 @@ Prep ownership in `tools/owners.toml`: lane-a's test data is owned by the tasks 
 `engine/tests/data/basalt/**`; LA5: `models/tests/data/qwen4/**`); LB0 = lane-bc's generic-adapter fixtures (`engine/tests/fake_openai/**`,
 `engine/tests/data/openai_child/**`). The integrator hands `tests/fake_openai/**` to LB4 when LB4 starts.
 
+### Status (2026-12-08)
+
+Phase 1: code complete and reviewed. PR #2 (phase1 -> main) is open and not merged. Its local review covered 8 areas,
+each reviewed by a model that did not write it: DeepSeek for seven areas, Qwen3.8 Flash Next for the process
+supervisor. Findings that survived a Claude skeptic check were fixed in their own PRs into phase1 and merged: #5
+(A3-1 HIGH, A2-2 MEDIUM), #6 (A1-1/A2-1 HIGH, one finding), #7 (A7-1 MEDIUM), #8 (A8-1, rated LOW and fixed anyway),
+#9 (PF-1 MEDIUM, from the mutants work). T2 (#3), LA7 (#10) and LA3 (#11) were merged the same day. Each PR was gated,
+and the combined merge passed fmt through doctest before it landed; full gate (minus mutants) green on 4bf4209 (2026-12-08).
+Still blocking the merge into main:
+- the boot tests' G1 (the generic adapter fills its argv before it picks the child port, so no generic-adapter engine
+  starts) and G2 (a start-up preload never ends, so its model can never be unloaded): each gets its own fix PR into
+  phase1;
+- mutants task (a) is not complete: the m1 and m3 tests were never committed and the m2a/m2b branches are empty, so
+  they are being recovered; m2c (parse.rs), m4 (server and router), mto (timeouts) and seckey (security.rs) each get
+  a DeepSeek check and their own PR;
+- the full gate re-run on the final phase1 tip once these land;
+- the user's go.
+
+Phase 2: P0a, P0b, P1, LA1, LA2, LA3, LA5, LA6, LA7, LB0-LB4, LC1 and LC3 are done. LC2 and LC4 are handed over and
+land as their own PRs. LA4 and LC5 are in progress. Per #4, every handed-over item lands in its own PR into phase1
+(main after #2), merged once it has its agent review, DeepSeek check and gate.
+
 ### Phase-2 task table (proposed)
 
 Proposed by the plan review (§14 E, from review 2). Each line of work owns its files; the interface freeze comes
@@ -345,22 +376,22 @@ as soon as the tasks in its `depends` column are merged, so most lane tasks do n
 | P0b | config profile schema freeze (D2): a real `ModelSpec` with backend kind and profile; the profile as data only; the `LaunchSpec` contents: path, flags, GPU mode, shares, vision, and which index space card numbers use (NVML or CUDA); free VRAM passed in by the router, since engine cannot depend on hw | config/{schema,profile}.rs | - | parse and refusal tests; Basalt v2 config files unchanged  DONE (54287b5) |
 | P1 | shared process supervisor (D3): spawn, process group and parent-death signal, env (`CUDA_VISIBLE_DEVICES`), log rotation, death note from the log tail, stop ladder (QUIT optional, TERM, KILL), the pid tree including forked workers (vLLM and SGLang fork VRAM-holding workers; missing them, the router sees its own children as outside processes and refuses its own cards), child port choice (never 8000/8013, retry on EADDRINUSE) | engine/process/*.rs | P0a | scripted shell children: one that ignores TERM, one that forks, one that exits early  DONE (76e5d01) |
 | LA1 | Basalt: pyfmt, wire codec and sampling keys, from `prototype/` (D7) | engine/basalt/{wire,sampling}.rs, models/pyfmt.rs | P0a | GEN-line golden table; captured DONE/BDONE lines, full and short; a cargo-fuzz target for the wire codec (§7.11)  DONE (98e07e5; pyfmt in flowtilla-models; the fuzz target waits for morning question 15) |
-| LA2 | Basalt: engine flag probes and argv | engine/basalt/{probe,argv}.rs | P0b | fake engine-bin scripts for `--list-flags`, `--gpu-plan`, a refused placement |
-| LA3 | Basalt: SessionCore (pure), solo then batch (PROMPT/PMATCH/BGEN/BWAIT/BYIELD/BSTOP) | engine/basalt/session/*.rs | LA1 | 5 invariants; a property test with planted bugs; split in two above 400 lines; note (lane-a LA1 review): on BGEN continuations the session core appends ` gprompt=N` AFTER the whole key string, only when tokens already came out, a grammar is present and no gprompt is in the keys (Python process.py:1464-1465 gen_keys) - not through WireSampling.gprompt, whose solo-path place is before reply/logprobs |
-| LA4 | Basalt: `BasaltBackend` glue (reader and session task, checkpoint sleep) and the conversation-cache wiring (per-replica `gpu-N` dirs, the clash check, spill at QUIT) | engine/basalt/{backend,suspend}.rs | LA2, LA3, P1 | end to end against `fake_batch.py`; then a byte diff of the engine's stdin against the Python's |
-| LA5 | Qwen4-35B-A3B (D6): BPE tokenizer (pack vocab, merges, types, pre-tokenizer), encoding with the plain/cut spans, dialect and output parser. It has no Jinja template: parity is with `qwen4_encoding.py` | models/{bpe,qwen4_encoding,qwen4_dialect,parse}.rs | P0a | corpora generated from `tools/tokenizer.py` and `qwen4_encoding.py`, byte-equal, never hand-edited  DONE part 1 (4658c88: the BPE tokenizer) |
-| LA6 | Rust mock engine for mock-mode conformance (D5), the Jinja subset it needs and the byte tokenizer | engine/mock.rs, models/{jinja,byte_tok}.rs | P0a | mock token streams equal the Python `MockEngine`'s |
-| LA7 | Service.py's generation logic (D4, about 2.7k lines): stop strings, answer room, thinking budget and its wrap-up, the thinking-loop guard; the output parser (frontend.py:846-1405) goes with LA5 | the home P0a names | P0a, LA5 | the Python behaviours as Rust tests, each citing its Python lines |
+| LA2 | Basalt: engine flag probes and argv | engine/basalt/{probe,argv}.rs | P0b | fake engine-bin scripts for `--list-flags`, `--gpu-plan`, a refused placement  DONE (9b71af2, with its review fixes) |
+| LA3 | Basalt: SessionCore (pure), solo then batch (PROMPT/PMATCH/BGEN/BWAIT/BYIELD/BSTOP) | engine/basalt/session/*.rs | LA1 | 5 invariants; a property test with planted bugs; split in two above 400 lines; note (lane-a LA1 review): on BGEN continuations the session core appends ` gprompt=N` AFTER the whole key string, only when tokens already came out, a grammar is present and no gprompt is in the keys (Python process.py:1464-1465 gen_keys) - not through WireSampling.gprompt, whose solo-path place is before reply/logprobs  DONE (PR #11, merged into phase1 2026-12-08) |
+| LA4 | Basalt: `BasaltBackend` glue (reader and session task, checkpoint sleep) and the conversation-cache wiring (per-replica `gpu-N` dirs, the clash check, spill at QUIT) | engine/basalt/{backend,suspend}.rs | LA2, LA3, P1 | end to end against `fake_batch.py`; then a byte diff of the engine's stdin against the Python's  IN PROGRESS (lane-a/la4: R0-R7 committed; fix round on 22 confirmed review findings; branch to be rebuilt clean before its PR) |
+| LA5 | Qwen4-35B-A3B (D6): BPE tokenizer (pack vocab, merges, types, pre-tokenizer), encoding with the plain/cut spans, dialect and output parser. It has no Jinja template: parity is with `qwen4_encoding.py` | models/{bpe,qwen4_encoding,qwen4_dialect,parse}.rs | P0a | corpora generated from `tools/tokenizer.py` and `qwen4_encoding.py`, byte-equal, never hand-edited  DONE parts 1-3 (4658c88 BPE tokenizer; 9e1db53 chat encoder; 0f9e8a3 output parser and dialect) |
+| LA6 | Rust mock engine for mock-mode conformance (D5), the Jinja subset it needs and the byte tokenizer | engine/mock.rs, models/{jinja,byte_tok}.rs | P0a | mock token streams equal the Python `MockEngine`'s  DONE (813d7d2, with its review fixes) |
+| LA7 | Service.py's generation logic (D4, about 2.7k lines): stop strings, answer room, thinking budget and its wrap-up, the thinking-loop guard; the output parser (frontend.py:846-1405) goes with LA5 | the home P0a names | P0a, LA5 | the Python behaviours as Rust tests, each citing its Python lines  DONE (PR #10, merged into phase1 2026-12-08) |
 | LB0 | generic adapter test fixtures, built early by worker lane-bc (ready queue): the scripted HTTP fake and recorded-payload fixtures, from engine docs and code (SGLang's source), marked "unverified" until a GPU window records real ones | engine/tests/fake_openai/**, engine/tests/data/openai_child/** | - | the fake answers the scripted stall, mid-stream error and disconnect cases its own tests pin  DONE (caa96e1) |
 | LB1 | generic adapter: profiles as pure data, their rendering and the built-in profiles (argv template, env, readiness, slots, metrics, stop, sleep, tokenizer, memory model, multi-card words). An `if` in a profile means a code adapter; LB1 and LB2 together about 600 lines at most | engine/openai_child/profile.rs, engine/profiles/*.json | P0b | argv and env goldens per engine  DONE (1e65551) |
-| LB2 | generic adapter: health and readiness poll, slots and metrics parsers, sleep calls | engine/openai_child/{probe,metrics}.rs | LB1 | real engine payloads recorded once per engine |
+| LB2 | generic adapter: health and readiness poll, slots and metrics parsers, sleep calls | engine/openai_child/{probe,metrics}.rs | LB1 | real engine payloads recorded once per engine  DONE (72e6bc4, with its review fixes) |
 | LB3 | generic adapter: forwarding and SSE to `Delta`, cancel by dropping the connection, error map | engine/openai_child/stream.rs | P0a | a scripted HTTP fake: mid-stream error, stall, disconnect  DONE (89f9ee8) |
-| LB4 | generic adapter: the backend | engine/openai_child/backend.rs, tests/fake_openai/* | LB2, LB3, P1 | the full lifecycle on a scripted fake replaying the recorded payloads; a deadline for Loading after Ready and for startup (SGLang 503 also means wedged; see followups) |
-| LC1 | OpenAI chat request, response and SSE in flowtilla-api, with tool calls and grammar (F1) and the live per-request defaults (F2); chat.rs calls it | api/openai/*.rs, server/routes/chat.rs | P0a, closing C3 | Python mock-mode goldens 010-015 |
-| LC2 | completions, tokenize/detokenize/apply-template, `/props`, `/v1/status`, JSON `/metrics` and `?model=` (F2), the 501 list | server/routes/{util,status}.rs | LC1 | scenarios 030-040 |
+| LB4 | generic adapter: the backend | engine/openai_child/backend.rs, tests/fake_openai/* | LB2, LB3, P1 | the full lifecycle on a scripted fake replaying the recorded payloads; a deadline for Loading after Ready and for startup (SGLang 503 also means wedged; see followups)  DONE (leak and race fixes merged with p2/rve1, 5fc7d3a) |
+| LC1 | OpenAI chat request, response and SSE in flowtilla-api, with tool calls and grammar (F1) and the live per-request defaults (F2); chat.rs calls it | api/openai/*.rs, server/routes/chat.rs | P0a, closing C3 | Python mock-mode goldens 010-015  DONE (f73e189) |
+| LC2 | completions, tokenize/detokenize/apply-template, `/props`, `/v1/status`, JSON `/metrics` and `?model=` (F2), the 501 list | server/routes/{util,status}.rs | LC1 | scenarios 030-040  HANDED OVER (lane-bc/lc2; its own PR after LC4) |
 | LC3 | security: keys, key file, Host, Origin/CORS, payload cap, chunked bodies | server/{security.rs,routes/gates.rs} | - | the inventory's security rows as tests  DONE (7ed32d1) |
-| LC4 | the conformance crate: the prototype harness and its 12 open fixes | crates/flowtilla-conformance/* | LA6, LC1 | its self-test fails on a planted golden |
-| LC5 | last: wiring (`main.rs`, backend dispatch, OTel init) and one real-GPU smoke test per adapter via GPU-QUEUE (Basalt with Qwen4-35B-A3B; llama-server through the generic adapter) | server/{main,lib}.rs | LA4, LB4 | `flowtilla` boots on the mock, the Basalt fake and the HTTP fake; smoke checklist: load, stream, cancel, unload, VRAM back |
+| LC4 | the conformance crate: the prototype harness and its 12 open fixes | crates/flowtilla-conformance/* | LA6, LC1 | its self-test fails on a planted golden  HANDED OVER (lane-bc/lc4; its own PR next) |
+| LC5 | last: wiring (`main.rs`, backend dispatch, OTel init) and one real-GPU smoke test per adapter via GPU-QUEUE (Basalt with Qwen4-35B-A3B; llama-server through the generic adapter) | server/{main,lib}.rs | LA4, LB4 | `flowtilla` boots on the mock, the Basalt fake and the HTTP fake; smoke checklist: load, stream, cancel, unload, VRAM back  IN PROGRESS (lane-bc/lc5: the launch_spec hook, main.rs, boot tests on the HTTP fake; the boot tests found phase-1 bugs G1 and G2, fixed in their own PRs first) |
 
 Tests per adapter: Basalt, wire goldens, a SessionCore property test, `fake_batch.py` end to end, then a byte diff of
 the engine's stdin against the Python's; the generic adapter, real engine payloads recorded once and a scripted fake
@@ -385,7 +416,8 @@ that replays them (there is no Python reference for it); the API, the Python moc
 9. Local models only (`llamacpp/*`), launched via `ocrun`; briefs carry the mistake-log guards (the prompt's first
    line names the first tool call; one concern per run; no /tmp, no /dev/null; read-only git).
 10. The repository is public on GitHub (§12.5). `main` changes only through a pull request; nothing is pushed
-    without the user's go (the `phase1` -> `main` pull request waits for it).
+    without the user's go (the `phase1` -> `main` pull request waits for it). After phase 1 each item has its own
+    pull request (§6, "One PR per item").
 11. Static checks in CI from the first code commit (`tools/check.sh`, the same locally):
     - dependency direction: `tests/deps.rs` asserts only the allowed crate edges from `cargo metadata` (the router
       never depends on the API; the API never reaches router internals); `cargo deny` for licenses, advisories, sources
