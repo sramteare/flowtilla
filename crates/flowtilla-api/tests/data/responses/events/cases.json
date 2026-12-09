@@ -4152,6 +4152,153 @@
     ]
    ],
    "snapshot": "{\"id\": \"resp_00000000000000000000000000000021\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"ctc_00000000000000000000000000000000\", \"type\": \"custom_tool_call\", \"status\": \"completed\", \"call_id\": \"call_x\", \"name\": \"ap\", \"input\": \"\"}, {\"id\": \"msg_00000000000000000000000000000001\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"ok\", \"annotations\": [], \"logprobs\": []}]}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 4, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 7, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 11}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000009}"
+  },
+  {
+   "name": "cut_function_call_then_text",
+   "why": "a function call cut mid-arguments and then answer text: Python's close() marks the open item completed whatever its text (serve/api/responses.py:474-479, called with the default at :545 and :554) and only finish closes incomplete (:604), so the Rust matches with no mark",
+   "model": "basalt",
+   "id": "resp_00000000000000000000000000000022",
+   "created_at": 1700000000,
+   "completed_at": 1700000009,
+   "prompt_tokens": 4,
+   "encrypted": false,
+   "names": {
+    "get_weather": [
+     null,
+     "get_weather",
+     "function"
+    ]
+   },
+   "request": {
+    "input": "hi",
+    "model": "basalt",
+    "stream": false
+   },
+   "steps": [
+    [
+     "tool_start",
+     "",
+     {
+      "id": "call_c",
+      "name": "get_weather"
+     }
+    ],
+    [
+     "tool_args",
+     "{\"city\": \"Par",
+     {
+      "id": "call_c"
+     }
+    ],
+    [
+     "content",
+     "ok",
+     null
+    ]
+   ],
+   "deltas": [
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 0,
+       "id": "call_c",
+       "name": "get_weather",
+       "arguments": ""
+      }
+     ]
+    },
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 0,
+       "id": null,
+       "name": null,
+       "arguments": "{\"city\": \"Par"
+      }
+     ]
+    },
+    {
+     "content": "ok",
+     "reasoning": "",
+     "tool_calls": []
+    }
+   ],
+   "idle_after": [],
+   "finish": "Stop",
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 7,
+    "prompt_tokens": 4,
+    "reused": 0,
+    "reasoning_tokens": 0
+   },
+   "usage": {
+    "prompt_tokens": 4,
+    "completion_tokens": 7,
+    "cached_tokens": 0
+   },
+   "reasoning_tokens": 0,
+   "failed": null,
+   "rust_differs": null,
+   "events": [
+    [
+     "response.created",
+     "{\"type\": \"response.created\", \"sequence_number\": 0, \"response\": {\"id\": \"resp_00000000000000000000000000000022\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.in_progress",
+     "{\"type\": \"response.in_progress\", \"sequence_number\": 1, \"response\": {\"id\": \"resp_00000000000000000000000000000022\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.output_item.added",
+     "{\"type\": \"response.output_item.added\", \"sequence_number\": 2, \"output_index\": 0, \"item\": {\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"in_progress\", \"call_id\": \"call_c\", \"name\": \"get_weather\", \"arguments\": \"\"}}"
+    ],
+    [
+     "response.function_call_arguments.delta",
+     "{\"type\": \"response.function_call_arguments.delta\", \"sequence_number\": 3, \"item_id\": \"fc_00000000000000000000000000000000\", \"output_index\": 0, \"delta\": \"{\\\"city\\\": \\\"Par\"}"
+    ],
+    [
+     "response.function_call_arguments.done",
+     "{\"type\": \"response.function_call_arguments.done\", \"sequence_number\": 4, \"item_id\": \"fc_00000000000000000000000000000000\", \"output_index\": 0, \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Par\"}"
+    ],
+    [
+     "response.output_item.done",
+     "{\"type\": \"response.output_item.done\", \"sequence_number\": 5, \"output_index\": 0, \"item\": {\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_c\", \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Par\"}}"
+    ],
+    [
+     "response.output_item.added",
+     "{\"type\": \"response.output_item.added\", \"sequence_number\": 6, \"output_index\": 1, \"item\": {\"id\": \"msg_00000000000000000000000000000001\", \"type\": \"message\", \"status\": \"in_progress\", \"role\": \"assistant\", \"content\": []}}"
+    ],
+    [
+     "response.content_part.added",
+     "{\"type\": \"response.content_part.added\", \"sequence_number\": 7, \"item_id\": \"msg_00000000000000000000000000000001\", \"output_index\": 1, \"content_index\": 0, \"part\": {\"type\": \"output_text\", \"text\": \"\", \"annotations\": [], \"logprobs\": []}}"
+    ],
+    [
+     "response.output_text.delta",
+     "{\"type\": \"response.output_text.delta\", \"sequence_number\": 8, \"item_id\": \"msg_00000000000000000000000000000001\", \"output_index\": 1, \"content_index\": 0, \"delta\": \"ok\", \"logprobs\": []}"
+    ],
+    [
+     "response.output_text.done",
+     "{\"type\": \"response.output_text.done\", \"sequence_number\": 9, \"item_id\": \"msg_00000000000000000000000000000001\", \"output_index\": 1, \"content_index\": 0, \"text\": \"ok\", \"logprobs\": []}"
+    ],
+    [
+     "response.content_part.done",
+     "{\"type\": \"response.content_part.done\", \"sequence_number\": 10, \"item_id\": \"msg_00000000000000000000000000000001\", \"output_index\": 1, \"content_index\": 0, \"part\": {\"type\": \"output_text\", \"text\": \"ok\", \"annotations\": [], \"logprobs\": []}}"
+    ],
+    [
+     "response.output_item.done",
+     "{\"type\": \"response.output_item.done\", \"sequence_number\": 11, \"output_index\": 1, \"item\": {\"id\": \"msg_00000000000000000000000000000001\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"ok\", \"annotations\": [], \"logprobs\": []}]}}"
+    ],
+    [
+     "response.completed",
+     "{\"type\": \"response.completed\", \"sequence_number\": 12, \"response\": {\"id\": \"resp_00000000000000000000000000000022\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_c\", \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Par\"}, {\"id\": \"msg_00000000000000000000000000000001\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"ok\", \"annotations\": [], \"logprobs\": []}]}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 4, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 7, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 11}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000009}}"
+    ]
+   ],
+   "snapshot": "{\"id\": \"resp_00000000000000000000000000000022\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_c\", \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Par\"}, {\"id\": \"msg_00000000000000000000000000000001\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"ok\", \"annotations\": [], \"logprobs\": []}]}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 4, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 7, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 11}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000009}"
   }
  ]
 }

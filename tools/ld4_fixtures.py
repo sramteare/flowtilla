@@ -425,6 +425,18 @@ CASES = [
                 ["tool_args", '{"input": "the patch"}', {"id": "call_x"}],
                 ["content", "ok", None]],
          dict(STOP), names=PATCH_SHORT, differs=CUSTOM_IR5),
+    # A1 was a false alarm: Python's close() marks ANY open item completed when the
+    # next item opens (serve/api/responses.py:474-479, called with the default
+    # status at :545 and :554), and only finish closes incomplete (:604). A cut
+    # function call followed by text therefore closes completed on both sides.
+    case("cut_function_call_then_text",
+         "a function call cut mid-arguments and then answer text: Python's close() marks the open item "
+         "completed whatever its text (serve/api/responses.py:474-479, called with the default at :545 and "
+         ":554) and only finish closes incomplete (:604), so the Rust matches with no mark",
+         TEXT, [["tool_start", "", {"id": "call_c", "name": "get_weather"}],
+                ["tool_args", '{"city": "Par', {"id": "call_c"}],
+                ["content", "ok", None]],
+         dict(STOP), names=WEATHER),
 ]
 
 

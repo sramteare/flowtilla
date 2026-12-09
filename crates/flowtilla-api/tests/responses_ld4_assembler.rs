@@ -625,11 +625,14 @@ fn error_ends_completed() {
     assert_eq!(body["response"]["usage"]["total_tokens"].as_u64(), Some(4));
 }
 
-/// A whole tool call at the end closes completed, not incomplete:
-/// `FinishReason::ToolCalls` is the engine saying its parser closed the last
-/// call (`crates/flowtilla-engine/src/generate.rs`'s own doc for the variant),
-/// which is Python's `tool_call` event having closed the item already
-/// (`serve/api/responses.py:602-604`).
+/// A whole tool call at the end closes completed, not incomplete: its arguments
+/// are a JSON object, which is whole at any finish. The `Stop` half is the other
+/// side of the rule - an empty text is a call that gathered nothing, cut unless
+/// `ToolCalls` says the reply ended on a whole call, which is what Python does
+/// with it (`serve/api/responses.py:602-604`). `ToolCalls` alone is not proof the
+/// engine closed the call: the OpenAI-compatible child engine maps an upstream
+/// `finish_reason` straight through
+/// (`crates/flowtilla-engine/src/openai_child/stream.rs:267`).
 #[test]
 fn a_whole_call_at_the_end_is_completed() {
     let request: Map<String, Value> =
@@ -931,12 +934,14 @@ fn a_last_call_under_length_closes_by_the_proxy() {
     );
 }
 
-/// IR-5's proxy for a function call, and the engine's own word: whole when its
-/// joined argument text is a JSON object OR when the end says the reply ended on
-/// a whole tool call. The engine reports `ToolCalls` only after its dialect's
-/// parser closed the last call (`crates/flowtilla-engine/src/generate.rs`'s doc
-/// for the variant), which is Python's `tool_call` event having closed the item
-/// completed - so a call the engine closed is whole whatever its text parses to.
+/// IR-5's proxy for a function call: whole when its joined argument text parses
+/// as a JSON object, at any finish, and when its text is empty or whitespace-only
+/// only where the end says the reply ended on a whole tool call. `ToolCalls`
+/// alone is not the engine having closed the call - the OpenAI-compatible child
+/// engine maps an upstream `finish_reason` straight through
+/// (`crates/flowtilla-engine/src/openai_child/stream.rs:267`) - so a cut object
+/// stays cut under it, where Python closes it incomplete at the `tool_call` event
+/// that never came (`serve/api/responses.py:602-604`).
 #[test]
 fn a_function_call_closes_by_its_arguments() {
     assert_eq!(
@@ -953,6 +958,16 @@ fn a_function_call_closes_by_its_arguments() {
         closes_as("{\"a\": 1}", FinishReason::Length, CallKind::Function),
         "completed",
         "the cap does not turn a whole object into a cut call"
+    );
+    assert_eq!(
+        closes_as("1", FinishReason::Stop, CallKind::Function),
+        "incomplete",
+        "a JSON value that is not an object is cut without the engine's word"
+    );
+    assert_eq!(
+        closes_as("1", FinishReason::Length, CallKind::Function),
+        "incomplete",
+        "and under the cap: the object check is what makes it whole, not the parse"
     );
     assert_eq!(
         closes_as("{\"b\":", FinishReason::ToolCalls, CallKind::Function),
@@ -1030,6 +1045,35 @@ fn a_json_value_that_is_not_an_object_is_not_whole() {
             "{text:?}: the engine's word closes a zero-argument call"
         );
     }
+}
+
+/// A call whose arguments arrive in more than one piece: the proxy reads the
+/// JOINED text, so `{"a":` then `1}` is a whole object and closes completed under
+/// Stop - no `tool_call` event in between, and no piece whole on its own.
+#[test]
+fn a_call_whose_arguments_arrive_in_two_pieces_closes_completed() {
+    let mut asm = one_tool("get_weather", "get_weather", None, CallKind::Function);
+    let mut events = asm.start();
+    events.extend(asm.delta(&call(0, Some("call_m"), Some("get_weather"), "{\"a\":")));
+    events.extend(asm.delta(&call(0, Some("call_m"), Some("get_weather"), "1}")));
+    let end = asm.finish(FinishReason::Stop, Usage::default(), 0, 1_700_000_009);
+    let kinds: Vec<&str> = end.iter().map(|event| event.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            "response.function_call_arguments.done",
+            "response.output_item.done",
+            "response.completed",
+        ],
+        "the two pieces closed as one call"
+    );
+    let item: Value = serde_json::from_str(&end[1].data).expect("JSON");
+    assert_eq!(item["item"]["status"].as_str(), Some("completed"));
+    assert_eq!(
+        item["item"]["arguments"].as_str(),
+        Some("{\"a\":1}"),
+        "the joined text is what closed it"
+    );
 }
 
 /// A custom tool's input is free text, so IR-5's proxy says nothing about it:

@@ -47,8 +47,9 @@
 //!     reasoning item opens after it, or when the end is
 //!     `FinishReason::ToolCalls`, and cut otherwise.
 //!
-//! Parsing arguments are not proof the engine closed the call: the model can
-//! finish the JSON object and stop before the call's closing tag, so the engine
+//! Arguments that parse as a JSON object are not proof the engine closed the
+//! call either: the model can finish the object and stop before the call's
+//! closing tag, so the engine
 //! never sends its `tool_call` event. Python closes such a call `incomplete`
 //! (`serve/api/responses.py:602-604`; `failed` only marks the item and sends
 //! `response.failed`, `:634-642`), while the proxy reads the arguments and
@@ -437,9 +438,10 @@ impl Assembler {
             FinishReason::Stop | FinishReason::ToolCalls | FinishReason::Cancel | FinishReason::Error => false,
         };
         // IR-5, see the module doc: a call still open at the end is whole by the
-        // proxy - a function call whose arguments parse, a custom call only where
-        // the end says the reply ended on a whole tool call - and Python closed
-        // it completed at its `tool_call` event
+        // proxy - a function call whose arguments parse as a JSON object, or whose
+        // text is empty or whitespace-only where the end says the reply ended on a
+        // whole tool call, and a custom call only where the end says that - and
+        // Python closed it completed at its `tool_call` event
         // (`serve/api/responses.py:569-584,602-604`). Anything else open at the
         // end is incomplete: a cut call, or a message or reasoning under the cap.
         let whole = self.whole_open_call(reason == FinishReason::ToolCalls);
@@ -644,6 +646,13 @@ impl Assembler {
     }
 
     /// Close the open item because a different kind of item is opening after it.
+    ///
+    /// The status is `completed` whatever the item holds: Python's `close()` marks
+    /// **any** open item completed when the next item opens
+    /// (`serve/api/responses.py:474-479`, called with the default status at `:545`
+    /// and `:554`), and only `finish` closes `incomplete` (`:604`). A function call
+    /// cut mid-arguments and then followed by text is `cut_function_call_then_text`,
+    /// an unmarked golden both sides agree on.
     ///
     /// A call closes **whole** here, as the module doc's rule says: Python's
     /// `tool_call` event has already set a custom tool's input and sent its
