@@ -107,7 +107,9 @@ fn main() -> ExitCode {
         return ExitCode::from(REFUSED);
     }
     let Some(config_path) = cli.args.config.clone() else {
-        tracing::error!("only --config model entries with \"backend\": \"openai_child\" run in this build; the Basalt arm lands with LA4");
+        tracing::error!(
+            "only --config model entries with \"backend\": \"openai_child\" run in this build; the Basalt arm lands with LA4"
+        );
         return ExitCode::from(REFUSED);
     };
     // d. the runtime everything below runs in.
@@ -366,8 +368,9 @@ fn drain_gate(
 /// (`server.py:857-860 @ basalt 0db0a4faa`) - logs the Python's line (883),
 /// starts `handle.stop()` right away and opens the HTTP drain once the stop
 /// has begun - the Python awaits `router.stop()` before `httpd.shutdown()`
-/// (885, 877-890): the stop task is spawned first and gets one scheduler
-/// turn to have been polled before the gate opens. The router stop never
+/// (885, 877-890): the stop task is spawned first and a oneshot handshake
+/// below opens the gate only after the stop's first poll has returned. The
+/// router stop never
 /// waits for the drain, a held stream or a queued request included. A second
 /// TERM is ignored (859: `SIG_IGN`, "a later TERM must not cut the engine's
 /// QUIT short"); a second INT forces like the Python's close loop (888-894):
@@ -424,11 +427,35 @@ where
     // The stop is begun before the drain is opened, the order of the Python
     // (`serve/server.py:877-890 @ basalt 0db0a4faa`: `await router.stop()`
     // runs before `httpd.shutdown()`). `tokio::spawn` alone only queues the
-    // task - it is first polled when this task next yields - so the stop
-    // gets that one scheduler turn: its first poll happens while the gate
-    // is still closed.
-    let mut stop_task = tokio::spawn(stop);
-    tokio::task::yield_now().await;
+    // task and this task's own yield is no order for it: on the
+    // multi-threaded runtime `main` builds, a worker polls the stop whenever
+    // it gets to it, and the drain used to open before any worker had polled
+    // the stop. The oneshot is the real handshake: the wrapper polls the stop
+    // once and signals only AFTER that first poll has RETURNED, so the drain
+    // opens only once the first poll is over - not while it still runs on the
+    // worker. A broken oneshot means the task was cancelled before it ever
+    // polled - there is then no stop left to begin before the drain, and the
+    // drain opens.
+    let (stop_polled_tx, stop_polled_rx) = tokio::sync::oneshot::channel::<()>();
+    let mut stop_task = tokio::spawn(async move {
+        tokio::pin!(stop);
+        let mut first_poll = None;
+        std::future::poll_fn(|cx| {
+            if first_poll.is_none() {
+                first_poll = Some(stop.as_mut().poll(cx));
+            }
+            std::task::Poll::Ready(())
+        })
+        .await;
+        if let Some(std::task::Poll::Ready(outcome)) = first_poll {
+            let _ = stop_polled_tx.send(());
+            outcome
+        } else {
+            let _ = stop_polled_tx.send(());
+            stop.await
+        }
+    });
+    let _ = stop_polled_rx.await;
     drain_tx.send_replace(true);
     let mut stop_done = false;
     // The drain's bound. `tokio::time::sleep` fixes its deadline at
@@ -903,6 +930,80 @@ mod tests {
             ["router stop first poll: drain open=false", "drain opened"],
             "the drain gate opened before the router stop's first poll: the stop must begin first, as the Python awaits router.stop before httpd.shutdown"
         );
+        Ok(())
+    }
+
+    /// The order the current-thread runtime of `#[tokio::test]` cannot see:
+    /// `main` drives the stop through `block_on` on the MAIN THREAD of a
+    /// multi-threaded runtime (the builder in `main`), where `tokio::spawn`
+    /// only queues the stop task and this task's own yield is no order - a
+    /// worker may first poll the stop only after the drain has opened. This
+    /// test rebuilds that shape: `new_multi_thread` with two workers,
+    /// `block_on` from the test thread, the stop recording the drain gate at
+    /// its first poll, busy-waiting 2 ms on the worker and recording the gate
+    /// AGAIN before returning `Pending` on a real 50 ms sleep, and a served
+    /// future standing `pending` until the gate opens - so the 10 s
+    /// `DRAIN_GRACE` never runs.
+    /// Fifty drives: the reversal is a race, and one lucky drive proves
+    /// nothing.
+    #[test]
+    fn the_stop_is_first_polled_before_the_drain_opens_on_a_multi_thread_runtime() -> Result<(), String> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|err| format!("the multi-threaded runtime: {err}"))?;
+        for drive in 1..=50 {
+            let (drain_tx, drain_rx) = tokio::sync::watch::channel(false);
+            let gate_at_first_poll = Arc::new(AtomicBool::new(false));
+            let gate_after_busy_wait = Arc::new(AtomicBool::new(false));
+            let record_first = Arc::clone(&gate_at_first_poll);
+            let record_second = Arc::clone(&gate_after_busy_wait);
+            let read_first = Arc::clone(&gate_at_first_poll);
+            let read_second = Arc::clone(&gate_after_busy_wait);
+            let (code, open_at_first_poll, open_after_busy_wait) = runtime
+                .block_on(async move {
+                    let sigint = signal(SignalKind::interrupt()).map_err(|err| format!("SIGINT: {err}"))?;
+                    let sigterm = signal(SignalKind::terminate()).map_err(|err| format!("SIGTERM: {err}"))?;
+                    let stop_gate = drain_rx.clone();
+                    let stop = async move {
+                        record_first.store(*stop_gate.borrow(), Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(2));
+                        record_second.store(*stop_gate.borrow(), Ordering::SeqCst);
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        Ok(())
+                    };
+                    let mut served_gate = drain_rx;
+                    let served = async move {
+                        loop {
+                            if *served_gate.borrow_and_update() {
+                                return Ok(());
+                            }
+                            if served_gate.changed().await.is_err() {
+                                return Ok(());
+                            }
+                        }
+                    };
+                    let mut served = std::pin::pin!(served);
+                    let code =
+                        stop_after_first(stop, sigint, sigterm, drain_tx, First::Terminate, served.as_mut(), 0).await;
+                    Ok::<(u8, bool, bool), String>((
+                        code,
+                        read_first.load(Ordering::SeqCst),
+                        read_second.load(Ordering::SeqCst),
+                    ))
+                })
+                .map_err(|err| format!("drive {drive}: {err}"))?;
+            assert_eq!(code, 0, "drive {drive}: the stop leaves with the rc decided before it");
+            assert!(
+                !open_at_first_poll,
+                "drive {drive}: the drain gate stood open at the router stop's first poll: on a multi-threaded runtime `tokio::spawn` + `yield_now` does not hand the stop a poll before `send_replace` opens the drain"
+            );
+            assert!(
+                !open_after_busy_wait,
+                "drive {drive}: the drain gate stood open when the router stop's FIRST poll returned: the handshake signalled before that first poll had run its body to `Pending`, so the drain opened while the stop was still on its first poll"
+            );
+        }
         Ok(())
     }
 
