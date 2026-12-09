@@ -19,10 +19,27 @@ use rustix::process::Signal;
 /// wrappers (their review B5: ESRCH is an answer, not a failure), so this
 /// never blocks and never panics - a refusal for another reason (a permission
 /// problem) is a `tracing::warn!` naming the pid and the error.
+///
+/// Review M1: the pid arrives from the router's SPAWN-TIME snapshot, so the
+/// number can outlive its process and be recycled to a stranger - a stranger
+/// (and, through the group signal, its whole group) must never take the
+/// SIGKILL. Before signalling, the hook walks the pid's parent chain up to
+/// this process through `/proc` ([`is_descendant`]): a pid that is gone,
+/// recycled under another tree, or reparented away answers `false` and gets
+/// one `tracing::warn!` and no signal at all. Remaining limit: a descendant
+/// that daemonized (reparented to init or a subreaper) is no longer reached
+/// here - the engine's own stop ladder (`flowtilla_engine::process`, which
+/// knows the tree from the inside) covers those.
 pub struct KillTree;
 
 impl KillHook for KillTree {
     fn kill(&self, pid: u32) {
+        if !is_descendant(pid, std::process::id(), proc_parent) {
+            tracing::warn!(
+                "SIGKILL refused for {pid}: it is not a descendant of this process (a gone or recycled pid)"
+            );
+            return;
+        }
         if let Err(err) = flowtilla_engine::process::signal::to_group(pid, Signal::KILL) {
             tracing::warn!("SIGKILL to the process group of {pid} failed ({err})");
         }
@@ -30,6 +47,47 @@ impl KillHook for KillTree {
             tracing::warn!("SIGKILL to the process {pid} failed ({err})");
         }
     }
+}
+
+/// The longest parent chain [`is_descendant`] walks before the answer turns
+/// to `false`: a real chain is a hand-full deep, and the bound is what keeps
+/// a cycle in a hand-made `parent_of` from hanging the actor's loop.
+const MAX_ANCESTOR_WALK: u32 = 64;
+
+/// Is `pid` a live descendant of `own`, walking parent links through
+/// `parent_of` - the `/proc` reader [`proc_parent`] in production, a fake
+/// map in tests? `true` only when the chain reaches `own` itself. Everything
+/// else answers `false`: a missing entry (a gone or never-existing pid), a
+/// chain that runs out to init (`1`) or to `0`, and a chain that hits
+/// [`MAX_ANCESTOR_WALK`] without reaching `own`. `false` asks for no signal;
+/// the walk reads, it never signals, and it answers before any syscall.
+fn is_descendant(pid: u32, own: u32, parent_of: impl Fn(u32) -> Option<u32>) -> bool {
+    let Some(mut current) = parent_of(pid) else {
+        return false;
+    };
+    for _ in 0..MAX_ANCESTOR_WALK {
+        if current == own {
+            return true;
+        }
+        if current == 0 || current == 1 {
+            return false;
+        }
+        match parent_of(current) {
+            Some(parent) => current = parent,
+            None => return false,
+        }
+    }
+    false
+}
+
+/// The real parent link: the ppid (field 4) of `/proc/<pid>/stat`, read from
+/// after the LAST `)` because the comm field (field 2) is parenthesized and
+/// may hold spaces and parentheses of its own. A missing entry - a gone or
+/// never-existing pid - is `None`.
+fn proc_parent(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let after_comm = stat.rfind(')')? + 1;
+    stat[after_comm..].split_whitespace().nth(1)?.parse::<u32>().ok()
 }
 
 /// Where flowtilla keeps its OWN `ram-needs.json` ledger, read through the
@@ -276,13 +334,15 @@ mod tests {
         assert!(lines[0].contains("not read (corrupt)"), "{}", lines[0]);
     }
 
-    // `KillTree`: a `sleep 30` in a process group of its own dies by signal
-    // 9, and pid 0 is survived - `as_pid(0)` is `None`, so it signals
-    // nothing. Only pids this test still owns are ever signalled: a pid the
-    // test has reaped can be handed to any other process on the machine,
-    // and `KillTree` would SIGKILL that stranger and its group.
+    // `KillTree` on its OWN child: a `sleep 30` in a process group of its
+    // own - a direct descendant of this test process, so the review M1
+    // check passes and it dies by signal 9. Only pids this test spawned in
+    // this test are ever handed to `KillTree`: a pid the test has reaped can
+    // be handed to any other process on the machine, and `KillTree` must
+    // refuse that stranger. Pid 0 belongs to the pure `signal_target` test
+    // (flowtilla-engine), never to a hook call here.
     #[test]
-    fn kill_tree_sigkills_its_group_and_ignores_pid_zero() {
+    fn kill_tree_sigkills_the_group_of_our_own_child() {
         let mut sleeper = std::process::Command::new("sleep")
             .arg("30")
             .process_group(0)
@@ -291,6 +351,32 @@ mod tests {
         KillTree.kill(sleeper.id());
         let status = sleeper.wait().expect("the sleeper is waited for");
         assert_eq!(status.signal(), Some(9), "SIGKILL must end the sleeper");
-        KillTree.kill(0);
+    }
+
+    // Review M1, pure: `is_descendant` over fake parent maps - no pid, no
+    // /proc, no syscall of any kind. Our own chain answers true; a chain up
+    // to init (`1`), a pid with no parent entry at all (a gone pid, the
+    // missing `/proc` entry), and a cycle (the [`MAX_ANCESTOR_WALK`] bound)
+    // all answer false - and `false` is "warn, signal nothing".
+    #[test]
+    fn is_descendant_walks_fake_parent_maps_to_a_bounded_answer() {
+        let own = 100_u32;
+        let map = |pairs: &[(u32, u32)]| {
+            let owned: Vec<(u32, u32)> = pairs.to_vec();
+            move |pid: u32| owned.iter().find(|(child, _)| *child == pid).map(|(_, parent)| *parent)
+        };
+        assert!(is_descendant(9, own, map(&[(9, 8), (8, own)])), "9 -> 8 -> own is ours");
+        assert!(
+            !is_descendant(9, own, map(&[(9, 1)])),
+            "a chain that runs out to init is not ours"
+        );
+        assert!(
+            !is_descendant(9, own, map(&[])),
+            "a pid with no parent entry is not ours"
+        );
+        assert!(
+            !is_descendant(9, own, map(&[(9, 8), (8, 9)])),
+            "a cycle hits the walk bound and is not ours"
+        );
     }
 }
