@@ -1,0 +1,383 @@
+//! The `start` half of [`BasaltBackend`]: claim, fork, READY handshake,
+//! and the verdicts of both outcomes.
+//!
+//! Python: `ProcessEngine.__init__`'s body (`serve/engine/process.py`
+//! P298-491) - the spawn (P352-366), the READY loop (P371-431), and the
+//! post-READY set-up (P441-491) - cut into the fork ([`BasaltBackend::fork`]),
+//! the handshake (`ready::handshake`) and the set-up
+//! ([`BasaltBackend::after_ready`]).
+
+use std::path::PathBuf;
+use std::process::ChildStdout;
+use std::sync::atomic::Ordering;
+
+use tokio::sync::oneshot;
+
+use crate::backend::{Backend, Generation, LaunchSpec, Ready, SpawnReport, Spawned};
+use crate::outcome::{EngineError, EngineResult};
+use crate::process::spawn::{SpawnRequest, Stdin, Stdout};
+use crate::process::stop::StopBounds;
+
+use crate::basalt::argv::{self, BasaltLaunch};
+
+use super::conv::ConvFigures;
+use super::life::BasaltBackend;
+use super::lines::{self, split_lines};
+use super::owner::{self, Command, Owner};
+use super::owner_send::{self as send, StopOnDrop};
+use super::ready;
+use super::state::{whole_secs, Bounds, Launch, RunState};
+
+/// What [`BasaltBackend::fork`] hands back once the child exists: the
+/// owner thread's handle (armed guard), the pid tree for `on_spawn`, and
+/// the piped stdout the handshake reads.
+struct Forked {
+    /// The rendered argv + env of this launch.
+    fingerprint: String,
+    /// The model file the spec named.
+    model_path: PathBuf,
+    /// The engine's pid first, then its children.
+    pids: Vec<u32>,
+    /// The engine's piped stdout, unread.
+    stdout: ChildStdout,
+    /// Owes the child its stop until the hand-over disarms it.
+    guard: StopOnDrop,
+}
+
+/// The stable launch fingerprint: the rendered argv then the rendered env
+/// (the `openai_child` pattern; the cwd is always the router's here).
+fn fingerprint_of(argv: &[String], env: &[(String, String)]) -> String {
+    let env_text: Vec<String> = env.iter().map(|(name, value)| format!("{name}={value}")).collect();
+    format!("argv {}\nenv {}", argv.join(" "), env_text.join(" "))
+}
+
+impl BasaltBackend {
+    /// The body of [`Backend::start`]: the atomic claim (one start ever
+    /// reaches a fork, as `openai_child`'s (M2)), the argv of ONE replica
+    /// (pool cards are R5), the owner thread that forks, `on_spawn` as soon
+    /// as the pid exists, the READY handshake, and `STATS` after READY.
+    pub(super) async fn start_engine(
+        &self,
+        spec: &LaunchSpec,
+        generation: Generation,
+        on_spawn: SpawnReport,
+    ) -> EngineResult<Ready> {
+        // The claim is one `send_if_modified`: the replaced state goes to
+        // `prior` (what a failed start gives back), and a busy state answers
+        // by the state itself below.
+        let mut prior = None;
+        let claimed = self.run.send_if_modified(|s| match s {
+            RunState::Down | RunState::Exited { .. } => {
+                prior = Some(std::mem::replace(s, RunState::Starting { generation }));
+                true
+            }
+            RunState::Running { .. } | RunState::Starting { .. } => false,
+        });
+        let Some(prior) = prior.filter(|_| claimed) else {
+            return Err(EngineError::Start(match self.state() {
+                RunState::Running { .. } => "already running".to_string(),
+                RunState::Starting { .. } => "already starting".to_string(),
+                RunState::Down | RunState::Exited { .. } => "the previous start just gave up, retry".to_string(),
+            }));
+        };
+        let previous = self.last_generation.fetch_max(generation.0, Ordering::SeqCst);
+        if previous >= generation.0 {
+            self.run.send(prior).ok();
+            return Err(EngineError::Start(format!(
+                "generation {} was already used",
+                generation.0
+            )));
+        }
+        let launches = argv::launch(spec, &self.engine_bin, self.known.as_ref(), &self.opts);
+        let Some(only) = launches.into_iter().next() else {
+            self.run.send(prior).ok();
+            return Err(EngineError::Start(
+                "the launch rendered no engine (pool mode with no cards): one BasaltBackend starts one engine"
+                    .to_string(),
+            ));
+        };
+        // `argv::launch` answers one entry per pool card; the pool is R5's
+        // (each card gets its own backend), so this replica takes the first
+        // entry and the router names the cards that lead to it.
+        let bounds = self.bounds.unwrap_or_else(|| Bounds::production(&only.argv));
+        // A disk tier's conversation folder is made sure to exist right
+        // before the spawn (a deliberate divergence from modelfile.py:107,
+        // see `folders::ensure_conversation_dir`): no process is forked
+        // over a folder that cannot be used.
+        if let Err(why) = super::folders::ensure_conversation_dir(&only.argv) {
+            self.run.send(prior).ok();
+            return Err(EngineError::Start(why));
+        }
+        let forked = self
+            .fork(
+                only,
+                bounds.stop(),
+                generation,
+                PathBuf::from(spec.model_path.as_str()),
+                prior,
+            )
+            .await?;
+        // The child now exists but has not answered `READY`: the fork-to-READY
+        // window is a load. The owner thread published `Running` at the fork, so
+        // the state goes back to `Starting` here - `health_of` reads `Starting`
+        // as `Loading`, and `after_ready` puts `Running` (health `Ready`) back
+        // only once `READY` has been answered. Conditional so it can never undo a
+        // death: only the `Running` this start's fork published turns back to
+        // `Starting`; if the owner has already moved on (an `Exited` for a child
+        // that died in the reply gap) the state is left as it is - Python's
+        // `alive()` (P674-677) never reports a dead process alive.
+        self.run.send_if_modified(|s| {
+            if matches!(*s, RunState::Running { generation: g, .. } if g.0 == generation.0) {
+                *s = RunState::Starting { generation };
+                true
+            } else {
+                false
+            }
+        });
+        // A new engine process is awake and has no parked figure to restore:
+        // Python's `__init__` sets `asleep = False`, `parked = None` at every
+        // spawn (basalt @ 0db0a4faa, serve/engine/process.py P314-315, re-run by
+        // `restart`), so the previous process's sleep book never survives into
+        // this one's park.
+        self.suspend.reset_for_spawn();
+        // A new engine process starts its restore totals fresh (Python's
+        // `self.conversation_totals = None` at each spawn, P483); the
+        // figures of the previous process survive it (Python resets only
+        // the totals here). `send_modify` answers in place.
+        self.conv_figures.send_modify(ConvFigures::new_process);
+        self.launch
+            .send(Some(Launch {
+                fingerprint: forked.fingerprint,
+                model_path: forked.model_path,
+            }))
+            .ok();
+        // The pid tree `on_spawn` reports and the `Running` at READY names: the
+        // engine's pid first (the owner's tree order), then its children.
+        let pids = forked.pids.clone();
+        on_spawn(Spawned {
+            pids: forked.pids,
+            generation,
+        });
+        // The READY handshake (process.py:376-399): the control channel is
+        // the queue the handshake reads and R3 reads on from.
+        let mut guard = forked.guard;
+        let (control_tx, control_rx) = tokio::sync::mpsc::unbounded_channel();
+        match ready::handshake(forked.stdout, &control_tx, control_rx, bounds.ready_s, &self.video).await {
+            Ok(ok) if ok.max_context > 0 => {
+                // Python's `_ready_pump` logged every unparsed line as it read
+                // it, the good start included (P502-503): the handshake's
+                // collected lines go to the log before anything else, so they
+                // stand there when `start` returns.
+                owner::startfail::flush_unparsed(&self.log_path(), &ok.unparsed);
+                self.after_ready(ok, &mut guard, control_tx, pids, generation).await
+            }
+            Ok(no_context) => {
+                // The engine answered `READY` with no usable context: Python's
+                // `max_context <= 0` is a failed start (basalt @ 0db0a4faa,
+                // serve/engine/process.py P409) - the unparsed lines first,
+                // then end the child it just forked and refuse the start.
+                owner::startfail::flush_unparsed(&self.log_path(), &no_context.unparsed);
+                drop(no_context);
+                Err(self.zero_ready_failure(&mut guard, bounds).await)
+            }
+            Err(fail) => Err(self.start_failure(fail, &mut guard, bounds).await),
+        }
+    }
+
+    /// The fork half of [`BasaltBackend::start_engine`]: the
+    /// [`SpawnRequest`] (piped stdin, piped stdout, the EMPTY `cuda_order`
+    /// because argv's launch set the CUDA view), the owner thread, and the
+    /// bounded wait for its spawn reply. The returned guard is armed from
+    /// the moment the pid exists.
+    async fn fork(
+        &self,
+        only: BasaltLaunch,
+        stop_bounds: StopBounds,
+        generation: Generation,
+        model_path: PathBuf,
+        prior: RunState,
+    ) -> Result<Forked, EngineError> {
+        let fingerprint = fingerprint_of(&only.argv, &only.env);
+        let request = SpawnRequest {
+            argv: only.argv,
+            env: only.env,
+            // EMPTY on purpose: argv's launch already set
+            // `CUDA_VISIBLE_DEVICES` from the cards (the spawn trap of the
+            // LA4 design: naming cards here too would be refused).
+            cuda_order: Vec::new(),
+            log_dir: self.log_dir.clone(),
+            log_name: self.log_name.clone(),
+            // The engine reads its commands here (QUIT included) and speaks
+            // its protocol on the piped stdout (process.py:353).
+            stdin: Stdin::Piped,
+            stdout: Stdout::Piped,
+            cwd: None,
+        };
+        // Unbounded: `send` is a non-blocking hand-off, so only the ladder's
+        // answer and the spawn reply are waited for, and both bounded.
+        let (tx, rx) = std::sync::mpsc::channel::<Command>();
+        let (reply_tx, reply_rx) = oneshot::channel::<owner::SpawnReply>();
+        self.ctl.send(Some(tx.clone())).ok();
+        self.stop.send(Some(stop_bounds)).ok();
+        // A fresh process has no silent death yet (Python's `self.silent_note =
+        // None` on the restart, P328).
+        self.silent.send(None).ok();
+        let owner = Owner {
+            rx,
+            reply: reply_tx,
+            run: self.run.clone(),
+            request,
+            generation,
+            stop_bounds,
+            log_path: self.log_path(),
+            silent: self.silent.clone(),
+        };
+        if let Err(note) = owner::spawn_owner(format!("basalt-{}", self.log_name), owner) {
+            // No thread, no child: the state goes back to what the claim
+            // replaced (as `openai_child`'s refused start does).
+            self.ctl.send(None).ok();
+            self.run.send(prior).ok();
+            return Err(EngineError::Start(note));
+        }
+        // Arm the guard the moment the owner thread exists: forking the child is
+        // that thread's first act, so a start future dropped at the spawn-reply
+        // await below already owns a child it must end (basalt @ 0db0a4faa,
+        // serve/engine/process.py P347 - `self.proc = proc` owns it at once).
+        // A reply arm that finds no child disarms it; the success hand-back keeps
+        // it armed until `after_ready` takes the hand-over.
+        let mut guard = StopOnDrop { tx, armed: true };
+        let (_pid, pids, stdout) = match tokio::time::timeout(owner::SPAWN_REPLY, reply_rx).await {
+            Err(_) => {
+                // No answer inside the bound: no pid is known, so the state
+                // goes Down (no process is nameable). Stop is still sent -
+                // if the thread forked after all, it owns the child.
+                let (abandon, _gone) = oneshot::channel();
+                let _ = guard.tx.send(Command::Stop {
+                    reply: abandon,
+                    bare: false,
+                    silent: None,
+                });
+                guard.armed = false;
+                self.run.send(RunState::Down).ok();
+                return Err(EngineError::TimedOut {
+                    op: "start",
+                    after_s: whole_secs(owner::SPAWN_REPLY),
+                });
+            }
+            Ok(Err(_)) => {
+                // The owner thread is gone; it ended any child on its way out.
+                guard.armed = false;
+                self.run.send(RunState::Down).ok();
+                return Err(EngineError::Start(
+                    "the engine's owner thread died before it reported the spawn".to_string(),
+                ));
+            }
+            Ok(Ok(Err(note))) => {
+                // The thread published Down before answering: no process ever
+                // existed, so nothing is owed on the way out.
+                guard.armed = false;
+                return Err(EngineError::Start(note));
+            }
+            Ok(Ok(Ok(spawned))) => spawned,
+        };
+        // From here the child EXISTS and the thread owns it: the armed guard
+        // travels with it, so a start future dropped before the hand-over ends
+        // it through the owner thread.
+        Ok(Forked {
+            fingerprint,
+            model_path,
+            pids,
+            stdout,
+            guard,
+        })
+    }
+
+    /// Everything the Python does after READY and before serving
+    /// (process.py:441-491): the slot queues from `INFO batch_slots`, the
+    /// pump thread, `STATS`, and the `Running` publish - the state this
+    /// process holds now that READY came (Python's `self.ended = False`,
+    /// P440: the process is live from here) - and the
+    /// [`Lines`](super::lines::Lines) hand-off LAST, only once that state
+    /// says `Running`, so a poller of the inbox never takes the queues of a
+    /// process the wiring would refuse.
+    async fn after_ready(
+        &self,
+        ok: ready::ReadyOk,
+        guard: &mut StopOnDrop,
+        control_tx: tokio::sync::mpsc::UnboundedSender<lines::RoutedLine>,
+        pids: Vec<u32>,
+        generation: Generation,
+    ) -> EngineResult<Ready> {
+        // The engine reports the slots it actually runs (`INFO
+        // batch_slots=N`, possibly fewer than asked, process.py:448-452).
+        let batch = ok
+            .info
+            .get("batch_slots")
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(0);
+        let slots = u32::try_from(batch).unwrap_or(u32::MAX);
+        // (M7, fix run fb2) The queues are born under THIS start's generation - the number the
+        // claim stamped at the top of `start_engine` - so the wiring can tell a stale set down.
+        let (lines, sinks) = split_lines(
+            ok.control,
+            &control_tx,
+            batch,
+            ok.can_stop,
+            self.last_generation.load(Ordering::SeqCst),
+        );
+        // `self.pump = threading.Thread(target=self._pump); .start()`
+        // (process.py:479-480), now with the engine's real slot count.
+        let pump_ctl = guard.tx.clone();
+        let pump_name = format!("basalt-pump-{}", self.log_name);
+        if std::thread::Builder::new()
+            .name(pump_name)
+            .spawn(move || ready::pump(ok.pipe, sinks, batch, &pump_ctl))
+            .is_err()
+        {
+            // No pump: every queue of the [`Lines`](super::lines::Lines)
+            // handed out is closed (EOF reads cleanly) and the child goes
+            // with the guard.
+            return Err(EngineError::Start(
+                "the engine's reader thread could not start".to_string(),
+            ));
+        }
+        // "the console's figures from now on" (process.py:485-491): a write
+        // failure is passed over, exactly like the Python's `except OSError`.
+        send::request_write(&guard.tx, "STATS\n").await;
+        // The engine is up and READY was answered: only here does the lifecycle
+        // publish `Running` (health `Ready`), after the fork-to-READY `Starting`
+        // (health `Loading`) window. It goes out before the `Lines` hand-off and
+        // before the hand-over, so a start future dropped during the STATS write
+        // still owes, and ends, the child.
+        // Conditional so it can never resurrect a death: promote to `Running` only
+        // from the `Starting` this start left behind; an `Exited` the owner
+        // published meanwhile (the child died after READY) is kept (P674-677).
+        if let Some(&pid) = pids.first() {
+            self.run.send_if_modified(|s| {
+                if matches!(*s, RunState::Starting { generation: g, .. } if g.0 == generation.0) {
+                    *s = RunState::Running { pid, pids, generation };
+                    true
+                } else {
+                    false
+                }
+            });
+        }
+        // (NEW-2, fix run fe1) The queues go out only now, AFTER the `Running`
+        // publish: what P440's live mark means here. A wiring task polling the
+        // inbox can never take a process's `Lines` while the state still says
+        // `Starting`, where `spawn_session` would refuse them and drop them
+        // for good. When the publish did not happen (an `Exited` came first)
+        // the `Lines` still go out: `spawn_session` refuses them, which is
+        // correct.
+        let _ = self.lines_tx.send(lines);
+        // (M1) The hand-over is the last thing start does: a start future
+        // dropped DURING the STATS write still owes its stop, and gets it.
+        guard.armed = false;
+        Ok(Ready {
+            slots,
+            max_context: ok.max_context,
+            info: ok.info,
+            capabilities: Some(self.capabilities()),
+        })
+    }
+}
