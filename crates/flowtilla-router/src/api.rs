@@ -39,13 +39,16 @@ use std::sync::Arc;
 use flowtilla_config::placements::GpuMode;
 use flowtilla_hw::hardware::Hardware;
 
-pub use crate::actor::{Hooks, RegistryCtl, ReplicaBackend, ReplyWaiter, Router, RouterError, RouterHandle};
+pub use crate::actor::{
+    Hooks, KillHook, PersistHook, RegistryCtl, ReplicaBackend, ReplyWaiter, Router, RouterError, RouterHandle,
+};
 pub use crate::bounds::{QUEUE_BEAT_S, RAM_FLOOR_DEFAULT_MIB, REGISTER_WAIT_S, RETRY_AFTER_S};
 pub use crate::core::state::Config;
 pub use crate::core::types::{
-    Card, Cards, Generation, ModelId, ModelStatus, ModelValue, OpResult, Outcome, PlacementId, ReplicaId, Reply,
-    RequestRecord, ReserveAnswer, SleepResult, TurnId, Views,
+    Card, Cards, Generation, ModelId, ModelStatus, ModelValue, OpResult, Outcome, PlacementId, RamNeeds, ReplicaId,
+    Reply, RequestRecord, ReserveAnswer, SleepResult, TurnId, Views,
 };
+pub use crate::ram_store::serialize_ledger;
 pub use crate::registry::{Await, Checked, FailedModel, Registry, SlotEntry, StartupStatus, StartupView};
 
 /// Assemble a router's state from outside (closing task C1, item 2): the
@@ -154,6 +157,29 @@ impl Setup {
     /// load that ended with its measurement).
     pub fn measured_need(&mut self, replica: ReplicaId, mib: u64) {
         crate::ram::on_load_measured(&mut self.core, replica, Some(mib));
+    }
+
+    /// The start-up read of `ram-needs.json` (rule R4.4; Python's
+    /// `_read_ram_needs`, `serve/router.py:207-223` and `:342` @ basalt
+    /// 0db0a4faa): the text the server read at start-up fills the ledger
+    /// through the core's own door (`crate::ram::load_ledger`). A corrupt
+    /// text - an empty one included, as the Python's `json.load` on an
+    /// empty file raises - gives one warning line and leaves every model
+    /// unmeasured; a missing file is the caller's to skip (the Python's
+    /// `FileNotFoundError` branch says nothing). Must be called before
+    /// [`Setup::spawn`]. Returns the `line` of every `Effect::Log { line }`
+    /// among the effects (no other effect is expected; they are ignored).
+    pub fn load_ledger(&mut self, path: &str, text: &str) -> Vec<String> {
+        crate::ram::load_ledger(&mut self.core, path, text)
+            .into_iter()
+            .filter_map(|effect| {
+                if let crate::core::types::Effect::Log { line } = effect {
+                    Some(line)
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
 
     /// The start-up registry for the configured slots (rule 12c): one slot
