@@ -399,7 +399,7 @@ as soon as the tasks in its `depends` column are merged, so most lane tasks do n
 | IR-6 | an explicit thinking off in the engine request: `ReasoningSpec.thinking` (Python `thinking_on`), set by the OpenAI mappers | engine/generate.rs, api/openai/request.rs | LC1 | precedence and truthiness of the off switches, each with a plant  DONE (PR #42) |
 | gdesc | the chat route's grammar tools leave out `description` when none was sent, as the Python does | api/openai/request.rs (LC1), api/tests/openai_gdesc*.rs | LC1 | red first; the Anthropic and Responses routes unchanged  IN PROGRESS (lane B/C) |
 | IE-1 | engine-interface test literals use `..Default::default()` or one constructor (`GenRequest::new`, `ChatMessage::new`, `ToolSpec::new`), so a new field is no longer a cross-lane merge break; production literals stay explicit | engine/generate.rs (constructors), test files only | IR-6 | no field value changed (agent review); every corpus regenerates byte-identically  IN PROGRESS (lane A) |
-| IR-1/2/9 | `GenEvent::Done.stop_sequence`, `Usage.reasoning_tokens`, `GenRequest.stream_tools`, filled by the LE1 sink from the Shaper (`SinkEnd`) | engine/generate.rs, engine/session_task.rs, engine/shaping/sink/** | LE1, IE-1 | lane D's IR-1 and IR-2 marks come off; non-streamed chat with tools as in Python  PLANNED (lane A) |
+| IR-1/IR-2/IR-9 | `GenEvent::Done.stop_sequence`, `Usage.reasoning_tokens`, `GenRequest.stream_tools`, filled by the LE1 sink from the Shaper (`SinkEnd`) | engine/generate.rs, engine/session_task.rs, engine/shaping/sink/** | LE1, IE-1 | lane D's IR-1 and IR-2 marks come off; non-streamed chat with tools as in Python  PLANNED (lane A) |
 
 ### Phase-3 lane D task table (MVP APIs: Anthropic messages, Responses)
 
@@ -580,8 +580,8 @@ Both local Qwen models write tasks: `llamacpp/qwen4-35b-a3b` and `llamacpp/qwen3
 - After about 20 runs per model, an assessment of which model for which kind of task, re-checked as the project goes
   on. Mistakes go to the per-model mistake ledgers (kept outside the repo).
 - OPEN DEVIATION (2026-12-09): the paired set has never run, although it was written as a gate into phase 2 (§8a,
-  model choice), and phase 2 is nearly done. `docs/qwen-ab.csv` holds about 126 unpaired runs (65 Qwen4-35B-A3B, 59
-  Qwen3.8 Flash Next). Whether to run the paired set now or drop it as a gate is the user's decision; until then this
+  model choice), and phase 2 is nearly done. `docs/qwen-ab.csv` holds 124 unpaired single-model runs (65 Qwen4-35B-A3B, 59
+  Qwen3.8 Flash Next) plus 2 mixed. Whether to run the paired set now or drop it as a gate is the user's decision; until then this
   plan does not count it as met.
 
 ## 8a. Parallel operation
