@@ -22,7 +22,8 @@ let through:
                 and `thinking`: Python's `Service.thinking_on` (`serve/service.py` 1383-1389) applied
                 to the kwargs - `kwargs.get("enable_thinking", True) is not False`; the dialect's
                 `none_effort` exception is out of scope, the corpora assume a template without its
-                own none level
+                own none level; `minimal_off` (1391-1395: `minimal` is thinking off for a template
+                without that level) is template-dependent too, and out of scope
     choice      `tool_choice_of(req["tool_choice"])`: the kind and the name
     forced      `forced_call(req["tool_choice"], tools, None)`: the tools offered and the forced opening
     max_tokens  `_checked_max_tokens(req, "max_tokens")`
@@ -244,7 +245,9 @@ def translate(req, think_unasked: bool):
     `thinking` is Python's `Service.thinking_on` (basalt @ 0db0a4faa `serve/service.py` 1383-1389)
     applied to the kwargs `anthropic_to_messages` built: `kwargs.get("enable_thinking", True) is
     not False`. The `dialect.none_effort` exception at 1389 is out of scope: the corpora assume a
-    template without its own none level, so an off ask is off, full stop."""
+    template without its own none level, so an off ask is off, full stop; `minimal_off` (1391-1395:
+    `minimal` is thinking off for a template without that level) is template-dependent too, and out
+    of scope."""
     CURRENT.clear()
     try:
         messages, tools, kwargs = anthropic_to_messages(req, think_unasked)

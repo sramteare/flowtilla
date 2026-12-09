@@ -20,7 +20,9 @@ Writes crates/flowtilla-api/tests/data/responses/request/translate.json:
 `thinking` is Python's `Service.thinking_on` (basalt @ 0db0a4faa `serve/service.py` 1383-1389) applied to
 the kwargs `template_kwargs` built - `kwargs.get("enable_thinking", True) is not False` - and `null` when the
 step refused (no kwargs, no thinking to record; the route refuses such a request too). The dialect's
-`none_effort` exception at 1389 is out of scope: the corpora assume a template without its own none level.
+`none_effort` exception at 1389 is out of scope: the corpora assume a template without its own none level;
+`minimal_off` (1391-1395: `minimal` is thinking off for a template without that level) is
+template-dependent too, and out of scope.
 
 Every field is the Python's output recorded as produced: nothing is filtered, mapped or invented, and a difference the
 Rust cannot match is marked `rust_differs` rather than edited away. Most of those marks are a design choice - the
@@ -655,8 +657,10 @@ def run_case(name, req):
     # `thinking`: Python's `Service.thinking_on` (basalt @ 0db0a4faa `serve/service.py` 1383-1389)
     # applied to the kwargs `template_kwargs` built - `kwargs.get("enable_thinking", True) is not
     # False`. The `dialect.none_effort` exception at 1389 is out of scope: the corpora assume a
-    # template without its own none level. A request the step refused has no kwargs, so no thinking
-    # to record; the route refuses it too, before any reasoning is compared.
+    # template without its own none level; `minimal_off` (1391-1395: `minimal` is thinking off for a
+    # template without that level) is template-dependent too, and out of scope. A request the step
+    # refused has no kwargs, so no thinking to record; the route refuses it too, before any
+    # reasoning is compared.
     case["thinking"] = None if not ok else kwargs.get("enable_thinking", True) is not False
 
     ok, text_fmt = call(ra.text_format, req)

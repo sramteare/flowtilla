@@ -1692,6 +1692,7 @@ fn test_anthropic_thinks_only_when_asked() {
         let request = unasked_off(json!({"messages": messages, key: 30}));
         assert_eq!(request.reasoning.effort, None, "{key} asks for thinking");
         assert_eq!(request.reasoning.budget_tokens, Some(30), "{key}");
+        assert!(request.reasoning.thinking, "{key} asks for thinking");
     }
     // An unknown effort is the 400, in `effort_kwargs`' own words - and it is raised
     // inside `anthropic_to_messages`, ahead of every later check.
