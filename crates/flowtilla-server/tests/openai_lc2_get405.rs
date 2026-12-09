@@ -44,6 +44,61 @@ async fn put(server: &TestServer, path: &str) -> (u16, Value) {
     server.request(req).await
 }
 
+/// A two-model server (A and B). `service_for(None)` (`serve/router.py:737-741`)
+/// has no front to fall back to here, so an unnamed body is the model 404 rather
+/// than the shown model - the rig the other two-model tests use.
+async fn two_model() -> TestServer {
+    TestServer::start_with(&["A", "B"], vec![fake_backend("A"), fake_backend("B")], |_| {})
+        .await
+        .expect("two-model server")
+}
+
+/// LC2-1: a POST on a mounted GET-only route reaches `fallback`'s POST path
+/// through `app`'s `method_not_allowed_fallback`, and Python's `do_POST` does the
+/// same (`serve/handler.py` 619-626 gates, 795-812 model resolution, 843-850 the
+/// tail). `/v1/models` resolves to the shown model on this one-model server, is
+/// not a family and is under `/v1/`, so the tail answers the `unknown_url` 404.
+#[tokio::test]
+async fn a_post_on_a_mounted_get_only_v1_route_answers_unknown_url() {
+    let server = server().await;
+    let (status, body) = server.post("/v1/models", json!({})).await;
+    assert_eq!(status, 404, "POST /v1/models: {body}");
+    assert_eq!(
+        body,
+        json!({"error": {
+            "type": "invalid_request_error",
+            "param": Value::Null,
+            "code": "unknown_url",
+            "message": "Invalid URL (POST /v1/models)",
+        }}),
+        "the `/v1/` POST tail (`serve/handler.py` 843-850)"
+    );
+}
+
+/// The `/health` half: a mounted GET-only route outside `/v1/` reaches the same
+/// POST tail and answers the bare 404 (`serve/handler.py` 843-850).
+#[tokio::test]
+async fn a_post_on_a_mounted_get_only_health_route_answers_not_found() {
+    let server = server().await;
+    let (status, body) = server.post("/health", json!({})).await;
+    assert_eq!(status, 404, "POST /health: {body}");
+    assert_eq!(body, json!({"error": {"message": "not found"}}), "{body}");
+}
+
+/// Model resolution runs before the tail (`serve/handler.py` 795-812), so on a
+/// two-model server an unnamed `{}` `POST /v1/models` is `_unknown_model(None)`'s
+/// 404 "model is required" (`serve/handler.py` 1059-1070), before any unknown_url.
+#[tokio::test]
+async fn a_post_with_no_model_on_a_two_model_server_answers_model_is_required() {
+    let server = two_model().await;
+    let (status, body) = server.post("/v1/models", json!({})).await;
+    assert_eq!(status, 404, "POST /v1/models on a two-model server: {body}");
+    assert_eq!(
+        body["error"]["message"], "model is required",
+        "`_unknown_model` with no name (`serve/handler.py` 1059-1070): {body}"
+    );
+}
+
 /// A GET on each mounted `POST_ONLY_PATHS` route is the 405 with `Allow: POST`
 /// and the Python's `{path} answers a POST, not a GET` body - the same answer
 /// `fallback` gives the unmounted ones (`serve/handler.py` 610-618), now reached

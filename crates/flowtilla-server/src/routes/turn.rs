@@ -1438,10 +1438,12 @@ mod tests {
     /// `_unknown_model` puts in its 404 text (`serve/handler.py:1066`). The
     /// expected strings are real Python 3 (`str(json.loads(raw))`); the `json!`
     /// literals are the values `json.loads` of those raw texts yields. The last
-    /// case pins Python's insertion order (real Python keeps it: `b` before `a`).
+    /// case pins Python's insertion order all the way down through nested objects
+    /// and arrays (real Python keeps it: `z` before `y`, `b` before `a`, `d`
+    /// before `c`), parsed with `from_str` so it reads like a request body.
     #[test]
     fn py_str_is_pythons_str_of_a_json_value() {
-        let cases: [(Value, &str); 7] = [
+        let cases: [(Value, &str); 8] = [
             (serde_json::json!(5), "5"),
             (serde_json::json!(true), "True"),
             (serde_json::json!(1.5), "1.5"),
@@ -1452,6 +1454,14 @@ mod tests {
                 "{'a': 1, 'b': [True, None]}",
             ),
             (serde_json::json!({"b": 1, "a": 2}), "{'b': 1, 'a': 2}"),
+            // Nested objects and arrays, parsed with `from_str` so the case reads
+            // like a request body: Python's `str()` keeps insertion order all the
+            // way down (`z` before `y`, `b` before `a`, `d` before `c`).
+            (
+                serde_json::from_str(r#"{"z":{"b":1,"a":[{"d":1,"c":2}]},"y":0}"#)
+                    .expect("a nested request body parses"),
+                "{'z': {'b': 1, 'a': [{'d': 1, 'c': 2}]}, 'y': 0}",
+            ),
         ];
         for (value, want) in cases {
             assert_eq!(py_str(&value), want, "str() of {value}");
