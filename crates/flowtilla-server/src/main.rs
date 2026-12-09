@@ -262,8 +262,8 @@ async fn run(cli: &Cli, config_path: &Path) -> u8 {
     }
     // The first signal opens this gate beside the router stop - the Python's
     // `router.stop` runs before `httpd.shutdown` (`serve/server.py:885
-    // @ basalt 0db0a4faa`): the HTTP drain begins with the stop, it never
-    // has to finish before it.
+    // @ basalt 0db0a4faa`): the stop begins first and the HTTP drain begins
+    // with it, it never has to finish before the stop.
     let (drain_tx, served) = drain_gate(listener, app);
     tokio::pin!(served);
     // k. the eager first load unless the first model's settings say `--lazy`
@@ -333,9 +333,10 @@ enum First {
 }
 
 /// The served future with its drain gate: axum's graceful shutdown waits on
-/// the watch's `true`, which the first signal sends - the Python arms
-/// `httpd.shutdown` beside `router.stop` (`serve/server.py:885
-/// @ basalt 0db0a4faa`), and the gate is that beside.
+/// the watch's `true`, which the first signal sends once the router stop has
+/// begun - the Python arms `httpd.shutdown` beside `router.stop`, the stop
+/// first (`serve/server.py:877-890 @ basalt 0db0a4faa`), and the gate is
+/// that beside.
 fn drain_gate(
     listener: tokio::net::TcpListener,
     app: axum::Router,
@@ -363,17 +364,21 @@ fn drain_gate(
 /// Step l: the stop (`serve/server.py:847-909 @ basalt 0db0a4faa`). The first
 /// signal - of either kind, the TERM takes Ctrl+C's path
 /// (`server.py:857-860 @ basalt 0db0a4faa`) - logs the Python's line (883),
-/// runs `handle.stop()` right away and opens the HTTP drain in parallel:
-/// the router stop never waits for the drain, a held stream or a queued
-/// request included. A second TERM is ignored (859: `SIG_IGN`, "a later TERM
-/// must not cut the engine's QUIT short"); a second INT forces like the
-/// Python's close loop (888-894): the engine processes end and the stop
-/// returns - the exit code is the Python's rc decided before the stop (0 for
-/// a signal, 1 for a failed eager first load), never the signal's 130.
+/// starts `handle.stop()` right away and opens the HTTP drain once the stop
+/// has begun - the Python awaits `router.stop()` before `httpd.shutdown()`
+/// (885, 877-890): the stop task is spawned first and gets one scheduler
+/// turn to have been polled before the gate opens. The router stop never
+/// waits for the drain, a held stream or a queued request included. A second
+/// TERM is ignored (859: `SIG_IGN`, "a later TERM must not cut the engine's
+/// QUIT short"); a second INT forces like the Python's close loop (888-894):
+/// the engine processes end and the stop returns - the exit code is the
+/// Python's rc decided before the stop (0 for a signal, 1 for a failed eager
+/// first load), never the signal's 130.
 /// Once the router stop has ended, the drain may hold for `DRAIN_GRACE` at
 /// most, the figure of the Python's exit timer (905-909). The `stop` is the
-/// router stop's future (`RouterHandle::stop`), handed in so the stop's end
-/// can re-arm the drain bound (see `Sleep::reset` below). The `rc` is the
+/// router stop's future (`RouterHandle::stop`), spawned so its beginning
+/// precedes the drain and its end can re-arm the drain bound (see
+/// `Sleep::reset` below). The `rc` is the
 /// exit code decided BEFORE the stop - 0 for a signal, 1 for a failed eager
 /// first load (`serve/server.py:868-901 @ basalt 0db0a4faa`: `rc` is set
 /// first and every stop path returns it, the second Ctrl+C included); every
@@ -389,7 +394,7 @@ async fn stop_after_first<S, F>(
 ) -> u8
 where
     S: Future<Output = Result<(), std::io::Error>>,
-    F: Future<Output = Result<(), RouterError>>,
+    F: Future<Output = Result<(), RouterError>> + Send + 'static,
 {
     let mut drain_done = matches!(first, First::Ended(_));
     let mut stop_begun = false;
@@ -416,7 +421,14 @@ where
         First::Ended(Err(err)) => tracing::error!("the HTTP server ended ({err})"),
         First::Ended(Ok(())) => {}
     }
-    tokio::pin!(stop);
+    // The stop is begun before the drain is opened, the order of the Python
+    // (`serve/server.py:877-890 @ basalt 0db0a4faa`: `await router.stop()`
+    // runs before `httpd.shutdown()`). `tokio::spawn` alone only queues the
+    // task - it is first polled when this task next yields - so the stop
+    // gets that one scheduler turn: its first poll happens while the gate
+    // is still closed.
+    let mut stop_task = tokio::spawn(stop);
+    tokio::task::yield_now().await;
     drain_tx.send_replace(true);
     let mut stop_done = false;
     // The drain's bound. `tokio::time::sleep` fixes its deadline at
@@ -466,14 +478,16 @@ where
                     stop_begun = true;
                 }
             }
-            stopped = stop.as_mut(), if !stop_done => {
+            stopped = &mut stop_task, if !stop_done => {
                 stop_done = true;
                 // The drain's bound starts here: the `Sleep`'s deadline was
                 // fixed when it was created, so it is re-armed to run the
                 // full `DRAIN_GRACE` from the moment the router stop ends.
                 drain_timer.as_mut().reset(drain_deadline(tokio::time::Instant::now()));
-                if let Err(err) = stopped {
-                    tracing::warn!("the router did not stop cleanly ({err})");
+                match stopped {
+                    Ok(Ok(())) => {}
+                    Ok(Err(err)) => tracing::warn!("the router did not stop cleanly ({err})"),
+                    Err(err) => tracing::warn!("the router stop task ended ({err})"),
                 }
             }
             ended = served.as_mut(), if !drain_done => {
@@ -825,6 +839,92 @@ mod tests {
         assert_eq!(
             elapsed, drain_ends_at,
             "the stop waited for the drain to its own end, the bound armed from the stop's end"
+        );
+        Ok(())
+    }
+
+    /// The stop begins before the drain opens: the Python awaits
+    /// `router.stop()` before `httpd.shutdown()` (`serve/server.py:877-890
+    /// @ basalt 0db0a4faa`), so the router stop's first poll must find the
+    /// drain gate still closed. The shared log - an unbounded channel, the
+    /// lock-free shape the workspace ban on shared-memory locks leaves
+    /// (`clippy.toml`: "use channels") - records the stop's first poll
+    /// together with the gate as the stop sees it at that moment, and a
+    /// watcher task records the flip of the gate; stop-first is the stop's
+    /// entry standing first with a closed gate in it. The served future
+    /// stands `pending` - a connection the client holds - so the stop leaves
+    /// through the drain's bound, long after both entries were sent.
+    #[tokio::test(start_paused = true)]
+    async fn the_router_stop_begins_before_the_drain_opens() -> Result<(), String> {
+        let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let (drain_tx, drain_rx) = tokio::sync::watch::channel(false);
+        let flip_tx = event_tx.clone();
+        let mut flip_gate = drain_rx.clone();
+        tokio::spawn(async move {
+            if flip_gate.changed().await.is_ok() {
+                let _ = flip_tx.send("drain opened".to_owned());
+            }
+        });
+        let stop_gate = drain_rx;
+        let stop = async move {
+            let _ = event_tx.send(format!("router stop first poll: drain open={}", *stop_gate.borrow()));
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            Ok(())
+        };
+        let sigint = signal(SignalKind::interrupt()).map_err(|err| format!("SIGINT: {err}"))?;
+        let sigterm = signal(SignalKind::terminate()).map_err(|err| format!("SIGTERM: {err}"))?;
+        let mut served = std::pin::pin!(std::future::pending::<Result<(), std::io::Error>>());
+        let code = stop_after_first(stop, sigint, sigterm, drain_tx, First::Terminate, served.as_mut(), 0).await;
+        assert_eq!(code, 0, "the stop leaves with the rc decided before it");
+        event_rx.close();
+        let mut events: Vec<String> = Vec::new();
+        while let Ok(event) = event_rx.try_recv() {
+            events.push(event);
+        }
+        assert_eq!(
+            events,
+            ["router stop first poll: drain open=false", "drain opened"],
+            "the drain gate opened before the router stop's first poll: the stop must begin first, as the Python awaits router.stop before httpd.shutdown"
+        );
+        Ok(())
+    }
+
+    /// The drain's bound is a bound: a served future that stands `pending`
+    /// to the end - a connection the client will not give up - must not keep
+    /// the stop alive. The router stop ends at the 1st virtual second, and
+    /// the stop must return at `stop_ends_at + DRAIN_GRACE` through the
+    /// bound's overrun, never with the connection that never ends. The outer
+    /// timeout bounds the test, not the stop: with the bound's arm removed
+    /// from `stop_after_first` every timer of the stop is disarmed, the
+    /// paused clock jumps to the timeout, and the test fails instead of
+    /// hanging.
+    #[tokio::test(start_paused = true)]
+    async fn a_held_connection_leaves_the_stop_to_the_drain_bound() -> Result<(), String> {
+        let stop_ends_at = Duration::from_secs(1);
+        let (drain_tx, _drain_gate) = tokio::sync::watch::channel(false);
+        let sigint = signal(SignalKind::interrupt()).map_err(|err| format!("SIGINT: {err}"))?;
+        let sigterm = signal(SignalKind::terminate()).map_err(|err| format!("SIGTERM: {err}"))?;
+        let stop = async move {
+            tokio::time::sleep(stop_ends_at).await;
+            Ok(())
+        };
+        let mut served = std::pin::pin!(std::future::pending::<Result<(), std::io::Error>>());
+        let began = tokio::time::Instant::now();
+        let code = tokio::time::timeout(
+            DRAIN_GRACE * 4,
+            stop_after_first(stop, sigint, sigterm, drain_tx, First::Terminate, served.as_mut(), 0),
+        )
+        .await
+        .map_err(|_| {
+            "stop_after_first never returned: the drain's bound is gone, so the held connection holds the stop forever"
+                .to_owned()
+        })?;
+        let elapsed = tokio::time::Instant::now() - began;
+        assert_eq!(code, 0, "the bound leaves with the rc decided before the stop");
+        assert_eq!(
+            elapsed,
+            stop_ends_at + DRAIN_GRACE,
+            "the stop did not leave at the drain's bound measured from the stop's end"
         );
         Ok(())
     }
