@@ -388,6 +388,11 @@ owner = "C2"
 why = "C2: #![forbid(unsafe_code)] and the gated lint suppressions, one per crate root (plan §6 C2); note this beats C1's router glob for crates/flowtilla-router/src/lib.rs (fewer wildcard characters)"
 
 [[own]]
+glob = "tools/smoke/**"
+owner = "LS1"
+why = "real-GPU smoke scripts, run only by the GPU session through gpujob.sh (integrator 2026-12-09)"
+
+[[own]]
 glob = "tools/lint-allows.toml"
 owner = "integrator"
 why = "C2's list of allowed lint suppressions (C2 done): shared by every task that adds an allow, so entries land through the integrator; more specific than tools/*.toml"
