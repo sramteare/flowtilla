@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use crate::backend::Ready;
 use crate::basalt::session::{Core, EngineFacts, Now, SlotBoard};
@@ -25,6 +25,7 @@ use super::session_map::facts_of;
 use super::session_run_mark::Mark;
 use super::session_run_side;
 use super::session_task::{PendingCtl, SessionHandle, SessionJob, SessionRequest, SilenceBounds, SinkMaker, TokenSink};
+use super::sleep_book::SuspendState;
 
 /// How often one event may settle the world before the task goes back to its queue: every round
 /// only runs while the board or the control lines still moved, and each core's own wake
@@ -34,14 +35,19 @@ pub(super) const SETTLE_ROUNDS: usize = 64;
 /// The session task of one READY engine process.
 pub struct SessionTask;
 
-/// The two handles of the backend the task borrows: the stdin door and the
-/// [`ConvFigures`](super::conv::ConvFigures) cell of the side drain (R5a),
-/// grouped because [`SessionTask::spawn`] takes seven parameters.
+/// The three handles of the backend the task borrows: the stdin door, the
+/// [`ConvFigures`](super::conv::ConvFigures) cell of the side drain (R5a) and the sleep book's
+/// state, grouped because [`SessionTask::spawn`] takes seven parameters.
 pub(crate) struct BackendLinks {
     /// The command channel to the owner thread of the live process.
     pub(crate) door: Sender<owner::Command>,
     /// The backend's shared CONV figures.
     pub(crate) figures: ConvFiguresCell,
+    /// The state of the sleep family, read at the moment a core would start: a request the task
+    /// takes while this is not [`SuspendState::Awake`] never opens one (the fix run fe3 DS
+    /// re-check b NEW-1; Python's FIFO and `sleep_lock` hold requests back across the whole
+    /// sleep, `basalt @ 0db0a4faa, serve/engine/process.py` P788-805, P793).
+    pub(crate) suspend: watch::Receiver<SuspendState>,
 }
 
 impl SessionTask {
@@ -68,7 +74,7 @@ impl SessionTask {
         sinks: SinkMaker,
         bounds: SilenceBounds,
     ) -> SessionHandle {
-        let BackendLinks { door, figures } = handles;
+        let BackendLinks { door, figures, suspend } = handles;
         let Lines {
             control,
             slots,
@@ -98,7 +104,7 @@ impl SessionTask {
         }
         tokio::spawn(session_run_side::side(info, conv, trace, fatal, figures));
         let (requests_tx, requests) = mpsc::unbounded_channel();
-        tokio::spawn(Task::new(door, ready, can_stop, sinks, slot_ends, bounds).run(events, requests));
+        tokio::spawn(Task::new(door, ready, can_stop, sinks, slot_ends, bounds, suspend).run(events, requests));
         SessionHandle::new(requests_tx, replica, generation)
     }
 }
@@ -208,6 +214,10 @@ pub(super) struct Task {
     pub(super) origin: Instant,
     pub(super) marker: Mark,
     pub(super) ctl_closed: bool,
+    /// The sleep book's state, the one `claim_sleep` sets: a request taken while this is not
+    /// [`SuspendState::Awake`] ends `Asleep` instead of opening a core (the fix run fe3 DS
+    /// re-check b NEW-1, `session_run_ctl`, P788-805 and P793).
+    pub(super) suspend: watch::Receiver<SuspendState>,
 }
 
 impl Task {
@@ -218,6 +228,7 @@ impl Task {
         sinks: SinkMaker,
         ends: Arc<AtomicU64>,
         bounds: SilenceBounds,
+        suspend: watch::Receiver<SuspendState>,
     ) -> Self {
         let batch = usize::try_from(ready.slots).unwrap_or(0);
         let board = SlotBoard::new(batch);
@@ -240,6 +251,7 @@ impl Task {
             origin: Instant::now(),
             marker,
             ctl_closed: false,
+            suspend,
         }
     }
 
