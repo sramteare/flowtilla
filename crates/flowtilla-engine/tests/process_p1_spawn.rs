@@ -263,8 +263,26 @@ fn an_empty_argv_fails_the_start() {
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
 }
 
-/// True when the process `pid` is gone: /proc has no entry for it.
+/// True when the process `pid` is gone: /proc has no entry for it, or its
+/// entry says `Z`. A zombie is gone in every way a test cares about: it has
+/// exited, so it holds no VRAM and runs no code, and its number only waits for
+/// a reaper - and waiting for that reaper is a race with whoever inherits the
+/// process (a worker the leader's exit `KILL`ed was seen gone from the process
+/// table within one 20 ms poll of it). A read failure that is not "no such
+/// process" is transient and proves nothing (review F2's rule).
 fn gone(pid: u32) -> bool {
+    match fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+        Err(_) => false,
+        Ok(stat) => state_of_stat(&stat) == Some('Z'),
+    }
+}
+
+/// True when /proc holds no entry for `pid` at all: gone AND reaped. This is
+/// the reading the snapshot's prune is judged against (review F3-1), because a
+/// zombie is NOT gone for good - a refresh must keep it (review E1, E3) - so a
+/// caller that waits for the reap must not accept one.
+fn reaped(pid: u32) -> bool {
     !Path::new(&format!("/proc/{pid}")).exists()
 }
 
@@ -407,9 +425,22 @@ fn a_dropped_handle_ends_the_child_it_owns() {
     assert_eq!(tree, vec![pid], "the child left no descendants: {tree:?}");
 }
 
-/// Review R4, the VRAM leak: a handle whose leader is already reaped is not
-/// done with. `fork_crash.sh` leaves a worker running behind its leader, and
-/// once the leader is reaped the worker reparents - the tree cannot be read
+/// Review R4, the VRAM leak, in the shape only `Drop` can close: a handle whose
+/// leader is already reaped is not done with.
+///
+/// The worker here leaves the leader's process group with `setsid`
+/// (`fork_crash_setsid.sh`) - and that is why the script is not `fork_crash.sh`:
+/// an in-group worker is ended at the leader's exit by the group `KILL` `reap`
+/// sends before the reap (decision A, review E2-SNAP), so there such a worker
+/// never reaches `Drop` at all - that case is
+/// `a_leader_killed_from_outside_takes_its_unrecorded_worker_with_it` above
+/// (and was this test's old shape, which then asserted the `KILL`ed worker was
+/// still in /proc: a race with whoever inherits and reaps it). What outlives
+/// the leader here is the worker OUTSIDE the group, which the exit `KILL` cannot
+/// reach by design (review F1) - the member rung of `Drop` is the only thing
+/// that ends it.
+///
+/// Once the leader is reaped the worker reparents - the tree cannot be read
 /// again - so the snapshot is the only record of it. `Drop` used to answer
 /// nothing once the leader was reaped, and the worker kept the card while the
 /// router believed the replica was gone.
@@ -420,7 +451,7 @@ fn a_dropped_handle_ends_the_workers_of_a_reaped_leader() {
     let ready = dir.join("worker.ready");
     let req = SpawnRequest::new(
         vec![
-            script("fork_crash.sh").to_string_lossy().into_owned(),
+            script("fork_crash_setsid.sh").to_string_lossy().into_owned(),
             pid_file.to_string_lossy().into_owned(),
             ready.to_string_lossy().into_owned(),
             "3".to_string(),
@@ -436,9 +467,32 @@ fn a_dropped_handle_ends_the_workers_of_a_reaped_leader() {
         "the worker is up"
     );
     let worker = read_pid(&pid_file);
+    // The worker is outside the leader's group, so no group signal of the
+    // leader's exit - nor the handle's Drop on a failing assert below - reaches
+    // it: this test's children need a guard of their own.
+    let _worker_guard = KillGuard::new(worker);
 
-    // The snapshot is taken while the leader is still the worker's parent:
-    // once the leader is reaped the worker reparents and the tree is gone.
+    // The snapshot `Drop` will signal, taken while the leader is still the
+    // worker's parent: once the leader is reaped the worker reparents and the
+    // tree is gone.
+    child.refresh_tree();
+    assert!(
+        child.members().iter().any(|m| m.pid == worker && m.pgid != pid),
+        "the setsid worker is in the snapshot, recorded with the group it left \
+         the leader's: {:?}",
+        child.members()
+    );
+    // The pid the script wrote is the sleeper's own: `setsid` without `-f` did
+    // not fork (a fork would have written the number still in the leader's
+    // group, and the exit `KILL` would reach a stranger's group instead).
+    assert_eq!(
+        process_group(worker),
+        Some(worker),
+        "the worker is its own process group leader"
+    );
+
+    // The leader holds its 3 s: the exit below is the script's own `sleep`
+    // ending, not a signal from the test.
     assert!(
         child.reap().expect("the poll is bounded").is_none(),
         "the leader is still holding"
@@ -452,7 +506,8 @@ fn a_dropped_handle_ends_the_workers_of_a_reaped_leader() {
     );
     assert!(
         !gone(worker),
-        "the worker outlives its leader: that is the leak this test is about"
+        "the worker outlives its leader: the exit KILL is a group kill and this \
+         worker left the group - that is the leak this test is about"
     );
 
     // The handle goes away with no stop ladder and no caller left to end it.
@@ -827,6 +882,13 @@ fn alive_as(pid: u32, recorded: (u64, u32)) -> bool {
 /// test has to say so before it can claim the keep is the reason.
 fn state_of(pid: u32) -> Option<char> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    state_of_stat(&stat)
+}
+
+/// The state letter of a `/proc/<pid>/stat` line already read: the field after
+/// the last `)` (the comm may hold spaces and parentheses, so the last `)`
+/// anchors).
+fn state_of_stat(stat: &str) -> Option<char> {
     let close = stat.rfind(')')?;
     stat[close + 1..]
         .split_whitespace()
@@ -1447,9 +1509,11 @@ fn a_reaped_member_leaves_the_snapshot_on_the_next_refresh() {
 
     // It exits on its own and the leader's `wait` reaps it: /proc has no entry
     // for it any more, and a reaped number does not come back with the same
-    // start time.
+    // start time. `reaped`, not `gone`: a zombie - exited but not yet waited
+    // for - is exactly what the refresh below must KEEP (review F3-1), so this
+    // wait has to see the entry, not merely the exit.
     assert!(
-        wait_until(|| gone(member), Duration::from_secs(10)),
+        wait_until(|| reaped(member), Duration::from_secs(10)),
         "the member exits and its leader reaps it (pid {member})"
     );
 
