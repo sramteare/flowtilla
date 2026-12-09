@@ -66,7 +66,7 @@ fn options(dir: &Path) -> BasaltOptions {
 }
 
 fn sinks() -> SinkMaker {
-    Arc::new(|| Box::new(ByteSink::new()))
+    Arc::new(|_| Box::new(ByteSink::new()))
 }
 
 /// Short first-token/stall bounds: with F1 unfixed the queued request is started

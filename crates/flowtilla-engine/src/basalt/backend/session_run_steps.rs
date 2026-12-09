@@ -112,7 +112,7 @@ impl Task {
         if let Some(empty) = self.cores.get_mut(id) {
             *empty = Some(Live {
                 core,
-                sink: (self.sinks)(),
+                sink: (self.sinks)(&request),
                 producer,
                 stop_delivered: 0,
                 bound: Bound::First { at: first },
