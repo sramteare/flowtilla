@@ -228,16 +228,19 @@ fn is_cmpl_id(text: &str) -> bool {
         .is_some_and(|hex| hex.len() == 24 && hex.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()))
 }
 
-/// `conformance/normalize.json` over these bodies: `created` is the second the
-/// answer was made and blanks to `<masked>`, and an answer id is the turn's
-/// number, so it becomes `<id:1>` - its shape asserted on the way, which is
-/// what pins the `cmpl-` prefix.
+/// `conformance/normalize.json` over these bodies, masked the typed way
+/// `flowtilla-conformance`'s `normalize.rs` masks (LC4 @ 0497b03: the marker names
+/// the JSON type it blanked, `<masked:{kind}>`): `created` is the second the answer
+/// was made, so a JSON number blanking to `<masked:number>`, and an answer id is
+/// the turn's number, so it becomes `<id:1>` - its shape asserted on the way, which
+/// is what pins the `cmpl-` prefix.
 fn normalize(value: &mut Value) {
     match value {
         Value::Object(map) => {
             for (key, held) in map {
                 if key == "created" {
-                    *held = json!("<masked>");
+                    assert!(held.is_number(), "created {held} is not a JSON number");
+                    *held = json!("<masked:number>");
                 } else if key == "id" {
                     let id = held.as_str().unwrap_or_default();
                     assert!(is_cmpl_id(id), "{id} is not `cmpl-` and 24 hex digits");
