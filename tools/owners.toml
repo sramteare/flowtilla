@@ -713,8 +713,8 @@ why = "LC2: completions, tokenize/apply-template, props/status/metrics, the 501 
 
 [[own]]
 glob = "crates/flowtilla-server/src/routes/turn.rs"
-owner = "LC2"
-why = "LC2: completions, tokenize/apply-template, props/status/metrics, the 501 list and the shared turn machinery"
+owner = "LD0"
+why = "LD0: the shared turn machinery and its per-answer writer (from LC2: completions, tokenize/apply-template, props/status/metrics and the 501 list landed there)"
 
 [[own]]
 glob = "crates/flowtilla-server/src/model_text.rs"
