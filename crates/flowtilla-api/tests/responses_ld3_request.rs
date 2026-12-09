@@ -1308,7 +1308,7 @@ const REFUSAL_VIDEO: &str = "video content parts are not supported yet";
 
 /// The comparisons a mark allows to differ, and nothing else: a difference outside
 /// them is a bug the mark must not hide.
-fn covered(mark: &str, diff: &Diff) -> bool {
+fn covered(mark: &str, case: &Value, diff: &Diff) -> bool {
     match mark {
         // The Python puts the thinking of a turn on the message; the engine has no
         // field for it.
@@ -1316,12 +1316,35 @@ fn covered(mark: &str, diff: &Diff) -> bool {
         // The Python says thinking is off for this request; the engine's effort
         // cannot say off.
         DIFFERS_IR6 => diff.field == "kwargs",
-        // Both of these are the Rust refusing a request the Python answers: the
-        // refusal is the difference, and with no translation there is nothing else
-        // to compare.
-        DIFFERS_PART | DIFFERS_SAMPLERS => diff.field == "first_error",
+        // The Rust refuses a request the Python answers. The refusal stands in for
+        // the first error only where the Python recorded none: `input_messages`
+        // accepts a well-formed video or file part (basalt @ 0db0a4faa
+        // `serve/api/responses.py` 98-103), so any first error it DID record is
+        // about something else - a tools list, another content part, an effort, a
+        // stop string - and the Rust must give that too. A mark that stood in for
+        // every first error would hide exactly that.
+        DIFFERS_PART => diff.field == "first_error" && first_error_is_the_part(case),
+        DIFFERS_SAMPLERS => diff.field == "first_error",
         other => panic!("the fixture marks a case with a reason nothing covers: {other:?}"),
     }
+}
+
+/// Whether a [`DIFFERS_PART`] case's `first_error` is one the mark stands in for.
+///
+/// True only when the Python recorded no first error at all: it translated the
+/// request, and only the engine's frozen parts keep the Rust from answering, so
+/// the refusal is the difference and there is nothing else to compare.
+///
+/// An error the Python's `input_messages` DID raise is never one of these. That
+/// step ACCEPTS a well-formed video or file part - it keeps the part and the
+/// template renders it later (basalt @ 0db0a4faa `serve/api/responses.py`
+/// 98-103), and the part is refused only by the engine call - so a first error
+/// from it is an error about something ELSE in the content, which the Rust must
+/// match exactly. Exempting those was the bug: it would let the Rust answer a
+/// video request with its own part refusal while the Python had refused a
+/// different part of the very same request.
+fn first_error_is_the_part(case: &Value) -> bool {
+    case["first_error"].is_null()
 }
 
 /// One corpus case's `forced_call` against the tool choice the translation sent.
@@ -1359,12 +1382,15 @@ fn check_forced(name: &str, case: &Value, ask: &ResponsesAsk, out: &mut Vec<Diff
             "required" => ToolChoice::Required,
             other => panic!("{name}: the fixture's request names an unknown tool_choice {other:?}"),
         },
-        Some(asked) if asked.is_object() => ToolChoice::Named(
-            forced["name"]
+        Some(asked) if asked.is_object() => {
+            let named = forced["name"]
                 .as_str()
-                .unwrap_or_else(|| panic!("{name}: a named choice forced no name"))
-                .to_string(),
-        ),
+                .unwrap_or_else(|| panic!("{name}: a named choice forced no name"));
+            // The same fixture-side check the `required` branch makes: the recorded
+            // opening must be the one that names this tool.
+            assert_opening_names(name, forced, named);
+            ToolChoice::Named(named.to_string())
+        }
         Some(other) => panic!("{name}: the fixture's request names a tool_choice of an unknown shape {other}"),
     };
     differs(
@@ -1390,8 +1416,31 @@ fn check_forced(name: &str, case: &Value, ask: &ResponsesAsk, out: &mut Vec<Diff
                 &offered,
                 &named_only,
             );
+            // The fixture-side half of the same name: `forced.name` is read back out
+            // of the opening the generator recorded, so the opening must be the one
+            // that names this tool. Without it a name invented by the reader would
+            // agree with itself and the check above would pass on a fixture that never
+            // recorded one.
+            assert_opening_names(name, forced, named);
         }
     }
+}
+
+/// The fixture-side check on a name the generator read out of the opening it
+/// recorded: the opening must be the one that names this tool.
+///
+/// `forced_call` returns `(tools, opening)` and nothing else, so `forced.name` is
+/// parsed back out of that opening - `CALL_START + "\n<function={name}>\n"`,
+/// basalt @ 0db0a4faa `serve/frontend.py` 858 and 1034. Asserting the opening still
+/// contains it is what keeps that parse honest: a name the reader invented would
+/// agree with itself, and the comparison built on it would pass against a fixture
+/// that never recorded an opening naming the tool.
+fn assert_opening_names(case: &str, forced: &Map<String, Value>, named: &str) {
+    let opening = forced["opening"].as_str().unwrap_or("");
+    assert!(
+        opening.contains(&format!("<function={named}>")),
+        "{case}: the recorded opening {opening:?} does not name {named:?}"
+    );
 }
 
 /// One corpus case's refusal against the route's `first_error`, field for field.
@@ -1553,13 +1602,15 @@ fn the_corpus_translates_as_python_does() {
             Some(mark) => {
                 for diff in &diffs {
                     assert!(
-                        covered(mark, diff),
+                        covered(mark, &case, diff),
                         "{name}: {diff:?} is not covered by the mark {mark:?}"
                     );
                 }
-                if mark == DIFFERS_PART {
-                    // A deliberate refusal must be the refusal this crate designs,
-                    // not any refusal.
+                if mark == DIFFERS_PART && case["first_error"].is_null() {
+                    // The Python translated this request, so the only refusal the Rust
+                    // can give is the one it designed for the part. Where the Python
+                    // refused for something else first, the Rust must give that same
+                    // error and the part is never reached - `covered` compares it.
                     let error = refuses(case["request"].clone());
                     assert!(
                         error.message == REFUSAL_FILE || error.message == REFUSAL_VIDEO,
@@ -1590,6 +1641,8 @@ fn the_rust_differs_marks_are_pinned() {
         ("content-video-in-tool-output", DIFFERS_PART),
         ("content-input-file-with-data", DIFFERS_PART),
         ("content-input-file-with-data-in-tool-output", DIFFERS_PART),
+        ("video-part-with-bad-tools", DIFFERS_PART),
+        ("video-part-with-bad-content-part", DIFFERS_PART),
         ("effort-none", DIFFERS_IR6),
         ("more-samplers-xtc-probability", DIFFERS_SAMPLERS),
         ("more-samplers-tfs", DIFFERS_SAMPLERS),
@@ -1607,13 +1660,27 @@ fn the_rust_differs_marks_are_pinned() {
         })
         .collect();
     assert_eq!(marked, PINNED, "the cases the fixture marks rust_differs");
-    for (name, _mark) in PINNED {
+    for (name, mark) in PINNED {
         let case = cases
             .iter()
             .find(|case| case["name"].as_str() == Some(name))
             .unwrap_or_else(|| panic!("{name}: the pinned case is not in the corpus"));
+        let diffs = differences(case);
+        if *mark == DIFFERS_PART && !case["first_error"].is_null() && !first_error_is_the_part(case) {
+            // F1: the Python refused this request for something else before it would
+            // have reached the part, so the Rust must give that same error and the
+            // part is never reached. The assertion here is the opposite of the one
+            // below and just as sharp: nothing may differ, because a difference would
+            // mean the Rust jumped ahead of the route's order to refuse the part -
+            // which is what this case exists to catch.
+            assert!(
+                diffs.is_empty(),
+                "{name}: the Rust must give the Python's first error, not the part's: {diffs:#?}"
+            );
+            continue;
+        }
         assert!(
-            !differences(case).is_empty(),
+            !diffs.is_empty(),
             "{name}: marked rust_differs but nothing differs, so the comparison that should show it has stopped \
              looking"
         );

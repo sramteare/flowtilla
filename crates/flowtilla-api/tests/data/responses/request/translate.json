@@ -2831,6 +2831,132 @@
    "rust_differs": "deliberate refusal: the engine has no file or video part"
   },
   {
+   "name": "video-part-with-bad-tools",
+   "request": {
+    "input": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_video",
+        "video_url": "data:video/mp4;base64,AAAA"
+       }
+      ]
+     }
+    ],
+    "tools": [
+     {
+      "type": "namespace",
+      "name": "ns",
+      "tools": [
+       {
+        "type": "web_search"
+       }
+      ]
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "video",
+       "source": "data:video/mp4;base64,AAAA"
+      }
+     ]
+    }
+   ],
+   "messages_error": null,
+   "tools": null,
+   "names": null,
+   "skipped": null,
+   "tools_error": {
+    "message": "a namespace holds function tools",
+    "param": "tools[0].tools[0]",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "a namespace holds function tools",
+    "param": "tools[0].tools[0]",
+    "code": null,
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": "deliberate refusal: the engine has no file or video part"
+  },
+  {
+   "name": "video-part-with-bad-content-part",
+   "request": {
+    "input": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_video",
+        "video_url": "data:video/mp4;base64,AAAA"
+       },
+       {
+        "type": "bogus"
+       }
+      ]
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": null,
+   "messages_error": {
+    "message": "content parts of type 'bogus' are not supported (text, images, videos and files are)",
+    "param": "input[0].content[1].type",
+    "code": "unsupported_parameter",
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "tools": null,
+   "names": {},
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": null,
+    "opening": null,
+    "name": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": {
+    "message": "content parts of type 'bogus' are not supported (text, images, videos and files are)",
+    "param": "input[0].content[1].type",
+    "code": "unsupported_parameter",
+    "status": 400,
+    "kind": "invalid_request_error"
+   },
+   "rust_differs": "deliberate refusal: the engine has no file or video part"
+  },
+  {
    "name": "content-string-part",
    "request": {
     "input": [
@@ -3771,6 +3897,86 @@
       "parameters": {
        "type": "object",
        "properties": {}
+      }
+     }
+    ],
+    "opening": null,
+    "name": null
+   },
+   "forced_error": null,
+   "kwargs": {},
+   "kwargs_error": null,
+   "text_format": null,
+   "text_format_error": null,
+   "logprobs": null,
+   "logprobs_error": null,
+   "first_error": null,
+   "rust_differs": null
+  },
+  {
+   "name": "tools-video-typed-schema-is-not-a-part",
+   "request": {
+    "input": "q",
+    "tools": [
+     {
+      "type": "function",
+      "name": "f",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "x": {
+         "type": "video"
+        }
+       }
+      }
+     }
+    ]
+   },
+   "check_request": {
+    "ok": true
+   },
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    }
+   ],
+   "messages_error": null,
+   "tools": [
+    {
+     "name": "f",
+     "description": "",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "x": {
+        "type": "video"
+       }
+      }
+     }
+    }
+   ],
+   "names": {
+    "f": [
+     null,
+     "f",
+     "function"
+    ]
+   },
+   "skipped": [],
+   "tools_error": null,
+   "forced": {
+    "tools": [
+     {
+      "name": "f",
+      "description": "",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "x": {
+         "type": "video"
+        }
+       }
       }
      }
     ],

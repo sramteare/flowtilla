@@ -222,8 +222,10 @@ pub fn responses_request(
 ) -> Result<ResponsesAsk, ResponsesError> {
     // serve/handler.py 1244: check_request - what a stateless server cannot do.
     check_request(fields)?;
-    // 1245: input_messages - instructions + input as the conversation.
-    let messages = input_messages(fields)?;
+    // 1245: input_messages - instructions + input as the conversation. A part the
+    // engine cannot carry is recorded there rather than refused, because the Python
+    // meets it only at the engine call (1294-1296), after every check below.
+    let (messages, unfreezable) = input_messages(fields)?;
     // 1246: request_tools - the template tools, the name map, the hosted types.
     let (tools, names, skipped) = request_tools(fields)?;
     // 1247-1250: forced_call - a bad choice names `tool_choice`.
@@ -265,6 +267,13 @@ pub fn responses_request(
     let logprobs = requested_logprobs(fields)?;
     // 1285-1287: stop_strings, which names `stop`.
     let stop = stop_of(fields).map_err(|e| ResponsesError::refuse(e, Some("stop"), None))?;
+    // The Python's last check before the engine call (basalt @ 0db0a4faa
+    // `serve/handler.py` 1288-1296): a video or a document part is refused here,
+    // after every check the route runs before it, so a request that is bad in some
+    // other way is told about that first - the part alone does not get its turn.
+    if let Some(error) = unfreezable {
+        return Err(error);
+    }
     // 1299: max_output_tokens (or 0) is the cap; check_request already made it
     // a positive whole number or left it out.
     let max_new = max_output_cap(fields);
@@ -532,13 +541,16 @@ fn reasoning_effort(fields: &Map<String, Value>, defaults: &ChatDefaults) -> Res
 /// # Errors
 ///
 /// The Python's own message, param and code for every refusal.
-fn input_messages(fields: &Map<String, Value>) -> Result<Vec<ChatMessage>, ResponsesError> {
+fn input_messages(fields: &Map<String, Value>) -> Result<(Vec<ChatMessage>, Option<ResponsesError>), ResponsesError> {
     let mut conversation = Conversation {
         messages: Vec::new(),
         // The reasoning waiting for the assistant turn it belongs to, and the
         // open assistant message the next function call joins.
         thinking: Vec::new(),
         open_turn: None,
+        // The first part the engine cannot carry, recorded instead of refused here so
+        // the route's own order decides when it is answered (F1).
+        unfreezable: None,
     };
     conversation.add_instructions(fields)?;
     let items = input_items(fields)?;
@@ -556,16 +568,20 @@ fn input_messages(fields: &Map<String, Value>) -> Result<Vec<ChatMessage>, Respo
     order_tool_results(&mut conversation.messages);
     merge_leading_system(&mut conversation.messages);
     late_system_to_user(&mut conversation.messages);
-    Ok(conversation.messages)
+    Ok((conversation.messages, conversation.unfreezable))
 }
 
 /// The conversation being built: the messages, the reasoning waiting for the
-/// assistant turn it belongs to, and the open assistant message the next
-/// function call joins.
+/// assistant turn it belongs to, the open assistant message the next function
+/// call joins, and the first content part the engine cannot carry.
 struct Conversation {
     messages: Vec<ChatMessage>,
     thinking: Vec<String>,
     open_turn: Option<usize>,
+    /// The first part the frozen [`ContentPart`] cannot carry, held for
+    /// [`responses_request`] to raise after the checks that come before the engine
+    /// call (see [`record_unfreezable`]).
+    unfreezable: Option<ResponsesError>,
 }
 
 impl Conversation {
@@ -586,7 +602,7 @@ impl Conversation {
         let content = if let Value::String(text) = instructions {
             vec![ContentPart::Text(text.clone())]
         } else {
-            responses_content(Some(instructions), "instructions")?
+            responses_content(Some(instructions), "instructions", &mut self.unfreezable)?
         };
         self.messages.push(assistant_message(Role::System, content));
         Ok(())
@@ -646,7 +662,7 @@ impl Conversation {
                 ));
             }
         };
-        let content = responses_content(item.get("content"), &format!("{param}.content"))?;
+        let content = responses_content(item.get("content"), &format!("{param}.content"), &mut self.unfreezable)?;
         if role == Role::Assistant {
             // turn(content): the reasoning pending rides this turn (and is dropped,
             // IR-3), and the turn is the one the next call joins.
@@ -722,7 +738,7 @@ impl Conversation {
                 ));
             }
         }
-        let content = tool_output(item, param)?;
+        let content = tool_output(item, param, &mut self.unfreezable)?;
         self.messages.push(ChatMessage {
             role: Role::Tool,
             content,
@@ -889,9 +905,13 @@ fn call_arguments(raw: Option<&Value>, param: &str) -> Result<Value, ResponsesEr
 ///
 /// # Errors
 ///
-/// The [`responses_content`] refusals: for a list or an unusable output, and for
-/// the document and video parts the frozen [`ContentPart`] cannot carry.
-fn tool_output(item: &Map<String, Value>, param: &str) -> Result<Vec<ContentPart>, ResponsesError> {
+/// The [`responses_content`] refusals for a list or an unusable output; the document
+/// and video parts the frozen [`ContentPart`] cannot carry go to `pending`.
+fn tool_output(
+    item: &Map<String, Value>,
+    param: &str,
+    pending: &mut Option<ResponsesError>,
+) -> Result<Vec<ContentPart>, ResponsesError> {
     let output = item.get("output");
     match output {
         Some(Value::Object(out)) => {
@@ -905,6 +925,7 @@ fn tool_output(item: &Map<String, Value>, param: &str) -> Result<Vec<ContentPart
                 responses_content(
                     Some(&Value::Array(vec![Value::Object(out.clone())])),
                     &format!("{param}.output"),
+                    pending,
                 )
             } else {
                 // Some clients send a JSON result as an object: its text is the
@@ -913,7 +934,7 @@ fn tool_output(item: &Map<String, Value>, param: &str) -> Result<Vec<ContentPart
             }
         }
         Some(Value::String(text)) => Ok(vec![ContentPart::Text(text.clone())]),
-        other => responses_content(other, &format!("{param}.output")),
+        other => responses_content(other, &format!("{param}.output"), pending),
     }
 }
 
@@ -936,8 +957,14 @@ fn tool_output(item: &Map<String, Value>, param: &str) -> Result<Vec<ContentPart
 ///
 /// # Errors
 ///
-/// The Python's own message, param and code for every refusal.
-fn responses_content(content: Option<&Value>, param: &str) -> Result<Vec<ContentPart>, ResponsesError> {
+/// The Python's own message, param and code for every refusal, except the parts the
+/// frozen [`ContentPart`] cannot carry, which go to `pending` (see
+/// [`record_unfreezable`]).
+fn responses_content(
+    content: Option<&Value>,
+    param: &str,
+    pending: &mut Option<ResponsesError>,
+) -> Result<Vec<ContentPart>, ResponsesError> {
     let content = match content {
         None | Some(Value::Null) => return Ok(Vec::new()),
         Some(Value::String(text)) => return Ok(vec![ContentPart::Text(text.clone())]),
@@ -961,7 +988,7 @@ fn responses_content(content: Option<&Value>, param: &str) -> Result<Vec<Content
                     None,
                 ));
             };
-            content_part(part, &part_param, &mut out)?;
+            content_part(part, &part_param, &mut out, pending)?;
             continue;
         };
         out.push(ContentPart::Text(text.clone()));
@@ -969,8 +996,39 @@ fn responses_content(content: Option<&Value>, param: &str) -> Result<Vec<Content
     Ok(out)
 }
 
+/// Record the first refusal of a part the engine cannot carry, for
+/// [`responses_request`] to raise once the checks the route runs before the engine
+/// call have all passed.
+///
+/// The Python accepts a video or a document part where it is sent - `input_messages`
+/// keeps it and the template renders it later (basalt @ 0db0a4faa
+/// `serve/handler.py` 1245-1246, with the engine call at 1294-1296) - so a refusal
+/// of the part must not jump ahead of a refusal of anything the route checks first.
+/// Recording the first one and raising it at the end keeps that order, and keeps the
+/// refusal's message, param and kind exactly as the part refusals have always had.
+/// The first part seen is the one named: later ones change nothing, since the
+/// request is refused either way.
+fn record_unfreezable(pending: &mut Option<ResponsesError>, message: &str, param: &str) {
+    if pending.is_none() {
+        *pending = Some(ResponsesError::refuse(
+            message,
+            Some(param),
+            Some("unsupported_parameter"),
+        ));
+    }
+}
+
 /// One content part of a Responses message, checked and pushed.
-fn content_part(part: &Map<String, Value>, param: &str, out: &mut Vec<ContentPart>) -> Result<(), ResponsesError> {
+///
+/// A part the frozen [`ContentPart`] cannot carry is recorded in `pending` rather
+/// than refused here, and translation goes on: see [`record_unfreezable`]. Every
+/// other refusal is raised at once, as the Python raises it.
+fn content_part(
+    part: &Map<String, Value>,
+    param: &str,
+    out: &mut Vec<ContentPart>,
+    pending: &mut Option<ResponsesError>,
+) -> Result<(), ResponsesError> {
     match part.get("type").and_then(Value::as_str) {
         Some("input_text" | "output_text" | "text" | "summary_text" | "reasoning_text") => match part.get("text") {
             None | Some(Value::Null) => out.push(ContentPart::Text(String::new())),
@@ -1013,15 +1071,11 @@ fn content_part(part: &Map<String, Value>, param: &str, out: &mut Vec<ContentPar
             // A file with its bytes: the Python expands it to the document text and
             // the page images (`expand_documents`, basalt @ 0db0a4faa
             // `serve/api/documents.py` 52-70, called from `serve/frontend.py`
-            // 224-225). The frozen part carries text and images only and this
-            // stateless translation reads no file, so the part is refused rather
-            // than dropped: a part silently gone would answer a question that was
-            // asked of the document.
-            return Err(ResponsesError::refuse(
-                "input_file content parts are not supported yet",
-                Some(param),
-                Some("unsupported_parameter"),
-            ));
+            // 224-225) and answers the request. The frozen part carries text and
+            // images only and this stateless translation reads no file, so the part
+            // is refused rather than dropped: a part silently gone would answer a
+            // question that was asked of the document.
+            record_unfreezable(pending, "input_file content parts are not supported yet", param);
         }
         Some(kind) if IMAGE_PARTS.contains(&kind) => {
             let image = part.get("image_url");
@@ -1047,14 +1101,11 @@ fn content_part(part: &Map<String, Value>, param: &str, out: &mut Vec<ContentPar
                 ));
             }
             // A video: the Python keeps it as a video item (`_video_item`,
-            // basalt @ 0db0a4faa `serve/frontend.py` 231-233). The frozen part
-            // carries text and images only, so it is refused rather than dropped,
-            // as the `input_file` above is.
-            return Err(ResponsesError::refuse(
-                "video content parts are not supported yet",
-                Some(param),
-                Some("unsupported_parameter"),
-            ));
+            // basalt @ 0db0a4faa `serve/frontend.py` 231-233) and answers the
+            // request. The frozen part carries text and images only, so it is
+            // refused rather than dropped, as the `input_file` above is - and
+            // recorded, not raised, for the same reason.
+            record_unfreezable(pending, "video content parts are not supported yet", param);
         }
         other => {
             let kind = part.get("type").unwrap_or(&Value::Null);

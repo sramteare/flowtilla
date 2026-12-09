@@ -254,6 +254,19 @@ def corpus():
         {"type": "function_call", "name": "f", "call_id": "c"},
         {"type": "function_call_output", "call_id": "c",
          "output": {"type": "input_file", "file_data": TEXT_DATA, "filename": "a.txt"}}]})
+    # A video part beside a tools list the Python refuses. `input_messages` runs before `request_tools`
+    # (basalt @ 0db0a4faa serve/handler.py 1245-1246) and ACCEPTS the video, so the Python's first error is the
+    # tools one and the Rust must give that too: the PART mark stands in for a first error the Python did not
+    # record, or one about the part itself - never for a refusal of something else.
+    add("video-part-with-bad-tools", {"input": [
+        {"role": "user", "content": [{"type": "input_video", "video_url": VIDEO_DATA}]}],
+        "tools": [{"type": "namespace", "name": "ns", "tools": [{"type": "web_search"}]}]})
+    # A well-formed video part beside a content part the Python refuses. `input_messages` ACCEPTS the video
+    # (basalt @ 0db0a4faa serve/api/responses.py 98-103) and refuses the other one, so its first error is that
+    # refusal and is never "about the part": the Rust must match it exactly, and the PART mark stands in for
+    # nothing here.
+    add("video-part-with-bad-content-part", {"input": [
+        {"role": "user", "content": [{"type": "input_video", "video_url": VIDEO_DATA}, {"type": "bogus"}]}]})
     add("content-string-part", {"input": [{"role": "user", "content": [{"type": "text", "text": "x"}, "plain"]}]})
     add("content-not-string-or-array", {"instructions": 5, "input": "q"})
 
@@ -281,6 +294,11 @@ def corpus():
         {"type": "function", "name": "f", "parameters": {}}]})
     add("tools-parameters-empty-object-in-namespace", {"input": "q", "tools": [
         {"type": "namespace", "name": "ns", "tools": [{"type": "function", "name": "f", "parameters": {}}]}]})
+    # A video *type inside a tool's JSON schema* is not a content part: it says what the tool takes, not what a
+    # message carries, and no part of it is ever sent. The PART mark must not reach it.
+    add("tools-video-typed-schema-is-not-a-part", {"input": "q", "tools": [
+        {"type": "function", "name": "f",
+         "parameters": {"type": "object", "properties": {"x": {"type": "video"}}}}]})
     add("tools-no-name", {"input": "q", "tools": [{"type": "function"}]})
     add("tools-description-not-string", {"input": "q", "tools": [
         {"type": "function", "name": "f", "description": 123}]})
@@ -459,25 +477,77 @@ def _forced_name(opening):
     return rest.partition(">")[0]
 
 
+def _content_parts_of(value):
+    """The content parts of a field `_content` reads: the dicts of a list, and nothing else.
+
+    `_content` takes a string or an array and refuses anything else - "expected a string or an array of content
+    parts" (basalt @ 0db0a4faa serve/api/responses.py 58-64) - so a bare object passed as `instructions` or as a
+    message's `content` is a refusal, not a part, and carries nothing to mark. The one place a bare object IS a
+    part is a tool output whose type is an image type or `input_file`, which `_tool_output` wraps in a one-element
+    list before `_content` sees it (serve/api/responses.py 150-156); `_wrapped_output_part` does that wrapping."""
+    if isinstance(value, list):
+        return [part for part in value if isinstance(part, dict)]
+    return []
+
+
+def _wrapped_output_part(output):
+    """The one part a bare `output` object can be: `_tool_output` wraps it only when its type is an image type or
+    `input_file` (basalt @ 0db0a4faa serve/api/responses.py 150-156). Any other object is `json.dumps`'d text and
+    carries no part."""
+    if not isinstance(output, dict):
+        return None
+    kind = output.get("type")
+    return output if kind in frontend.IMAGE_PARTS or kind == "input_file" else None
+
+
+def _item_kind(item):
+    """The kind `input_messages` reads an item as (basalt @ 0db0a4faa serve/api/responses.py 186-188): its `type`,
+    or "message" when it has no type and carries a `role`. An item of any other kind - a `reasoning`, say - is not
+    read for content at all, however much content it carries."""
+    return item.get("type") or ("message" if "role" in item else None)
+
+
+def _is_unfreezable(part):
+    """True for a part the engine's [`ContentPart`] cannot carry: a video, or an `input_file` with bytes or a URL."""
+    kind = part.get("type")
+    if kind in frontend.VIDEO_PARTS:
+        return True
+    return kind == "input_file" and bool(part.get("file_data") or part.get("file_url"))
+
+
 def _carries_unfreezable_part(req):
     """True when the request names a content part the engine's [`ContentPart`] cannot carry: a video, or an
     `input_file` with its bytes or a URL.
 
     The Python keeps both - a video as a video item (serve/frontend.py 231-233) and a document expanded to its text
-    and page images (serve/api/documents.py 52-70) - and the Rust refuses them, so the case is marked."""
-    def walk(value):
-        if isinstance(value, dict):
-            kind = value.get("type")
-            if kind in frontend.VIDEO_PARTS:
-                return True
-            if kind == "input_file" and (value.get("file_data") or value.get("file_url")):
-                return True
-            return any(walk(inner) for inner in value.values())
-        if isinstance(value, list):
-            return any(walk(inner) for inner in value)
-        return False
+    and page images (serve/api/documents.py 52-70) - and the Rust refuses them, so the case is marked.
 
-    return walk(req)
+    Only the content `input_messages` actually reads is scanned, and only where it reads parts: the `instructions`
+    when it is a list, a message item's `content` when it is a list, and a tool result's `output` when it is a list
+    or a bare object `_tool_output` would wrap. Everything else is left alone - a tool's JSON schema (a
+    `{"properties": {"x": {"type": "video"}}}` parameter says what the tool takes, and no part of it is ever sent),
+    a `reasoning` item's content, and a bare object that becomes `json.dumps`'d text."""
+    if any(_is_unfreezable(part) for part in _content_parts_of(req.get("instructions"))):
+        return True
+    items = req.get("input")
+    if not isinstance(items, list):
+        return False
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        kind = _item_kind(item)
+        if kind == "message":
+            if any(_is_unfreezable(part) for part in _content_parts_of(item.get("content"))):
+                return True
+        elif kind in ("function_call_output", "custom_tool_call_output"):
+            output = item.get("output")
+            candidates = _content_parts_of(output)
+            wrapped = _wrapped_output_part(output)
+            if wrapped is not None:
+                candidates.append(wrapped)
+            if any(_is_unfreezable(part) for part in candidates):
+                return True
+    return False
 
 
 def marks_for(name, req, case):
