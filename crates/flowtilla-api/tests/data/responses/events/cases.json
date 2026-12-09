@@ -45,6 +45,7 @@
    },
    "reasoning_tokens": 0,
    "failed": null,
+   "rust_differs": null,
    "events": [
     [
      "response.created",
@@ -140,6 +141,7 @@
    },
    "reasoning_tokens": 3,
    "failed": null,
+   "rust_differs": null,
    "events": [
     [
      "response.created",
@@ -261,6 +263,7 @@
    },
    "reasoning_tokens": 8,
    "failed": null,
+   "rust_differs": null,
    "events": [
     [
      "response.created",
@@ -443,6 +446,7 @@
    },
    "reasoning_tokens": 0,
    "failed": null,
+   "rust_differs": null,
    "events": [
     [
      "response.created",
@@ -543,6 +547,7 @@
    },
    "reasoning_tokens": 0,
    "failed": null,
+   "rust_differs": null,
    "events": [
     [
      "response.created",
@@ -721,6 +726,7 @@
    },
    "reasoning_tokens": 0,
    "failed": null,
+   "rust_differs": null,
    "events": [
     [
      "response.created",
@@ -833,6 +839,7 @@
    },
    "reasoning_tokens": 0,
    "failed": null,
+   "rust_differs": null,
    "events": [
     [
      "response.created",
@@ -929,6 +936,7 @@
    },
    "reasoning_tokens": 0,
    "failed": null,
+   "rust_differs": null,
    "events": [
     [
      "response.created",
@@ -1041,6 +1049,7 @@
    },
    "reasoning_tokens": 0,
    "failed": null,
+   "rust_differs": null,
    "events": [
     [
      "response.created",
@@ -1128,6 +1137,7 @@
    },
    "reasoning_tokens": 2,
    "failed": null,
+   "rust_differs": null,
    "events": [
     [
      "response.created",
@@ -1239,6 +1249,7 @@
    },
    "reasoning_tokens": 3,
    "failed": null,
+   "rust_differs": null,
    "events": [
     [
      "response.created",
@@ -1340,6 +1351,7 @@
    },
    "reasoning_tokens": 0,
    "failed": null,
+   "rust_differs": null,
    "events": [
     [
      "response.created",
@@ -1428,6 +1440,7 @@
     "message": "the engine died mid-generation",
     "code": "server_error"
    },
+   "rust_differs": null,
    "events": [
     [
      "response.created",
@@ -1512,6 +1525,7 @@
    },
    "reasoning_tokens": 0,
    "failed": null,
+   "rust_differs": null,
    "events": [
     [
      "response.created",
@@ -1646,6 +1660,7 @@
    },
    "reasoning_tokens": 0,
    "failed": null,
+   "rust_differs": null,
    "events": [
     [
      "response.created",
@@ -1796,6 +1811,7 @@
    },
    "reasoning_tokens": 0,
    "failed": null,
+   "rust_differs": null,
    "events": [
     [
      "response.created",
@@ -1919,6 +1935,7 @@
    },
    "reasoning_tokens": 0,
    "failed": null,
+   "rust_differs": null,
    "events": [
     [
      "response.created",
@@ -2031,6 +2048,7 @@
    },
    "reasoning_tokens": 0,
    "failed": null,
+   "rust_differs": null,
    "events": [
     [
      "response.created",
@@ -2061,7 +2079,7 @@
   },
   {
    "name": "two_calls_then_length",
-   "why": "two calls and then the token cap: the first closed whole when the second opened, the second cut",
+   "why": "two calls and then the token cap, the second's arguments a whole object: Python waits for the tool_call event and closes it incomplete, the proxy reads the arguments and closes it completed",
    "model": "basalt",
    "id": "resp_00000000000000000000000000000012",
    "created_at": 1700000000,
@@ -2189,6 +2207,7 @@
    },
    "reasoning_tokens": 0,
    "failed": null,
+   "rust_differs": "IR-5 the proxy takes parsing arguments as whole; Python waits for the tool_call event",
    "events": [
     [
      "response.created",
@@ -2238,10 +2257,189 @@
    "snapshot": "{\"id\": \"resp_00000000000000000000000000000012\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"incomplete\", \"background\": false, \"error\": null, \"incomplete_details\": {\"reason\": \"max_output_tokens\"}, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_a\", \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}, {\"id\": \"fc_00000000000000000000000000000001\", \"type\": \"function_call\", \"status\": \"incomplete\", \"call_id\": \"call_b\", \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Rome\\\"}\"}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 4, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 30, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 34}, \"user\": null, \"metadata\": {}}"
   },
   {
+   "name": "two_calls_cut_mid_object_then_length",
+   "why": "two calls and then the token cap, the second cut mid-object: both read it as cut",
+   "model": "basalt",
+   "id": "resp_00000000000000000000000000000013",
+   "created_at": 1700000000,
+   "completed_at": 1700000009,
+   "prompt_tokens": 4,
+   "encrypted": false,
+   "names": {
+    "get_weather": [
+     null,
+     "get_weather",
+     "function"
+    ]
+   },
+   "request": {
+    "input": "hi",
+    "model": "basalt",
+    "stream": false
+   },
+   "steps": [
+    [
+     "tool_start",
+     "",
+     {
+      "id": "call_a",
+      "name": "get_weather"
+     }
+    ],
+    [
+     "tool_args",
+     "{\"city\": \"Paris\"}",
+     {
+      "id": "call_a"
+     }
+    ],
+    [
+     "tool_call",
+     "",
+     {
+      "id": "call_a",
+      "name": "get_weather",
+      "arguments": {
+       "city": "Paris"
+      }
+     }
+    ],
+    [
+     "tool_start",
+     "",
+     {
+      "id": "call_b",
+      "name": "get_weather"
+     }
+    ],
+    [
+     "tool_args",
+     "{\"city\": \"Rom",
+     {
+      "id": "call_b"
+     }
+    ]
+   ],
+   "deltas": [
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 0,
+       "id": "call_a",
+       "name": "get_weather",
+       "arguments": ""
+      }
+     ]
+    },
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 0,
+       "id": null,
+       "name": null,
+       "arguments": "{\"city\": \"Paris\"}"
+      }
+     ]
+    },
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 1,
+       "id": "call_b",
+       "name": "get_weather",
+       "arguments": ""
+      }
+     ]
+    },
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 1,
+       "id": null,
+       "name": null,
+       "arguments": "{\"city\": \"Rom"
+      }
+     ]
+    }
+   ],
+   "idle_after": [],
+   "finish": "Length",
+   "done": {
+    "finish": "length",
+    "completion_tokens": 20,
+    "prompt_tokens": 4,
+    "reused": 0,
+    "reasoning_tokens": 0
+   },
+   "usage": {
+    "prompt_tokens": 4,
+    "completion_tokens": 20,
+    "cached_tokens": 0
+   },
+   "reasoning_tokens": 0,
+   "failed": null,
+   "rust_differs": null,
+   "events": [
+    [
+     "response.created",
+     "{\"type\": \"response.created\", \"sequence_number\": 0, \"response\": {\"id\": \"resp_00000000000000000000000000000013\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.in_progress",
+     "{\"type\": \"response.in_progress\", \"sequence_number\": 1, \"response\": {\"id\": \"resp_00000000000000000000000000000013\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.output_item.added",
+     "{\"type\": \"response.output_item.added\", \"sequence_number\": 2, \"output_index\": 0, \"item\": {\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"in_progress\", \"call_id\": \"call_a\", \"name\": \"get_weather\", \"arguments\": \"\"}}"
+    ],
+    [
+     "response.function_call_arguments.delta",
+     "{\"type\": \"response.function_call_arguments.delta\", \"sequence_number\": 3, \"item_id\": \"fc_00000000000000000000000000000000\", \"output_index\": 0, \"delta\": \"{\\\"city\\\": \\\"Paris\\\"}\"}"
+    ],
+    [
+     "response.function_call_arguments.done",
+     "{\"type\": \"response.function_call_arguments.done\", \"sequence_number\": 4, \"item_id\": \"fc_00000000000000000000000000000000\", \"output_index\": 0, \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}"
+    ],
+    [
+     "response.output_item.done",
+     "{\"type\": \"response.output_item.done\", \"sequence_number\": 5, \"output_index\": 0, \"item\": {\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_a\", \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}}"
+    ],
+    [
+     "response.output_item.added",
+     "{\"type\": \"response.output_item.added\", \"sequence_number\": 6, \"output_index\": 1, \"item\": {\"id\": \"fc_00000000000000000000000000000001\", \"type\": \"function_call\", \"status\": \"in_progress\", \"call_id\": \"call_b\", \"name\": \"get_weather\", \"arguments\": \"\"}}"
+    ],
+    [
+     "response.function_call_arguments.delta",
+     "{\"type\": \"response.function_call_arguments.delta\", \"sequence_number\": 7, \"item_id\": \"fc_00000000000000000000000000000001\", \"output_index\": 1, \"delta\": \"{\\\"city\\\": \\\"Rom\"}"
+    ],
+    [
+     "response.function_call_arguments.done",
+     "{\"type\": \"response.function_call_arguments.done\", \"sequence_number\": 8, \"item_id\": \"fc_00000000000000000000000000000001\", \"output_index\": 1, \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Rom\"}"
+    ],
+    [
+     "response.output_item.done",
+     "{\"type\": \"response.output_item.done\", \"sequence_number\": 9, \"output_index\": 1, \"item\": {\"id\": \"fc_00000000000000000000000000000001\", \"type\": \"function_call\", \"status\": \"incomplete\", \"call_id\": \"call_b\", \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Rom\"}}"
+    ],
+    [
+     "response.incomplete",
+     "{\"type\": \"response.incomplete\", \"sequence_number\": 10, \"response\": {\"id\": \"resp_00000000000000000000000000000013\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"incomplete\", \"background\": false, \"error\": null, \"incomplete_details\": {\"reason\": \"max_output_tokens\"}, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_a\", \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}, {\"id\": \"fc_00000000000000000000000000000001\", \"type\": \"function_call\", \"status\": \"incomplete\", \"call_id\": \"call_b\", \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Rom\"}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 4, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 20, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 24}, \"user\": null, \"metadata\": {}}}"
+    ]
+   ],
+   "snapshot": "{\"id\": \"resp_00000000000000000000000000000013\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"incomplete\", \"background\": false, \"error\": null, \"incomplete_details\": {\"reason\": \"max_output_tokens\"}, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_a\", \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}, {\"id\": \"fc_00000000000000000000000000000001\", \"type\": \"function_call\", \"status\": \"incomplete\", \"call_id\": \"call_b\", \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Rom\"}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 4, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 20, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 24}, \"user\": null, \"metadata\": {}}"
+  },
+  {
    "name": "custom_call_then_text",
    "why": "a custom call followed by answer text: the call closes whole, so its input went out before the message",
    "model": "basalt",
-   "id": "resp_00000000000000000000000000000013",
+   "id": "resp_00000000000000000000000000000014",
    "created_at": 1700000000,
    "completed_at": 1700000009,
    "prompt_tokens": 4,
@@ -2311,14 +2509,15 @@
    },
    "reasoning_tokens": 0,
    "failed": null,
+   "rust_differs": null,
    "events": [
     [
      "response.created",
-     "{\"type\": \"response.created\", \"sequence_number\": 0, \"response\": {\"id\": \"resp_00000000000000000000000000000013\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+     "{\"type\": \"response.created\", \"sequence_number\": 0, \"response\": {\"id\": \"resp_00000000000000000000000000000014\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
     ],
     [
      "response.in_progress",
-     "{\"type\": \"response.in_progress\", \"sequence_number\": 1, \"response\": {\"id\": \"resp_00000000000000000000000000000013\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+     "{\"type\": \"response.in_progress\", \"sequence_number\": 1, \"response\": {\"id\": \"resp_00000000000000000000000000000014\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
     ],
     [
      "response.output_item.added",
@@ -2362,16 +2561,16 @@
     ],
     [
      "response.completed",
-     "{\"type\": \"response.completed\", \"sequence_number\": 12, \"response\": {\"id\": \"resp_00000000000000000000000000000013\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"ctc_00000000000000000000000000000000\", \"type\": \"custom_tool_call\", \"status\": \"completed\", \"call_id\": \"c1\", \"name\": \"ap\", \"input\": \"x\"}, {\"id\": \"msg_00000000000000000000000000000001\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"ok\", \"annotations\": [], \"logprobs\": []}]}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 4, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 7, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 11}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000009}}"
+     "{\"type\": \"response.completed\", \"sequence_number\": 12, \"response\": {\"id\": \"resp_00000000000000000000000000000014\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"ctc_00000000000000000000000000000000\", \"type\": \"custom_tool_call\", \"status\": \"completed\", \"call_id\": \"c1\", \"name\": \"ap\", \"input\": \"x\"}, {\"id\": \"msg_00000000000000000000000000000001\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"ok\", \"annotations\": [], \"logprobs\": []}]}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 4, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 7, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 11}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000009}}"
     ]
    ],
-   "snapshot": "{\"id\": \"resp_00000000000000000000000000000013\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"ctc_00000000000000000000000000000000\", \"type\": \"custom_tool_call\", \"status\": \"completed\", \"call_id\": \"c1\", \"name\": \"ap\", \"input\": \"x\"}, {\"id\": \"msg_00000000000000000000000000000001\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"ok\", \"annotations\": [], \"logprobs\": []}]}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 4, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 7, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 11}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000009}"
+   "snapshot": "{\"id\": \"resp_00000000000000000000000000000014\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"ctc_00000000000000000000000000000000\", \"type\": \"custom_tool_call\", \"status\": \"completed\", \"call_id\": \"c1\", \"name\": \"ap\", \"input\": \"x\"}, {\"id\": \"msg_00000000000000000000000000000001\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"ok\", \"annotations\": [], \"logprobs\": []}]}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 4, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 7, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 11}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000009}"
   },
   {
    "name": "custom_call_then_reasoning",
    "why": "a custom call followed by thinking: the call closes whole just the same",
    "model": "basalt",
-   "id": "resp_00000000000000000000000000000014",
+   "id": "resp_00000000000000000000000000000015",
    "created_at": 1700000000,
    "completed_at": 1700000009,
    "prompt_tokens": 4,
@@ -2441,14 +2640,15 @@
    },
    "reasoning_tokens": 0,
    "failed": null,
+   "rust_differs": null,
    "events": [
     [
      "response.created",
-     "{\"type\": \"response.created\", \"sequence_number\": 0, \"response\": {\"id\": \"resp_00000000000000000000000000000014\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+     "{\"type\": \"response.created\", \"sequence_number\": 0, \"response\": {\"id\": \"resp_00000000000000000000000000000015\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
     ],
     [
      "response.in_progress",
-     "{\"type\": \"response.in_progress\", \"sequence_number\": 1, \"response\": {\"id\": \"resp_00000000000000000000000000000014\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+     "{\"type\": \"response.in_progress\", \"sequence_number\": 1, \"response\": {\"id\": \"resp_00000000000000000000000000000015\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
     ],
     [
      "response.output_item.added",
@@ -2484,10 +2684,1331 @@
     ],
     [
      "response.completed",
-     "{\"type\": \"response.completed\", \"sequence_number\": 10, \"response\": {\"id\": \"resp_00000000000000000000000000000014\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"ctc_00000000000000000000000000000000\", \"type\": \"custom_tool_call\", \"status\": \"completed\", \"call_id\": \"c1\", \"name\": \"ap\", \"input\": \"x\"}, {\"id\": \"rs_00000000000000000000000000000001\", \"type\": \"reasoning\", \"status\": \"completed\", \"summary\": [], \"content\": [{\"type\": \"reasoning_text\", \"text\": \"hm.\"}]}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 4, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 7, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 11}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000009}}"
+     "{\"type\": \"response.completed\", \"sequence_number\": 10, \"response\": {\"id\": \"resp_00000000000000000000000000000015\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"ctc_00000000000000000000000000000000\", \"type\": \"custom_tool_call\", \"status\": \"completed\", \"call_id\": \"c1\", \"name\": \"ap\", \"input\": \"x\"}, {\"id\": \"rs_00000000000000000000000000000001\", \"type\": \"reasoning\", \"status\": \"completed\", \"summary\": [], \"content\": [{\"type\": \"reasoning_text\", \"text\": \"hm.\"}]}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 4, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 7, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 11}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000009}}"
     ]
    ],
-   "snapshot": "{\"id\": \"resp_00000000000000000000000000000014\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"ctc_00000000000000000000000000000000\", \"type\": \"custom_tool_call\", \"status\": \"completed\", \"call_id\": \"c1\", \"name\": \"ap\", \"input\": \"x\"}, {\"id\": \"rs_00000000000000000000000000000001\", \"type\": \"reasoning\", \"status\": \"completed\", \"summary\": [], \"content\": [{\"type\": \"reasoning_text\", \"text\": \"hm.\"}]}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 4, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 7, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 11}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000009}"
+   "snapshot": "{\"id\": \"resp_00000000000000000000000000000015\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"ctc_00000000000000000000000000000000\", \"type\": \"custom_tool_call\", \"status\": \"completed\", \"call_id\": \"c1\", \"name\": \"ap\", \"input\": \"x\"}, {\"id\": \"rs_00000000000000000000000000000001\", \"type\": \"reasoning\", \"status\": \"completed\", \"summary\": [], \"content\": [{\"type\": \"reasoning_text\", \"text\": \"hm.\"}]}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 4, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 7, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 11}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000009}"
+  },
+  {
+   "name": "whole_call_then_length",
+   "why": "a whole last call and then the cap: Python closed the item completed at its tool_call event, so only the response is incomplete",
+   "model": "basalt",
+   "id": "resp_00000000000000000000000000000016",
+   "created_at": 1700000000,
+   "completed_at": 1700000009,
+   "prompt_tokens": 4,
+   "encrypted": false,
+   "names": {
+    "get_weather": [
+     null,
+     "get_weather",
+     "function"
+    ]
+   },
+   "request": {
+    "input": "hi",
+    "model": "basalt",
+    "stream": false
+   },
+   "steps": [
+    [
+     "tool_start",
+     "",
+     {
+      "id": "call_w",
+      "name": "get_weather"
+     }
+    ],
+    [
+     "tool_args",
+     "{\"city\": \"Paris\"}",
+     {
+      "id": "call_w"
+     }
+    ],
+    [
+     "tool_call",
+     "",
+     {
+      "id": "call_w",
+      "name": "get_weather",
+      "arguments": {
+       "city": "Paris"
+      }
+     }
+    ]
+   ],
+   "deltas": [
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 0,
+       "id": "call_w",
+       "name": "get_weather",
+       "arguments": ""
+      }
+     ]
+    },
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 0,
+       "id": null,
+       "name": null,
+       "arguments": "{\"city\": \"Paris\"}"
+      }
+     ]
+    }
+   ],
+   "idle_after": [],
+   "finish": "Length",
+   "done": {
+    "finish": "length",
+    "completion_tokens": 20,
+    "prompt_tokens": 4,
+    "reused": 0,
+    "reasoning_tokens": 0
+   },
+   "usage": {
+    "prompt_tokens": 4,
+    "completion_tokens": 20,
+    "cached_tokens": 0
+   },
+   "reasoning_tokens": 0,
+   "failed": null,
+   "rust_differs": null,
+   "events": [
+    [
+     "response.created",
+     "{\"type\": \"response.created\", \"sequence_number\": 0, \"response\": {\"id\": \"resp_00000000000000000000000000000016\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.in_progress",
+     "{\"type\": \"response.in_progress\", \"sequence_number\": 1, \"response\": {\"id\": \"resp_00000000000000000000000000000016\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.output_item.added",
+     "{\"type\": \"response.output_item.added\", \"sequence_number\": 2, \"output_index\": 0, \"item\": {\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"in_progress\", \"call_id\": \"call_w\", \"name\": \"get_weather\", \"arguments\": \"\"}}"
+    ],
+    [
+     "response.function_call_arguments.delta",
+     "{\"type\": \"response.function_call_arguments.delta\", \"sequence_number\": 3, \"item_id\": \"fc_00000000000000000000000000000000\", \"output_index\": 0, \"delta\": \"{\\\"city\\\": \\\"Paris\\\"}\"}"
+    ],
+    [
+     "response.function_call_arguments.done",
+     "{\"type\": \"response.function_call_arguments.done\", \"sequence_number\": 4, \"item_id\": \"fc_00000000000000000000000000000000\", \"output_index\": 0, \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}"
+    ],
+    [
+     "response.output_item.done",
+     "{\"type\": \"response.output_item.done\", \"sequence_number\": 5, \"output_index\": 0, \"item\": {\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_w\", \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}}"
+    ],
+    [
+     "response.incomplete",
+     "{\"type\": \"response.incomplete\", \"sequence_number\": 6, \"response\": {\"id\": \"resp_00000000000000000000000000000016\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"incomplete\", \"background\": false, \"error\": null, \"incomplete_details\": {\"reason\": \"max_output_tokens\"}, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_w\", \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 4, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 20, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 24}, \"user\": null, \"metadata\": {}}}"
+    ]
+   ],
+   "snapshot": "{\"id\": \"resp_00000000000000000000000000000016\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"incomplete\", \"background\": false, \"error\": null, \"incomplete_details\": {\"reason\": \"max_output_tokens\"}, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_w\", \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 4, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 20, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 24}, \"user\": null, \"metadata\": {}}"
+  },
+  {
+   "name": "whole_call_then_cancel",
+   "why": "a whole call and then a cancel done: the Assembler's own answer, which is the completed path (only length is incomplete, serve/api/responses.py:601)",
+   "model": "basalt",
+   "id": "resp_00000000000000000000000000000017",
+   "created_at": 1700000000,
+   "completed_at": 1700000009,
+   "prompt_tokens": 4,
+   "encrypted": false,
+   "names": {
+    "get_weather": [
+     null,
+     "get_weather",
+     "function"
+    ]
+   },
+   "request": {
+    "input": "hi",
+    "model": "basalt",
+    "stream": false
+   },
+   "steps": [
+    [
+     "tool_start",
+     "",
+     {
+      "id": "call_w",
+      "name": "get_weather"
+     }
+    ],
+    [
+     "tool_args",
+     "{\"city\": \"Paris\"}",
+     {
+      "id": "call_w"
+     }
+    ],
+    [
+     "tool_call",
+     "",
+     {
+      "id": "call_w",
+      "name": "get_weather",
+      "arguments": {
+       "city": "Paris"
+      }
+     }
+    ]
+   ],
+   "deltas": [
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 0,
+       "id": "call_w",
+       "name": "get_weather",
+       "arguments": ""
+      }
+     ]
+    },
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 0,
+       "id": null,
+       "name": null,
+       "arguments": "{\"city\": \"Paris\"}"
+      }
+     ]
+    }
+   ],
+   "idle_after": [],
+   "finish": "Cancel",
+   "done": {
+    "finish": "cancel",
+    "completion_tokens": 20,
+    "prompt_tokens": 4,
+    "reused": 0,
+    "reasoning_tokens": 0
+   },
+   "usage": {
+    "prompt_tokens": 4,
+    "completion_tokens": 20,
+    "cached_tokens": 0
+   },
+   "reasoning_tokens": 0,
+   "failed": null,
+   "rust_differs": null,
+   "events": [
+    [
+     "response.created",
+     "{\"type\": \"response.created\", \"sequence_number\": 0, \"response\": {\"id\": \"resp_00000000000000000000000000000017\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.in_progress",
+     "{\"type\": \"response.in_progress\", \"sequence_number\": 1, \"response\": {\"id\": \"resp_00000000000000000000000000000017\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.output_item.added",
+     "{\"type\": \"response.output_item.added\", \"sequence_number\": 2, \"output_index\": 0, \"item\": {\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"in_progress\", \"call_id\": \"call_w\", \"name\": \"get_weather\", \"arguments\": \"\"}}"
+    ],
+    [
+     "response.function_call_arguments.delta",
+     "{\"type\": \"response.function_call_arguments.delta\", \"sequence_number\": 3, \"item_id\": \"fc_00000000000000000000000000000000\", \"output_index\": 0, \"delta\": \"{\\\"city\\\": \\\"Paris\\\"}\"}"
+    ],
+    [
+     "response.function_call_arguments.done",
+     "{\"type\": \"response.function_call_arguments.done\", \"sequence_number\": 4, \"item_id\": \"fc_00000000000000000000000000000000\", \"output_index\": 0, \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}"
+    ],
+    [
+     "response.output_item.done",
+     "{\"type\": \"response.output_item.done\", \"sequence_number\": 5, \"output_index\": 0, \"item\": {\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_w\", \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}}"
+    ],
+    [
+     "response.completed",
+     "{\"type\": \"response.completed\", \"sequence_number\": 6, \"response\": {\"id\": \"resp_00000000000000000000000000000017\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_w\", \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 4, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 20, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 24}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000009}}"
+    ]
+   ],
+   "snapshot": "{\"id\": \"resp_00000000000000000000000000000017\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_w\", \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 4, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 20, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 24}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000009}"
+  },
+  {
+   "name": "text_then_cancel",
+   "why": "answer text and then a cancel done: the message closes completed and the response completes",
+   "model": "basalt",
+   "id": "resp_00000000000000000000000000000018",
+   "created_at": 1700000000,
+   "completed_at": 1700000009,
+   "prompt_tokens": 4,
+   "encrypted": false,
+   "names": {},
+   "request": {
+    "input": "hi",
+    "model": "basalt",
+    "stream": false
+   },
+   "steps": [
+    [
+     "content",
+     "The file says before.",
+     null
+    ]
+   ],
+   "deltas": [
+    {
+     "content": "The file says before.",
+     "reasoning": "",
+     "tool_calls": []
+    }
+   ],
+   "idle_after": [],
+   "finish": "Cancel",
+   "done": {
+    "finish": "cancel",
+    "completion_tokens": 20,
+    "prompt_tokens": 4,
+    "reused": 0,
+    "reasoning_tokens": 0
+   },
+   "usage": {
+    "prompt_tokens": 4,
+    "completion_tokens": 20,
+    "cached_tokens": 0
+   },
+   "reasoning_tokens": 0,
+   "failed": null,
+   "rust_differs": null,
+   "events": [
+    [
+     "response.created",
+     "{\"type\": \"response.created\", \"sequence_number\": 0, \"response\": {\"id\": \"resp_00000000000000000000000000000018\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.in_progress",
+     "{\"type\": \"response.in_progress\", \"sequence_number\": 1, \"response\": {\"id\": \"resp_00000000000000000000000000000018\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.output_item.added",
+     "{\"type\": \"response.output_item.added\", \"sequence_number\": 2, \"output_index\": 0, \"item\": {\"id\": \"msg_00000000000000000000000000000000\", \"type\": \"message\", \"status\": \"in_progress\", \"role\": \"assistant\", \"content\": []}}"
+    ],
+    [
+     "response.content_part.added",
+     "{\"type\": \"response.content_part.added\", \"sequence_number\": 3, \"item_id\": \"msg_00000000000000000000000000000000\", \"output_index\": 0, \"content_index\": 0, \"part\": {\"type\": \"output_text\", \"text\": \"\", \"annotations\": [], \"logprobs\": []}}"
+    ],
+    [
+     "response.output_text.delta",
+     "{\"type\": \"response.output_text.delta\", \"sequence_number\": 4, \"item_id\": \"msg_00000000000000000000000000000000\", \"output_index\": 0, \"content_index\": 0, \"delta\": \"The file says before.\", \"logprobs\": []}"
+    ],
+    [
+     "response.output_text.done",
+     "{\"type\": \"response.output_text.done\", \"sequence_number\": 5, \"item_id\": \"msg_00000000000000000000000000000000\", \"output_index\": 0, \"content_index\": 0, \"text\": \"The file says before.\", \"logprobs\": []}"
+    ],
+    [
+     "response.content_part.done",
+     "{\"type\": \"response.content_part.done\", \"sequence_number\": 6, \"item_id\": \"msg_00000000000000000000000000000000\", \"output_index\": 0, \"content_index\": 0, \"part\": {\"type\": \"output_text\", \"text\": \"The file says before.\", \"annotations\": [], \"logprobs\": []}}"
+    ],
+    [
+     "response.output_item.done",
+     "{\"type\": \"response.output_item.done\", \"sequence_number\": 7, \"output_index\": 0, \"item\": {\"id\": \"msg_00000000000000000000000000000000\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"The file says before.\", \"annotations\": [], \"logprobs\": []}]}}"
+    ],
+    [
+     "response.completed",
+     "{\"type\": \"response.completed\", \"sequence_number\": 8, \"response\": {\"id\": \"resp_00000000000000000000000000000018\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"msg_00000000000000000000000000000000\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"The file says before.\", \"annotations\": [], \"logprobs\": []}]}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 4, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 20, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 24}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000009}}"
+    ]
+   ],
+   "snapshot": "{\"id\": \"resp_00000000000000000000000000000018\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"msg_00000000000000000000000000000000\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"The file says before.\", \"annotations\": [], \"logprobs\": []}]}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 4, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 20, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 24}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000009}"
+  },
+  {
+   "name": "whole_call_then_failed",
+   "why": "a whole call and then the engine died: Python's tool_call event had closed the item, so response.failed follows the call's own done events",
+   "model": "basalt",
+   "id": "resp_00000000000000000000000000000019",
+   "created_at": 1700000000,
+   "completed_at": 1700000009,
+   "prompt_tokens": 4,
+   "encrypted": false,
+   "names": {
+    "get_weather": [
+     null,
+     "get_weather",
+     "function"
+    ]
+   },
+   "request": {
+    "input": "hi",
+    "model": "basalt",
+    "stream": false
+   },
+   "steps": [
+    [
+     "tool_start",
+     "",
+     {
+      "id": "call_w",
+      "name": "get_weather"
+     }
+    ],
+    [
+     "tool_args",
+     "{\"city\": \"Paris\"}",
+     {
+      "id": "call_w"
+     }
+    ],
+    [
+     "tool_call",
+     "",
+     {
+      "id": "call_w",
+      "name": "get_weather",
+      "arguments": {
+       "city": "Paris"
+      }
+     }
+    ]
+   ],
+   "deltas": [
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 0,
+       "id": "call_w",
+       "name": "get_weather",
+       "arguments": ""
+      }
+     ]
+    },
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 0,
+       "id": null,
+       "name": null,
+       "arguments": "{\"city\": \"Paris\"}"
+      }
+     ]
+    }
+   ],
+   "idle_after": [],
+   "finish": "ToolCalls",
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 20,
+    "prompt_tokens": 4,
+    "reused": 0,
+    "reasoning_tokens": 0
+   },
+   "usage": {
+    "prompt_tokens": 4,
+    "completion_tokens": 20,
+    "cached_tokens": 0
+   },
+   "reasoning_tokens": 0,
+   "failed": {
+    "message": "the engine died mid-generation",
+    "code": "server_error"
+   },
+   "rust_differs": null,
+   "events": [
+    [
+     "response.created",
+     "{\"type\": \"response.created\", \"sequence_number\": 0, \"response\": {\"id\": \"resp_00000000000000000000000000000019\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.in_progress",
+     "{\"type\": \"response.in_progress\", \"sequence_number\": 1, \"response\": {\"id\": \"resp_00000000000000000000000000000019\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.output_item.added",
+     "{\"type\": \"response.output_item.added\", \"sequence_number\": 2, \"output_index\": 0, \"item\": {\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"in_progress\", \"call_id\": \"call_w\", \"name\": \"get_weather\", \"arguments\": \"\"}}"
+    ],
+    [
+     "response.function_call_arguments.delta",
+     "{\"type\": \"response.function_call_arguments.delta\", \"sequence_number\": 3, \"item_id\": \"fc_00000000000000000000000000000000\", \"output_index\": 0, \"delta\": \"{\\\"city\\\": \\\"Paris\\\"}\"}"
+    ],
+    [
+     "response.function_call_arguments.done",
+     "{\"type\": \"response.function_call_arguments.done\", \"sequence_number\": 4, \"item_id\": \"fc_00000000000000000000000000000000\", \"output_index\": 0, \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}"
+    ],
+    [
+     "response.output_item.done",
+     "{\"type\": \"response.output_item.done\", \"sequence_number\": 5, \"output_index\": 0, \"item\": {\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_w\", \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}}"
+    ],
+    [
+     "response.failed",
+     "{\"type\": \"response.failed\", \"sequence_number\": 6, \"response\": {\"id\": \"resp_00000000000000000000000000000019\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"failed\", \"background\": false, \"error\": {\"code\": \"server_error\", \"message\": \"the engine died mid-generation\"}, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_w\", \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ]
+   ],
+   "snapshot": "{\"id\": \"resp_00000000000000000000000000000019\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"failed\", \"background\": false, \"error\": {\"code\": \"server_error\", \"message\": \"the engine died mid-generation\"}, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_w\", \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}"
+  },
+  {
+   "name": "whole_call_idle_then_text",
+   "why": "a whole call, the route's 15 s keep-alive, then answer text",
+   "model": "basalt",
+   "id": "resp_0000000000000000000000000000001a",
+   "created_at": 1700000000,
+   "completed_at": 1700000009,
+   "prompt_tokens": 4,
+   "encrypted": false,
+   "names": {
+    "get_weather": [
+     null,
+     "get_weather",
+     "function"
+    ]
+   },
+   "request": {
+    "input": "hi",
+    "model": "basalt",
+    "stream": false
+   },
+   "steps": [
+    [
+     "tool_start",
+     "",
+     {
+      "id": "call_w",
+      "name": "get_weather"
+     }
+    ],
+    [
+     "tool_args",
+     "{\"city\": \"Paris\"}",
+     {
+      "id": "call_w"
+     }
+    ],
+    [
+     "tool_call",
+     "",
+     {
+      "id": "call_w",
+      "name": "get_weather",
+      "arguments": {
+       "city": "Paris"
+      }
+     }
+    ],
+    [
+     "idle"
+    ],
+    [
+     "content",
+     "ok",
+     null
+    ]
+   ],
+   "deltas": [
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 0,
+       "id": "call_w",
+       "name": "get_weather",
+       "arguments": ""
+      }
+     ]
+    },
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 0,
+       "id": null,
+       "name": null,
+       "arguments": "{\"city\": \"Paris\"}"
+      }
+     ]
+    },
+    {
+     "content": "ok",
+     "reasoning": "",
+     "tool_calls": []
+    }
+   ],
+   "idle_after": [
+    1
+   ],
+   "finish": "ToolCalls",
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 20,
+    "prompt_tokens": 4,
+    "reused": 0,
+    "reasoning_tokens": 0
+   },
+   "usage": {
+    "prompt_tokens": 4,
+    "completion_tokens": 20,
+    "cached_tokens": 0
+   },
+   "reasoning_tokens": 0,
+   "failed": null,
+   "rust_differs": "IR-5 the proxy cannot move WHEN Rust learns of it: Python closed the call at its tool_call event, so the keep-alive shows it completed; Rust still holds it open until the text opens",
+   "events": [
+    [
+     "response.created",
+     "{\"type\": \"response.created\", \"sequence_number\": 0, \"response\": {\"id\": \"resp_0000000000000000000000000000001a\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.in_progress",
+     "{\"type\": \"response.in_progress\", \"sequence_number\": 1, \"response\": {\"id\": \"resp_0000000000000000000000000000001a\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.output_item.added",
+     "{\"type\": \"response.output_item.added\", \"sequence_number\": 2, \"output_index\": 0, \"item\": {\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"in_progress\", \"call_id\": \"call_w\", \"name\": \"get_weather\", \"arguments\": \"\"}}"
+    ],
+    [
+     "response.function_call_arguments.delta",
+     "{\"type\": \"response.function_call_arguments.delta\", \"sequence_number\": 3, \"item_id\": \"fc_00000000000000000000000000000000\", \"output_index\": 0, \"delta\": \"{\\\"city\\\": \\\"Paris\\\"}\"}"
+    ],
+    [
+     "response.in_progress",
+     "{\"type\": \"response.in_progress\", \"sequence_number\": 4, \"response\": {\"id\": \"resp_0000000000000000000000000000001a\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"in_progress\", \"call_id\": \"call_w\", \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.function_call_arguments.done",
+     "{\"type\": \"response.function_call_arguments.done\", \"sequence_number\": 5, \"item_id\": \"fc_00000000000000000000000000000000\", \"output_index\": 0, \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}"
+    ],
+    [
+     "response.output_item.done",
+     "{\"type\": \"response.output_item.done\", \"sequence_number\": 6, \"output_index\": 0, \"item\": {\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_w\", \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}}"
+    ],
+    [
+     "response.output_item.added",
+     "{\"type\": \"response.output_item.added\", \"sequence_number\": 7, \"output_index\": 1, \"item\": {\"id\": \"msg_00000000000000000000000000000001\", \"type\": \"message\", \"status\": \"in_progress\", \"role\": \"assistant\", \"content\": []}}"
+    ],
+    [
+     "response.content_part.added",
+     "{\"type\": \"response.content_part.added\", \"sequence_number\": 8, \"item_id\": \"msg_00000000000000000000000000000001\", \"output_index\": 1, \"content_index\": 0, \"part\": {\"type\": \"output_text\", \"text\": \"\", \"annotations\": [], \"logprobs\": []}}"
+    ],
+    [
+     "response.output_text.delta",
+     "{\"type\": \"response.output_text.delta\", \"sequence_number\": 9, \"item_id\": \"msg_00000000000000000000000000000001\", \"output_index\": 1, \"content_index\": 0, \"delta\": \"ok\", \"logprobs\": []}"
+    ],
+    [
+     "response.output_text.done",
+     "{\"type\": \"response.output_text.done\", \"sequence_number\": 10, \"item_id\": \"msg_00000000000000000000000000000001\", \"output_index\": 1, \"content_index\": 0, \"text\": \"ok\", \"logprobs\": []}"
+    ],
+    [
+     "response.content_part.done",
+     "{\"type\": \"response.content_part.done\", \"sequence_number\": 11, \"item_id\": \"msg_00000000000000000000000000000001\", \"output_index\": 1, \"content_index\": 0, \"part\": {\"type\": \"output_text\", \"text\": \"ok\", \"annotations\": [], \"logprobs\": []}}"
+    ],
+    [
+     "response.output_item.done",
+     "{\"type\": \"response.output_item.done\", \"sequence_number\": 12, \"output_index\": 1, \"item\": {\"id\": \"msg_00000000000000000000000000000001\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"ok\", \"annotations\": [], \"logprobs\": []}]}}"
+    ],
+    [
+     "response.completed",
+     "{\"type\": \"response.completed\", \"sequence_number\": 13, \"response\": {\"id\": \"resp_0000000000000000000000000000001a\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_w\", \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}, {\"id\": \"msg_00000000000000000000000000000001\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"ok\", \"annotations\": [], \"logprobs\": []}]}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 4, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 20, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 24}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000009}}"
+    ]
+   ],
+   "snapshot": "{\"id\": \"resp_0000000000000000000000000000001a\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_w\", \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}, {\"id\": \"msg_00000000000000000000000000000001\", \"type\": \"message\", \"status\": \"completed\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"ok\", \"annotations\": [], \"logprobs\": []}]}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 4, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 20, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 24}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000009}"
+  },
+  {
+   "name": "whole_custom_call_then_length",
+   "why": "a whole custom call and then the cap",
+   "model": "basalt",
+   "id": "resp_0000000000000000000000000000001b",
+   "created_at": 1700000000,
+   "completed_at": 1700000009,
+   "prompt_tokens": 4,
+   "encrypted": false,
+   "names": {
+    "ap": [
+     null,
+     "ap",
+     "custom"
+    ]
+   },
+   "request": {
+    "input": "hi",
+    "model": "basalt",
+    "stream": false
+   },
+   "steps": [
+    [
+     "tool_start",
+     "",
+     {
+      "id": "call_x",
+      "name": "ap"
+     }
+    ],
+    [
+     "tool_args",
+     "{\"input\": \"x\"}",
+     {
+      "id": "call_x"
+     }
+    ],
+    [
+     "tool_call",
+     "",
+     {
+      "id": "call_x",
+      "name": "ap",
+      "arguments": {
+       "input": "x"
+      }
+     }
+    ]
+   ],
+   "deltas": [
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 0,
+       "id": "call_x",
+       "name": "ap",
+       "arguments": ""
+      }
+     ]
+    },
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 0,
+       "id": null,
+       "name": null,
+       "arguments": "{\"input\": \"x\"}"
+      }
+     ]
+    }
+   ],
+   "idle_after": [],
+   "finish": "Length",
+   "done": {
+    "finish": "length",
+    "completion_tokens": 20,
+    "prompt_tokens": 4,
+    "reused": 0,
+    "reasoning_tokens": 0
+   },
+   "usage": {
+    "prompt_tokens": 4,
+    "completion_tokens": 20,
+    "cached_tokens": 0
+   },
+   "reasoning_tokens": 0,
+   "failed": null,
+   "rust_differs": "IR-5 custom calls: free-text input, no proxy",
+   "events": [
+    [
+     "response.created",
+     "{\"type\": \"response.created\", \"sequence_number\": 0, \"response\": {\"id\": \"resp_0000000000000000000000000000001b\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.in_progress",
+     "{\"type\": \"response.in_progress\", \"sequence_number\": 1, \"response\": {\"id\": \"resp_0000000000000000000000000000001b\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.output_item.added",
+     "{\"type\": \"response.output_item.added\", \"sequence_number\": 2, \"output_index\": 0, \"item\": {\"id\": \"ctc_00000000000000000000000000000000\", \"type\": \"custom_tool_call\", \"status\": \"in_progress\", \"call_id\": \"call_x\", \"name\": \"ap\", \"input\": \"\"}}"
+    ],
+    [
+     "response.custom_tool_call_input.delta",
+     "{\"type\": \"response.custom_tool_call_input.delta\", \"sequence_number\": 3, \"item_id\": \"ctc_00000000000000000000000000000000\", \"output_index\": 0, \"delta\": \"x\"}"
+    ],
+    [
+     "response.custom_tool_call_input.done",
+     "{\"type\": \"response.custom_tool_call_input.done\", \"sequence_number\": 4, \"item_id\": \"ctc_00000000000000000000000000000000\", \"output_index\": 0, \"input\": \"x\"}"
+    ],
+    [
+     "response.output_item.done",
+     "{\"type\": \"response.output_item.done\", \"sequence_number\": 5, \"output_index\": 0, \"item\": {\"id\": \"ctc_00000000000000000000000000000000\", \"type\": \"custom_tool_call\", \"status\": \"completed\", \"call_id\": \"call_x\", \"name\": \"ap\", \"input\": \"x\"}}"
+    ],
+    [
+     "response.incomplete",
+     "{\"type\": \"response.incomplete\", \"sequence_number\": 6, \"response\": {\"id\": \"resp_0000000000000000000000000000001b\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"incomplete\", \"background\": false, \"error\": null, \"incomplete_details\": {\"reason\": \"max_output_tokens\"}, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"ctc_00000000000000000000000000000000\", \"type\": \"custom_tool_call\", \"status\": \"completed\", \"call_id\": \"call_x\", \"name\": \"ap\", \"input\": \"x\"}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 4, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 20, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 24}, \"user\": null, \"metadata\": {}}}"
+    ]
+   ],
+   "snapshot": "{\"id\": \"resp_0000000000000000000000000000001b\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"incomplete\", \"background\": false, \"error\": null, \"incomplete_details\": {\"reason\": \"max_output_tokens\"}, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"ctc_00000000000000000000000000000000\", \"type\": \"custom_tool_call\", \"status\": \"completed\", \"call_id\": \"call_x\", \"name\": \"ap\", \"input\": \"x\"}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 4, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 20, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 24}, \"user\": null, \"metadata\": {}}"
+  },
+  {
+   "name": "whole_custom_call_then_failed",
+   "why": "a whole custom call and then the engine died",
+   "model": "basalt",
+   "id": "resp_0000000000000000000000000000001c",
+   "created_at": 1700000000,
+   "completed_at": 1700000009,
+   "prompt_tokens": 4,
+   "encrypted": false,
+   "names": {
+    "ap": [
+     null,
+     "ap",
+     "custom"
+    ]
+   },
+   "request": {
+    "input": "hi",
+    "model": "basalt",
+    "stream": false
+   },
+   "steps": [
+    [
+     "tool_start",
+     "",
+     {
+      "id": "call_x",
+      "name": "ap"
+     }
+    ],
+    [
+     "tool_args",
+     "{\"input\": \"x\"}",
+     {
+      "id": "call_x"
+     }
+    ],
+    [
+     "tool_call",
+     "",
+     {
+      "id": "call_x",
+      "name": "ap",
+      "arguments": {
+       "input": "x"
+      }
+     }
+    ]
+   ],
+   "deltas": [
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 0,
+       "id": "call_x",
+       "name": "ap",
+       "arguments": ""
+      }
+     ]
+    },
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 0,
+       "id": null,
+       "name": null,
+       "arguments": "{\"input\": \"x\"}"
+      }
+     ]
+    }
+   ],
+   "idle_after": [],
+   "finish": "ToolCalls",
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 20,
+    "prompt_tokens": 4,
+    "reused": 0,
+    "reasoning_tokens": 0
+   },
+   "usage": {
+    "prompt_tokens": 4,
+    "completion_tokens": 20,
+    "cached_tokens": 0
+   },
+   "reasoning_tokens": 0,
+   "failed": {
+    "message": "the engine died mid-generation",
+    "code": "server_error"
+   },
+   "rust_differs": "IR-5 custom calls: free-text input, no proxy",
+   "events": [
+    [
+     "response.created",
+     "{\"type\": \"response.created\", \"sequence_number\": 0, \"response\": {\"id\": \"resp_0000000000000000000000000000001c\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.in_progress",
+     "{\"type\": \"response.in_progress\", \"sequence_number\": 1, \"response\": {\"id\": \"resp_0000000000000000000000000000001c\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.output_item.added",
+     "{\"type\": \"response.output_item.added\", \"sequence_number\": 2, \"output_index\": 0, \"item\": {\"id\": \"ctc_00000000000000000000000000000000\", \"type\": \"custom_tool_call\", \"status\": \"in_progress\", \"call_id\": \"call_x\", \"name\": \"ap\", \"input\": \"\"}}"
+    ],
+    [
+     "response.custom_tool_call_input.delta",
+     "{\"type\": \"response.custom_tool_call_input.delta\", \"sequence_number\": 3, \"item_id\": \"ctc_00000000000000000000000000000000\", \"output_index\": 0, \"delta\": \"x\"}"
+    ],
+    [
+     "response.custom_tool_call_input.done",
+     "{\"type\": \"response.custom_tool_call_input.done\", \"sequence_number\": 4, \"item_id\": \"ctc_00000000000000000000000000000000\", \"output_index\": 0, \"input\": \"x\"}"
+    ],
+    [
+     "response.output_item.done",
+     "{\"type\": \"response.output_item.done\", \"sequence_number\": 5, \"output_index\": 0, \"item\": {\"id\": \"ctc_00000000000000000000000000000000\", \"type\": \"custom_tool_call\", \"status\": \"completed\", \"call_id\": \"call_x\", \"name\": \"ap\", \"input\": \"x\"}}"
+    ],
+    [
+     "response.failed",
+     "{\"type\": \"response.failed\", \"sequence_number\": 6, \"response\": {\"id\": \"resp_0000000000000000000000000000001c\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"failed\", \"background\": false, \"error\": {\"code\": \"server_error\", \"message\": \"the engine died mid-generation\"}, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"ctc_00000000000000000000000000000000\", \"type\": \"custom_tool_call\", \"status\": \"completed\", \"call_id\": \"call_x\", \"name\": \"ap\", \"input\": \"x\"}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ]
+   ],
+   "snapshot": "{\"id\": \"resp_0000000000000000000000000000001c\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"failed\", \"background\": false, \"error\": {\"code\": \"server_error\", \"message\": \"the engine died mid-generation\"}, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"ctc_00000000000000000000000000000000\", \"type\": \"custom_tool_call\", \"status\": \"completed\", \"call_id\": \"call_x\", \"name\": \"ap\", \"input\": \"x\"}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}"
+  },
+  {
+   "name": "whole_custom_call_then_cancel",
+   "why": "a whole custom call and then a cancel done",
+   "model": "basalt",
+   "id": "resp_0000000000000000000000000000001d",
+   "created_at": 1700000000,
+   "completed_at": 1700000009,
+   "prompt_tokens": 4,
+   "encrypted": false,
+   "names": {
+    "ap": [
+     null,
+     "ap",
+     "custom"
+    ]
+   },
+   "request": {
+    "input": "hi",
+    "model": "basalt",
+    "stream": false
+   },
+   "steps": [
+    [
+     "tool_start",
+     "",
+     {
+      "id": "call_x",
+      "name": "ap"
+     }
+    ],
+    [
+     "tool_args",
+     "{\"input\": \"x\"}",
+     {
+      "id": "call_x"
+     }
+    ],
+    [
+     "tool_call",
+     "",
+     {
+      "id": "call_x",
+      "name": "ap",
+      "arguments": {
+       "input": "x"
+      }
+     }
+    ]
+   ],
+   "deltas": [
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 0,
+       "id": "call_x",
+       "name": "ap",
+       "arguments": ""
+      }
+     ]
+    },
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 0,
+       "id": null,
+       "name": null,
+       "arguments": "{\"input\": \"x\"}"
+      }
+     ]
+    }
+   ],
+   "idle_after": [],
+   "finish": "Cancel",
+   "done": {
+    "finish": "cancel",
+    "completion_tokens": 20,
+    "prompt_tokens": 4,
+    "reused": 0,
+    "reasoning_tokens": 0
+   },
+   "usage": {
+    "prompt_tokens": 4,
+    "completion_tokens": 20,
+    "cached_tokens": 0
+   },
+   "reasoning_tokens": 0,
+   "failed": null,
+   "rust_differs": "IR-5 custom calls: free-text input, no proxy",
+   "events": [
+    [
+     "response.created",
+     "{\"type\": \"response.created\", \"sequence_number\": 0, \"response\": {\"id\": \"resp_0000000000000000000000000000001d\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.in_progress",
+     "{\"type\": \"response.in_progress\", \"sequence_number\": 1, \"response\": {\"id\": \"resp_0000000000000000000000000000001d\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.output_item.added",
+     "{\"type\": \"response.output_item.added\", \"sequence_number\": 2, \"output_index\": 0, \"item\": {\"id\": \"ctc_00000000000000000000000000000000\", \"type\": \"custom_tool_call\", \"status\": \"in_progress\", \"call_id\": \"call_x\", \"name\": \"ap\", \"input\": \"\"}}"
+    ],
+    [
+     "response.custom_tool_call_input.delta",
+     "{\"type\": \"response.custom_tool_call_input.delta\", \"sequence_number\": 3, \"item_id\": \"ctc_00000000000000000000000000000000\", \"output_index\": 0, \"delta\": \"x\"}"
+    ],
+    [
+     "response.custom_tool_call_input.done",
+     "{\"type\": \"response.custom_tool_call_input.done\", \"sequence_number\": 4, \"item_id\": \"ctc_00000000000000000000000000000000\", \"output_index\": 0, \"input\": \"x\"}"
+    ],
+    [
+     "response.output_item.done",
+     "{\"type\": \"response.output_item.done\", \"sequence_number\": 5, \"output_index\": 0, \"item\": {\"id\": \"ctc_00000000000000000000000000000000\", \"type\": \"custom_tool_call\", \"status\": \"completed\", \"call_id\": \"call_x\", \"name\": \"ap\", \"input\": \"x\"}}"
+    ],
+    [
+     "response.completed",
+     "{\"type\": \"response.completed\", \"sequence_number\": 6, \"response\": {\"id\": \"resp_0000000000000000000000000000001d\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"ctc_00000000000000000000000000000000\", \"type\": \"custom_tool_call\", \"status\": \"completed\", \"call_id\": \"call_x\", \"name\": \"ap\", \"input\": \"x\"}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 4, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 20, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 24}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000009}}"
+    ]
+   ],
+   "snapshot": "{\"id\": \"resp_0000000000000000000000000000001d\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"ctc_00000000000000000000000000000000\", \"type\": \"custom_tool_call\", \"status\": \"completed\", \"call_id\": \"call_x\", \"name\": \"ap\", \"input\": \"x\"}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 4, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 20, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 24}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000009}"
+  },
+  {
+   "name": "empty_namespace_omitted",
+   "why": "a tool whose namespace is the empty string: Python writes `namespace` only when truthy (serve/api/responses.py:594-595)",
+   "model": "basalt",
+   "id": "resp_0000000000000000000000000000001e",
+   "created_at": 1700000000,
+   "completed_at": 1700000009,
+   "prompt_tokens": 4,
+   "encrypted": false,
+   "names": {
+    "ns.f": [
+     "",
+     "f",
+     "function"
+    ]
+   },
+   "request": {
+    "input": "hi",
+    "model": "basalt",
+    "stream": false
+   },
+   "steps": [
+    [
+     "tool_call",
+     "",
+     {
+      "id": "call_n",
+      "name": "ns.f",
+      "arguments": {
+       "city": "Paris"
+      }
+     }
+    ]
+   ],
+   "deltas": [
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 0,
+       "id": "call_n",
+       "name": "ns.f",
+       "arguments": "{\"city\": \"Paris\"}"
+      }
+     ]
+    }
+   ],
+   "idle_after": [],
+   "finish": "ToolCalls",
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 20,
+    "prompt_tokens": 4,
+    "reused": 0,
+    "reasoning_tokens": 0
+   },
+   "usage": {
+    "prompt_tokens": 4,
+    "completion_tokens": 20,
+    "cached_tokens": 0
+   },
+   "reasoning_tokens": 0,
+   "failed": null,
+   "rust_differs": null,
+   "events": [
+    [
+     "response.created",
+     "{\"type\": \"response.created\", \"sequence_number\": 0, \"response\": {\"id\": \"resp_0000000000000000000000000000001e\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.in_progress",
+     "{\"type\": \"response.in_progress\", \"sequence_number\": 1, \"response\": {\"id\": \"resp_0000000000000000000000000000001e\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.output_item.added",
+     "{\"type\": \"response.output_item.added\", \"sequence_number\": 2, \"output_index\": 0, \"item\": {\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"in_progress\", \"call_id\": \"call_n\", \"name\": \"f\", \"arguments\": \"\"}}"
+    ],
+    [
+     "response.function_call_arguments.delta",
+     "{\"type\": \"response.function_call_arguments.delta\", \"sequence_number\": 3, \"item_id\": \"fc_00000000000000000000000000000000\", \"output_index\": 0, \"delta\": \"{\\\"city\\\": \\\"Paris\\\"}\"}"
+    ],
+    [
+     "response.function_call_arguments.done",
+     "{\"type\": \"response.function_call_arguments.done\", \"sequence_number\": 4, \"item_id\": \"fc_00000000000000000000000000000000\", \"output_index\": 0, \"name\": \"f\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}"
+    ],
+    [
+     "response.output_item.done",
+     "{\"type\": \"response.output_item.done\", \"sequence_number\": 5, \"output_index\": 0, \"item\": {\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_n\", \"name\": \"f\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}}"
+    ],
+    [
+     "response.completed",
+     "{\"type\": \"response.completed\", \"sequence_number\": 6, \"response\": {\"id\": \"resp_0000000000000000000000000000001e\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_n\", \"name\": \"f\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 4, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 20, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 24}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000009}}"
+    ]
+   ],
+   "snapshot": "{\"id\": \"resp_0000000000000000000000000000001e\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"completed\", \"call_id\": \"call_n\", \"name\": \"f\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 4, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 20, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 24}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000009}"
+  },
+  {
+   "name": "parsing_call_without_tool_call_then_stop",
+   "why": "a call whose arguments are a whole JSON object and whose closing tag never came: Python waits for the tool_call event and closes it incomplete, the proxy reads the arguments and closes it completed",
+   "model": "basalt",
+   "id": "resp_0000000000000000000000000000001f",
+   "created_at": 1700000000,
+   "completed_at": 1700000009,
+   "prompt_tokens": 4,
+   "encrypted": false,
+   "names": {
+    "get_weather": [
+     null,
+     "get_weather",
+     "function"
+    ]
+   },
+   "request": {
+    "input": "hi",
+    "model": "basalt",
+    "stream": false
+   },
+   "steps": [
+    [
+     "tool_start",
+     "",
+     {
+      "id": "call_e",
+      "name": "get_weather"
+     }
+    ],
+    [
+     "tool_args",
+     "{\"city\": \"Paris\"}",
+     {
+      "id": "call_e"
+     }
+    ]
+   ],
+   "deltas": [
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 0,
+       "id": "call_e",
+       "name": "get_weather",
+       "arguments": ""
+      }
+     ]
+    },
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 0,
+       "id": null,
+       "name": null,
+       "arguments": "{\"city\": \"Paris\"}"
+      }
+     ]
+    }
+   ],
+   "idle_after": [],
+   "finish": "Stop",
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 7,
+    "prompt_tokens": 4,
+    "reused": 0,
+    "reasoning_tokens": 0
+   },
+   "usage": {
+    "prompt_tokens": 4,
+    "completion_tokens": 7,
+    "cached_tokens": 0
+   },
+   "reasoning_tokens": 0,
+   "failed": null,
+   "rust_differs": "IR-5 the proxy takes parsing arguments as whole; Python waits for the tool_call event",
+   "events": [
+    [
+     "response.created",
+     "{\"type\": \"response.created\", \"sequence_number\": 0, \"response\": {\"id\": \"resp_0000000000000000000000000000001f\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.in_progress",
+     "{\"type\": \"response.in_progress\", \"sequence_number\": 1, \"response\": {\"id\": \"resp_0000000000000000000000000000001f\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.output_item.added",
+     "{\"type\": \"response.output_item.added\", \"sequence_number\": 2, \"output_index\": 0, \"item\": {\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"in_progress\", \"call_id\": \"call_e\", \"name\": \"get_weather\", \"arguments\": \"\"}}"
+    ],
+    [
+     "response.function_call_arguments.delta",
+     "{\"type\": \"response.function_call_arguments.delta\", \"sequence_number\": 3, \"item_id\": \"fc_00000000000000000000000000000000\", \"output_index\": 0, \"delta\": \"{\\\"city\\\": \\\"Paris\\\"}\"}"
+    ],
+    [
+     "response.function_call_arguments.done",
+     "{\"type\": \"response.function_call_arguments.done\", \"sequence_number\": 4, \"item_id\": \"fc_00000000000000000000000000000000\", \"output_index\": 0, \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}"
+    ],
+    [
+     "response.output_item.done",
+     "{\"type\": \"response.output_item.done\", \"sequence_number\": 5, \"output_index\": 0, \"item\": {\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"incomplete\", \"call_id\": \"call_e\", \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}}"
+    ],
+    [
+     "response.completed",
+     "{\"type\": \"response.completed\", \"sequence_number\": 6, \"response\": {\"id\": \"resp_0000000000000000000000000000001f\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"incomplete\", \"call_id\": \"call_e\", \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 4, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 7, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 11}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000009}}"
+    ]
+   ],
+   "snapshot": "{\"id\": \"resp_0000000000000000000000000000001f\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"completed\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"incomplete\", \"call_id\": \"call_e\", \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": {\"input_tokens\": 4, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 7, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 11}, \"user\": null, \"metadata\": {}, \"completed_at\": 1700000009}"
+  },
+  {
+   "name": "parsing_call_without_tool_call_then_failed",
+   "why": "the same call and then the engine died: Python only marks the item incomplete and sends response.failed (serve/api/responses.py:634-642), the proxy closes the call completed first",
+   "model": "basalt",
+   "id": "resp_00000000000000000000000000000020",
+   "created_at": 1700000000,
+   "completed_at": 1700000009,
+   "prompt_tokens": 4,
+   "encrypted": false,
+   "names": {
+    "get_weather": [
+     null,
+     "get_weather",
+     "function"
+    ]
+   },
+   "request": {
+    "input": "hi",
+    "model": "basalt",
+    "stream": false
+   },
+   "steps": [
+    [
+     "tool_start",
+     "",
+     {
+      "id": "call_e",
+      "name": "get_weather"
+     }
+    ],
+    [
+     "tool_args",
+     "{\"city\": \"Paris\"}",
+     {
+      "id": "call_e"
+     }
+    ]
+   ],
+   "deltas": [
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 0,
+       "id": "call_e",
+       "name": "get_weather",
+       "arguments": ""
+      }
+     ]
+    },
+    {
+     "content": "",
+     "reasoning": "",
+     "tool_calls": [
+      {
+       "index": 0,
+       "id": null,
+       "name": null,
+       "arguments": "{\"city\": \"Paris\"}"
+      }
+     ]
+    }
+   ],
+   "idle_after": [],
+   "finish": "Stop",
+   "done": {
+    "finish": "stop",
+    "completion_tokens": 7,
+    "prompt_tokens": 4,
+    "reused": 0,
+    "reasoning_tokens": 0
+   },
+   "usage": {
+    "prompt_tokens": 4,
+    "completion_tokens": 7,
+    "cached_tokens": 0
+   },
+   "reasoning_tokens": 0,
+   "failed": {
+    "message": "the engine died mid-generation",
+    "code": "server_error"
+   },
+   "rust_differs": "IR-5 the proxy takes parsing arguments as whole; Python waits for the tool_call event",
+   "events": [
+    [
+     "response.created",
+     "{\"type\": \"response.created\", \"sequence_number\": 0, \"response\": {\"id\": \"resp_00000000000000000000000000000020\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.in_progress",
+     "{\"type\": \"response.in_progress\", \"sequence_number\": 1, \"response\": {\"id\": \"resp_00000000000000000000000000000020\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"in_progress\", \"background\": false, \"error\": null, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ],
+    [
+     "response.output_item.added",
+     "{\"type\": \"response.output_item.added\", \"sequence_number\": 2, \"output_index\": 0, \"item\": {\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"in_progress\", \"call_id\": \"call_e\", \"name\": \"get_weather\", \"arguments\": \"\"}}"
+    ],
+    [
+     "response.function_call_arguments.delta",
+     "{\"type\": \"response.function_call_arguments.delta\", \"sequence_number\": 3, \"item_id\": \"fc_00000000000000000000000000000000\", \"output_index\": 0, \"delta\": \"{\\\"city\\\": \\\"Paris\\\"}\"}"
+    ],
+    [
+     "response.failed",
+     "{\"type\": \"response.failed\", \"sequence_number\": 4, \"response\": {\"id\": \"resp_00000000000000000000000000000020\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"failed\", \"background\": false, \"error\": {\"code\": \"server_error\", \"message\": \"the engine died mid-generation\"}, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"incomplete\", \"call_id\": \"call_e\", \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}}"
+    ]
+   ],
+   "snapshot": "{\"id\": \"resp_00000000000000000000000000000020\", \"object\": \"response\", \"created_at\": 1700000000, \"status\": \"failed\", \"background\": false, \"error\": {\"code\": \"server_error\", \"message\": \"the engine died mid-generation\"}, \"incomplete_details\": null, \"instructions\": null, \"max_output_tokens\": null, \"model\": \"basalt\", \"output\": [{\"id\": \"fc_00000000000000000000000000000000\", \"type\": \"function_call\", \"status\": \"incomplete\", \"call_id\": \"call_e\", \"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}], \"parallel_tool_calls\": true, \"previous_response_id\": null, \"reasoning\": {\"effort\": null, \"summary\": null}, \"store\": false, \"temperature\": null, \"text\": {\"format\": {\"type\": \"text\"}}, \"tool_choice\": \"auto\", \"tools\": [], \"top_p\": null, \"top_logprobs\": null, \"truncation\": \"disabled\", \"usage\": null, \"user\": null, \"metadata\": {}}"
   }
  ]
 }

@@ -18,18 +18,43 @@
 //! (`serve/api/responses.py:569-584`), so at `finish` the reply's calls are
 //! already closed and only one cut off inside is still open
 //! (`serve/api/responses.py:602-604`). The engine's `Delta` carries no per-call
-//! "closed" mark - lane D files that as IR-5 - so this port takes a call to be
-//! **whole** when a later call, text or reasoning item opens after it, or when
-//! the end is `FinishReason::ToolCalls`; the **last** call under `Length` or
-//! `Stop` is **cut**.
+//! "closed" mark - lane D files that as IR-5 - so this port asks the arguments
+//! instead, the proxy the Anthropic side (LD2) uses:
 //!
-//! The two disagree for a whole last call followed by `Length`: Python closes
-//! the item `completed` at its `tool_call` event and then reports the response
-//! `incomplete`, while this port closes the item `incomplete` and reports the
-//! response `incomplete`. `a_last_call_under_length_is_cut_until_ir5` in
-//! `tests/responses_ld4_assembler.rs` pins this port's behaviour; the golden
-//! `two_calls_then_length` covers the case both agree on, where the first call
-//! is whole in each.
+//!   * a **function** call is whole when its joined argument text parses as a
+//!     JSON value - the arguments are a JSON object, so a cut object cannot
+//!     parse (`whole_call_then_length`, `whole_call_then_cancel`,
+//!     `whole_call_then_failed`) - **or** when the end is
+//!     `FinishReason::ToolCalls`, which the engine reports only after its
+//!     dialect's parser closed the last call (`generate.rs`'s doc for the
+//!     variant), Python's `tool_call` event having closed it completed. The
+//!     model can finish the JSON and hit the cap before the call's closing tag,
+//!     so neither half alone is enough: `two_calls_then_length` is the run the
+//!     text half gets wrong and `two_calls_cut_mid_object_then_length` the one
+//!     both read as cut;
+//!   * a **custom** call carries free-text input, so the proxy says nothing
+//!     about it and the strict rule stands: whole when a later call, text or
+//!     reasoning item opens after it, or when the end is
+//!     `FinishReason::ToolCalls`, and cut otherwise.
+//!
+//! Parsing arguments are not proof the engine closed the call: the model can
+//! finish the JSON object and stop before the call's closing tag, so the engine
+//! never sends its `tool_call` event. Python closes such a call `incomplete`
+//! (`serve/api/responses.py:602-604`; `failed` only marks the item and sends
+//! `response.failed`, `:634-642`), while the proxy reads the arguments and
+//! closes it `completed` - and on a death closes it before `response.failed`,
+//! where Python sends no closing event at all. The goldens
+//! `two_calls_then_length`, `parsing_call_without_tool_call_then_stop` and
+//! `parsing_call_without_tool_call_then_failed` are those runs.
+//!
+//! What the proxy cannot move is **when** Rust learns of it. Python closes a
+//! whole call at its `tool_call` event, so a keep-alive in between already
+//! shows the item completed; here the call is still open until something else
+//! opens, so `in_progress` shows it `in_progress`. That stays a deviation, and
+//! so do the custom calls: the goldens `whole_call_idle_then_text`,
+//! `whole_custom_call_then_length`, `whole_custom_call_then_failed` and
+//! `whole_custom_call_then_cancel` carry `"rust_differs"` with the reason, and
+//! `the_marked_cases_are_exactly_the_ir5_deviations` pins that list.
 
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
@@ -253,13 +278,25 @@ impl OpenItem {
                         fields.insert("input".to_owned(), Value::String(input.clone()));
                     }
                 }
-                if let Some(namespace) = namespace {
+                // Python writes it only when truthy (`serve/api/responses.py:594-595`):
+                // an empty namespace is no namespace.
+                if let Some(namespace) = namespace.as_ref().filter(|namespace| !namespace.is_empty()) {
                     fields.insert("namespace".to_owned(), Value::String(namespace.clone()));
                 }
             }
         }
         Value::Object(fields)
     }
+}
+
+/// Whether a call's joined argument text is a JSON value: the arguments are a
+/// JSON object, so a cut object cannot parse and a whole one can.
+///
+/// Half of IR-5's proxy for a function call, the other half being the engine's
+/// own `FinishReason::ToolCalls`; see `whole_open_call`. The text test is the one
+/// the Anthropic side (LD2) uses.
+fn arguments_parse(arguments: &str) -> bool {
+    serde_json::from_str::<Value>(arguments).is_ok()
 }
 
 /// The Assembler of one response: its output items, its events and the response
@@ -366,27 +403,36 @@ impl Assembler {
         reasoning_tokens: u32,
         completed_at: u64,
     ) -> Vec<Event> {
+        // Python: `length = done.get("finish") == "length"` and every other word
+        // takes the completed path (`serve/api/responses.py:601,628-631`), a
+        // cancel included. This crate's route keeps Python's own skip
+        // (`serve/handler.py:1167`: `done["finish"] != "cancel" and not
+        // cancel.is_set()`), so a cancel never reaches here in a running server;
+        // the arm answers the same as the Python Assembler does when it is
+        // handed one, and the mapping stays total.
         let length = match reason {
-            FinishReason::Cancel => return Vec::new(),
             FinishReason::Length => true,
-            FinishReason::Stop | FinishReason::ToolCalls | FinishReason::Error => false,
+            FinishReason::Stop | FinishReason::ToolCalls | FinishReason::Cancel | FinishReason::Error => false,
         };
-        // IR-5, see the module doc: the engine's `Delta` carries no per-call
-        // "closed" mark, so a call is whole when the end says the reply ended on
-        // a whole tool call (`FinishReason::ToolCalls`), which is Python's
-        // `tool_call` event having closed the item already
-        // (`serve/api/responses.py:602-604`); the last call under `Length` or
-        // `Stop` is cut, and a cut call is incomplete whatever the finish word.
-        let open_call = matches!(self.open.as_ref().map(|open| &open.body), Some(Body::Call { .. }));
-        let whole = reason == FinishReason::ToolCalls;
-        let mut out = self.close(
-            if length || (open_call && !whole) {
-                "incomplete"
-            } else {
+        // IR-5, see the module doc: a call still open at the end is whole by the
+        // proxy - a function call whose arguments parse, a custom call only where
+        // the end says the reply ended on a whole tool call - and Python closed
+        // it completed at its `tool_call` event
+        // (`serve/api/responses.py:569-584,602-604`). Anything else open at the
+        // end is incomplete: a cut call, or a message or reasoning under the cap.
+        let whole = self.whole_open_call(reason == FinishReason::ToolCalls);
+        let status = if self.open_is_call() {
+            if whole {
                 "completed"
-            },
-            whole && open_call,
-        );
+            } else {
+                "incomplete"
+            }
+        } else if length {
+            "incomplete"
+        } else {
+            "completed"
+        };
+        let mut out = self.close(status, whole);
         // Python: `done.get("prompt_tokens", self.prompt_tokens)` - the engine's
         // count, the counted prompt where it reported none.
         let prompt = if usage.prompt_tokens == 0 {
@@ -431,12 +477,25 @@ impl Assembler {
     }
 
     /// `response.failed`: an error after the stream started, so the HTTP status
-    /// is already sent. The open item is marked incomplete and gets no closing
-    /// event.
+    /// is already sent.
+    ///
+    /// Python's `failed` returns one event because its `feed` had already closed
+    /// a whole call at the `tool_call` event
+    /// (`serve/api/responses.py:569-584,634-642`). Here the call is still open,
+    /// so this closes it completed first when IR-5's proxy says it is whole -
+    /// those events come back ahead of `response.failed`, in the order Python
+    /// sent them. A custom call's input is free text, so the proxy says nothing
+    /// and the call stays cut: the deviation `whole_custom_call_then_failed`
+    /// records. An open message or reasoning item is marked incomplete and gets
+    /// no closing event, as Python's does.
     ///
     /// Python: `serve/api/responses.py:634-642` `failed`.
     #[must_use]
-    pub fn failed(&mut self, message: &str, code: &str) -> Event {
+    pub fn failed(&mut self, message: &str, code: &str) -> Vec<Event> {
+        let mut out = Vec::new();
+        if self.whole_open_call(false) {
+            out.extend(self.close("completed", true));
+        }
         if let Some(open) = self.open.as_mut() {
             open.status = "incomplete";
             let at = open.index;
@@ -453,7 +512,8 @@ impl Assembler {
                 ("message", Value::String(message.to_owned())),
             ]),
         );
-        self.event("response.failed", vec![("response", self.response_value())])
+        out.push(self.event("response.failed", vec![("response", self.response_value())]));
+        out
     }
 
     /// The collected body: the response as it stands. For a non-streamed answer
@@ -615,6 +675,27 @@ impl Assembler {
     /// Whether an item of `kind` is open.
     fn open_is(&self, kind: &str) -> bool {
         self.open.as_ref().is_some_and(|open| open.body.type_name() == kind)
+    }
+
+    /// Whether a call item is open.
+    fn open_is_call(&self) -> bool {
+        matches!(self.open.as_ref().map(|open| &open.body), Some(Body::Call { .. }))
+    }
+
+    /// Whether the open call closed whole, by IR-5's proxy (the module doc): a
+    /// function call whose arguments parse **or** where `ended_on_tool_calls`
+    /// says the reply ended on a whole tool call, a custom call only the latter.
+    fn whole_open_call(&self, ended_on_tool_calls: bool) -> bool {
+        match &self.open {
+            Some(open) => match &open.body {
+                Body::Call { kind, arguments, .. } => match kind {
+                    CallKind::Function => arguments_parse(arguments) || ended_on_tool_calls,
+                    CallKind::Custom => ended_on_tool_calls,
+                },
+                Body::Reasoning { .. } | Body::Message { .. } => false,
+            },
+            None => false,
+        }
     }
 
     /// The open call's engine index, and whether it is a function call.

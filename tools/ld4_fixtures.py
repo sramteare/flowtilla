@@ -20,6 +20,12 @@ The run is deterministic: `new_id` is patched to `prefix_` plus a counter as 32 
 for every case (the sequence `id_source` in crates/flowtilla-api/tests/responses_ld4_assembler.rs gives), and `time`
 is replaced by a clock the case sets, so `created_at` and `completed_at` are the case's own numbers.
 
+A case's `steps` describe what the engine can send, never what would make the two
+sides agree: where IR-5's proxy and the Python part ways, the case stays as the
+engine would have sent it and is marked `"rust_differs"` (`two_calls_then_length`
+is that run - the model finishes the JSON object and hits the cap before the
+call's closing tag, so the engine never closes the call).
+
 A case scripts its run as `steps`, one entry per engine step:
     ["reasoning", <text>, null]                       a thinking delta
     ["content", <text>, null]                         an answer delta
@@ -129,9 +135,25 @@ def scripted(steps: list) -> tuple[list, list, list]:
 
 
 def finish_reason(steps: list, done: dict) -> str:
-    """The Rust `FinishReason` the route hands `Assembler::finish` for this run."""
+    """The Rust `FinishReason` the route hands `Assembler::finish` for this run.
+
+    This stands in for the engine, which reports no per-call "closed" mark
+    (IR-5): it reads the run's steps for the calls the parser closed and pairs
+    that with the `DONE` word.
+
+    The words it mirrors are the Python's own. `serve/api/responses.py:601`
+    reads `done.get("finish") == "length"` for the cap and `:628-631` treats
+    every other word as completed; `:602-604` marks a call still open at the end
+    incomplete, and a call is closed at its `tool_call` event (`:569-584`) - so
+    "every call was closed by a tool_call event" is the run's own record of the
+    parser having finished them. The engine's word for that is `ToolCalls`,
+    whose own doc in `crates/flowtilla-engine/src/generate.rs` cites
+    `serve/api/openai.py:150`, the same test the OpenAI layer uses.
+    """
     if done["finish"] == "length":
         return "Length"
+    if done["finish"] == "cancel":
+        return "Cancel"
     opened = {s[2]["id"] for s in steps if s[0] in ("tool_start", "tool_call")}
     closed = {s[2]["id"] for s in steps if s[0] == "tool_call"}
     if done["finish"] == "stop" and opened and opened == closed:
@@ -184,6 +206,7 @@ def run(index: int, case: dict) -> dict:
                   "cached_tokens": done.get("reused") or 0},
         "reasoning_tokens": done.get("reasoning_tokens", 0),
         "failed": case["failed"],
+        "rust_differs": case["rust_differs"],
         "events": events,
         "snapshot": snapshot,
     }
@@ -191,6 +214,7 @@ def run(index: int, case: dict) -> dict:
 
 def case(name: str, why: str, request: dict, steps: list, done: dict, **kw) -> dict:
     return {"name": name, "why": why, "model": MODEL, "prompt_tokens": kw.get("prompt_tokens", 4),
+            "rust_differs": kw.get("differs"),
             "encrypted": kw.get("encrypted", False), "names": kw.get("names") or {}, "request": request,
             "steps": steps, "done": done, "failed": kw.get("failed"),
             "created_at": kw.get("created_at", 1700000000), "completed_at": kw.get("completed_at", 1700000009)}
@@ -203,6 +227,21 @@ PATCH = {"apply_patch": [None, "apply_patch", "custom"]}
 PATCH_SHORT = {"ap": [None, "ap", "custom"]}
 PARIS = {"city": "Paris"}
 REASONING = {"finish": "stop", "completion_tokens": 12, "prompt_tokens": 4, "reused": 0, "reasoning_tokens": 3}
+WHOLE = {"finish": "stop", "completion_tokens": 20, "prompt_tokens": 4, "reused": 0, "reasoning_tokens": 0}
+LENGTH = {"finish": "length", "completion_tokens": 20, "prompt_tokens": 4, "reused": 0, "reasoning_tokens": 0}
+CANCEL = {"finish": "cancel", "completion_tokens": 20, "prompt_tokens": 4, "reused": 0, "reasoning_tokens": 0}
+DIED = {"message": "the engine died mid-generation", "code": "server_error"}
+CUSTOM_IR5 = "IR-5 custom calls: free-text input, no proxy"
+
+# A whole function call: announced, its arguments streamed, then the parser's
+# `tool_call` event closing it - the run Python's Assembler sees.
+WHOLE_CALL = [["tool_start", "", {"id": "call_w", "name": "get_weather"}],
+              ["tool_args", '{"city": "Paris"}', {"id": "call_w"}],
+              ["tool_call", "", {"id": "call_w", "name": "get_weather", "arguments": PARIS}]]
+# The same for a custom tool, whose input the `tool_call` event carries.
+WHOLE_CUSTOM = [["tool_start", "", {"id": "call_x", "name": "ap"}],
+                ["tool_args", '{"input": "x"}', {"id": "call_x"}],
+                ["tool_call", "", {"id": "call_x", "name": "ap", "arguments": {"input": "x"}}]]
 
 CASES = [
     case("text_only", "one answer delta and a stop end: the first golden the Rust test compares",
@@ -290,15 +329,27 @@ CASES = [
          TEXT, [["tool_start", "", {"id": "call_h", "name": "apply_patch"}],
                 ["tool_args", '{"x": 1}', {"id": "call_h"}]],
          dict(STOP), names=PATCH),
+    # The model can finish the JSON object and hit the cap before the call's closing
+    # tag, so the engine never closes the call: this is the run IR-5's proxy gets wrong.
     case("two_calls_then_length",
-         "two calls and then the token cap: the first closed whole when the second opened, the second cut",
+         "two calls and then the token cap, the second's arguments a whole object: Python waits for the "
+         "tool_call event and closes it incomplete, the proxy reads the arguments and closes it completed",
          TEXT, [["tool_start", "", {"id": "call_a", "name": "get_weather"}],
                 ["tool_args", '{"city": "Paris"}', {"id": "call_a"}],
                 ["tool_call", "", {"id": "call_a", "name": "get_weather", "arguments": PARIS}],
                 ["tool_start", "", {"id": "call_b", "name": "get_weather"}],
                 ["tool_args", '{"city": "Rome"}', {"id": "call_b"}]],
          {"finish": "length", "completion_tokens": 30, "prompt_tokens": 4, "reused": 0, "reasoning_tokens": 0},
-         names=WEATHER),
+         names=WEATHER,
+         differs="IR-5 the proxy takes parsing arguments as whole; Python waits for the tool_call event"),
+    case("two_calls_cut_mid_object_then_length",
+         "two calls and then the token cap, the second cut mid-object: both read it as cut",
+         TEXT, [["tool_start", "", {"id": "call_a", "name": "get_weather"}],
+                ["tool_args", '{"city": "Paris"}', {"id": "call_a"}],
+                ["tool_call", "", {"id": "call_a", "name": "get_weather", "arguments": PARIS}],
+                ["tool_start", "", {"id": "call_b", "name": "get_weather"}],
+                ["tool_args", '{"city": "Rom', {"id": "call_b"}]],
+         dict(LENGTH), names=WEATHER),
     case("custom_call_then_text",
          "a custom call followed by answer text: the call closes whole, so its input went out before the message",
          TEXT, [["tool_call", "", {"id": "c1", "name": "ap", "arguments": {"input": "x"}}],
@@ -309,6 +360,60 @@ CASES = [
          TEXT, [["tool_call", "", {"id": "c1", "name": "ap", "arguments": {"input": "x"}}],
                 ["reasoning", "hm.", None]],
          dict(STOP), names=PATCH_SHORT),
+    # --- IR-5: what the proxy decides, and what it cannot -------------------
+    case("whole_call_then_length",
+         "a whole last call and then the cap: Python closed the item completed at its tool_call event, "
+         "so only the response is incomplete",
+         TEXT, list(WHOLE_CALL), dict(LENGTH), names=WEATHER),
+    case("whole_call_then_cancel",
+         "a whole call and then a cancel done: the Assembler's own answer, which is the completed path "
+         "(only length is incomplete, serve/api/responses.py:601)",
+         TEXT, list(WHOLE_CALL), dict(CANCEL), names=WEATHER),
+    case("text_then_cancel",
+         "answer text and then a cancel done: the message closes completed and the response completes",
+         TEXT, [["content", "The file says before.", None]], dict(CANCEL)),
+    case("whole_call_then_failed",
+         "a whole call and then the engine died: Python's tool_call event had closed the item, so "
+         "response.failed follows the call's own done events",
+         TEXT, list(WHOLE_CALL), dict(WHOLE), names=WEATHER, failed=DIED),
+    case("whole_call_idle_then_text",
+         "a whole call, the route's 15 s keep-alive, then answer text",
+         TEXT, [*WHOLE_CALL, ["idle"], ["content", "ok", None]], dict(WHOLE), names=WEATHER,
+         differs="IR-5 the proxy cannot move WHEN Rust learns of it: Python closed the call at its "
+                 "tool_call event, so the keep-alive shows it completed; Rust still holds it open until "
+                 "the text opens"),
+    case("whole_custom_call_then_length",
+         "a whole custom call and then the cap",
+         TEXT, list(WHOLE_CUSTOM), dict(LENGTH), names=PATCH_SHORT, differs=CUSTOM_IR5),
+    case("whole_custom_call_then_failed",
+         "a whole custom call and then the engine died",
+         TEXT, list(WHOLE_CUSTOM), dict(WHOLE), names=PATCH_SHORT, failed=DIED, differs=CUSTOM_IR5),
+    case("whole_custom_call_then_cancel",
+         "a whole custom call and then a cancel done",
+         TEXT, list(WHOLE_CUSTOM), dict(CANCEL), names=PATCH_SHORT, differs=CUSTOM_IR5),
+    case("empty_namespace_omitted",
+         "a tool whose namespace is the empty string: Python writes `namespace` only when truthy "
+         "(serve/api/responses.py:594-595)",
+         TEXT, [["tool_call", "", {"id": "call_n", "name": "ns.f", "arguments": PARIS}]],
+         dict(WHOLE), names={"ns.f": ["", "f", "function"]}),
+    # Parsing arguments are not proof the engine closed the call: the model can finish
+    # the JSON object and stop before the closing tag. Both of these runs have no
+    # `tool_call` step, so Python leaves the item incomplete and the proxy does not.
+    case("parsing_call_without_tool_call_then_stop",
+         "a call whose arguments are a whole JSON object and whose closing tag never came: Python waits "
+         "for the tool_call event and closes it incomplete, the proxy reads the arguments and closes it "
+         "completed",
+         TEXT, [["tool_start", "", {"id": "call_e", "name": "get_weather"}],
+                ["tool_args", '{"city": "Paris"}', {"id": "call_e"}]],
+         dict(STOP), names=WEATHER,
+         differs="IR-5 the proxy takes parsing arguments as whole; Python waits for the tool_call event"),
+    case("parsing_call_without_tool_call_then_failed",
+         "the same call and then the engine died: Python only marks the item incomplete and sends "
+         "response.failed (serve/api/responses.py:634-642), the proxy closes the call completed first",
+         TEXT, [["tool_start", "", {"id": "call_e", "name": "get_weather"}],
+                ["tool_args", '{"city": "Paris"}', {"id": "call_e"}]],
+         dict(STOP), names=WEATHER, failed=DIED,
+         differs="IR-5 the proxy takes parsing arguments as whole; Python waits for the tool_call event"),
 ]
 
 

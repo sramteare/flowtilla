@@ -119,8 +119,60 @@ fn finish_reason_of(text: &str) -> FinishReason {
         "Stop" => FinishReason::Stop,
         "Length" => FinishReason::Length,
         "ToolCalls" => FinishReason::ToolCalls,
+        "Cancel" => FinishReason::Cancel,
         other => panic!("unknown golden finish reason {other}"),
     }
+}
+
+/// The cases whose Rust output differs from the Python's on purpose, with the
+/// reason the goldens carry. IR-5 (the engine's `Delta` has no per-call "closed"
+/// mark) is what leaves them; `assembler.rs`'s module doc names the rule.
+const IR5_DIFFERS: &[(&str, &str)] = &[
+    (
+        "two_calls_then_length",
+        "IR-5 the proxy takes parsing arguments as whole; Python waits for the tool_call event",
+    ),
+    (
+        "whole_call_idle_then_text",
+        "IR-5 the proxy cannot move WHEN Rust learns of it: Python closed the call at its tool_call \
+         event, so the keep-alive shows it completed; Rust still holds it open until the text opens",
+    ),
+    (
+        "whole_custom_call_then_length",
+        "IR-5 custom calls: free-text input, no proxy",
+    ),
+    (
+        "whole_custom_call_then_failed",
+        "IR-5 custom calls: free-text input, no proxy",
+    ),
+    (
+        "whole_custom_call_then_cancel",
+        "IR-5 custom calls: free-text input, no proxy",
+    ),
+    (
+        "parsing_call_without_tool_call_then_stop",
+        "IR-5 the proxy takes parsing arguments as whole; Python waits for the tool_call event",
+    ),
+    (
+        "parsing_call_without_tool_call_then_failed",
+        "IR-5 the proxy takes parsing arguments as whole; Python waits for the tool_call event",
+    ),
+];
+
+/// The goldens marked `rust_differs` are exactly the IR-5 deviations, each with
+/// its reason.
+#[test]
+fn the_marked_cases_are_exactly_the_ir5_deviations() {
+    let all = cases();
+    let marked: Vec<(&str, &str)> = all
+        .iter()
+        .filter_map(|case| {
+            case.get("rust_differs")
+                .and_then(Value::as_str)
+                .map(|why| (case["name"].as_str().expect("`name`"), why))
+        })
+        .collect();
+    assert_eq!(marked, IR5_DIFFERS, "the cases marked rust_differs");
 }
 
 /// The events a golden says the Python produced, as (type, data text).
@@ -173,7 +225,7 @@ fn run(case: &Value) -> (Vec<(String, String)>, String) {
         }
     }
     match case["failed"].as_object() {
-        Some(failed) => events.push(asm.failed(
+        Some(failed) => events.extend(asm.failed(
             failed["message"].as_str().expect("`failed.message`"),
             failed["code"].as_str().expect("`failed.code`"),
         )),
@@ -223,9 +275,19 @@ fn text_only_matches_the_first_golden_case() {
 
 #[test]
 fn every_golden_case_matches_the_python_events_and_body() {
+    let mut compared = 0;
     for case in cases() {
+        if case["rust_differs"].as_str().is_some() {
+            continue; // pinned by `the_marked_ir5_cases_hold_their_rust_side`
+        }
         assert_golden(case["name"].as_str().expect("`name`"));
+        compared += 1;
     }
+    assert_eq!(
+        compared + IR5_DIFFERS.len(),
+        cases().len(),
+        "every golden is compared or marked"
+    );
 }
 
 // -------------------------------------------------------------------------------- ported tests
@@ -247,6 +309,49 @@ fn plain(encrypted: bool) -> Assembler {
         },
         id_source(),
     )
+}
+
+/// An Assembler of a plain request offering one tool, with the goldens' id
+/// source and clock.
+fn one_tool(flat: &str, name: &str, namespace: Option<&str>, kind: CallKind) -> Assembler {
+    let request: Map<String, Value> =
+        serde_json::from_value(serde_json::json!({"model": "basalt", "input": "hi"})).expect("JSON");
+    Assembler::new(
+        Start {
+            req: &request,
+            model: "basalt",
+            prompt_tokens: 4,
+            names: vec![(
+                flat.to_string(),
+                CallName {
+                    namespace: namespace.map(str::to_string),
+                    name: name.to_string(),
+                    kind,
+                },
+            )],
+            encrypted: false,
+            id: format!("resp_{}", "0".repeat(32)),
+            created_at: 1_700_000_000,
+        },
+        id_source(),
+    )
+}
+
+/// The `status` of the only output item of a run that feeds one call and ends.
+fn closes_as(arguments: &str, reason: FinishReason, kind: CallKind) -> String {
+    let tool = match kind {
+        CallKind::Function => ("get_weather", "get_weather"),
+        CallKind::Custom => ("ap", "ap"),
+    };
+    let mut asm = one_tool(tool.0, tool.1, None, kind);
+    let mut events = asm.start();
+    events.extend(asm.delta(&call(0, Some("call_a"), Some(tool.0), arguments)));
+    let end = asm.finish(reason, Usage::default(), 0, 1_700_000_009);
+    let body: Value = serde_json::from_str(&end[end.len() - 1].data).expect("JSON");
+    body["response"]["output"][0]["status"]
+        .as_str()
+        .expect("a status")
+        .to_string()
 }
 
 /// One answer delta.
@@ -448,38 +553,46 @@ fn ported_collected_response_readable_after_client_half_closes() {
     let mut events = asm.start();
     events.extend(asm.delta(&thinking("Read it.")));
     events.extend(asm.delta(&answer("ok")));
-    // A cancel: the route sends nothing more, and the body it would have
-    // collected is the one above.
-    assert!(asm
-        .finish(
-            FinishReason::Cancel,
-            Usage {
-                prompt_tokens: 4,
-                completion_tokens: 2,
-                cached_tokens: 0,
-            },
-            0,
-            1_700_000_009,
-        )
-        .is_empty());
+    // The body collected after a delta reads back, as `in_progress`: Python's
+    // route sends nothing more on a cancel (`serve/handler.py:1167` skips
+    // `finish`), and LD6 keeps that skip. `a_cancel_takes_the_completed_path`
+    // is what the Assembler itself does when it is handed one.
     let collected: Value = serde_json::from_str(&asm.snapshot()).expect("JSON");
     assert_eq!(collected["status"].as_str(), Some("in_progress"));
+    assert_eq!(collected["output"][1]["content"][0]["text"].as_str(), Some("ok"));
 }
 
 // -------------------------------------------------------------------------------- the port's own edges
 
-/// A cancel ends with no final event: the route sends nothing more
-/// (`serve/handler.py:1167` never calls `finish` on a cancel).
+/// A cancel takes the same finish path as every end that is not the cap: Python
+/// reads only `length` as incomplete (`serve/api/responses.py:601,628-631`), so
+/// a cancel closes the open item and reports the response completed.
+///
+/// The route keeps Python's own skip - `serve/handler.py:1167`,
+/// `if done is not None and done["finish"] != "cancel" and not cancel.is_set()` -
+/// so a running server never hands a cancel to `finish`; the goldens
+/// `whole_call_then_cancel` and `text_then_cancel` are this arm against the real
+/// Python Assembler, which is what LD6 must not diverge from.
 #[test]
-fn cancel_ends_with_no_event_and_leaves_the_items_open() {
+fn a_cancel_takes_the_completed_path() {
     let mut asm = plain(false);
     let mut events = asm.start();
     events.extend(asm.delta(&answer("partial")));
-    let open = asm.finish(FinishReason::Cancel, Usage::default(), 0, 1_700_000_009);
-    assert!(open.is_empty(), "a cancel emits nothing");
-    let collected: Value = serde_json::from_str(&asm.snapshot()).expect("JSON");
-    assert_eq!(collected["status"].as_str(), Some("in_progress"));
-    assert_eq!(collected["output"][0]["status"].as_str(), Some("in_progress"));
+    let end = asm.finish(FinishReason::Cancel, Usage::default(), 0, 1_700_000_009);
+    let kinds: Vec<&str> = end.iter().map(|event| event.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            "response.output_text.done",
+            "response.content_part.done",
+            "response.output_item.done",
+            "response.completed",
+        ],
+        "the open item closed, then the response completed"
+    );
+    let body: Value = serde_json::from_str(&end[end.len() - 1].data).expect("JSON");
+    assert_eq!(body["response"]["status"].as_str(), Some("completed"));
+    assert!(body["response"].get("completed_at").is_some(), "a cancel completes");
 }
 
 /// An engine error ends like any other end that is not the cap: the response
@@ -738,7 +851,10 @@ fn an_open_custom_call_snapshots_with_an_empty_input() {
                            "status": "in_progress", "call_id": "call_z", "name": "apply_patch", "input": ""}),
         "the keep-alive carries the item as it stands"
     );
-    let failed: Value = serde_json::from_str(&asm.failed("the engine died", "server_error").data).expect("JSON");
+    let failed = asm.failed("the engine died", "server_error");
+    // `response.failed` is the last event: a whole call open at the death is
+    // closed completed ahead of it (`whole_call_then_failed`).
+    let failed: Value = serde_json::from_str(&failed[failed.len() - 1].data).expect("JSON");
     assert_eq!(failed["response"]["output"][0]["input"].as_str(), Some(""));
     assert_eq!(failed["response"]["output"][0]["status"].as_str(), Some("incomplete"));
     assert_eq!(failed["response"]["status"].as_str(), Some("failed"));
@@ -766,93 +882,280 @@ fn random_ids_are_32_hex_characters_and_never_repeat() {
     assert_eq!(seen.len(), 128, "both sources gave 64 distinct ids each");
 }
 
-/// IR-5, the module doc's "When a call is whole": the engine's `Delta` carries no
-/// per-call "closed" mark, so the LAST call under `Length` is cut here, where
-/// Python closes a call its parser finished as `completed` at its `tool_call`
-/// event and leaves the item completed under a `response.incomplete`. This pins
-/// this port's behaviour until IR-5 lands; the golden `two_calls_then_length` is
-/// the case both agree on.
+/// IR-5's proxy at the end of a reply under the cap: a whole last call closes
+/// completed - Python closed it at its `tool_call` event and then reported the
+/// response incomplete, which `whole_call_then_length` runs through the real
+/// Python - while a cut one closes incomplete, and a custom tool's free-text
+/// input has no proxy so it stays cut.
 #[test]
-fn a_last_call_under_length_is_cut_until_ir5() {
-    let request: Map<String, Value> =
-        serde_json::from_value(serde_json::json!({"model": "basalt", "input": "hi"})).expect("JSON");
-    let under_length = |tool: &str, kind: CallKind, arguments: &str| {
-        let names = vec![(
-            tool.to_string(),
-            CallName {
-                namespace: None,
-                name: tool.to_string(),
-                kind,
-            },
-        )];
-        let mut asm = Assembler::new(
-            Start {
-                req: &request,
-                model: "basalt",
-                prompt_tokens: 4,
-                names,
-                encrypted: false,
-                id: format!("resp_{}", "0".repeat(32)),
-                created_at: 1_700_000_000,
-            },
-            id_source(),
-        );
-        let mut events = asm.start();
-        events.extend(asm.delta(&call(0, Some("call_z"), Some(tool), arguments)));
-        events.extend(asm.finish(
-            FinishReason::Length,
-            Usage {
-                prompt_tokens: 4,
-                completion_tokens: 5,
-                cached_tokens: 0,
-            },
-            0,
-            1_700_000_009,
-        ));
-        events
-    };
-
-    // A custom tool: cut means the input stays empty and no input delta is sent.
-    let custom = under_length("apply_patch", CallKind::Custom, r#"{"input": "text"}"#);
-    let kinds: Vec<&str> = custom.iter().map(|event| event.kind).collect();
+fn a_last_call_under_length_closes_by_the_proxy() {
+    let mut asm = one_tool("get_weather", "get_weather", None, CallKind::Function);
+    let mut events = asm.start();
+    events.extend(asm.delta(&call(0, Some("call_z"), Some("get_weather"), r#"{"city": "Paris"}"#)));
+    let end = asm.finish(FinishReason::Length, Usage::default(), 0, 1_700_000_009);
+    let kinds: Vec<&str> = end.iter().map(|event| event.kind).collect();
     assert_eq!(
         kinds,
         vec![
-            "response.created",
-            "response.in_progress",
-            "response.output_item.added",
-            "response.custom_tool_call_input.done",
-            "response.output_item.done",
-            "response.incomplete",
-        ],
-        "a cut custom tool sends no input delta"
-    );
-    let input_done: Value = serde_json::from_str(&custom[3].data).expect("JSON");
-    assert_eq!(input_done["input"].as_str(), Some(""));
-    let item_done: Value = serde_json::from_str(&custom[4].data).expect("JSON");
-    assert_eq!(item_done["item"]["input"].as_str(), Some(""));
-    assert_eq!(item_done["item"]["status"].as_str(), Some("incomplete"));
-
-    // A function call: its arguments streamed, then the cut call closed under
-    // the cap - incomplete, where Python would have closed it completed.
-    let function = under_length("get_weather", CallKind::Function, r#"{"city": "Paris"}"#);
-    let kinds: Vec<&str> = function.iter().map(|event| event.kind).collect();
-    assert_eq!(
-        kinds,
-        vec![
-            "response.created",
-            "response.in_progress",
-            "response.output_item.added",
-            "response.function_call_arguments.delta",
             "response.function_call_arguments.done",
             "response.output_item.done",
             "response.incomplete",
         ],
-        "the arguments streamed, then the cut call closed under the cap"
+        "the whole call closed completed, then the response went incomplete"
     );
-    let item_done: Value = serde_json::from_str(&function[5].data).expect("JSON");
-    assert_eq!(item_done["item"]["status"].as_str(), Some("incomplete"));
-    assert_eq!(item_done["item"]["arguments"].as_str(), Some(r#"{"city": "Paris"}"#));
+    let item: Value = serde_json::from_str(&end[1].data).expect("JSON");
+    assert_eq!(item["item"]["status"].as_str(), Some("completed"));
+    let response: Value = serde_json::from_str(&end[2].data).expect("JSON");
+    assert_eq!(response["response"]["status"].as_str(), Some("incomplete"));
+
+    // A cut last call, and a custom tool whose arguments look whole: the proxy
+    // reads the arguments, and only a function call's.
+    assert_eq!(
+        closes_as(r#"{"city": "Par""#, FinishReason::Length, CallKind::Function),
+        "incomplete",
+        "a cut call is incomplete under the cap"
+    );
+    assert_eq!(
+        closes_as("{\"input\": \"text\"}", FinishReason::Length, CallKind::Custom),
+        "incomplete",
+        "a custom tool's free-text input has no proxy"
+    );
+    assert_eq!(
+        closes_as("{\"input\": \"text\"}", FinishReason::ToolCalls, CallKind::Custom),
+        "completed",
+        "a custom call is whole only where the end says the reply ended on one"
+    );
+}
+
+/// IR-5's proxy for a function call, and the engine's own word: whole when its
+/// joined argument text is a JSON value OR when the end says the reply ended on
+/// a whole tool call. The engine reports `ToolCalls` only after its dialect's
+/// parser closed the last call (`crates/flowtilla-engine/src/generate.rs`'s doc
+/// for the variant), which is Python's `tool_call` event having closed the item
+/// completed - so a call the engine closed is whole whatever its text parses to.
+#[test]
+fn a_function_call_closes_by_its_arguments() {
+    assert_eq!(
+        closes_as("{\"a\": 1}", FinishReason::ToolCalls, CallKind::Function),
+        "completed",
+        "arguments that parse are whole"
+    );
+    assert_eq!(
+        closes_as("{\"a\":", FinishReason::ToolCalls, CallKind::Function),
+        "completed",
+        "the engine closed the call: ToolCalls means whole whatever the text parses to"
+    );
+    assert_eq!(
+        closes_as("{\"a\": 1", FinishReason::Stop, CallKind::Function),
+        "incomplete",
+        "without the engine's word, partial arguments are cut"
+    );
+    assert_eq!(
+        closes_as(r#"{"a":1}{"b""#, FinishReason::Stop, CallKind::Function),
+        "incomplete",
+        "a whole value followed by a cut one is not a JSON value"
+    );
+    assert_eq!(
+        closes_as("", FinishReason::Stop, CallKind::Function),
+        "incomplete",
+        "no arguments at all is not a JSON value"
+    );
+}
+
+/// A custom tool's input is free text, so IR-5's proxy says nothing about it:
+/// under the cap it stays cut - an empty input and no input event at all, where
+/// Python's `tool_call` event had sent one (`whole_custom_call_then_length`).
+#[test]
+fn a_truncated_custom_input_under_length_is_incomplete() {
+    let mut asm = one_tool("ap", "ap", None, CallKind::Custom);
+    let mut events = asm.start();
+    events.extend(asm.delta(&call(0, Some("call_x"), Some("ap"), r#"{"inp"#)));
+    let end = asm.finish(FinishReason::Length, Usage::default(), 0, 1_700_000_009);
+    let kinds: Vec<&str> = end.iter().map(|event| event.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            "response.custom_tool_call_input.done",
+            "response.output_item.done",
+            "response.incomplete",
+        ],
+        "a cut custom tool sends its done with the empty input and no delta"
+    );
+    let item: Value = serde_json::from_str(&end[1].data).expect("JSON");
+    assert_eq!(item["item"]["status"].as_str(), Some("incomplete"));
+    assert_eq!(item["item"]["input"].as_str(), Some(""));
+}
+
+/// Python writes `namespace` only when truthy (`serve/api/responses.py:594-595`):
+/// an empty namespace is no namespace. The golden `empty_namespace_omitted` is
+/// the same run through the real Python.
+#[test]
+fn an_empty_namespace_is_omitted() {
+    let written = |namespace: Option<&str>| {
+        let mut asm = one_tool("ns.f", "f", namespace, CallKind::Function);
+        let mut events = asm.start();
+        events.extend(asm.delta(&call(0, Some("call_n"), Some("ns.f"), r#"{"a": 1}"#)));
+        let added = events
+            .iter()
+            .find(|event| event.kind == "response.output_item.added")
+            .expect("an announcement");
+        let item: Value = serde_json::from_str(&added.data).expect("JSON");
+        item["item"].get("namespace").is_some()
+    };
+    assert!(!written(Some("")), "an empty namespace is not written");
+    assert!(written(Some("ns")), "a namespace is written");
+    assert!(!written(None), "no namespace is not written");
+}
+
+/// The three events every streamed run opens with.
+const STREAM_OPEN: [&str; 3] = ["response.created", "response.in_progress", "response.output_item.added"];
+
+/// The kinds of a run that opens a stream and then produces `rest`.
+fn open_with(rest: &[&'static str]) -> Vec<&'static str> {
+    STREAM_OPEN.into_iter().chain(rest.iter().copied()).collect()
+}
+
+/// A marked case's Rust side: the events its run produces, the `status` of the
+/// item its closing event carries - where the run closes one at all - and of the
+/// collected body's first output item.
+fn marked_rust_side(name: &str, kinds: &[&str], status: &str) {
+    let (events, snapshot) = run(&case(name));
+    let got: Vec<&str> = events.iter().map(|(kind, _)| kind.as_str()).collect();
+    assert_eq!(got, kinds, "{name}: the Rust events");
+    if let Some((_, data)) = events
+        .iter()
+        .rev()
+        .find(|(kind, _)| kind == "response.output_item.done")
+    {
+        let item: Value = serde_json::from_str(data).expect("JSON");
+        assert_eq!(
+            item["item"]["status"].as_str(),
+            Some(status),
+            "{name}: the closing item"
+        );
+    }
+    let body: Value = serde_json::from_str(&snapshot).expect("JSON");
+    assert_eq!(
+        body["output"][0]["status"].as_str(),
+        Some(status),
+        "{name}: the collected body"
+    );
+}
+
+/// The marked cases' Rust side: what IR-5 leaves, pinned event by event. The
+/// goldens' Python output for these is in `cases.json` and is not compared -
+/// `the_marked_cases_are_exactly_the_ir5_deviations` is what pins the list.
+#[test]
+fn the_marked_ir5_cases_hold_their_rust_side() {
+    // A whole custom call under the cap, a death and a cancel: free-text input
+    // has no proxy, so the call stays cut - no input event, an empty input and
+    // an incomplete item, where Python's `tool_call` event had closed it
+    // completed with its input.
+    let custom: [(&str, Vec<&str>); 3] = [
+        (
+            "whole_custom_call_then_length",
+            open_with(&[
+                "response.custom_tool_call_input.done",
+                "response.output_item.done",
+                "response.incomplete",
+            ]),
+        ),
+        ("whole_custom_call_then_failed", open_with(&["response.failed"])),
+        (
+            "whole_custom_call_then_cancel",
+            open_with(&[
+                "response.custom_tool_call_input.done",
+                "response.output_item.done",
+                "response.completed",
+            ]),
+        ),
+    ];
+    for (name, kinds) in custom {
+        marked_rust_side(name, &kinds, "incomplete");
+        let (events, snapshot) = run(&case(name));
+        assert!(
+            !events
+                .iter()
+                .any(|(kind, _)| kind.ends_with("custom_tool_call_input.delta")),
+            "{name}: no input delta, which is what Python's tool_call event sent"
+        );
+        let body: Value = serde_json::from_str(&snapshot).expect("JSON");
+        let item = &body["output"][0];
+        assert_eq!(item["type"].as_str(), Some("custom_tool_call"), "{name}");
+        assert_eq!(item["input"].as_str(), Some(""), "{name}: no proxy for free-text input");
+    }
+
+    // Two calls and then the cap, the second's arguments a whole object: the model
+    // can finish the JSON and hit the cap before the call's closing tag, so the
+    // engine never closes the call. Python waits for the `tool_call` event that
+    // never comes and closes the item incomplete; the proxy reads the arguments
+    // and closes it completed. The event kinds are the same - only the status is
+    // not - and the cap still ends the response incomplete in both.
+    let (events, snapshot) = run(&case("two_calls_then_length"));
+    let closed = events
+        .iter()
+        .rev()
+        .find(|(kind, _)| kind == "response.output_item.done")
+        .expect("a closing item");
+    let item: Value = serde_json::from_str(&closed.1).expect("JSON");
+    assert_eq!(
+        item["item"]["status"].as_str(),
+        Some("completed"),
+        "two_calls_then_length: IR-5 the proxy takes parsing arguments as whole"
+    );
+    assert_eq!(item["item"]["arguments"].as_str(), Some(r#"{"city": "Rome"}"#));
+    let body: Value = serde_json::from_str(&snapshot).expect("JSON");
+    assert_eq!(
+        body["status"].as_str(),
+        Some("incomplete"),
+        "two_calls_then_length: the cap still ends the response incomplete"
+    );
+
+    // The keep-alive between a whole call and the text: Python had closed the
+    // call at its `tool_call` event, Rust has not learned of it until the text
+    // opens. The proxy cannot move WHEN.
+    let (events, _) = run(&case("whole_call_idle_then_text"));
+    let keepalive = events
+        .iter()
+        .rev()
+        .find(|(kind, _)| kind == "response.in_progress")
+        .expect("a keep-alive");
+    let body: Value = serde_json::from_str(&keepalive.1).expect("JSON");
+    assert_eq!(body["response"]["output"][0]["type"].as_str(), Some("function_call"));
+    assert_eq!(
+        body["response"]["output"][0]["status"].as_str(),
+        Some("in_progress"),
+        "IR-5: the call is still open when the keep-alive goes out"
+    );
+
+    // A call whose arguments are a whole JSON object and whose closing tag never
+    // came: parsing arguments are not proof the engine closed the call. Python
+    // waits for the `tool_call` event and leaves the item incomplete; the proxy
+    // reads the arguments and closes it completed - and on a death it closes it
+    // before `response.failed`, where Python sends no closing event at all.
+    let parsing: [(&str, Vec<&str>); 2] = [
+        (
+            "parsing_call_without_tool_call_then_stop",
+            open_with(&[
+                "response.function_call_arguments.delta",
+                "response.function_call_arguments.done",
+                "response.output_item.done",
+                "response.completed",
+            ]),
+        ),
+        (
+            "parsing_call_without_tool_call_then_failed",
+            open_with(&[
+                "response.function_call_arguments.delta",
+                "response.function_call_arguments.done",
+                "response.output_item.done",
+                "response.failed",
+            ]),
+        ),
+    ];
+    for (name, kinds) in parsing {
+        marked_rust_side(name, &kinds, "completed");
+    }
 }
 
 /// A custom tool whose arguments carry no `input` string sends the arguments
