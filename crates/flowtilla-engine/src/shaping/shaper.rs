@@ -184,17 +184,6 @@ pub struct DoneInfo {
     pub tool_calls_whole: bool,
 }
 
-impl DoneInfo {
-    /// basalt @ 0db0a4faa, serve/api/openai.py 150: `whole and finish == "stop"` - the reply ends as
-    /// `FinishReason::ToolCalls`. The answer is right only when the caller yields every event the Shaper
-    /// hands back: `Shaper::new`'s opening events, each `Step.events` from `on_token`, `end_pass`'s extras
-    /// and `finish`'s events - a sink that drops any of them can get a wrong answer.
-    #[must_use]
-    pub fn ends_on_tool_calls(&self) -> bool {
-        self.tool_calls_whole && self.finish == "stop"
-    }
-}
-
 /// The Shaper's error surface.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShaperError {

@@ -26,6 +26,11 @@ impl CallTally {
     /// opens and counts a call; `tool_args` counts nothing; a `tool_call` of a
     /// streamed id finishes it; a `tool_call` of an id that never streamed is
     /// a whole call counted once. An event with no `call` is skipped.
+    ///
+    /// Deliberate deviation: a `tool_start`/`tool_call` event whose `call` is
+    /// `None` is skipped here, where Python reads `ev.call.id` and would raise
+    /// (serve/api/openai.py 132, 137) - this crate's parser never yields such
+    /// an event, so nothing observable differs.
     pub(crate) fn note(&mut self, events: &[Event]) {
         for ev in events {
             if ev.kind == EventKind::ToolStart {
