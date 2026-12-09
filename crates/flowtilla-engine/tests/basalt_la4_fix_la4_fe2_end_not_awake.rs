@@ -105,7 +105,7 @@ fn park_yes() -> ParkCheck {
 }
 
 fn sinks() -> SinkMaker {
-    Arc::new(|| Box::new(ByteSink::new()))
+    Arc::new(|_| Box::new(ByteSink::new()))
 }
 
 /// The drop guard that ends the child when an assertion below fails.
