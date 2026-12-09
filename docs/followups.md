@@ -264,3 +264,18 @@ basalt @ 0db0a4faa. Each is a change to `flowtilla-engine`'s `generate.rs` types
   call with no id gets a minted `toolu_` id). An index-less upstream with two id-less calls can still attach a late id
   to the wrong one (ds-ld2r2 E2). Python cannot produce these; worth a debug_assert once IR-5 lands.
 - Collect without a `message_delta` ignores `message_start`'s usage and always writes the cache key.
+
+## Lane D LD3 (Responses request), LOW review items (2026-12-09)
+
+- `decode_reasoning` is stricter than Python's `b64decode(validate=True)` + `json.loads`: non-canonical trailing bits,
+  lone surrogates and `NaN` in the payload are refused as damaged where Python accepts them.
+- An item with a falsy `type` and no role reports the raw value; Python reports `type None`.
+- Duplicate flat tool names: Python's dict keeps the last entry at the first one's position; Rust's lookup finds the
+  first.
+- Floats in re-dumped JSON render serde-style (`1e100`, Python `1e+100`), the LA5 class.
+- `stable_tool_order` (cross-request state in Python) is left out of this pure translation; route-level later. It only
+  affects prompt-cache prefixes.
+- Inherited from LC1: `truncate_json` spacing and `\uXXXX` escapes; `require_more_samplers` not enforced.
+- Reasoning text is decoded for turn grouping but not carried (IR-3: `ChatMessage` has no reasoning field).
+- Tests: `check_text_format` skips any request with a `tools` key. (The generator's `_order_spy` now runs the real
+  `_order_tool_results` and only restores the ids around it, so the old copy's drift risk is gone.)
