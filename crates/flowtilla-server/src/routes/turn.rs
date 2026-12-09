@@ -20,66 +20,151 @@ use axum::body::{Body, Bytes};
 use axum::extract::Request;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
-use flowtilla_api::errors::{engine_status_and_body, retry_after_secs, status_and_body};
-use flowtilla_api::openai::response::{openai_finish, Collected};
-use flowtilla_api::openai::sse::DONE_FRAME;
+use flowtilla_api::errors::retry_after_secs;
 use flowtilla_engine::generate::{Delta, FinishReason, GenEvent, GenRequest, GenStream, Lease, Timings, Usage};
 use flowtilla_engine::outcome::EngineError;
-use flowtilla_router::api::{Generation, ModelId, ReplicaId, Reply, ReplyWaiter, RouterError, RouterHandle, TurnId};
+use flowtilla_router::api::{
+    Generation, ModelId, Outcome, ReplicaId, Reply, ReplyWaiter, RouterError, RouterHandle, TurnId,
+};
 use futures_util::{Stream, TryStreamExt};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
-use super::body::{
-    await_reply, confused_reply, err_body, json_response, outcome_response, refusal_answer, router_error_response,
-};
+use super::body::{err_body, json_response, outcome_response, refusal_answer, router_error_response};
+#[cfg(test)]
+use super::ServerConfig;
 use super::Shared;
 use crate::security;
 
-/// The per-format half of a generation answer: the frames a stream carries and
-/// the body a collect answers with. The turn itself - the join, the grant, the
-/// engine call, the write bound, the keep-alive beat and the turn's end - is
-/// the same for every format, so only these shapes are asked of the route.
+/// The per-format half of a generation answer: the writer one answer's frames
+/// are made by, and the error body a refusal is answered with. The turn itself
+/// (the join, the grant, the engine call, the write bound, the quiet beat and
+/// the turn's end) is the same for every format, so only these shapes are asked
+/// of the route.
 ///
 /// A format is handed the [`Meta`] of the turn it answers and never asks the
 /// router for anything: what it produces is bytes, in the order they go out.
+///
+/// The frames are the format's own, **terminator included**. A format that ends
+/// its stream with a frame of its own (`OpenAI`'s `data: [DONE]`) puts it in
+/// [`AnswerWriter::finish`] and [`AnswerWriter::failed`], and the driver writes
+/// what it is handed and adds nothing: a writer of another API - block indexes,
+/// sequence numbers, an idle event, no terminator at all - goes out byte for
+/// byte as its writer made it.
 pub(super) trait Format: Send + Sync + 'static {
     /// The answer id of a granted turn.
     fn id(&self, turn: TurnId) -> String;
 
-    /// The first frame of a stream, if the format opens one with anything.
-    fn opening(&self, meta: &Meta) -> Option<String>;
+    /// A fresh writer for one answer.
+    fn writer(&self, meta: Meta) -> Box<dyn AnswerWriter>;
 
-    /// One delta as the frames it carries, in the order they go out.
-    fn delta(&self, meta: &Meta, delta: &Delta) -> Vec<String>;
-
-    /// The frames that follow the engine's `Done`, without the `[DONE]` the
-    /// driver writes after them.
-    fn finish(&self, meta: &Meta, finish: FinishReason, usage: &Usage) -> Vec<String>;
-
-    /// The body of a collected (non-streamed) 200.
-    fn collected(&self, meta: &Meta, collected: &Collected<'_>) -> String;
+    /// The body of an error answered before any header went out, and the frames
+    /// of one after: `(status, kind, message)` -> this API's error body.
+    fn error_body(&self, status: StatusCode, kind: &str, message: &str) -> String;
 }
 
-/// What an answer names itself with, and what a [`Format`] writes into its
-/// frames: the answer's id, the model it names and the second it was created.
+/// One answer's writer: the state and the frames of a single generation, from
+/// its first frame to its last.
+///
+/// A driver makes exactly one per answer and asks it in order - [`opening`],
+/// then [`delta`] per engine step, then [`finish`], [`failed`] or [`idle`] as
+/// the reply ends - and a collected answer is [`collected`] after [`finish`].
+/// Whatever a method hands back is written as it stands: a complete SSE frame
+/// ends with its blank line, and a writer that prefixes `data: ` or names an
+/// `event: ` does so itself.
+///
+/// The state is the writer's and no one else's: the block indexes, the sequence
+/// numbers and the open items a lane D format keeps are per answer, and two
+/// answers running at once never share one.
+pub(super) trait AnswerWriter: Send {
+    /// Complete SSE frames (each ends with `"\n\n"`; the writer writes
+    /// `data: ` / `event: ` itself).
+    fn opening(&mut self) -> Vec<String>;
+
+    /// One delta as the frames it carries, in the order they go out.
+    fn delta(&mut self, delta: &Delta) -> Vec<String>;
+
+    /// The frames after the engine's `Done`, INCLUDING the stream's terminator
+    /// if this API has one.
+    fn finish(&mut self, end: &End) -> Vec<String>;
+
+    /// The frames of a failure after the headers went out (engine error, engine
+    /// gone, a refusal that arrives after the headers): the error as data, so
+    /// the writer builds its own frame out of the status, the `type` and the
+    /// message instead of parsing a rendered body back apart. Includes the
+    /// terminator.
+    fn failed(&mut self, error: &Error) -> Vec<String>;
+
+    /// What a quiet stream sends after [`AnswerWriter::idle_every`] without a
+    /// frame: a keep-alive comment or an event.
+    fn idle(&mut self) -> String;
+
+    /// How long a stream may go quiet before [`AnswerWriter::idle`] goes out.
+    fn idle_every(&self) -> Duration;
+
+    /// The collected (non-streamed) 200 body, after [`AnswerWriter::finish`].
+    fn collected(&mut self) -> String;
+}
+
+/// The engine's word on how a reply ended, and what it cost: the `Done`'s three
+/// figures as an answer carries them, the timings `None` where the engine
+/// measured nothing.
+#[derive(Clone, Copy)]
+pub(super) struct End {
+    /// Why the reply ended.
+    pub(super) finish_reason: FinishReason,
+    /// What the generation cost.
+    pub(super) usage: Usage,
+    /// How long it took, or `None` where the engine reported none.
+    pub(super) timings: Option<Timings>,
+}
+
+/// The engine's timings as an answer carries them: the zero default stands for
+/// "unmeasured", and Python adds the field only when the `DONE` line carried one
+/// (`serve/api/openai.py` 216-217).
+fn reported(timings: &Timings) -> Option<Timings> {
+    if *timings == Timings::default() {
+        None
+    } else {
+        Some(*timings)
+    }
+}
+
+// The `OpenAI` writers' shared frames. One source for each, so the chat and the
+// raw writers cannot drift apart: they are the same `OpenAI` stream.
+
+/// The `OpenAI` writers' terminator: `data: [DONE]` (`serve/handler.py` 1074),
+/// the one frame both of them end a stream with - a finish and a failure alike.
+/// The driver never writes it: a terminator is the format's own.
+pub(super) fn openai_done() -> String {
+    flowtilla_api::openai::sse::DONE_FRAME.to_string()
+}
+
+/// The `OpenAI` writers' failure frames: the error body as one `data: ` frame,
+/// then the terminator (`serve/handler.py` 1078-1083).
+pub(super) fn openai_failed(body: &str) -> Vec<String> {
+    vec![format!("data: {body}\n\n"), openai_done()]
+}
+
+/// The `OpenAI` writers' quiet beat: the queue's keep-alive comment, written
+/// verbatim - an SSE comment and its blank line (`serve/handler.py` 1068-1070).
+pub(super) fn openai_idle() -> String {
+    KEEP_ALIVE.to_string()
+}
+
+/// What an answer names itself with, and what a [`Format`]'s writer writes into
+/// its frames: the answer's id, the model it names and the second it was created.
 pub(super) struct Meta {
     pub(super) id: String,
     pub(super) model: String,
     pub(super) created: u64,
 }
 
-/// The default body cap of a chat request and the bound of an answer body
-/// read: the Python's `shared.max_payload` (`serve/server.py` 620-622,
-/// `--max-payload-mib`, whose default is 256). The request's own cap is
-/// `ServerConfig::max_payload`, which starts at this figure; not the control
-/// cap - a chat body carries the whole conversation.
-const CHAT_BODY_MAX: usize = 256 << 20;
 /// How long a write to the client may go without progress before the request
 /// is taken as gone: the Python's 60 s socket timeout (`serve/server.py`),
 /// which cuts a client whose connection died without a close. It bounds the
-/// route's own writes - [`send_frame`], [`send_comment`] and the refusal body
-/// read - and the client's **reading** of them ([`Reading`]): the channel's
+/// route's own writes ([`send_frame`]) and the client's **reading** of them
+/// ([`Reading`]): the channel's
 /// enqueue is not the client taking what is in it, and a quiet engine's
 /// 15-byte comments fill [`FRAME_CHANNEL`] of them only after minutes. It
 /// bounds nothing of the engine's: the engine's silence is the engine's to
@@ -101,7 +186,12 @@ const WRITE_STALL: Duration = Duration::from_secs(60);
 /// of the child backend's stream forward (`flowtilla-engine`'s `bounds.rs` 72,
 /// applied at `openai_child/backend.rs` 190 and 787). The collect path has
 /// nothing to write and just waits (review C2).
-const KEEPALIVE_S: Duration = Duration::from_secs(10);
+///
+/// `pub(super)` for the `OpenAI` writers: a stream's quiet beat is its
+/// [`AnswerWriter::idle_every`], and the two `OpenAI` routes answer with this
+/// figure and [`KEEP_ALIVE`]'s comment - one source for the beat the queue
+/// writes before a grant and the beat a stream writes after one.
+pub(super) const KEEPALIVE_S: Duration = Duration::from_secs(10);
 /// The Python's `HTTP_BODY_S` (`serve/handler.py` 96): `timeout = HTTP_BODY_S`
 /// (`serve/handler.py` 158) is put on the connection by `setup`, so every
 /// header and body read carries it, and `_read` (`serve/handler.py` 226-231)
@@ -129,20 +219,225 @@ pub(super) struct Answer {
     meta: Meta,
 }
 
+/// An error `routes::turn` answers with, kept as **data** and not as a body:
+/// the status it answers with, the error `type`, and the message.
+///
+/// A format renders it with [`Format::error_body`], and an [`AnswerWriter`]
+/// builds its own error frame out of the three fields. That is why a failure
+/// reaches a writer as this and not as a rendered string: the Anthropic and the
+/// Responses error frames are not `OpenAI`'s, and a writer handed `OpenAI`'s
+/// JSON would have to parse it back apart to reach the type and the message.
+#[derive(Clone, Debug)]
+pub(super) struct Error {
+    /// The status the answer carries, where a status code is still answered.
+    pub(super) status: StatusCode,
+    /// The error `type` - `OpenAI`'s word for the kind of failure, and the
+    /// `type` of an error frame of another API.
+    pub(super) kind: String,
+    /// What went wrong, in the words the answer gives the client.
+    pub(super) message: String,
+}
+
+impl Error {
+    /// One of the three.
+    fn new(status: StatusCode, kind: &str, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            kind: kind.to_string(),
+            message: message.into(),
+        }
+    }
+
+    /// The body this error is answered with: the format's [`Format::error_body`].
+    fn render(&self, format: &dyn Format) -> String {
+        format.error_body(self.status, &self.kind, &self.message)
+    }
+}
+
+/// The restart hint `flowtilla-api`'s `errors.rs` puts behind an error the
+/// engine died of (`DIED_HINT`, private there): while the server runs, an error
+/// the engine died of promises the next request starts it again.
+const DIED_HINT: &str = "; the next request restarts it";
+
+/// The wrapper `flowtilla-api`'s `errors.rs` puts in front of a refused wake's
+/// reason (`WAKE_PREFIX`, private there): Python raises the refusal as a
+/// `GpuBusy` carrying the VRAM check's text behind this prefix.
+const WAKE_PREFIX: &str = "the model cannot wake: ";
+
+/// An [`EngineError`] as data: the status, the error `type` and the message.
+///
+/// `flowtilla-api`'s `engine_status_and_body` is the one mapping of an engine
+/// error to an `OpenAI` status and body, and it renders. This is the same table
+/// with the rendering left out, so that a lane D format can answer an engine
+/// failure in its own words. The `OpenAI` bytes do not move: every arm is that
+/// function's arm with `err_body` taken off, and `turn_ld0_snapshot` pins the
+/// bytes on both routes.
+///
+/// A followup for whoever owns `flowtilla-api`: export this half of the table
+/// (or the two figures above) and the copies here go away.
+fn engine_error(error: &EngineError) -> Error {
+    match error {
+        // A live engine's own 4xx: its status, its `type` and its message go
+        // straight to the client, and the engine is alive so there is no
+        // restart hint to add.
+        EngineError::Failed {
+            status: Some(s @ 400..=499),
+            kind,
+            message,
+        } => Error::new(status_of(*s), kind, message.clone()),
+        // Every other `Failed` - a 5xx, no status, a malformed or cut-short
+        // stream - is a server-side failure of an engine that is still alive.
+        EngineError::Failed { message, .. } => {
+            Error::new(StatusCode::SERVICE_UNAVAILABLE, "server_error", message.clone())
+        }
+        // An engine that never reached READY or died mid-request: 503 with the
+        // restart hint.
+        EngineError::Start(message) | EngineError::Died { note: message } => {
+            Error::new(StatusCode::SERVICE_UNAVAILABLE, "server_error", died(message))
+        }
+        // An operation that ran out its bound ends the engine, so the same.
+        EngineError::TimedOut { .. } => Error::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "server_error",
+            died(&error.to_string()),
+        ),
+        // An engine that will not end, is busy or is asleep: its own text and
+        // no hint - the engine is alive and wakes.
+        EngineError::Stuck { .. } | EngineError::Busy | EngineError::Asleep => {
+            Error::new(StatusCode::SERVICE_UNAVAILABLE, "server_error", error.to_string())
+        }
+        // A refused wake carries the VRAM check's reason behind the wrapper.
+        EngineError::WakeBlocked { .. } => Error::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "server_error",
+            format!("{WAKE_PREFIX}{error}"),
+        ),
+        // The one variant whose `OpenAI` answer is not an error object - the
+        // control routes' 501 `{"status": "unsupported"}` - and one no
+        // generation can produce: `Backend::generate` never raises it, and the
+        // backends raise it for sleep, wake, slots, metrics and park only.
+        EngineError::Unsupported(op) => Error::new(StatusCode::NOT_IMPLEMENTED, "unsupported", *op),
+    }
+}
+
+/// An [`Outcome`] as data: the status, the error `type` and the message. The
+/// data half of `flowtilla-api`'s `status_and_body`, for the reason above.
+fn outcome_error(outcome: &Outcome) -> Error {
+    match outcome {
+        // Python: `handler.py:868-869` -> 409 with its own error type.
+        Outcome::ModelBusy { message } => Error::new(StatusCode::CONFLICT, "model_busy", message.clone()),
+        // Python: `handler.py:845-846` catches `RamShort` before `GpuBusy` and
+        // answers the start-up 503, whose body names the model twice.
+        Outcome::RamShort { .. } => Error::new(StatusCode::SERVICE_UNAVAILABLE, "server_error", outcome.to_string()),
+        // Python: `handler.py:874-875` -> 503 with `_died`'s restart hint.
+        Outcome::EngineDied { message } => Error::new(StatusCode::SERVICE_UNAVAILABLE, "server_error", died(message)),
+        // Python: `handler.py:872-873` for the first two and `876-877` for the
+        // last, all 503 `server_error` and none of them a death.
+        Outcome::GpuBusy { message, .. } | Outcome::ModelUnavailable { message } | Outcome::EngineStuck { message } => {
+            Error::new(StatusCode::SERVICE_UNAVAILABLE, "server_error", message.clone())
+        }
+    }
+}
+
+/// An error the engine died of, with the restart hint behind it - `flowtilla-api`'s
+/// `errors.rs::died`, whose figure is private there.
+fn died(message: &str) -> String {
+    format!("{message}{DIED_HINT}")
+}
+
+/// The router's answer to a request's command, within the bound, as data: the
+/// three 503s `routes::body`'s `await_reply` answers with.
+///
+/// `routes::body` renders those three into a complete answer, which is right for
+/// a control route and for a collected one - both have a status code to answer a
+/// rendered body with. A **streamed** answer's refusal can reach the client
+/// after its headers went out, where there is no status code left and the body
+/// rides the writer instead, so this file waits for its own and keeps the error
+/// as data. The figures and the words are `routes::body`'s.
+async fn bounded_reply(shared: &Shared, waiter: ReplyWaiter) -> Result<Reply, Error> {
+    match tokio::time::timeout(shared.cfg.control_wait, waiter).await {
+        Err(_) => Err(Error::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "server_error",
+            "the router did not answer within its bound",
+        )),
+        Ok(Err(RouterError::Closed)) => Err(Error::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "server_error",
+            "the router ended the command without an answer",
+        )),
+        Ok(Err(err)) => Err(Error::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "server_error",
+            err.to_string(),
+        )),
+        Ok(Ok(reply)) => Ok(reply),
+    }
+}
+
+/// The sentence of a `Reply` no route asked for: the router answered another
+/// command's shape. One source for both ways a generation is answered, as
+/// `routes::body`'s `confused_reply` is for the control routes.
+fn confused_sentence(route: &str, reply: &Reply) -> String {
+    format!("the router answered {reply} to a {route}")
+}
+
 /// Why a request never reached its engine, in the two shapes a route answers
-/// it with: the status, the body and the `Retry-After` of the answer a request
-/// that is refused before its SSE headers go out gets, and the body alone once
-/// a streamed answer's headers are out - by then its refusal rides the stream
+/// it with: the status and the `Retry-After` of the answer a request that is
+/// refused before its SSE headers go out gets, and the error alone once a
+/// streamed answer's headers are out - by then its refusal rides the stream
 /// instead of a status code.
 ///
 /// The answer of the first shape is [`refusal_answer`]'s: that is the one place
 /// a `Retry-After` goes onto a response, and `retry_after` carries
-/// [`retry_after_secs`]'s figure (rule R4.10).
+/// [`retry_after_secs`]'s figure (rule R4.10). The error is rendered by the
+/// format at the point of answering, so the same refusal is a collected body or
+/// a stream's frames according to the way the answer goes out.
 #[derive(Clone)]
 struct Refusal {
-    status: StatusCode,
-    body: String,
+    /// The error as data: [`Error::render`] for a collected answer,
+    /// [`AnswerWriter::failed`] for a streamed one.
+    error: Error,
     retry_after: Option<u64>,
+}
+
+/// A refusal `routes::turn` answers itself: the error, as data for the format's
+/// [`Format::error_body`] to render. Every refusal whose body this file builds
+/// goes through here, so a lane D format answers its own refusals in its own
+/// words and the `OpenAI` ones keep `err_body`'s bytes.
+fn refusal(status: StatusCode, kind: &str, message: impl Into<String>) -> Refusal {
+    Refusal {
+        error: Error::new(status, kind, message),
+        retry_after: None,
+    }
+}
+
+/// The two sentences a reply that did not end whole is answered with: the
+/// engine side went away without reporting its end, and the engine cancelled
+/// the request before the reply ended. A collect answers them as a 503 and a
+/// stream rides them through [`AnswerWriter::failed`]; both are the format's
+/// body.
+const LOST_REPLY: &str = "the engine ended the reply without reporting its end";
+const CANCELLED_REPLY: &str = "the engine cancelled the request before the reply ended";
+
+/// What an answer names itself with: the id the format draws from the turn it
+/// was granted, the served model's alias and the second the answer was made.
+///
+/// `turn` is `None` for a refusal that reaches a stream whose headers already
+/// went out: there is no answer to name, and the frames such a refusal rides
+/// carry its body alone. The model and the second are the grant's own either
+/// way, so a writer is never made without them.
+fn answer_meta(format: &dyn Format, shared: &Shared, turn: Option<TurnId>, model: ModelId) -> Meta {
+    Meta {
+        id: turn.map_or_else(String::new, |turn| format.id(turn)),
+        model: shared
+            .cfg
+            .models
+            .iter()
+            .find(|(known, _)| *known == model)
+            .map_or(String::new(), |(_, name)| name.clone()),
+        created: UNIX_EPOCH.elapsed().map_or(0, |since| since.as_secs()),
+    }
 }
 
 /// What the request asked for, read before the join.
@@ -192,7 +487,12 @@ pub(super) async fn generate(shared: &Shared, ask: Ask, format: &dyn Format) -> 
     // exit without one - a client that left, a wait that ran out (review C1,
     // `serve/handler.py` 352-357, 878-884).
     let mut pending = PreGrantGuard::new(&shared.handle, &waiter);
-    let reply = await_reply(shared, waiter).await?;
+    let reply = match bounded_reply(shared, waiter).await {
+        Ok(reply) => reply,
+        // The bounded wait's 503, rendered by the format: a collected answer is
+        // a body and a status code, and the body is the format's to write.
+        Err(error) => return Err(json_response(error.status, &error.render(format))),
+    };
     let (turn, replica) = match &reply {
         Reply::Granted { turn, replica } => {
             // The grant is taken: from here the turn's end is the request's
@@ -211,11 +511,18 @@ pub(super) async fn generate(shared: &Shared, ask: Ask, format: &dyn Format) -> 
         | Reply::Slots(_)
         | Reply::Metrics(_)
         | Reply::History(_)
-        | Reply::Stopped => return Err(confused_reply("chat completions", &reply)),
+        | Reply::Stopped => {
+            let error = Error::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "server_error",
+                confused_sentence("chat completions", &reply),
+            );
+            return Err(json_response(error.status, &error.render(format)));
+        }
     };
     start_generation(shared, turn, replica, model, gen_request, format)
         .await
-        .map_err(|refusal| json_response(refusal.status, &refusal.body))
+        .map_err(|refusal| json_response(refusal.error.status, &refusal.error.render(format)))
 }
 
 /// The engine call under the lease and the answer's name
@@ -267,11 +574,11 @@ async fn start_generation_inner(
         // The actor granted a replica this server holds no engine for: the
         // router's own books and its engine table disagree, which is a server
         // fault, not the request's.
-        return Err(Refusal {
-            status: StatusCode::SERVICE_UNAVAILABLE,
-            body: err_body("server_error", "the router granted a replica it has no engine for"),
-            retry_after: None,
-        });
+        return Err(refusal(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "server_error",
+            "the router granted a replica it has no engine for",
+        ));
     };
     let generation = engine.generation;
     let lease = Lease {
@@ -282,36 +589,26 @@ async fn start_generation_inner(
         match tokio::time::timeout(shared.cfg.control_wait, engine.backend.generate_op(lease, gen_request)).await {
             Ok(Ok(stream)) => stream,
             // The engine refused the lease or is not up: `flowtilla-api`'s one
-            // mapping, the same door every `EngineError` answers through.
+            // mapping of an engine error, kept as data here so the format
+            // renders the body and a writer builds its own frame.
             Ok(Err(err)) => {
-                let (code, body) = engine_status_and_body(&err);
                 return Err(Refusal {
-                    status: status_of(code),
-                    body,
+                    error: engine_error(&err),
                     // An engine error is never the RAM refusal, so never a retry ask.
                     retry_after: None,
                 });
             }
             Err(_) => {
-                return Err(Refusal {
-                    status: StatusCode::SERVICE_UNAVAILABLE,
-                    body: err_body("server_error", "the engine did not answer within its bound"),
-                    retry_after: None,
-                });
+                return Err(refusal(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "server_error",
+                    "the engine did not answer within its bound",
+                ));
             }
         };
     let answer = Answer {
         generation,
-        meta: Meta {
-            id: format.id(turn),
-            model: shared
-                .cfg
-                .models
-                .iter()
-                .find(|(known, _)| *known == model)
-                .map_or(String::new(), |(_, name)| name.clone()),
-            created: UNIX_EPOCH.elapsed().map_or(0, |since| since.as_secs()),
-        },
+        meta: answer_meta(format, shared, Some(turn), model),
     };
     Ok((answer, stream))
 }
@@ -534,14 +831,6 @@ fn py_str_repr(value: &Value) -> String {
 
 // The answers.
 
-/// An `EngineError` as the wire's answer: `flowtilla-api`'s one mapping
-/// (`engine_status_and_body`), the door every engine failure answers through.
-fn engine_response(err: &EngineError) -> Response {
-    let (code, body) = engine_status_and_body(err);
-    let status = StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    json_response(status, &body)
-}
-
 // The two ways a generation is answered.
 
 /// The generation the guard holds after the engine took the request: the
@@ -550,6 +839,30 @@ fn engine_response(err: &EngineError) -> Response {
 struct Submitted {
     generation: Generation,
     stream: GenStream,
+}
+
+/// Where one answer's events come from: the engine's stream under the lease, or
+/// the engine side already gone - `None`, which is what the readers mean by
+/// that.
+///
+/// A [`TurnGuard`] hands one out for the answer it holds; the writer tests hand
+/// one out for a bare [`GenStream`], which is the narrowest door a test outside
+/// the crate's routes can be given, since [`AnswerWriter`] is `pub(super)`.
+enum Events<'a> {
+    /// The engine's stream.
+    Engine(&'a mut GenStream),
+    /// The engine side is gone.
+    Gone,
+}
+
+impl Events<'_> {
+    /// The next event, or `None` for the engine side gone.
+    async fn next(&mut self) -> Option<GenEvent> {
+        match self {
+            Events::Engine(stream) => stream.next().await,
+            Events::Gone => None,
+        }
+    }
 }
 
 /// The end-of-turn guard every path from a grant to the end of a request owns:
@@ -609,12 +922,13 @@ impl TurnGuard {
         self.submitted = Some(Submitted { generation, stream });
     }
 
-    /// The generation's next event: `None` without a stream stands for the
-    /// engine side being gone, which is what `None` means to the readers.
-    async fn next_event(&mut self) -> Option<GenEvent> {
+    /// Where this turn's events come from: the engine's stream under the lease,
+    /// or - without one - the engine side already gone, which is what `None`
+    /// means to the readers.
+    fn events(&mut self) -> Events<'_> {
         match self.submitted.as_mut() {
-            Some(sub) => sub.stream.next().await,
-            None => None,
+            Some(sub) => Events::Engine(&mut sub.stream),
+            None => Events::Gone,
         }
     }
 
@@ -733,89 +1047,94 @@ impl Drop for PreGrantGuard {
 /// to the guard.
 pub(super) async fn collect_response(answer: Answer, mut guard: TurnGuard, format: &dyn Format) -> Response {
     let Answer { meta, .. } = answer;
-    let mut content = String::new();
-    let mut reasoning = String::new();
-    let mut usage = Usage::default();
-    let mut timings = Timings::default();
-    let mut finish = FinishReason::Stop;
-    let mut lost = false;
-    let mut failure: Option<EngineError> = None;
-    loop {
-        match guard.next_event().await {
-            // The engine side went away without ever reporting an end: the
-            // reply is cut and this must not be answered as a whole one
-            // (review item 2 - a collect never trades a cut reply for a 200
-            // "stop").
-            None => {
-                lost = true;
-                break;
-            }
-            Some(GenEvent::Delta(delta)) => {
-                content.push_str(&delta.content);
-                reasoning.push_str(&delta.reasoning);
-                // Tool calls are merged by index in the LA phase; no golden
-                // answer carries one and the body omits an empty `tool_calls`
-                // (`serve/api/openai.py` 195-197), so the collected fragment
-                // stays empty here.
-            }
-            Some(GenEvent::Done {
-                finish_reason,
-                usage: done_usage,
-                timings: done_timings,
-            }) => {
-                finish = finish_reason;
-                usage = done_usage;
-                timings = done_timings;
-                break;
-            }
-            Some(GenEvent::Error(err)) => {
-                failure = Some(err);
-                break;
-            }
-        }
-    }
+    // One writer for this answer: the text it collects is the answer's, and a
+    // second answer running at once collects into its own.
+    let mut writer = format.writer(meta);
+    let mut events = guard.events();
+    let read = read_answer(writer.as_mut(), &mut events).await;
     // The engine has reported (or gone away): wait for its release, then end
     // the turn. Dropping the handler is not the end - this is, and when the
     // drop comes first it is the guard's.
     guard.end_now(false).await;
-    if let Some(err) = failure {
-        return engine_response(&err);
+    let (status, body) = collected_answer(format, writer.as_mut(), read);
+    json_response(status, &body)
+}
+
+/// How a collected read ended.
+enum Read {
+    /// The engine's `Done`, with what it cost.
+    Done(End),
+    /// The engine failed the request.
+    Failed(EngineError),
+    /// The engine side went away without reporting an end.
+    Lost,
+}
+
+/// The engine's events into the format's writer, until the engine's word, its
+/// error or the engine side going away.
+///
+/// The frames a collect never writes are the writer's own to make and this to
+/// drop; what the writer keeps - the content and the reasoning - is the answer.
+async fn read_answer(writer: &mut dyn AnswerWriter, events: &mut Events<'_>) -> Read {
+    loop {
+        match events.next().await {
+            // The engine side went away without ever reporting an end: the
+            // reply is cut and this must not be answered as a whole one
+            // (review item 2 - a collect never trades a cut reply for a 200
+            // "stop").
+            None => return Read::Lost,
+            Some(GenEvent::Delta(delta)) => {
+                // Tool calls are merged by index in the LA phase; no golden
+                // answer carries one and the body omits an empty `tool_calls`
+                // (`serve/api/openai.py` 195-197), so the collected fragment
+                // stays empty.
+                let _ = writer.delta(&delta);
+            }
+            Some(GenEvent::Done {
+                finish_reason,
+                usage,
+                timings,
+            }) => {
+                return Read::Done(End {
+                    finish_reason,
+                    usage,
+                    timings: reported(&timings),
+                })
+            }
+            Some(GenEvent::Error(err)) => return Read::Failed(err),
+        }
     }
-    if lost {
-        return json_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            &err_body("server_error", "the engine ended the reply without reporting its end"),
-        );
+}
+
+/// The answer a collected read is: the 200 body the format's writer makes after
+/// its [`AnswerWriter::finish`], or the refusal a read that ended badly is
+/// answered with - an engine's own error through [`engine_error`], and the two
+/// sentences of a reply that did not end whole as a 503 of the format's own.
+fn collected_answer(format: &dyn Format, writer: &mut dyn AnswerWriter, read: Read) -> (StatusCode, String) {
+    match read {
+        Read::Failed(err) => {
+            // An `EngineError` as data: `flowtilla-api`'s one mapping of an
+            // engine error with the rendering taken off, so the format writes
+            // the body.
+            let error = engine_error(&err);
+            (error.status, error.render(format))
+        }
+        // A cancelled reply is not a whole one: the Python's collect raises where
+        // its stream says so (review item 2), so the cut answer is an error, not
+        // a 200 "stop".
+        Read::Lost => cut(format, LOST_REPLY),
+        Read::Done(end) if end.finish_reason == FinishReason::Cancel => cut(format, CANCELLED_REPLY),
+        Read::Done(end) => {
+            let _ = writer.finish(&end);
+            (StatusCode::OK, writer.collected())
+        }
     }
-    // A cancelled reply is not a whole one: the Python's collect raises where
-    // its stream says so (review item 2), so the cut answer is an error, not
-    // a 200 "stop".
-    if finish == FinishReason::Cancel {
-        return json_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            &err_body(
-                "server_error",
-                "the engine cancelled the request before the reply ended",
-            ),
-        );
-    }
-    // `timings` rides the body only where the engine measured any: the zero
-    // default stands for "unmeasured", and Python adds the field only when the
-    // DONE line carried one (`serve/api/openai.py` 216-217).
-    let reported = if timings == Timings::default() {
-        None
-    } else {
-        Some(timings)
-    };
-    let collected = Collected {
-        content: &content,
-        reasoning: &reasoning,
-        tool_calls: "",
-        finish: openai_finish(finish),
-        usage,
-        timings: reported,
-    };
-    json_response(StatusCode::OK, &format.collected(&meta, &collected))
+}
+
+/// The 503 of a reply that did not end whole, as the format renders it.
+fn cut(format: &dyn Format, message: &str) -> (StatusCode, String) {
+    let error = Error::new(StatusCode::SERVICE_UNAVAILABLE, "server_error", message);
+    (error.status, error.render(format))
 }
 
 /// Answer a streamed generation.
@@ -841,18 +1160,31 @@ pub(super) async fn sse_response(shared: Shared, ask: Ask, format: Arc<dyn Forma
         tx,
         read: Arc::clone(&read),
     };
-    tokio::spawn(async move { stream_driver(shared, ask, format, driver, beat, first_tx).await });
+    // The driver owns the format for the answer it drives; the handler keeps a
+    // handle of its own to answer a refusal the driver never got a word on.
+    let driver_format = Arc::clone(&format);
+    tokio::spawn(async move {
+        stream_driver(shared, ask, driver_format, driver, beat, first_tx).await;
+    });
     match tokio::time::timeout(beat + COMMIT_SLACK, first_rx).await {
         Ok(Ok(First::Commit)) => sse_open(FrameStream { rx, read }),
         // Refused while it still had no headers on the wire: the real status
         // code, with its `Retry-After` where the refusal asks for a retry.
-        Ok(Ok(First::Answer(refusal))) => refusal_answer(refusal.status, &refusal.body, refusal.retry_after),
+        Ok(Ok(First::Answer(refusal))) => refusal_answer(
+            refusal.error.status,
+            &refusal.error.render(&*format),
+            refusal.retry_after,
+        ),
         // The driver died before it had a word (a panic inside the task):
         // there is nothing to stream and no status code left to lie with.
-        Ok(Err(_)) | Err(_) => json_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            &err_body("server_error", "the stream never started"),
-        ),
+        Ok(Err(_)) | Err(_) => {
+            let error = Error::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "server_error",
+                "the stream never started",
+            );
+            json_response(error.status, &error.render(&*format))
+        }
     }
 }
 
@@ -921,9 +1253,13 @@ async fn stream_driver(
                 return;
             }
             // Mid-stream there is no status code left to answer with: the
-            // refusal rides the stream, then `[DONE]`.
-            let _ = send_frame(&frames, &format!("data: {}\n\n", refusal.body)).await;
-            let _ = send_frame(&frames, DONE_FRAME).await;
+            // refusal rides the stream, in the format's own frames and with the
+            // format's own terminator. There is no answer to name it with - the
+            // grant never came - so its [`Meta`] carries an empty id and the
+            // served model and second all the same.
+            let meta = answer_meta(&*format, &shared, None, ask.model);
+            let mut writer = format.writer(meta);
+            write_every(&frames, writer.failed(&refusal.error)).await;
             return;
         }
     };
@@ -938,90 +1274,12 @@ async fn stream_driver(
     }
     let drive = async move {
         let Answer { meta, .. } = answer;
-        // The write bound counts from the opening and not from the body's
-        // birth: nothing could have been pulled before this frame, and a grant
-        // that landed past `WRITE_STALL` of the birth - a `queue_beat` at or
-        // above the bound, or an engine call that took that long - would
-        // otherwise be cut here at once, at a client's own opening
-        // ([`Reading::opened`]).
-        frames.read.opened();
-        let mut writing = match format.opening(&meta) {
-            Some(frame) => send_frame(&frames, &frame).await,
-            None => true,
-        };
-        // The instant the client last had something written to it. The quiet
-        // bound runs from here and only a frame that reached the client restarts
-        // it: an event that writes no frame - a tool-call fragment, a logprob,
-        // neither of which the route writes yet (S1) - must not hold the comment
-        // off, or a stream of them keeps the client silent for as long as they
-        // keep coming and a proxy's idle timeout cuts a live stream.
-        let mut written = tokio::time::Instant::now();
-        while writing {
-            // A frame that has been waiting for the client with no pull of it
-            // for `WRITE_STALL` is a client that stopped reading. The channel's
-            // own enqueue bound would not see it for minutes - 64 comments of a
-            // quiet engine, one every `KEEPALIVE_S`, and the socket buffers
-            // behind them - while Python's bound is 60 s on the socket write
-            // (`serve/server.py`). Ending here ends the request as a stalled
-            // write ends it: the engine is cancelled, released and the turn
-            // ended below.
-            if frames.read.stalled(WRITE_STALL) {
-                break;
-            }
-            // The engine's next event, the client's leaving and the quiet
-            // beat are waited on together: a driver parked on a held reply
-            // still notices a client that went away, as Python's poll loop
-            // notices its `cancel` (`serve/handler.py` 353-357). The engine's
-            // silence is not bounded here (review C2): the engine's own stall
-            // deadline ends a truly stalled reply (`STREAM_STALL_S`, the
-            // `KEEPALIVE_S` doc above), and while the engine is quiet the
-            // comment goes out every `KEEPALIVE_S`, as Python's handler writes
-            // `: keep-alive` for the engine's pings (`serve/handler.py`
-            // 1068-1070).
-            let next = tokio::select! {
-                next = guard.next_event() => next,
-                () = tokio::time::sleep_until(written + KEEPALIVE_S) => {
-                    if !send_comment(&frames, KEEP_ALIVE).await {
-                        break;
-                    }
-                    written = tokio::time::Instant::now();
-                    continue;
-                }
-                () = frames.tx.closed() => break,
-            };
-            writing = match next {
-                // The engine side went away without ever reporting an end: the
-                // Python's stream ends with `[DONE]` whatever ran before it
-                // (`serve/handler.py` 1070-1083), so a cut reply says so on the
-                // stream instead of just stopping at a token (review item 2).
-                None => {
-                    let (_, body) = engine_status_and_body(&EngineError::Died {
-                        note: "the engine ended the reply without reporting its end".to_string(),
-                    });
-                    let _ = send_frame(&frames, &format!("data: {body}\n\n")).await;
-                    let _ = send_frame(&frames, DONE_FRAME).await;
-                    false
-                }
-                Some(GenEvent::Delta(delta)) => write_delta(&delta, &meta, &*format, &frames, &mut written).await,
-                Some(GenEvent::Done {
-                    finish_reason,
-                    usage: done_usage,
-                    ..
-                }) => {
-                    write_finish(&meta, finish_reason, &done_usage, &*format, &frames).await;
-                    false
-                }
-                Some(GenEvent::Error(err)) => {
-                    // Mid-stream there is no status code left to answer with:
-                    // the error rides the stream, then `[DONE]`
-                    // (`serve/handler.py` 1078-1083).
-                    let (_, body) = engine_status_and_body(&err);
-                    let _ = send_frame(&frames, &format!("data: {body}\n\n")).await;
-                    let _ = send_frame(&frames, DONE_FRAME).await;
-                    false
-                }
-            };
-        }
+        // One writer for this answer and no other: the block indexes, the
+        // sequence numbers and the open items a format keeps are per answer,
+        // and the driver never shares one between two.
+        let mut writer = format.writer(meta);
+        let mut events = guard.events();
+        pump(writer.as_mut(), &mut events, &frames).await;
         // The engine reports the end whatever stopped the reading - the reply
         // finished, the client went away, the bound ran out - and the turn ends
         // only once it has.
@@ -1030,26 +1288,135 @@ async fn stream_driver(
     drive.await;
 }
 
-/// One delta as the frames its format makes of it, written in the order the
-/// format asked for and stopped at the first that would not go through.
+/// The half of a streamed answer that follows the grant: one answer's frames
+/// from the engine's events, through the format's writer, into the client's
+/// channel.
+///
+/// It ends on the engine's word, on the engine's error, on the engine side
+/// going away or on the client's leaving, and **every frame it writes is the
+/// writer's own** - the driver adds no `data: ` prefix, no terminator and no
+/// `[DONE]`: a format that ends its stream with a frame of its own put it in
+/// [`AnswerWriter::finish`] and [`AnswerWriter::failed`], and a format of
+/// another API ends its stream however it likes.
+async fn pump(writer: &mut dyn AnswerWriter, events: &mut Events<'_>, frames: &Frames) {
+    // The write bound counts from the opening and not from the body's
+    // birth: nothing could have been pulled before this frame, and a grant
+    // that landed past `WRITE_STALL` of the birth - a `queue_beat` at or
+    // above the bound, or an engine call that took that long - would
+    // otherwise be cut here at once, at a client's own opening
+    // ([`Reading::opened`]).
+    frames.read.opened();
+    let idle_every = writer.idle_every();
+    let mut writing = true;
+    for frame in writer.opening() {
+        writing = send_frame(frames, &frame).await;
+        if !writing {
+            break;
+        }
+    }
+    // The instant the client last had something written to it. The quiet
+    // bound runs from here and only a frame that reached the client restarts
+    // it: an event that writes no frame - a tool-call fragment, a logprob,
+    // neither of which the route writes yet (S1) - must not hold the comment
+    // off, or a stream of them keeps the client silent for as long as they
+    // keep coming and a proxy's idle timeout cuts a live stream.
+    let mut written = tokio::time::Instant::now();
+    while writing {
+        // A frame that has been waiting for the client with no pull of it
+        // for `WRITE_STALL` is a client that stopped reading. The channel's
+        // own enqueue bound would not see it for minutes - 64 comments of a
+        // quiet engine, one every `idle_every`, and the socket buffers
+        // behind them - while Python's bound is 60 s on the socket write
+        // (`serve/server.py`). Ending here ends the request as a stalled
+        // write ends it: the engine is cancelled, released and the turn
+        // ended below.
+        if frames.read.stalled(WRITE_STALL) {
+            break;
+        }
+        // The engine's next event, the client's leaving and the quiet
+        // beat are waited on together: a driver parked on a held reply
+        // still notices a client that went away, as Python's poll loop
+        // notices its `cancel` (`serve/handler.py` 353-357). The engine's
+        // silence is not bounded here (review C2): the engine's own stall
+        // deadline ends a truly stalled reply (`STREAM_STALL_S`, the
+        // `KEEPALIVE_S` doc above), and while the engine is quiet the
+        // format's idle frame goes out every `idle_every`, as Python's
+        // handler writes `: keep-alive` for the engine's pings
+        // (`serve/handler.py` 1068-1070).
+        let next = tokio::select! {
+            next = events.next() => next,
+            () = tokio::time::sleep_until(written + idle_every) => {
+                if !send_frame(frames, &writer.idle()).await {
+                    break;
+                }
+                written = tokio::time::Instant::now();
+                continue;
+            }
+            () = frames.tx.closed() => break,
+        };
+        writing = match next {
+            // The engine side went away without ever reporting an end: the
+            // Python's stream ends with `[DONE]` whatever ran before it
+            // (`serve/handler.py` 1070-1083), so a cut reply says so on the
+            // stream instead of just stopping at a token (review item 2).
+            None => {
+                write_every(
+                    frames,
+                    writer.failed(&engine_error(&EngineError::Died {
+                        note: LOST_REPLY.to_string(),
+                    })),
+                )
+                .await;
+                false
+            }
+            Some(GenEvent::Delta(delta)) => write_delta(writer, &delta, frames, &mut written).await,
+            Some(GenEvent::Done {
+                finish_reason,
+                usage,
+                timings,
+            }) => {
+                write_every(
+                    frames,
+                    writer.finish(&End {
+                        finish_reason,
+                        usage,
+                        timings: reported(&timings),
+                    }),
+                )
+                .await;
+                false
+            }
+            Some(GenEvent::Error(err)) => {
+                // Mid-stream there is no status code left to answer with:
+                // the error rides the stream, in the format's own frames and
+                // with its own terminator (`serve/handler.py` 1078-1083). It
+                // reaches the writer as data, so the writer builds its own
+                // frame out of the status, the `type` and the message.
+                write_every(frames, writer.failed(&engine_error(&err))).await;
+                false
+            }
+        };
+    }
+}
+
+/// One delta as the frames its writer makes of it, written in the order the
+/// writer asked for and stopped at the first that would not go through.
 /// `written` is the instant the client last had something written to it and
-/// only a frame that went out moves it, so a delta the format writes no frame
-/// for - a tool-call fragment, a logprob, neither of which the chat format
-/// writes yet (S1) - writes nothing and must not hold the keep-alive comment
-/// off.
+/// only a frame that went out moves it, so a delta the writer makes no frame
+/// of - a tool-call fragment, a logprob, neither of which the chat format
+/// writes yet (S1) - writes nothing and must not hold the idle frame off.
 ///
 /// Returns whether the stream goes on: `false` when a frame would not go
 /// through, which is a gone client as far as this route is concerned.
 async fn write_delta(
+    writer: &mut dyn AnswerWriter,
     delta: &Delta,
-    meta: &Meta,
-    format: &dyn Format,
     frames: &Frames,
     written: &mut tokio::time::Instant,
 ) -> bool {
     let mut ok = true;
     let mut wrote = false;
-    for frame in format.delta(meta, delta) {
+    for frame in writer.delta(delta) {
         ok = send_frame(frames, &frame).await;
         wrote = ok;
         if !ok {
@@ -1062,14 +1429,13 @@ async fn write_delta(
     ok
 }
 
-/// The frames the format puts after the engine's `Done` - its finish chunk and
-/// whatever its shape follows that with - written in the order it asked for,
-/// then `[DONE]`.
-async fn write_finish(meta: &Meta, finish_reason: FinishReason, usage: &Usage, format: &dyn Format, frames: &Frames) {
-    for frame in format.finish(meta, finish_reason, usage) {
+/// Every frame one call of a writer made - a finish, a failure - written in the
+/// order it asked for and each on its own: the end of a stream writes whatever
+/// goes through, as the `[DONE]` after a finish did.
+async fn write_every(frames: &Frames, written: Vec<String>) {
+    for frame in written {
         let _ = send_frame(frames, &frame).await;
     }
-    let _ = send_frame(frames, DONE_FRAME).await;
 }
 
 /// One streamed answer's frames on their way to the client: the channel the
@@ -1186,17 +1552,15 @@ impl Reading {
     }
 }
 
-/// One frame into the body's channel: `true` when it was written, `false` when
-/// the client is gone or the write stalled. A stalled write is a gone client as
-/// far as this route is concerned - Python's `OSError` on `wfile.write`.
+/// One frame into the body's channel, **as its writer made it**: the driver
+/// adds no `data: ` prefix and no terminator, so a frame of another API - an
+/// `event: x` with its own `data:`, an SSE comment, anything - goes out byte for
+/// byte. `true` when it was written, `false` when the client is gone or the
+/// write stalled. A stalled write is a gone client as far as this route is
+/// concerned - Python's `OSError` on `wfile.write`.
 async fn send_frame(frames: &Frames, text: &str) -> bool {
-    let frame = if text.starts_with("data: ") {
-        text.to_string()
-    } else {
-        format!("data: {text}\n\n")
-    };
     let written = matches!(
-        tokio::time::timeout(WRITE_STALL, frames.tx.send(Bytes::from(frame))).await,
+        tokio::time::timeout(WRITE_STALL, frames.tx.send(Bytes::from(text.to_string()))).await,
         Ok(Ok(()))
     );
     if written {
@@ -1209,20 +1573,7 @@ async fn send_frame(frames: &Frames, text: &str) -> bool {
 /// its blank line - the Python's `b": keep-alive\n\n"` (`serve/handler.py`
 /// 360, 1068), one complete event, which every client ignores and every proxy
 /// reads as "still alive" (`QUEUE_BEAT_S`).
-const KEEP_ALIVE: &str = ": keep-alive\n\n";
-
-/// One comment into the body's channel, raw - no `data: ` prefix, since a
-/// comment is not an event.
-async fn send_comment(frames: &Frames, text: &str) -> bool {
-    let written = matches!(
-        tokio::time::timeout(WRITE_STALL, frames.tx.send(Bytes::from(text.to_string()))).await,
-        Ok(Ok(()))
-    );
-    if written {
-        frames.read.sent();
-    }
-    written
-}
+pub(super) const KEEP_ALIVE: &str = ": keep-alive\n\n";
 
 /// What a streamed request got from the router and its engine, or why it got
 /// neither.
@@ -1258,7 +1609,7 @@ enum Grant {
 /// lands from there on rides the stream.
 ///
 /// Every wait in here is bounded: the beat is the bound of one comment, the
-/// grant's own wait is `ServerConfig::control_wait` (through [`await_reply`])
+/// grant's own wait is `ServerConfig::control_wait` (through [`bounded_reply`])
 /// and the engine call the same.
 async fn grant_stream(
     shared: &Shared,
@@ -1271,11 +1622,11 @@ async fn grant_stream(
     let waiter = match join_command(shared, ask.model, ask.prefix.clone(), ask.session) {
         Ok(waiter) => waiter,
         Err(err) => {
-            return Grant::Refused(Refusal {
-                status: StatusCode::SERVICE_UNAVAILABLE,
-                body: err_body("server_error", &err.to_string()),
-                retry_after: None,
-            })
+            return Grant::Refused(refusal(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "server_error",
+                err.to_string(),
+            ))
         }
     };
     // The grant and the engine call as one future, held across the beats so a
@@ -1294,7 +1645,7 @@ async fn grant_stream(
                         return Grant::Gone;
                     }
                 }
-                if !send_comment(frames, KEEP_ALIVE).await {
+                if !send_frame(frames, KEEP_ALIVE).await {
                     return Grant::Gone;
                 }
             }
@@ -1310,21 +1661,15 @@ async fn grant_and_start(shared: &Shared, ask: &Ask, format: &dyn Format, waiter
     // (and the guard with it), and a wait that ran out answers the refusal
     // below (review C1, `serve/handler.py` 352-357, 878-884).
     let mut pending = PreGrantGuard::new(&shared.handle, &waiter);
-    let grant = match await_reply(shared, waiter).await {
-        Err(answer) => {
-            // Every answer [`await_reply`] refuses with is a 503; a
-            // `Retry-After` it ever carries rides along (rule R4.10).
-            let retry_after = answer
-                .headers()
-                .get(header::RETRY_AFTER)
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.parse::<u64>().ok());
-            Grant::Refused(Refusal {
-                status: StatusCode::SERVICE_UNAVAILABLE,
-                body: response_body(answer).await,
-                retry_after,
-            })
-        }
+    let grant = match bounded_reply(shared, waiter).await {
+        // The bounded wait's 503, as data: a refusal that lands after the
+        // headers went out rides the writer, and one that lands inside the beat
+        // is answered as HTTP. None of the three is the RAM refusal, so none
+        // ever asks for a retry.
+        Err(error) => Grant::Refused(Refusal {
+            error,
+            retry_after: None,
+        }),
         Ok(reply) => match &reply {
             Reply::Granted { turn, replica } => {
                 // The grant is taken: from here the turn's end is the
@@ -1341,10 +1686,8 @@ async fn grant_and_start(shared: &Shared, ask: &Ask, format: &dyn Format, waiter
                 }
             }
             Reply::Failed { error, .. } | Reply::Error { error } => {
-                let (code, body) = status_and_body(error);
                 Grant::Refused(Refusal {
-                    status: status_of(code),
-                    body,
+                    error: outcome_error(error),
                     // The RAM refusal's 503 asks for a retry (rule R4.10);
                     // every other answers bare.
                     retry_after: retry_after_secs(error),
@@ -1360,34 +1703,16 @@ async fn grant_and_start(shared: &Shared, ask: &Ask, format: &dyn Format, waiter
             | Reply::Slots(_)
             | Reply::Metrics(_)
             | Reply::History(_)
-            | Reply::Stopped => Grant::Refused(Refusal {
-                status: StatusCode::INTERNAL_SERVER_ERROR,
-                body: err_body(
-                    "server_error",
-                    &format!("the router answered {reply} to a chat completions"),
-                ),
-                retry_after: None,
-            }),
+            | Reply::Stopped => Grant::Refused(refusal(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "server_error",
+                confused_sentence("chat completions", &reply),
+            )),
         },
     };
     // The held future must stay `Unpin` for the beats' `select!`: a `Box` of
     // the grant is, the grant's own parts are not.
     Box::new(grant)
-}
-
-/// The body of an answer that never became one: mid-stream there is no status
-/// code left to send, so the body rides the stream instead.
-async fn response_body(answer: Response) -> String {
-    let read = tokio::time::timeout(WRITE_STALL, axum::body::to_bytes(answer.into_body(), CHAT_BODY_MAX))
-        .await
-        .ok()
-        .and_then(Result::ok);
-    match read {
-        Some(bytes) => String::from_utf8_lossy(&bytes).to_string(),
-        // A body that cannot be read, or a read past the bound: the stream ends
-        // with what it has, as a client that cannot read the whole answer gets.
-        None => String::new(),
-    }
 }
 
 /// The body of an SSE answer: the driver task's frames, and nothing else.
@@ -1425,6 +1750,683 @@ impl Stream for FrameStream {
             Poll::Ready(None) => Poll::Ready(None),
             Poll::Pending => Poll::Pending,
         }
+    }
+}
+
+// The per-answer writer.
+
+/// LD0's contract, driven over the real door: a [`Format`] of another API
+/// entirely - `event:` frames over their own `data:`, **no terminator**, a
+/// counter per answer, an idle event every 50 ms and an error body of its own -
+/// on a server whose engine is scripted here.
+///
+/// `tests/turn_ld0_writer.rs` drives the same contract over HTTP with the
+/// `OpenAI` writers, which is all an integration test can name: [`Format`] and
+/// [`AnswerWriter`] are `pub(super)`, so a format of a test's own cannot be
+/// registered on a route from outside the crate, and the route table
+/// (`routes/mod.rs`, the integrator's) mounts none. This module is the in-crate
+/// half of the writer test, and it is the half that proves the driver makes one
+/// writer per answer and writes what the writer hands it and nothing else.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
+mod writer_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::future::Future;
+
+    use flowtilla_api::openai::request::{chat_request, ChatDefaults};
+    use flowtilla_engine::backend::{
+        Backend, Exit, Generation as EngineGeneration, LaunchSpec, ParkCheck, ParkOutcome, Ready, SpawnReport, Spawned,
+    };
+    use flowtilla_engine::capabilities::Capabilities;
+    use flowtilla_engine::fake::FakeBackend;
+    use flowtilla_engine::generate::{channel, Producer};
+    use flowtilla_engine::outcome::{EngineError, EngineResult};
+    use flowtilla_hw::hardware::{CardReading, Snapshot};
+    use flowtilla_router::api::{Config, Hooks, ReplicaBackend, Setup};
+
+    /// The model the rig serves: the one a single-model server serves.
+    const MODEL: &str = "basalt";
+    /// The pid the rig's resident replica carries: the fake engine's, never a
+    /// real process (`crate::testing` books the same figure).
+    const TEST_PID: u32 = 10_000;
+
+    // The scripted engine.
+
+    /// What the scripted engine answers, and how the request ends.
+    #[derive(Clone)]
+    enum Reply {
+        /// These tokens a step at a time, then the engine's `Done`.
+        Tokens(Vec<String>),
+        /// One step, then the engine fails the request.
+        Error,
+        /// One step, then a live engine refuses **this** request with its own
+        /// 4xx, its own error `type` and its own message - the three a writer
+        /// must be handed as data and not as a rendered body.
+        Refused {
+            /// The engine's status.
+            status: u16,
+            /// The engine's error `type`.
+            kind: String,
+            /// The engine's message.
+            message: String,
+        },
+        /// One step, then the engine side goes away with no `Done`.
+        Gone,
+        /// These tokens, then the engine's `Done` with `Cancel`.
+        Cancel(Vec<String>),
+        /// The engine decodes nothing for `hold`, then these tokens: the quiet
+        /// beat is what a stream writes while it waits.
+        Quiet {
+            /// How long the engine stays quiet.
+            hold: Duration,
+            /// The tokens it answers with after.
+            tokens: Vec<String>,
+        },
+        /// The engine call itself runs out its bound.
+        Late {
+            /// How long the engine takes to answer, past any bound.
+            after: Duration,
+        },
+    }
+
+    /// The engine of these tests: the lifecycle rides a fake, `generate` is its
+    /// own and replays the reply.
+    struct Scripted {
+        inner: Arc<FakeBackend>,
+        reply: Reply,
+    }
+
+    impl Scripted {
+        fn new(reply: Reply) -> Arc<Self> {
+            Arc::new(Self {
+                inner: Arc::new(FakeBackend::builder(MODEL).build()),
+                reply,
+            })
+        }
+    }
+
+    impl Backend for Scripted {
+        fn start(
+            &self,
+            spec: &LaunchSpec,
+            generation: EngineGeneration,
+            on_spawn: SpawnReport,
+        ) -> impl Future<Output = EngineResult<Ready>> + Send {
+            self.inner.start(spec, generation, on_spawn)
+        }
+
+        fn unload(&self) -> impl Future<Output = EngineResult<()>> + Send {
+            self.inner.unload()
+        }
+
+        fn park(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
+            self.inner.park(fits)
+        }
+
+        fn wake(&self, free_mib: &[(u32, u64)]) -> impl Future<Output = EngineResult<()>> + Send {
+            self.inner.wake(free_mib)
+        }
+
+        fn evict(&self) -> impl Future<Output = EngineResult<()>> + Send {
+            self.inner.evict()
+        }
+
+        fn sleep(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
+            self.inner.sleep(fits)
+        }
+
+        fn wake_from_sleep(&self) -> impl Future<Output = EngineResult<()>> + Send {
+            self.inner.wake_from_sleep()
+        }
+
+        fn vram(&self, reserve_mib: u64) -> impl Future<Output = EngineResult<()>> + Send {
+            self.inner.vram(reserve_mib)
+        }
+
+        fn exited(&self) -> impl Future<Output = Exit> + Send {
+            self.inner.exited()
+        }
+
+        fn generate(
+            &self,
+            _lease: Lease,
+            _request: GenRequest,
+        ) -> impl Future<Output = EngineResult<GenStream>> + Send {
+            let reply = self.reply.clone();
+            async move {
+                match reply {
+                    Reply::Late { after } => {
+                        tokio::time::sleep(after).await;
+                        Err(EngineError::Died {
+                            note: "the engine never answered".to_string(),
+                        })
+                    }
+                    other @ (Reply::Tokens(_)
+                    | Reply::Error
+                    | Reply::Refused { .. }
+                    | Reply::Gone
+                    | Reply::Cancel(_)
+                    | Reply::Quiet { .. }) => {
+                        let (stream, producer) = channel();
+                        tokio::spawn(async move {
+                            decode(other, &producer).await;
+                            producer.end();
+                        });
+                        Ok(stream)
+                    }
+                }
+            }
+        }
+
+        fn capabilities(&self) -> Capabilities {
+            self.inner.capabilities()
+        }
+
+        fn death_note(&self) -> Option<String> {
+            self.inner.death_note()
+        }
+
+        fn weights_bytes(&self) -> Option<u64> {
+            self.inner.weights_bytes()
+        }
+
+        fn launch_fingerprint(&self) -> String {
+            self.inner.launch_fingerprint()
+        }
+    }
+
+    /// One reply's events into the engine's half of the channel.
+    async fn decode(reply: Reply, producer: &Producer) {
+        match reply {
+            Reply::Tokens(tokens) => {
+                for token in &tokens {
+                    if !step(producer, token) {
+                        return;
+                    }
+                }
+                producer.done(FinishReason::Stop, Usage::default(), Timings::default());
+            }
+            Reply::Cancel(tokens) => {
+                for token in &tokens {
+                    if !step(producer, token) {
+                        return;
+                    }
+                }
+                producer.done(FinishReason::Cancel, Usage::default(), Timings::default());
+            }
+            Reply::Error => {
+                let _ = step(producer, "o");
+                producer.error(EngineError::Failed {
+                    status: Some(500),
+                    kind: "internal_error".to_string(),
+                    message: "the engine failed the request".to_string(),
+                });
+            }
+            Reply::Refused { status, kind, message } => {
+                let _ = step(producer, "o");
+                producer.error(EngineError::Failed {
+                    status: Some(status),
+                    kind,
+                    message,
+                });
+            }
+            Reply::Gone => {
+                let _ = step(producer, "o");
+            }
+            Reply::Quiet { hold, tokens } => {
+                tokio::time::sleep(hold).await;
+                for token in &tokens {
+                    if !step(producer, token) {
+                        return;
+                    }
+                }
+                producer.done(FinishReason::Stop, Usage::default(), Timings::default());
+            }
+            Reply::Late { .. } => {}
+        }
+    }
+
+    /// One decoded step, `false` when the consumer is gone and the reply stops.
+    fn step(producer: &Producer, token: &str) -> bool {
+        producer.token(token).is_ok()
+    }
+
+    // The rig.
+
+    /// One card of the machine the router's books read.
+    fn snapshot() -> Snapshot {
+        Snapshot {
+            taken_at: std::time::Instant::now(),
+            cards: vec![CardReading {
+                nvml_index: 0,
+                cuda_index: Some(0),
+                total_mib: Some(24_576),
+                free_mib: Some(20_000),
+                processes: Some(Vec::new()),
+            }],
+            available_ram_mib: Some(65_536),
+        }
+    }
+
+    /// A server of one: the router's actor over `backend`, started under the
+    /// generation the books gave it, and the [`Shared`] the turn machinery
+    /// takes.
+    ///
+    /// Built here because `crate::testing::TestServer` keeps its handle to
+    /// itself, and a writer test needs a [`Format`] of its own on the real
+    /// door: the route table is the integrator's and mounts no test route.
+    async fn rig(backend: Arc<Scripted>, adjust: impl FnOnce(&mut ServerConfig)) -> (Shared, ModelId) {
+        let mut setup = Setup::new(Config::default());
+        let (model, replica, generation) = setup.resident(MODEL, 0, TEST_PID);
+        let handle = setup.spawn(
+            BTreeMap::from([(replica, Arc::clone(&backend) as Arc<dyn ReplicaBackend>)]),
+            None,
+            Hooks::logging(),
+        );
+        handle.hw(snapshot()).expect("the reading reaches the actor");
+        let report: SpawnReport = Box::new(|_spawned: Spawned| {});
+        backend
+            .start_op(
+                LaunchSpec::new(MODEL, format!("/packs/{MODEL}.basalt")),
+                EngineGeneration(generation.0),
+                report,
+            )
+            .await
+            .expect("the engine stands up");
+        let mut cfg = ServerConfig {
+            control_wait: Duration::from_secs(5),
+            ..ServerConfig::default()
+        };
+        adjust(&mut cfg);
+        let startup = handle.startup();
+        (
+            Shared {
+                handle,
+                cfg: Arc::new(cfg),
+                startup,
+            },
+            model,
+        )
+    }
+
+    /// The request of one answer: the rig's model and the whole translation of
+    /// a chat body.
+    fn ask(model: ModelId) -> Ask {
+        let fields: serde_json::Map<String, Value> =
+            serde_json::from_str(r#"{"model": "basalt", "messages": [{"role": "user", "content": "Hi"}]}"#)
+                .expect("the body parses");
+        Ask {
+            model,
+            prefix: String::new(),
+            gen_request: chat_request(&fields, None, &ChatDefaults::default(), false)
+                .expect("the translation takes it"),
+            session: None,
+        }
+    }
+
+    /// The body of an answer, whole.
+    async fn body_of(response: Response) -> String {
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("the body reads");
+        String::from_utf8_lossy(&bytes).to_string()
+    }
+
+    // The format of another API.
+
+    /// The writer test's format: frames of an API that is not `OpenAI`'s, so
+    /// every byte that reaches the client is a writer's and the driver's.
+    struct EventFormat;
+
+    impl Format for EventFormat {
+        fn id(&self, turn: TurnId) -> String {
+            format!("answer-{}", turn.0)
+        }
+
+        fn writer(&self, meta: Meta) -> Box<dyn AnswerWriter> {
+            Box::new(EventAnswer {
+                seq: 0,
+                meta,
+                text: String::new(),
+            })
+        }
+
+        /// An error body of this API's own, and not `OpenAI`'s: what a refusal
+        /// is answered with proves which format wrote it.
+        fn error_body(&self, _status: StatusCode, kind: &str, message: &str) -> String {
+            format!("{{\"type\":\"error\",\"error\":{{\"type\":\"{kind}\",\"message\":\"{message}\"}}}}")
+        }
+    }
+
+    /// One answer's writer: an `event:` line over its own `data:`, a counter
+    /// that moves once per frame of this answer alone, **no terminator at
+    /// all**, and an idle event every 50 ms.
+    struct EventAnswer {
+        /// This answer's counter: the proof that the state is its own.
+        seq: usize,
+        /// What the answer names itself with.
+        meta: Meta,
+        /// The text collected so far, for [`AnswerWriter::collected`].
+        text: String,
+    }
+
+    impl EventAnswer {
+        /// One frame of this API, with the answer's counter in it.
+        fn frame(&mut self, event: &str, data: &str) -> String {
+            self.seq += 1;
+            format!("event: {event}\ndata: {{\"n\":{},\"d\":{data}}}\n\n", self.seq)
+        }
+    }
+
+    impl AnswerWriter for EventAnswer {
+        fn opening(&mut self) -> Vec<String> {
+            vec![self.frame("open", &format!("{{\"id\":\"{}\"}}", self.meta.id))]
+        }
+
+        fn delta(&mut self, delta: &Delta) -> Vec<String> {
+            self.text.push_str(&delta.content);
+            vec![self.frame("delta", &format!("{{\"bytes\":{}}}", delta.content.len()))]
+        }
+
+        fn finish(&mut self, end: &End) -> Vec<String> {
+            vec![self.frame(
+                "done",
+                &format!("{{\"stop\":{}}}", end.finish_reason == FinishReason::Stop),
+            )]
+        }
+
+        fn failed(&mut self, error: &Error) -> Vec<String> {
+            vec![self.frame(
+                "error",
+                &format!(
+                    "{{\"type\":\"error\",\"error\":{{\"type\":\"{}\",\"message\":\"{}\"}}}}",
+                    error.kind, error.message
+                ),
+            )]
+        }
+
+        fn idle(&mut self) -> String {
+            self.seq += 1;
+            format!("event: ping\ndata: {{\"n\":{}}}\n\n", self.seq)
+        }
+
+        fn idle_every(&self) -> Duration {
+            Duration::from_millis(50)
+        }
+
+        fn collected(&mut self) -> String {
+            format!("{{\"text\":\"{}\"}}", self.text)
+        }
+    }
+
+    // The tests.
+
+    /// The frames go out byte for byte: an `event:` line over its own `data:`,
+    /// nothing prefixed onto them, no `[DONE]` - this API has no terminator -
+    /// and one counter moving once per frame of this answer.
+    #[tokio::test]
+    async fn the_frames_go_out_byte_for_byte() {
+        let backend = Scripted::new(Reply::Tokens(vec!["a".to_string(), "b".to_string()]));
+        let (shared, model) = rig(backend, |_| {}).await;
+        let response = sse_response(shared, ask(model), Arc::new(EventFormat)).await;
+        assert_eq!(
+            response
+                .headers()
+                .get(axum::http::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
+            Some("text/event-stream"),
+            "a stream answers SSE"
+        );
+        let body = body_of(response).await;
+        let frames: Vec<&str> = body.split("\n\n").filter(|frame| !frame.is_empty()).collect();
+        assert_eq!(frames.len(), 4, "the opening, two steps and the finish: {body:?}");
+        for (index, frame) in frames.iter().enumerate() {
+            assert!(
+                frame.starts_with("event: "),
+                "frame {index} went out as its writer made it: {frame:?}"
+            );
+            assert!(
+                frame.contains(&format!("\"n\":{}", index + 1)),
+                "frame {index} carries this answer's counter: {frame:?}"
+            );
+        }
+        assert!(!body.contains("[DONE]"), "this API has no terminator: {body:?}");
+        assert!(
+            !body.contains("data: event:"),
+            "no `data: ` was prefixed onto a frame: {body:?}"
+        );
+    }
+
+    /// Two answers at once over one format: each carries its own counter from
+    /// one, so the driver made one writer per answer and shares none.
+    #[tokio::test]
+    async fn two_concurrent_answers_have_independent_counters() {
+        let first = Scripted::new(Reply::Tokens(vec!["a".to_string(), "b".to_string()]));
+        let second = Scripted::new(Reply::Tokens(vec!["c".to_string()]));
+        let (shared_a, model_a) = rig(first, |_| {}).await;
+        let (shared_b, model_b) = rig(second, |_| {}).await;
+        let format: Arc<dyn Format> = Arc::new(EventFormat);
+        let (a, b) = tokio::join!(
+            sse_response(shared_a, ask(model_a), Arc::clone(&format)),
+            sse_response(shared_b, ask(model_b), format),
+        );
+        let (one, two) = tokio::join!(body_of(a), body_of(b));
+        for (name, body, frames) in [("first", &one, 4usize), ("second", &two, 3)] {
+            let seen: Vec<&str> = body.split("\n\n").filter(|frame| !frame.is_empty()).collect();
+            assert_eq!(seen.len(), frames, "the {name} answer's frames: {body:?}");
+            for (index, frame) in seen.iter().enumerate() {
+                assert!(
+                    frame.contains(&format!("\"n\":{}", index + 1)),
+                    "the {name} answer's counter starts at one and moves once per frame: {body:?}"
+                );
+            }
+        }
+    }
+
+    /// A quiet engine gets the format's idle event: `event: ping` every
+    /// `idle_every`, and the reply goes on after it.
+    #[tokio::test]
+    async fn the_idle_frame_goes_out_on_a_quiet_engine() {
+        let backend = Scripted::new(Reply::Quiet {
+            hold: Duration::from_millis(130),
+            tokens: vec!["a".to_string()],
+        });
+        let (shared, model) = rig(backend, |_| {}).await;
+        let response = sse_response(shared, ask(model), Arc::new(EventFormat)).await;
+        let body = body_of(response).await;
+        let pings = body.matches("event: ping\n").count();
+        assert!(pings >= 2, "the quiet engine got its idle events: {body:?}");
+        assert!(body.contains("event: done\n"), "the reply went on: {body:?}");
+    }
+
+    /// An engine error mid-stream gives [`AnswerWriter::failed`]'s frames: the
+    /// error in **this API's own shape**, which the writer builds out of the
+    /// status, the `type` and the message the driver handed it as data - the
+    /// engine's own `type` and message here, not a rendered body - and no
+    /// terminator, because this API has none.
+    #[tokio::test]
+    async fn an_engine_error_mid_stream_gives_the_failed_frames() {
+        let backend = Scripted::new(Reply::Refused {
+            status: 400,
+            kind: "invalid_request_error".to_string(),
+            message: "the engine refused this request".to_string(),
+        });
+        let (shared, model) = rig(backend, |_| {}).await;
+        let response = sse_response(shared, ask(model), Arc::new(EventFormat)).await;
+        let body = body_of(response).await;
+        assert!(
+            body.contains("event: error\n"),
+            "the failure rode the stream in the format's own frame: {body:?}"
+        );
+        assert!(
+            body.contains(
+                "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"the engine refused this request\"}}"
+            ),
+            "the writer built its own error frame out of the error as data - the engine's own type and message, and not a body rendered as OpenAI's: {body:?}"
+        );
+        assert!(!body.contains("[DONE]"), "this API has no terminator: {body:?}");
+    }
+
+    /// A collected engine error is answered with this format's
+    /// [`Format::error_body`] and the status `flowtilla-api`'s mapping gives the
+    /// error: the engine's own error kept as data and rendered by the format,
+    /// and not `OpenAI`'s body. A live engine's own 4xx keeps its status and its
+    /// `type`; every other `Failed` is a 503 `server_error`.
+    #[tokio::test]
+    async fn a_collected_engine_error_answers_in_this_formats_error_body() {
+        for (reply, status, kind) in [
+            (
+                Reply::Refused {
+                    status: 400,
+                    kind: "invalid_request_error".to_string(),
+                    message: "the engine refused this request".to_string(),
+                },
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+            ),
+            (Reply::Error, StatusCode::SERVICE_UNAVAILABLE, "server_error"),
+        ] {
+            let backend = Scripted::new(reply);
+            let (shared, model) = rig(backend, |_| {}).await;
+            let (answer, guard) = generate(&shared, ask(model), &EventFormat)
+                .await
+                .expect("the generation was granted");
+            let response = collect_response(answer, guard, &EventFormat).await;
+            assert_eq!(
+                response.status(),
+                status,
+                "the mapping's status is part of the error: {kind}"
+            );
+            assert_eq!(
+                body_of(response).await,
+                format!(
+                    "{{\"type\":\"error\",\"error\":{{\"type\":\"{kind}\",\"message\":\"the engine {}\"}}}}",
+                    if kind == "invalid_request_error" {
+                        "refused this request"
+                    } else {
+                        "failed the request"
+                    }
+                ),
+                "the collected error is this format's error body and not OpenAI's"
+            );
+        }
+    }
+
+    /// A collected refusal is this format's [`Format::error_body`] too: the
+    /// request the engine never took is answered as a 503 carrying the format's
+    /// own body, and the router's own refusal - an `Outcome` - is the same once
+    /// [`outcome_error`] has kept it as data.
+    #[tokio::test]
+    async fn a_collected_refusal_answers_in_this_formats_error_body() {
+        let backend = Scripted::new(Reply::Late {
+            after: Duration::from_secs(30),
+        });
+        let (shared, model) = rig(backend, |cfg| {
+            cfg.control_wait = Duration::from_millis(50);
+        })
+        .await;
+        let Err(response) = generate(&shared, ask(model), &EventFormat).await else {
+            panic!("the engine call ran out its bound, so there is no answer")
+        };
+        assert_eq!(
+            response.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the refusal keeps its status"
+        );
+        assert_eq!(
+            body_of(response).await,
+            "{\"type\":\"error\",\"error\":{\"type\":\"server_error\",\"message\":\"the engine did not answer within its bound\"}}",
+            "the collected refusal is the format's own error body"
+        );
+
+        // The router's own refusal, as data: an `Outcome` a format renders.
+        let busy = outcome_error(&Outcome::ModelBusy {
+            message: "the model is busy".to_string(),
+        });
+        assert_eq!(busy.status, StatusCode::CONFLICT, "a busy model is a 409");
+        assert_eq!(
+            busy.render(&EventFormat),
+            "{\"type\":\"error\",\"error\":{\"type\":\"model_busy\",\"message\":\"the model is busy\"}}",
+            "the router's refusal is this format's error body and not OpenAI's"
+        );
+    }
+
+    /// A collected answer is [`AnswerWriter::collected`]'s string, and the two
+    /// refusals of a read that did not end whole are this format's
+    /// [`Format::error_body`] and not `OpenAI`'s.
+    #[tokio::test]
+    async fn a_collected_answer_is_the_writers_collected_and_its_refusals_are_its_error_body() {
+        let backend = Scripted::new(Reply::Tokens(vec!["a".to_string(), "b".to_string()]));
+        let (shared, model) = rig(backend, |_| {}).await;
+        let (answer, guard) = generate(&shared, ask(model), &EventFormat)
+            .await
+            .expect("the generation was granted");
+        let response = collect_response(answer, guard, &EventFormat).await;
+        assert_eq!(response.status(), StatusCode::OK, "a whole reply is a 200");
+        assert_eq!(
+            body_of(response).await,
+            "{\"text\":\"ab\"}",
+            "the body is the writer's own"
+        );
+
+        for (reply, message) in [
+            (Reply::Gone, "the engine ended the reply without reporting its end"),
+            (
+                Reply::Cancel(vec!["a".to_string()]),
+                "the engine cancelled the request before the reply ended",
+            ),
+        ] {
+            let backend = Scripted::new(reply);
+            let (shared, model) = rig(backend, |_| {}).await;
+            let (answer, guard) = generate(&shared, ask(model), &EventFormat)
+                .await
+                .expect("the generation was granted");
+            let response = collect_response(answer, guard, &EventFormat).await;
+            assert_eq!(
+                response.status(),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "a cut reply is not a 200: {message}"
+            );
+            assert_eq!(
+                body_of(response).await,
+                format!("{{\"type\":\"error\",\"error\":{{\"type\":\"server_error\",\"message\":\"{message}\"}}}}"),
+                "the refusal is this format's error body"
+            );
+        }
+    }
+
+    /// A refusal before any header went out is this format's
+    /// [`Format::error_body`]: the engine call runs out its bound, and the
+    /// answer is a 503 carrying the format's own body and not `OpenAI`'s.
+    #[tokio::test]
+    async fn a_pre_header_refusal_answers_with_this_formats_error_body() {
+        let backend = Scripted::new(Reply::Late {
+            after: Duration::from_secs(30),
+        });
+        let (shared, model) = rig(backend, |cfg| {
+            cfg.control_wait = Duration::from_millis(50);
+        })
+        .await;
+        let response = sse_response(shared, ask(model), Arc::new(EventFormat)).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the refusal keeps its status"
+        );
+        assert_ne!(
+            response
+                .headers()
+                .get(axum::http::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
+            Some("text/event-stream"),
+            "no SSE headers went out for a refused stream"
+        );
+        assert_eq!(
+            body_of(response).await,
+            "{\"type\":\"error\",\"error\":{\"type\":\"server_error\",\"message\":\"the engine did not answer within its bound\"}}",
+            "the refusal is the format's own error body"
+        );
     }
 }
 
