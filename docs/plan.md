@@ -1,8 +1,8 @@
 # Flowtilla: plan
 
-Status 2026-12-07: the phase-1 code is on the local `phase1` branch. Phase 1 closes when the tasks in §6
-("Phase-1 closing tasks") are done; phase-2 tasks do not wait for that: one ready queue runs across the phases, and
-each task waits only for its own `depends` (§6 "Ready queue"). The plan was checked by four reviewers before any code (§13) and reviewed again
+Status 2026-12-09: phase 1 is merged into `main` (#2); phase-2 and lane D (phase-3 MVP API) work lands as one PR per
+item into `phase1` (§6 "Status (2026-12-09)"). One ready queue runs across the phases, and each task waits only for its
+own `depends` (§6 "Ready queue"). The plan was checked by four reviewers before any code (§13) and reviewed again
 after phase 1 (§14).
 
 Flowtilla is an engine-agnostic, multi-GPU inference router and API server. It places models of any engine on GPUs,
@@ -196,7 +196,7 @@ Each task: one run of a local model in its own git worktree with its own `CARGO_
 concern, tests first. Acceptance = its ported tests green; one representative planted bug per behaviour shown to make
 them fail (a per-task mutation list), plus a time-boxed `cargo-mutants` pass on the functions it changed; clippy and
 rustfmt clean. A task above ~25 ported tests or ~400 new lines is split. Phase 1 was planned at about 34 runs; it took
-74 (`docs/qwen-ab.csv`), because this list had no lines for the integration and fix rounds (M-B1/B2, M-C1..C4, F9,
+74, because this list had no lines for the integration and fix rounds (M-B1/B2, M-C1..C4, F9,
 6b-1..3, 15a-d, HS and about 20 fix runs). Budget about one integration or fix run per port run. Python classes are
 from CC tests/test_router.py unless a file is named.
 
@@ -281,9 +281,6 @@ before LC2), rebased or re-gated where `main` has moved. A branch someone has re
 Engine flag probes (`--list-flags`, `--gpu-plan`, `check_placements`) and the probe tests of test_startup.py move to the
 Basalt adapter in phase 2.
 
-Model per task (§8): batch tasks alternate between the two Qwen models by kind and size, recorded in
-`docs/qwen-ab.csv`; a paired benchmark set runs both. From the plan review on, model choice follows §8a.
-
 ### Phase-1 closing tasks
 
 From the plan review of 2026-12-07 (§14, items A and C). **Phase 1 closes when every task below is done.** Phase-2
@@ -339,27 +336,23 @@ Prep ownership in `tools/owners.toml`: lane-a's test data is owned by the tasks 
 `engine/tests/data/basalt/**`; LA5: `models/tests/data/qwen4/**`); LB0 = lane-bc's generic-adapter fixtures (`engine/tests/fake_openai/**`,
 `engine/tests/data/openai_child/**`). The integrator hands `tests/fake_openai/**` to LB4 when LB4 starts.
 
-### Status (2026-12-08)
+### Status (2026-12-09)
 
-Phase 1: code complete and reviewed. PR #2 (phase1 -> main) is open and not merged. Its local review covered 8 areas,
-each reviewed by a model that did not write it: DeepSeek for seven areas, Qwen3.8 Flash Next for the process
-supervisor. Findings that survived a Claude skeptic check were fixed in their own PRs into phase1 and merged: #5
-(A3-1 HIGH, A2-2 MEDIUM), #6 (A1-1/A2-1 HIGH, one finding), #7 (A7-1 MEDIUM), #8 (A8-1, rated LOW and fixed anyway),
-#9 (PF-1 MEDIUM, from the mutants work). T2 (#3), LA7 (#10) and LA3 (#11) were merged the same day. Each PR was gated,
-and the combined merge passed fmt through doctest before it landed; full gate (minus mutants) green on 4bf4209 (2026-12-08).
-Still blocking the merge into main:
-- the boot tests' G1 (the generic adapter fills its argv before it picks the child port, so no generic-adapter engine
-  starts) and G2 (a start-up preload never ends, so its model can never be unloaded): each gets its own fix PR into
-  phase1;
-- mutants task (a) is not complete: the m1 and m3 tests were never committed and the m2a/m2b branches are empty, so
-  they are being recovered; m2c (parse.rs), m4 (server and router), mto (timeouts) and seckey (security.rs) each get
-  a DeepSeek check and their own PR;
-- the full gate re-run on the final phase1 tip once these land;
-- the user's go.
+Phase 1: merged into `main` on 2026-12-09 (#2, 696303b). The blockers listed on 12-08 are closed: G1 (#12) and G2
+(#13) fixed in their own PRs, mutants task (a) recovered and landed (#14-#24), the test races fixed (#25), and the full
+gate re-run on the final tip before the merge.
 
-Phase 2: P0a, P0b, P1, LA1, LA2, LA3, LA5, LA6, LA7, LB0-LB4, LC1 and LC3 are done. LC2 and LC4 are handed over and
-land as their own PRs. LA4 and LC5 are in progress. Per #4, every handed-over item lands in its own PR into phase1
-(main after #2), merged once it has its agent review, DeepSeek check and gate.
+Since then, one PR per item into `phase1`, each merged after an agent review, a DeepSeek check (for code) and a green
+trial gate on the current `phase1` tip: #26-#42.
+- Phase 2 done: LA4 (#26), LC4 (#29), LC2 (#30), LE2 (#36), LA8 (#38), IR-6 (#42); docs and ownership rows #27, #31,
+  #35.
+- Phase 3, lane D (MVP APIs) done: H1 and LD1 (#28), LD2 (#32), LD3 (#33), LD4 (#34), LD0 (#37), LD7 (#39), LD8 (#40),
+  LD1b (#41).
+- In progress: LE1, LC5a, LS1, gdesc, IE-1 (phase 2); LD5, LD6, LD-IR6 (lane D).
+- Planned: LE3, LE1b (blocks the cutover), LC5b, IR-1/IR-2/IR-9.
+
+Phase 2 is not done until its "done when" (§5) holds: the real-GPU smoke run per adapter via GPU-QUEUE is still OPEN
+(llama-server through the generic adapter = LS1, after LC5a; Basalt with Qwen4-35B-A3B = LC5b).
 
 ### Phase-2 task table (proposed)
 
@@ -382,22 +375,26 @@ as soon as the tasks in its `depends` column are merged, so most lane tasks do n
 | LA5 | Qwen4-35B-A3B (D6): BPE tokenizer (pack vocab, merges, types, pre-tokenizer), encoding with the plain/cut spans, dialect and output parser. It has no Jinja template: parity is with `qwen4_encoding.py` | models/{bpe,qwen4_encoding,qwen4_dialect,parse}.rs | P0a | corpora generated from `tools/tokenizer.py` and `qwen4_encoding.py`, byte-equal, never hand-edited  DONE parts 1-3 (4658c88 BPE tokenizer; 9e1db53 chat encoder; 0f9e8a3 output parser and dialect) |
 | LA6 | Rust mock engine for mock-mode conformance (D5), the Jinja subset it needs and the byte tokenizer | engine/mock.rs, models/{jinja,byte_tok}.rs | P0a | mock token streams equal the Python `MockEngine`'s  DONE (813d7d2, with its review fixes) |
 | LA7 | Service.py's generation logic (D4, about 2.7k lines): stop strings, answer room, thinking budget and its wrap-up, the thinking-loop guard; the output parser (frontend.py:846-1405) goes with LA5 | the home P0a names | P0a, LA5 | the Python behaviours as Rust tests, each citing its Python lines  DONE (PR #10, merged into phase1 2026-12-08) |
-| LA8 | Basalt: the tool-call closed signal: `DoneInfo.tool_calls_whole` + `ends_on_tool_calls()` (Python `whole`, serve/api/openai.py L148-150), so LE1's ShaperSink reports FinishReason::ToolCalls | engine/shaping/{tool_calls,shaper,shaper_pass,shaper_token,shaper_end}.rs | LA7 | red tests with plants per assertion: whole calls + stop, streamed call never closed, a stop cutting the close, length/cancel finish  IN PROGRESS (lane A, revived 2026-12-09) |
+| LA8 | Basalt: the tool-call closed signal: `DoneInfo.tool_calls_whole` + `ends_on_tool_calls()` (Python `whole`, serve/api/openai.py L148-150), so LE1's ShaperSink reports FinishReason::ToolCalls | engine/shaping/{tool_calls,shaper,shaper_pass,shaper_token,shaper_end}.rs | LA7 | red tests with plants per assertion: whole calls + stop, streamed call never closed, a stop cutting the close, length/cancel finish  DONE (PR #38) |
 | LB0 | generic adapter test fixtures, built early by worker lane-bc (ready queue): the scripted HTTP fake and recorded-payload fixtures, from engine docs and code (SGLang's source), marked "unverified" until a GPU window records real ones | engine/tests/fake_openai/**, engine/tests/data/openai_child/** | - | the fake answers the scripted stall, mid-stream error and disconnect cases its own tests pin  DONE (caa96e1) |
 | LB1 | generic adapter: profiles as pure data, their rendering and the built-in profiles (argv template, env, readiness, slots, metrics, stop, sleep, tokenizer, memory model, multi-card words). An `if` in a profile means a code adapter; LB1 and LB2 together about 600 lines at most | engine/openai_child/profile.rs, engine/profiles/*.json | P0b | argv and env goldens per engine  DONE (1e65551) |
 | LB2 | generic adapter: health and readiness poll, slots and metrics parsers, sleep calls | engine/openai_child/{probe,metrics}.rs | LB1 | real engine payloads recorded once per engine  DONE (72e6bc4, with its review fixes) |
 | LB3 | generic adapter: forwarding and SSE to `Delta`, cancel by dropping the connection, error map | engine/openai_child/stream.rs | P0a | a scripted HTTP fake: mid-stream error, stall, disconnect  DONE (89f9ee8) |
 | LB4 | generic adapter: the backend | engine/openai_child/backend.rs, tests/fake_openai/* | LB2, LB3, P1 | the full lifecycle on a scripted fake replaying the recorded payloads; a deadline for Loading after Ready and for startup (SGLang 503 also means wedged; see followups)  DONE (leak and race fixes merged with p2/rve1, 5fc7d3a) |
 | LC1 | OpenAI chat request, response and SSE in flowtilla-api, with tool calls and grammar (F1) and the live per-request defaults (F2); chat.rs calls it | api/openai/*.rs, server/routes/chat.rs | P0a, closing C3 | Python mock-mode goldens 010-015  DONE (f73e189) |
-| LC2 | completions, tokenize/detokenize/apply-template, `/props`, `/v1/status`, JSON `/metrics` and `?model=` (F2), the 501 list | server/routes/{util,status}.rs | LC1 | scenarios 030-040  HANDED OVER (lane-bc/lc2; its own PR after LC4) |
+| LC2 | completions, tokenize/detokenize/apply-template, `/props`, `/v1/status`, JSON `/metrics` and `?model=` (F2), the 501 list | server/routes/{util,status}.rs | LC1 | scenarios 030-040  DONE (PR #30) |
 | LC3 | security: keys, key file, Host, Origin/CORS, payload cap, chunked bodies | server/{security.rs,routes/gates.rs} | - | the inventory's security rows as tests  DONE (7ed32d1) |
-| LC4 | the conformance crate: the prototype harness and its 12 open fixes | crates/flowtilla-conformance/* | LA6, LC1 | its self-test fails on a planted golden  HANDED OVER (lane-bc/lc4; its own PR next) |
-| LC5 | last: wiring (`main.rs`, backend dispatch, OTel init) and one real-GPU smoke test per adapter via GPU-QUEUE (Basalt with Qwen4-35B-A3B; llama-server through the generic adapter) | server/{main,lib}.rs | LA4, LB4 | `flowtilla` boots on the mock, the Basalt fake and the HTTP fake; smoke checklist: load, stream, cancel, unload, VRAM back  IN PROGRESS (lane-bc/lc5: the launch_spec hook, main.rs, boot tests on the HTTP fake; the boot tests found phase-1 bugs G1 and G2, fixed in their own PRs first) |
-| LE1 | the production TokenSink: ShaperSink over LA7's Shaper (single pass; LE1b adds the pass loop), ShapeModel, shaper_sinks; session hooks SinkFacts, wants_stop, finish(engine) -> (Delta, FinishReason) | engine/shaping/sink{.rs,/**} | LA7, LA8, LE2 | LA7 corpora goldens; a zero-arg call ends on ToolCalls; the every-event precondition; a sink stop is not a client cancel; le1b_* gap tests  IN PROGRESS (lane A) |
+| LC4 | the conformance crate: the prototype harness and its 12 open fixes | crates/flowtilla-conformance/* | LA6, LC1 | its self-test fails on a planted golden  DONE (PR #29) |
+| LC5 | last: wiring (`main.rs`, backend dispatch, OTel init) and one real-GPU smoke test per adapter via GPU-QUEUE (Basalt with Qwen4-35B-A3B; llama-server through the generic adapter) | server/{main,lib}.rs | LA4, LB4 | `flowtilla` boots on the mock, the Basalt fake and the HTTP fake; smoke checklist: load, stream, cancel, unload, VRAM back  IN PROGRESS as LC5a (lane-bc/lc5: main.rs wiring, the openai_child arm, signals and stop order, KillTree via pidfd, boot tests on the HTTP fake; DeepSeek re-check pending); LC5b PLANNED (the Basalt arm over LE1/LE2, its boot tests, the IR-6 pins, the Basalt GPU-QUEUE row) |
+| LE1 | the production TokenSink: ShaperSink over LA7's Shaper (single pass; LE1b adds the pass loop), ShapeModel, shaper_sinks; session hooks SinkFacts, wants_stop, finish(engine) -> (Delta, FinishReason) | engine/shaping/sink{.rs,/**} | LA7, LA8, LE2 | LA7 corpora goldens; a zero-arg call ends on ToolCalls; the every-event precondition; a sink stop is not a client cancel; le1b_* gap tests  IN PROGRESS (lane A: review round done, DeepSeek check queued) |
 | LE1b | the Shaper's pass loop in the session (next_pass/first_pass): thinking-budget wrap-up, forced call after the thinking, answer_now/wrap_up and call-open continuations, per-pass ban ids and grammar offset. BLOCKS CUTOVER | engine/basalt/backend/session_*, LA3 cores (hooks) | LE1 | budget wrap-up and forced call after thinking end to end on the Basalt fake  PLANNED (lane A, starts when LE1 merges, beside LC5b) |
-| LE2 | Basalt: `basalt::served`, the production Backend wrapper: start, take Lines from the LinesInbox on Ready, `spawn_session(lines, &ready, replica, sinks)` with a caller's SinkMaker | engine/basalt/served{.rs,/**} | LA4 | ByteSink + basalt_la4 fakes: generate streams, cancel, unload, wake, restart after a crash, no NOT_SENT after Ready  IN PROGRESS (lane A) |
+| LE2 | Basalt: `basalt::served`, the production Backend wrapper: start, take Lines from the LinesInbox on Ready, `spawn_session(lines, &ready, replica, sinks)` with a caller's SinkMaker | engine/basalt/served{.rs,/**} | LA4 | ByteSink + basalt_la4 fakes: generate streams, cancel, unload, wake, restart after a crash, no NOT_SENT after Ready  DONE (PR #36) |
 | LE3 | MockBackend: the Rust mock engine as a Backend over the LE1 sink, for `--mock-engine` | engine/mock/** | LA6, LE1 | the Python MockEngine's streams through the sink  PLANNED (lane A) |
-| LS1 | smoke: `tools/smoke/openai_child_llama.sh`, the LC5 checklist (load, stream, cancel, unload, VRAM back per card) against a real llama-server through the generic adapter, run by the GPU session via GPU-QUEUE | tools/smoke/** | LC5a | the checklist passes on a free port (never 8000/8013)  PLANNED (lane B/C) |
+| LS1 | smoke: `tools/smoke/openai_child_llama.sh`, the LC5 checklist (load, stream, cancel, unload, VRAM back per card) against a real llama-server through the generic adapter, run by the GPU session via GPU-QUEUE | tools/smoke/** | LC5a | the checklist passes on a free loopback port picked at run time  IN PROGRESS (lane B/C: script reviewed; its GPU-QUEUE row goes in after LC5a merges; the real-GPU run is the phase-2 "done when" item) |
+| IR-6 | an explicit thinking off in the engine request: `ReasoningSpec.thinking` (Python `thinking_on`), set by the OpenAI mappers | engine/generate.rs, api/openai/request.rs | LC1 | precedence and truthiness of the off switches, each with a plant  DONE (PR #42) |
+| gdesc | the chat route's grammar tools leave out `description` when none was sent, as the Python does | api/openai/request.rs (LC1), api/tests/openai_gdesc*.rs | LC1 | red first; the Anthropic and Responses routes unchanged  IN PROGRESS (lane B/C) |
+| IE-1 | engine-interface test literals use `..Default::default()` or one constructor (`GenRequest::new`, `ChatMessage::new`, `ToolSpec::new`), so a new field is no longer a cross-lane merge break; production literals stay explicit | engine/generate.rs (constructors), test files only | IR-6 | no field value changed (agent review); every corpus regenerates byte-identically  IN PROGRESS (lane A) |
+| IR-1/IR-2/IR-9 | `GenEvent::Done.stop_sequence`, `Usage.reasoning_tokens`, `GenRequest.stream_tools`, filled by the LE1 sink from the Shaper (`SinkEnd`) | engine/generate.rs, engine/session_task.rs, engine/shaping/sink/** | LE1, IE-1 | lane D's IR-1 and IR-2 marks come off; non-streamed chat with tools as in Python  PLANNED (lane A) |
 
 ### Phase-3 lane D task table (MVP APIs: Anthropic messages, Responses)
 
@@ -407,16 +404,37 @@ design note is lane D's. Reference: basalt @ 0db0a4faa. Engine-interface request
 
 | id | task | owned files | depends | tests |
 | --- | --- | --- | --- | --- |
-| H1 | hook: LC1 request helpers `pub(crate)`, `pub mod anthropic; pub mod responses;`, api-layers rows; no logic change | openai/request.rs (visibility), api/lib.rs, tools/api-layers.toml (hook) | - | the whole suite green |
-| LD7 | Anthropic (05x) and Responses (06x) conformance scenarios with Python mock goldens | conformance/scenarios/05*, 06*, conformance/golden/python/05*, 06* | LC4 | recorded with the LC4 harness against the Python mock |
-| LD1 | Anthropic request -> `GenRequest`, and count_tokens | api/anthropic/{mod,request}.rs | H1 | ported Python request tests; translation goldens from `anthropic_to_messages` |
-| LD2 | Anthropic event writer and collector | api/anthropic/{events,collect}.rs | H1 | goldens from `anthropic_events` / `anthropic_collect` on scripted events |
-| LD3 | Responses request half | api/responses/{mod,request}.rs | H1 | ported test_responses.py request tests; goldens from `input_messages` / `request_tools` |
-| LD4 | Responses Assembler and collect | api/responses/assembler.rs | H1 | goldens from the Python `Assembler` on scripted events |
-| LD0 | `routes::turn` `Format` as a per-answer writer (terminator, error frames, idle event, ordered collect) | server/routes/turn.rs and the `Format` impls (owner row moves at its PR) | LC2 | LC1/LC2 goldens unchanged |
-| LD5 | `/v1/messages`, `/v1/messages/count_tokens` (+ `/v1/v1` aliases) | server/routes/messages.rs | LD0, LD1, LD2, LD7 | the 05x goldens |
-| LD6 | `/v1/responses`, `POST /v1/responses/{id}` 404 | server/routes/responses.rs | LD0, LD3, LD4, LD7 | the 06x goldens |
-| LD8 | live request shapes, every string replaced before it is written | api/tests/data/{anthropic,responses}/live/** | LD1, LD3 | each translates as the Python does |
+| H1 | hook: LC1 request helpers `pub(crate)`, `pub mod anthropic; pub mod responses;`, api-layers rows; no logic change | openai/request.rs (visibility), api/lib.rs, tools/api-layers.toml (hook) | - | the whole suite green  DONE (PR #28) |
+| LD7 | Anthropic (05x) and Responses (06x) conformance scenarios with Python mock goldens | conformance/scenarios/05*, 06*, conformance/golden/python/05*, 06* | LC4 | recorded with the LC4 harness against the Python mock  DONE (PR #39) |
+| LD1 | Anthropic request -> `GenRequest`, and count_tokens | api/anthropic/{mod,request}.rs | H1 | ported Python request tests; translation goldens from `anthropic_to_messages`  DONE (PR #28) |
+| LD1b | the LD1 corpus records and compares the grammar; an Anthropic tool without a description carries `""` | tools/ld1_fixtures.py, api/anthropic/request.rs, the LD1 corpus | LD1 | 16 red cases; the corpus changes only grammar fields  DONE (PR #41) |
+| LD2 | Anthropic event writer and collector | api/anthropic/{events,collect}.rs | H1 | goldens from `anthropic_events` / `anthropic_collect` on scripted events  DONE (PR #32) |
+| LD3 | Responses request half | api/responses/{mod,request}.rs | H1 | ported test_responses.py request tests; goldens from `input_messages` / `request_tools`  DONE (PR #33) |
+| LD4 | Responses Assembler and collect | api/responses/assembler.rs | H1 | goldens from the Python `Assembler` on scripted events  DONE (PR #34) |
+| LD0 | `routes::turn` `Format` as a per-answer writer (terminator, error frames, idle event, ordered collect) | server/routes/turn.rs and the `Format` impls (owner row moves at its PR) | LC2 | LC1/LC2 goldens unchanged  DONE (PR #37) |
+| LD5 | `/v1/messages`, `/v1/messages/count_tokens` (+ `/v1/v1` aliases) | server/routes/messages.rs | LD0, LD1, LD2, LD7 | the 05x goldens  IN PROGRESS (18/20; 053/074 behind a pinned IR-1 mark) |
+| LD6 | `/v1/responses`, `POST /v1/responses/{id}` 404 | server/routes/responses.rs | LD0, LD3, LD4, LD7 | the 06x goldens  IN PROGRESS (10 steps behind a pinned IR-2 mark; shared `routes/pyjson.rs`) |
+| LD8 | live request shapes, every string replaced before it is written | api/tests/data/{anthropic,responses}/live/** | LD1, LD3 | each translates as the Python does  DONE (PR #40) |
+| LD-IR6 | Anthropic and Responses set `ReasoningSpec.thinking` as the Python's `thinking_on` (and a server default effort that means off) | api/anthropic/request.rs, api/responses/request.rs, their corpora | IR-6 | the IR-6 pins flip to the real value; corpora regenerate  IN PROGRESS (lane D) |
+
+### MVP cutover task table (PROPOSED, not started)
+
+The MVP cutover milestone (§5, §10) has items no task row covered yet. Proposed 2026-12-09 for the stretch after phase 2
+and the lane D MVP items land; none is started, and none is taken from a lane's current queue. Ids, owned files and
+depends are proposals, settled when each item is briefed.
+
+| id | task | owned files (proposed) | depends | tests |
+| --- | --- | --- | --- | --- |
+| MV1 | vision for the 3 vision models of the live config: image parts in the OpenAI, Anthropic and Responses requests, the engine's image input, the Basalt adapter's vision launch | api/{openai,anthropic,responses}/image*.rs, engine/basalt/vision*.rs, models/vision/** | LC5b, LE1b | the Python's image request goldens; one real-GPU check per vision model via GPU-QUEUE  PROPOSED |
+| MF1 | the Qwen3.8 chat format: encoding (or template), dialect and output parser, parity with the Python | models/qwen38_*.rs, their corpora | LE1 | corpora generated from the Python, byte-equal  PROPOSED |
+| MF2 | the DeepSeek chat format: encoding (or template), dialect and output parser, parity with the Python | models/deepseek_*.rs, their corpora | LE1 | corpora generated from the Python, byte-equal  PROPOSED |
+| CC1 | the conversation cache end to end: LA4 has the wiring (per-replica dirs, the clash check, spill at QUIT); restore, the router's session keys, and the figures | engine/basalt/cache*.rs, router hooks (integrator) | LC5b, LE1b | restore after sleep and after a restart on the Basalt fake; the Python's cache tests ported  PROPOSED |
+| TG1 | the tool compatibility gate (§10.2): `/health` service, `/v1/status`, `/slots`, `/props`, JSON `/metrics`, process identity for `llm-serve`, the Basalt engine argv form for `llm-stats` | tests/tool_gate/**, server identity hook | LC2, LC5b | the tools' parsed fields equal on Python and Flowtilla  PROPOSED |
+| RC1 | the recorder (F5): request bodies and engine stdin/stdout, with retention rules; recordings stay out of git | server/recorder/**, tools/recorder/** | LC5b | a recorded session replays into the fake engines  PROPOSED |
+| PB1 | the pass bar (F5), written before the shadow: the match rule and allowed differences, coverage per API and model, the performance gate, the soak and the error budget | docs/cutover/pass-bar.md | - | reviewed by the user before the shadow  PROPOSED |
+| DL1 | the drift log (F5) over the reference's `api/`, `frontend.py` and `models/`, and the goldens re-pinned before the shadow | docs/cutover/drift.md, tools/drift/** | - | the log names every reference commit since the pin  PROPOSED |
+| RB1 | the runbook and its dry run (§10.4): pre-checks, the rollback command and trigger, teardown, the soak | docs/cutover/runbook.md | TG1, PB1 | a dry run on the fakes, then the user reads it  PROPOSED |
+| CN1 | optional (F6): a canary on one reserved card, Flowtilla serving Qwen4-35B-A3B on another port for an opt-in provider, parking 0 | docs/cutover/canary.md, a GPU-QUEUE row | LC5b, LE1b, TG1 | a soak with no 5xx, RAM above the floor  PROPOSED (optional) |
 
 Tests per adapter: Basalt, wire goldens, a SessionCore property test, `fake_batch.py` end to end, then a byte diff of
 the engine's stdin against the Python's; the generic adapter, real engine payloads recorded once and a scripted fake
@@ -535,29 +553,7 @@ jobs run machine-wide (planned; `docs/checks.md`).
 Who writes code: opencode on the local models by default. When the same item fails twice (two fix rounds that do not
 converge, or the model keeps misreading the brief; a stall counts as a round, §8a), Claude may write that item itself, low-level modules included,
 scoped to the failing item; tests first and proven to fail, the same reviews and the diff read before commit still
-apply. Each such step-in is recorded in the model's ledger and in `docs/qwen-ab.csv`, and counts against that model.
-
-## 8. Qwen A/B (the user's ask)
-
-Both local Qwen models write tasks: `llamacpp/qwen4-35b-a3b` and `llamacpp/qwen3.8-flash-next`.
-
-- Paired benchmark: a fixed set of about 10 phase-1 tasks of different kinds (pure logic, state machine, async,
-  tests-only, config) runs on BOTH models, each in its own worktree, in random order, with the same brief. Reviews are
-  blind: the reviewer sees "A" and "B", not the model. Results are paired deltas per task, not averages. This set is
-  kept out of the ledgers' training records so it measures the models, not their feedback.
-- The other tasks alternate between the models, balanced by kind; they add data but are not the comparison.
-- Recorded per run (`docs/qwen-ab.csv` and the plan doc's table): model, effort, sampling, quantisation, context
-  size, task id and kind, tokens in/out, lines changed, ported tests, wall minutes (from the first request to the
-  report, excluding a model swap on the router), first-try `cargo test` pass, compile-error rounds, review findings
-  (HIGH/MEDIUM/LOW), fix rounds until accepted, regressions found later in its code, stopped mid-task or ran out of
-  output, and the router's load at the time.
-- The :8000 router runs one model per card: both Qwen models at once need two free cards (not while DeepSeek is
-  resident), so "parallel" means queued runs on the shared server: see §8a; a DeepSeek load can end Qwen3.8
-  outright (a 19-26 s cold reload).
-- After about 20 runs per model, an assessment of which model for which kind of task, re-checked as the project goes
-  on. Mistakes go to the per-model mistake ledgers (kept outside the repo).
-- The paired set has not run yet. It runs at equal effort for both models, as a gate into phase 2 (§8a, model
-  choice).
+apply. Each such step-in is recorded in the model's mistake ledger.
 
 ## 8a. Parallel operation
 
@@ -614,17 +610,6 @@ go (§7.10).
 - Guards: no git writes, no /tmp, no /dev/null, pinned dependencies, no `_` arms.
 - Gates to run, under the memory cap.
 - Estimate in minutes; report format.
-
-**Model choice (G7).** Qwen3.8 is the default for ports, fixes, tests and diagnosis. Qwen4-35B-A3B takes integration,
-with the write-first guard. Phase-1 record (`docs/qwen-ab.csv`):
-
-| Model | Tasks | Without a HIGH or MEDIUM | Needed more than one run | HIGH |
-| --- | --- | --- | --- | --- |
-| Qwen3.8-Flash-Next | 41 | 78% | 1 | 2 |
-| Qwen4-35B-A3B | 33 | 73% | 7 | 5 |
-
-The gap is confounded: Qwen4-35B-A3B got the harder tasks (the interface task, all integrations, the scheduler
-failure paths) and ran at high effort. The paired set of §8 runs at equal effort as a gate into phase 2.
 
 ## 9. Conformance and testing
 
@@ -695,11 +680,11 @@ The cutover target is the MVP cutover milestone (§5), not the end of phase 4.
 | Three reference trees, never merged in Python | phase 1 ported the union and tested interactions in Rust; since 2026-12-07 the pin is the live tree, which has them merged (§1a) |
 | design.md §4 drifting from the Python tests | the tests are the spec; corrections recorded (§13) |
 | Behaviour drift while the Python router keeps changing | pinned commits; re-sync the parity table when they move; a drift log for APIs and dialects, goldens re-pinned before the shadow (§10.1) |
-| Local models' churn on a large Rust port | small tasks, tests first, A/B measurement, reviews |
+| Local models' churn on a large Rust port | small tasks, tests first, reviews |
 | Python tests built on threads and timing | port the scenario through the actor under a paused clock |
 | Byte parity with Python (jinja2, float repr) | parity corpora (template, floats, sampling) |
 | Backends without memory reporting, mmap'd weights | per-pid anonymous memory from hw; memory model in capabilities |
-| Shared :8000 capacity (A/B runs, DeepSeek reviews, other sessions) | pace runs, check `/v1/cards` and `free -g` before DeepSeek |
+| Shared :8000 capacity (DeepSeek reviews, other sessions) | pace runs, check `/v1/cards` and `free -g` before DeepSeek |
 
 ## 12. Decisions (the user, 2026-12-07)
 
@@ -738,7 +723,7 @@ correctness; (c) DeepSeek on feasibility. Reports in `logs/reviews/plan-*.md` an
   at Core level; the FakeBackend has a test API (held replies, event log, hooks, faults); one planted bug per
   behaviour plus time-boxed `cargo-mutants`, not one hand-written mutation per test; Rust-only guarantees get their
   own rows; the fuzz is redesigned, not translated; shape and probe tests moved to config and the Basalt adapter;
-  the A/B is a paired, blind benchmark; cutover has a runbook and needs a Python reference branch.
+  cutover has a runbook and needs a Python reference branch.
 - design.md §4 corrected where it contradicted Python tests: a hold waits untouched until no old turn runs, then
   drains its olds together, with its own drain bound, and a released hold cancels the drain; a blocked wake keeps the
   model parked; the RAM guard refuses before ending anything and an unmeasured model ends nothing; a choice whose own
@@ -767,7 +752,7 @@ architecture and guardrails; parallel process) and one consolidated change list.
   "MVP cutover" milestone and §10; F4: §10.2 and the inventory's `/health` row; F5: §10.1 and §10.3; F6 (proposed):
   §10.6.
 - **G. Parallel operation.** §8a (G1-G7), with `tools/owners.toml` for G5; G2 also in §7 and `docs/checks.md`; G3 in
-  §7.7; G7 in §8.
+  §7.7. G7 (model choice) was dropped from the plan on 2026-12-09: the plan covers the router only.
 
 What the reviews found to hold: the crate edges match §3; the engine does no scheduling; the router uses no HTTP
 crates and talks to engines only through `Backend`; the actor single-owner design.
