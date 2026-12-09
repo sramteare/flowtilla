@@ -159,6 +159,17 @@ fn id_only(index: u32, id: &str, arguments: &str) -> ToolCallDelta {
     }
 }
 
+/// A fragment whose `id` is the **empty string** (`"id": ""`), which is to be
+/// read as absent, plus the name it carries.
+fn empty_id(index: u32, name: &str, arguments: &str) -> ToolCallDelta {
+    ToolCallDelta {
+        index,
+        id: Some(String::new()),
+        name: Some(name.to_string()),
+        arguments: arguments.to_string(),
+    }
+}
+
 type LastPairs = BTreeMap<u32, (Option<String>, Option<String>)>;
 
 fn last_pairs() -> LastPairs {
@@ -287,6 +298,89 @@ fn keep_firsts_only_gives_a_late_name_to_the_call_whose_id_opened_it() {
             vec![unnamed(0, "f", "")],
         ],
         "c1 keeps both, c2 keeps its id, the late name f reaches c2"
+    );
+}
+
+#[test]
+fn keep_firsts_only_gives_a_late_name_to_a_call_whose_repeated_id_reopens_it() {
+    // A1: index 0 opens with (c1, no name) and the NEXT fragment repeats the
+    // same id while finally bringing the name. The fragment is not a new call
+    // (same id), yet the stored name is still `None`, so the name must reach
+    // the consumer and be stored; only the repeated id is cleared. Clearing
+    // both leaves the call unnamed for the rest of the stream.
+    let mut last = last_pairs();
+    let mut chunks = vec![
+        vec![id_only(0, "c1", "{\"")],
+        vec![call(0, "c1", "f", "}")],
+        vec![call(0, "c1", "f", "")],
+    ];
+    for c in &mut chunks {
+        keep_firsts_only(&mut last, c);
+    }
+    assert_eq!(
+        chunks,
+        vec![
+            vec![id_only(0, "c1", "{\"")],
+            vec![unnamed(0, "f", "}")],
+            vec![stripped(0, "")],
+        ],
+        "the repeated id is cleared while the name the index was still missing is passed once"
+    );
+    assert_eq!(
+        last.get(&0),
+        Some(&(Some("c1".to_string()), Some("f".to_string()))),
+        "the pair stored for index 0 now carries both the id and the late name"
+    );
+}
+
+#[test]
+fn keep_firsts_only_treats_an_empty_id_as_absent_on_a_seen_index() {
+    // A2: index 0 carries ("c1","f") and the next fragment repeats the name
+    // with `"id": ""`. An empty id is absent, so the fragment repeats the
+    // current call (it neither opens a new call nor counts as a different id)
+    // and loses both fields.
+    let mut last = last_pairs();
+    let mut chunks = vec![vec![call(0, "c1", "f", "{\"")], vec![empty_id(0, "f", "}")]];
+    for c in &mut chunks {
+        keep_firsts_only(&mut last, c);
+    }
+    assert_eq!(
+        chunks,
+        vec![vec![call(0, "c1", "f", "{\"")], vec![stripped(0, "}")]],
+        "an empty id opens no new call: the repeat is cleared"
+    );
+    assert_eq!(
+        last.get(&0),
+        Some(&(Some("c1".to_string()), Some("f".to_string()))),
+        "the empty id never becomes the stored id"
+    );
+}
+
+#[test]
+fn keep_firsts_only_opens_a_new_call_by_name_for_a_first_empty_id() {
+    // A2: `"id": ""` on the very first fragment at index 0 is an id-absent
+    // fragment, so the name opens the call and the empty id is not passed on.
+    let mut last = last_pairs();
+    let mut chunks = vec![vec![empty_id(0, "g", "{}")], vec![stripped(0, "")]];
+    for c in &mut chunks {
+        keep_firsts_only(&mut last, c);
+    }
+    assert_eq!(
+        chunks,
+        vec![vec![unnamed(0, "g", "{}")], vec![stripped(0, "")]],
+        "the first fragment opens the call by name and drops the empty id"
+    );
+    assert_eq!(
+        last.get(&0),
+        Some(&(None, Some("g".to_string()))),
+        "the stored id stays absent, so a later real id still opens a new call"
+    );
+    let mut later = vec![call(0, "c1", "g", "[]")];
+    keep_firsts_only(&mut last, &mut later);
+    assert_eq!(
+        later,
+        vec![call(0, "c1", "g", "[]")],
+        "a real id after the empty one is a different id and opens its call"
     );
 }
 

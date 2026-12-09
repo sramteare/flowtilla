@@ -437,9 +437,14 @@ pub fn parse_chunk(data: &str) -> Result<Chunk, EngineError> {
 /// from the name last sent there; such a fragment keeps its `id` and `name`
 /// and becomes the stored pair as the fragment carries it - only a new call
 /// opened by a name with no id inherits the stored id (the same call's late
-/// name, or an id-less call). Every other fragment - `id` absent or equal to the stored one,
+/// name, or an id-less call). An `id` that is the empty string (`"id": ""`) is
+/// read as absent: it neither opens a call nor counts as a different id, and
+/// it is never stored nor passed on. Every other fragment - `id` absent or equal to the stored one,
 /// `name` absent or equal - repeats the current call (or carries only
-/// argument text) and loses both. The test is per fragment, not per field:
+/// argument text) and loses both - except one that repeats the stored id while
+/// the stored name is still absent and the fragment brings a name: that name is
+/// the current call's own name arriving late, so it is passed and stored and
+/// only the repeated `id` is cleared. The test is per fragment, not per field:
 /// an upstream that omits `index` puts every call at index 0 (`as_u32`'s
 /// default), so two different calls of the same function share index 0 and
 /// name - only the id change marks the second a new call, and it keeps its
@@ -447,6 +452,9 @@ pub fn parse_chunk(data: &str) -> Result<Chunk, EngineError> {
 /// [`parse_chunk`] stays stateless.
 pub fn keep_firsts_only(last: &mut BTreeMap<u32, (Option<String>, Option<String>)>, calls: &mut [ToolCallDelta]) {
     for call in calls {
+        if call.id.as_deref() == Some("") {
+            call.id = None;
+        }
         let (last_id, last_name) = last.get(&call.index).cloned().unwrap_or_default();
         let new_call = !last.contains_key(&call.index)
             || (call.id.is_some() && call.id != last_id)
@@ -454,6 +462,9 @@ pub fn keep_firsts_only(last: &mut BTreeMap<u32, (Option<String>, Option<String>
         if new_call {
             let stored_id = if call.id.is_some() { call.id.clone() } else { last_id };
             last.insert(call.index, (stored_id, call.name.clone()));
+        } else if last_name.is_none() && call.name.is_some() {
+            last.insert(call.index, (last_id, call.name.clone()));
+            call.id = None;
         } else {
             call.id = None;
             call.name = None;
