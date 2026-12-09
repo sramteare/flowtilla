@@ -5,6 +5,7 @@ pub mod argv;
 pub mod backend;
 pub mod probe;
 pub mod sampling;
+pub mod served;
 pub mod session;
 pub mod suspend;
 pub mod wire;

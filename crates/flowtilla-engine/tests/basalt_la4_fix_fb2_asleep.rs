@@ -97,7 +97,7 @@ fn park_yes() -> ParkCheck {
 }
 
 fn sinks() -> SinkMaker {
-    Arc::new(|| Box::new(ByteSink::new()))
+    Arc::new(|_| Box::new(ByteSink::new()))
 }
 
 struct KillGuard {
