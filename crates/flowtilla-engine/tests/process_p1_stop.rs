@@ -380,19 +380,23 @@ fn a_worker_outside_the_group_is_ended_and_an_empty_group_is_not_an_error() {
 /// the mismatch is recorded there instead.
 #[test]
 fn a_leader_reaped_before_the_ladder_still_loses_its_worker() {
+    use std::io::Write as _;
+
     let dir = scratch_dir("stop_reaped_leader");
     let pid_file = dir.join("worker.pid");
     let ready = dir.join("worker.ready");
-    let req = SpawnRequest::new(
+    let mut req = SpawnRequest::new(
         vec![
             script("fork_crash.sh").to_string_lossy().into_owned(),
             pid_file.to_string_lossy().into_owned(),
             ready.to_string_lossy().into_owned(),
-            "3".to_string(),
         ],
         dir.join("logs"),
         "replica-0",
     );
+    // The leader holds on `read _hold`: its release is the test's handshake,
+    // not a timer a busier box could outrun.
+    req.stdin = Stdin::Piped;
     let mut child = spawn(&req).expect("the forking child spawns");
     let pid = child.pid();
 
@@ -412,9 +416,14 @@ fn a_leader_reaped_before_the_ladder_still_loses_its_worker() {
     // worker has reparented so the tree cannot be read again.
     assert!(
         child.reap().expect("the poll is bounded").is_none(),
-        "the leader is still holding, so the tree was read while it was the \
-         worker's parent"
+        "the leader is still holding on its stdin read, so the tree was read \
+         while it was the worker's parent"
     );
+    // Release the leader: the tree above was read while it still held. A
+    // short write to a fresh pipe does not block.
+    let stdin = child.stdin_mut().expect("the child's stdin is piped");
+    stdin.write_all(b"go\n").expect("three bytes do not fill a fresh pipe");
+    stdin.flush().expect("the flush flushes");
     assert!(
         child
             .wait_bounded(Duration::from_secs(20))

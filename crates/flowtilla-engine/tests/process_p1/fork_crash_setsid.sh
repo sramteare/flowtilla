@@ -22,12 +22,13 @@
 # succeeds in the child itself - the pid the worker writes is the sleeper's own,
 # its own group leader, which the test checks in `/proc/<pid>/stat`.
 #
-# $1: the worker's pid file, $2: the ready marker, $3: the seconds the leader
-# holds. The pid reaches the file through a temp file and `mv`: rename is
-# atomic, so the file appears whole or not at all, never half-written, and it
-# lands before the marker. The hold is long enough for the test to read the pid
-# tree while the leader is still the worker's parent; `exec` keeps the hold from
-# adding a child of its own to that tree, so the snapshot holds the leader and
-# the worker and nothing else.
+# $1: the worker's pid file, $2: the ready marker. The pid reaches the file
+# through a temp file and `mv`: rename is atomic, so the file appears whole or
+# not at all, never half-written, and it lands before the marker. The leader
+# holds on `read _hold` - one line from its piped stdin - and then exits 0:
+# the test releases it once its snapshot is taken, so no timer races CPU
+# load. `read` is a builtin, so the hold adds no child of its own to that
+# tree: the snapshot holds the leader and the worker and nothing else.
 setsid sh -c 'echo $$ >"$1.tmp" && mv "$1.tmp" "$1"; echo ready >"$2"; exec sleep 3600' _ "$1" "$2" &
-exec sleep "$3"
+read _hold
+exit 0

@@ -451,19 +451,24 @@ fn a_dropped_handle_ends_the_child_it_owns() {
 /// router believed the replica was gone.
 #[test]
 fn a_dropped_handle_ends_the_workers_of_a_reaped_leader() {
+    use flowtilla_engine::process::spawn::Stdin;
+    use std::io::Write as _;
+
     let dir = scratch_dir("spawn_dropped_worker");
     let pid_file = dir.join("worker.pid");
     let ready = dir.join("worker.ready");
-    let req = SpawnRequest::new(
+    let mut req = SpawnRequest::new(
         vec![
             script("fork_crash_setsid.sh").to_string_lossy().into_owned(),
             pid_file.to_string_lossy().into_owned(),
             ready.to_string_lossy().into_owned(),
-            "10".to_string(),
         ],
         dir.join("logs"),
         "replica-0",
     );
+    // The leader holds on `read _hold`: its release is the test's handshake,
+    // not a timer a busier box could outrun.
+    req.stdin = Stdin::Piped;
     let mut child = spawn(&req).expect("the forking child spawns");
     let pid = child.pid();
 
@@ -498,14 +503,19 @@ fn a_dropped_handle_ends_the_workers_of_a_reaped_leader() {
         "the worker is its own process group leader"
     );
 
-    // The leader holds its 10 s: the exit below is the script's own `sleep`
-    // ending, not a signal from the test, and the window is wide enough that
-    // CPU load cannot make the leader exit before the snapshot above was read
-    // (the wait below allows 20 s).
+    // The leader holds on its `read _hold` until this test releases it
+    // below: the exit the wait sees is the script's own end, not a signal
+    // from the test, and the snapshot above was read while it still held -
+    // no timer races CPU load (the wait below allows 20 s).
     assert!(
         child.reap().expect("the poll is bounded").is_none(),
-        "the leader is still holding"
+        "the leader is still holding on its stdin read"
     );
+    // Release the leader: the snapshot above is taken. A short write to a
+    // fresh pipe does not block.
+    let stdin = child.stdin_mut().expect("the child's stdin is piped");
+    stdin.write_all(b"go\n").expect("three bytes do not fill a fresh pipe");
+    stdin.flush().expect("the flush flushes");
     assert!(
         child
             .wait_bounded(Duration::from_secs(20))
