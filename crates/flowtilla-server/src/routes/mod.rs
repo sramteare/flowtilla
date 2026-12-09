@@ -166,9 +166,11 @@ pub(crate) struct Shared {
 }
 
 /// The app: every route task 6b-1 owns (`docs/plan.md` §6). A GET on a POST
-/// route answers axum's 405 until task 6b-2's chat routes add the Python's
-/// `POST_ONLY_PATHS` body; unknown paths answer 404 `{"error": {"message":
-/// "not found"}}` like the Python's default.
+/// route is answered by [`fallback`], which gives the Python's `POST_ONLY_PATHS`
+/// 405 with `Allow: POST` - both the unmounted paths (through `.fallback`) and
+/// the mounted `.route(p, post(h))` ones (through `.method_not_allowed_fallback`);
+/// unknown paths answer 404 `{"error": {"message": "not found"}}` like the
+/// Python's default.
 pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
     let startup = handle.startup();
     let shared = Shared {
@@ -200,6 +202,7 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
         .route("/detokenize", post(util::detokenize))
         .route("/apply-template", post(util::apply_template))
         .fallback(fallback)
+        .method_not_allowed_fallback(fallback)
         .layer(axum::middleware::from_fn_with_state(shared.clone(), gates::edge))
         .with_state(shared)
 }
