@@ -422,6 +422,7 @@ dependencies = [
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
+ "rustix",
  "serde_json",
  "tokio",
  "tower",

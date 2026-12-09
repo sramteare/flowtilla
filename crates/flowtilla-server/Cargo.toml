@@ -22,6 +22,15 @@ flowtilla-api = { path = "../flowtilla-api" }
 axum = "0.8"
 tokio = { version = "1", features = ["rt", "net", "time", "sync"] }
 serde_json = "1"
+# Task LC5 (plan §12 item 5): `startup.rs`'s `KillTree` ends a process with
+# SIGKILL through `flowtilla_engine::process::signal`'s safe rustix wrappers
+# and names `rustix::process::Signal` itself. EXACTLY the version and features
+# of flowtilla-engine's entry, so the lock keeps one rustix (cargo-deny's bans
+# and `cargo tree -i rustix` stay clean).
+rustix = { version = "1.1", default-features = false, features = [
+  "std",
+  "process",
+] }
 tower = { version = "0.5", features = ["util"] }
 # The SSE body is a `Stream` of `Bytes` (axum's `Body::from_stream`); the
 # receiver half of the driver's channel is adapted by hand, which is all this
