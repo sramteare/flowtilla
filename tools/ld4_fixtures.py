@@ -410,10 +410,21 @@ CASES = [
     case("parsing_call_without_tool_call_then_failed",
          "the same call and then the engine died: Python only marks the item incomplete and sends "
          "response.failed (serve/api/responses.py:634-642), the proxy closes the call completed first",
-         TEXT, [["tool_start", "", {"id": "call_e", "name": "get_weather"}],
-                ["tool_args", '{"city": "Paris"}', {"id": "call_e"}]],
-         dict(STOP), names=WEATHER, failed=DIED,
-         differs="IR-5 the proxy takes parsing arguments as whole; Python waits for the tool_call event"),
+          TEXT, [["tool_start", "", {"id": "call_e", "name": "get_weather"}],
+                 ["tool_args", '{"city": "Paris"}', {"id": "call_e"}]],
+          dict(STOP), names=WEATHER, failed=DIED,
+          differs="IR-5 the proxy takes parsing arguments as whole; Python waits for the tool_call event"),
+    # A custom call whose streamed text Python never reads: only function_call items
+    # take tool_args (serve/api/responses.py:556-568) and a custom call's input is
+    # set only at its tool_call event (:579-583), so with no such event the item
+    # closes with an empty input - where the proxy carries the streamed text.
+    case("custom_call_streamed_then_text_without_tool_call",
+         "a custom call streamed and then answer text, with no tool_call event: Python closes the item "
+         "with an empty input, the proxy carries the streamed text into it",
+         TEXT, [["tool_start", "", {"id": "call_x", "name": "ap"}],
+                ["tool_args", '{"input": "the patch"}', {"id": "call_x"}],
+                ["content", "ok", None]],
+         dict(STOP), names=PATCH_SHORT, differs=CUSTOM_IR5),
 ]
 
 

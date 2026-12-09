@@ -157,6 +157,10 @@ const IR5_DIFFERS: &[(&str, &str)] = &[
         "parsing_call_without_tool_call_then_failed",
         "IR-5 the proxy takes parsing arguments as whole; Python waits for the tool_call event",
     ),
+    (
+        "custom_call_streamed_then_text_without_tool_call",
+        "IR-5 custom calls: free-text input, no proxy",
+    ),
 ];
 
 /// The goldens marked `rust_differs` are exactly the IR-5 deviations, each with
@@ -928,7 +932,7 @@ fn a_last_call_under_length_closes_by_the_proxy() {
 }
 
 /// IR-5's proxy for a function call, and the engine's own word: whole when its
-/// joined argument text is a JSON value OR when the end says the reply ended on
+/// joined argument text is a JSON object OR when the end says the reply ended on
 /// a whole tool call. The engine reports `ToolCalls` only after its dialect's
 /// parser closed the last call (`crates/flowtilla-engine/src/generate.rs`'s doc
 /// for the variant), which is Python's `tool_call` event having closed the item
@@ -941,9 +945,21 @@ fn a_function_call_closes_by_its_arguments() {
         "arguments that parse are whole"
     );
     assert_eq!(
-        closes_as("{\"a\":", FinishReason::ToolCalls, CallKind::Function),
+        closes_as("{\"a\": 1}", FinishReason::Stop, CallKind::Function),
         "completed",
-        "the engine closed the call: ToolCalls means whole whatever the text parses to"
+        "arguments that parse are whole without the engine's word"
+    );
+    assert_eq!(
+        closes_as("{\"a\": 1}", FinishReason::Length, CallKind::Function),
+        "completed",
+        "the cap does not turn a whole object into a cut call"
+    );
+    assert_eq!(
+        closes_as("{\"b\":", FinishReason::ToolCalls, CallKind::Function),
+        "incomplete",
+        "the engine's word does not prove the call closed: the OpenAI-compatible child engine maps an \
+         upstream finish_reason straight to ToolCalls \
+         (crates/flowtilla-engine/src/openai_child/stream.rs:267), so a cut object stays cut"
     );
     assert_eq!(
         closes_as("{\"a\": 1", FinishReason::Stop, CallKind::Function),
@@ -958,8 +974,62 @@ fn a_function_call_closes_by_its_arguments() {
     assert_eq!(
         closes_as("", FinishReason::Stop, CallKind::Function),
         "incomplete",
-        "no arguments at all is not a JSON value"
+        "an empty text is a call that gathered nothing, cut outside ToolCalls"
     );
+}
+
+/// Function-call arguments are always a JSON object, so a cut prefix that
+/// happens to parse as a JSON value of some other kind is not a whole call: `1`,
+/// `"x"`, `[1]` and `true` all parse and none of them is an object - and neither
+/// is an empty or whitespace-only text, which is a call `tool_start` announced
+/// that gathered nothing and never got its `tool_call` event. Python closes that
+/// incomplete (`serve/api/responses.py:602-604`); only `ToolCalls` closes it
+/// completed, because a zero-argument call that really closed arrives with it.
+///
+/// The dependency of the empty-text-under-`Stop` half of this test: on phase1 only
+/// the OpenAI-compatible child engine produces `FinishReason::ToolCalls`
+/// (`crates/flowtilla-engine/src/openai_child/stream.rs:267`, which maps an
+/// upstream `finish_reason` straight through), and the Basalt side never does yet,
+/// although `crates/flowtilla-engine/src/generate.rs:398-400`'s doc on the variant
+/// says the session reports it after its dialect's parser closed the last call. So
+/// under Basalt a real zero-argument call ends incomplete until lane A's Basalt
+/// shaping reports `ToolCalls` - filed by the integrator as an LA7 followup. No
+/// engine code changes for it here.
+#[test]
+fn a_json_value_that_is_not_an_object_is_not_whole() {
+    for text in ["1", "\"x\"", "[1]", "true", "null"] {
+        for (reason, why) in [
+            (FinishReason::Stop, "a JSON value that is not an object is a cut call"),
+            (FinishReason::Length, "the cap does not make a cut call whole"),
+            (
+                FinishReason::ToolCalls,
+                "the engine's word does not prove the call closed",
+            ),
+        ] {
+            assert_eq!(
+                closes_as(text, reason, CallKind::Function),
+                "incomplete",
+                "{text} under {reason:?}: {why}"
+            );
+        }
+    }
+    for text in ["", "  "] {
+        assert_eq!(
+            closes_as(text, FinishReason::Stop, CallKind::Function),
+            "incomplete",
+            "{text:?}: a call that gathered nothing, which Python closes incomplete"
+        );
+        assert_eq!(
+            closes_as(text, FinishReason::Length, CallKind::Function),
+            "incomplete",
+            "{text:?}: under the cap too"
+        );
+        assert_eq!(
+            closes_as(text, FinishReason::ToolCalls, CallKind::Function),
+            "completed",
+            "{text:?}: the engine's word closes a zero-argument call"
+        );
+    }
 }
 
 /// A custom tool's input is free text, so IR-5's proxy says nothing about it:
@@ -1039,6 +1109,39 @@ fn marked_rust_side(name: &str, kinds: &[&str], status: &str) {
         body["output"][0]["status"].as_str(),
         Some(status),
         "{name}: the collected body"
+    );
+}
+
+/// A custom call streamed and then answer text, with no `tool_call` event: the
+/// proxy carries the streamed text into the item's input and sends the input
+/// delta with it, where Python closes the item with an empty input.
+fn streamed_custom_call_carries_its_text() {
+    let (events, snapshot) = run(&case("custom_call_streamed_then_text_without_tool_call"));
+    let got: Vec<&str> = events.iter().map(|(kind, _)| kind.as_str()).collect();
+    assert_eq!(
+        got,
+        open_with(&[
+            "response.custom_tool_call_input.delta",
+            "response.custom_tool_call_input.done",
+            "response.output_item.done",
+            "response.output_item.added",
+            "response.content_part.added",
+            "response.output_text.delta",
+            "response.output_text.done",
+            "response.content_part.done",
+            "response.output_item.done",
+            "response.completed",
+        ]),
+        "the Rust events"
+    );
+    let body: Value = serde_json::from_str(&snapshot).expect("JSON");
+    let item = &body["output"][0];
+    assert_eq!(item["type"].as_str(), Some("custom_tool_call"));
+    assert_eq!(item["status"].as_str(), Some("completed"), "the text closed the call");
+    assert_eq!(
+        item["input"].as_str(),
+        Some("the patch"),
+        "IR-5: the proxy carries the streamed text where Python closes it empty"
     );
 }
 
@@ -1156,6 +1259,13 @@ fn the_marked_ir5_cases_hold_their_rust_side() {
     for (name, kinds) in parsing {
         marked_rust_side(name, &kinds, "completed");
     }
+
+    // A custom call streamed and then answer text, with no `tool_call` event:
+    // Python gives a custom call's input only at that event
+    // (`serve/api/responses.py:579-583`) and never reads streamed `tool_args`
+    // into it (`:556-568` takes them for function calls only), so its item
+    // closes with an empty input where the proxy carries the streamed text.
+    streamed_custom_call_carries_its_text();
 }
 
 /// A custom tool whose arguments carry no `input` string sends the arguments

@@ -22,16 +22,26 @@
 //! instead, the proxy the Anthropic side (LD2) uses:
 //!
 //!   * a **function** call is whole when its joined argument text parses as a
-//!     JSON value - the arguments are a JSON object, so a cut object cannot
-//!     parse (`whole_call_then_length`, `whole_call_then_cancel`,
-//!     `whole_call_then_failed`) - **or** when the end is
-//!     `FinishReason::ToolCalls`, which the engine reports only after its
-//!     dialect's parser closed the last call (`generate.rs`'s doc for the
-//!     variant), Python's `tool_call` event having closed it completed. The
-//!     model can finish the JSON and hit the cap before the call's closing tag,
-//!     so neither half alone is enough: `two_calls_then_length` is the run the
-//!     text half gets wrong and `two_calls_cut_mid_object_then_length` the one
-//!     both read as cut;
+//!     JSON object - the arguments are always one, so a cut object cannot parse,
+//!     and neither can a cut prefix that happens to parse as some other JSON
+//!     value (`1`, `"x"`, `[1]`, `true` all parse and none is an object)
+//!     (`whole_call_then_length`, `whole_call_then_cancel`,
+//!     `whole_call_then_failed`) - or when its text is empty or whitespace-only
+//!     **and** the end is `FinishReason::ToolCalls`, the zero-argument call that
+//!     closed. Anything else stays cut under `ToolCalls` too, because that word
+//!     does not prove the engine closed the call: `generate.rs`'s doc for the
+//!     variant says the session reports it after its dialect's parser closed the
+//!     last call, but the OpenAI-compatible child engine maps an upstream
+//!     `finish_reason` straight through
+//!     (`crates/flowtilla-engine/src/openai_child/stream.rs:267`), so a cut call
+//!     can still end under it. An empty text is a call `tool_start` announced
+//!     that gathered nothing and never got its `tool_call` event, which Python
+//!     closes incomplete (`serve/api/responses.py:602-604`); `ToolCalls` is the
+//!     only word that closes it completed. A whole object is not proof either -
+//!     the model can finish the JSON and hit the cap before the call's closing
+//!     tag - so `two_calls_then_length` is the run where the arguments are whole
+//!     and Python still closed the item incomplete, and
+//!     `two_calls_cut_mid_object_then_length` the one both read as cut;
 //!   * a **custom** call carries free-text input, so the proxy says nothing
 //!     about it and the strict rule stands: whole when a later call, text or
 //!     reasoning item opens after it, or when the end is
@@ -289,14 +299,24 @@ impl OpenItem {
     }
 }
 
-/// Whether a call's joined argument text is a JSON value: the arguments are a
-/// JSON object, so a cut object cannot parse and a whole one can.
+/// Whether a call's joined argument text is a whole JSON object: the arguments
+/// are always one, so a cut object cannot parse and a whole one can - and neither
+/// can a JSON value of some other kind, which a cut prefix can leave behind (`1`,
+/// `"x"`, `[1]`, `true` all parse and none is an object), nor an empty text. An
+/// empty text is whole only under `FinishReason::ToolCalls`: a call `tool_start`
+/// announced that gathered nothing and never got its `tool_call` event is what
+/// Python closes incomplete (`serve/api/responses.py:602-604`), and a
+/// zero-argument call that really closed arrives with `ToolCalls`.
 ///
-/// Half of IR-5's proxy for a function call, the other half being the engine's
-/// own `FinishReason::ToolCalls`; see `whole_open_call`. The text test is the one
-/// the Anthropic side (LD2) uses.
+/// Half of IR-5's proxy for a function call; `whole_open_call` holds the other
+/// half and the rule joining them. `ToolCalls` alone is not the engine having
+/// closed the call - the OpenAI-compatible child engine maps an upstream
+/// `finish_reason` straight through
+/// (`crates/flowtilla-engine/src/openai_child/stream.rs:267`) - so a cut call
+/// stays cut under it. The Anthropic side (LD2) applies the same rule, so both
+/// routes agree.
 fn arguments_parse(arguments: &str) -> bool {
-    serde_json::from_str::<Value>(arguments).is_ok()
+    serde_json::from_str::<Value>(arguments).is_ok_and(|value| value.is_object())
 }
 
 /// The Assembler of one response: its output items, its events and the response
@@ -390,9 +410,11 @@ impl Assembler {
 
     /// The end of the reply: the open items close, then `response.completed` -
     /// or `response.incomplete` when the token cap ran out. A
-    /// [`FinishReason::Cancel`] ends with no final event: the route sends
-    /// nothing more, and Python's route never calls `finish` on a cancel
-    /// (`serve/handler.py:1167`).
+    /// [`FinishReason::Cancel`] takes the completed path too: the open items
+    /// close and `response.completed` goes out, which is what the Python
+    /// Assembler does when it is handed a cancel (`serve/api/responses.py:601,
+    /// 628-631`). A running route never hands it one - the skip is
+    /// `serve/handler.py:1167` - so the arm exists to keep the mapping total.
     ///
     /// Python: `serve/api/responses.py:599-632` `finish`.
     #[must_use]
@@ -683,13 +705,24 @@ impl Assembler {
     }
 
     /// Whether the open call closed whole, by IR-5's proxy (the module doc): a
-    /// function call whose arguments parse **or** where `ended_on_tool_calls`
-    /// says the reply ended on a whole tool call, a custom call only the latter.
+    /// function call by its arguments - whole when they parse as a JSON object at
+    /// any finish, and when the text is empty or whitespace-only only where
+    /// `ended_on_tool_calls` says the reply ended on a whole tool call - and a
+    /// custom call only the latter, its input being free text the proxy cannot
+    /// read.
     fn whole_open_call(&self, ended_on_tool_calls: bool) -> bool {
         match &self.open {
             Some(open) => match &open.body {
                 Body::Call { kind, arguments, .. } => match kind {
-                    CallKind::Function => arguments_parse(arguments) || ended_on_tool_calls,
+                    // `ToolCalls` alone is not the engine having closed the call:
+                    // the OpenAI-compatible child engine maps an upstream
+                    // `finish_reason` straight through
+                    // (`crates/flowtilla-engine/src/openai_child/stream.rs:267`),
+                    // so a cut call can still end under it. Only the empty text -
+                    // the call that gathered nothing - takes the engine's word.
+                    CallKind::Function => {
+                        arguments_parse(arguments) || (arguments.trim().is_empty() && ended_on_tool_calls)
+                    }
                     CallKind::Custom => ended_on_tool_calls,
                 },
                 Body::Reasoning { .. } | Body::Message { .. } => false,
