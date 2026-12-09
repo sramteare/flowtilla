@@ -921,6 +921,11 @@ owner = "LD6"
 why = "Responses route tests"
 
 [[own]]
+glob = "crates/flowtilla-server/src/routes/pyjson.rs"
+owner = "LD6"
+why = "Python json.loads error messages, shared by the routes"
+
+[[own]]
 glob = "crates/flowtilla-api/tests/data/anthropic/live/**"
 owner = "LD8"
 why = "sanitized live Anthropic request shapes"
