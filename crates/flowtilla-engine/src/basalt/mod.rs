@@ -1,0 +1,8 @@
+//! The Basalt adapter (`docs/plan.md` §6, phase 2): the wire codec, the sampling keys, and the
+//! engine binary's flag probes and argv.
+
+pub mod argv;
+pub mod probe;
+pub mod sampling;
+pub mod session;
+pub mod wire;

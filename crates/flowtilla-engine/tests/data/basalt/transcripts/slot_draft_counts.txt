@@ -1,0 +1,23 @@
+# generated_by: BASALT/.venv/bin/python -I crates/flowtilla-engine/tests/data/basalt/gen_wire_transcripts.py --basalt BASALT
+# basalt_commit: 0db0a4faae74abd09a8315aa6b7727118fe24b50
+# fake_flags: --max-running 2 --continuous --draft-counts
+# drives: one generate_batched(list(b'hello'), 8, {}, cancel) on a continuous engine
+# source: serve/engine/process.py:1417-1430 (generate_batched), 1672-1674 (the BGEN head), 1754-1792 (BSTOP), 686-700 (unload)
+# note: a continuous engine runs even a lone request in a slot: process.py:1510-1512 (`and not self.info.get("continuous")`) skips the solo path, so the wire shows the slot lines BGEN/BADM/BT/BDONE; requests are still driven one at a time, so the wire stays deterministic; the slot run's BDONE carries the draft counts (--draft-counts)
+< INFO engine=0.0.1 text_prompt=1 batch_slots=2 continuous=1
+< READY 4096 stop
+> STATS
+> PROMPTI 104,101,108,108,111
+< PROMPT 1 5
+> PMATCH 1
+< PMATCH 1 0:0 0:0
+> BGEN 0 8 #1
+< T 107
+< DONE 1 5 5.0 20.0 length 0 0 0
+< BADM 0 1
+< BT 0 44 32 100
+< BT 0 111 110 101
+< BT 0 46
+< BDONE 0 8 length 1.0 7 14
+> PFREE 1
+> QUIT

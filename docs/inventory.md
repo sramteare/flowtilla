@@ -10,11 +10,18 @@ Trees surveyed (local Basalt checkouts):
 
 Rows marked **[card-choice]** or **[ram-room]** exist only in that tree, at its own line numbers.
 
-Scope is exactly one of:
+Since the plan review of 2026-12-07 the plan's reference pin is **basalt-live-main** at `0db0a4faa` (plan §1a): the live
+tree on :8000, which has card choice and shapes and the RAM room and guard on top of `ccf8e80fb`. This survey was not
+redone against it. Drift known so far: `--max-running` defaults to 1 there (43d6991cc), and `/health` answers a
+`service` field (row below). Re-check the rows a task uses against the pin.
+
+Scope is exactly one of (the two `beyond` tags only in §11):
 
 - **core**: needed for any engine (routing, API, config, scheduling).
 - **basalt**: only meaningful for the Basalt engine (its stdin protocol, pack format, CUDA checkpoint sleep, expert caches, DSpark, engine flags).
 - **ui/ops**: web UI, monitor, logs, telemetry, console lines.
+- **beyond** / **beyond/engine**: not in the Python; plan §5 phase 6 (beyond parity). `beyond/engine` needs an engine
+  change that lands in the engine's own repository first (plan §1).
 
 ---
 
@@ -35,7 +42,7 @@ Scope is exactly one of:
 | `GET /api/logs?after=&limit=` | handler.py:542, 1014 | log ring lines after an id (first call 300 lines, max 500) | ui/ops |
 | `GET /api/logs/stream` | handler.py:545 | SSE log tail (`stream_logs`) | ui/ops |
 | `GET /api/state/stream` | handler.py:548 | SSE UI state frames (`util/ui_state.py`, at most 8 clients) | ui/ops |
-| `GET /health`, `/api/health` | handler.py:558 | `status`, `max_context`, `model`, `images`, `api_key`, `loaded`, `loading`, `percent`, `swap`; 503 + Retry-After while registering | core |
+| `GET /health`, `/api/health` | handler.py:558 | `status`, `max_context`, `model`, `images`, `api_key`, `loaded`, `loading`, `percent`, `swap`; 503 + Retry-After while registering. Also `service: "basalt"` (handler.py:561, 567 in basalt-live-main; missed by this survey): `llm-stats` picks its parser from it (plan §10, tool gate) | core |
 | `GET /status` | handler.py:568 | the shown model's live status dict (busy, elapsed, tok/s); needs the key | core |
 | `GET /v1/status` | handler.py:599 | `Service.v1_status()` (service.py:1247) + `models`, `swap`, `startup` | core |
 | `GET /v1/models`, `/models` | handler.py:585 | every configured model; both `data` (OpenAI) and `models` (newer Codex) keys | core |
@@ -430,6 +437,22 @@ All rows are basalt scope. The Flowtilla equivalent is chat templates and parser
 | media limits | engine/image_source.py:30, api/documents.py:30 | image 32 MiB, video 1 GiB, 60 s read; document 64 MiB, 600 pages, Office zip-bomb limits | core |
 | exposure warnings | server.py:612-639 | bind beyond loopback without a key, `cors *` without a key, Host check off | ui/ops |
 | log hygiene | handler.py:136 | untrusted ids stripped and length-capped before printing | core |
+
+## 11. Beyond parity (plan §5 phase 6)
+
+Not in the Python; carried so the phase has a list. The router steps are the old router plan's steps 6-8, summarized
+in plan §5 phase 6 and in the table below.
+
+| item | where | what it does | scope |
+| --- | --- | --- | --- |
+| cold-start split | router plan step 6 | a cold start split across free cards | beyond |
+| grow/shrink without reload | router plan step 7 | add or drop cards of a loaded model in place; the KV of the conversations on a card moves or is dropped in a stated order (the cache rule) | beyond |
+| non-LLM GPU job kind | router plan step 8 | GPU work that is not an LLM, placed by the same card choice | beyond |
+| streaming handoff without re-encoding | engine change (Basalt PR) | hand a stream between engines without re-encoding the prompt | beyond/engine |
+| zero-copy prompt and result transfer | engine change + low-level module | shared-memory or zero-copy transfer on the wire | beyond/engine |
+| versioned wire handshake | engine change (Basalt PR) | engine and router agree on a wire version before use | beyond/engine |
+| conversation-cache export/import | engine change (Basalt PR) | move a model's conversations with it | beyond/engine |
+| engine-reported fit and slot state | engine change (Basalt PR) | the engine says what fits and its slot state instead of the router estimating | beyond/engine |
 
 ## Router-related tests (`def test_` counts)
 

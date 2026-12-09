@@ -1,0 +1,60 @@
+[package]
+name = "flowtilla-router"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+flowtilla-config = { path = "../flowtilla-config" }
+flowtilla-hw = { path = "../flowtilla-hw" }
+flowtilla-engine = { path = "../flowtilla-engine" }
+
+# Task 10a: `ram_store.rs` reads and writes `ram-needs.json` (rule R4.4) with
+# these; the file format is JSON, and the key's flags are the Python's
+# `sha256` digest of the launch words (rule R4.4).
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+
+# Task 12a: the actor is one tokio task owning the `Core`: it selects over the
+# two channels, sleeps until the core's next deadline and runs every effect in
+# its own task (`docs/design.md` §3.1, §3.3). `Effect::Log` is a line for the
+# server log, so it goes to `tracing`.
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+tracing = "0.1"
+
+# Task I-A references flowtilla-config (a placement's `gpu-mode`) and
+# flowtilla-hw (`Snapshot` in `Event::Hw`); task 12a uses flowtilla-engine:
+# the actor calls each replica's `Backend` and maps `EngineError` onto the
+# core's `Outcome`/`OpResult` (plan §6, task 12a).
+
+[features]
+# Closing task C1 (plan §6 C1, §7.13): the router's modules other than `api`
+# are `pub` only under this feature, and the feature is for the router's OWN
+# integration tests only (they take it through the dev-dependency below). No
+# other crate may request it: the cross-crate gate
+# (flowtilla-workspace-checks/tests/router_api.rs) fails on any
+# `flowtilla_router::<path>` outside `flowtilla_router::api` in another
+# crate, because cargo unifies features across a workspace test build and a
+# reach-in would otherwise compile there.
+internals = []
+
+[dev-dependencies]
+# The actor tests drive the task with tokio's paused clock (`start_paused`)
+# where a deadline or the `Tick` timer decides, and use `flowtilla_engine`'s
+# `FakeBackend` as the engine.
+tokio = { version = "1", features = [
+  "rt",
+  "macros",
+  "sync",
+  "time",
+  "test-util",
+] }
+# Closing task C1: the router's own integration tests reach the internals
+# (`flowtilla_router::core::...` and the rest) through the crate's own
+# dev-dependency on itself with `internals` on - the only edge that may take
+# the feature (see [features] above and the crate root's note).
+flowtilla-router = { path = ".", features = ["internals"] }

@@ -11,6 +11,8 @@
 //! hand-built inputs, so the checkers mean something before any
 //! `flowtilla-*` crate exists.
 
+#![forbid(unsafe_code)]
+
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Prefix that marks a crate as one of ours.

@@ -1,0 +1,21 @@
+# flowtilla-config clippy rules. A crate-level clippy.toml REPLACES the
+# workspace-root one for this crate, so the workspace-root entries (the shared
+# lock ban, plan §7) are repeated here and the config-only rule is added on top.
+#
+# Config parses and validates settings; it never spawns a process.
+
+disallowed-types = [
+  { path = "std::sync::Mutex", reason = "router state is owned by one task; see plan §7" },
+  { path = "std::sync::RwLock", reason = "router state is owned by one task; see plan §7" },
+  { path = "tokio::sync::Mutex", reason = "router state is owned by one task; see plan §7" },
+  { path = "tokio::sync::RwLock", reason = "router state is owned by one task; see plan §7" },
+  { path = "parking_lot::Mutex", reason = "router state is owned by one task; see plan §7" },
+  { path = "parking_lot::RwLock", reason = "router state is owned by one task; see plan §7" },
+]
+
+disallowed-methods = [
+  { path = "std::process::Command::new", reason = "flowtilla-config never spawns processes; see plan §7" },
+  { path = "std::process::Command::spawn", reason = "flowtilla-config never spawns processes; see plan §7" },
+  { path = "std::process::Command::output", reason = "flowtilla-config never spawns processes; see plan §7" },
+  { path = "tokio::process::Command::new", reason = "flowtilla-config never spawns processes; see plan §7" },
+]

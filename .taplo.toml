@@ -12,4 +12,4 @@ include = [
   "_typos.toml",
   ".taplo.toml",
 ]
-exclude = ["target/**", "logs/**"]
+exclude = ["target/**", "logs/**", "prototype/**", "mutants.out*"]

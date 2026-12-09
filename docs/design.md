@@ -3,16 +3,19 @@
 > **Status (2026-12-06):** design notes from before the plan. [plan.md](plan.md) is authoritative: Flowtilla is
 > engine-agnostic (a `Backend` trait; Basalt is one adapter), the phases and their numbers are the plan's, and the
 > Python router tests are the specification. §4 is being rewritten from the Python router and its tests (plan task 0);
-> where §4 below contradicts a Python test, the test wins. §5 and §5a describe the Basalt adapter and the HTTP surface.
-> Decisions since (plan §12): no merged Python reference (the port is where the trees meet); backends are the Basalt
+> where §4 below contradicts a Python test, the test wins. (Task 0 done 2026-12-07: §4 now points to the rule documents.) §5 and §5a describe the Basalt adapter and the HTTP surface.
+> Decisions since (plan §12): the reference is now the live tree basalt-live-main 0db0a4faa, which carries card choice,
+> the RAM guard and /slots (plan §1a, re-pinned 2026-12-07; the three-tree reading below is history); backends are the Basalt
 > adapter plus one config-driven OpenAI-HTTP-child adapter; logging is `tracing` + OpenTelemetry (OTLP), so the
 > `[server]` console-line question in §9 is closed.
 
-Flowtilla began as a Rust rewrite of Basalt's Python front end (`serve/`, ~23k lines plus ~34k lines of tests). The reference is the tree
-that runs live today (`basalt-slots-live/serve/`, commit ccf8e80fb), plus two router branches that are not merged
+Flowtilla began as a Rust rewrite of Basalt's Python front end (`serve/`, ~23k lines plus ~34k lines of tests). Since
+2026-12-07 the reference is `basalt-live-main` 0db0a4faa (plan §1a). Until then it was the tree that ran live
+(`basalt-slots-live/serve/`, commit ccf8e80fb), plus two router branches that are not merged
 there yet: card choice (`basalt-card-choice`, feat/router-card-choice 9cf54085b, `docs/cards.md`) and the RAM guard
 (`basalt-ram-room`, wip/router-ram-guard 359c85091). The C++/CUDA engine (`bin/basalt`) and the `.basalt` pack format
-stay Basalt's: this server starts the engine as a child process and drives it over stdin/stdout.
+stay Basalt's: this server starts the engine as a child process and drives it over stdin/stdout. Engine changes are
+allowed only as measured upstream PRs to Basalt, used behind a capability flag (plan §1, non-goals).
 
 Why a rewrite: the Python router took twelve review/fix rounds on card choice and card holds alone, and a host OOM on
 2026-12-06. The design reviews (`basalt-card-choice/logs/design/review-*.md`, `logs/restructure.md`) traced the bugs to
@@ -22,40 +25,43 @@ the same root causes every round. This design is built to remove those causes, n
 
 | Root cause (from the reviews) | Example | Rule here |
 | --- | --- | --- |
-| One fact kept in several hand-synced places | "who holds card N" in `reserved`, `holds`, `residents`, `current`, the queue and `hold._loaded` | State is stored once; everything else is derived by pure functions (§4.6). |
+| One fact kept in several hand-synced places | "who holds card N" in `reserved`, `holds`, `residents`, `current`, the queue and `hold._loaded` | State is stored once; everything else is derived by pure functions (§4.1). |
 | A check made outside the lock its action takes | `cards()` read the sleep gate before taking `cv`; `place()` checked, released `cv`, then placed | There is no lock. One owner task holds all router state; a check and its action happen in the same message handling step (§3). |
-| The worker acts on state it read earlier | `head.gpu_indices` read under `cv`, used after `cv` was released; "released while the drain ran" bugs | Long work runs in effect tasks that report back with an op id; the owner re-validates on the completion event, against the state of that moment (§4.4). |
-| A hold was a fake model, so every model path needed an `isinstance` guard | 11 guards, each a bug site | A hold is its own type with its own state machine (§4.3). |
-| Invariants written in comments, never checked | "no two holds share a card", "chosen implies a live turn" | `Core::check_invariants()` runs after every event in debug and test builds (§4.7). |
+| The worker acts on state it read earlier | `head.gpu_indices` read under `cv`, used after `cv` was released; "released while the drain ran" bugs | Long work runs in effect tasks that report back with an op id; the owner re-validates on the completion event, against the state of that moment (§4.1). |
+| A hold was a fake model, so every model path needed an `isinstance` guard | 11 guards, each a bug site | A hold is its own type with its own state machine (§4.1). |
+| Invariants written in comments, never checked | "no two holds share a card", "chosen implies a live turn" | `core::invariants::check` (and `check_at`) runs after every event in debug and test builds (§4.1). |
 | Query helpers that mutate | `_placement_of` discarded from `chosen`; `_reap_holds` mutated the queue inside `_nowhere` | Readers take `&self`; only event handlers take `&mut self`. The compiler enforces it. |
 | A worker thread with no crash guard and nothing to restart it | one stray NVML exception under `cv` bricked the server | The core is a pure function that returns errors as values; effect tasks are supervised and a panic in one becomes a failure event for its op (§3.3). |
 | NVML and psutil read under the lock, on handler threads | blocking calls under `cv`, 20 wakes a second | Hardware is read by a sampler task; the core sees only the last snapshot (§3.4). |
-| Waits with no bound | `cv.wait_for(...)` on shutdown, `with svc.fifo:`, engine lock acquisition | Every wait has a deadline, and the state it waits in has a timeout transition (§4.5). |
+| Waits with no bound | `cv.wait_for(...)` on shutdown, `with svc.fifo:`, engine lock acquisition | Every wait has a deadline, and the state it waits in has a timeout transition (§4.1). |
 | Lock-order inversions (`park_lock` vs `cv`) | fix round 7 | No locks shared between tasks; one owner per piece of state. |
 | Machine-specific defaults | card 1 is the desktop, two cards | Card count, VRAM and RAM are read at run time; no card numbers or counts in defaults. |
 
 ## 2. Crates
 
-One Cargo workspace. Arrows are "depends on".
+One Cargo workspace. Arrows are "depends on". The crate table and its allowed edges are plan §3 and
+`tools/deps-allowed.toml`; where this section differs, those win.
 
 ```
-basalt-server (bin) ──> basalt-api ──> basalt-router ──> basalt-engine ──> basalt-config
-        │                   │               │                  │
-        │                   └─> basalt-models (encodings, dialects, chat template, tokenizer)
-        └─> basalt-hw (NVML, /proc/meminfo, pid liveness; trait + fake)
-basalt-conformance (bin): HTTP scenarios, record/compare against any server
+flowtilla-server (bin) ──> every crate below
+flowtilla-api ──> flowtilla-router, flowtilla-engine
+flowtilla-router ──> flowtilla-engine, flowtilla-hw, flowtilla-config
+flowtilla-engine ──> flowtilla-config, flowtilla-models
+flowtilla-config, flowtilla-hw, flowtilla-models: none of ours
+flowtilla-conformance (tests only, not created yet): HTTP scenarios, record/compare against any server
 ```
 
-- **basalt-config**: the CLI (clap) and the JSON config file (`{"server": {...}, "engine": {...}, "models": [...]}`),
+- **flowtilla-config**: the CLI (clap) and the JSON config file (`{"server": {...}, "engine": {...}, "models": [...]}`),
   with the Python's precedence (command line wins, for every model). Model entries, placements and shapes (`"gpu":
   "any" | "all"` expanded per card at start from the card count read at run time). Pure: parsing and validation only,
   no I/O beyond reading the file. Errors name the key and the model.
-- **basalt-engine**: the engine process: argv building from config, spawn, the stdin/stdout wire codec, the reader
-  task, per-request streams, cancel, stderr capture into the log ring, exit detection. An `Engine` trait with two
-  implementations: `ProcessEngine` (the real binary) and `MockEngine` (byte-for-byte the Python `MockEngine`'s
-  behaviour, for conformance and tests). `ProcessEngine` is tested end to end against the Python tests' own fake
-  engine script (§5.5), without a GPU.
-- **basalt-models**: tokenizers, the chat template, streaming detokenization on UTF-8 boundaries, and the
+- **flowtilla-engine**: the `Backend` trait (`backend.rs`), capabilities, outcome types and `FakeBackend`; the shared
+  process supervisor (`process/`: spawn, stop ladder, death note from the log tail); and the adapters: `basalt` (argv
+  building, the stdin/stdout wire codec, the reader task, per-request streams, cancel) and the config-driven
+  `openai_child`. A mock engine for conformance (byte-for-byte the Python `MockEngine`'s behaviour) is phase-2 task
+  LA6. The Basalt adapter is tested end to end against the Python tests' own fake engine script (§5.5), without a
+  GPU.
+- **flowtilla-models**: tokenizers, the chat template, streaming detokenization on UTF-8 boundaries, and the
   per-architecture dialects of `serve/models/` (reasoning split, tool-call parsing, special tokens). Phase 1 carries
   the default (Qwen) dialect only; the rest come in phase 4.
   - Tokenizers: the byte tokenizer (the mock's) and Basalt's own BPE as packs ship it (`tools/tokenizer.py` in the
@@ -66,21 +72,22 @@ basalt-conformance (bin): HTTP scenarios, record/compare against any server
     `ensure_ascii=False`, Python float repr, no HTML escaping), the custom `{% generation %}` tag, and Python repr for
     non-strings. A parity corpus renders the bundled template and every pack's exported template with jinja2 and with
     the Rust side over the dialect test fixtures (`serve/tests/fixtures`), byte for byte.
-  - Python float repr: one shared formatter (shortest round-trip, Python's exponent and `.0` rules), used by the
-    template's `tojson` and the engine's sampling words, with a table test.
-- **basalt-router**: the owner task and its pure core: models, replicas, placements, card choice, turns and the
+  - Python float repr: one shared formatter, `flowtilla_models::pyfmt` (shortest round-trip, Python's exponent and
+    `.0` rules), used by the template's `tojson` and the engine's sampling words, with a table test.
+- **flowtilla-router**: the owner task and its pure core: models, replicas, placements, card choice, turns and the
   queue, holds, the RAM guard, parking, the invariant checker. Split in two layers (§3): `core` (no I/O, no clock, no
   tokio) and `actor` (the tokio task that feeds events into the core and runs the effects it returns).
-- **basalt-api**: axum routes and serde types for the OpenAI (chat/completions, completions, models), Anthropic
+- **flowtilla-api**: serde types and translation for the OpenAI (chat/completions, completions, models), Anthropic
   (messages), Responses APIs, `/v1/cards`, `/v1/load`, `/slots`, `/metrics`, health; SSE framing; error bodies with the
-  Python's exact status codes and shapes.
-- **basalt-hw**: hardware reads behind a `Hardware` trait: per-card free VRAM and processes (NVML via `nvml-wrapper`),
+  Python's exact status codes and shapes. It holds no routes: the axum routes are in flowtilla-server
+  (`server/src/routes/`), and they call it.
+- **flowtilla-hw**: hardware reads behind a `Hardware` trait: per-card free VRAM and processes (NVML via `nvml-wrapper`),
   available RAM (`/proc/meminfo`), pid liveness, the card count. A `FakeHardware` for tests that can also fail on
   demand. Only the sampler task calls it (§3.4).
-- **basalt-server**: the binary: wiring, logging (the `[server]` console lines the Python prints, kept where clients
-  or the user's tools read them), telemetry, Prometheus text, the monitor, the static web UI (Basalt's `serve/web`
+- **flowtilla-server**: the binary: wiring, the axum routes, logging (`tracing` + OTLP; the Python's `[server]` console lines are not kept: no
+  tool parses them, plan §10.2 / F4), telemetry, Prometheus text, the monitor, the static web UI (Basalt's `serve/web`
   files, embedded).
-- **basalt-conformance**: the parity harness (§6).
+- **flowtilla-conformance**: the parity harness (§6).
 
 ## 3. Concurrency model
 
@@ -97,8 +104,8 @@ timer (next deadline from core) ──Event::Tick──> actor
 ```
 
 `Core::handle(&mut self, event: Event, now: Instant) -> Vec<Effect>` is synchronous and does no I/O. It changes state,
-answers replies (an `Effect::Reply` carrying the oneshot), and asks for work (`Effect::Load {op, model, placement}`,
-`Effect::Unload`, `Effect::Park`, `Effect::Wake`, `Effect::Kill`, `Effect::PersistRamNeeds`, ...). The actor runs each
+answers replies (an `Effect::Reply` carrying the oneshot), and asks for work (`Effect::StartOp {op, replica, kind, ..}` with
+`OpKind::Load`, `Unload`, `Park`, `Evict`, `Sleep` or `WakeFromSleep`, `Effect::Kill`, `Effect::PersistRamNeeds`, ...). The actor runs each
 effect in its own task, with the op's deadline, and the task's result comes back as `Event::OpDone`. Because the core
 never awaits, a check and the action it guards are one step: there is no window between them for another request to
 change the state.
@@ -109,8 +116,10 @@ Time is an argument (`now`), never read inside the core, so tests drive it.
 
 A handler never holds router state. To serve a chat request it allocates a `TurnId` (a never-reused u64 from an
 atomic counter), sends `Command::Join {turn, model, kind, reply}` and awaits a `Grant` (or an error). The `Grant`
-carries an `EngineLease`: a non-cloneable handle naming the replica *and its generation* (§4.1). The handler submits
-the request to that replica's engine session (§5.4) with the lease; a session refuses a lease of an older generation.
+carries the replica's engine and its generation (`GrantedEngine`, `router/src/actor/handles.rs`); the handler
+submits the request to that replica's engine session (§5.4) with a `Lease` naming the replica *and its generation*
+(`engine/src/generate.rs`, §4.1); a session refuses a lease of an older generation. As built, both are `Clone` (the
+`Lease` is `Copy`): the stale-generation guard is that generation check, not move-only ownership.
 
 **A turn ends when the engine session says the request ended, not when the handler lets go.** Dropping the handler's
 guard (the answer finished, the client went away, the handler panicked) only sends `Cancel {turn}` to the session.
@@ -134,7 +143,7 @@ stalled client can never stall the session, the stdout reader or the engine's pi
 - An effect task that panics is caught (`JoinSet` + `catch_unwind` on the join error) and reported as `OpDone {op,
   Err(Panicked)}`; the op's state machine takes its failure transition.
 - An effect task that overruns its deadline is reported as `OpDone {op, Err(TimedOut)}` by the actor's deadline timer;
-  the task is aborted, and the model goes to a state whose exit is a hard kill (§4.5).
+  the task is aborted, and the model goes to a state whose exit is a hard kill (§4.1).
 - If the actor itself panics, the server exits with a non-zero status (systemd restarts it). A half-alive server that
   answers `/health` with a dead router is the worst outcome, so this is deliberate; it should never happen because the
   core returns errors as values, and a debug-build invariant failure is a test failure, not a production path.
@@ -146,229 +155,75 @@ stalled client can never stall the session, the stdout reader or the engine's pi
 
 ### 3.4 Hardware readings
 
-A sampler task reads `Hardware` on a fixed period (and on demand after an op finishes) and sends a `HwSnapshot {
-taken_at, cards: [free_mib, processes], avail_ram_mib }`. The core keeps the last one and its age. A decision that
+A sampler task reads `Hardware` on a fixed period (and on demand after an op finishes) and sends a snapshot
+(`flowtilla_hw::hardware::Snapshot`: per card free VRAM and processes, available RAM, taken at). The core keeps the last one and its age. A decision that
 needs a reading uses the snapshot; a snapshot older than its bound, or an unreadable card, is handled explicitly (the
 same rules as the Python: an unreadable card is not "outside-busy", and a model whose cards cannot be read is refused
 while any card is held). NVML never runs inside the core or on a handler.
 
 The RAM guard does not trust a snapshot alone: RAM promised to loads already started but not yet visible in the
-snapshot is subtracted (§4.6, "RAM ledger").
+snapshot is subtracted (§4.1, "RAM ledger").
 
-## 4. State machines
+## 4. The router's behaviour (normative) and its Rust structure
 
-States are Rust enums whose variants carry the data valid in that state, so "loading with no placement" or "resident
-hold with a drain op" cannot be written. Transitions are methods on `Core` that match on `(state, event)`
-exhaustively; an impossible pair is an `unreachable!`-free error value that the invariant checker reports.
+**The behaviour is specified by two rule documents, extracted from the Python routers and their tests (task 0,
+2026-12-07):**
 
-### 4.1 Replica (one engine of a model)
+- [design-rules-scheduling.md](design-rules-scheduling.md): turns, admission and grants, `waiting_before`, swaps,
+  co-resident admission and load beside, pools and replica affinity, failed loads, preload, `/v1/load`, unload and
+  idle rules, sleep control, `stop()`, every bound. Source: `basalt-card-choice` 9cf54085b.
+- [design-rules-cards-ram.md](design-rules-cards-ram.md): card choice, outside processes, the sticky choice, the quick
+  503, holds and `/v1/cards`, parking, the RAM guard, `/slots`, every constant and invariant. Sources:
+  `basalt-card-choice` 9cf54085b (cards, holds), `basalt-ram-room` 612bd0dd3 (RAM guard), `basalt-slots-live`
+  ccf8e80fb (`/slots`).
 
-A model has one replica, or one per card for a pool. Each replica has a **generation**, bumped at every spawn; every
-event from an engine process carries the generation it belongs to, so a late event of an old process (an exit, a
-`RequestEnded`) can never move the current one. **A process is gone only when its pid is observed gone** (the
-process task's `waitpid`, reported as `ProcessExited {pid, generation}`), never because a timeout was asserted.
+Each rule there cites the Python lines and the tests that pin it, and ends with a "Rust shape" line. A task ports the
+rules its tests need; where this section's structure and a rule disagree, the rule wins and this section is fixed.
+The earlier §4 (written before the extraction) is superseded; its review findings are folded into the rules.
 
-```
-Cold ──Load──> MakingRoom{deadline}        (RAM guard, §4.6: waits for evicted pids to be gone + a fresh snapshot)
-MakingRoom ──fits──> Loading{op, placement, need_mib};  ──no fit | deadline──> Cold (queued turns get RamShort)
-Loading ──Spawned{pid, gen}──> Loading     (pid known; in the server's own-pids set from here on)
-Loading ──OpDone(ok)──> Resident{placement, gen, since, draining: None}
-Loading ──OpDone(err) | op deadline──> Exiting{pid}     (a failed or overrun load still owns its process; no pid yet: Cold)
-Resident{draining: None} ──a swap, hold or unload wants it──> Resident{draining: Some(reason)}   (no new grants;
-                                                         running turns go on)
-Resident{draining: Some} ──no running turn left──> Unloading{op} | Parking{op}
-                                                         (Parking only if no hold covers its cards, else Unloading)
-Resident ──Sleep{op} (idle sleep, /sleep)──> Sleeping{op}
-Sleeping ──ok──> Asleep{gen, ram_mib};  ──err──> Resident (WAKE sent) | Exiting{pid};  ──op deadline──> Exiting{pid}
-Parking ──ok──> Asleep (in the model cache = parked);  ──err | op deadline──> Exiting{pid}
-Asleep ──Wake{op}──> Waking{op} ──ok──> Resident;  ──err | op deadline──> Exiting{pid}
-Asleep ──End (room making, a hold on its cards, cache prune, unload)──> Exiting{pid}   (kill: no QUIT to a
-                                                         checkpointed process)
-Unloading{op} ──OpDone | op deadline──> Exiting{pid}   (QUIT sent)
-Exiting{pid} ──ProcessExited{pid}──> Cold               (RAM ledger and VRAM claim released here, not before)
-Exiting{pid} ──deadline──> Killing{pid}                 (SIGTERM, then SIGKILL the group)
-Killing{pid} ──ProcessExited{pid}──> Cold;  ──deadline──> Stuck{pid}
-Stuck{pid} ──ProcessExited{pid}──> Cold   (the card stays occupied and the model refuses loads, reason in /v1/models)
-any state with a pid ──ProcessExited{pid, gen} (unexpected: a crash)──> Cold
-                         (running turns end with the death note; the state's live op is closed as failed; a restart
-                          is a new Load through the RAM guard)
-```
+### 4.1 Structure
 
-Parked is `Asleep` while the model cache holds it (the Python's `ModelCache`); idle sleep (`--idle-sleep`) and the
-external `/sleep` reach the same `Asleep` state, and `external_sleep` (only `/wake` reclaims it) is a flag on it. A
-spawned process's pid is recorded before `READY`, so an aborted load never orphans an engine the core does not know.
-A replica's process set includes its vision sidecar when it has one (phase 2 on): the sidecar's pid is in the
-own-pids set and its exit is a crash of the replica's vision, restarted under the same bounds.
+- **`Core`** (`flowtilla-router::core`): all router state, `handle(event, now) -> Vec<Effect>`, synchronous, no I/O,
+  no clock. Fields, one owner each (`core/state.rs`): models and their replicas (state enum per replica, generation,
+  placement), the turn queue and running turns, the current model and resident order (co-resident off/on), the swap
+  record (`Option<Swap>`: at most one; while it is in flight the scheduling pass makes no other decision, as the
+  Python worker does), the pending choice per model, the round-robin pointers, holds, `card_errors`, the model cache
+  (parked replicas, LRU), the RAM needs table and ledger, the last hardware snapshot, the sleep-control state,
+  error records per model, tombstones.
+- **Events**: commands from handlers (join, leave, unsubmitted, load, unload, reserve/release, sleep/wake, metrics
+  views), engine reports (spawned with pid and generation, op done, request ended, process exited, kill requested),
+  hardware snapshots, ticks.
+- **Effects**: replies, op starts (spawn/load, unload, park, wake, evict, sleep), kills, persist RAM needs, log lines.
+- **Ops** carry never-reused ids and deadlines; one live op per replica; a stale completion is logged and ignored;
+  only the actor kills processes; a process is gone only when its pid is observed gone.
+- **Replica states** follow the Python's lifecycle as the rules give it: cold, loading, resident, parked (asleep in
+  the cache), asleep (idle or external sleep), and the exit states (unloading, exiting, killing, stuck); a failed
+  unload keeps the replica resident with its error (rules S1-S7).
+- **Holds** are records with their own states (booked, draining, resident; released, reaped, failed), a queue turn
+  for ordering, and no engine: they are never RAM-checked or measured.
+- **Invariants**: the seven `core::invariants::check` items and the six fuzz oracles of the rules (§6 of the cards/RAM doc),
+  plus the Rust-only ones: one live op per replica, every non-idle state has a deadline, no turn on a stale
+  generation, every turn answered once, pids observed.
 
-### 4.2 Turn
+### 4.2 Decisions where the Python branches disagree or interact (cards/RAM doc §7)
 
-```
-Queued{model, kind, since} ──grant──> Running{replica, generation}
-Queued ──Leave (client left before the grant)──> (gone)
-Queued ──model failed / refused (RamShort, held cards, unknown model)──> (gone, reply Err)
-Running ──RequestEnded (from the engine session)──> (gone)
-Running ──replica ProcessExited──> (gone, the request gets the death note)
-Queued ──deadline──> (gone, reply 503)
-```
-
-The Python's queue wait has no deadline: it waits until granted or the client leaves (handler.py:350-365, a
-keep-alive comment every `QUEUE_BEAT_S` on streams, a socket poll every 0.5 s otherwise). Here the client-gone check is
-explicit (a failed keep-alive write, or the connection's close notification), and a queue deadline exists too, with a
-large default (30 min) so it never fires in normal use: this is a deliberate change, listed in §8.
-
-Who ends a running turn: the handler holds the `Grant`; if it drops the grant before it ever sent `Submit` to the
-session (an error in between, the client gone), the drop sends `Unsubmitted {turn}` and the actor ends the turn. Once
-`Submit` is sent, the session owns the ending: it answers every `Submit` with exactly one `RequestEnded`, including a
-`Submit` it refuses (a stale generation, a session already gone). `Join` carries the request's session key and prompt
-prefix, which the grant rule uses for pool replica affinity (router.py:1035-1063).
-
-The grant rule (who runs next, the swap/beside decision) is a pure function of the queue, the replicas and the holds.
-
-### 4.3 Card hold (`POST /v1/cards`)
-
-A hold is a record, not a model, and it has **no op of its own**:
-
-```
-Booked{cards, holder, pid?} ──every card clear (derived)──> Resident
-Booked ──a replica on its cards cannot be ended (no unload, Stuck, an Unload/Park op failed)──> Failed(reason)
-Booked|Resident ──Release──> Released
-Booked|Resident ──pid gone (snapshot)──> Reaped
-```
-
-`Booked` is bounded transitively: it waits only for running turns (bounded by §4.5) and for its replicas' own ops
-(each bounded, ending in `Cold` or `Stuck`; a `Stuck` replica fails the hold with its reason). A release of some of a
-hold's cards (`ReleaseSome`) shrinks the hold and keeps its state; only a release of its last card is terminal. The
-reserve's HTTP reply is a pending reply id held by the actor beside the hold: the core answers it on the hold's
-`Resident`, on any terminal state, or at its 1 s deadline with 202, exactly once. The documented repeat rules (same
-holder: its status back and its pid taken; a different live pid: 409; all-or-nothing booking; a pid not running at
-reserve time: 400, a zombie counts as running) are checks in the booking step, each with a test. Holds are not kept
-across a restart.
-
-Booking a hold, in the same step as its checks: every `Resident` replica whose cards touch the hold's gets
-`draining: Some(hold)` (no new grants; its running turns go on), and takes its own `Unloading` op once no turn runs
-(never `Parking`: a parked copy would stay on the held card). After every event, a derived pass ends (`Asleep ->
-Exiting`) any asleep or parked replica on a card of a non-terminal hold, so one that reached `Asleep` after booking is
-caught too. The hold becomes `Resident` by a derived check after every event: no replica in any state but `Cold` has
-a card of the hold. Ordering: a booked hold waits only for turns already running on its cards. Turns queued for a
-model whose every placement now touches a held card fail at once with the 503 of §4.6 (the same answer a new request
-gets); turns of a model with another available placement are re-placed there. Terminal states leave the table at
-once and write `card_errors` for a failure; the reserve's waiter is answered from the terminal reason (never "ok" for a
-hold that left). A replica whose Unload finishes after its hold was released goes on to `Exiting` and `Cold` as usual. The rules of
-`docs/cards.md` (all-or-nothing reserve, 409 naming the other holder, pid per hold, release by holder vs operator,
-outside processes steering only the choice between placements, co-resident required) carry over unchanged; the
-conformance scenarios pin each one.
-
-### 4.4 Ops
-
-Every effect that takes time is an op with an id (a never-reused u64), a target replica, a kind and a deadline. The
-target's state names the op it waits for. An op has exactly one terminal: whichever of its `OpDone` and its deadline
-comes first; the other is recognized by id and ignored. An `OpDone` whose op id is not the one the target waits for
-is stale: it is logged and ignored (the Python "released while it ran" class). At most one op runs per replica. A
-replica op started for a hold that is then released still completes on the replica along §4.1; nothing is
-orphaned.
-
-### 4.5 Bounds
-
-| Wait | Bound | On timeout |
+| # | Point | Decision |
 | --- | --- | --- |
-| engine start to ready | 900 s, fixed (the Python's `ENGINE_READY_S`) | Exiting -> Killing, turns fail |
-| unload / park / sleep / wake | per kind (the Python's command bounds) | Exiting -> Killing |
-| Exiting (QUIT sent) | 20 s, or 300 s with the disk conversation cache | Killing |
-| Killing (SIGTERM, then SIGKILL the group) | 20 s + 20 s | Stuck (the pid is still watched; the card stays occupied) |
-| a request running | engine silence watchdog (§5.4) and the 60 s client write deadline | cancel, then the session's bounded drain |
-| a session's drain after STOP/BSTOP | the Python's bounds (2 s for a batch slot's BDONE) | the replica goes Killing (process group killed) |
-| a draining replica (`draining: Some`) | its running turns' bounds (the two rows above) | -- (it moves on when they end) |
-| a booked hold | transitively: its cards' running turns and its replicas' ops, each bounded; a `Stuck` replica fails it | Failed |
-| a request waiting in the queue | 30 min default (a change, §8) | 503 |
-| room making (§4.6) | until the evicted pids are gone and a newer snapshot arrived, bounded | the load is refused (RamShort) |
-| a reserve's HTTP answer | ~1 s | 202 pending (the hold keeps its state) |
-| handler waiting for a reply from the actor | per command | 503 "router busy" (should never happen; counted in metrics) |
-| shutdown | fixed | remaining children killed |
+| 1 | base split | card choice from card-choice, RAM guard from ram-room; their combination gets its own Rust tests |
+| 2 | RAM needs per card for `any` shapes | port exactly (per placement); sharing a measured need within a group is a later change (morning question) |
+| 3 | card choice ignores RAM | port exactly |
+| 4 | holds and RAM | holds carry no load kind and are never RAM-checked; their drain parks olds as the Python does |
+| 5 | four evictors of parked copies | all are owner decisions emitting `Evict`; a replica already being evicted is skipped by its state |
+| 6 | router-global `_waking` credit | per replica, passed with the weights-start event; the double count of a finished wake is not reproduced (morning question) |
+| 7 | error mapping | RamShort keeps its 503 + Retry-After; the quick 503 of `_nowhere` stays without Retry-After |
+| 8 | floor with the cache off | ram-room's rule: the floor applies with the cache on or off |
+| 9 | free vs total VRAM | one snapshot carries both; choice reads free, the estimate reads total |
+| 10 | failed wake falling back to a weights load | checked by the RAM guard in Rust (a deliberate difference, with a test) |
+| 11 | RamShort during the start-up load | Rust answers 503 and lets a later request load, as ram-room's docs promise, instead of exiting (deliberate difference, morning question) |
+| 12 | live vs card-choice holds | card-choice is authoritative; the live overlapping-reserve test is not ported (parity row "dropped: superseded") |
+| 13 | outside processes evict parked copies | port exactly |
 
-Every state has either its own deadline or a bound by its dependencies, as in the table. Only `Cold`, `Resident`
-(not draining), `Asleep`, `Stuck` (watched by pid on every snapshot) and a resident hold are waits without an end,
-and each of them leaves on demand.
-
-### 4.6 Stored once, derived elsewhere
-
-Stored: replicas (with state), holds (non-terminal only), the turn queue, the running turns per replica, the card
-choice per model (`choice: Map<ModelId, PlacementId>`, one writer), `card_errors`, the RAM-needs table, the last
-hardware snapshot, the RAM ledger.
-
-Derived (pure `&self` functions): which models are on a card, who holds a card, whether a placement is free, the load of
-a placement, the round-robin pick, whether a model is "nowhere" (every placement held), the `/v1/cards` and
-`/v1/models` views.
-
-**Card choice** (from `docs/cards.md`): groups in written order, then free cards, then most free VRAM in 8 GiB steps,
-then round-robin between equals; when none is free, the least loaded placement of all groups, whose residents are
-drained. Both the normal pick and the least-loaded fallback, and every load path, use ONE predicate,
-`card_available(card)`: no non-terminal hold (Booked counts from the moment it books), not outside-busy, no replica
-`Draining` or in `Exiting/Killing/Stuck` on it, and no VRAM ledger claim by another loading model. A model none of
-whose placements passes is refused at once (503 naming the card and its holder). `choice` is only a pending-load
-record: it exists from the first pick until the replica reaches `Loading` (then the replica's own placement is the
-record), and is dropped when the model's last queued turn leaves or a card of it stops being available. The
-round-robin pointer advances only on a successful load.
-
-**RAM guard** (from the ram-room branch, the 2026-12-06 OOM): before every weights load (swap, beside, restart after a
-crash, start-up, `/v1/load`) the core computes the need **per replica and sums it over the replicas the load
-starts** (a pool's need is the sum): each replica's measured need (largest process RAM seen during and after its
-load, persisted in `ram-needs.json` under the cache root, keyed by the pack's real path, its size, that replica's
-card set and a hash of the launch argv), or, unmeasured, an estimate (pack size minus the cards' VRAM, floored at 0).
-As in the branch's final docs, an unmeasured model is not refused for its estimate: the estimate is logged and the
-load measures it; it does enter the room-making (parked models are ended to make room for it). No snapshot yet, or a
-snapshot older than its bound (2 s), means the guard waits for a fresh one (bounded; then refuses). RAM that an
-in-flight unload or park of the same swap will free is credited only once the process is observed gone. `available = snapshot.avail_ram - ledger(loads started, not yet measured)`. If `available -
-need < floor`, parked models are ended least recently used first (a wake in the same swap is credited); if it still does
-not fit, the load is refused (`RamShort`, 503 with Retry-After and the numbers). A wake is never refused. Ending
-parked models to make room puts the load in a bounded `MakingRoom` wait: it starts only once the evicted pids are
-observed gone *and* a snapshot taken after that shows the RAM, so RAM still held by exiting processes is never counted
-twice. The ledger entry is taken when the load starts and released when the process's measured RSS shows in a
-snapshot (then the snapshot counts it) or the process is gone; a VRAM ledger does the same for cards, so two loads
-started between snapshots cannot both pick the card the first one fills. The floor is the highest `ram-reserve-mib`
-of any model plus a fixed margin, as in the branch. The branch's LOW follow-ups (peak vs steady
-measurement; idle-sleep models invisible to the room maker; mixed pool replicas; a wake that becomes a restart) are
-decided here, not inherited: measure the peak during the load; count an asleep model as parked for room making;
-credit per replica; route an engine-initiated restart through the guard.
-
-**Outside processes** (`--outside-mib`): a card where a process the server did not start holds more than the limit is
-taken for the choice between placements and for holds only. The server's own pids include every child of every engine
-it started (the Python only knew direct children). `0` turns the detection off, which is what a container whose NVML
-pids differ from the server's needs (PID namespaces are not otherwise handled). The card count is read from the
-hardware at start and never cached as 0 from a transient failure (it is retried with a bound, then the start fails).
-
-### 4.7 Invariant checker
-
-`Core::check_invariants(&self) -> Result<(), Violation>` runs after every `handle` in debug and test builds
-(`cfg(any(debug_assertions, test))`; a feature flag turns it on in release for the shadow run). It checks at least:
-
-1. no two non-terminal holds share a card, and no hold lists a card twice; no replica in any state but `Cold` shares
-   a card with a `Resident` hold; no replica is `MakingRoom`, `Loading`, `Waking`, `Sleeping` or `Parking` on a card
-   of any non-terminal hold;
-2. holds have no ops; every replica on a card of a `Booked` hold is `Cold`, `Resident{draining: Some}`, `Unloading`,
-   `Exiting`, `Killing` or `Stuck`; every pending reserve reply belongs to a non-terminal hold;
-3. every replica in `Loading`, `Sleeping`, `Parking`, `Waking` or `Unloading` has exactly one live op whose id
-   matches; `Exiting`, `Killing` and `MakingRoom` have a registered deadline instead; no other state has an op;
-4. every key of `choice` has a queued turn and its replica is `Cold` or `MakingRoom`, and every card of its placement
-   is `card_available`; every queued turn has exactly one pending reply;
-5. running turns exist only on `Resident` replicas (draining or not) of the generation they were granted, never more
-   than the replica's slot count (`INFO batch_slots`, or 1), and a draining replica gets no new grant;
-6. no card carries two replicas whose placements are exclusive, counting `Loading` and `MakingRoom` replicas;
-7. every replica in `MakingRoom` or `Loading` has a RAM and VRAM ledger entry, and every ledger entry belongs to a
-   replica in `MakingRoom`, `Loading`, or `Resident` whose RSS no snapshot has shown yet;
-8. every state that the bounds table gives a deadline has one registered;
-9. every replica with a recorded pid is in `Loading` (after `Spawned`), `Resident`, `Sleeping`, `Asleep`, `Parking`,
-   `Waking`, `Unloading`, `Exiting`, `Killing` or `Stuck`, and every pid in the own-pids set belongs to such a
-   replica (or its sidecar);
-10. a running turn ends only on `RequestEnded`, `Unsubmitted` or its replica's exit; turn and op ids are never reused.
-
-In release builds (the shadow run) a violation is logged and counted in `/metrics`, never a panic.
-
-Tests: unit tests per transition; table-driven scenarios (the twelve rounds' findings, one row each, with the invariant
-that catches it); and a property test (`proptest`) that drives random interleavings of joins, leaves, reserves,
-releases, pid exits, op completions in any order, op failures, timeouts and snapshot changes, checking the invariants
-after every event and answer consistency at the end (a reserve never answered ok for a hold that left, every turn
-answered exactly once). The property test must fail on a planted bug before it counts (the lesson of the 2026-12-06
-harness that could not fail).
+Deliberate differences are listed in §8 and in the parity table.
 
 ## 5. The engine protocol (as observed from `serve/engine/process.py`)
 
@@ -515,6 +370,95 @@ reuse) extracted verbatim to `conformance/fake-engine/fake_batch.py` by `tools/e
 ported: the Rust engine session is tested end to end against the very script the Python's own tests use, and the
 engine-wire parity mode (§6) runs both servers against it.
 
+### 5.6 The config profile schema (P0b, frozen 2026-12-07)
+
+A model runs on one of two engines: Basalt, driven in code over its stdin/stdout protocol (§5.2), or any
+OpenAI-compatible server (`llama-server`, `vLLM`, `SGLang`, Maya), driven by data. The data is an **engine
+profile**, and it is frozen here so P0a's generic adapter and LB1's built-in profiles are written against one
+schema. Python: no counterpart — `serve/` drives Basalt alone (§4), so it reads no `"profiles"` section.
+
+The profile is data only (`flowtilla-config`'s `profile.rs`): no I/O, no process code, and no branching beyond
+parsing and checking what a profile says. An `if` in a profile means it should have been a code adapter (plan §6,
+LB1). Its `argv` and `env` words are templates carrying exactly seven placeholders — `{model_path}`, `{port}`,
+`{alias}`, `{cards}`, `{free_vram_mib}`, `{n_cards}`, `{shares}` — which the adapter fills at launch.
+`{free_vram_mib}` is handed in by the router from its hardware snapshot, because the engine crate may not read the
+hardware (plan §3). `{n_cards}` is the number of cards in the launch, decimal, and `{shares}` the per-card shares
+as a comma list in the order of `{cards}`, each the shortest decimal of its `f64`; the two are what a multi-card
+launch word needs as data (`--tensor-parallel-size {n_cards}` on vLLM, `--tp-size {n_cards}` on SGLang (`--tp-size`, SGLang fields/parallel.py:49-55),
+`--tensor-split {shares}` on `llama-server`), and rendering them is the adapter's (LB1), not the schema's.
+
+```json
+{"version": 2,
+  "profiles": [{"name": "llama",
+    "argv": ["llama-server", "--model", "{model_path}", "--port", "{port}", "--alias", "{alias}",
+             "--tensor-split", "{shares}"],
+   "env": [["CUDA_VISIBLE_DEVICES", "{cards}"], ["LLAMA_ARG_NGL", "{free_vram_mib}"]],
+   "cwd": "/opt/llama.cpp",
+   "health": {"path": "/health", "loading_status": [503], "ready_status": 200},
+   "slots": {"path": "/slots", "format": "llama_server_json"},
+   "metrics": {"path": "/metrics", "format": "prometheus_text"},
+   "stop": "quit_then_signals",
+   "sleep": {"sleep_path": "/sleep", "wake_path": "/wake"},
+   "caps": {"tools": true, "grammar": true, "logprobs": false, "vision": false,
+            "prompt_cache": true, "multi_card": "tensor_parallel"},
+   "card_index": "cuda"}],
+ "models": [{"model": "m.basalt", "alias": "L", "backend": "openai_child", "profile": "llama"}]}
+```
+
+`name`, `argv`, `env`, `health`, `stop` and `caps` are required; `slots`, `metrics`, `sleep`, `cwd` and `card_index`
+default to none, none, none, none and `"nvml"`. `"profiles"` is a **list** of profile objects, each carrying its own
+`"name"` once — an object would make the user write the name twice (outer key and inner `"name"`), and the two
+could silently disagree. The profile is found by that `"name"`, which is the word a model entry's `"profile"`
+names, and a refusal names the profile by its place in the list (`profiles[0].argv`). A model entry with no
+`"backend"` is Basalt, so every v2 config written before profiles existed parses exactly as it did (plan §6,
+P0b: "Basalt v2 config files unchanged").
+
+The refusals, each naming the location first as `serve/config.py` does:
+
+| refused | message |
+| --- | --- |
+| a `"profiles"` that is not a list | `"profiles": expected a list of profiles` |
+| a key that is not a profile setting | `profiles[<index>].<bad>: not a profile setting (name, argv, env, cwd, health, slots, metrics, stop, sleep, caps, card_index)` |
+| a placeholder that is not one of the seven | `profiles[<index>].argv[i]: unknown placeholder '{foo}' (expected {model_path}, {port}, {alias}, {cards}, {free_vram_mib}, {n_cards}, {shares})` |
+| a `cwd` that carries a placeholder | `profiles[<index>].cwd: unknown placeholder '{foo}' (a path takes no placeholders)` |
+| an `argv` with no command in it | `profiles[<index>].argv: a profile needs a command to launch` |
+| two profiles with one name | `profiles: '<name>' names two profiles: give each its own name` |
+| a `"backend"` that names no engine | `models[i]: "backend": '<word>' is not one of basalt, openai_child` |
+| an `openai_child` with no profile | `models[i]: "backend": "openai_child" needs a "profile"` |
+| a profile that names none in the section | `models[i]: "profile": '<name>' names no profile in "profiles"` |
+| a profile on a model that runs no engine which needs one | `models[i]: "profile": '<name>' needs "backend": "openai_child"; a Basalt model has no profile` |
+
+**What P0a added to `LaunchSpec`** (`flowtilla-engine`'s `backend.rs`, which P0b does not touch). Before P0a it
+carried `model`, `model_path`, `cards` and `flags`. The fields below, landed with P0a, are what a profile-driven
+launch needs and what `ModelSpec`/`LaunchOptions` in `flowtilla-config` already resolve, so P0a carries them through:
+
+- `card_index: CardIndexSpace` — which numbering `cards` uses, the profile's `"nvml"` or `"cuda"`. Decision
+  2026-12-07 (LB1 review): there is no mapping step. Every profile of a CUDA engine sets
+  `CUDA_DEVICE_ORDER=PCI_BUS_ID` in its `env`, so CUDA numbers the cards in PCI bus order, which is NVML's order:
+  the router's (NVML) card numbers are the child's CUDA numbers as they are. An engine that takes NVML numbers
+  itself (Maya's `--gpus`) gets them unchanged. `card_index` records which one a profile's words mean.
+- `engine_words: Vec<String>` (P0a round 4) — the entry's own engine words (`shared_words` then `own_words`, the Python's order:
+  ctx-size, mmproj, ...), which a profile-driven launch appends to the child's argv. `flags` holds the ROUTER's
+  entry words (`--alias`, `--gpu`, `--gpu-share`, `--max-running`, sampling defaults) and never reaches a child
+  engine's command line: vLLM and llama-server exit on words they do not know (LB1 review, HIGH).
+- `cwd: Option<String>` in the profile (P0b addition) — the working directory a child starts in (Maya runs
+  `python maya.py` from its checkout). The built-in Maya profile has none and names a launcher on PATH; a
+  config profile names the checkout.
+- `gpu_mode: Option<String>` and `shares: Vec<f64>` — the entry's `--gpu-mode` and per-card `--gpu-share`, which
+  the profile's `{cards}`, `{n_cards}` and `{shares}` expansions and the engine's own multi-card words all need
+  (`{n_cards}` is `cards.len()`, `{shares}` is `shares` in the order of `cards`).
+- `vision: Option<String>` — the entry's `--vision`. Note the brief calls this an mmproj path; the Python has no
+  mmproj-path key (Basalt keeps the projector inside the pack as the `vision/mmproj` section,
+  `serve/engine/modelfile.py:73-81`), and the entry key `vision` is a mode (`serve/config.py:27`,
+  `serve/engine/vision.py:819`). It carries the mode.
+- `port: Option<u16>` and `alias: Option<String>` — the two placeholders the profile's `argv` and `env` templates
+  need that are not the model's; the router owns both, and each is `None` until the router assigns it.
+- `free_vram_mib: Vec<u64>`, one per card in `cards`, in the same order — passed in by the router, since the
+  engine crate may not depend on `flowtilla-hw` (plan §3).
+
+`ModelSpec::name` is the model's identity for `{alias}` and for `/v1/models`: its `--alias`, else its model
+file's name, else `"basalt"` (`serve/server.py:658`, `flowtilla-router`'s `SlotEntry::name`).
+
 ## 5a. HTTP surface (from `serve/handler.py`)
 
 The Python uses `ThreadingHTTPServer` with HTTP/1.0 (an SSE stream ends by closing the connection), a 60 s per-read
@@ -593,14 +537,29 @@ See [plan.md](plan.md) §5 and §6. (The earlier phase table here used different
 
 ## 8. Deliberate changes from the Python
 
+- A failed wake that falls back to a weights load goes through the RAM guard (§4.2 #10).
+- A RamShort during the start-up load answers 503 instead of ending the server (§4.2 #11).
+- The wake credit is per replica; a finished wake is not credited twice (§4.2 #6).
+
 - A queue deadline (30 min default) where the Python waits until the client leaves.
 - HTTP/1.1 with keep-alive instead of HTTP/1.0 closing every connection; SSE ends with the chunked terminator.
 - `ram-needs.json` written by one writer task with an atomic rename; reserve's 202 decided by the core at its 1 s
   deadline, so the answer and `/v1/cards` agree.
 
+- **Preload turns run on their engine (recorded 2026-12-07, plan review A4).** In the Python a granted preload turn
+  holds nothing: it has `holds=False`, counts in no running total and does no engine work
+  (`docs/design-rules-scheduling.md`:23, router.py L728, L1005). In Rust a granted preload turn stays Running on its
+  engine while it still counts in no running total. Every check that asked "does a turn run here?" through the
+  running totals therefore missed it, and an engine was ended under a running preload. That caused four fixes on
+  2026-12-07: the hold drain (5facd14, fuzz seed 2824), idle sleep (73201b4), the swap gate (9480cd4, seed 8839) and
+  `/v1/unload` (a8b67e3). The check was written out in four places (schedule.rs:192 and :1251,
+  sleep/check.rs:210, holds/drain.rs:309, at f16bb81). Plan §6 closing task A4 (done) replaced them with one gate,
+  `core::transitions::may_end` ("may this replica be ended") and `may_end_model`, which count every running turn on
+  the replica, preload turns included; every path that ends, parks, sleeps or unloads a replica asks it.
+
 ## 9. Open questions
 
-- Whether to keep the Python's `[server]` console line formats exactly (the user's tools such as llm-stats parse
-  some of them) or offer them through structured logs plus a compatibility printer.
+- (Closed 2026-12-07, plan §10.2 / F4.) The Python's `[server]` console line formats are not kept: no tool parses
+  them; llm-stats picks its parser from `/health service:"basalt"` and reads JSON `/metrics`.
 - Engine-wire parity needs a pack-shaped fixture the Python accepts as `--model` with a fake `--engine-bin`; how
   small that fixture can be is checked at the start of phase 1.

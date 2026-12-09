@@ -1,0 +1,670 @@
+//! The `Core` fields: the scheduling state the router's single owner holds
+//! (`docs/plan.md` §6, task I-A).
+//!
+//! Every field cites the rules that read or write it, so a later task can find
+//! its state without adding a field. Nothing here decides anything: the
+//! feature modules of `docs/plan.md` §6 read and write these fields.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::time::{Duration, Instant};
+
+use flowtilla_config::placements::GpuMode;
+use flowtilla_hw::hardware::Snapshot;
+
+use crate::bounds::{OUTSIDE_MIB, RAM_FLOOR_DEFAULT_MIB};
+use crate::core::types::{
+    Card, Cards, Effect, Generation, Hold, HoldId, IdSource, LoadKind, ModelId, Need, Op, OpId, Outcome, PlacementId,
+    RamNeeds, ReplicaId, ReplicaState, RequestRecord, RoomHold, RoundKey, SessionKey, Swap, Turn, TurnId, TurnKind,
+};
+
+/// The configuration values the rules read (R1.1, R3.1, R4.7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Config {
+    /// Whether a model whose cards are all free loads beside the others (T3,
+    /// T4).
+    pub co_resident: bool,
+    /// The MiB an outside process may hold before it takes a card; 0 is off
+    /// (R1.1).
+    pub outside_mib: u64,
+    /// The available RAM under which the least recently used parked model is
+    /// ended (R4.7).
+    pub ram_floor_mib: u64,
+    /// The model cache's budget in MiB; 0 is off (R3.1).
+    pub cache_mib: u64,
+    /// Sleep a model idle this long (`--idle-sleep`; Python's
+    /// `Service.idle_sleep_s`, `serve/service.py` L246). `None` is the Python's
+    /// 0: no idle sleep (rule F10, M4).
+    pub idle_sleep: Option<Duration>,
+    /// Unload a model idle this long (`--idle-unload`; Python's
+    /// `Service.idle_unload_s`, `serve/service.py` L245). `None` is the
+    /// Python's 0: no idle unload (rule F10).
+    pub idle_unload: Option<Duration>,
+    /// The free VRAM a card must have before a model loads on it (`--min-free-vram-
+    /// mib`; Python's `Service.min_free_vram_mib`, `serve/service.py` L247, wired
+    /// at `serve/server.py` L506). 0 is the Python's default: no wait and no
+    /// refusal. A load that is waiting for it is bounded by `MIN_FREE_VRAM_WAIT_S`
+    /// and re-read every `MIN_FREE_VRAM_POLL_S`.
+    pub min_free_vram_mib: u64,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            co_resident: false,
+            outside_mib: OUTSIDE_MIB,
+            ram_floor_mib: RAM_FLOOR_DEFAULT_MIB,
+            cache_mib: 0,
+            idle_sleep: None,
+            idle_unload: None,
+            min_free_vram_mib: 0,
+        }
+    }
+}
+
+/// One replica's restart tries (`docs/plan.md` §6, task 12d's half task 5e lands).
+///
+/// Python: `ProcessEngine.restart(tries=..)`'s counter and its `RESTART_RETRY_S`
+/// spacing, `serve/engine/process.py` L713-740, reached from
+/// `Service.ensure_loaded` (`serve/service.py` L515). The Core owns no clock, so
+/// the tries are counted per replica and per [`RESTART_WINDOW_S`][crate::bounds]
+/// rather than per call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Restart {
+    /// How many starts of this replica have failed since the last one that ended
+    /// well, or since the window opened.
+    pub tries: u32,
+    /// When the first of those failures came, which the window is measured from.
+    pub at: Instant,
+}
+
+/// A load waiting for the free VRAM it needs (`--min-free-vram-mib`; rule R1.3's
+/// sibling in `serve/service.py` L485-496).
+///
+/// Python: adapted: `Service._ensure_loaded` polls `free_vram_mib()` every
+/// `0.5 s` inside a 15 s deadline and then raises `GpuBusy`; the Core has no
+/// thread to poll on, so the wait is a deadline the actor's `Tick` re-reads at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VramWait {
+    /// When the wait began, which the bound is measured from.
+    pub since: Instant,
+    /// When it gives up: `MIN_FREE_VRAM_WAIT_S` after `since`.
+    pub deadline: Instant,
+    /// When it looks at the reading again: `MIN_FREE_VRAM_POLL_S` after the last
+    /// look, and never past `deadline`.
+    pub next: Instant,
+    /// The op the swap claimed for the load, which the held `StartOp` names.
+    pub op: OpId,
+    /// The RAM a wake of this replica will free, credited against the need the load
+    /// checks (`docs/design.md` §4.2 #6, R4.6 step 3).
+    pub credit_mib: u64,
+}
+
+/// One written placement, or one a shape stood for (R1.7, S6).
+///
+/// Python: a `Placement` of `Service.placements`. The lifecycle that ends and
+/// re-picks them is task 8a's (`docs/plan.md` §6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placement {
+    /// The written placement it came from; every card a shape stands for keeps
+    /// it (R1.7).
+    pub group: usize,
+    /// The cards it stands on, `None` where they are unknown and so conflicting
+    /// with everything (S6).
+    pub cards: Cards,
+    /// How its cards work together (R5.4).
+    pub gpu_mode: Option<GpuMode>,
+}
+
+/// A model: what the queue, the residents and the round-robin are keyed by
+/// (T1, T12, P1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Model {
+    /// Its name, which the logs, `load_failure` and the views show (F2, R2.9).
+    pub name: String,
+    /// Its replicas, the primary first (P1).
+    pub replicas: Vec<ReplicaId>,
+    /// Whether it is a pool (P1).
+    pub pool: bool,
+    /// Its placements, in the order it was written (R1.7).
+    pub placements: Vec<PlacementId>,
+    /// The placement its engine stands on (F7 `_placement_of`).
+    pub active: Option<PlacementId>,
+    /// Whether an external sleep control put it to sleep (E1, E2).
+    pub external_sleep: bool,
+    /// When its last request came, which an idle unload waits for (F10).
+    pub last_request_at: Option<Instant>,
+    /// When an idle sleep of this model was last refused, which the refusal
+    /// stands until the next request re-bases it (F10: Python's
+    /// `Service.sleep_refused_at`, `serve/service.py` L835, L867-874). The
+    /// idle check does not retry a refused sleep while this is set; the grant
+    /// clears it (a new request re-bases the idle bound).
+    pub sleep_refused_at: Option<Instant>,
+    /// The pack's real path (R4.4's `_pack_of`: `realpath(model_path)`), which only
+    /// the actor can read - the core does no file I/O and never sees an engine's
+    /// argv (`docs/design.md` §3.4). With the size and the cards the replica
+    /// carries it is the RAM needs ledger's key, which [`crate::ram::need_keys`]
+    /// builds for the room check: a saved need under it refuses the load before its
+    /// engine starts (rule R4.6 step 2). `None` until the start-up wiring names it,
+    /// and a model that cannot be keyed has no saved need and is never refused for
+    /// one (R4.4: unkeyable is not saved and not read).
+    pub pack: Option<String>,
+    /// The engine's launch words behind the ledger key's `flags` hash (R4.4's
+    /// `_flags_of`: the flags decide how much RAM the load adds, so a changed flag
+    /// is a new key). The model's config's, named at registration as `pack` is: a
+    /// replica carries no engine argv of its own, so a pool's replicas share one
+    /// key until an event of its own carries each engine's words.
+    pub flags: Option<Vec<String>>,
+}
+
+impl Model {
+    /// What the start-up registry leaves a model that has not loaded (T12,
+    /// P1): `name` over `replicas` and `placements`, not a pool, nothing
+    /// loaded, no pick of its own, never requested, never refused. These
+    /// three are the fields a caller must choose; every other field is at its
+    /// empty default, and a caller that needs one names it over this with
+    /// functional update syntax.
+    #[must_use]
+    pub fn new(name: String, replicas: Vec<ReplicaId>, placements: Vec<PlacementId>) -> Self {
+        Self {
+            name,
+            replicas,
+            pool: false,
+            placements,
+            active: None,
+            external_sleep: false,
+            last_request_at: None,
+            sleep_refused_at: None,
+            pack: None,
+            flags: None,
+        }
+    }
+}
+
+/// One engine of a model (P1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Replica {
+    /// The model it belongs to; the primary of a pool (P1).
+    pub model: ModelId,
+    /// Where its engine is (design.md §4.1).
+    pub state: ReplicaState,
+    /// How much RAM it needs, measured or not (R4.1).
+    pub ram_need: Need,
+    /// Its pack's size in bytes, for the estimate that is never a refusal
+    /// (R4.5).
+    pub size_bytes: Option<u64>,
+    /// The cards of this replica alone: its own `gpu_indices` plus its encoder
+    /// card, `None` where they are unknown (S6, R0). A pool replica and an
+    /// unplaced model are judged on these, with no placement to read (R3.6,
+    /// R4.4, M8).
+    pub cards: Cards,
+}
+
+/// The model cache: the parked replicas, least recently used first, against one
+/// budget (R3.1).
+///
+/// The books are state (this module); task 11a-1 owns the bookkeeping methods,
+/// which live with the rest of parking in [`crate::park`] and re-export this type,
+/// so `crate::park::ModelCache` is this. Python: `ModelCache`
+/// (`serve/parking.py` L11-74). Generic over the key: the core keys by
+/// `ReplicaId`. The books hold no memory; they decide what the budget allows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelCache<K> {
+    /// Its budget in MiB; 0 means off (R3.1).
+    pub budget_mib: u64,
+    /// The parked keys and the RAM each holds, least recently used first
+    /// (R3.1, R3.3).
+    pub entries: Vec<(K, u64)>,
+}
+
+/// The sleep-control state (E1, E2).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SleepControl {
+    /// The model externally asleep; no automatic turns until it wakes (E2).
+    pub external_sleep: Option<ModelId>,
+    /// The transition under way, or `None` (E1).
+    pub op: Option<OpId>,
+    /// Whether the transition under way is a wake (E1).
+    pub waking: bool,
+    /// The model the transition owns, which blocks joins, preloads, reserves
+    /// and unloads (E1).
+    pub target: Option<ModelId>,
+}
+
+/// What the worker's error guard remembers (F5).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkerError {
+    /// The last error it printed.
+    pub last: Option<String>,
+    /// When it printed it.
+    pub at: Option<Instant>,
+    /// How many times the same error repeated since.
+    pub repeats: u64,
+}
+
+/// A turn that has ended: its id is never reused, so a late report naming it is
+/// stale and is logged and ignored (design.md §4.1, task 5a).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tombstone {
+    /// The model it waited for.
+    pub model: ModelId,
+    /// What it was for.
+    pub kind: TurnKind,
+    /// When it ended.
+    pub at: Instant,
+}
+
+/// A reserve's POST still waiting for its hold (R2.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingReply {
+    /// The holds it waits for, the booked one first (R2.5). A repeat has no
+    /// booked hold and so lists its covering holds alone (R2.2 step 11's
+    /// `not fresh` branch).
+    pub holds: Vec<HoldId>,
+    /// The hold this reserve booked (R2.2 step 10), `None` for a reserve that
+    /// booked nothing: a repeat parks on its pid's reading (R2.2 step 6) having
+    /// taken no card for itself. It is the half of the record a refusal takes
+    /// with it (`holds/booking.rs`'s `unbook`, `holds/reply.rs`'s
+    /// `failed`/`released` answer) and the hold a refusal names: a repeat is
+    /// refused with nothing booked and nothing released, so its answer names no
+    /// hold, as the Python's refusal is raised before anything is booked
+    /// (`serve/router.py` L980-981).
+    pub booked: Option<HoldId>,
+    /// The cards it asked for (R2.5).
+    pub cards: Vec<Card>,
+    /// Who asked (R2.5).
+    pub holder: String,
+    /// When it answers `pending` (R2.5, `HOLD_ANSWER_S`).
+    pub deadline: Instant,
+    /// The covering holds the booking stamped: the ones its stamp changed from
+    /// carrying no pid of its own (R2.2 step 10, the fuzz's FIX-14). A refusal
+    /// takes exactly these back - and only these: a covering hold that already
+    /// carried the same unverified pid before the booking, or another holder's,
+    /// keeps the pid it carried (followups "14fix").
+    pub stamped: Vec<HoldId>,
+}
+
+/// A card's free VRAM, kept for `FREE_CACHE_S` (R1.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FreeReading {
+    /// When it was read.
+    pub at: Instant,
+    /// Its free MiB, or `None` where it could not be read.
+    pub free_mib: Option<u64>,
+}
+
+/// A card's outside processes, kept for `FREE_CACHE_S` (R1.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutsideReading {
+    /// When it was read.
+    pub at: Instant,
+    /// The processes holding memory on it, most memory first, without the
+    /// router's own engines (R1.2).
+    pub procs: Vec<(u32, u64)>,
+}
+
+/// A pool's session keys, most recently used last (P2 step 4).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PoolSessions {
+    /// The keys and the replica each was last granted to.
+    pub entries: Vec<(SessionKey, ReplicaId)>,
+}
+
+/// Everything the router knows (design.md §4.1).
+///
+/// One owner, events in, effects out: no locks, no I/O and no clock of its own
+/// (`handle` is given `now`).
+#[derive(Debug)]
+pub struct Core {
+    /// The configuration values the rules read.
+    pub config: Config,
+    /// Every model, keyed by its id (T1, T12, P1).
+    pub models: BTreeMap<ModelId, Model>,
+    /// Every replica, keyed by its id (P1).
+    pub replicas: BTreeMap<ReplicaId, Replica>,
+    /// The process tree per replica, the engine's own pid first then its sidecars
+    /// (rule R1.2 `_own_pids`): the memory they hold on a card is the router's,
+    /// not an outside job's. Kept while the replica's process is alive - a Parked
+    /// or Asleep engine included - and cleared when it exits, so the card choice
+    /// reads a sidecar and a sleeping engine as the router's own.
+    ///
+    /// One meaning is carried by an EMPTY tree rather than by a missing entry: a
+    /// replica that is `Resident` with a turn still running on it, whose process
+    /// has been observed gone, is "exited, not yet ended" - `RunningTurnNotResident`
+    /// keeps it `Resident` until its last turn leaves, so the registry cannot drop
+    /// the entry and leave the books saying the engine is up. An empty tree says
+    /// "this replica has no process"; a missing one says nothing at all, which is
+    /// also what a replica this core never started looks like.
+    /// `schedule::grant::engine_lives` is the one reading of it, and
+    /// `schedule::fail::end_corpse` takes the entry back out when it ends the
+    /// replica.
+    pub pids: BTreeMap<ReplicaId, Vec<u32>>,
+    /// Every placement, keyed by its id (R1.7, S6).
+    pub placements: BTreeMap<PlacementId, Placement>,
+    /// The queue, in FIFO order (T1, T2, R2.3).
+    pub queue: VecDeque<TurnId>,
+    /// Every turn the books still account for, keyed by its id (T1, T11): the
+    /// queued and the running, and - until their tombstone's bound runs out -
+    /// the ended (T1's `failed` or `left`, read through
+    /// [`turn_is_terminal`](crate::core::transitions::turn_is_terminal)). An
+    /// ended turn leaves with its tombstone in the pass's sweep (review A1-1:
+    /// the Python keeps a Turn only in the queue and the handler's local
+    /// variable, so an ended turn is garbage, and a book that walked every turn
+    /// ever taken grew with the lifetime request count); a `Queued` or a
+    /// `Running` turn is never removed.
+    pub turns: BTreeMap<TurnId, Turn>,
+    /// Granted requests that have not left (T7, T11).
+    pub running: u64,
+    /// Granted requests per model (T7, T11, S5).
+    pub running_by: BTreeMap<ModelId, u64>,
+    /// Granted generation requests per replica (P2 step 5).
+    pub in_flight: BTreeMap<ReplicaId, u64>,
+    /// The model whose turns run now: the last loaded (T12).
+    pub current: Option<ModelId>,
+    /// The loaded models, in load order (T12).
+    pub residents: Vec<ModelId>,
+    /// The swap under way; at most one, and no other decision is made while it
+    /// is in flight (S2, T13).
+    pub swap: Option<Swap>,
+    /// The model being unloaded, which holds new turns and swaps (F10, P3, E1).
+    pub unloading: Option<ModelId>,
+    /// The placement the router chose per model, till it loads (F7, R1.9).
+    pub choice: BTreeMap<ModelId, PlacementId>,
+    /// The round-robin pointer per (model, group) (R1.6, F7 `_round_up`).
+    pub round: BTreeMap<RoundKey, usize>,
+    /// The holds standing for the reservations, queued or resident (H1, R2.1).
+    pub holds: BTreeMap<HoldId, Hold>,
+    /// Why the hold on a card last failed, until the next reserve of it books
+    /// (R2.1, R2.9).
+    pub card_errors: BTreeMap<Card, String>,
+    /// The model cache: the parked replicas, least recently used first (R3.1).
+    pub cache: ModelCache<ReplicaId>,
+    /// The RAM needs measured in this run and the ledger they are read from
+    /// (R4.1, R4.4).
+    pub ram_needs: RamNeeds,
+    /// The last reading of the machine, and when it was taken (R1.3, S6).
+    pub snapshot: Option<(Snapshot, Instant)>,
+    /// The sleep-control state (E1, E2).
+    pub sleep: SleepControl,
+    /// The last load failure per model, until one succeeds (F3).
+    pub errors: BTreeMap<ModelId, String>,
+    /// The finished requests per model, newest last, bounded by
+    /// `HISTORY_LIMIT` (F3's `requests` row; Python's `Service.history`,
+    /// `serve/service.py` L226). Written when a request's turn leaves
+    /// (`schedule::on_leave`, T11) and read by the history view (`views`):
+    /// the record stays with its model across a swap's ends.
+    pub history: BTreeMap<ModelId, VecDeque<RequestRecord>>,
+    /// The turns that have ended, so a late report is stale (design.md §4.1).
+    /// Every ended turn carries one - written at the point where it ends where
+    /// the ending is reachable from the books that end it, and stamped by the
+    /// pass for the rest (review A1-1) - and the pass sweeps each one out, with
+    /// the turn it stands for, once its bound has run out: `TOMBSTONE_TTL`, the
+    /// spent window of the id, for a tombstone the report of an unknown id
+    /// leaves, and the turn's own longer bound for a turn's, so the reclaim
+    /// never runs inside the window a late report or a reader of the ended turn
+    /// can still stand in. The tombstone is both the answer to a late report
+    /// and the clock that reclaims the turn.
+    pub tombstones: BTreeMap<TurnId, Tombstone>,
+    /// The ops running, keyed by their never-reused ids (design.md §4.1).
+    pub ops: BTreeMap<OpId, Op>,
+    /// The replies still waiting on a hold (R2.5).
+    pub pending: BTreeMap<TurnId, PendingReply>,
+    /// The free MiB read per card, kept for `FREE_CACHE_S` (R1.3).
+    pub free: BTreeMap<Card, FreeReading>,
+    /// The outside processes read per card, kept for `FREE_CACHE_S` (R1.2).
+    pub outside: BTreeMap<Card, OutsideReading>,
+    /// The session keys a pool remembers, per primary (P2 step 4).
+    pub pool_sessions: BTreeMap<ModelId, PoolSessions>,
+    /// The recent prefixes per replica (P2 step 4).
+    pub pool_prefixes: BTreeMap<ReplicaId, VecDeque<String>>,
+    /// Whether the server is stopping (F11).
+    pub stopping: bool,
+    /// How many swaps finished since the start (S2 step 9).
+    pub swaps: u64,
+    /// What the worker's error guard remembers (F5).
+    pub worker_error: WorkerError,
+    /// The failed starts of a replica, counted per window (rule S1's exception
+    /// path's neighbour: a start that exited before its READY line is retried,
+    /// `RESTART_TRIES` times inside `RESTART_WINDOW_S`; task 12d's, landed by 5e).
+    /// Cleared when a start of that replica ends well.
+    pub restarts: BTreeMap<ReplicaId, Restart>,
+    /// The VRAM reserve each replica keeps free (`POST /v1/vram`; Python's
+    /// `Service.vram_reserve`, `serve/service.py` L249), re-applied after a restart
+    /// (`serve/service.py` L523-527). Keyed by replica because a pool's replicas
+    /// reserve one at a time.
+    pub vram_reserve: BTreeMap<ReplicaId, u64>,
+    /// The loads waiting for free VRAM they may not have yet
+    /// (`Config::min_free_vram_mib`), keyed by replica: the bounded wait of
+    /// `serve/service.py` L485-496.
+    pub vram_wait: BTreeMap<ReplicaId, VramWait>,
+    /// The failure of the start of a model that had never been resident, kept for
+    /// the requests that waited for that start (Python's `Service.boot_error`,
+    /// `serve/service.py` L108, L445-446, L456-457). Popped when a start of that
+    /// model ends well, as `errors` is (F3).
+    pub boot_error: BTreeMap<ModelId, Outcome>,
+    /// The core's next deadline: when the actor sends the next [`Event::Tick`]
+    /// (design.md §4.1). A hold with a pid bounds the wait at `HOLD_BEAT_S`
+    /// (R2.3), a busy park retries every `PARK_BUSY_RETRY_S` until
+    /// `PARK_BUSY_WAIT_S` (S7), the floor guard beats every `GUARD_BEAT_S`
+    /// (R4.8) and the idle checks run every idle period (F10). `None` when
+    /// nothing is armed.
+    pub next_deadline: Option<Instant>,
+    /// When the floor guard next looks at the RAM (rule R4.8): the Python's guard
+    /// thread sleeps `GUARD_BEAT_S` before every look (`start_guard`,
+    /// `serve/router.py` L1146-1152), so a `Tick` that comes sooner - another owner
+    /// armed it - does not look again, and the beat is armed here because the core
+    /// owns no thread. `None` before the first beat.
+    pub guard_next: Option<Instant>,
+    /// The weights load held for RAM (rule R4.6 step 4's "re-read and repeat"), and
+    /// what its room check booked to end: the swap of S1 step 7 and the F9 load path
+    /// both hold here, because both are the worker pass re-running them on the
+    /// ending's answer or on the reading their `ReadRam` brought back. `None` when
+    /// no load is held.
+    pub room: Option<RoomHold>,
+    /// The never-reused ids, shared with the actor (`docs/design.md` §3.2).
+    ids: IdSource,
+}
+
+impl Core {
+    /// A router with nothing in it and ids of its own (T12, S2).
+    #[must_use]
+    pub fn new(config: Config) -> Self {
+        Self::with_ids(config, IdSource::new())
+    }
+
+    /// A router with nothing in it, drawing its ids from `ids` so that the
+    /// actor and a handler draw from the same counters
+    /// (`docs/design.md` §3.2, M1).
+    #[must_use]
+    pub fn with_ids(config: Config, ids: IdSource) -> Self {
+        // R3.1: the books carry the `Config`'s budget from the start, so a reader
+        // of `cache.budget_mib` - the invariant's cache check, the over-budget
+        // walk, the wake's - never has to be told to sync it first (M-C2 item 4;
+        // `park::budget` used to).
+        let budget_mib = config.cache_mib;
+        Self {
+            config,
+            models: BTreeMap::new(),
+            replicas: BTreeMap::new(),
+            pids: BTreeMap::new(),
+            placements: BTreeMap::new(),
+            queue: VecDeque::new(),
+            turns: BTreeMap::new(),
+            running: 0,
+            running_by: BTreeMap::new(),
+            in_flight: BTreeMap::new(),
+            current: None,
+            residents: Vec::new(),
+            swap: None,
+            unloading: None,
+            choice: BTreeMap::new(),
+            round: BTreeMap::new(),
+            holds: BTreeMap::new(),
+            card_errors: BTreeMap::new(),
+            // R3.1: the books carry the `Config`'s budget from the start (bound
+            // above, before `config` moves into the core).
+            cache: ModelCache {
+                budget_mib,
+                entries: Vec::new(),
+            },
+            ram_needs: RamNeeds::default(),
+            snapshot: None,
+            sleep: SleepControl::default(),
+            errors: BTreeMap::new(),
+            history: BTreeMap::new(),
+            tombstones: BTreeMap::new(),
+            ops: BTreeMap::new(),
+            pending: BTreeMap::new(),
+            free: BTreeMap::new(),
+            outside: BTreeMap::new(),
+            pool_sessions: BTreeMap::new(),
+            pool_prefixes: BTreeMap::new(),
+            stopping: false,
+            swaps: 0,
+            next_deadline: None,
+            guard_next: None,
+            room: None,
+            worker_error: WorkerError::default(),
+            restarts: BTreeMap::new(),
+            vram_reserve: BTreeMap::new(),
+            vram_wait: BTreeMap::new(),
+            boot_error: BTreeMap::new(),
+            ids,
+        }
+    }
+
+    /// The shared id source, so the actor draws from the core's counters
+    /// (`docs/design.md` §3.2).
+    #[must_use]
+    pub fn ids(&self) -> &IdSource {
+        &self.ids
+    }
+
+    /// The next model id, never reused (design.md §4.1).
+    #[must_use]
+    pub fn next_model(&self) -> ModelId {
+        self.ids.next_model()
+    }
+
+    /// The next replica id, never reused (design.md §4.1).
+    #[must_use]
+    pub fn next_replica(&self) -> ReplicaId {
+        self.ids.next_replica()
+    }
+
+    /// The next placement id, never reused (design.md §4.1).
+    #[must_use]
+    pub fn next_placement(&self) -> PlacementId {
+        self.ids.next_placement()
+    }
+
+    /// The next turn id, never reused (design.md §4.1).
+    #[must_use]
+    pub fn next_turn(&self) -> TurnId {
+        self.ids.next_turn()
+    }
+
+    /// The next op id, never reused, so a stale completion is recognised
+    /// (design.md §4.1).
+    #[must_use]
+    pub fn next_op(&self) -> OpId {
+        self.ids.next_op()
+    }
+
+    /// The next hold id, never reused (design.md §4.1).
+    #[must_use]
+    pub fn next_hold(&self) -> HoldId {
+        self.ids.next_hold()
+    }
+
+    /// The next generation, never reused and never 0 (design.md §4.1).
+    #[must_use]
+    pub fn next_generation(&self) -> Generation {
+        self.ids.next_generation()
+    }
+
+    /// The parked half of S1's exception path (rule R3.3, `serve/router.py`
+    /// L1512-1518): a swap or load that failed before the wake returns the target's
+    /// claimed wake replicas to the books, asleep, so the next turn wakes them
+    /// again. The claim took the book and its figure out of the cache at S1 step 2,
+    /// and the figure the claim took is the swap's own record (`Swap::waking`), so
+    /// the book comes back holding what the replica held when the claim took it.
+    ///
+    /// It lives on the core because both the wake module and the owner of a
+    /// failure's cleanup (`schedule::fail`) hand a claimed wake back this way, and
+    /// the failure owner's layer has no edge to `park`; the hand-back is core books
+    /// either way, so one body serves both (the review's one-owner rule).
+    pub fn return_claimed_wakes(&mut self, target: ModelId, effects: &mut Vec<Effect>) {
+        if self.config.cache_mib == 0 || self.cache.budget_mib == 0 {
+            return;
+        }
+        let Some(model) = self.models.get(&target) else {
+            return;
+        };
+        let replicas = model.replicas.clone();
+        let model_name = model.name.clone();
+        for replica in replicas {
+            let claimed = matches!(
+                self.replicas.get(&replica).map(|entry| &entry.state),
+                Some(ReplicaState::Loading { kind, .. }) if *kind == LoadKind::Wake
+            );
+            if !claimed || self.cache.entries.iter().any(|(kept, _)| *kept == replica) {
+                continue;
+            }
+            let held = self
+                .swap
+                .as_ref()
+                .and_then(|swap| {
+                    swap.waking
+                        .iter()
+                        .find_map(|(waking, mib)| (*waking == replica).then_some(*mib))
+                })
+                .unwrap_or(0);
+            let Some(state) = self.replicas.get(&replica).map(|entry| entry.state.clone()) else {
+                continue;
+            };
+            let (placement, generation, carried) = match &state {
+                ReplicaState::Loading {
+                    placement,
+                    generation,
+                    op,
+                    ..
+                } => (*placement, *generation, Some(*op)),
+                ReplicaState::Parked {
+                    placement, generation, ..
+                } => (*placement, *generation, None),
+                ReplicaState::Cold
+                | ReplicaState::Resident { .. }
+                | ReplicaState::Asleep { .. }
+                | ReplicaState::Waking { .. }
+                | ReplicaState::Parking { .. }
+                | ReplicaState::Sleeping { .. }
+                | ReplicaState::Unloading { .. }
+                | ReplicaState::Exiting { .. }
+                | ReplicaState::Killing { .. }
+                | ReplicaState::Stuck { .. } => continue,
+            };
+            // The claim's op never ran: the swap failed before the wake's start went
+            // out, so it leaves the table with the replica it was booked on (M9: one
+            // live op per replica, and the state that carries it).
+            if let Some(carried) = carried {
+                self.ops.remove(&carried);
+            }
+            if let Some(entry) = self.replicas.get_mut(&replica) {
+                entry.state = ReplicaState::Parked {
+                    placement,
+                    generation,
+                    held_mib: held,
+                };
+            }
+            // The book comes back the way the cache's `add` books it: the entry is
+            // removed where it stands and pushed as the most recently used (R3.1).
+            self.cache.entries.retain(|(kept, _)| *kept != replica);
+            self.cache.entries.push((replica, held));
+            effects.push(Effect::Log {
+                line: format!(
+                    "the swap of {model_name} failed before the wake: replica {replica:?} is parked again at {held} MiB"
+                ),
+            });
+        }
+    }
+}

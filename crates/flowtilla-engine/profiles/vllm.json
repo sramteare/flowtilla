@@ -1,0 +1,20 @@
+{
+  "name": "vllm",
+  "argv": [
+    "vllm",
+    "serve", "{model_path}",
+    "--port", "{port}",
+    "--served-model-name", "{alias}",
+    "--host", "127.0.0.1",
+    "--tensor-parallel-size", "{n_cards}",
+    "--enable-sleep-mode",
+    "--enable-prompt-tokens-details"
+  ],
+  "env": [["CUDA_DEVICE_ORDER", "PCI_BUS_ID"], ["VLLM_SERVER_DEV_MODE", "1"], ["CUDA_VISIBLE_DEVICES", "{cards}"]],
+  "health": {"path": "/health", "loading_status": [], "ready_status": 200},
+  "metrics": {"path": "/metrics", "format": "prometheus_text"},
+  "stop": "signals",
+  "sleep": {"sleep_path": "/sleep?level=1&mode=wait", "wake_path": "/wake_up"},
+  "caps": {"tools": false, "grammar": true, "logprobs": true, "vision": true, "prompt_cache": true, "multi_card": "tensor_parallel"},
+  "card_index": "nvml"
+}

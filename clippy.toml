@@ -6,4 +6,5 @@ disallowed-types = [
   { path = "tokio::sync::Mutex", reason = "router state is owned by one task; see plan §7" },
   { path = "tokio::sync::RwLock", reason = "router state is owned by one task; see plan §7" },
   { path = "parking_lot::Mutex", reason = "router state is owned by one task; see plan §7" },
+  { path = "parking_lot::RwLock", reason = "router state is owned by one task; see plan §7" },
 ]

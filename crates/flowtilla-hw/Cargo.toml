@@ -1,0 +1,17 @@
+[package]
+name = "flowtilla-hw"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# NVML/FFI hardware reads. Off by default; the `nvml-wrapper` dependency is
+# confined to this crate alone by the deps test.
+nvml = ["dep:nvml-wrapper"]
+
+[dependencies]
+nvml-wrapper = { version = "0.13", optional = true }

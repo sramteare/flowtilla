@@ -2,7 +2,7 @@
 """Generate the chat-template parity corpus for crates/basalt-models.
 
 The reference tree is taken from the environment: `$BASALT_REF`, defaulting to
-`~/dev/basalt-builds/basalt-slots-live`.
+Basalt, tree basalt-slots-live.
 
 Run with the reference's own venv so that jinja2 and the reference package are the ones the
 Rust port has to match:

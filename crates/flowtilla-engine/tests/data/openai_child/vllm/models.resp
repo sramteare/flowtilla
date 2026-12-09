@@ -1,0 +1,6 @@
+# unverified: from docs/code
+# source: https://docs.vllm.ai/en/latest/serving/online_serving/index.html (/v1/models, OpenAI-compatible model list)
+status: 200
+header: Content-Type: application/json
+
+{"object":"list","data":[{"id":"m","object":"model","created":1700000000,"owned_by":"vllm","root":"m","parent":null,"max_model_len":32768}]}

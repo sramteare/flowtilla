@@ -1,0 +1,137 @@
+//! The task 15b parity sweep of the `test_router.py` class `Routing` rows in
+//! `docs/parity/router.csv` that belong to HTTP: what a method mistake answers,
+//! what `/v1/models` lists and what a model's `/metrics` history keeps.
+//! Requests run in-process through axum's tower `oneshot`, as in
+//! `tests/routes.rs`.
+//!
+//! ## Deferred, with the reason
+//!
+//! - `Routing::test_count_tokens_needs_no_load`: `/v1/messages/count_tokens`
+//!   is an Anthropic-family route, on the APIs' table with the messages
+//!   route (phase 3).
+
+#![allow(
+    clippy::doc_markdown,
+    clippy::expect_used,
+    clippy::too_many_lines,
+    clippy::unwrap_used
+)]
+
+use std::time::Duration;
+
+use flowtilla_server::testing::{fake_backend, TestServer};
+use serde_json::{json, Value};
+
+/// Python: adapted: `tests/test_router.py::Routing::test_a_get_on_a_post_only_route_names_the_method`
+/// (adapted: the chat routes arrive with task 6b-2, so the probe runs on the
+/// POST-only routes that are mounted - every one of them answers the method
+/// mistake with 405 and `Allow: POST`, and an unknown path is still 404, not
+/// 405 (#1220's point). The Python's own `answers a POST` body is 6b-2's
+/// `POST_ONLY_PATHS` message.)
+#[tokio::test]
+async fn a_get_on_a_post_only_route_names_the_method() {
+    let server = TestServer::start(&["A"], vec![fake_backend("A")])
+        .await
+        .expect("server");
+    for path in [
+        "/sleep",
+        "/wake",
+        "/load",
+        "/unload",
+        "/v1/load",
+        "/v1/unload",
+        "/models/load",
+        "/models/unload",
+    ] {
+        let (status, _body, headers) = server.get_headers(path).await;
+        assert_eq!(status, 405, "{path}: a GET on a POST-only route is a method mistake");
+        assert_eq!(
+            headers.get("allow").and_then(|value| value.to_str().ok()),
+            Some("POST"),
+            "{path}: the answer names the method the route takes"
+        );
+    }
+    let (status, body) = server.get_json("/v1/not-a-route").await;
+    assert_eq!(status, 404, "{body}");
+    let (status, body) = server.get_json("/not-a-route").await;
+    assert_eq!(status, 404, "{body}");
+}
+
+/// Python: adapted: `tests/test_router.py::Routing::test_models_lists_every_one_loaded_or_not`
+/// (adapted: with no chat route the loading half is the `/v1/load` round trip;
+/// the list carries both configured models, loaded or not, each row with the
+/// OpenAI object's required fields - `created` an integer and an `owned_by`.
+/// The Python's row `status.value` and `meta.n_ctx` are the start-up figures
+/// the `/v1/models` row grows with the adapter's figures (task 6b-2), and
+/// `owned_by` is this server's product, "flowtilla", not "basalt".)
+#[tokio::test]
+async fn models_lists_every_one_loaded_or_not() {
+    let server = TestServer::start(&["A", "B"], vec![fake_backend("A"), fake_backend("B")])
+        .await
+        .expect("server");
+    let (status, body) = server.post("/v1/load", json!({"model": "A"})).await;
+    assert_eq!((status, body.clone()), (200, json!({"status": "loaded"})), "{body}");
+    let (status, list) = server.get_json("/v1/models").await;
+    assert_eq!(status, 200, "{list}");
+    assert_eq!(list["object"], "list");
+    let data = list["data"]
+        .as_array()
+        .expect("the model list")
+        .iter()
+        .map(|row| (row["id"].as_str().unwrap_or_default().to_string(), row.clone()))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    assert!(data.contains_key("A"), "the loaded one is listed: {list}");
+    assert!(data.contains_key("B"), "and so is the one nothing has: {list}");
+    for (id, row) in &data {
+        assert!(row["created"].is_number(), "{id}: created is an integer: {row}");
+        assert_eq!(row["object"], "model", "{id}");
+        assert_eq!(row["owned_by"], "flowtilla", "{id}");
+    }
+}
+
+/// Python: adapted: `tests/test_router.py::Routing::test_history_stays_with_its_model`
+/// (adapted: the cold server is what makes the middle chat's swap real - the
+/// Python's A-then-B-then-B leaves A's record behind the swap that ended A,
+/// and the read is the same `GET /metrics?model=`. The turn's end lands from
+/// the actor's own task after the answer is out, so each log is read under a
+/// bounded poll; and the record is the core's - the turn and the replica that
+/// served it - while the record's engine figures (the path, the tokens, the
+/// timings) are the Basalt adapter's and stay phase 2.)
+#[tokio::test]
+async fn history_stays_with_its_model() {
+    let server = TestServer::start_cold(&["A", "B"], vec![fake_backend("A"), fake_backend("B")])
+        .await
+        .expect("server");
+    for name in ["A", "B", "B"] {
+        let (status, body) = server.post("/v1/chat/completions", chat(name)).await;
+        assert_eq!(status, 200, "{name}: {body}");
+    }
+    assert!(
+        wait_for_requests(&server, "A", 1).await,
+        "A's one finished request is in its history, behind the swap that ended it"
+    );
+    assert!(
+        wait_for_requests(&server, "B", 2).await,
+        "B's two finished requests are in its history"
+    );
+}
+
+/// One chat request's body, as the Python's `ROUTES` entries carry it.
+fn chat(model: &str) -> Value {
+    json!({"model": model, "messages": [{"role": "user", "content": "hi"}]})
+}
+
+/// Wait, bounded, for `name`'s `/metrics?model=` `requests` log to hold
+/// `wanted` records: the turn's end lands from the actor's own task after the
+/// answer is out, so the read polls rather than stands for one answer.
+async fn wait_for_requests(server: &TestServer, name: &str, wanted: usize) -> bool {
+    let path = format!("/metrics?model={name}");
+    for _ in 0..600 {
+        let (status, body) = server.get_json(&path).await;
+        if status == 200 && body["requests"].as_array().is_some_and(|rows| rows.len() == wanted) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    false
+}

@@ -1,0 +1,494 @@
+//! The read routes: `/health`, `/v1/models` and `/slots`
+//! (`docs/plan.md` §6, task 6b-1).
+//!
+//! Python: `serve/handler.py` 560-568 (`/health`), 585-589 (`/v1/models`)
+//! and 879-928 (`_slots` / `_slot_rows`, rule R5).
+
+use std::time::Duration;
+
+use axum::extract::{Request, State};
+use axum::http::StatusCode;
+use axum::response::Response;
+use flowtilla_config::placements::GpuMode;
+use flowtilla_router::api::{ModelId, ModelStatus, ModelValue, Reply, RequestRecord, Views, RETRY_AFTER_S};
+use serde_json::{Map, Value};
+
+use super::body::{await_reply, confused_reply, err_body, json_response, q, refusal_answer, router_error_response};
+use super::gates::check_auth;
+use super::{alias_of, await_name, query_model, shown_alias, shown_model, shown_or_answer, starting_gate, Shared};
+
+/// GET /health, /api/health. Python: `serve/handler.py` 560-568; the figures
+/// that need a live engine (`max_context`, `loading`, `percent`, `swap`)
+/// arrive with the engine session (task 12d) - until then the route answers
+/// the same shape without them, and unlike the rest of the surface it needs no
+/// key. The one figure the router already holds is `model`: the shown model's
+/// alias (`shown.model`, L566), in the Python's key order between `status` and
+/// `service`. While the registration runs and no service is shown the route is
+/// the start-up 503 of 559-562 instead.
+pub(crate) async fn health(State(shared): State<Shared>, _req: Request) -> Response {
+    // Python: `serve/handler.py` 559-562 - while the registration runs and no
+    // service is shown, the health check is the start-up 503: Python's own
+    // body and the `Retry-After` of rule R4.10, not the error-body 503 the
+    // model routes answer with.
+    if let Some(answer) = starting_health(&shared) {
+        return answer;
+    }
+    let model = shown_alias(&shared).map_or_else(|| "null".to_string(), |name| q(&name));
+    json_response(
+        StatusCode::OK,
+        &format!("{{\"status\": \"ok\", \"model\": {model}, \"service\": \"flowtilla\"}}"),
+    )
+}
+
+/// The start-up 503 of `/health`: Python's
+/// `{"status": "starting", "service": ..., "api_key": ..., "startup": ...}`
+/// body (`serve/handler.py` 561-562), the `startup` figure being the
+/// registration's status (`serve/startup.py` L106-111, the router's
+/// `StartupStatus`), and the `Retry-After` of rule R4.10. `None` where the
+/// server shows a model or has no start-up wiring - the route stands and
+/// answers 200.
+fn starting_health(shared: &Shared) -> Option<Response> {
+    let view = shared.startup.as_ref()?.borrow();
+    if !(view.registering() && view.shown().is_none()) {
+        return None;
+    }
+    let status = view.status();
+    let failed: Vec<String> = status
+        .failed
+        .iter()
+        .map(|model| {
+            format!(
+                "{{\"model\": {}, \"error\": {}}}",
+                q(&model.model),
+                model
+                    .error
+                    .as_ref()
+                    .map_or_else(|| "null".to_string(), |error| q(error))
+            )
+        })
+        .collect();
+    let startup = format!(
+        "{{\"state\": \"{}\", \"total\": {}, \"checked\": {}, \"failed\": [{}]}}",
+        status.state(),
+        status.total,
+        status.checked,
+        failed.join(", ")
+    );
+    Some(refusal_answer(
+        StatusCode::SERVICE_UNAVAILABLE,
+        &format!(
+            "{{\"status\": \"starting\", \"service\": \"flowtilla\", \"api_key\": {}, \"startup\": {}}}",
+            !shared.cfg.api_key.is_empty(),
+            startup
+        ),
+        Some(RETRY_AFTER_S),
+    ))
+}
+
+/// GET /v1/models, /models. Python: `serve/handler.py` 585-589 -
+/// `{"object": "list", "data": models, "models": models}`, the same list
+/// under both keys ("models" is what newer Codex builds decode).
+pub(crate) async fn models(State(shared): State<Shared>, req: Request) -> Response {
+    if let Some(deny) = check_auth(&shared, req.headers()) {
+        return deny;
+    }
+    let rows: Vec<String> = shared
+        .cfg
+        .models
+        .iter()
+        .map(|(_id, name)| {
+            format!(
+                "{{\"id\": {}, \"object\": \"model\", \"created\": {}, \"owned_by\": \"flowtilla\"}}",
+                super::body::q(name),
+                shared.cfg.created
+            )
+        })
+        .collect();
+    let data = format!("[{}]", rows.join(", "));
+    json_response(
+        StatusCode::OK,
+        &format!("{{\"object\": \"list\", \"data\": {data}, \"models\": {data}}}"),
+    )
+}
+
+/// GET /slots with the R5 rules: `?model=` narrows to one resident - a name
+/// nothing answers to, a `hold:x` included, is the 404 - and without a name
+/// the co-resident server lists every loaded resident, the plain one the
+/// shown model's rows untagged (R5.1-R5.4). The `(resident, replica, cards,
+/// mode)` snapshot is the core's (`views::slot_targets`); the per-slot engine
+/// rows are read outside it, per replica (R5.4, task 12d's engine seam).
+///
+/// Python: `serve/handler.py` 879-928.
+pub(crate) async fn slots(State(shared): State<Shared>, req: Request) -> Response {
+    if let Some(deny) = check_auth(&shared, req.headers()) {
+        return deny;
+    }
+    // Rule R5.1 with the start-up registry: `shown()` runs first - while no
+    // model is registered the read is the start-up 503 with `Retry-After`,
+    // the page's own waiting frame's sibling. Without the registry the route
+    // answers exactly as before the wiring.
+    if let Some(answer) = starting_gate(&shared) {
+        return answer;
+    }
+    // `parse_qs(...).get("model")`: the first `model=` of the query.
+    let name = query_model(&req);
+    let wanted = match &name {
+        None => None,
+        Some(given) => match await_name(&shared, given).await {
+            Ok(id) => Some(id),
+            // R5.1: unknown -> 404, a hold name (`hold:x`) unknown too; a
+            // refused or still-starting model is its own 503 (rule 12c).
+            Err(answer) => return answer,
+        },
+    };
+    let waiter = match shared.handle.views(Views::Slots) {
+        Ok(waiter) => waiter,
+        Err(err) => return router_error_response(err),
+    };
+    let reply = match await_reply(&shared, waiter).await {
+        Ok(reply) => reply,
+        Err(answer) => return answer,
+    };
+    let targets = match reply {
+        Reply::Slots(targets) => targets,
+        Reply::Granted { .. }
+        | Reply::Failed { .. }
+        | Reply::Turn { .. }
+        | Reply::Preloaded { .. }
+        | Reply::Unloaded { .. }
+        | Reply::Reserved { .. }
+        | Reply::Released { .. }
+        | Reply::Slept { .. }
+        | Reply::Cards(_)
+        | Reply::Metrics(_)
+        | Reply::History(_)
+        | Reply::Stopped
+        | Reply::Error { .. } => return confused_reply("slots read", &reply),
+    };
+    // R5.2: the shown model's rows as they were - untagged. Every other
+    // branch tags (R5.4).
+    let tagged = name.is_some() || shared.cfg.co_resident;
+    let mut rows: Vec<Value> = Vec::new();
+    for target in &targets {
+        if let Some(wanted) = wanted {
+            if target.resident != wanted {
+                continue;
+            }
+        }
+        let resident = shared
+            .cfg
+            .models
+            .iter()
+            .find(|(id, _)| *id == target.resident)
+            .map_or_else(|| format!("model-{}", target.resident.0), |(_, name)| name.clone());
+        for row in (shared.cfg.slot_rows)(target.replica) {
+            let mut row = row;
+            if tagged {
+                if let Value::Object(fields) = &mut row {
+                    tag_row(fields, &resident, &target.cards, target.gpu_mode);
+                }
+            }
+            rows.push(row);
+        }
+    }
+    json_response(
+        StatusCode::OK,
+        &serde_json::to_string(&Value::Array(rows)).unwrap_or_else(|_| "[]".to_string()),
+    )
+}
+
+/// GET /metrics: one row per configured model - `loaded`, `unloaded`,
+/// `failed`, `loading`, `parked` or `asleep` (rule R5.6, the Python's
+/// `metrics` page figures), the refused model's reason, the load's progress
+/// and the parked model's held MiB where they exist. The rows are the core's
+/// (`crate::views::model_statuses`); the route only answers before the core
+/// is reached when the start-up has shown no model yet (rule R5.1: the start-up
+/// 503 with `Retry-After`).
+///
+/// Python: `serve/handler.py` (`/metrics`), the figures of `views.py`.
+pub(crate) async fn metrics(State(shared): State<Shared>, req: Request) -> Response {
+    if let Some(deny) = check_auth(&shared, req.headers()) {
+        return deny;
+    }
+    if let Some(answer) = starting_gate(&shared) {
+        return answer;
+    }
+    // `?model=` narrows the read to one model - `router.metrics(shown)` of
+    // that one Service (`serve/handler.py` 539-541) - and a name nothing
+    // answers to is the caller's 404. The engine figures of the row
+    // (`engine.model`, and a record's engine figures - the path, the tokens,
+    // the timings) are the adapter's and stay phase 2; the `requests` log
+    // itself is the core's per-model history (F3).
+    let named = match query_model(&req) {
+        None => None,
+        Some(given) => match await_name(&shared, &given).await {
+            Ok(id) => Some(id),
+            Err(answer) => return answer,
+        },
+    };
+    let wanted = named.map(|id| alias_of(&shared, id));
+    let statuses = match metrics_rows(&shared, "metrics read").await {
+        Ok(statuses) => statuses,
+        Err(answer) => return answer,
+    };
+    let rows: Vec<Value> = statuses
+        .iter()
+        .filter(|status| wanted.as_ref().is_none_or(|name| &status.name == name))
+        .map(|status| {
+            let mut row = Map::new();
+            row.insert("name".to_string(), Value::String(status.name.clone()));
+            row.insert("value".to_string(), Value::String(status.value.as_str().to_string()));
+            row.insert(
+                "error".to_string(),
+                status.error.clone().map_or(Value::Null, Value::String),
+            );
+            row.insert(
+                "progress_percent".to_string(),
+                status.progress_percent.map_or(Value::Null, Value::from),
+            );
+            row.insert(
+                "parked_mib".to_string(),
+                status.parked_mib.map_or(Value::Null, Value::from),
+            );
+            Value::Object(row)
+        })
+        .collect();
+    // F3's `requests` row: the named model's finished requests - or the shown
+    // model's with no `?model=`, as `router.metrics(shown)` reads them - the
+    // core's per-model history (`Service.history`, `serve/service.py` L226),
+    // newest last. A record's engine figures are the adapter's (phase 2), so
+    // the row is the two ids the core keeps of the request.
+    let requests: Vec<Value> = match named.or_else(|| shown_model(&shared)) {
+        Some(model) => match history_rows(&shared, model, "metrics read").await {
+            Ok(records) => records
+                .iter()
+                .map(|record| {
+                    let mut row = Map::new();
+                    row.insert("turn".to_string(), Value::from(record.turn.0));
+                    row.insert("replica".to_string(), Value::from(record.replica.0));
+                    Value::Object(row)
+                })
+                .collect(),
+            Err(answer) => return answer,
+        },
+        None => Vec::new(),
+    };
+    let body = serde_json::to_string(&Value::Object(
+        [
+            ("models".to_string(), Value::Array(rows)),
+            ("requests".to_string(), Value::Array(requests)),
+        ]
+        .into_iter()
+        .collect::<Map<_, _>>(),
+    ))
+    .unwrap_or_else(|_| "{\"models\": [], \"requests\": []}".to_string());
+    json_response(StatusCode::OK, &body)
+}
+
+/// GET /v1/status. Python: `serve/handler.py` 601-605 - the shown model's
+/// `v1_status()` merged with the model list, the swap and the start-up
+/// registry's status, and `{"service": "basalt"}` alone while no service is up.
+/// The router half is the two words the Python's dict opens with
+/// (`serve/service.py` 1271: `"service"`, `"model"`); the context, the APIs,
+/// the activity and the last timings are the engine session's figures and stay
+/// with the Basalt adapter (phase 2), and `models` is what `/v1/models`
+/// already answers.
+pub(crate) async fn v1_status(State(shared): State<Shared>, req: Request) -> Response {
+    if let Some(deny) = check_auth(&shared, req.headers()) {
+        return deny;
+    }
+    let model = shown_alias(&shared).map_or_else(|| "null".to_string(), |name| q(&name));
+    json_response(
+        StatusCode::OK,
+        &format!("{{\"service\": \"flowtilla\", \"model\": {model}}}"),
+    )
+}
+
+/// GET /props. Python: `serve/handler.py` 869-905 `_props`: `?model=` names the
+/// model (none: the shown one), a name nothing answers to is the 404, and a load
+/// under way is waited for rather than refused (`svc.wait_load()`, L875) - so a
+/// load that fails answers this route its error instead of a body.
+///
+/// The props themselves - the sampling defaults, the context, the chat template,
+/// the slots, the modalities - are the engine session's figures and stay with
+/// the Basalt adapter (phase 2); what the router answers is the model's name
+/// and whether its engine is up, both of which are the core's books.
+pub(crate) async fn props(State(shared): State<Shared>, req: Request) -> Response {
+    if let Some(deny) = check_auth(&shared, req.headers()) {
+        return deny;
+    }
+    let name = match query_model(&req) {
+        None => match shown_or_answer(&shared) {
+            Ok(model) => model,
+            Err(answer) => return answer,
+        },
+        Some(given) => match await_name(&shared, &given).await {
+            Ok(model) => model,
+            Err(answer) => return answer,
+        },
+    };
+    let alias = alias_of(&shared, name);
+    let sleeping = match wait_for_load(&shared, &alias).await {
+        Ok(sleeping) => sleeping,
+        Err(answer) => return answer,
+    };
+    json_response(
+        StatusCode::OK,
+        &format!("{{\"model_alias\": {}, \"is_sleeping\": {sleeping}}}", q(&alias)),
+    )
+}
+
+/// How often the load wait looks at the core again. The Python blocks on
+/// `Service.loading`'s condition variable (`serve/handler.py` 875); the router
+/// publishes no such notification, so the read is polled - the same 10 ms step
+/// `GenState::wait_ended` and the fake's gates poll with.
+const LOAD_POLL: Duration = Duration::from_millis(10);
+
+/// The reason a failed load answers with when the core kept no text for it.
+const FAILED_LOAD: &str = "the load failed";
+
+/// The Python's `svc.wait_load()` (`serve/handler.py` 875): a load under way is
+/// waited for, not refused, and a load that failed answers the route the
+/// `GpuBusy`/`EngineDied` 503 of L877-880 instead of a body. `Ok(true)` is the
+/// engine up, `Ok(false)` the model down and asleep - `is_sleeping`'s value.
+///
+/// The wait is bounded by `ServerConfig::control_wait`, the bound every other
+/// router answer here carries (design.md §3.1): the core has no condition
+/// variable to block on, so its status word is polled, and a wait that runs out
+/// answers the bounded-wait 503 rather than standing.
+async fn wait_for_load(shared: &Shared, alias: &str) -> Result<bool, Response> {
+    let deadline = tokio::time::Instant::now() + shared.cfg.control_wait;
+    loop {
+        let standing = match model_standing(shared, alias).await {
+            Ok(standing) => standing,
+            Err(answer) => return Err(answer),
+        };
+        match standing {
+            // A load or a wake under way: look again, until the bound.
+            Some((ModelValue::Loading, _)) => {}
+            // The load failed: the 503 the route owes, with the reason the core
+            // kept for it (F3: the error travels with the row while it says
+            // `failed`).
+            Some((ModelValue::Failed, error)) => {
+                return Err(json_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    &err_body("server_error", &error.unwrap_or_else(|| FAILED_LOAD.to_string())),
+                ))
+            }
+            Some((ModelValue::Loaded, _)) => return Ok(false),
+            // Down and asleep, or the config lists no such model at all:
+            // nothing stands on it.
+            Some((ModelValue::Unloaded | ModelValue::Parked | ModelValue::Asleep, _)) | None => return Ok(true),
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &err_body("server_error", "the router did not answer within its bound"),
+            ));
+        }
+        tokio::time::sleep(LOAD_POLL).await;
+    }
+}
+
+/// One model's state word and the reason its last load failed, from the core's
+/// status read; `None` where the read holds no row for it.
+async fn model_standing(shared: &Shared, alias: &str) -> Result<Option<(ModelValue, Option<String>)>, Response> {
+    let statuses = metrics_rows(shared, "props read").await?;
+    Ok(statuses
+        .iter()
+        .find(|status| status.name == alias)
+        .map(|status| (status.value, status.error.clone())))
+}
+
+/// One read of the core's status rows: the command, its bounded await, and the
+/// answer a reply no read asked for owes. `/metrics` answers them and `/props`'
+/// load wait polls them, so the read is one function and not two.
+///
+/// The rows come out of the reply by copy: the reply owns them and its other
+/// variants are what the confused answer names, and a read answers a handful of
+/// models.
+async fn metrics_rows(shared: &Shared, route: &str) -> Result<Vec<ModelStatus>, Response> {
+    let waiter = match shared.handle.views(Views::Metrics) {
+        Ok(waiter) => waiter,
+        Err(err) => return Err(router_error_response(err)),
+    };
+    let reply = match await_reply(shared, waiter).await {
+        Ok(reply) => reply,
+        Err(answer) => return Err(answer),
+    };
+    let statuses = match &reply {
+        Reply::Metrics(statuses) => statuses.clone(),
+        Reply::Granted { .. }
+        | Reply::Failed { .. }
+        | Reply::Turn { .. }
+        | Reply::Preloaded { .. }
+        | Reply::Unloaded { .. }
+        | Reply::Reserved { .. }
+        | Reply::Released { .. }
+        | Reply::Slept { .. }
+        | Reply::Cards(_)
+        | Reply::Slots(_)
+        | Reply::History(_)
+        | Reply::Stopped
+        | Reply::Error { .. } => return Err(confused_reply(route, &reply)),
+    };
+    Ok(statuses)
+}
+
+/// One read of the core's per-model request history: the command, its bounded
+/// await, and the answer a reply no read asked for owes - as [`metrics_rows`]
+/// is for the status rows. The records are the core's own (F3's `requests`
+/// row); the engine figures a record's full Python form carries are the
+/// adapter's and stay phase 2.
+async fn history_rows(shared: &Shared, model: ModelId, route: &str) -> Result<Vec<RequestRecord>, Response> {
+    let waiter = match shared.handle.views(Views::History(model)) {
+        Ok(waiter) => waiter,
+        Err(err) => return Err(router_error_response(err)),
+    };
+    let reply = match await_reply(shared, waiter).await {
+        Ok(reply) => reply,
+        Err(answer) => return Err(answer),
+    };
+    let records = match &reply {
+        Reply::History(records) => records.clone(),
+        Reply::Granted { .. }
+        | Reply::Failed { .. }
+        | Reply::Turn { .. }
+        | Reply::Preloaded { .. }
+        | Reply::Unloaded { .. }
+        | Reply::Reserved { .. }
+        | Reply::Released { .. }
+        | Reply::Slept { .. }
+        | Reply::Cards(_)
+        | Reply::Slots(_)
+        | Reply::Metrics(_)
+        | Reply::Stopped
+        | Reply::Error { .. } => return Err(confused_reply(route, &reply)),
+    };
+    Ok(records)
+}
+
+/// R5.4: every row gets `resident` (the alias), `cards` (sorted; `null`
+/// where unknown) and `gpu_mode` (`"pool"` for a several-replica model - the
+/// core marks it - else the replica's gpu-mode, else `"single"`).
+fn tag_row(
+    fields: &mut Map<String, Value>,
+    resident: &str,
+    cards: &flowtilla_router::api::Cards,
+    gpu_mode: Option<GpuMode>,
+) {
+    fields.insert("resident".to_string(), Value::String(resident.to_string()));
+    let cards = match cards {
+        None => Value::Null,
+        Some(cards) => Value::Array(cards.iter().map(|c| Value::from(*c)).collect()),
+    };
+    fields.insert("cards".to_string(), cards);
+    let mode = match gpu_mode {
+        None => "single",
+        Some(GpuMode::Peer) => "peer",
+        Some(GpuMode::Split) => "split",
+        Some(GpuMode::Tensor) => "tensor",
+        Some(GpuMode::Pool) => "pool",
+    };
+    fields.insert("gpu_mode".to_string(), Value::String(mode.to_string()));
+}

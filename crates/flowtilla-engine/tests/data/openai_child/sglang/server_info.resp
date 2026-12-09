@@ -1,0 +1,6 @@
+# unverified: from docs/code
+# source: sglang python/sglang/srt/entrypoints/http_server.py:895 (/server_info; representative keys of the resolved server args plus live state, see server_utils.py:204 build_server_info)
+status: 200
+header: Content-Type: application/json
+
+{"model_path":"/models/m","host":"127.0.0.1","port":30000,"tp_size":1,"dp_size":1,"version":"0.0.0","frontend":"python","internal_states":[{"num_running_reqs":0,"num_queue_reqs":0}]}

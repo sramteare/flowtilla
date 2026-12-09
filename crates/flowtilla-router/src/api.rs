@@ -1,0 +1,227 @@
+//! The router's one public surface (closing task C1, `docs/plan.md` §6 C1,
+//! §7.13): the only path another crate may take into the router.
+//!
+//! Everything else in this crate is an implementation detail: the modules
+//! behind it are `pub(crate)` unless the `internals` cargo feature is on (a
+//! feature for the router's OWN integration tests and nothing else - see
+//! `lib.rs`). This module re-exports, it does not move: every item below
+//! stands where it always stood, in the module that owns its rule, and is
+//! named here so the server and the API layer can reach it without a path
+//! into the internals.
+//!
+//! What the surface carries, and why each piece is here:
+//!
+//! - the actor's command surface ([`Router`], [`RouterHandle`], [`Hooks`],
+//!   [`ReplicaBackend`], [`RegistryCtl`], [`ReplyWaiter`], [`RouterError`]):
+//!   the handler side of the single-owner actor (`docs/design.md` §3.1-§3.2);
+//! - the reply and view types ([`Reply`], [`ReserveAnswer`], [`Views`],
+//!   [`Cards`], [`ModelStatus`], [`ModelValue`], [`RequestRecord`],
+//!   [`SleepResult`], [`OpResult`], [`Outcome`]) and the ids that name what
+//!   they answer about ([`ModelId`], [`ReplicaId`], [`Generation`],
+//!   [`TurnId`], [`Card`], [`PlacementId`]): what a command's answer and a
+//!   read-only view are made of;
+//! - the bounds the HTTP layer reads ([`RETRY_AFTER_S`], [`QUEUE_BEAT_S`],
+//!   [`REGISTER_WAIT_S`], [`RAM_FLOOR_DEFAULT_MIB`]): the one source of every
+//!   timeout value (`docs/plan.md` §7.5), of which the start-up 503's
+//!   `Retry-After`, the queue keep-alive beat, the register wait and the RAM
+//!   floor are the ones the server answers with;
+//! - the start-up registry types the server drives ([`Await`],
+//!   [`StartupView`], [`Checked`], [`Registry`], [`SlotEntry`]): rule 12c's
+//!   register-after-listen, from the slot's entry to the answer a waiting
+//!   request gets;
+//! - [`Config`], the plain settings struct the rules read (R1.1, R3.1, R4.7),
+//!   and [`Setup`], the builder that assembles a `Core` from outside instead
+//!   of hand-built state values (closing task C1, item 2).
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use flowtilla_config::placements::GpuMode;
+use flowtilla_hw::hardware::Hardware;
+
+pub use crate::actor::{Hooks, RegistryCtl, ReplicaBackend, ReplyWaiter, Router, RouterError, RouterHandle};
+pub use crate::bounds::{QUEUE_BEAT_S, RAM_FLOOR_DEFAULT_MIB, REGISTER_WAIT_S, RETRY_AFTER_S};
+pub use crate::core::state::Config;
+pub use crate::core::types::{
+    Card, Cards, Generation, ModelId, ModelStatus, ModelValue, OpResult, Outcome, PlacementId, ReplicaId, Reply,
+    RequestRecord, ReserveAnswer, SleepResult, TurnId, Views,
+};
+pub use crate::registry::{Await, Checked, FailedModel, Registry, SlotEntry, StartupStatus, StartupView};
+
+/// Assemble a router's state from outside (closing task C1, item 2): the
+/// builder the server's `TestServer` and its tests go through instead of
+/// hand-built `core::state` values.
+///
+/// One `Setup` is one `Core` under one [`Config`]; the methods book models,
+/// replicas and placements into it the way a finished load or a written
+/// placement leaves them, and [`Setup::spawn`] hands the state to the actor
+/// and answers with the [`RouterHandle`] every handler talks to. The ids are
+/// the core's own never-reused counters (`docs/design.md` §3.2), drawn in the
+/// order the state that stands for them was always drawn in.
+pub struct Setup {
+    core: crate::core::state::Core,
+}
+
+impl Setup {
+    /// A router with nothing in it under `config` (the plain settings struct,
+    /// re-exported here; R1.1, R3.1, R4.7).
+    #[must_use]
+    pub fn new(config: Config) -> Setup {
+        Setup {
+            core: crate::core::state::Core::new(config),
+        }
+    }
+
+    /// A cold model on `card`: one replica, nothing measured (R4.5's
+    /// estimate-only state), the placements as given (R1.7, S6) - the state a
+    /// load starts from. Returns the model and its replica.
+    pub fn model(&mut self, name: &str, card: u32, placements: Vec<PlacementId>) -> (ModelId, ReplicaId) {
+        let model = self.core.next_model();
+        let replica = self.core.next_replica();
+        self.core.replicas.insert(
+            replica,
+            crate::core::state::Replica {
+                model,
+                state: crate::core::types::ReplicaState::Cold,
+                ram_need: crate::core::types::Need::Unmeasured,
+                size_bytes: None,
+                cards: Some(std::collections::BTreeSet::from([card])),
+            },
+        );
+        self.core.models.insert(
+            model,
+            crate::core::state::Model::new(name.to_string(), vec![replica], placements),
+        );
+        (model, replica)
+    }
+
+    /// A model whose one replica stands **resident** on `card` under a pid of
+    /// its own, the state a finished load leaves behind (T13 step 9): the
+    /// model joins the residents and becomes the current one, and the
+    /// generation its engine must be started under comes back with the ids
+    /// (`docs/design.md` §3.2: a session runs on the replica it was granted).
+    pub fn resident(&mut self, name: &str, card: u32, pid: u32) -> (ModelId, ReplicaId, Generation) {
+        let model = self.core.next_model();
+        let generation = self.core.next_generation();
+        let replica = self.resident_replica(model, card, generation, pid);
+        self.book_resident(model, name, replica);
+        (model, replica, generation)
+    }
+
+    /// A **pool** of `count` resident replicas (P1): one per card
+    /// 0..`count`, each under its own generation and a pid of its own
+    /// (`pid_base + 0..count`); the model is a pool, joins the residents and
+    /// becomes the current one. Returns the model and, per replica in card
+    /// order, its id and the generation its engine must be started under.
+    pub fn pool(&mut self, name: &str, count: usize, pid_base: u32) -> (ModelId, Vec<(ReplicaId, Generation)>) {
+        let model = self.core.next_model();
+        let mut replicas = Vec::new();
+        let mut generations = Vec::new();
+        for index in 0..count {
+            let generation = self.core.next_generation();
+            let replica = self.resident_replica(
+                model,
+                u32::try_from(index).unwrap_or_default(),
+                generation,
+                pid_base.saturating_add(u32::try_from(index).unwrap_or_default()),
+            );
+            replicas.push(replica);
+            generations.push(generation);
+        }
+        let mut entry = crate::core::state::Model::new(name.to_string(), replicas.clone(), Vec::new());
+        // P1: a model with more than one replica is a pool, and `pool::is_pool`
+        // reads this flag - without it the session books are never consulted.
+        entry.pool = true;
+        self.core.models.insert(model, entry);
+        self.core.residents.push(model);
+        self.core.current = Some(model);
+        (model, replicas.into_iter().zip(generations).collect())
+    }
+
+    /// One written placement on `cards` in group `group` (R1.7, S6): `None`
+    /// cards are unknown and so conflicting with everything, `gpu_mode` says
+    /// how its cards work together (R5.4). Returns the placement's id.
+    pub fn placement(&mut self, group: usize, cards: Cards, gpu_mode: Option<GpuMode>) -> PlacementId {
+        let placement = self.core.next_placement();
+        self.core
+            .placements
+            .insert(placement, crate::core::state::Placement { group, cards, gpu_mode });
+        placement
+    }
+
+    /// The RAM `replica` measured on a previous start (R4.3's remembering,
+    /// through the core's own door - what `ram::on_load_measured` does for a
+    /// load that ended with its measurement).
+    pub fn measured_need(&mut self, replica: ReplicaId, mib: u64) {
+        crate::ram::on_load_measured(&mut self.core, replica, Some(mib));
+    }
+
+    /// The start-up registry for the configured slots (rule 12c): one slot
+    /// per entry, in the config's order, the slots' model ids reserved from
+    /// the router's own counters. Hand it to [`Setup::spawn_with_registry`].
+    pub fn startup(&mut self, entries: impl IntoIterator<Item = SlotEntry>) -> Registry {
+        Registry::new(self.core.ids(), entries)
+    }
+
+    /// Start the actor (docs/plan.md §6, task 12a): the state as built, one
+    /// engine per replica, the machine seam and the hooks. Must be called
+    /// from inside a tokio runtime.
+    #[must_use]
+    pub fn spawn(
+        self,
+        backends: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>>,
+        hardware: Option<Arc<dyn Hardware>>,
+        hooks: Hooks,
+    ) -> RouterHandle {
+        Router::spawn(self.core, backends, hardware, hooks)
+    }
+
+    /// [`Setup::spawn`] with the start-up registry (rule 12c, task 12c's
+    /// wiring): the actor owns the registry like every other router state and
+    /// gates a `Join` or `Load` naming a model that has not registered yet.
+    #[must_use]
+    pub fn spawn_with_registry(
+        self,
+        registry: Registry,
+        backends: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>>,
+        hardware: Option<Arc<dyn Hardware>>,
+        hooks: Hooks,
+    ) -> RouterHandle {
+        Router::spawn_with_registry(self.core, Some(registry), backends, hardware, hooks)
+    }
+
+    /// One resident replica of `model` on `card`, under `generation` and a
+    /// pid of its own: the state a finished load leaves behind (T13 step 9).
+    fn resident_replica(&mut self, model: ModelId, card: u32, generation: Generation, pid: u32) -> ReplicaId {
+        let replica = self.core.next_replica();
+        self.core.replicas.insert(
+            replica,
+            crate::core::state::Replica {
+                model,
+                state: crate::core::types::ReplicaState::Resident {
+                    placement: None,
+                    generation,
+                    pid: Some(pid),
+                    draining: None,
+                    drain_deadline: None,
+                },
+                ram_need: crate::core::types::Need::Unmeasured,
+                size_bytes: None,
+                cards: Some(std::collections::BTreeSet::from([card])),
+            },
+        );
+        replica
+    }
+
+    /// Book a resident model: the books' entry over its one replica, then the
+    /// residents list and the current model (T12: the loaded models, in load
+    /// order, and the one whose turns run now).
+    fn book_resident(&mut self, model: ModelId, name: &str, replica: ReplicaId) {
+        self.core.models.insert(
+            model,
+            crate::core::state::Model::new(name.to_string(), vec![replica], Vec::new()),
+        );
+        self.core.residents.push(model);
+        self.core.current = Some(model);
+    }
+}

@@ -1,0 +1,4 @@
+# unverified: from docs/code
+# source: https://docs.vllm.ai/en/latest/serving/online_serving/index.html (/health: 200 when the model is loaded, empty body)
+status: 200
+

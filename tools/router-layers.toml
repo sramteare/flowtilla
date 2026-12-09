@@ -1,0 +1,244 @@
+# Allowed intra-crate `use` edges inside flowtilla-router (plan §3, §7.4).
+# Checked by tests/layers.rs in flowtilla-workspace-checks, which gets the
+# module->module `use` edges from
+#   cargo modules dependencies --package flowtilla-router --lib \
+#     --no-externs --no-fns --no-types --no-traits
+# and fails on any edge not listed here (naming it).
+#
+# A key is a crate-relative module path ("core", "core::state", ...). Its list
+# is the set of modules that module may `use`. An entry "<m>" allows the module
+# "<m>" itself AND any submodule "<m>::...". The single entry "*" allows every
+# in-crate module.
+#
+# Rule (plan §3): the core owns the state, driver drives core at the Core level,
+# feature modules only reach the core and the bounds, and the actor may reach
+# everything (it owns the whole crate). Feature modules do not reach each other
+# yet; a task that needs such an edge edits this list in its reviewed patch.
+#
+# No module may `use` an HTTP crate; that is a crate-dependency rule enforced by
+# tests/externals.rs (axum/hyper/tower/http/... may not be a flowtilla-router
+# dependency at all), not by this intra-crate table.
+#
+# There is intentionally no "crate" key: the crate root (lib.rs) is the
+# composition root — it only declares `pub mod` children — and tests/layers.rs
+# does not constrain edges out of it.
+
+[layers]
+# core (and its submodules) may use other core modules and the bounds.
+core = ["core", "bounds"]
+"core::types" = ["core", "bounds"]
+"core::state" = ["core", "bounds"]
+# The one upward edge (plan §3): `Core::handle` is the single match over
+# `Event`, and every arm hands the event to the feature module that owns its
+# rule. Without it the core could not dispatch and the feature modules could
+# not be reached from the one place that may call them.
+"core::dispatch" = ["*"]
+"core::transitions" = ["core", "bounds"]
+"core::invariants" = ["core", "bounds"]
+
+# bounds holds the timeout values and reaches nothing.
+bounds = []
+
+# driver drives the core at the Core level and nothing else.
+driver = ["core"]
+
+# feature modules reach the core and the bounds, and not each other yet.
+# `schedule` split into submodules (task M-B2 item 5, the file grew past 400
+# lines): the root keeps the entry points `crate::core::dispatch` calls and the
+# worker pass, `grant` the turn and the grant rule (T1-T9), `coresident` the
+# co-resident reads (T4-T6, T14, S5), `swap` the swap's phases (S1, S2) and the
+# state an op carries, `fail` the failure of a swap op and of a batch. A submodule
+# reaches the core, the bounds and the guard it needs and never back up into the
+# root, so the graph stays acyclic. `coresident` is a leaf over `core` and
+# `choice`, which is what lets `grant` and `swap` read it without a cycle. Task
+# M-B1 item 4's choice/RAM edges into the swap now sit in `schedule::swap`
+# (`choice::place`, `ram::on_load_measured`); the root keeps `choice::nowhere`
+# and `end_choice`.
+# Task 5e added two edges to the root: `park` for the unload's parked half
+# (`park::evict::unload_parked`, `park::evict::stop_order`) and `holds` for the one
+# setter of a hold's state (`holds::hold_to`), which F1's failed hold, F5's failed
+# head and F11's shutdown all go through. Neither reaches back into `schedule`, so
+# the graph stays a tree.
+# Task M-C2 item 1 added one edge to the root: `placements` for the F7
+# failed-load cleanup a failed `Load` op's F1 path owes it
+# (`placements::on_failed_load` - the placement the load tried ends, the pick
+# goes, `active` clears). `placements` reaches the core, the bounds, `choice`
+# and `park` and never back into `schedule`, so the graph stays a tree.
+schedule = [
+  "core",
+  "bounds",
+  "choice",
+  "holds",
+  "park",
+  "placements",
+  "schedule",
+]
+"schedule::grant" = ["core", "schedule::coresident", "schedule::pool"]
+# Task 5d's pools (rules P1, P2, P3): the replica choice and its books, the
+# per-replica lists the swap's phases and the unload walk read. A leaf over the
+# core and the bounds, like `coresident`.
+"schedule::pool" = ["core", "bounds"]
+"schedule::coresident" = ["core", "choice"]
+# Task M-C3 item 1 added two edges here: `schedule::fail`, because R4.6 step 5's
+# refusal at S1 step 7 is F1's transaction and `fail` is the one owner of it
+# (`fail_head`); and `placements`, for the F7 cleanup a refused load owes - the
+# placement the load tried ends, exactly as the root's own F1 path gives it
+# (`placements::on_failed_load`). `fail` reaches the core, the bounds, `choice` and
+# `holds`, and `placements` the core, the bounds, `choice`, `park`, `ram` and
+# `schedule::fail`; neither reaches back here, so the graph stays a tree.
+"schedule::swap" = [
+  "core",
+  "bounds",
+  "choice",
+  "park",
+  "placements",
+  "ram",
+  "schedule::coresident",
+  "schedule::fail",
+  "schedule::pool",
+  "schedule::vram",
+]
+# `fail` reaches `holds` for R2.1's one setter: a failed hold (F1), a failed head
+# (F5) and a shutdown's release (F11) all move a hold through it. Round 2 added
+# two sibling edges for S1's exception path's graceful ends (`cleanup_opened`):
+# `schedule::pool` for the `loaded` list the endings run on and `schedule::swap`
+# for the opener of one ending. This closes a cycle with `swap -> schedule::fail`
+# (also `fail -> swap -> vram/placements -> fail`): the layer test checks each
+# edge, not acyclicity, so nothing catches it. Known and tracked in
+# docs/followups.md: move the op opener (`open_op`, `opening_state`) into a leaf
+# module both reach. Task A5 made `fail` the one owner of every kill and every
+# unload: `fail::open_unload` is the one door an `Unload` op opens through (it
+# opens via `swap::open_op`'s gate, so the `schedule::swap` edge stays), and
+# `fail::book_unload` - the park's "not parked, ended" - books through `park`'s
+# one booking. `park` is a leaf over the core and the bounds and never reaches
+# back into `schedule`, so the graph stays a tree.
+"schedule::fail" = [
+  "core",
+  "bounds",
+  "choice",
+  "holds",
+  "park",
+  "schedule::pool",
+  "schedule::swap",
+]
+# Task 5e's load path: the bounded wait for `min_free_vram_mib` and the restart
+# tries, which end in `fail`'s F1 transaction. It reaches the core, the bounds and
+# `choice` (`choice::free_vram`) and never `schedule`'s root. Task 5d added
+# `schedule::pool`: the swap's phases walk a pool's replicas (P1, S1 steps 3, 5
+# and 7) and a pool leaves `residents` only when every one of them is down.
+"schedule::vram" = ["core", "bounds", "choice", "schedule::fail"]
+choice = ["core", "bounds"]
+# Task 8a-8b (plan §6): `placements` is the placement lifecycle around the
+# choice - the `/v1/load` place (F9, R1.10), the `use` that ends the placement
+# left (R1.8) and the death/failed-load steps of F7. It reads the choice (R1.8's
+# `place`, R1.9's `end_choice`) and R3.7's held-parked eviction, and nothing
+# else; the choice never reaches back here (it is a pure reading, its own file).
+# Task M-C3 item 1 added two edges here: `ram` for the room check a weights load
+# passes before its engine starts on the F9 path (rule R4.6, the same check S1 step 7
+# runs), and `schedule::fail` for F2's text and the `/v1/load` turns a refused load
+# answers - the books a refusal leaves are the ones a failed start's answer leaves
+# (`schedule::on_op_done`'s in-bound arm), and only that module owns them. Neither
+# reaches back here: `ram` is a leaf over the core and `schedule::fail` over the core,
+# `choice` and `holds`, so the graph stays a tree.
+placements = ["core", "bounds", "choice", "park", "ram", "schedule::fail"]
+holds = ["core", "bounds", "holds"]
+# `holds` split into submodules (task 9a, the file grew past 400 lines); a
+# submodule reaches the core, the bounds and its siblings, and nothing else.
+# `holds::booking` also reaches `choice`: R2.2 step 10 ends every pick whose
+# placement touches a freshly booked card through R1.9's one setter
+# (`choice::end_choice`), so the pick cannot outlive the card it chose.
+"holds::booking" = ["core", "bounds", "holds", "choice"]
+# `holds::drain` (task 9b, rule R2.4) reaches `choice` for the pick a failed or
+# landed hold spends (R1.9) and `park` for the two endings the drain's step 1 and
+# step 2 are made of - R3.6's `end_parked_on` and the model name the guard's
+# reason carries. It does NOT reach `schedule`: a drain is not a `Core::swap` (the
+# invariant `SwapTargetUnknown` refuses a target that is neither resident nor
+# loading), so the worker pass in `schedule` opens the olds' endings and owns the
+# fold, which keeps the graph a tree.
+"holds::drain" = ["core", "choice", "holds", "park"]
+"holds::reap" = ["core", "holds"]
+"holds::release" = ["core", "holds"]
+"holds::reply" = ["core", "bounds", "holds"]
+"holds::state" = ["core", "holds"]
+# Task 10a (plan §6): `ram` is the core half of the RAM guard and `ram_store`
+# its pure text/table half; the guard merges into and warns about the ledger
+# through it, which is the whole reason the pair exists. Task 10b split `ram`
+# into its needs and its room making once the guard landed and the file outgrew
+# ~400 lines: the needs half reaches the ledger through `ram_store`, and the room
+# half reaches the needs (in-memory first, then saved, R4.6 step 2) through the
+# `ram` root and nothing else.
+ram = ["core", "bounds", "ram", "ram_store"]
+"ram::needs" = ["core", "bounds", "ram_store"]
+"ram::room" = ["core", "bounds", "ram"]
+ram_store = ["core", "bounds"]
+park = ["core", "bounds"]
+# `park` split into submodules (task 11a, the file grew past ~400 lines once the
+# rules landed); a submodule reaches the core, the bounds and its siblings.
+# `park::old` is the park of an old the swap switches away from (S7, R3.2) and
+# `park::wake` the parked replica's next turn (R3.3); `park::evict` ends a parked
+# copy and reaches `choice` for R3.7's held-card read (`choice::held`, R1.1). The
+# swap reaches `park` for the one hook S7 needs - opening the park on an old - and
+# `park` never reaches back into `schedule`, whose submodules are private to it,
+# so the module graph stays a tree. Task A5: `park::old`'s "not parked, ended"
+# opens its unload through the one owner (`schedule::fail::book_unload`), so
+# `park::old` reaches `schedule::fail`; `fail` reaches `park` (the booking) and
+# `park` the root only, so no cycle closes.
+"park::books" = ["core"]
+"park::old" = ["core", "bounds", "park", "schedule::fail"]
+"park::evict" = ["core", "bounds", "choice", "park"]
+"park::wake" = ["core", "park"]
+sleep = ["core", "bounds", "sleep"]
+# `sleep` split into submodules (task 11b, the file grew past 400 lines); a
+# submodule reaches the core, the bounds and its siblings, and nothing else.
+# Task A5: the idle unload opens through the one owner of an unload
+# (`schedule::fail::open_unload`), so `sleep::check` reaches `schedule::fail`;
+# `fail` never reaches `sleep`, so the graph stays a tree.
+"sleep::check" = ["core", "bounds", "sleep", "schedule::fail"]
+"sleep::fold" = ["core", "bounds", "sleep"]
+# `sleep` gained its control submodule (task 11c, rule E1).
+"sleep::control" = ["core", "sleep"]
+registry = ["core", "registry"]
+# `registry` split into submodules (task 12c, the start-up registry grew past
+# ~400 lines): `slots` holds the slots, the registry's state and everything
+# that moves it (the wait, the wake, the registration pass), `wait` the answer
+# a waiting request gets, `checks` what a pass leaves behind and the start-up
+# load failure's decision. `Registry` is defined in `slots` and every `impl`
+# of it stands there - an `impl` of a sibling's type would make
+# cargo-modules attribute its methods' uses to the defining module and read
+# as a reverse edge - so the graph is layered and stays acyclic.
+"registry::slots" = ["core", "bounds", "registry::wait", "registry::checks"]
+"registry::wait" = ["core", "bounds"]
+"registry::checks" = ["core", "registry::wait"]
+# Task A5: the load path's `KillRequested` answer is the one door for a kill
+# (`schedule::fail::kill`), so `load_path` reaches `schedule::fail`; `fail` never
+# reaches `load_path`, so the graph stays a tree.
+load_path = ["core", "bounds", "schedule::fail"]
+views = ["core", "bounds"]
+
+# Task C1 (plan §6 C1, §7.13): `api` is the crate's one public surface - the
+# module every other crate goes through (the gate that checks the other side,
+# the cross-crate one, is flowtilla-workspace-checks/tests/router_api.rs). It
+# re-exports the actor's command surface, the bounds the HTTP layer answers
+# with, the core's state and types, the RAM measurement a load remembers and
+# the start-up registry, and its `Setup` builder assembles a `Core` from
+# outside; nothing reaches into it, so in the real graph it is a leaf over the
+# modules it re-exports. It carries "*" like the actor does, and for the same
+# shape of reason: a concrete entry would be a node the actor's own "*"
+# expansion reaches (actors reach everything) while reaching back into the
+# actor, and the "*" entry keeps both of them hubs the expansion never
+# expands onto (tests/layers.rs, `allowed_edges`).
+api = ["*"]
+
+# the actor owns the crate and may use everything in it.
+actor = ["*"]
+# Task 12a split the actor into submodules once `actor.rs` outgrew ~400 lines:
+# the channel types and the actor's bounds (`actor::channel`), the boxed
+# engine seam and the effect hooks (`actor::backend`), the loop and effect
+# runner (`actor::core_task`) and the command surface (`actor::handles`). Like
+# the actor itself they own the whole crate's vocabulary, so each may reach
+# every in-crate module; none of them reaches back into the `actor` root,
+# which keeps the module graph a tree.
+"actor::backend" = ["*"]
+"actor::channel" = ["*"]
+"actor::core_task" = ["*"]
+"actor::handles" = ["*"]

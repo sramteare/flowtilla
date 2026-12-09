@@ -4,9 +4,12 @@
   ],
   "format": "rust",
   "minLines": 12,
+  "maxLines": 20000,
+  "maxSize": "2mb",
   "threshold": 0,
   "ignore": [
     "crates/basalt-*/**",
+    "**/tests/**",
     "**/tests/fixtures/**"
   ],
   "reporters": [

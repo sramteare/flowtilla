@@ -1,0 +1,573 @@
+//! The HTTP routes: mounting the API onto the router's outcomes with axum
+//! (`docs/plan.md` §6, task 6b).
+//!
+//! Every route answers through one of two doors, never a third:
+//!
+//! * what the router's `Core` decides is mapped by
+//!   [`flowtilla_api::errors::status_and_body`] (every `Outcome`) or
+//!   [`flowtilla_api::errors::engine_status_and_body`] (every `EngineError`);
+//! * what the `Core` deferred to HTTP (rule R2.2 steps 1-4, the request body
+//!   checks) is checked here with the Python's own messages.
+//!
+//! The gates are the Python's `_authorized`, `_foreign_page`, `_own_page` and
+//! `_control_body` (`serve/handler.py` 453-462, 301-320, 996-1015, 963-991) in
+//! the Python's order: key, then the `/v1/` page check, then the same-origin
+//! JSON check, then the body. Every await of a router answer is bounded
+//! (`docs/design.md` §3.1): the wait is `ServerConfig::control_wait` and an
+//! answer that never comes, a full work channel or a gone actor is a 503.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::{Request, State};
+use axum::http::{header, HeaderValue, Method, StatusCode};
+use axum::response::Response;
+use axum::routing::{get, post};
+use axum::Router;
+use flowtilla_router::api::{Await, ModelId, RouterHandle, StartupView, QUEUE_BEAT_S, REGISTER_WAIT_S, RETRY_AFTER_S};
+use tokio::sync::watch;
+
+mod body;
+mod cards;
+mod chat;
+mod control;
+mod gates;
+mod status;
+
+/// How the `/slots` read gets one replica's per-slot engine rows (rule R5.4:
+/// the (resident, replica, cards, mode) snapshot comes from the owner, the
+/// engine rows from each replica outside it). `crates/flowtilla-engine`'s
+/// `Backend` trait has no row query yet (task 12d's engine HTTP session), so
+/// the seam is this closure: production answers empty rows until it lands, a
+/// test hands a fixed fake row.
+pub type SlotRows = Arc<dyn Fn(flowtilla_router::api::ReplicaId) -> Vec<serde_json::Value> + Send + Sync>;
+
+/// What the routes need beyond the router handle: the configured models and
+/// their never-reused ids (assigned with the `Core` by the start-up wiring),
+/// the key, the origin policy and the body bound of every router answer.
+#[derive(Clone)]
+pub struct ServerConfig {
+    /// The configured models: each alias with the `ModelId` the `Core` gave it.
+    /// `GET /v1/models` lists these, and `/v1/load`, `/v1/unload` and
+    /// `GET /slots?model=` resolve names through them.
+    pub models: Vec<(ModelId, String)>,
+    /// The API key; empty means no auth (Python `shared.api_key`).
+    pub api_key: String,
+    /// The `--co-resident` option (rule R5.2, R2.2 step 5).
+    pub co_resident: bool,
+    /// How many cards the server has, as nvidia-smi numbers them (rule R2.2
+    /// step 4: `card_numbers` refuses a card this server has not).
+    pub card_count: u32,
+    /// Origins a page of may control the server from (Python
+    /// `shared.trusted_origins`).
+    pub trusted_origins: Vec<String>,
+    /// The `--allowed-host` names, already normalised by
+    /// `security::allowed_hosts_of` (Python `serve/security.py:109-127`);
+    /// `"*"` turns the `Host` check off
+    /// (`serve/handler.py` 199-213 reads the list and the `"*"`).
+    pub allowed_hosts: Vec<String>,
+    /// The `--cors-origin` list, already normalised by
+    /// `security::origins_of` (Python `serve/security.py:224-243`; the flag
+    /// feeds it at `serve/server.py:646-652`).
+    pub cors_origins: Vec<String>,
+    /// Every non-IP name this server answers to, what
+    /// `security::host_names_for` gives at start-up (Python
+    /// `serve/security.py:130-146`, called from
+    /// `serve/server.py:653-656`).
+    pub host_names: std::collections::BTreeSet<String>,
+    /// The request body cap in bytes (`--max-payload-mib`; Python
+    /// `serve/config.py:809` defaults to 256 and `serve/server.py:643-645`
+    /// takes at least 1 and shifts by 20).
+    pub max_payload: usize,
+    /// The headers a load balancer names its flows by, past the built-in ones
+    /// (`--session-headers`, Python `serve/server.py:639`). A chat request's
+    /// session key reads these first (`flowtilla_api::affinity::session_key`);
+    /// empty leaves the built-in list.
+    pub session_headers: Vec<String>,
+    /// The bound of every await of a router answer. The start-up wiring arms a
+    /// wait long enough for an engine start (task 12b tunes it against the
+    /// op deadlines); a test arms a short one so an unanswered command on a
+    /// not-yet-landed core fails fast instead of hanging.
+    pub control_wait: Duration,
+    /// How long a route's wait for its model to register stands before it
+    /// answers the start-up 503 with `Retry-After` (rule 12c,
+    /// `Registry.wait`'s bound, turned into the awaited watch in
+    /// [`await_name`]). The default is [`REGISTER_WAIT_S`]; a test arms a short
+    /// one so the bound is proven without standing for the real 60 s.
+    pub register_wait: Duration,
+    /// How often a streamed answer writes its queue keep-alive while the grant
+    /// it waits for has not arrived (Python `QUEUE_BEAT_S`,
+    /// `serve/handler.py` 353-357). The default is
+    /// [`QUEUE_BEAT_S`]; a test arms a short one so the beat is proven without
+    /// standing for the real 10 s.
+    pub queue_beat: Duration,
+    /// The `/v1/models` row's `created`: the server's start, in unix seconds
+    /// (Python `int(svc.started_at)`).
+    pub created: u64,
+    /// The per-replica engine rows of `/slots` (see [`SlotRows`]).
+    pub slot_rows: SlotRows,
+    /// The `--gbnf-grammar` option: whether a request may carry its own GBNF
+    /// `grammar`. Off by default, as in the Python (`serve/config.py:792`); a
+    /// request's grammar is then the 400 "start the server with
+    /// --gbnf-grammar on" (`serve/handler.py:1261-1262`).
+    pub gbnf_grammar: bool,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        let empty_rows: SlotRows = Arc::new(|_replica| Vec::new());
+        Self {
+            models: Vec::new(),
+            api_key: String::new(),
+            co_resident: false,
+            card_count: 1,
+            trusted_origins: Vec::new(),
+            allowed_hosts: Vec::new(),
+            cors_origins: Vec::new(),
+            host_names: crate::security::host_names_for("127.0.0.1", &[], &[], None, &[]),
+            max_payload: 256 << 20,
+            session_headers: Vec::new(),
+            control_wait: Duration::from_secs(3600),
+            register_wait: REGISTER_WAIT_S,
+            queue_beat: QUEUE_BEAT_S,
+            created: 0,
+            slot_rows: empty_rows,
+            gbnf_grammar: false,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Shared {
+    handle: RouterHandle,
+    cfg: Arc<ServerConfig>,
+    /// The start-up registry's last published state, taken from the handle
+    /// (`RouterHandle::startup`): the name resolution, the shown model and
+    /// the start-up 503 read it, and a request for a model not registered
+    /// yet waits on its wake-up ([`await_name`]). `None` for a router started
+    /// without the start-up wiring (`Router::spawn`): its routes resolve
+    /// names through their own config and answer as before the wiring.
+    startup: Option<watch::Receiver<StartupView>>,
+}
+
+/// The app: every route task 6b-1 owns (`docs/plan.md` §6). A GET on a POST
+/// route answers axum's 405 until task 6b-2's chat routes add the Python's
+/// `POST_ONLY_PATHS` body; unknown paths answer 404 `{"error": {"message":
+/// "not found"}}` like the Python's default.
+pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
+    let startup = handle.startup();
+    let shared = Shared {
+        handle,
+        cfg: Arc::new(cfg),
+        startup,
+    };
+    Router::new()
+        .route("/health", get(status::health))
+        .route("/api/health", get(status::health))
+        .route("/v1/models", get(status::models))
+        .route("/models", get(status::models))
+        .route("/slots", get(status::slots))
+        .route("/metrics", get(status::metrics))
+        .route("/v1/status", get(status::v1_status))
+        .route("/props", get(status::props))
+        .route("/v1/cards", get(cards::cards_get).post(cards::cards_post))
+        .route("/sleep", post(control::sleep_route))
+        .route("/wake", post(control::wake_route))
+        .route("/load", post(control::load_route))
+        .route("/unload", post(control::unload_route))
+        .route("/v1/load", post(control::v1_load))
+        .route("/v1/unload", post(control::v1_unload))
+        .route("/models/load", post(control::v1_load))
+        .route("/models/unload", post(control::v1_unload))
+        .route("/v1/chat/completions", post(chat::chat_completions))
+        .fallback(fallback)
+        .layer(axum::middleware::from_fn_with_state(shared.clone(), gates::edge))
+        .with_state(shared)
+}
+
+/// Python: `serve/handler.py` 50-54 `POST_ONLY_PATHS` - a GET on one of these is
+/// a client probing the address, so it is told the method with an `Allow: POST`
+/// header, not "not found".
+const POST_ONLY_PATHS: [&str; 10] = [
+    "/v1/chat/completions",
+    "/v1/completions",
+    "/v1/messages",
+    "/v1/messages/count_tokens",
+    "/v1/responses",
+    "/tokenize",
+    "/detokenize",
+    "/api/v1/generate",
+    "/api/extra/generate/stream",
+    "/api/extra/tokencount",
+];
+
+/// Python: `serve/handler.py` 610-618 (the `do_GET` tail) and 838-843 (the
+/// `do_POST` 404s): a GET on a `POST_ONLY_PATHS` route answers 405 with
+/// `Allow: POST`, an unknown `/v1/` POST the `OpenAI` 404, and anything else the
+/// bare `{"error": {"message": "not found"}}`.
+///
+/// A POST is gated before it is answered, as `do_POST` gates it (621-626):
+/// `_authorized` first, then the `/v1` and tokenizer page check. Without that
+/// an unmounted POST reached the 404 with nothing but the edge `Host` check in
+/// front of it, so on a keyed server `POST /v1/nope` with no key answered the
+/// 404 instead of the 401 - the key was never asked for on a path that does not
+/// exist. The own-page check does not run here: `do_POST` reads
+/// `OWN_PAGE_ROUTES.get(path)` (628) and an unmounted path is in no such route,
+/// so Python skips it too. A GET is not gated, as `do_GET` does not gate one
+/// (610-618 checks the key only for an unimplemented family).
+async fn fallback(State(shared): State<Shared>, req: Request) -> Response {
+    let path = req.uri().path();
+    if req.method() == Method::POST {
+        if let Err(deny) = gates::api_gates(&shared, path, req.headers()) {
+            return deny;
+        }
+    }
+    if req.method() == Method::POST && path.starts_with("/v1/") {
+        return body::json_response(
+            StatusCode::NOT_FOUND,
+            &body::err_body("invalid_request_error", &format!("Invalid URL (POST {path})")),
+        );
+    }
+    if req.method() == Method::GET && POST_ONLY_PATHS.contains(&path) {
+        let mut response = body::json_response(
+            StatusCode::METHOD_NOT_ALLOWED,
+            &body::err_body("invalid_request_error", &format!("{path} answers a POST, not a GET")),
+        );
+        if let Ok(value) = HeaderValue::from_str("POST") {
+            response.headers_mut().insert(header::ALLOW, value);
+        }
+        return response;
+    }
+    body::json_response(StatusCode::NOT_FOUND, &body::msg_body("not found"))
+}
+
+/// The model a route with no `model` names: `Router.shown()` runs current.
+/// With the start-up registry wired this is the registry's front (the first
+/// registered model); while the registration runs and nothing is registered
+/// yet it is `None`, and the route that needs a model answers the start-up 503
+/// with `Retry-After` (rule R5.1, `shown()` first). Without the registry the
+/// first configured model stands, as before the wiring.
+pub(crate) fn shown_model(shared: &Shared) -> Option<ModelId> {
+    match &shared.startup {
+        Some(startup) => startup.borrow().shown(),
+        None => shared.cfg.models.first().map(|(id, _name)| *id),
+    }
+}
+
+/// The shown model's alias, or `None` where the server shows none yet: the
+/// `model` figure `/health` and `/v1/status` name (`serve/handler.py` 566 and
+/// `serve/service.py` 1271 read `shown.model` / `self.model`).
+pub(crate) fn shown_alias(shared: &Shared) -> Option<String> {
+    shown_model(shared).map(|model| alias_of(shared, model))
+}
+
+/// One model's alias as the config names it, or the placeholder the `/slots`
+/// rows use for a model the config does not list.
+pub(crate) fn alias_of(shared: &Shared, model: ModelId) -> String {
+    shared
+        .cfg
+        .models
+        .iter()
+        .find(|(known, _)| *known == model)
+        .map_or_else(|| format!("model-{}", model.0), |(_, name)| name.clone())
+}
+
+/// `parse_qs(urlsplit(self.path).query).get("model", [None])[0]`: the first
+/// `model=` pair of the query, as `/slots`, `/metrics` and `/props` read it
+/// (`serve/handler.py` 73, 515, 870). The pair is read the way Python's
+/// `parse_qs` reads it - [`model_of_query`] - so a blank `model=` names no model
+/// and the shown model stands, and a percent- or plus-encoded name is decoded
+/// before it is matched.
+pub(crate) fn query_model(req: &Request) -> Option<String> {
+    model_of_query(req.uri().query())
+}
+
+/// The `model` figure of a query string, as Python's
+/// `parse_qs(query).get("model", [None])[0]` reads it (python3 3.10+ defaults):
+/// the query splits on `&` only; a pair with no `=` is ignored; name and value
+/// are both decoded by [`unquote_plus`]; a pair whose value is empty is dropped
+/// (`keep_blank_values=False`); and the first pair whose decoded name is `model`
+/// wins. `None` is the shown model.
+fn model_of_query(query: Option<&str>) -> Option<String> {
+    let query = query?;
+    for pair in query.split('&') {
+        // `split_once` takes the first `=`; a pair with no `=` is Python's
+        // `partition` with an empty value, which `keep_blank_values=False`
+        // drops, so the two skips below are that one rule.
+        let Some((name, value)) = pair.split_once('=') else {
+            continue;
+        };
+        if value.is_empty() {
+            continue;
+        }
+        if unquote_plus(name) == "model" {
+            return Some(unquote_plus(value));
+        }
+    }
+    None
+}
+
+/// Decode one query component the way Python's `unquote_plus` does - what
+/// `parse_qs` runs on both the name and the value: every literal `+` becomes a
+/// space first, then each `%XX` becomes the byte `XX`, an escape that is not two
+/// hex digits left as its text `%XX`, and the bytes become UTF-8 with
+/// undecodable bytes replaced by U+FFFD, as `bytes.decode("utf-8", "replace")`
+/// does. Written by hand: the crate adds no dependency and no `unsafe`.
+fn unquote_plus(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            // A `%` with two hex digits after it is the escape; the guard keeps
+            // `bytes[i + 1]` and `bytes[i + 2]` in bounds. A `%` without them
+            // falls to the catch-all below and is left as its text.
+            b'%' if i + 2 < bytes.len() => {
+                if let (Some(high), Some(low)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                    out.push(high * 16 + low);
+                    i += 3;
+                } else {
+                    out.push(b'%');
+                    i += 1;
+                }
+            }
+            other => {
+                out.push(other);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// One hex digit's value, or `None` where the byte is not a hex digit.
+fn hex_val(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// The model a route with no `model` names, or the answer that route must
+/// send instead: with the registry and nothing registered yet the start-up
+/// 503 (rule R5.1 - a control route holds for the model that is not up yet,
+/// it does not 404 it); without the registry, the plain 404 of a server that
+/// has no models at all, as before the wiring.
+pub(crate) fn shown_or_answer(shared: &Shared) -> Result<ModelId, Response> {
+    shown_model(shared).ok_or_else(|| match &shared.startup {
+        Some(startup) => starting_response(&startup.borrow().starting_text()),
+        None => body::json_response(StatusCode::NOT_FOUND, &body::err_body_plain_not_found()),
+    })
+}
+
+/// The start-up 503: the Python's `ServerStarting` body shape (`server_error`)
+/// with the start-up text and the `Retry-After` of rule R4.10 (`RETRY_AFTER_S`).
+/// Only this answer carries the header; a refused model asks for no retry. The
+/// header goes on through `body::refusal_answer`, the server's one writer of it.
+pub(crate) fn starting_response(message: &str) -> Response {
+    body::refusal_answer(
+        StatusCode::SERVICE_UNAVAILABLE,
+        &body::err_body("server_error", message),
+        Some(RETRY_AFTER_S),
+    )
+}
+
+/// The start-up gate of the routes that need a shown model (rule R5.1:
+/// `shown()` runs first): `Some` of the start-up 503 while the registry is
+/// wired and has shown no model yet, `None` for a read that stands - and for
+/// a server without the start-up wiring, which never gates.
+pub(crate) fn starting_gate(shared: &Shared) -> Option<Response> {
+    let view = shared.startup.as_ref()?.borrow();
+    if view.shown().is_some() {
+        return None;
+    }
+    Some(starting_response(&view.starting_text()))
+}
+
+/// The result of looking a name up while the registration runs: either the
+/// model, or an answer to send back (the start-up 503, the refused model's
+/// reason, or the caller's 404 once every slot is checked).
+pub(crate) enum Lookup {
+    /// The name is registered: the request goes on to the router.
+    Model(ModelId),
+    /// The request must wait for its slot (the Python blocks in
+    /// `Registry.wait`); the handler awaits `StartupView` changes and retries.
+    Wait,
+    /// The answer to send now: the start-up 503 (`starting_response`), the
+    /// refused model's 503, or the 404.
+    Answer(Response),
+}
+
+/// Look `name` up through the start-up registry (`Router.await_model` and
+/// `Registry.slot_for`, rule 12c). A registered name gives its model and a
+/// still-starting one says `Wait`; a refused one answers the 503 reason, and a
+/// name nothing answers to after the finish is the caller's 404. Without the
+/// registry the name resolves through the config exactly as before the wiring.
+pub(crate) fn lookup_name(shared: &Shared, name: &str) -> Lookup {
+    let Some(startup) = &shared.startup else {
+        return match shared.cfg.models.iter().find(|(_id, model)| model == name) {
+            Some((id, _)) => Lookup::Model(*id),
+            None => Lookup::Answer(body::json_response(
+                StatusCode::NOT_FOUND,
+                &body::msg_body("model not found"),
+            )),
+        };
+    };
+    match startup.borrow().outcome_of(name) {
+        Await::Proceed { model } => Lookup::Model(model),
+        Await::Held => Lookup::Wait,
+        Await::Starting { message } => Lookup::Answer(starting_response(&message)),
+        Await::Failed { message } => Lookup::Answer(body::json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &body::err_body("server_error", &message),
+        )),
+        Await::Unknown => Lookup::Answer(body::json_response(
+            StatusCode::NOT_FOUND,
+            &body::msg_body("model not found"),
+        )),
+    }
+}
+
+/// Wait for `name` to resolve, at most [`ServerConfig::register_wait`] (the
+/// default `REGISTER_WAIT_S`): the Python's handler thread blocked in
+/// `Registry.wait`'s `cv.wait_for`, turned into an awaited watch - every
+/// start-up change republishes `StartupView` and the lookup runs again, and the
+/// bound answers a still-starting name the 503 with `Retry-After`. Without the
+/// registry the lookup is the config's and instant, exactly as before the
+/// wiring.
+pub(crate) async fn await_name(shared: &Shared, name: &str) -> Result<ModelId, Response> {
+    let Some(mut startup) = shared.startup.clone() else {
+        return match lookup_name(shared, name) {
+            Lookup::Model(model) => Ok(model),
+            // The lookup without the registry never waits.
+            Lookup::Wait => name_still_starting(),
+            Lookup::Answer(answer) => Err(answer),
+        };
+    };
+    let deadline = tokio::time::Instant::now() + shared.cfg.register_wait;
+    loop {
+        match lookup_name(shared, name) {
+            Lookup::Model(model) => return Ok(model),
+            Lookup::Answer(answer) => return Err(answer),
+            Lookup::Wait => {}
+        }
+        // Bounded twice over: the wait is the registry's republish or the one
+        // `register_wait` bound, whichever comes first (design.md §3.1: every
+        // await is bounded), and a gone sender is the ended server.
+        match tokio::time::timeout_at(deadline, startup.changed()).await {
+            Err(_) | Ok(Err(_)) => {
+                return Err(starting_response(&startup.borrow_and_update().starting_text()));
+            }
+            Ok(Ok(())) => {}
+        }
+    }
+}
+
+/// The `Lookup::Wait` of a server without the registry: its lookup answers
+/// from the config and cannot stand; the 503 keeps the `match` over `Lookup`
+/// a match over `Lookup` without a wildcard arm.
+fn name_still_starting() -> Result<ModelId, Response> {
+    Err(starting_response("the server is starting"))
+}
+
+/// The name resolution of the generation routes: [`await_name`] plus the
+/// Python's single-model fallback (`serve/handler.py` 806-810, rule
+/// `docs/inventory.md`'s "single-model fallback", conformance golden
+/// `015-chat-unknown-model`): with one model configured and a non-blank name
+/// nothing answers to, the name cannot route anywhere else, so the shown
+/// model serves the request and the reply names the served model, never the
+/// requested one (`serve/handler.py` 815). The fallback is the generation
+/// surface's alone - the control routes and the reads keep the plain 404
+/// (`serve/handler.py` 676-679, 538-540, 896-898) - and a blank name stays
+/// the 404: a conversation must name its model.
+pub(crate) async fn await_generation_name(shared: &Shared, name: &str) -> Result<ModelId, Response> {
+    match await_name(shared, name).await {
+        Ok(model) => Ok(model),
+        Err(answer)
+            if answer.status() == StatusCode::NOT_FOUND && !name.trim().is_empty() && shared.cfg.models.len() <= 1 =>
+        {
+            // The one model serves the unknown name; with nothing shown the
+            // 404 stands as the shared lookup answered it.
+            shown_model(shared).ok_or(answer)
+        }
+        Err(answer) => Err(answer),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::model_of_query;
+
+    /// [`query_model`] is Python's `parse_qs(urlsplit(self.path).query).get("model",
+    /// [None])[0]` (`serve/handler.py` 73, 515, 870); it reads the query off the
+    /// request and hands it to [`model_of_query`], the parse this table pins (the
+    /// route that reads it is driven over HTTP in `tests/query_model_parse_qs.rs`).
+    /// Every expected value below is that expression read off python3 (3.10+
+    /// defaults), run as:
+    ///
+    /// ```text
+    /// $ python3 -c "
+    /// from urllib.parse import parse_qs, urlsplit
+    /// cases = ['model=a','model=','model=&model=b','model=a%3Ab','model=a+b','model=a%2',
+    ///          'x=1&model=c','modelx=1','model','%6Dodel=d','model=%FF']
+    /// for q in cases:
+    ///     d = parse_qs(urlsplit('http://h/p?'+q).query)
+    ///     print(repr(q), '->', repr(d.get('model', [None])[0]))
+    /// "
+    /// 'model=a'      -> 'a'
+    /// 'model='       -> None
+    /// 'model=&model=b' -> 'b'
+    /// 'model=a%3Ab'  -> 'a:b'
+    /// 'model=a+b'    -> 'a b'
+    /// 'model=a%2'    -> 'a%2'
+    /// 'x=1&model=c'  -> 'c'
+    /// 'modelx=1'     -> None
+    /// 'model'        -> None
+    /// '%6Dodel=d'    -> 'd'
+    /// 'model=%FF'    -> '\ufffd'
+    /// ```
+    ///
+    /// The rules that fixes them: the query splits on `&` only; a pair with no `=`
+    /// is ignored; name and value are both decoded (`+` to a space, then `%XX`,
+    /// with an escape that is not two hex digits left as its text, then UTF-8 with
+    /// undecodable bytes replaced by U+FFFD); a pair whose value is empty is
+    /// dropped (`keep_blank_values=False`); and the FIRST remaining pair whose
+    /// decoded name is `model` wins. `None` is the shown model.
+    #[test]
+    fn model_of_query_reads_the_model_like_parse_qs() {
+        let cases: Vec<(&str, Option<&str>)> = vec![
+            ("model=a", Some("a")),
+            ("model=", None),
+            ("model=&model=b", Some("b")),
+            ("model=a%3Ab", Some("a:b")),
+            ("model=a+b", Some("a b")),
+            ("model=a%2", Some("a%2")),
+            ("x=1&model=c", Some("c")),
+            ("modelx=1", None),
+            ("model", None),
+            ("%6Dodel=d", Some("d")),
+            ("model=%FF", Some("\u{FFFD}")),
+            // The first non-blank `model` wins; a blank one is dropped, so the
+            // later pair stands and an all-blank query names nothing.
+            ("model=a&model=b", Some("a")),
+            ("model=&model=", None),
+            // A raw value that is non-empty but decodes to a space is kept.
+            ("model=%20", Some(" ")),
+            // An encoded `+` stays a `+`; only a literal `+` is a space.
+            ("model=%2B", Some("+")),
+            // The name is matched as decoded, case-sensitively.
+            ("MODEL=a", None),
+        ];
+        for (query, want) in cases {
+            assert_eq!(model_of_query(Some(query)).as_deref(), want, "query {query:?}");
+        }
+        // No query at all is the shown model, as `parse_qs("")` names nothing.
+        assert_eq!(model_of_query(None), None);
+    }
+}

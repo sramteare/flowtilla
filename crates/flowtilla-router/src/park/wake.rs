@@ -1,0 +1,68 @@
+//! The wake of a parked replica for its next turn (rule R3.3) and the cache the
+//! swap failure before it hands back.
+//!
+//! Python: `_swap` L1456-1463 (the parked replicas are taken out of the books and
+//! woken, `load_kind = "wake"`) and L1512-1518 (a swap that failed before the
+//! wake puts them back, asleep, holding what they held).
+//!
+//! The swap claims a parked target at its opening (S1 step 2,
+//! [`crate::schedule::swap::open_op`]): the book leaves the cache there, because a
+//! `Parked` replica may not carry a load and a book for a replica that is not
+//! parked is the invariant `CacheEntryNotParked` (R3.1, M9). What is left here is
+//! the credit the swap's room check reads and the hand-back a failure owes; the
+//! wake itself is the swap's `Load` under `LoadKind::Wake` (S1 step 3), answered by
+//! `crate::schedule`. There is no `OpKind::Wake` any more (task A9 removed it), so
+//! there is no wake answer of this module's own to fold.
+
+use std::time::Instant;
+
+use crate::core::state::Core;
+use crate::core::types::{Effect, ModelId, ReplicaId, ReplicaState};
+use crate::park::budget;
+
+/// The RAM a wake of this replica frees, credited against the need a load is
+/// checked for (rule R4.6 step 3, `docs/design.md` §4.2 #6): what its parked state
+/// holds, and 0 for every state that is not parked.
+///
+/// The swap's claim takes the replica out of the books before the load's start
+/// effect goes out, so the figure the credit reads is gone by then; a swap that
+/// opens on the load itself (no olds) reads it here, before the claim.
+#[must_use]
+pub fn credit(core: &Core, replica: ReplicaId) -> u64 {
+    match core.replicas.get(&replica).map(|entry| &entry.state) {
+        Some(ReplicaState::Parked { held_mib, .. }) => *held_mib,
+        Some(
+            ReplicaState::Cold
+            | ReplicaState::Loading { .. }
+            | ReplicaState::Resident { .. }
+            | ReplicaState::Asleep { .. }
+            | ReplicaState::Waking { .. }
+            | ReplicaState::Parking { .. }
+            | ReplicaState::Sleeping { .. }
+            | ReplicaState::Unloading { .. }
+            | ReplicaState::Exiting { .. }
+            | ReplicaState::Killing { .. }
+            | ReplicaState::Stuck { .. },
+        )
+        | None => 0,
+    }
+}
+
+/// S1's exception path, the parked half (rule R3.3, `serve/router.py`
+/// L1512-1518): a swap that failed before the wake returns the target's parked
+/// replicas to the books, asleep, so the next turn wakes them again.
+///
+/// The hand-back itself is `Core::return_claimed_wakes`, the one body the
+/// failure-cleanup owner (`schedule::fail`) shares with this module: the owner's
+/// layer has no edge to `park`, so the hand-back lives on the core and both call
+/// it. The Python puts back `replica.held_mib() or mib`, the figure the engine
+/// still holds or the one the swap took at its opening; the claim took the book
+/// and its figure out of the cache at S1 step 2, and that figure is the swap's own
+/// record (`Swap::waking`, task M-C3), so the book comes back holding what the
+/// replica held when the claim took it. The Python's `parked_mib` row that reads
+/// the figure back is the views' (task 13).
+pub fn return_claimed(core: &mut Core, target: ModelId, now: Instant, effects: &mut Vec<Effect>) {
+    budget(core);
+    core.return_claimed_wakes(target, effects);
+    let _ = now;
+}

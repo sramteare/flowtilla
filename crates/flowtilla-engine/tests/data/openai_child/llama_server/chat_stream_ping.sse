@@ -1,0 +1,15 @@
+# unverified: from docs/code
+# source: llama.cpp tools/server/server-context.cpp:5568-5572 (b1b770d90) SSE keep-alive ping ":\n\n"; chunks via server-common.cpp:1827 format_oai_sse
+status: 200
+header: Content-Type: text/event-stream
+
+data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"model.gguf","choices":[{"index":0,"delta":{"content":"Hel"},"finish_reason":null}]}
+
+:
+
+data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"model.gguf","choices":[{"index":0,"delta":{"content":"lo"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"model.gguf","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":null}
+
+data: [DONE]
+

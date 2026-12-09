@@ -1,0 +1,753 @@
+//! The generation surface: what a handler submits to one replica's engine and
+//! what comes back (`docs/design.md` §3.2, §5.4). Frozen by phase-2 task P0a
+//! (`docs/plan.md` §6): the request going down is [`GenRequest`] (a prompt,
+//! the cap, the sampling words, the tools, the grammar, the session key and
+//! the reasoning spec), and the stream coming back is [`GenEvent`]: a [`Delta`]
+//! per engine step (content, reasoning, tool-call fragments, logprobs) and one
+//! [`GenEvent::Done`] carrying the finish reason, the usage and the timings.
+//!
+//! One request owns one **bounded** token channel. The engine side never awaits
+//! it: a request whose channel is full is cancelled as too slow, so one stalled
+//! client can never stall the session, the stdout reader or the engine's pipe
+//! (`docs/design.md` §3.2). Dropping the [`GenStream`] cancels the request —
+//! the Python's `chunks.close()` ahead of `router.leave` (`serve/handler.py`
+//! L1108) — and the engine side reports the end once, through [`GenEvent`].
+//!
+//! This module depends on nothing but [`crate::outcome`] and
+//! `flowtilla_config::sampling` (the [`SamplingValue`] of [`Sampling::extra`],
+//! the config's own typed sampling value), so [`crate::backend`] can build on
+//! it without the two modules forming a cycle
+//! (`crates/flowtilla-workspace-checks/tests/cycles.rs`). For the same reason
+//! [`Lease`] carries the replica and the generation as plain `u64`: the
+//! router's `ReplicaId` and `Generation` are newtypes over `u64`, and the lease
+//! crosses the crate boundary as the numbers the grant named.
+//!
+//! Python: `Service.run`'s chunk generator and its `finally` (`serve/service.py`),
+//! and the `SwapEngine.generate` reply hold of `serve/tests/test_router.py`.
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use flowtilla_config::sampling::SamplingValue;
+use tokio::sync::{mpsc, Notify};
+
+use crate::outcome::EngineError;
+
+/// The fixed capacity of one request's token channel.
+///
+/// Flowtilla choice: `docs/design.md` §3.2 names the bound's kind but not its
+/// number. 64 tokens is one SSE frame per token with a whole paragraph of
+/// slack: a client that reads every frame never fills it, and one that stops
+/// reading fills it inside a paragraph and is cancelled as too slow rather
+/// than allowed to grow the session's memory.
+pub const TOKEN_CHANNEL_CAPACITY: usize = 64;
+
+/// How often the bounded waits look again.
+///
+/// The same 10 ms step the fake's gates poll with
+/// ([`GATE_WAIT_S`][crate::fake_api::GATE_WAIT_S]): a `Notify` registration can
+/// be missed between the check and the wait, so every bounded wait here polls.
+const POLL: Duration = Duration::from_millis(10);
+
+/// One request's right to run on one replica, with the generation its engine
+/// was started under (`docs/design.md` §3.2: "a session refuses a lease of an
+/// older generation").
+///
+/// Python: adapted: the Python's `Turn` names its `Service` and a bool
+/// `generation` (`serve/router.py` L129-136), so it cannot go stale; design.md
+/// §4.1 asks for "no turn on a stale generation", and the lease is where the
+/// engine checks it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Lease {
+    /// The replica the request was granted to (the router's `ReplicaId.0`).
+    pub replica: u64,
+    /// The generation that replica's engine was started under
+    /// (the router's `Generation.0`).
+    pub generation: u64,
+}
+
+// The request going down (P0a freeze).
+
+/// What a request asks the engine to answer: a prompt in one of the three
+/// shapes an engine takes it in.
+///
+/// Python: the three prompt forms `Service.run` answers with — the rendered
+/// text (`PromptText`, `serve/prompt.py` L32-39, sent as `GENT` when the
+/// engine's `INFO text_prompt=1` allows text prompts, `docs/design.md` §5.1),
+/// the message list before the template (`openai_to_messages`,
+/// `serve/frontend.py` L669-675; the template itself is the adapter's,
+/// `docs/plan.md` §5) and the token ids (`GEN <ids>`, `docs/design.md` §5.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Prompt {
+    /// The rendered prompt text (`GENT`; the engine must take text prompts).
+    Text(String),
+    /// The conversation, for the engine or the adapter to render with its
+    /// template.
+    Messages(Vec<ChatMessage>),
+    /// The prompt as token ids (`GEN <ids>`, `docs/design.md` §5.2).
+    Tokens(Vec<u32>),
+}
+
+/// One message's role, in the `OpenAI` words.
+///
+/// Python: the role words `openai_to_messages` takes (`serve/frontend.py`
+/// L673-678): `system`, `user`, `assistant` and `tool` (the tool result's
+/// role, L635-642).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Role {
+    /// The system turn.
+    System,
+    /// The user turn.
+    User,
+    /// The assistant turn.
+    Assistant,
+    /// The tool result turn.
+    Tool,
+}
+
+/// One piece of a message's content.
+///
+/// Python: the items of `_parts_of` (`serve/frontend.py` L206-216): a string
+/// without images is text, else its list of text, image and video items; the
+/// video and document items are the API layer's to expand (phase 3), so the
+/// frozen part is text and image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContentPart {
+    /// A text part.
+    Text(String),
+    /// An image part, by URL (the `image_url` item; the encoder path of
+    /// `ENC`/`GENI`, `docs/design.md` §5.2).
+    Image {
+        /// The image's URL.
+        url: String,
+    },
+}
+
+/// One conversation message.
+///
+/// Python: the message dict `openai_to_messages` builds (`serve/frontend.py`
+/// L673-678: `role` and `content`), with the tool words of the assistant and
+/// tool turns (L635-642: `tool_calls` on an assistant message, `tool_call_id`
+/// and `name` on a tool result).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatMessage {
+    /// The turn's role.
+    pub role: Role,
+    /// The content parts, in order.
+    pub content: Vec<ContentPart>,
+    /// The tool calls the assistant made (an assistant turn).
+    pub tool_calls: Vec<ToolCall>,
+    /// The call this message answers (a tool turn).
+    pub tool_call_id: Option<String>,
+    /// The tool's name (a tool turn).
+    pub name: Option<String>,
+}
+
+/// One tool call: what a request's assistant made, whole.
+///
+/// Python: a completed call (`serve/api/openai.py` L130-145: `id`,
+/// `function.name`, `function.arguments` as JSON text).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolCall {
+    /// The call's id, unique within a reply (`OpenAI`'s `id`).
+    pub id: String,
+    /// The function's name.
+    pub name: String,
+    /// The arguments, as JSON text.
+    pub arguments: String,
+}
+
+/// One fragment of a tool call as it streams.
+///
+/// Python: the streamed `tool_calls` chunks (`serve/api/openai.py` L132-145:
+/// `index`, and on the call's first fragment `id` and `function.name`; the
+/// argument text follows in `function.arguments` pieces).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolCallDelta {
+    /// The call's position in the reply's `tool_calls` array.
+    pub index: u32,
+    /// The call's id; set on the call's first fragment.
+    pub id: Option<String>,
+    /// The function's name; set on the call's first fragment.
+    pub name: Option<String>,
+    /// Argument text appended to the call (may be empty).
+    pub arguments: String,
+}
+
+/// One tool a request offers.
+///
+/// Python: the request's `tools` items (`serve/api/grammar.py` L34-38 takes
+/// them as received; `OpenAI`'s shape: `function.name`, `function.description`,
+/// `function.parameters` as a JSON schema).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolSpec {
+    /// The function's name.
+    pub name: String,
+    /// What the function does, for the model.
+    pub description: Option<String>,
+    /// The parameters, as a JSON schema.
+    pub parameters_json: String,
+}
+
+/// Which tool a request's reply must make, if any.
+///
+/// Python: `tool_choice_of` (`serve/frontend.py` L970-979): `"auto"`,
+/// `"none"`, `"required"` or a named function; `None` in every API's shape is
+/// `"auto"`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolChoice {
+    /// The model may call a tool or answer (the default).
+    Auto,
+    /// No tool call.
+    None,
+    /// The reply must make a tool call.
+    Required,
+    /// The reply must make the named tool's call.
+    Named(String),
+}
+
+/// One token's log probability.
+///
+/// Python: one entry of the engine's `P` line (`docs/design.md` §5.3:
+/// `P <id> <lp> [<id>:<lp>...]`, before its `T`; `serve/engine/process.py`).
+/// The API layer turns the id into the token's text (phase 3).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TokenLogprob {
+    /// The token's id.
+    pub token: u32,
+    /// Its log probability (natural log).
+    pub logprob: f32,
+}
+
+/// The sampling words of one request: everything the Python service forwards
+/// to the engine, carried whole (P0a round 3, lane-a's LA1 review).
+///
+/// Every field is an option: `None` leaves the word out and the engine's own
+/// default stands (the send predicates of `sampling_keys`,
+/// `serve/engine/process.py` L959-1045: temperature only > 0, penalties only
+/// with a window, and so on; `docs/design.md` §5.2).
+///
+/// The numbers are `f64`: the Python sends the sampling keys as JSON doubles,
+/// and an `f32` held here and widened back to `f64` for the wire would put
+/// `temperature=0.10000000149011612` on the engine's `GEN` line (LA1 maps
+/// [`Sampling`] onto the wire; `docs/design.md` §5.2). The whole words are
+/// `i64`: Python's `SAMPLING_KEYS` (`serve/config.py` L527-560) admits a
+/// `top_k` of -1 (off), a seed from -2^63 up, and a `penalty_last_n` window,
+/// and the `u32`/`u64` fields this struct carried before could name none of
+/// those.
+///
+/// Model-file sampling defaults are merged by the ENGINE ADAPTER, not here:
+/// the model file is engine-specific (Python's `Service.with_defaults`,
+/// `serve/service.py` L344-354: `{**defaults, **req_values}` - the request's
+/// values winning, and a greedy request - temperature 0 - dropping the default
+/// penalties, `GREEDY_DROPS` L64). The router and the config pass a request's
+/// sampling through unmerged; the engine merges the model file's defaults
+/// under what the request named.
+///
+/// The named fields are the common words every adapter reads; [`Self::extra`]
+/// is for the engine-specific samplers the rest of `SAMPLING_KEYS` and the
+/// model file name, carried as given and never dropped - the adapter maps the
+/// ones its engine knows. A key never appears in both: a doc rule, not a
+/// constructor - every field is `pub` and every caller builds a [`Sampling`]
+/// with a struct literal (as [`GenRequest::text`] and the tests do), so a
+/// constructor could not keep the rule; an adapter reads a named field and the
+/// map, never a key twice.
+///
+/// Python: the request's sampling keys (`serve/config.py`'s `SAMPLING_KEYS`
+/// and `flowtilla-config`'s `sampling.rs`: `temperature`, `top_p`, `top_k`,
+/// `min_p`, `repetition_penalty` (the engine's `penalty_repeat`),
+/// `presence_penalty` (`penalty_present`), `frequency_penalty`
+/// (`penalty_freq`), `penalty_last_n`, `seed`, `logit_bias=id:v,...`),
+/// merged with the model file's defaults by `Service.with_defaults`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Sampling {
+    /// The temperature; absent = greedy (the engine's own default).
+    pub temperature: Option<f64>,
+    /// The nucleus cut, `0 < top_p <= 1`.
+    pub top_p: Option<f64>,
+    /// The top-k cut; 0 or -1 is no cut - every token (`serve/config.py`
+    /// L534: "an integer >= 0 (0 or -1 = off: every token)").
+    pub top_k: Option<i64>,
+    /// The minimum probability cut, `0 <= min_p <= 1`.
+    pub min_p: Option<f64>,
+    /// The repetition penalty (the engine's `penalty_repeat`).
+    pub repeat_penalty: Option<f64>,
+    /// The presence penalty (the engine's `penalty_present`).
+    pub presence_penalty: Option<f64>,
+    /// The frequency penalty (the engine's `penalty_freq`).
+    pub frequency_penalty: Option<f64>,
+    /// The penalty window the three penalties count over (the engine's
+    /// `penalty_last_n`; Python's `SAMPLING_KEYS`: a whole number
+    /// `0..4096`, `serve/config.py`'s `PENALTY_WINDOW_MAX`).
+    pub penalty_last_n: Option<i64>,
+    /// The seed, for a repeatable reply; Python's seeds run from -2^63 up
+    /// (`SAMPLING_KEYS`: `-2**63 <= v < 2**64`), so the field is an `i64` and
+    /// carries the low end of the range whole.
+    pub seed: Option<i64>,
+    /// The logit bias, `(token, bias)` pairs (the engine's `logit_bias=id:v`).
+    pub logit_bias: Vec<(u32, f64)>,
+    /// The engine-specific samplers the request or the model file names and no
+    /// named field is: `tfs`, `typical`, `top_a`, `xtc_probability`,
+    /// `xtc_threshold`, `dynatemp_min`, `dynatemp_max`, `dynatemp_exponent`,
+    /// `smoothing_factor`, `smoothing_curve`, `relaxed_drafting`,
+    /// `experimental_speed_projection`, ... (`serve/config.py`'s `SAMPLING_KEYS`
+    /// past the common ones). Carried as the config's own [`SamplingValue`],
+    /// as given, never dropped; the adapter maps the ones its engine knows.
+    pub extra: BTreeMap<String, SamplingValue>,
+}
+
+/// The reasoning words of one request.
+///
+/// Python: the thinking budget (`Service.reasoning_budget`,
+/// `serve/service.py` L345-373 at 0db0a4faa: `reasoning_budget_tokens`,
+/// `thinking_budget_tokens`, llama.cpp's `reasoning_budget`, Anthropic's
+/// `thinking.budget_tokens`; 0 or less is none) and the effort
+/// (L1344-1404, `template_args` to `thinking_kwargs`: the request's `reasoning_effort` or the server's default,
+/// `EFFORT_TEXT` L55-58).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReasoningSpec {
+    /// The reasoning effort (`"low"`, `"medium"`, ...; the template's words).
+    pub effort: Option<String>,
+    /// The thinking budget in tokens. `None` is no budget field in the request
+    /// and no server default; `Some(0)` is an explicit opt-out (the request
+    /// named a budget of 0 or less: `reasoning_budget` returns None then and
+    /// does not fall back to the default, S345-373, and `answer_budget` treats
+    /// explicit-and-None as the opt-out, S400-423); `Some(n)`, n >= 1, is a
+    /// real budget.
+    pub budget_tokens: Option<u32>,
+}
+
+/// What one request asks the engine to generate.
+///
+/// Python: the arguments of `Service.run`'s `generate` call
+/// (`serve/service.py`), frozen as the one request shape every backend takes
+/// (P0a): the prompt, the cap, the sampling words, the stop strings, the
+/// logprob ask, the tools, the grammar, the session key and the reasoning
+/// spec. The shaping of a reply against them (stop strings, answer room,
+/// thinking budget and its wrap-up, the thinking-loop guard) is the home named
+/// in [`crate::shaping`], engine-neutral.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GenRequest {
+    /// The prompt: text, messages or token ids.
+    pub input: Prompt,
+    /// The most new tokens to generate; 0 means the rest of the context.
+    pub max_new: u32,
+    /// The sampling words; every field `None` is the engine's default.
+    pub sampling: Sampling,
+    /// The stop strings: the reply ends at the first one.
+    pub stop: Vec<String>,
+    /// How many logprob candidates per token (`top-n`); `None` is none.
+    pub logprobs: Option<u8>,
+    /// The tools the request offers.
+    pub tools: Vec<ToolSpec>,
+    /// Which tool the reply must make, if any.
+    pub tool_choice: ToolChoice,
+    /// The grammar (compact JSON, `docs/design.md` §5.2); `None` is none.
+    pub grammar: Option<String>,
+    /// The session affinity key: the conversation cache's handle, for the
+    /// engines that keep one (`pin_session`, `docs/design.md` §5.4).
+    pub session: Option<String>,
+    /// The reasoning effort and budget.
+    pub reasoning: ReasoningSpec,
+}
+
+impl GenRequest {
+    /// A text request with every other field at its default: today's callers
+    /// build one call instead of a whole struct.
+    #[must_use]
+    pub fn text(prompt: String, max_new: u32) -> Self {
+        Self {
+            input: Prompt::Text(prompt),
+            max_new,
+            sampling: Sampling::default(),
+            stop: Vec::new(),
+            logprobs: None,
+            tools: Vec::new(),
+            tool_choice: ToolChoice::Auto,
+            grammar: None,
+            session: None,
+            reasoning: ReasoningSpec::default(),
+        }
+    }
+}
+
+/// Why a generation stopped, in the engine's own words.
+///
+/// Python: the `finish` field of the engine's `DONE` line, which is
+/// `stop|length|cancel|error|room` (`docs/design.md` §5.3,
+/// `serve/engine/process.py` L739-756). The `OpenAI` mapping (`"length"` for
+/// the cap and the room, `"stop"` for everything else) is
+/// `serve/api/openai.py` L52-55 and belongs to the API layer, not here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FinishReason {
+    /// The engine reached the end of the reply.
+    Stop,
+    /// The token cap or the context room ran out.
+    Length,
+    /// The request was cancelled: the client went away or the channel filled.
+    Cancel,
+    /// The engine failed the request.
+    Error,
+    /// The reply ended on a tool call the engine made.
+    ///
+    /// Python: no `DONE` word: the engine's line still says `stop`, and the
+    /// `OpenAI` layer answers `"tool_calls"` when the reply holds whole calls
+    /// (`serve/api/openai.py` L150: `finish = "tool_calls" if whole and
+    /// x["finish"] == "stop" else ...`). The engine session reports this after
+    /// its dialect's parser closed the last call.
+    ToolCalls,
+}
+
+impl FinishReason {
+    /// The word the engine's `DONE` line carries.
+    ///
+    /// [`FinishReason::ToolCalls`] carries `"stop"`: the engine's line says
+    /// `stop` even when the reply ended on a tool call
+    /// (`serve/api/openai.py` L150 reads `x["finish"] == "stop"` for it); the
+    /// `"tool_calls"` word belongs to the `OpenAI` layer.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stop | Self::ToolCalls => "stop",
+            Self::Length => "length",
+            Self::Cancel => "cancel",
+            Self::Error => "error",
+        }
+    }
+}
+
+/// What one generation cost.
+///
+/// Python: the counts of the engine's `DONE` line (`serve/engine/process.py`
+/// L748-756: `generated` f[1], `prompt_tokens` f[2], and `reused` f[8] of a
+/// long line), which `serve/api/openai.py` L152-155 answers as `usage` with
+/// `cached_tokens` the reused prompt tokens. Zeros where the engine reported
+/// none.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Usage {
+    /// The prompt's tokens.
+    pub prompt_tokens: u32,
+    /// The reply's tokens.
+    pub completion_tokens: u32,
+    /// The prompt tokens served from the conversation cache (`reused`).
+    pub cached_tokens: u32,
+}
+
+/// How long one generation took.
+///
+/// Python: the timings of the engine's `DONE` line (`serve/engine/process.py`
+/// L750-751: `prompt_ms` f[3], `decode_ms` f[4]). Zeros where the engine
+/// reported none.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Timings {
+    /// The prompt read's milliseconds.
+    pub prompt_ms: f64,
+    /// The decode's milliseconds.
+    pub generate_ms: f64,
+}
+
+/// One step of a reply: what the engine decoded since the last delta.
+///
+/// Python: what `Service.run`'s chunk generator yields between its `DONE`
+/// (`serve/service.py`: the content, the reasoning and the tool-call events
+/// `serve/api/openai.py` L120-145 turns into chunks), plus the token's
+/// logprob when the request asked for one.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Delta {
+    /// The answer text decoded.
+    pub content: String,
+    /// The reasoning text decoded (a thinking model's block).
+    pub reasoning: String,
+    /// The tool-call fragments decoded, in order.
+    pub tool_calls: Vec<ToolCallDelta>,
+    /// The tokens' logprobs, when the request asked for them.
+    pub logprobs: Vec<TokenLogprob>,
+}
+
+/// One thing a generation reports.
+///
+/// Python: what `Service.run` yields — a delta, the end, or the error — and the
+/// `("gen", name)` / `("done", name)` pair the Python's fake engines record
+/// around it (`serve/tests/test_router.py` L74-88).
+#[derive(Debug, Clone)]
+pub enum GenEvent {
+    /// One engine step: content, reasoning, tool-call fragments and logprobs.
+    Delta(Delta),
+    /// The request ended and the engine released it: the word the router's
+    /// `RequestEnded` is sent on (`docs/design.md` §3.2), with what it cost
+    /// and how long it took.
+    Done {
+        /// Why.
+        finish_reason: FinishReason,
+        /// What the generation cost.
+        usage: Usage,
+        /// How long it took.
+        timings: Timings,
+    },
+    /// The engine failed the request.
+    Error(EngineError),
+}
+
+/// The shared half of one request: the cancel the consumer raises, the end
+/// the engine side reports, and the **terminal event carried outside the
+/// bounded token channel**.
+///
+/// The terminal event rides beside the channel and not only through it
+/// (review item 2): a producer whose channel is full drops its tokens as too
+/// slow, as the bound is there to do, but "ended, and why" must never be the
+/// event that gets dropped - Python's per-request queue is unbounded and its
+/// stream always ends (`serve/handler.py` 1070-1083 always writes `[DONE]`).
+/// The [`GenStream`] reads this slot at its tail, after the channel is spent.
+#[derive(Debug, Default)]
+pub struct GenState {
+    cancel: AtomicBool,
+    ended: AtomicBool,
+    notify: Notify,
+    terminal: std::sync::OnceLock<GenEvent>,
+}
+
+impl GenState {
+    /// A fresh, un-cancelled, un-ended state.
+    #[must_use]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// Ask the request to stop: the client went away, the handler let go, or
+    /// the token channel filled.
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+
+    /// Whether a cancel was asked for.
+    #[must_use]
+    pub fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
+
+    /// Report that the engine has released the request, whatever ended it.
+    pub fn end(&self) {
+        self.ended.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+
+    /// Whether the engine has released the request.
+    #[must_use]
+    pub fn ended(&self) -> bool {
+        self.ended.load(Ordering::SeqCst)
+    }
+
+    /// Wait, bounded by `limit`, for the engine to release the request.
+    ///
+    /// `docs/design.md` §3.2: the turn ends when the engine says the request
+    /// ended, so a handler that let go must still learn *that* before it tells
+    /// the router. Past the bound the answer is `false` and the caller decides
+    /// (the router's own bound then applies).
+    pub async fn wait_ended(&self, limit: Duration) -> bool {
+        let deadline = std::time::Instant::now() + limit;
+        loop {
+            if self.ended() {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            let _ = tokio::time::timeout(POLL, self.notify.notified()).await;
+        }
+    }
+}
+
+/// A generation in flight: the tokens as they come, and the cancel that ends
+/// them.
+///
+/// Dropping it cancels the request (`docs/design.md` §3.2: dropping the
+/// handler's guard only sends the cancel; the engine side still reports the
+/// end). The engine side owns the request from then on.
+#[derive(Debug)]
+pub struct GenStream {
+    events: mpsc::Receiver<GenEvent>,
+    state: Arc<GenState>,
+    /// Whether a terminal event has been handed out - through the channel or
+    /// from [`GenState`]'s slot. The slot is read once, after the channel is
+    /// spent, and never twice.
+    terminal_delivered: bool,
+}
+
+impl GenStream {
+    /// The shared half, so a caller can wait for the engine's end after it
+    /// stopped reading.
+    #[must_use]
+    pub fn state(&self) -> &Arc<GenState> {
+        &self.state
+    }
+
+    /// The next event, or `None` once the engine side is gone without reporting
+    /// an end (which [`GenState::wait_ended`] then answers).
+    ///
+    /// A terminal event the full channel could not carry is read from
+    /// [`GenState`]'s slot at the tail, so the stream's last event is the
+    /// engine's own end whenever the engine reported one.
+    pub async fn next(&mut self) -> Option<GenEvent> {
+        if let Some(event) = self.events.recv().await {
+            if matches!(event, GenEvent::Done { .. } | GenEvent::Error(_)) {
+                self.terminal_delivered = true;
+            }
+            return Some(event);
+        }
+        if self.terminal_delivered {
+            return None;
+        }
+        let late = self.state.terminal.get().cloned();
+        if late.is_some() {
+            self.terminal_delivered = true;
+        }
+        late
+    }
+
+    /// Ask the engine to stop decoding this request.
+    pub fn cancel(&self) {
+        self.state.cancel();
+    }
+
+    /// Wait, bounded by `limit`, for the engine to release the request.
+    pub async fn wait_ended(&self, limit: Duration) -> bool {
+        self.state.wait_ended(limit).await
+    }
+}
+
+impl Drop for GenStream {
+    fn drop(&mut self) {
+        self.state.cancel();
+    }
+}
+
+/// Why the engine side stopped producing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stopped {
+    /// The consumer went away, or the request was cancelled.
+    Cancelled,
+    /// The request's token channel is full: cancelled as too slow
+    /// (`docs/design.md` §3.2: "a request whose channel is full is cancelled as
+    /// too slow, so one stalled client can never stall the session").
+    TooSlow,
+}
+
+/// The engine side of one request: the tokens out and the cancel and the end.
+///
+/// Every send is a `try_send`: the engine side never awaits a per-request
+/// channel (`docs/design.md` §3.2).
+#[derive(Debug)]
+pub struct Producer {
+    tx: mpsc::Sender<GenEvent>,
+    state: Arc<GenState>,
+}
+
+impl Producer {
+    /// One decoded token: a content-only [`Delta`].
+    ///
+    /// # Errors
+    ///
+    /// [`Stopped::Cancelled`] when the consumer went away or a cancel was
+    /// asked for, [`Stopped::TooSlow`] when the channel is full — in which case
+    /// the cancel is raised here, so the request really is over.
+    pub fn token(&self, text: &str) -> Result<(), Stopped> {
+        self.delta(&Delta {
+            content: text.to_string(),
+            ..Delta::default()
+        })
+    }
+
+    /// One engine step as it decoded it.
+    ///
+    /// # Errors
+    ///
+    /// [`Stopped::Cancelled`] when the consumer went away or a cancel was
+    /// asked for, [`Stopped::TooSlow`] when the channel is full — in which case
+    /// the cancel is raised here, so the request really is over.
+    pub fn delta(&self, delta: &Delta) -> Result<(), Stopped> {
+        if self.state.cancelled() {
+            return Err(Stopped::Cancelled);
+        }
+        match self.tx.try_send(GenEvent::Delta(delta.clone())) {
+            Ok(()) => Ok(()),
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                self.state.cancel();
+                Err(Stopped::TooSlow)
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => Err(Stopped::Cancelled),
+        }
+    }
+
+    /// Report the end of the request, with why, what it cost and how long it
+    /// took.
+    ///
+    /// The event goes into [`GenState`]'s terminal slot first and into the
+    /// channel as far as it fits: a full channel may drop it there, never
+    /// from the request's end.
+    pub fn done(&self, finish_reason: FinishReason, usage: Usage, timings: Timings) {
+        let event = GenEvent::Done {
+            finish_reason,
+            usage,
+            timings,
+        };
+        let _ = self.state.terminal.set(event.clone());
+        let _ = self.tx.try_send(event);
+    }
+
+    /// Report the end with no usage and no timings: the zeros of
+    /// [`Usage::default`] and [`Timings::default`], for an engine that
+    /// reports neither yet.
+    pub fn done_simple(&self, finish_reason: FinishReason) {
+        self.done(finish_reason, Usage::default(), Timings::default());
+    }
+
+    /// Report that the engine failed the request.
+    ///
+    /// Carried like [`Producer::done`]: the slot first, the channel after.
+    pub fn error(&self, error: EngineError) {
+        let event = GenEvent::Error(error);
+        let _ = self.state.terminal.set(event.clone());
+        let _ = self.tx.try_send(event);
+    }
+
+    /// Whether a cancel was asked for: check between tokens and stop.
+    #[must_use]
+    pub fn cancelled(&self) -> bool {
+        self.state.cancelled()
+    }
+
+    /// The shared half, so the engine side can report its own end.
+    #[must_use]
+    pub fn state(&self) -> &Arc<GenState> {
+        &self.state
+    }
+
+    /// Report that the engine has released the request. Call this whatever
+    /// ended the production: a `DONE`, an error, a cancel or a too-slow channel.
+    pub fn end(&self) {
+        self.state.end();
+    }
+}
+
+/// One request's bounded token channel: the consumer's [`GenStream`] and the
+/// engine side's [`Producer`].
+///
+/// Python: the per-request queue the Python's `ProcessEngine` answers each
+/// `generate` into (`serve/engine/process.py`), which the handler reads and
+/// closes.
+#[must_use]
+pub fn channel() -> (GenStream, Producer) {
+    let (tx, rx) = mpsc::channel(TOKEN_CHANNEL_CAPACITY);
+    let state = GenState::new();
+    (
+        GenStream {
+            events: rx,
+            state: Arc::clone(&state),
+            terminal_delivered: false,
+        },
+        Producer { tx, state },
+    )
+}

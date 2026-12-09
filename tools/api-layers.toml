@@ -1,0 +1,75 @@
+# Allowed intra-crate `use` edges inside flowtilla-api (plan §3, §6 C5, §7.16).
+# Checked by tests/layers.rs in flowtilla-workspace-checks, which gets the
+# module->module `use` edges from
+#   cargo modules dependencies --package flowtilla-api --lib \
+#     --no-externs --no-fns --no-types --no-traits
+# plus a TEXT scan of each api module file for `crate::...` / `super::...`
+# paths, and fails on any edge not listed here (naming it).
+#
+# A key is a crate-relative module path ("errors", ...). Its list is the set of
+# modules that module may `use`. An entry "<m>" allows the module "<m>" itself
+# AND any submodule "<m>::...". There is no "*" in this table on purpose: the
+# api crate is small and every allowed edge is stated in full, so the
+# acyclicity gate sees a concrete edge for every line below.
+#
+# Rule (plan §3): flowtilla-api holds translation ONLY - API types, the
+# OpenAI request/response translation, and the outcome -> HTTP status/body map.
+# It holds no router state and no HTTP server. Two rules keep that true and
+# neither is an intra-crate edge, so neither is a line of this table:
+#   - "no server, no axum" is a CRATE-dependency rule: `flowtilla-server` is not
+#     a flowtilla-api dependency and axum/hyper/tower/http/... are not either
+#     (tests/deps.rs against tools/deps-allowed.toml, and tests/externals.rs).
+#     The api crate cannot `use` a server or an HTTP type it does not depend on.
+#   - "no router state, and reach the router only through flowtilla_router::api"
+#     is the cross-crate gate tests/router_api.rs enforces.
+# This table therefore governs the only edges that are inside the crate: which
+# api module may use which other api module.
+#
+# Intended direction: the two translation modules (affinity, openai) sit on
+# top of the shared outcome->HTTP and JSON-text helpers in `errors`; the shared
+# helper reaches nothing. Translation -> shared helper, never the reverse.
+# There are no edges between the two translation modules, so that is already the
+# whole graph.
+#
+# There is intentionally no "crate" key: the crate root (lib.rs) is the
+# composition root - it only declares `pub mod` children - and tests/layers.rs
+# does not constrain edges out of it.
+#
+# The allowed-edge graph below is acyclic (`errors` is a leaf, so nothing can
+# close a cycle through it); tests/layers.rs checks acyclicity for this table
+# with NO cycle waivers.
+
+[layers]
+# `affinity` builds the session key / prompt prefix (the pool affinity inputs,
+# plan §3 "single sources") and needs the JSON float/string rendering that
+# `errors` owns, so it reaches `errors` and nothing else. Direction: translation
+# -> shared helper.
+affinity = ["errors"]
+# `errors` is the one owner of outcome/engine-error -> HTTP status and body and
+# of the Python-compatible JSON text helpers `affinity` and `openai` share. It is
+# a leaf: it reaches nothing, which is what makes the whole graph a tree.
+errors = []
+# `openai` is the OpenAI request/response translation and the SSE chunks (moved
+# out of server `routes/chat.rs` by task C3); it needs `errors`' JSON text
+# rendering and reaches nothing else. Direction: translation -> shared helper.
+openai = ["errors"]
+# LC1: `openai::request` is the chat body going down - the messages, sampling,
+# stop, cap, tools, response format, grammar, logprobs and reasoning words of
+# `GenRequest`, every refusal in the Python's own words. Its one intra-crate
+# edge is to `errors` for the Python-compatible JSON string writer
+# (`py_string`) its 404 body is built with. Direction: translation -> shared
+# helper, the same as `openai` and `affinity`. It reaches no sibling: the
+# request translation does not read the answer or the stream.
+"openai::request" = ["errors"]
+# LC1: `openai::response` is the answer coming back - the collected
+# `chat.completion` body and the finish-reason map. Its one intra-crate edge is
+# to `errors` for `py_string`, the one JSON string writer the body is built
+# with. Direction: translation -> shared helper. It reaches no sibling: the
+# collected body does not read the request or the stream frames.
+"openai::response" = ["errors"]
+# LC1: `openai::sse` is the streamed answer - the chunk writer and the frames.
+# Its one intra-crate edge is to `errors` for `py_string`, the one JSON string
+# writer each chunk is built with. Direction: translation -> shared helper. It
+# reaches no sibling: a streamed frame does not read the request or the
+# collected body.
+"openai::sse" = ["errors"]
