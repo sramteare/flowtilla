@@ -437,9 +437,15 @@ pub fn parse_chunk(data: &str) -> Result<Chunk, EngineError> {
 /// from the name last sent there; such a fragment keeps its `id` and `name`
 /// and becomes the stored pair as the fragment carries it - only a new call
 /// opened by a name with no id inherits the stored id (the same call's late
-/// name, or an id-less call). An `id` that is the empty string (`"id": ""`) is
-/// read as absent: it neither opens a call nor counts as a different id, and
-/// it is never stored nor passed on. Every other fragment - `id` absent or equal to the stored one,
+/// name, or an id-less call). An `id` or a `name` that is the empty string
+/// (`"id": ""`, `"function": {"name": ""}`) is read as absent, the empty name
+/// exactly like the empty id: it neither opens a call nor counts as a different
+/// id or name, and it is never stored nor passed on - so a fragment that
+/// repeats the call with both empty repeats it, rather than splitting it off
+/// under an empty name. A first fragment with both empty is the fragment that
+/// carries neither: it names nothing, and its stored pair is empty too, which
+/// leaves the index free for the name that follows. Every other
+/// fragment - `id` absent or equal to the stored one,
 /// `name` absent or equal - repeats the current call (or carries only
 /// argument text) and loses both - except one that repeats the stored id while
 /// the stored name is still absent and the fragment brings a name: that name is
@@ -454,6 +460,9 @@ pub fn keep_firsts_only(last: &mut BTreeMap<u32, (Option<String>, Option<String>
     for call in calls {
         if call.id.as_deref() == Some("") {
             call.id = None;
+        }
+        if call.name.as_deref() == Some("") {
+            call.name = None;
         }
         let (last_id, last_name) = last.get(&call.index).cloned().unwrap_or_default();
         let new_call = !last.contains_key(&call.index)

@@ -170,6 +170,17 @@ fn empty_id(index: u32, name: &str, arguments: &str) -> ToolCallDelta {
     }
 }
 
+/// A fragment whose `id` **and** `function.name` are the empty string
+/// (`"id": ""`, `"name": ""`), both of which are to be read as absent.
+fn empty_id_and_name(index: u32, arguments: &str) -> ToolCallDelta {
+    ToolCallDelta {
+        index,
+        id: Some(String::new()),
+        name: Some(String::new()),
+        arguments: arguments.to_string(),
+    }
+}
+
 type LastPairs = BTreeMap<u32, (Option<String>, Option<String>)>;
 
 fn last_pairs() -> LastPairs {
@@ -381,6 +392,69 @@ fn keep_firsts_only_opens_a_new_call_by_name_for_a_first_empty_id() {
         later,
         vec![call(0, "c1", "g", "[]")],
         "a real id after the empty one is a different id and opens its call"
+    );
+}
+
+#[test]
+fn keep_firsts_only_treats_an_empty_name_as_absent_on_a_seen_index() {
+    // A2 gap: index 0 carries ("c1","f") and the next fragment repeats the
+    // call with `"id": ""` **and** `"name": ""`. Both are absent, so the
+    // fragment repeats the current call and loses both fields: ONE call, not a
+    // second one named "". An empty `name` counts as absent exactly like an
+    // empty `id` does.
+    let mut last = last_pairs();
+    let mut chunks = vec![
+        vec![call(0, "c1", "f", "{\"")],
+        vec![empty_id_and_name(0, "}")],
+        vec![call(0, "c1", "f", "")],
+    ];
+    for c in &mut chunks {
+        keep_firsts_only(&mut last, c);
+    }
+    assert_eq!(
+        chunks,
+        vec![
+            vec![call(0, "c1", "f", "{\"")],
+            vec![stripped(0, "}")],
+            vec![stripped(0, "")],
+        ],
+        "the empty id and name open no new call: the arguments join one call"
+    );
+    assert_eq!(
+        last.get(&0),
+        Some(&(Some("c1".to_string()), Some("f".to_string()))),
+        "neither empty value is ever stored for index 0"
+    );
+}
+
+#[test]
+fn keep_firsts_only_opens_no_call_by_name_for_a_first_empty_name() {
+    // A2 gap on the FIRST fragment at an index: `"id": ""` and `"name": ""`
+    // are both absent, so the fragment passes neither field and is treated
+    // exactly like a first fragment that carries neither (arguments only): the
+    // index gets a pair with both absent, and no call is opened by an empty
+    // name. The name-less pair leaves the index open for the name that follows.
+    let mut last = last_pairs();
+    let mut chunks = vec![vec![empty_id_and_name(0, "{}")], vec![stripped(0, "")]];
+    for c in &mut chunks {
+        keep_firsts_only(&mut last, c);
+    }
+    assert_eq!(
+        chunks,
+        vec![vec![stripped(0, "{}")], vec![stripped(0, "")]],
+        "the empty id and name are not passed on"
+    );
+    assert_eq!(
+        last.get(&0),
+        Some(&(None, None)),
+        "both stay absent in the stored pair, as for a first fragment carrying neither"
+    );
+    let mut later = vec![unnamed(0, "g", "[]")];
+    keep_firsts_only(&mut last, &mut later);
+    assert_eq!(
+        later,
+        vec![unnamed(0, "g", "[]")],
+        "the first real name at the index still opens the call"
     );
 }
 
