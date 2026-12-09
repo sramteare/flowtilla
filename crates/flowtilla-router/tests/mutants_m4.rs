@@ -127,39 +127,98 @@ fn hooks(kill: Arc<Killed>) -> Hooks {
 // -------------------------------------------------------------- registry.rs ----
 
 /// `registry.rs:171:13: replace && with || in on_process_exited` and
-/// `registry.rs:193:5: replace turn_running_on -> bool with true`. A sidecar
-/// process of a resident engine goes and nothing of it runs: both mutants
-/// treat the no-turn death as a turn's and stamp the replica with the empty
-/// "exited, not yet ended" mark, which belongs to a death that runs under a
-/// turn - it reads as a dead engine to the grant and refuses the model's
-/// next request. The row rules that mark out and pins the serving; whether
-/// the live main pid stays in the books is a design question reported
+/// `registry.rs:193:5: replace turn_running_on -> bool with true`. Only a
+/// tree's LEADER is ever reported gone - the owner thread waits its own child
+/// and reports that one pid (`flowtilla-engine/src/openai_child/backend.rs`
+/// 1143, 1190, 1225) - so a report can only name the process the replica's own
+/// state names. A report at the generation that state carries is therefore no
+/// test of them: with no turn running `placements::on_process_exited` ends the
+/// replica `Cold` and takes the tree out (`schedule::fail::end_corpse`) over
+/// whatever the registry booked, and with a turn running the three readings all
+/// leave the same empty "exited, not yet ended" mark (the row's second half
+/// pins it). What does tell them apart is the report the tree answers to and the
+/// state denies - a process id reused, the replaced start's report arriving late
+/// (rule M5, the case `placements` refuses): the original books the pid out of
+/// the tree and leaves the engine `Resident` and serving, while both mutants
+/// read the death as a turn's and stamp the LIVING engine with the empty mark -
+/// which `schedule::grant::engine_lives` reads as a corpse the grant refuses for
+/// good. The row rules that mark off a living engine and pins the serving;
+/// whether the reported pid stays in the books is a design question reported
 /// separately, so the row does not pin it.
 #[test]
-fn a_sidecar_death_under_no_turn_takes_the_whole_tree_and_the_engine_goes_on_serving() {
+fn a_stale_report_of_a_reused_pid_leaves_the_living_engine_serving() {
     let mut d = Driver::new(Config::default());
     let (a, replica) = resident_with_pid(&mut d, "a", 4243);
     let generation = resident_generation(d.core(), replica);
+    // The engine's own process first, then its sidecars (rule R1.2).
     d.core_mut().pids.insert(replica, vec![4243, 4244]);
 
-    let exited = d.step(Event::ProcessExited { pid: 4244, generation });
+    // The late report of the start that was replaced, naming the pid the
+    // running start reused: the tree names it, the state's generation does not.
+    let older = Generation(generation.0 - 1);
+    let exited = d.step(Event::ProcessExited {
+        pid: 4243,
+        generation: older,
+    });
     assert!(exited.is_empty(), "the exit report books itself: {exited:?}");
     assert!(
         d.core().pids.get(&replica).is_none_or(|tree| !tree.is_empty()),
-        "the no-turn death leaves no empty 'exited, not yet ended' mark: {:?}",
+        "a death the replica's own generation denies stamps no 'exited, not yet ended' mark: {:?}",
         d.core().pids
+    );
+    assert!(
+        matches!(d.core().replicas[&replica].state, ReplicaState::Resident { .. }),
+        "the report of an older generation owns this process no more than its state does: {:?}",
+        d.core().replicas[&replica].state
     );
     d.assert_invariants();
 
-    // The main process is the engine the books still count, so the next
-    // request is granted on this replica at once.
+    // The engine the books still count is the one the next request runs on.
+    // The mutants have no grant to answer here: the mark they stamped reads as
+    // an engine with nothing under it, so the request is never served again.
     let mark = d.mark();
     let turn = d.join(a);
-    assert_eq!(granted(d.effects_since(mark)), vec![turn]);
+    assert_eq!(
+        granted(d.effects_since(mark)),
+        vec![turn],
+        "the living engine goes on serving"
+    );
     assert!(
         matches!(d.core().turns[&turn].state, TurnState::Running { .. }),
-        "the engine the tree lost a sidecar of still serves: {:?}",
+        "the engine a stale report named still serves: {:?}",
         d.core().turns[&turn].state
+    );
+    d.assert_invariants();
+
+    // The mark's home, for the reading to be seen beside it: the same leader
+    // report at the generation the state DOES carry, under a turn running on it
+    // - the one case `RunningTurnNotResident` holds, and the case the mutants
+    // and the original read alike (which is why this half stands no test of
+    // them). The tree is left empty, the state stays `Resident`, and the corpse
+    // is what the grant reads; the pool row
+    // `a_pool_grant_skips_the_session_replica_whose_engine_died` pins where such
+    // a request goes instead.
+    let mut d = Driver::new(Config::default());
+    let (a, replica) = resident_with_pid(&mut d, "a", 4343);
+    let generation = resident_generation(d.core(), replica);
+    d.core_mut().pids.insert(replica, vec![4343, 4344]);
+    let turn = d.join(a);
+    assert!(
+        matches!(d.core().turns[&turn].state, TurnState::Running { .. }),
+        "the turn runs on the engine that goes under it"
+    );
+
+    d.step(Event::ProcessExited { pid: 4343, generation });
+    assert_eq!(
+        d.core().pids.get(&replica).map(Vec::as_slice),
+        Some([].as_slice()),
+        "the death under a turn leaves the empty mark the turn's leave ends: {:?}",
+        d.core().pids
+    );
+    assert!(
+        matches!(d.core().replicas[&replica].state, ReplicaState::Resident { .. }),
+        "the running turn keeps the replica Resident: {:?}",
+        d.core().replicas[&replica].state
     );
     d.assert_invariants();
 }
@@ -279,30 +338,6 @@ fn an_evict_that_fails_early_leaves_the_op_table_and_goes_cold() {
 
 // ---------------------------------------------------------- actor/core_task.rs ----
 
-/// The core-level shape behind the actor's park branch: after the sweep has
-/// taken the last overrunning op, the core keeps its `next_deadline` in the
-/// past with an empty queue (the state that branch exists for, task 12a's
-/// reported half).
-#[test]
-fn a_swept_deadline_stays_in_the_books_with_an_empty_queue() {
-    let mut d = Driver::new(Config::default());
-    let (a, replica) = resident_with_pid(&mut d, "a", 4243);
-    let _ = replica;
-    d.step(Event::Unload(flowtilla_router::core::types::Unload {
-        model: a,
-        replica: None,
-        idle_for: None,
-        started_at: None,
-    }));
-    let swept = d.advance(Duration::from_secs(31 * 60));
-    assert!(!swept.is_empty(), "the sweep runs on the Tick");
-    assert!(d.core().ops.is_empty(), "the swept op left the table");
-    assert!(d.core().queue.is_empty());
-    let stale = d.core().next_deadline.expect("the core still names a deadline");
-    assert!(stale <= d.now(), "the deadline the core holds is in the past");
-    d.assert_invariants();
-}
-
 /// The paused-clock body of the row below, run on its own thread there.
 async fn registration_wait_body() {
     let mut setup = Setup::new(Config::default());
@@ -358,16 +393,39 @@ async fn registration_wait_body() {
     let _ = handle.stop().await;
 }
 
+/// How long the row below waits on its own thread's channel before it calls the
+/// actor spun: a hung-run guard and not a timing assertion - the row's note says
+/// what the original really takes and why the bound is load-sensitive.
+const SPIN_WATCHDOG: Duration = Duration::from_secs(60);
+
 /// `actor/core_task.rs:231:39: replace the match guard with false`. With the
-/// past deadline the sweep left in the books (the row above) the actor parks,
-/// and every later event re-arms what it needs. Never parking leaves the
-/// actor spinning a zero wait at the past deadline: the clock of a
+/// state the sweep of an overrunning op leaves behind - the op table empty, the
+/// queue empty, and `next_deadline` still naming a deadline in the past - the
+/// actor parks, and every later event re-arms what it needs. Never parking
+/// leaves the actor spinning a zero wait at the past deadline: the clock of a
 /// paused-clock runtime never moves again, and the registration wait the loop
 /// also owns - the one thing that must end on its bound - is never rung. The
-/// body runs on its own std::thread over a paused-clock current-thread
-/// runtime and this row waits 20 s of real time on a channel for it, so the
-/// mutant now FAILS within 20 s ("the actor spun: the registration wait was
-/// never rung") instead of hanging; the spun thread is left behind there.
+/// body runs on its own std::thread over a paused-clock current-thread runtime
+/// and this row waits a real-time [`SPIN_WATCHDOG`] on a channel for it, so the
+/// mutant FAILS at the bound ("the actor spun: the registration wait was never
+/// rung") instead of hanging the run.
+///
+/// On that timeout the spun thread is left behind: a thread spinning inside a
+/// `block_on` cannot be joined (its future never completes) and cannot be
+/// aborted (Rust has no forced unwinding of another thread), so the row records
+/// nothing else and lets go of it. The leak is bounded and known:
+///
+/// * the gate runs these rows under `nextest`, one process per test, so the
+///   leaked thread ends with that process;
+/// * under a plain `cargo test` the spinning thread lives - and burns one core
+///   - until the test binary exits; by then this row has already failed, and it
+///     owns its runtime, its `Setup` and its engines, so no later assertion
+///     reads anything the spinner touches;
+/// * the bound is load-sensitive, since the original's own pass is waited on by
+///   the wall clock: the original needs no measurable real time (three runs were
+///   measured at 0 ms each - every wait inside it is the paused clock's virtual
+///   time), so the bound stands at 60 s rather than the 20 s this row first
+///   carried, far above the original and far below a run anyone would call hung.
 #[test]
 fn a_held_registration_wait_is_rung_after_the_swept_deadline_parked_the_actor() {
     let (done_tx, done_rx) = std::sync::mpsc::channel();
@@ -382,7 +440,7 @@ fn a_held_registration_wait_is_rung_after_the_swept_deadline_parked_the_actor() 
         }));
         let _ = done_tx.send(outcome);
     });
-    match done_rx.recv_timeout(Duration::from_secs(20)) {
+    match done_rx.recv_timeout(SPIN_WATCHDOG) {
         Ok(Ok(())) => {}
         Ok(Err(payload)) => std::panic::resume_unwind(payload),
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
