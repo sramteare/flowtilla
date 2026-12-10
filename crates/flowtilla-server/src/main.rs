@@ -302,7 +302,9 @@ async fn run(cli: &Cli, config_path: &Path) -> u8 {
         biased;
         _ = sigint.recv() => First::Interrupt,
         _ = sigterm.recv() => First::Terminate,
-        ended = served.as_mut() => First::Ended(ended),
+        // Ahead of the HTTP server's end: a failed load that is already in
+        // must not be lost to an HTTP end in the same poll, or its rc 1
+        // would be masked to 0 (the boot failure is watched only here).
         why = eager_failed => {
             // `serve/server.py:876-879 @ basalt 0db0a4faa`: the two seconds
             // let the requests already waiting on the load receive the error
@@ -310,6 +312,7 @@ async fn run(cli: &Cli, config_path: &Path) -> u8 {
             tracing::error!("the eager start-up load failed ({why}); stopping with exit code {BOOT_ERROR_RC} in {} s", BOOT_ERROR_WAIT.as_secs());
             First::BootFailed
         }
+        ended = served.as_mut() => First::Ended(ended),
     };
     // The router stop as a FACTORY of futures: `RouterHandle::stop` answers
     // with the final `Core`, of which the stop keeps no use here - only its
@@ -398,6 +401,8 @@ enum StopEvent {
     Int,
     Term,
     ServedEnded,
+    /// The HTTP server ended with an error (not a clean end).
+    ServedFailed,
     BootFailed,
     BootWaitOver,
     StopOk,
@@ -519,7 +524,12 @@ impl std::fmt::Debug for Act {
 ///   is done (the unbounded report channel means `Busy` cannot occur today,
 ///   so this is defence);
 /// - an HTTP server that ends on its own while serving starts the stop: the
-///   Python's serve thread dying would leave the engines up.
+///   Python's serve thread dying would leave the engines up. One that ends
+///   with an error (`ServedFailed`) also raises the rc to 1, in any phase: an
+///   error end never reports success;
+/// - at `Done` (the reap pass) a signal is dropped: in the Python a
+///   `KeyboardInterrupt` during `lifeline.reap()` (897-899) would raise out
+///   of `main()` with a traceback instead of `return rc`.
 fn stop_step(state: StopState, event: StopEvent) -> (StopState, Act) {
     let mut next = state;
     let mut act = Act::default();
@@ -529,6 +539,7 @@ fn stop_step(state: StopState, event: StopEvent) -> (StopState, Act) {
         StopEvent::Int => true,
         StopEvent::Term => state.term_armed,
         StopEvent::ServedEnded
+        | StopEvent::ServedFailed
         | StopEvent::BootFailed
         | StopEvent::BootWaitOver
         | StopEvent::StopOk
@@ -547,8 +558,13 @@ fn stop_step(state: StopState, event: StopEvent) -> (StopState, Act) {
     }
     match (state.phase, event) {
         (Phase::Done, _) => {}
-        (_, StopEvent::ServedEnded) => {
+        (_, StopEvent::ServedEnded | StopEvent::ServedFailed) => {
             next.served_ended = true;
+            if event == StopEvent::ServedFailed {
+                // An HTTP server that died with an error is a failure, never a
+                // clean exit, whatever phase it ends in.
+                next.rc = next.rc.max(1);
+            }
             match state.phase {
                 Phase::Running => {
                     next.phase = Phase::Stopping;
@@ -705,12 +721,7 @@ where
                 event = Some(stop_event_of(outcome));
             }
             () = refile_timer.as_mut(), if stopping && refile_armed => refile_fired = true,
-            ended = served.as_mut(), if served_open => {
-                if let Err(err) = ended {
-                    tracing::error!("the HTTP server ended ({err})");
-                }
-                event = Some(StopEvent::ServedEnded);
-            }
+            ended = served.as_mut(), if served_open => event = Some(served_event(ended)),
             () = drain_timer.as_mut(), if draining => {
                 tracing::warn!(
                     "the HTTP drain overran the {} s bound: leaving with the connections it holds",
@@ -745,13 +756,20 @@ fn first_event(first: First) -> StopEvent {
     match first {
         First::Interrupt => StopEvent::Int,
         First::Terminate => StopEvent::Term,
-        First::Ended(ended) => {
-            if let Err(err) = ended {
-                tracing::error!("the HTTP server ended ({err})");
-            }
-            StopEvent::ServedEnded
-        }
+        First::Ended(ended) => served_event(ended),
         First::BootFailed => StopEvent::BootFailed,
+    }
+}
+
+/// The HTTP server's end as a stop event, with its log line: an error end
+/// is `ServedFailed` (rc 1), a clean one `ServedEnded`.
+fn served_event(ended: Result<(), std::io::Error>) -> StopEvent {
+    match ended {
+        Ok(()) => StopEvent::ServedEnded,
+        Err(err) => {
+            tracing::error!("the HTTP server ended ({err}): exit code 1");
+            StopEvent::ServedFailed
+        }
     }
 }
 
@@ -2081,8 +2099,8 @@ mod tests {
     fn the_stop_table_matches_the_python() {
         use Phase::{BootWait, Done, Draining, Running, Stopping};
         use StopEvent::{
-            BootFailed, BootWaitOver, DrainTimedOut, Int, ServedEnded, StopBusy, StopClosed, StopErr, StopOk,
-            StopPanicked, Term,
+            BootFailed, BootWaitOver, DrainTimedOut, Int, ServedEnded, ServedFailed, StopBusy, StopClosed, StopErr,
+            StopOk, StopPanicked, Term,
         };
         const ARMED: bool = true;
         const OFF: bool = false;
@@ -2091,7 +2109,7 @@ mod tests {
         let line_stop = Act::STOPPING_LINE | Act::START_STOP;
         let kill_drain = Act::FORCE | Act::OPEN_DRAIN;
         #[rustfmt::skip]
-        let cells: [Row; 29] = [
+        let cells: [Row; 32] = [
             (Stopping, OFF, 0, OPEN, Int, Draining, 0, OFF, kill_drain, "865, 888-894: an INT after a first TERM still raises: force"),
             (Draining, OFF, 0, OPEN, Int, Done, 0, OFF, Act::FORCE, "865, 888-894: an INT after a first TERM forces in the drain too"),
             (Stopping, ARMED, 0, GONE, StopClosed, Done, 1, ARMED, Act::OPEN_DRAIN, "deviation: rc 1, and nothing left to drain"),
@@ -2119,8 +2137,11 @@ mod tests {
             (Draining, ARMED, 0, OPEN, Term, Done, 0, OFF, Act::FORCE, "858-860, 888-894: an armed TERM in the drain forces"),
             (Draining, OFF, 0, OPEN, Term, Draining, 0, OFF, Act::IGNORED, "859: a later TERM is ignored in the drain too"),
             (Draining, ARMED, 0, OPEN, ServedEnded, Done, 0, ARMED, Act::default(), "884-890: the drain ended: the closers are over"),
-            (Draining, ARMED, 0, OPEN, DrainTimedOut, Done, 0, ARMED, Act::default(), "905-909: the drain's bound, the Python's exit timer"),
-            (Draining, ARMED, 0, OPEN, StopOk, Draining, 0, ARMED, Act::default(), "an abandoned router stop that ends late changes nothing"),
+            (Draining, ARMED, 0, OPEN, DrainTimedOut, Done, 0, ARMED, Act::default(), "deviation: the drain's own bound (the Python's exit Timer, 905-909, starts only after main() returns)"),
+            (Running, ARMED, 0, OPEN, ServedFailed, Stopping, 1, ARMED, Act::START_STOP, "deviation: an HTTP server that ends with an error starts the stop, rc 1"),
+            (BootWait, ARMED, 0, OPEN, ServedFailed, BootWait, 1, ARMED, Act::default(), "an error end in the wait is recorded with rc 1; the wait runs on"),
+            (Stopping, ARMED, 0, OPEN, ServedFailed, Stopping, 1, ARMED, Act::default(), "an error end in router.stop() is recorded with rc 1"),
+            (Draining, ARMED, 0, OPEN, ServedFailed, Done, 1, ARMED, Act::default(), "884-890: the drain ended, with an error: rc 1"),
         ];
         for (phase, term_armed, rc, served_ended, event, next_phase, next_rc, next_armed, want, why) in cells {
             let (next, act) = stop_step(
@@ -2147,8 +2168,8 @@ mod tests {
     fn every_other_cell_moves_nothing(cells: &[Row]) {
         use Phase::{BootWait, Done, Draining, Running, Stopping};
         use StopEvent::{
-            BootFailed, BootWaitOver, DrainTimedOut, Int, ServedEnded, StopBusy, StopClosed, StopErr, StopOk,
-            StopPanicked, Term,
+            BootFailed, BootWaitOver, DrainTimedOut, Int, ServedEnded, ServedFailed, StopBusy, StopClosed, StopErr,
+            StopOk, StopPanicked, Term,
         };
         // The sweep: every combination the rows above do not name moves
         // nothing - the phase and the rc stay, no act is taken. A TERM
@@ -2160,7 +2181,7 @@ mod tests {
         // held with the HTTP server already ended (it moves on to the end).
         let reachable = |state: StopState| match state.phase {
             Running => state.rc == 0 && state.term_armed && !state.served_ended,
-            BootWait => state.rc == 0 && state.term_armed,
+            BootWait => state.term_armed && (state.rc == 0 || state.served_ended),
             Draining => !state.served_ended,
             Stopping | Done => true,
         };
@@ -2169,6 +2190,7 @@ mod tests {
             Int,
             Term,
             ServedEnded,
+            ServedFailed,
             BootFailed,
             BootWaitOver,
             StopOk,
@@ -2187,9 +2209,6 @@ mod tests {
                             // and the served flag ride along; for a TERM the
                             // armed flag is part of the name, for nothing
                             // else does it matter.
-                            let named = cells.iter().any(|cell| {
-                                cell.0 == phase && cell.4 == event && (event != Term || cell.1 == term_armed)
-                            });
                             let state = StopState {
                                 phase,
                                 rc,
@@ -2200,13 +2219,11 @@ mod tests {
                                 continue;
                             }
                             let (next, act) = stop_step(state, event);
-                            if named {
-                                // A named cell at another rc or served flag:
-                                // the rc is carried, never lowered.
-                                assert!(
-                                    next.rc >= rc,
-                                    "{phase:?} + {event:?}: the rc went down from {rc} to {}",
-                                    next.rc
+                            if let Some(want) = derived_cell(cells, state, event) {
+                                assert_eq!(
+                                    (next.phase, next.rc, next.term_armed, act),
+                                    want,
+                                    "{phase:?} + {event:?} (TERM armed {term_armed}, rc {rc}, served ended {served_ended}): a named cell at another rc or served flag must do what its row does"
                                 );
                                 continue;
                             }
@@ -2222,6 +2239,35 @@ mod tests {
             }
         }
     }
+    /// What a row's (phase, event) does at an rc or served flag the row does
+    /// not name, or `None` when no row names the pair: the row's phase and
+    /// act; an rc the row raises is raised (never lowered), any other rc is
+    /// carried; the stopping line only at rc 0 (882, `if not rc`); a drain
+    /// with the HTTP server already gone ends at once; a TERM disarms, no
+    /// other event touches the armed flag. The row with the same served flag
+    /// is preferred, so the GONE rows decide their own cells.
+    fn derived_cell(cells: &[Row], state: StopState, event: StopEvent) -> Option<(Phase, u8, bool, Act)> {
+        let names = |cell: &&Row| {
+            cell.0 == state.phase && cell.4 == event && (event != StopEvent::Term || cell.1 == state.term_armed)
+        };
+        let row = cells
+            .iter()
+            .filter(names)
+            .find(|cell| cell.3 == state.served_ended)
+            .or_else(|| cells.iter().find(names))?;
+        let mut phase = row.5;
+        if phase == Phase::Draining && state.served_ended {
+            phase = Phase::Done;
+        }
+        let rc = if row.6 > row.2 { state.rc.max(row.6) } else { state.rc };
+        let mut act = row.8;
+        if state.rc != 0 && act.has(Act::STOPPING_LINE) {
+            act = Act(act.0 & !Act::STOPPING_LINE.0);
+        }
+        let armed = state.term_armed && event != StopEvent::Term;
+        Some((phase, rc, armed, act))
+    }
+
     /// The PRODUCTION force pass, run for real on the one child this test
     /// spawned: it SIGKILLs this process's direct children
     /// (`serve/server.py:891-894 @ basalt 0db0a4faa`: `proc.kill()`, the
