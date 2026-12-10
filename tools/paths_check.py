@@ -90,9 +90,9 @@ PATTERNS = [
     # [A-Za-z0-9._-]+, ends at /, a quote, whitespace, ) , , or the end of the
     # line, and is not `u` or a GENERIC_USERNAMES entry
     ("home-path", re.compile(
-        rf"""/home/(?!(?:{_HP})(?:{_HTERM}|$))[A-Za-z0-9._-]+(?={_HTERM}|$)""")),
+        rf"""(?<![\w.~/:-])/home/(?!(?:{_HP})(?:{_HTERM}|$))[A-Za-z0-9._-]+(?={_HTERM}|$)""")),
     ("users-path", re.compile(
-        rf"""/Users/(?!(?:{_HP})(?:{_HTERM}|$))[A-Za-z0-9._-]+(?={_HTERM}|$)""")),
+        rf"""(?<![\w.~/:-])/Users/(?!(?:{_HP})(?:{_HTERM}|$))[A-Za-z0-9._-]+(?={_HTERM}|$)""")),
     # (d) the local guard script
     ("run-guarded", re.compile(r"""logs/run-guarded""")),
 ]
@@ -320,6 +320,8 @@ def self_test() -> int:
             "neg_home_cache.txt": "cache at $HOME/.cache/flowtilla\n",
             "neg_runner.txt": "path /home/runner/work/x\n",
             "neg_home_user_x.txt": "path /home/user/x\n",
+            "neg_url_home.txt": "see https://example.com/home/about\n",
+            "neg_api_home.txt": "route /api/home/settings\n",
             "allow_one.txt": "~/dev/x\n",
             "allow_other.txt": "~/dev/y\n",
         }
@@ -414,6 +416,12 @@ def self_test() -> int:
         check(not any(p == "neg_home_user_x.txt" for (p, _ln, _n, _line) in hits),
               "case neg-home-user-x: the user placeholder home must NOT hit "
               "(neg_home_user_x.txt was reported)")
+        check(not any(p == "neg_url_home.txt" for (p, _ln, _n, _line) in hits),
+              "case neg-url-home: a /home/ segment inside a URL must NOT hit "
+              "(neg_url_home.txt was reported)")
+        check(not any(p == "neg_api_home.txt" for (p, _ln, _n, _line) in hits),
+              "case neg-api-home: a /home/ segment inside an API route must NOT hit "
+              "(neg_api_home.txt was reported)")
 
         # the gate's own file carries every pattern by nature: every pattern its
         # own text trips must be allowlisted, and the username pattern never is
