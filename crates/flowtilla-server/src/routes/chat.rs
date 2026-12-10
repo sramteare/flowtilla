@@ -47,7 +47,9 @@ use serde_json::Value;
 use super::body::{err_body, json_response, q};
 use super::error_map;
 use super::gates::api_gates;
-use super::turn::{collect_response, generate, header_pairs, json_chat_body, py_str, sse_response, Ask, Format, Meta};
+use super::turn::{
+    collect_response, generate, header_pairs, json_chat_body, py_str, sse_response, Ask, Cause, Format, Meta,
+};
 use super::{await_generation_name, shown_model, Shared};
 
 /// POST /v1/chat/completions. Python: `serve/handler.py` 1036-1083 `_openai`.
@@ -239,11 +241,20 @@ impl Format for ChatFormat {
 
     /// The `OpenAI` error body, byte for byte [`err_body`]'s: a refusal's status
     /// is the answer's own and the body carries no status field, so the status
-    /// is not read here. A death's message arrives hinted from the shared table;
-    /// a stopping router drops the hint (`_died`, handler 449-451), so the
-    /// message is run through [`error_map::strip_died_hint`] first.
+    /// is not read here. This cause-less form writes the message whole; the
+    /// restart-hint strip needs a cause, so it lives in [`Format::error_body_cause`].
     fn error_body(&self, _status: StatusCode, kind: &str, message: &str) -> String {
-        err_body(kind, error_map::strip_died_hint(message, (self.stopping)()))
+        err_body(kind, message)
+    }
+
+    /// The body with the cause: every before-stream, collected and refusal answer
+    /// reaches here (`Error::render`, `collected_error`). A death's message
+    /// arrives hinted from the shared table; a stopping router drops the hint
+    /// (`_died`, handler 449-451) - and only for a death, so a non-death message
+    /// that merely ends with the hint text keeps it
+    /// ([`error_map::strip_died_hint`]).
+    fn error_body_cause(&self, _status: StatusCode, kind: &str, message: &str, cause: &Cause) -> String {
+        err_body(kind, error_map::strip_died_hint(message, cause, (self.stopping)()))
     }
 
     /// The route this format answers, as `routes::body`'s `confused_sentence`
@@ -373,10 +384,11 @@ impl super::turn::AnswerWriter for ChatAnswer {
     /// one `data: ` frame, then `[DONE]` (`serve/handler.py` 1078-1083). The
     /// error arrives as data, and this API's body is `err_body` of its `type`
     /// and its message - the bytes `flowtilla-api`'s mapping has always written,
-    /// with a stopping router's death stripped of its restart hint
-    /// (`_died`, handler 449-451).
+    /// with a stopping router's DEATH stripped of its restart hint (`_died`,
+    /// handler 449-451) - the `Error`'s cause gates it, so a non-death message
+    /// keeps its own words.
     fn failed(&mut self, error: &super::turn::Error) -> Vec<String> {
-        let message = error_map::strip_died_hint(&error.message, (self.stopping)());
+        let message = error_map::strip_died_hint(&error.message, &error.cause, (self.stopping)());
         super::turn::openai_failed(&err_body(&error.kind, message))
     }
 
@@ -416,7 +428,9 @@ impl super::turn::AnswerWriter for ChatAnswer {
 
 #[cfg(test)]
 mod restart_hint_tests {
-    use super::super::error_map::{assert_died_words, running, Stopping, RESTART_HINT};
+    use super::super::error_map::{
+        assert_died_words, assert_non_death_keeps_its_hint, running, Stopping, RESTART_HINT,
+    };
     use super::super::turn::{AnswerWriter, Cause, EngineCause, Error, Format, Meta, StartError};
     use super::ChatFormat;
     use axum::http::StatusCode;
@@ -454,7 +468,7 @@ mod restart_hint_tests {
     }
 
     fn before_and_after(format: &ChatFormat, error: &Error) -> (String, String) {
-        let before = format.error_body(error.status, &error.kind, &error.message);
+        let before = format.error_body_cause(error.status, &error.kind, &error.message, &error.cause);
         let mut writer: Box<dyn AnswerWriter> = format.writer(meta());
         let after = writer.failed(error).concat();
         (before, after)
@@ -499,5 +513,10 @@ mod restart_hint_tests {
         let while_stopping = before_and_after(&chat(flipped(true)), &error);
         assert_eq!(while_running.0, while_stopping.0, "before the stream");
         assert_eq!(while_running.1, while_stopping.1, "mid-stream");
+    }
+
+    #[test]
+    fn a_non_death_hint_suffixed_message_keeps_the_hint_while_stopping() {
+        assert_non_death_keeps_its_hint(&|stopping| -> Box<dyn Format> { Box::new(chat(stopping)) });
     }
 }
