@@ -211,10 +211,15 @@ Flowtilla's p99 may be at most 10% or 1 ms higher than the Python's, whichever i
   `llm-serve` read the same fields from Flowtilla as from the Python.
 - The vision cells (§1.3): per vision model and API that takes images, 20 requests with every kind present (one
   image, two images, an image with tools), sent live, each answering 2xx with its streamed answers ending in their
-  terminator. The same vision set is also sent to the Python in its before bracket (§2.1), which already runs in
-  the window, one request at a time, at temperature 0 and with a fixed seed where the engine honours one; the two
-  servers' answers are compared by the match rule of §1.1 item 1 with the allowed differences of §1.2, and any
-  other difference is a mismatch that needs a register row. This is the only comparison of vision answers.
+  terminator. This is the only comparison of vision answers, so the same vision set goes to three runs, each sending
+  one request at a time, at temperature 0, with a fixed seed where the engine honours one, on the same card, and
+  with one shared run nonce (§2.1) so the prompts are identical: the Python in its before bracket, Flowtilla, and
+  the Python in its after bracket. Real cards are not always bit-deterministic even then, so:
+  - a request whose two Python answers agree (by the match rule of §1.1 item 1 with the allowed differences of
+    §1.2) gates on Flowtilla's answer matching them by the same rule;
+  - a request whose two Python answers differ gates only on the shape: status, the tracked headers, the SSE event
+    names and their order, the finish reason, and the tool calls' names with arguments that parse; its text is
+    reported, not gated.
 - One request per cell of §1.3, sent live, answers 2xx (or the expected error), with streamed answers ending in their
   terminator.
 - Card holds: a `POST /v1/cards` hold is granted, shows in `/slots` and `/v1/cards`, and its release frees the card.
