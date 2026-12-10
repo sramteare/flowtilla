@@ -7,10 +7,13 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
-use flowtilla_engine::backend::{Backend, Generation, LaunchSpec, SpawnReport, Spawned};
+use flowtilla_engine::backend::{Backend, Exit, Generation, LaunchSpec, Ready, SpawnReport, Spawned};
 use flowtilla_engine::basalt::argv::{BasaltOptions, Vision};
 use flowtilla_engine::basalt::backend::life::BasaltBackend;
-use flowtilla_engine::basalt::backend::session_task::{ByteSink, PassWords, SinkEnd, SinkFacts, SinkMaker, TokenSink};
+use flowtilla_engine::basalt::backend::lines::LinesInbox;
+use flowtilla_engine::basalt::backend::session_task::{
+    ByteSink, PassWords, SilenceBounds, SinkEnd, SinkFacts, SinkMaker, TokenSink,
+};
 use flowtilla_engine::basalt::served::ServedBasalt;
 use flowtilla_engine::generate::{
     Delta, FinishReason, GenEvent, GenRequest, GenState, GenStream, Lease, Prompt, Usage,
@@ -42,10 +45,12 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// The fake wrapped in the stdin recorder (`basalt_la4_stdin.rs` 65-71).
+/// The fake wrapped in `fake_ext.py`, itself the stdin recorder's child (the same
+/// `--record` flow as `basalt_la4_stdin.rs` 65-71): the two test options live in the
+/// wrapper, the conformance fake stays the verbatim copy.
 fn tee_bin() -> String {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/basalt_la4/tee_engine.py")
+        .join("tests/basalt_le1b_passes/fake_ext.py")
         .display()
         .to_string()
 }
@@ -88,9 +93,22 @@ impl Drop for KillGuard {
     }
 }
 
+/// The engine behind a [`Served`]: the production `ServedBasalt` (production silence bounds),
+/// or (`LE1b` r1d) the bare backend whose session task the test attaches itself with shrunk
+/// [`SilenceBounds`] - `spawn_session_with`, as `tests/basalt_la4_bounds.rs` does.
+enum Inner {
+    Served(ServedBasalt),
+    Bounded {
+        backend: BasaltBackend,
+        inbox: LinesInbox,
+        sinks: SinkMaker,
+        bounds: SilenceBounds,
+    },
+}
+
 /// One `ServedBasalt` over the tee'd conformance fake, its stdin recorded under the scratch dir.
 pub(super) struct Served {
-    backend: ServedBasalt,
+    backend: Inner,
     dir: PathBuf,
     rec: PathBuf,
     fake_words: &'static [&'static str],
@@ -102,10 +120,88 @@ impl Served {
         let rec = dir.join("stdin.bin");
         let (backend, inbox) = BasaltBackend::new(tee_bin(), dir.clone(), "engine", None, options(&dir));
         Self {
-            backend: ServedBasalt::new(backend, inbox, REPLICA, sinks),
+            backend: Inner::Served(ServedBasalt::new(backend, inbox, REPLICA, sinks)),
             dir,
             rec,
             fake_words,
+        }
+    }
+
+    /// The same fake under a session task with the test's own [`SilenceBounds`] (`LE1b` r1d).
+    pub(super) fn tee_bounded(
+        name: &str,
+        sinks: SinkMaker,
+        fake_words: &'static [&'static str],
+        bounds: SilenceBounds,
+    ) -> Self {
+        Self::bin_bounded(name, &tee_bin(), sinks, fake_words, bounds)
+    }
+
+    /// Any engine script `bin` under the test's own bounds (`LE1b` r1d: the stub engine of
+    /// `tests/basalt_la4`, which takes the `--log` word for its stdin log and ignores the
+    /// `--record` word).
+    pub(super) fn bin_bounded(
+        name: &str,
+        bin: &str,
+        sinks: SinkMaker,
+        fake_words: &'static [&'static str],
+        bounds: SilenceBounds,
+    ) -> Self {
+        let dir = scratch(name);
+        let rec = dir.join("stdin.bin");
+        let (backend, inbox) = BasaltBackend::new(bin.to_string(), dir.clone(), "engine", None, options(&dir));
+        Self {
+            backend: Inner::Bounded {
+                backend,
+                inbox,
+                sinks,
+                bounds,
+            },
+            dir,
+            rec,
+            fake_words,
+        }
+    }
+
+    async fn start_inner(&self, words: &[String], generation: u64, report: SpawnReport) -> Ready {
+        let started = match &self.backend {
+            Inner::Served(served) => bounded!(served.start(&spec(words), Generation(generation), report)),
+            Inner::Bounded {
+                backend,
+                inbox,
+                sinks,
+                bounds,
+            } => {
+                let ready = bounded!(backend.start(&spec(words), Generation(generation), report));
+                if let Ok(ready) = &ready {
+                    let lines = inbox.try_recv().expect("the Lines were handed out");
+                    backend
+                        .spawn_session_with(lines, ready, REPLICA, Arc::clone(sinks), *bounds)
+                        .expect("the task attaches to the running process");
+                }
+                ready
+            }
+        };
+        started.unwrap_or_else(|err| panic!("generation {generation} never answered with READY: {err:?}"))
+    }
+
+    async fn generate_inner(&self, request: GenRequest, generation: u64) -> GenStream {
+        let lease = Lease {
+            replica: REPLICA,
+            generation,
+        };
+        let stream = match &self.backend {
+            Inner::Served(served) => bounded!(served.generate(lease, request)),
+            Inner::Bounded { backend, .. } => bounded!(backend.generate(lease, request)),
+        };
+        stream.unwrap_or_else(|err| panic!("a lease of the running generation is taken, the answer was: {err}"))
+    }
+
+    /// The engine process's end (`LE1b` r1d H2: the detached release's silence kill).
+    pub(super) async fn exited(&self) -> Exit {
+        match &self.backend {
+            Inner::Served(served) => bounded!(served.exited()),
+            Inner::Bounded { backend, .. } => bounded!(backend.exited()),
         }
     }
 
@@ -122,25 +218,21 @@ impl Served {
             "--log".to_string(),
             self.dir.join("engine.log").display().to_string(),
         ]);
-        bounded!(self.backend.start(&spec(&words), Generation(generation), report))
-            .unwrap_or_else(|err| panic!("generation {generation} never answered `ServedBasalt` with READY: {err:?}"));
+        self.start_inner(&words, generation, report).await;
         let spawned = seen.try_recv().expect("on_spawn ran before start returned");
         KillGuard::new(spawned.pids[0])
     }
 
     /// Hand a tokens-prompt request to the engine and take its stream.
     pub(super) async fn generate(&self, ids: Vec<u32>, max_new: u32, generation: u64) -> GenStream {
-        bounded!(self.backend.generate(
-            Lease {
-                replica: REPLICA,
-                generation
-            },
+        self.generate_inner(
             GenRequest {
                 input: Prompt::Tokens(ids),
                 ..GenRequest::text(String::new(), max_new)
-            }
-        ))
-        .unwrap_or_else(|err| panic!("a lease of the running generation is taken, the answer was: {err}"))
+            },
+            generation,
+        )
+        .await
     }
 
     /// The same with a session key (`r1c2`: the pass loop over a draining slot carries the
@@ -152,18 +244,15 @@ impl Served {
         generation: u64,
         session: &str,
     ) -> GenStream {
-        bounded!(self.backend.generate(
-            Lease {
-                replica: REPLICA,
-                generation
-            },
+        self.generate_inner(
             GenRequest {
                 input: Prompt::Tokens(ids),
                 session: Some(session.to_string()),
                 ..GenRequest::text(String::new(), max_new)
-            }
-        ))
-        .unwrap_or_else(|err| panic!("a lease of the running generation is taken, the answer was: {err}"))
+            },
+            generation,
+        )
+        .await
     }
 
     /// The lines of the engine's stdin that start a run (`GEN`, `BGEN`, `SGEN`), in order.
@@ -206,6 +295,23 @@ impl Served {
             .count()
     }
 
+    /// Whether the engine's stdin recording already holds the exact line `line` (`r1c4`: the
+    /// `PFREE` the release's "wait" end sends).
+    pub(super) fn stdin_has(&self, line: &str) -> bool {
+        let bytes = std::fs::read(&self.rec).unwrap_or_default();
+        String::from_utf8_lossy(&bytes).lines().any(|l| l == line)
+    }
+
+    /// How many lines of the engine's stdin recording start with `head` (`LE1b` r1d: every held
+    /// `PROMPTI` gets its `PFREE`).
+    pub(super) fn stdin_count(&self, head: &str) -> usize {
+        let bytes = std::fs::read(&self.rec).unwrap_or_default();
+        String::from_utf8_lossy(&bytes)
+            .lines()
+            .filter(|line| line.starts_with(head))
+            .count()
+    }
+
     /// The `GEN` lines the engine's stdin received, in order.
     pub(super) fn gens(&self) -> Vec<String> {
         let bytes = std::fs::read(&self.rec).unwrap_or_else(|why| panic!("the recording is there: {why}"));
@@ -218,8 +324,12 @@ impl Served {
 
     /// The engine was asked to end, and did.
     pub(super) async fn unload(self) {
+        let unloaded = match &self.backend {
+            Inner::Served(served) => bounded!(served.unload()),
+            Inner::Bounded { backend, .. } => bounded!(backend.unload()),
+        };
         assert!(
-            bounded!(self.backend.unload()).is_ok(),
+            unloaded.is_ok(),
             "QUIT ends the wrapper (the scratch dir {} keeps its recording)",
             self.dir.display()
         );

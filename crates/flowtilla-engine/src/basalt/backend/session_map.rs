@@ -97,7 +97,23 @@ pub(super) fn pass_spec_of(req: &GenRequest, pass: &PassWords) -> Result<Session
     };
     let mut wire = from_gen(req, &[]);
     wire.reply = pass.reply_at.map(|at| Num::Int(i128::from(at)));
-    wire.gprompt = pass.grammar_at.map(|at| Num::Int(i128::from(at)));
+    match &pass.prompt {
+        // Pass 1 sends the request's own sampling, its grammar mark as the prompt assembly
+        // settled it (basalt @ 0db0a4faa, serve/service.py L1868-1880).
+        None => wire.gprompt = pass.grammar_at.map(|at| Num::Int(i128::from(at))),
+        // `LE1b` r1d T3: a continuation under a grammar sets the mark only inside the extended
+        // prompt and otherwise REMOVES it (L2262-2272: `if gprompt0 is not None and 0 <
+        // gprompt0 < len(prompt)` set, `elif GPROMPT_KEY in sampling` drop); without a grammar
+        // the block never runs and the sampling keeps what it had.
+        Some(ids) => {
+            if req.grammar.is_some() {
+                wire.gprompt = pass
+                    .grammar_at
+                    .filter(|&at| at > 0 && usize::try_from(at).is_ok_and(|at| at < ids.len()))
+                    .map(|at| Num::Int(i128::from(at)));
+            }
+        }
+    }
     if !pass.ban_ids.is_empty() {
         let mut bias = wire.logit_bias.take().unwrap_or_default();
         for id in &pass.ban_ids {

@@ -79,7 +79,7 @@ fn text_of(message: &ChatMessage) -> String {
         .iter()
         .map(|part| match part {
             ContentPart::Text(text) => text.as_str(),
-            ContentPart::Image { .. } => "",
+            ContentPart::Image { .. } | ContentPart::Video { .. } => "",
         })
         .collect()
 }
@@ -886,6 +886,7 @@ fn canon_from_parts(parts: &[ContentPart]) -> Vec<Canon> {
         .map(|part| match part {
             ContentPart::Text(text) => Canon::Text(text.clone()),
             ContentPart::Image { url } => Canon::Image(url.clone()),
+            ContentPart::Video { url, .. } => Canon::Video(url.clone()),
         })
         .collect()
 }

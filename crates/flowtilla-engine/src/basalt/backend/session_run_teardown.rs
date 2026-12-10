@@ -60,6 +60,9 @@ impl Task {
         if let Some(slot) = self.cores.get_mut(id) {
             *slot = None;
         }
+        // `LE1b` r1d M3 (stop table B23): the core's routing claims go with it, as in
+        // `drop_core` - no stale `slot_owner`/`ctl_owner`/`prompt_q` entry names a gone id.
+        self.release_claims(id);
     }
 }
 

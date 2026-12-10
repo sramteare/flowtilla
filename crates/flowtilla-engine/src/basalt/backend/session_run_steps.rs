@@ -241,8 +241,9 @@ impl Task {
                         // A sink stop is NOT a client cancel: raising the producer's cancel bit
                         // here would make `Producer::delta` (generate.rs 820) refuse the tail the
                         // `finish` releases at the end. The task remembers the stop and
-                        // `deliver_stops` hands the core the one `Input::Cancel` - the same input
-                        // a client cancel reaches it as.
+                        // `deliver_stops` hands the core the one `Input::ConsumerLeft` - the
+                        // generator's close, r1c3's input - not the `Input::Cancel` a client
+                        // cancel reaches it as.
                         if req.sink.wants_stop() {
                             req.sink_stop = true;
                         }

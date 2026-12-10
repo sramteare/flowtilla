@@ -351,12 +351,17 @@ pub(super) async fn stop_wake(watched: Vec<(Arc<GenState>, u8)>) {
     }
 }
 
-/// The stop `state` carries that `delivered` does not cover yet. A delivered leaving covers
-/// a pending cancel too - its `Input::ConsumerLeft` is the stronger input, and delivering a
-/// `Cancel` after it would re-arm this watch forever.
+/// The stop `state` carries that `delivered` does not cover yet. A hang-up owes BOTH bits
+/// (`LE1b` r1c4, M1): Python's disconnect is `cancel.set()` THEN `close()` (handler.py
+/// 376-385, 1128-1130), so the core needs the `Input::Cancel` before its `Input::ConsumerLeft`.
+/// Even when a sink stop's earlier `ConsumerLeft` already set the leaving bit, the missing
+/// `Cancel` still owes a wake. The two wake conditions must stay in step with
+/// `deliver_stops`' inputs: a state the watch calls undelivered but `deliver_stops` delivers
+/// nothing for would resolve `stop_wake` forever and the biased `select!` spin on it.
 fn undelivered(state: &GenState, delivered: u8) -> bool {
     if state.consumer_left() {
-        delivered & crate::generate::STOP_LEFT == 0
+        delivered & (crate::generate::STOP_CANCEL | crate::generate::STOP_LEFT)
+            != crate::generate::STOP_CANCEL | crate::generate::STOP_LEFT
     } else {
         state.cancelled() && delivered & crate::generate::STOP_CANCEL == 0
     }

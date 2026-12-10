@@ -296,3 +296,65 @@ async fn a_sink_stop_on_a_batch_solo_run_writes_one_stop() {
     assert_eq!(engine.stop_count(), 1, "ONE STOP on stdin - and it ended: {ended:?}");
     engine.unload().await;
 }
+
+/// Whether the release's `PFREE 1` reached the engine before the fake's held `BDONE`
+/// (`LATEBDONE`, 3 s after the slot's end): polls both every 50 ms, at most 5 s.
+async fn pfree_before_late_bdone(engine: &Served) -> bool {
+    for _ in 0..100 {
+        if engine.stdin_has("PFREE 1") {
+            return !engine.log_has("LATEBDONE");
+        }
+        if engine.log_has("LATEBDONE") {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    false
+}
+
+/// `r1c4` M1 (re-check, handler.py 376-385/1128-1130): a client hang-up SETS the cancel
+/// (`cancel.set()`) and THEN closes the generator. Here the hang-up follows a fired sink stop,
+/// whose release already waits for the `BDONE` unbounded (r1c3) - the hang-up's `Cancel` is the
+/// `stop_ev` that cuts that wait short at once (P1253-1255), so the `PFREE` comes right after
+/// the hang-up, well before the fake's held `BDONE`.
+#[tokio::test]
+async fn a_hang_up_after_a_sink_stop_takes_the_wait_path() {
+    let maker: SinkMaker = Arc::new(|_request: &GenRequest, _facts: &SinkFacts| {
+        Box::new(StopWrap {
+            body: ByteSink::new(),
+            pushed: 0,
+        })
+    });
+    let engine = Served::tee("hang-up-after-stop", maker, LATE3);
+    let _guard = engine.start(1).await;
+    let mut stream = engine.generate(vec![97, 98, 99], 8, 1).await;
+    first_delta(&mut stream).await;
+    tokio::time::sleep(Duration::from_millis(200)).await; // the sink's stop is in, the release waits
+    drop(stream); // the client hangs up: cancel.set() then close()
+    assert!(
+        pfree_before_late_bdone(&engine).await,
+        "the hang-up's release ended before the held BDONE and PFREE'd the slot"
+    );
+    engine.unload().await;
+}
+
+/// `r1c4` M1 without a sink stop in front: the plain hang-up is the same input pair - Cancel
+/// first, then the close - so its release takes the `now + wait_s` path (P1256-1257): `PFREE`
+/// at the 2.0 s wait, before the held `BDONE` (3 s). The drop stands 200 ms in: the slot's first window is
+/// the admission's `T`, and the hang-up must land in the SLOT stream (the phase whose release
+/// the wait path belongs to), not in the admission drain.
+#[tokio::test]
+async fn a_plain_hang_up_takes_the_wait_path() {
+    let maker: SinkMaker = Arc::new(|_request: &GenRequest, _facts: &SinkFacts| Box::new(ByteSink::new()));
+    let engine = Served::tee("plain-hang-up", maker, LATE3);
+    let _guard = engine.start(1).await;
+    let mut stream = engine.generate(vec![97, 98, 99], 8, 1).await;
+    first_delta(&mut stream).await;
+    tokio::time::sleep(Duration::from_millis(200)).await; // the core is in the slot stream now
+    drop(stream); // the client hangs up: cancel.set() then close()
+    assert!(
+        pfree_before_late_bdone(&engine).await,
+        "the hang-up's release ended before the held BDONE and PFREE'd the slot"
+    );
+    engine.unload().await;
+}

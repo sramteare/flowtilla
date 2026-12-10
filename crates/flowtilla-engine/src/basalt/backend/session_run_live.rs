@@ -42,7 +42,8 @@ pub(super) struct RequestSide {
     pub(super) stalled: bool,
     /// The sink asked to stop the engine (`wants_stop` in `act`): not a client cancel - the
     /// cancel bit stays down so the `finish` tail still reaches the stream. `deliver_stops`
-    /// (where this flag is read) hands the core its `Input::Cancel`; the stop lives inside
+    /// (where this flag is read) hands the core its `Input::ConsumerLeft` (the generator's
+    /// close, `LE1b` r1c3 - not a cancel); the stop lives inside
     /// the task, so the outside watch `undelivered` neither sees it nor needs to. Per pass.
     pub(super) sink_stop: bool,
     /// The request itself, cloned when it started: the words of a pass are made from it
@@ -56,23 +57,23 @@ pub(super) struct RequestSide {
 }
 
 impl RequestSide {
-    /// A pass ended with the engine's own `DONE` (`LE1b` r1b, Python S2105-2128 + S2236-2270):
-    /// the figures join the tally, then the sink decides. `Some` words run another GEN on the
-    /// same sink and stream - this is Python's `gen.close()` (S2105-2112): the pass went to its
-    /// DONE already, and `close()` drained it - so neither `finish` nor the producer's end is
-    /// owed yet. `None` is today's end: the reply ends with the ONE `Done` of the tallied
-    /// figures. An unbuildable next spec is the request's error, ending it as any other spec
-    /// error does.
-    /// The pass's `DONE`/`BDONE` figures join the tally and the sink decides the next pass.
-    /// `draining` says the END came while the core still drains (the release's "wait"): there
-    /// a cancelled reply ends as the cancelled one (`LE1b` r1c3, P1214-P1215/P1240), while the
-    /// end of a FINISHED core keeps the tallied figures whatever the producer's own flag says
-    /// (a dying engine's machinery cancels too - `la4_fb5`'s late `BDONE` past the EOF).
+    /// A pass ended with the engine's own `DONE`/`BDONE` (`LE1b` r1b, Python S2105-2128 +
+    /// S2236-2270): the figures join the tally, then the sink decides. `Some` words run another
+    /// GEN on the same sink and stream - this is Python's `gen.close()` (S2105-2112): the pass
+    /// went to its DONE already, and `close()` drained it - so neither `finish` nor the
+    /// producer's end is owed yet. `None` is today's end: the reply ends with the ONE `Done` of
+    /// the tallied figures - except a reply the client cancelled or hung up while the core
+    /// still drains (`draining`, the release's "wait", `LE1b` r1c3 P1214-P1215/P1240), which
+    /// ends as the cancelled one through `finish_between_passes` (that ends the producer too);
+    /// a FINISHED core keeps the tallied figures whatever the producer's own flag says (a dying
+    /// engine's machinery cancels too - `la4_fb5`'s late `BDONE` past the EOF). An unbuildable
+    /// next spec is the request's error, ending it as any other spec error does.
     pub(super) fn pass_done(&mut self, last: &crate::basalt::wire::Last, draining: bool) {
         let (engine_finish, usage, timings) = cost_of(last);
         self.passes.note(&usage, &timings, last.reused, last.prompt_ms);
-        // Neither branch calls `producer.end` here: `finish` ends the producer exactly when no
-        // next pass is waiting (`next` is `None`), and leaves it open when one is.
+        // The producer's end is owed here and in `finish`: `finish_between_passes` ends it for
+        // the cancelled wait-end, and otherwise `finish` ends it exactly when no next pass is
+        // waiting (`next` is `None`), leaving it open when one is.
         if let Some(words) = self.sink.next_pass(engine_finish) {
             match pass_spec_of(&self.request, &words) {
                 Err(error) => self.producer.error(error),
@@ -88,11 +89,12 @@ impl RequestSide {
             let end = self.sink.finish(engine_finish);
             // IR-2: the engine's DONE line has no reasoning count - the sink's
             // `thinking_n` fills the usage (S2011/S2381).
-            let usage = self.passes.usage_at(end.reasoning_tokens);
+            let usage = counted(self.passes.usage_at(end.reasoning_tokens), end.completion_tokens);
             // IR-1: the stop string that ended the reply rides on the Done (S2383).
             self.producer.delta(&end.delta).ok();
+            let finish = self.reported(end.finish);
             self.producer
-                .done_stopped(end.finish, usage, self.passes.timings(), end.stop_sequence);
+                .done_stopped(finish, usage, self.passes.timings(), end.stop_sequence);
         }
     }
 
@@ -102,11 +104,28 @@ impl RequestSide {
     /// `Done` of the tallied figures.
     pub(super) fn finish_between_passes(&mut self) {
         let end = self.sink.finish(FinishReason::Cancel);
-        let usage = self.passes.usage_at(end.reasoning_tokens);
+        let usage = counted(self.passes.usage_at(end.reasoning_tokens), end.completion_tokens);
         self.producer.delta(&end.delta).ok();
+        let finish = self.reported(end.finish);
         self.producer
-            .done_stopped(end.finish, usage, self.passes.timings(), end.stop_sequence);
+            .done_stopped(finish, usage, self.passes.timings(), end.stop_sequence);
         self.producer.end();
+    }
+
+    /// The finish the reply reports (`LE1b` r1d F2, stop table S7/S8/B7/B8): a cancel raised
+    /// while a sink-stopped pass still drained wins over the sink's own finish - the stop
+    /// string's `stop` included (basalt @ 0db0a4faa, serve/service.py L2274-2275 `if
+    /// cancel.is_set(): finish = "cancel"`). The stop string itself still rides on the Done:
+    /// L2382-2383 set `done["stop_sequence"]` whenever `stops.hit` is set, whatever the finish.
+    /// Only after the sink's stop: the producer's cancel bit is also raised by a full token
+    /// channel (`Producer::delta`), which Python has no counterpart for, and a run that ended on
+    /// its own keeps the engine's finish (`la4_fb5`, see `pass_done`).
+    fn reported(&self, sink: FinishReason) -> FinishReason {
+        if self.sink_stop && self.producer.cancelled() {
+            FinishReason::Cancel
+        } else {
+            sink
+        }
     }
 }
 
@@ -135,31 +154,34 @@ impl Bound {
 
 /// What the passes of one request cost, mirrored field by field from the Python: the per-pass
 /// sums (`basalt @ 0db0a4faa, serve/service.py` 2117-2128) and the final figures (2287-2295) -
-/// the last pass's DONE with `decode_ms`/`generated` REPLACED by the sums over the passes, and
-/// `reused`/`prompt_ms` REPLACED by the FIRST pass's `reused0`/`prompt_ms0`; `prompt_tokens` is
-/// the original prompt's count (S2381 `len(ids)`).
+/// the LAST pass's DONE with `decode_ms`/`generated` REPLACED by the sums over the passes, and
+/// `reused`/`prompt_ms` REPLACED by `reused0`/`prompt_ms0` only when `reused0` was set AND the
+/// last DONE carries a `reused` (L2291-2294); `prompt_tokens` is the original prompt's count
+/// (S2381 `len(ids)`).
 ///
-/// | final field       | this tally                                  | Python line |
-/// |-------------------|---------------------------------------------|-------------|
-/// | `completion`      | the SUM of every pass's `generated`          | S2126       |
-/// | `generate_ms`     | the SUM of every pass's `decode_ms`          | S2125       |
-/// | `prompt_tokens`   | the FIRST pass's `prompt_tokens`             | S2381       |
-/// | `cached`          | the FIRST REPORTED `reused`, clamped          | S2140, S2291 |
-/// | `prompt_ms`       | the SAME run's `prompt_ms`                   | S2141, S2293 |
+/// | final field       | this tally                                                  | Python line  |
+/// |-------------------|-------------------------------------------------------------|--------------|
+/// | `completion`      | the SUM of every pass's `generated`                          | S2126        |
+/// | `generate_ms`     | the SUM of every pass's `decode_ms`                          | S2125        |
+/// | `prompt_tokens`   | the FIRST pass's `prompt_tokens`                             | S2381        |
+/// | `cached`          | `reused0` (first REPORTED `reused`, clamped by `len(ids)`) when set and the last DONE has one, else the last DONE's own | S2138-2140, S2291-2292 |
+/// | `prompt_ms`       | `prompt_ms0` (that same run's) under the same rule, else the last DONE's own | S2141, S2293-2294 |
 ///
-/// `reused`/`prompt_ms` are the Python's `reused0`/`prompt_ms0` (S2138-2142): taken from the
-/// FIRST pass whose DONE REPORTED a reused prefix - a pass that reports none hands the tally
-/// nothing, it does not lend its absent figure - and the report is clamped by the conversation
-/// it describes, `min(reused, len(ids))`.
-///
-/// With one pass every line answers that pass's own figure: the tally is today's single `DONE`.
+/// `ids` is the REQUEST's prompt (L1895 `prompt, thought = ids, 0`; the passes extend `prompt`,
+/// never `ids`), so the clamp is the first pass's prompt count (`LE1b` r1d T2). With one pass
+/// every line answers that pass's own figure: the tally is today's single `DONE`.
 #[derive(Debug, Default)]
 pub(super) struct PassTally {
     completion: u32,
     prompt_tokens: Option<u32>,
-    cached: Option<u32>,
     generate_ms: f64,
-    prompt_ms: Option<f64>,
+    /// Python's `reused0`: the first REPORTED `reused`, clamped (S2138-2140).
+    reused0: Option<u32>,
+    /// Python's `prompt_ms0`: the `prompt_ms` of that same run (S2141).
+    prompt_ms0: Option<f64>,
+    /// The last DONE's own `reused` and `prompt_ms`, as the engine wrote them.
+    last_reused: Option<i64>,
+    last_prompt_ms: Option<f64>,
 }
 
 impl PassTally {
@@ -170,22 +192,36 @@ impl PassTally {
         self.completion = self.completion.saturating_add(usage.completion_tokens);
         self.prompt_tokens = Some(self.prompt_tokens.unwrap_or(usage.prompt_tokens));
         self.generate_ms += timings.generate_ms;
-        if self.cached.is_none() {
+        self.last_reused = reused;
+        self.last_prompt_ms = prompt_ms;
+        if self.reused0.is_none() {
             if let Some(reused) = reused {
-                let whole = self.prompt_tokens.unwrap_or(0).saturating_add(self.completion);
-                self.cached = Some(u32::try_from(reused.max(0)).unwrap_or(u32::MAX).min(whole));
-                self.prompt_ms = prompt_ms;
+                let ids = self.prompt_tokens.unwrap_or(0);
+                self.reused0 = Some(u32::try_from(reused.max(0)).unwrap_or(u32::MAX).min(ids));
+                self.prompt_ms0 = prompt_ms;
             }
         }
+    }
+
+    /// Whether `reused0` replaces the last DONE's figures (S2291 `if reused0 is not None and
+    /// last.get("reused") is not None`).
+    fn replaced(&self) -> bool {
+        self.reused0.is_some() && self.last_reused.is_some()
     }
 
     /// The one `Usage` the reply's `Done` reports, with the sink's reasoning count (IR-2).
     #[must_use]
     pub(super) fn usage_at(&self, reasoning_tokens: u32) -> Usage {
+        let cached = if self.replaced() {
+            self.reused0
+        } else {
+            self.last_reused
+                .map(|reused| u32::try_from(reused.max(0)).unwrap_or(u32::MAX))
+        };
         Usage {
             prompt_tokens: self.prompt_tokens.unwrap_or(0),
             completion_tokens: self.completion,
-            cached_tokens: self.cached.unwrap_or(0),
+            cached_tokens: cached.unwrap_or(0),
             reasoning_tokens,
         }
     }
@@ -193,11 +229,25 @@ impl PassTally {
     /// The one `Timings` the reply's `Done` reports.
     #[must_use]
     pub(super) fn timings(&self) -> Timings {
+        let prompt_ms = match self.prompt_ms0 {
+            Some(first) if self.replaced() => Some(first),
+            _ => self.last_prompt_ms,
+        };
         Timings {
-            prompt_ms: self.prompt_ms.unwrap_or(0.0),
+            prompt_ms: prompt_ms.unwrap_or(0.0),
             generate_ms: self.generate_ms,
         }
     }
+}
+
+/// IR-12: Python's `done["completion_tokens"]` is the loop's own `n`, not the engine's
+/// `generated` (basalt @ 0db0a4faa, serve/service.py S2381 chat / S2633 raw, the stop-id
+/// rule of S2494-2497); the sink's `None` keeps the tallied engine count.
+fn counted(mut usage: Usage, completion_tokens: Option<u32>) -> Usage {
+    if let Some(n) = completion_tokens {
+        usage.completion_tokens = n;
+    }
+    usage
 }
 
 #[cfg(test)]
@@ -255,11 +305,12 @@ mod tests {
         );
     }
 
-    /// The report's figure is clamped by the conversation it describes (S2140
-    /// `min(int(reused), len(ids))`: the prompt plus what the earlier passes generated), and a
-    /// pass that reports nothing leaves the tally unreplied.
+    /// `LE1b` r1d T2: the report's figure is clamped by the REQUEST's own prompt (basalt @
+    /// 0db0a4faa, serve/service.py L2140 `min(int(run_last["reused"]), len(ids))` - `ids` is the
+    /// request's prompt, L1895 `prompt, thought = ids, 0`; later passes extend `prompt`, never
+    /// `ids`), not by the prompt plus what the passes generated.
     #[test]
-    fn a_reported_reused_is_clamped_by_the_conversation_length() {
+    fn a_reported_reused_is_clamped_by_the_requests_prompt() {
         let mut tally = PassTally::default();
         tally.note(
             &usage(3, 8, 0),
@@ -270,7 +321,45 @@ mod tests {
             Some(11),
             None,
         );
-        assert_eq!(tally.usage_at(0), usage(3, 8, 11), "min(11, 3 + 8)");
+        assert_eq!(tally.usage_at(0), usage(3, 8, 3), "min(11, len(ids) = 3)");
+    }
+
+    /// `LE1b` r1d T1: with no pass reporting a reused prefix, `reused0` stays `None` and the
+    /// final figures are the LAST DONE's own (basalt @ 0db0a4faa, serve/service.py L2287-2294:
+    /// `last` is the engine's last DONE, and only `if reused0 is not None` does
+    /// `prompt_ms0` replace its `prompt_ms`).
+    #[test]
+    fn without_a_reported_reused_the_last_dones_prompt_ms_stands() {
+        let mut tally = PassTally::default();
+        tally.note(
+            &usage(3, 8, 0),
+            &Timings {
+                prompt_ms: 4.0,
+                generate_ms: 10.0,
+            },
+            None,
+            Some(4.0),
+        );
+        tally.note(
+            &usage(13, 3, 0),
+            &Timings {
+                prompt_ms: 9.0,
+                generate_ms: 5.0,
+            },
+            None,
+            Some(9.0),
+        );
+        assert_eq!(
+            tally.timings().prompt_ms,
+            9.0,
+            "pass 2's own DONE prompt_ms (L2287-2294)"
+        );
+        assert_eq!(tally.usage_at(0).cached_tokens, 0, "no DONE reported a reused prefix");
+    }
+
+    /// A pass that reports nothing leaves the tally unreplied.
+    #[test]
+    fn a_pass_that_reports_nothing_leaves_no_reused() {
         let mut none = PassTally::default();
         none.note(
             &usage(3, 8, 0),
