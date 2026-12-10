@@ -23,7 +23,8 @@ use flowtilla_router::api::{ModelId, TurnId};
 use serde_json::{json, Map, Value};
 
 use super::body::{self, err_body, json_response, q};
-use super::turn::{self, py_str, Ask, Format, Meta};
+use super::error_map;
+use super::turn::{self, py_str, Ask, Cause, Format, Meta};
 use super::{await_generation_name, gates, shown_model, Shared};
 use crate::model_text::ModelText;
 
@@ -257,6 +258,10 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, CompletionsFormat,
         .unwrap_or_default()
         .to_string();
     let echo = fields.get("echo").is_some_and(truthy);
+    // `_died`'s restart hint rides a death only while the router runs, so the
+    // format reads `stopping` off the handle each time it words an error
+    // (messages.rs 92).
+    let handle = shared.handle.clone();
     Ok((
         Ask {
             model,
@@ -271,6 +276,7 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, CompletionsFormat,
             suffix,
             echo,
             head_sent: AtomicBool::new(false),
+            stopping: Arc::new(move || handle.stopping()),
         },
         streamed,
     ))
@@ -297,6 +303,8 @@ struct CompletionsFormat {
     /// Whether the echoed prompt has already led a frame out - Python keeps it
     /// in `head` and empties it after the first piece (`serve/handler.py:1463-1467`).
     head_sent: AtomicBool,
+    /// Whether the router is stopping, for `_died`'s words.
+    stopping: error_map::Stopping,
 }
 
 impl CompletionsFormat {
@@ -378,6 +386,7 @@ impl Format for CompletionsFormat {
                 suffix: self.suffix.clone(),
                 echo: self.echo,
                 head_sent: AtomicBool::new(self.head_sent.load(Ordering::Relaxed)),
+                stopping: Arc::clone(&self.stopping),
             },
             meta,
             reasoning: String::new(),
@@ -393,9 +402,20 @@ impl Format for CompletionsFormat {
 
     /// The error body [`err_body`] writes for the chat route too: the raw
     /// family answers a refusal with the same `OpenAI` shape, and a refusal's
-    /// status is the answer's own - the body carries no field for it.
+    /// status is the answer's own - the body carries no field for it. This
+    /// cause-less form writes the message whole; the restart-hint strip needs a
+    /// cause, so it lives in [`Format::error_body_cause`].
     fn error_body(&self, _status: StatusCode, kind: &str, message: &str) -> String {
         err_body(kind, message)
+    }
+
+    /// The body with the cause: every before-stream, collected and refusal answer
+    /// reaches it (`Error::render`, `collected_error`). A death's message arrives
+    /// hinted from the shared table; a stopping router drops the hint (`_died`,
+    /// handler 449-451) - and only for a death, so a non-death message that merely
+    /// ends with the hint text keeps it ([`error_map::strip_died_hint`]).
+    fn error_body_cause(&self, _status: StatusCode, kind: &str, message: &str, cause: &Cause) -> String {
+        err_body(kind, error_map::strip_died_hint(message, cause, (self.stopping)()))
     }
 
     // `_completions` (serve/handler.py) calls no `primed`: its stream opens first.
@@ -488,9 +508,13 @@ impl super::turn::AnswerWriter for CompletionsAnswer {
     /// A failure after the headers went out: the raw answer's error body as one
     /// frame, then the terminator (`serve/handler.py` 1078-1083). The error
     /// arrives as data, and this API's body is `err_body` of its `type` and its
-    /// message - the bytes `flowtilla-api`'s mapping has always written.
+    /// message - the bytes `flowtilla-api`'s mapping has always written, with a
+    /// stopping router's DEATH stripped of its restart hint (`_died`, handler
+    /// 449-451) - the `Error`'s cause gates it, so a non-death message keeps its
+    /// own words. The answer's own copy of the format carries `stopping`.
     fn failed(&mut self, error: &super::turn::Error) -> Vec<String> {
-        super::turn::openai_failed(&err_body(&error.kind, &error.message))
+        let message = error_map::strip_died_hint(&error.message, &error.cause, (self.echo.stopping)());
+        super::turn::openai_failed(&err_body(&error.kind, message))
     }
 
     /// The raw answer's quiet beat: a keep-alive comment, as the queue's is -
@@ -673,5 +697,104 @@ pub(crate) async fn apply_template(State(shared): State<Shared>, req: Request) -
     match port.render(&messages, &tools, &reasoning) {
         Ok(prompt) => json_response(StatusCode::OK, &json!({"prompt": prompt}).to_string()),
         Err(message) => text_error(&message),
+    }
+}
+
+#[cfg(test)]
+mod restart_hint_tests {
+    use super::super::error_map::{
+        assert_died_words, assert_non_death_keeps_its_hint, running, Stopping, RESTART_HINT,
+    };
+    use super::super::turn::{AnswerWriter, Cause, EngineCause, Error, Format, Meta, StartError};
+    use super::CompletionsFormat;
+    use axum::http::StatusCode;
+    use flowtilla_engine::outcome::EngineError;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+
+    fn completions(stopping: Stopping) -> CompletionsFormat {
+        CompletionsFormat {
+            prompt: String::new(),
+            suffix: String::new(),
+            echo: false,
+            head_sent: AtomicBool::new(false),
+            stopping,
+        }
+    }
+
+    fn flipped(stopping: bool) -> Stopping {
+        Arc::new(move || stopping)
+    }
+
+    fn meta() -> Meta {
+        Meta {
+            id: "cmpl-test".to_string(),
+            model: "basalt".to_string(),
+            created: 0,
+        }
+    }
+
+    // The death through the route's own conversion: `Format::start_error` runs
+    // `engine_error`, whose message `flowtilla-api`'s `died` already hinted.
+    fn death(format: &CompletionsFormat) -> Error {
+        match format.start_error(&EngineError::Died {
+            note: "the engine died".to_string(),
+        }) {
+            StartError::Refuse(error) => error,
+            StartError::Hold => panic!("the completions route refuses a start death"),
+        }
+    }
+
+    fn before_and_after(format: &CompletionsFormat, error: &Error) -> (String, String) {
+        let before = format.error_body_cause(error.status, &error.kind, &error.message, &error.cause);
+        let mut writer: Box<dyn AnswerWriter> = format.writer(meta());
+        let after = writer.failed(error).concat();
+        (before, after)
+    }
+
+    #[test]
+    fn a_death_carries_the_restart_hint_while_running() {
+        let format = completions(running());
+        let error = death(&format);
+        let (before, after) = before_and_after(&format, &error);
+        for (what, text) in [("before the stream", &before), ("mid-stream", &after)] {
+            assert!(text.contains("the engine died"), "{what}: {text}");
+            assert!(text.contains(RESTART_HINT), "{what} must keep the hint: {text}");
+        }
+    }
+
+    #[test]
+    fn a_death_drops_the_restart_hint_while_stopping() {
+        let format = completions(flipped(true));
+        let error = death(&format);
+        let (before, after) = before_and_after(&format, &error);
+        for (what, text) in [("before the stream", &before), ("mid-stream", &after)] {
+            assert!(text.contains("the engine died"), "{what}: {text}");
+            assert!(!text.contains(RESTART_HINT), "{what} must drop the hint: {text}");
+        }
+    }
+
+    #[test]
+    fn a_death_follows_the_shared_died_assertion() {
+        assert_died_words(&|stopping| -> Box<dyn Format> { Box::new(completions(stopping)) });
+    }
+
+    #[test]
+    fn a_non_death_message_is_the_same_whether_stopping_or_not() {
+        let error = Error {
+            status: StatusCode::BAD_REQUEST,
+            kind: "invalid_request_error".to_string(),
+            message: "prompt: a string or a list of one string".to_string(),
+            cause: Cause::Engine(EngineCause::Failed),
+        };
+        let while_running = before_and_after(&completions(running()), &error);
+        let while_stopping = before_and_after(&completions(flipped(true)), &error);
+        assert_eq!(while_running.0, while_stopping.0, "before the stream");
+        assert_eq!(while_running.1, while_stopping.1, "mid-stream");
+    }
+
+    #[test]
+    fn a_non_death_hint_suffixed_message_keeps_the_hint_while_stopping() {
+        assert_non_death_keeps_its_hint(&|stopping| -> Box<dyn Format> { Box::new(completions(stopping)) });
     }
 }

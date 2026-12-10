@@ -2737,7 +2737,8 @@ mod writer_tests {
     /// [`Format::error_body`] and the status `flowtilla-api`'s mapping gives the
     /// error: the engine's own error kept as data and rendered by the format,
     /// and not `OpenAI`'s body. A live engine's own 4xx keeps its status and its
-    /// `type`; every other `Failed` is a 503 `server_error`.
+    /// `type`; every other `Failed` is a 500 `server_error` (basalt @ 0db0a4faa
+    /// serve/handler.py 852-856).
     #[tokio::test]
     async fn a_collected_engine_error_answers_in_this_formats_error_body() {
         for (reply, status, kind) in [
@@ -2750,7 +2751,8 @@ mod writer_tests {
                 StatusCode::BAD_REQUEST,
                 "invalid_request_error",
             ),
-            (Reply::Error, StatusCode::SERVICE_UNAVAILABLE, "server_error"),
+            // basalt @ 0db0a4faa serve/handler.py 852-856: 500 `server_error`.
+            (Reply::Error, StatusCode::INTERNAL_SERVER_ERROR, "server_error"),
         ] {
             let backend = Scripted::new(reply);
             let (shared, model) = rig(backend, |_| {}).await;

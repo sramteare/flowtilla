@@ -15,6 +15,8 @@
 //! protocol) live in the profiles, not here: [`child_chat_body`] never sends
 //! them.
 
+use std::collections::BTreeMap;
+use std::future::Future;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -425,6 +427,87 @@ pub fn parse_chunk(data: &str) -> Result<Chunk, EngineError> {
     }
     Ok(chunk)
 }
+
+/// Pass a chunk's tool-call fragments on under the [`ToolCallDelta`] contract:
+/// `id` and `name` are set on the call's **first** fragment only
+/// ([`ToolCallDelta`], `generate.rs` L166-178; Python `serve/api/openai.py`
+/// L132-145). Some upstreams repeat them on every fragment, and a consumer
+/// following the contract would then see the same call named again per piece.
+///
+/// `last` holds, per tool-call index (one map per stream), the `id` and `name`
+/// last passed on for that index. A fragment opens a NEW call at its index
+/// when nothing was sent there yet, or its `id` is set and differs from the
+/// id last sent there - unless the stored id is absent and its own name is
+/// absent or equal, which makes that id the current call's late id - or its
+/// `id` is absent, its `name` is set and differs from a name already sent
+/// there (a name-only fragment over a call that has no name yet is that
+/// call's late name, below - never a new call, so the stored id survives and
+/// an upstream that repeats the id after the late name repeats the call);
+/// such a fragment keeps its `id` and `name`
+/// and becomes the stored pair exactly as the fragment carries it: a new call
+/// stores the id it brought, or none - it never inherits the id of the call
+/// it replaced. An `id` or a `name` that is the empty string
+/// (`"id": ""`, `"function": {"name": ""}`) is read as absent, the empty name
+/// exactly like the empty id: it neither opens a call nor counts as a different
+/// id or name, and it is never stored nor passed on - so a fragment that
+/// repeats the call with both empty repeats it, rather than splitting it off
+/// under an empty name. A first fragment with both empty is the fragment that
+/// carries neither: it names nothing, and its stored pair is empty too, which
+/// leaves the index free for the name that follows. Every other
+/// fragment - `id` absent or equal to the stored one,
+/// `name` absent or equal - repeats the current call (or carries only
+/// argument text) and loses both - except one that repeats the stored id while
+/// the stored name is still absent and the fragment brings a name: that name is
+/// the current call's own name arriving late, so it is passed and stored and
+/// only the repeated `id` is cleared; and except its mirror - one that brings
+/// an id while the stored id is still absent and its name is absent or equal to
+/// the stored name: that id is the current call's own id arriving late, so it
+/// is passed and stored and only the repeated `name` is cleared. One shape
+/// stays ambiguous and is read as a repeat: a name-only fragment whose name
+/// EQUALS the one already sent at its index - the open call's name repeated
+/// (an upstream that repeats the name per piece), or, index-less, the
+/// name-only opener of a second call of the same function whose id comes a
+/// fragment later. Python's `_call` (basalt @ 0db0a4faa `serve/monitor.py`
+/// L165-182) folds it into the open slot too; reading it as a new call would
+/// send the name twice for every name-repeating upstream, so the index-less
+/// second call loses its name (the known index-less LOW). The test is
+/// per fragment, not per field:
+/// an upstream that omits `index` puts every call at index 0 (`as_u32`'s
+/// default), so two different calls of the same function share index 0 and
+/// name - only the id change marks the second a new call, and it keeps its
+/// name too. Argument text is never touched. Pure per stream, so
+/// [`parse_chunk`] stays stateless.
+pub fn keep_firsts_only(last: &mut BTreeMap<u32, (Option<String>, Option<String>)>, calls: &mut [ToolCallDelta]) {
+    for call in calls {
+        if call.id.as_deref() == Some("") {
+            call.id = None;
+        }
+        if call.name.as_deref() == Some("") {
+            call.name = None;
+        }
+        let (last_id, last_name) = last.get(&call.index).cloned().unwrap_or_default();
+        let late_id = last.contains_key(&call.index)
+            && last_id.is_none()
+            && call.id.is_some()
+            && (call.name.is_none() || call.name == last_name);
+        let new_call = !last.contains_key(&call.index)
+            || (call.id.is_some() && call.id != last_id && !late_id)
+            || (call.id.is_none() && call.name.is_some() && last_name.is_some() && call.name != last_name);
+        if new_call {
+            last.insert(call.index, (call.id.clone(), call.name.clone()));
+        } else if last_name.is_none() && call.name.is_some() {
+            last.insert(call.index, (last_id, call.name.clone()));
+            call.id = None;
+        } else if late_id {
+            last.insert(call.index, (call.id.clone(), last_name));
+            call.name = None;
+        } else {
+            call.id = None;
+            call.name = None;
+        }
+    }
+}
+
 /// The most of an error body text [`http_error`] keeps.
 const MAX_ERROR_TEXT: usize = 4 * 1024;
 
@@ -855,7 +938,12 @@ fn head_stopped(producer: &Producer, stop: HeadStop, head: Duration) {
 /// finished"). The fixtures' ok streams all end with `[DONE]`; only a
 /// llama.cpp mid-stream error ends without it, and that path already errored,
 /// so a stream that carried a `finish_reason` and then hit EOF or a broken
-/// connection is ended as done anyway.
+/// connection is ended as done anyway. The choice stays this client's until
+/// the caller maps it: [`forward_with_death`] runs the terminal error through
+/// a `death` function, so the caller that holds the supervisor's exit
+/// (`openai_child::backend`) may turn a `transport` or `stream` failure into
+/// `Died` once the process is seen to be gone — this file itself never
+/// claims a death.
 pub async fn forward(
     addr: SocketAddr,
     model: &str,
@@ -864,28 +952,66 @@ pub async fn forward(
     stall: Duration,
     head: Duration,
 ) {
+    forward_with_death(addr, model, req, producer, stall, head, |e| async move { e }).await;
+}
+
+/// Report the stream's one terminal error through the caller's death map:
+/// the map guards its `FnOnce` through the `Option`, so the first report —
+/// and only it, every report point early-returns — is the one it runs on.
+async fn report_terminal<F, Fut>(death: &mut Option<F>, producer: &mut Producer, e: EngineError)
+where
+    F: FnOnce(EngineError) -> Fut,
+    Fut: Future<Output = EngineError>,
+{
+    let mapped = match death.take() {
+        Some(d) => d(e).await,
+        None => e,
+    };
+    producer.error(mapped);
+}
+
+/// [`forward`], with the caller's death map: the one terminal error the
+/// stream reports — the failures before the head (connect, handshake, send,
+/// building the request), the non-200 answer and everything the body loop
+/// ends with — first runs through `death` (the head deadline's own
+/// `TimedOut` from [`head_stopped`] is reported as it is), so the caller that
+/// holds the supervisor's exit ([`super::backend`] `error_or_death`) can
+/// turn a `transport` or `stream` `Failed`, or a `TimedOut`, into the `Died`
+/// the process actually left behind. `forward` is this with the identity
+/// map, so its behaviour is byte for byte unchanged.
+pub async fn forward_with_death<F, Fut>(
+    addr: SocketAddr,
+    model: &str,
+    req: &GenRequest,
+    producer: Producer,
+    stall: Duration,
+    head: Duration,
+    death: F,
+) where
+    F: FnOnce(EngineError) -> Fut,
+    Fut: Future<Output = EngineError>,
+{
     let mut end = EndOnDrop(producer);
+    let mut death = Some(death);
     let (path, body) = match child_chat_body(model, req) {
         Ok(v) => v,
-        Err(e) => return end.0.error(e),
+        Err(e) => return report_terminal(&mut death, end.writer(), e).await,
     };
     let head_deadline = tokio::time::Instant::now() + head;
     let stream = match under_head(TcpStream::connect(addr), end.writer(), head_deadline).await {
         Err(stop) => return head_stopped(&end.0, stop, head),
         Ok(Ok(s)) => s,
         Ok(Err(e)) => {
-            return end
-                .0
-                .error(transport(format!("could not reach the engine at {addr}: {e}")));
+            let e = transport(format!("could not reach the engine at {addr}: {e}"));
+            return report_terminal(&mut death, end.writer(), e).await;
         }
     };
     let (mut sender, conn) = match under_head(handshake(TokioIo::new(stream)), end.writer(), head_deadline).await {
         Err(stop) => return head_stopped(&end.0, stop, head),
         Ok(Ok(v)) => v,
         Ok(Err(e)) => {
-            return end
-                .0
-                .error(transport(format!("the engine broke the HTTP handshake: {e}")))
+            let e = transport(format!("the engine broke the HTTP handshake: {e}"));
+            return report_terminal(&mut death, end.writer(), e).await;
         }
     };
     let _driver = AbortOnDrop(tokio::spawn(async move {
@@ -900,12 +1026,18 @@ pub async fn forward(
         .body(Full::new(Bytes::from(body)))
     {
         Ok(r) => r,
-        Err(e) => return end.0.error(stream_error(format!("cannot build the request: {e}"))),
+        Err(e) => {
+            let e = stream_error(format!("cannot build the request: {e}"));
+            return report_terminal(&mut death, end.writer(), e).await;
+        }
     };
     let resp = match under_head(sender.send_request(request), end.writer(), head_deadline).await {
         Err(stop) => return head_stopped(&end.0, stop, head),
         Ok(Ok(r)) => r,
-        Ok(Err(e)) => return end.0.error(transport(format!("the engine broke the connection: {e}"))),
+        Ok(Err(e)) => {
+            let e = transport(format!("the engine broke the connection: {e}"));
+            return report_terminal(&mut death, end.writer(), e).await;
+        }
     };
     let status = resp.status().as_u16();
     let resp_body = resp.into_body();
@@ -934,7 +1066,7 @@ pub async fn forward(
                 }
             }
         };
-        return end.0.error(http_error(status, &bytes));
+        return report_terminal(&mut death, end.writer(), http_error(status, &bytes)).await;
     }
     stream_body(
         resp_body,
@@ -944,6 +1076,7 @@ pub async fn forward(
             first: head,
             between: stall,
         },
+        &mut death,
     )
     .await;
 }
@@ -970,9 +1103,26 @@ struct StreamBound {
     between: Duration,
 }
 
+/// The `TimedOut` a body wait names when it runs out: which bound it was —
+/// the first-token deadline (`first_token`), the gap between two frames, or
+/// the ping-only cap (`stream`, from the last dispatched event) — as `op`,
+/// and that bound's own seconds as `after_s`.
+fn expired_bound(dispatched: bool, capped: bool, bound: &StreamBound) -> (&'static str, u64) {
+    if !dispatched {
+        ("first_token", bound.first.as_secs())
+    } else if capped {
+        ("stream", bound.first.as_secs())
+    } else {
+        ("stream", bound.between.as_secs())
+    }
+}
+
 /// Decode one 200 `text/event-stream` body into `producer`: the deltas in
 /// order, then `Done` on `data: [DONE]` (or at a clean EOF after a
-/// `finish_reason`), then the error that ended it.
+/// `finish_reason`), then the error that ended it — through the caller's
+/// death map of [`forward_with_death`] (`death`), so an early end or a stall
+/// that the supervisor confirms with the process's exit reaches the consumer
+/// as `Died`.
 ///
 /// Two bounds run under the body, and which one ends it says what the engine did.
 ///
@@ -1000,8 +1150,19 @@ struct StreamBound {
 /// frame would never elapse on a stream that answers faster than the poll
 /// period), and a cancel - like a delta the consumer's full channel refused -
 /// ends the request with [`FinishReason::Cancel`].
-async fn stream_body(mut resp_body: hyper::body::Incoming, producer: &mut Producer, bound: StreamBound) {
+async fn stream_body<F, Fut>(
+    mut resp_body: hyper::body::Incoming,
+    producer: &mut Producer,
+    bound: StreamBound,
+    death: &mut Option<F>,
+) where
+    F: FnOnce(EngineError) -> Fut,
+    Fut: Future<Output = EngineError>,
+{
     let mut decoder = SseDecoder::new();
+    // The id and name last passed on for each tool-call index: this stream's
+    // state for [`keep_firsts_only`].
+    let mut seen_tool_calls: BTreeMap<u32, (Option<String>, Option<String>)> = BTreeMap::new();
     let mut finish: Option<FinishReason> = None;
     let mut usage: Option<Usage> = None;
     let mut timings: Option<Timings> = None;
@@ -1029,14 +1190,9 @@ async fn stream_body(mut resp_body: hyper::body::Incoming, producer: &mut Produc
                         // Which bound ran out says what the engine did: nothing at
                         // all, nothing since its last event, or a run of pings with
                         // no event in it for the whole first-token budget.
-                        let (op, after_s) = if !dispatched {
-                            ("first_token", bound.first.as_secs())
-                        } else if capped {
-                            ("stream", bound.first.as_secs())
-                        } else {
-                            ("stream", bound.between.as_secs())
-                        };
-                        return producer.error(EngineError::TimedOut { op, after_s });
+                        let (op, after_s) = expired_bound(dispatched, capped, &bound);
+                        report_terminal(death, producer, EngineError::TimedOut { op, after_s }).await;
+                        return;
                     }
                     Ok(None) => break,
                     Ok(Some(Err(_))) => {
@@ -1062,7 +1218,7 @@ async fn stream_body(mut resp_body: hyper::body::Incoming, producer: &mut Produc
         };
         let events = match decoder.push(&data) {
             Ok(e) => e,
-            Err(e) => return producer.error(e),
+            Err(e) => return report_terminal(death, producer, e).await,
         };
         // A frame is liveness for the gap once an event has come: the connection
         // answered, so the gap between two frames restarts on it whether or not it
@@ -1084,8 +1240,11 @@ async fn stream_body(mut resp_body: hyper::body::Incoming, producer: &mut Produc
                     ping_only = Some(now + bound.first);
                     dispatched = true;
                     match parse_chunk(&data) {
-                        Err(e) => return producer.error(e),
-                        Ok(chunk) => {
+                        Err(e) => return report_terminal(death, producer, e).await,
+                        Ok(mut chunk) => {
+                            // The `ToolCallDelta` contract: `id` and `name` ride each
+                            // call's first fragment only, whatever the upstream sent.
+                            keep_firsts_only(&mut seen_tool_calls, &mut chunk.delta.tool_calls);
                             let empty = chunk.delta.content.is_empty()
                                 && chunk.delta.reasoning.is_empty()
                                 && chunk.delta.tool_calls.is_empty()
@@ -1119,8 +1278,13 @@ async fn stream_body(mut resp_body: hyper::body::Incoming, producer: &mut Produc
             }
         }
     }
-    match finish {
-        Some(f) => producer.done(f, usage.unwrap_or_default(), timings.unwrap_or_default()),
-        None => producer.error(stream_error("the stream ended before it finished".to_string())),
+    if let Some(f) = finish {
+        return producer.done(f, usage.unwrap_or_default(), timings.unwrap_or_default());
     }
+    report_terminal(
+        death,
+        producer,
+        stream_error("the stream ended before it finished".to_string()),
+    )
+    .await;
 }
