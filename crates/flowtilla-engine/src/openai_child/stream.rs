@@ -340,6 +340,9 @@ fn usage_of(u: &Value) -> Option<Usage> {
             .and_then(|d| d.get("cached_tokens"))
             .and_then(|c| u32::try_from(c.as_u64()?).ok())
             .unwrap_or(0),
+        // IR-2: this usage JSON's reasoning count is not read here (no lane
+        // maps it yet): 0 stands.
+        reasoning_tokens: 0,
     })
 }
 

@@ -574,7 +574,8 @@ fn parse_chunk_usage_only_chunk_is_valid() {
         Some(Usage {
             prompt_tokens: 1,
             completion_tokens: 2,
-            cached_tokens: 1
+            cached_tokens: 1,
+            ..Usage::default()
         })
     );
 }
@@ -760,6 +761,7 @@ async fn forward_streams_each_engines_ok_stream() {
                     finish_reason,
                     usage,
                     timings,
+                    ..
                 } => {
                     assert_eq!(*finish_reason, FinishReason::Stop, "{dir}: finish");
                     assert_eq!(
