@@ -78,11 +78,12 @@ gate; unset or empty, the test prints
 `skipped: FLOWTILLA_TOOLS_DIR is not set` and passes.
 
 ```sh
-FLOWTILLA_TOOLS_DIR=$HOME/dev/engines/bin \
+FLOWTILLA_TOOLS_DIR=/path/to/llm-tools/bin \
   cargo nextest run -E 'binary(tool_gate)'
 ```
 
-The dir holds the operator tools (`llm-stats`, `llm-serve`); the gate reads
+The dir must contain the operator tools `llm-stats` and `llm-serve` (the
+folder they are installed in on the operator's machine); the gate reads
 `llm-stats` only. `socat` is required, as in the boot tests: a missing one
 fails the test by name, never skips. Every file the test writes lives under
 `logs/tmp/tool-gate` (no `/tmp`, no `/dev/null`).
