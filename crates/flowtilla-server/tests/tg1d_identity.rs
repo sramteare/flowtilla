@@ -64,6 +64,11 @@ const READ_WAIT: Duration = Duration::from_secs(20);
 /// The grace a stopped `socat` may take to disappear (the stop ladder plus
 /// forked forwarders closing with the dropped connections).
 const SOCAT_GRACE: Duration = Duration::from_secs(20);
+/// The bound of the Drop liveness poll in
+/// `drop_signals_nothing_when_session_sid_absent`: a SIGKILLed stranger ends
+/// within milliseconds of the signal, a never-signalled `sleep 60` never
+/// ends, so the poll separates the two with room to spare.
+const DROP_PROBE_WAIT: Duration = Duration::from_secs(5);
 
 /// The fake's fixtures live in the engine crate (`boot_openai_child.rs`'s
 /// same resolution).
@@ -92,18 +97,25 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
+/// The PATH program `name`: the first executable file of that name on PATH.
+fn which(name: &str) -> Option<PathBuf> {
+    std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
+        .map(|dir| dir.join(name))
+        .find(|candidate| {
+            fs::metadata(candidate).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        })
+}
+
 /// A required PATH program: a missing one is a failure, never a skip. The
 /// fake's `fixture` helper stays referenced so the shared fake reads alive
 /// here as it does in `boot_openai_child.rs`.
 fn require_program(name: &str, hint: &str) {
-    let found = std::env::var_os("PATH")
-        .into_iter()
-        .flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
-        .map(|dir| dir.join(name))
-        .any(|candidate| {
-            fs::metadata(&candidate).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-        });
-    assert!(found, "{name} is required for the TG1d identity tests: {hint}");
+    assert!(
+        which(name).is_some(),
+        "{name} is required for the TG1d identity tests: {hint}"
+    );
     // The shared fake is written for the LC5 boot tests, which drive more of
     // it than these tests do; keep it all alive exactly as that file keeps
     // `fake::fixture` referenced.
@@ -194,6 +206,19 @@ fn proc_exe_basename(pid: u32) -> Option<String> {
     Some(exe.file_name()?.to_string_lossy().into_owned())
 }
 
+/// The target of `/proc/<pid>/exe` (the REAL executable), canonicalized so
+/// it compares equal to the test's own binary path.
+fn proc_exe(pid: u32) -> Option<PathBuf> {
+    let exe = fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+    exe.canonicalize().ok()
+}
+
+/// The canonical path of the test's own flowtilla binary
+/// (`CARGO_BIN_EXE_flowtilla`).
+fn own_binary_exe() -> Option<PathBuf> {
+    Path::new(env!("CARGO_BIN_EXE_flowtilla")).canonicalize().ok()
+}
+
 /// The session id of `pid` from `/proc/<pid>/stat` (the 4th field behind the
 /// comm: state, ppid, pgrp, session).
 fn sid_of(pid: u32) -> Option<u32> {
@@ -225,9 +250,13 @@ fn session_pids(sid: u32) -> Vec<u32> {
     found
 }
 
-/// The pid of the `basalt`-named server whose argv carries `--port <port>`.
+/// The pid of the `basalt`-named server whose argv carries `--port <port>`
+/// AND whose `/proc/<pid>/exe` is the test's own flowtilla binary: argv[0]
+/// alone can be forged or stale, the exe is the real identity (the same one
+/// `llm-serve`'s `gpu_holders` matches).
 fn find_server_pid(port: u16) -> Option<u32> {
     let needle = port.to_string();
+    let own_exe = own_binary_exe()?;
     let entries = fs::read_dir("/proc").ok()?;
     for entry in entries.flatten() {
         let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
@@ -237,6 +266,7 @@ fn find_server_pid(port: u16) -> Option<u32> {
         let Some(first) = words.first() else { continue };
         if Path::new(first).file_name().is_some_and(|name| name == "basalt")
             && words.windows(2).any(|w| w[0] == "--port" && w[1] == needle)
+            && proc_exe(pid).is_some_and(|exe| exe == own_exe)
         {
             return Some(pid);
         }
@@ -311,6 +341,13 @@ struct Boot {
     pid: u32,
     /// true when `child` IS the flowtilla process and we reap it.
     owns: bool,
+    /// The session id recorded ONCE at boot, right after the pid was found
+    /// and verified, and only when `sid == pid` (the setsid'd server leads
+    /// its own session). `None` when no such session was confirmed: `Drop`
+    /// then signals NO session - never a drop-time `sid_of`, which would
+    /// signal session 0 (the kernel threads) once the server died and a
+    /// stranger's whole session once the pid was reused.
+    session_sid: Option<u32>,
     port: u16,
     out_log: PathBuf,
     err_log: PathBuf,
@@ -355,6 +392,7 @@ impl Boot {
             child,
             pid: 0,
             owns: !with_setsid,
+            session_sid: None,
             port,
             out_log,
             err_log,
@@ -373,6 +411,7 @@ impl Boot {
                 if let Some(pid) = find_server_pid(self.port) {
                     self.pid = pid;
                     self.owns = self.child.id() == pid;
+                    self.record_session();
                     return self;
                 }
             } else if proc_cmdline(self.child.id()).is_some_and(|words| {
@@ -381,6 +420,7 @@ impl Boot {
                     .is_some_and(|w| Path::new(w.as_str()).file_name().is_some_and(|n| n == "basalt"))
             }) {
                 self.pid = self.child.id();
+                self.record_session();
                 return self;
             }
             assert!(
@@ -391,6 +431,16 @@ impl Boot {
                 self.tails()
             );
             std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Record the session id ONCE, right after the pid was found and
+    /// verified, and only when the pid leads its own session (`sid == pid`,
+    /// the setsid'd server's mark). Anything else records `None`, and
+    /// `Drop`'s session cleanup then signals nothing at all.
+    fn record_session(&mut self) {
+        if sid_of(self.pid) == Some(self.pid) {
+            self.session_sid = Some(self.pid);
         }
     }
 
@@ -412,9 +462,7 @@ impl Drop for Boot {
                 }
             }
             if !self.owns {
-                for pid in session_pids(sid_of(self.pid).unwrap_or(0)) {
-                    signal("-9", pid);
-                }
+                self.kill_recorded_session();
             }
         }
         let running = self.child.try_wait().is_ok_and(|status| status.is_none());
@@ -423,6 +471,123 @@ impl Drop for Boot {
         }
         let _ = self.child.wait();
     }
+}
+
+impl Boot {
+    /// End the recorded session's leftovers, pid by pid: ONLY members of the
+    /// sid recorded once at boot whose `/proc/<pid>/exe` is the test's own
+    /// binary or the engine program (socat). When no sid was recorded (the
+    /// setsid launch never led a confirmed session), NOTHING is signalled
+    /// and the skip is noted in the test output: a drop-time `sid_of` would
+    /// signal session 0 (the kernel threads) when the server already died
+    /// and a stranger's whole session (a user shell, the production router)
+    /// when the pid was reused, so the recorded sid is the only safe key,
+    /// and the exe match keeps the signal off every session member that is
+    /// not one of ours.
+    fn kill_recorded_session(&self) {
+        let Some(sid) = self.session_sid else {
+            eprintln!(
+                "note: Boot {} dropped without a recorded session id (no setsid'd session was confirmed at boot); signalling nothing",
+                self.pid
+            );
+            return;
+        };
+        let own_exe = own_binary_exe();
+        let socat_exe = which("socat").and_then(|path| path.canonicalize().ok());
+        for pid in session_pids(sid) {
+            let exe = proc_exe(pid);
+            let ours = exe.is_some() && exe == own_exe;
+            let engine = exe.is_some() && exe == socat_exe;
+            if ours || engine {
+                signal("-9", pid);
+            }
+        }
+    }
+}
+
+/// Drop's safety rule as a unit check: a Boot whose session sid was NEVER
+/// recorded signals NOTHING of any session at drop - in particular not the
+/// drop-time `sid_of(pid)` session. The stranger is a setsid'd `sleep` that
+/// leads its own session (asserted below), standing in for a server whose
+/// boot never confirmed a session: a drop-time `sid_of` lookup would signal
+/// its whole session, the recorded-sid rule says signal nothing when the sid
+/// was never recorded, so the stranger must still be alive after the Boot
+/// drops.
+#[test]
+fn drop_signals_nothing_when_session_sid_absent() {
+    require_program("setsid", "util-linux's setsid launches the stranger's session");
+    let dir = scratch("drop_no_sid");
+    let out_log = dir.join("stranger.out.log");
+    let err_log = dir.join("stranger.err.log");
+    fs::write(&out_log, "").expect("the out log writes");
+    fs::write(&err_log, "").expect("the err log writes");
+    // The stranger: setsid'd, so it leads its own session; `sleep 60`
+    // outlives the Boot and the check.
+    let mut stranger = Command::new("setsid")
+        .args(["sleep", "60"])
+        .spawn()
+        .expect("the stranger spawns");
+    let deadline = std::time::Instant::now() + BOOT_WAIT;
+    loop {
+        if proc_cmdline(stranger.id()).is_some_and(|words| {
+            words
+                .first()
+                .is_some_and(|w| Path::new(w.as_str()).file_name().is_some_and(|n| n == "sleep"))
+        }) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the setsid'd stranger never appeared as `sleep` within {} s",
+            BOOT_WAIT.as_secs()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        sid_of(stranger.id()),
+        Some(stranger.id()),
+        "the stranger must lead its own session for this check to bite"
+    );
+    // A quick-exiting child: Boot's `child`, already reaped when the Boot
+    // drops, so Drop's own-child branch has nothing to signal either.
+    let true_bin = which("true").expect("coreutils' true is on PATH");
+    let mut reaped = Command::new(true_bin).spawn().expect("the reaped child spawns");
+    reaped.wait().expect("the reaped child exits");
+    // The Boot under check: the stranger's pid, the session sid NEVER
+    // recorded, `owns` false so Drop's session branch runs.
+    let boot = Boot {
+        child: reaped,
+        pid: stranger.id(),
+        owns: false,
+        session_sid: None,
+        port: 0,
+        out_log,
+        err_log,
+    };
+    drop(boot);
+    // The rule: nothing was signalled - the stranger leads its session and
+    // must still be running (a drop-time `sid_of` would have SIGKILLed it).
+    // A SIGKILLed child lingers as a ZOMBIE for a moment before waitpid can
+    // reap it, so the liveness probe is a BOUNDED POLL of the reap check,
+    // not a single shot: under the rule the stranger (`sleep 60`) never
+    // ends and the poll runs to its bound; under a drop-time session
+    // signal the stranger ends within milliseconds and the poll catches it.
+    let deadline = std::time::Instant::now() + DROP_PROBE_WAIT;
+    let ended = loop {
+        let status = stranger.try_wait().expect("try_wait the stranger");
+        if status.is_some() || std::time::Instant::now() >= deadline {
+            break status;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(
+        ended.is_none(),
+        "Drop signalled the stranger's session although no session sid was recorded: the stranger ended with {ended:?}"
+    );
+    // Our own clean-up: the stranger is ours to end (a pid we spawned, by
+    // pid, never by name).
+    signal("-9", stranger.id());
+    let _ = stranger.wait();
 }
 
 /// One hand-written HTTP/1.1 request with `Connection: close`.
@@ -577,28 +742,37 @@ async fn finish(boot: &mut Boot, fake: Fake) {
 
 /// (a) No Flowtilla CLI flag or subcommand NAME contains `--serve`.
 ///
-/// The source of truth is the parser's OWN flag table: the long options of
-/// the `ServerArgs` clap `Parser` (`cli.rs` 16-51), which `cli.rs`'s
-/// `long_options()` reads off `ServerArgs::command()` and
-/// `parse_server_cli()` consumes - the same table decides which words are
-/// the server's own and which pass through to the engine. `flowtilla
-/// --help` prints NO table in this build (a `--help` word is not one of the
-/// `ServerArgs` longs, so `keep_known` drops it before clap and the binary
-/// dies on the missing `--config`), so the table is probed through the
-/// public `parse_server_cli` instead: a table name comes back as a
-/// server word (`--serve` would too), a name outside the table comes back
-/// as an engine word. The table's names are the fields' long forms listed
-/// at the bottom of this test's expectations; the whole universe of names
-/// the binary may carry as its own options is this table (the binary parses
-/// nothing else), and every `serve*` candidate below is shown to be NOT in
-/// it. There are no subcommands: `ServerArgs` is a plain `Parser`, and the
-/// probe shows any bare word is refused (`unexpected '<word>'`), so no
-/// subcommand of any name - serve included - exists.
+/// The sources of truth are the TWO tables `parse_server_cli` consumes: the
+/// long options of the `ServerArgs` clap `Parser` (`cli.rs` 17-51, which
+/// `cli.rs`'s `long_options()` reads off `ServerArgs::command()`), and the
+/// config-file option names of `schema::server_option` (`schema.rs` 84ff),
+/// which `parse_server_cli` also treats as the server's own (cli.rs ~182).
+/// Neither table is enumerable from the test: `flowtilla-server` does not
+/// depend on `clap` and `flowtilla-config` does not re-export it, so
+/// `ServerArgs::command().get_arguments()` is out of reach, and
+/// `schema::server_option` is a private `match` whose only public face is
+/// the per-name `schema::is_server_option` - there is NO public list or
+/// enumeration of the schema names. The names below are therefore READ off
+/// those two sources (the `ServerArgs` fields in field order; every arm of
+/// `server_option`'s match) and pinned back to the public API: the clap
+/// table through `parse_server_cli`'s `server_words`, the schema table
+/// through `schema::is_server_option` and through `parse_server_cli` (every
+/// schema name is consumed by the server, never passed through as an engine
+/// word). When a source gains a name, these lists must gain it too - the
+/// `--serve` assertion below is what a new `serve*` name trips first.
+/// `flowtilla --help` prints NO table in this build (a `--help` word is not
+/// one of the `ServerArgs` longs, so `keep_known` drops it before clap and
+/// the binary dies on the missing `--config`), so both tables are probed
+/// through the public `parse_server_cli` instead: a table name is kept as
+/// the server's own (`--serve` would be too), a name outside both comes
+/// back as an engine word. There are no subcommands: `ServerArgs` is a
+/// plain `Parser`, and the probe shows any bare word is refused
+/// (`unexpected '<word>'`), so no subcommand of any name - serve included -
+/// exists.
 #[test]
 fn identity_no_server_flag_is_named_serve() {
-    // The names of the parser's own long options, one per `ServerArgs`
-    // field (cli.rs 16-51) in field order.
-    let table: &[&str] = &[
+    // The `ServerArgs` fields' long forms (cli.rs 17-51), in field order.
+    let clap_table: &[&str] = &[
         "port",
         "host",
         "config",
@@ -611,18 +785,106 @@ fn identity_no_server_flag_is_named_serve() {
         "api-key",
         "api-key-file",
     ];
+    // Every name `schema::server_option` accepts (schema.rs 85-148), read
+    // off its match arms: the switches, the `--no-` bool opts, the
+    // repeatables (Append) and the single-value options. No public list or
+    // enumeration of these exists (only the per-name `is_server_option`).
+    let schema_table: &[&str] = &[
+        // OptKind::Switch
+        "co-resident",
+        "debug",
+        "fit-max-tokens",
+        "force-call-on-reopen",
+        "image-remote-only",
+        "lazy",
+        "mock-engine",
+        "open",
+        "request-lines",
+        "totals-reset",
+        // OptKind::BoolOpt
+        "grammar",
+        "kv-pool",
+        "no-grammar",
+        "no-kv-pool",
+        // OptKind::Append
+        "allowed-host",
+        "cors-origin",
+        "image-dir",
+        "image-url-host",
+        "script",
+        // OptKind::Value
+        "alias",
+        "answer-room",
+        "api-key",
+        "api-key-file",
+        "cost-cache-hit",
+        "cost-cache-write",
+        "cost-in",
+        "cost-out",
+        "dynatemp-exponent",
+        "dynatemp-max",
+        "dynatemp-min",
+        "engine-bin",
+        "frequency-penalty",
+        "gbnf-grammar",
+        "gpu",
+        "gpu-mode",
+        "gpu-share",
+        "host",
+        "idle-sleep",
+        "idle-unload",
+        "max-payload-mib",
+        "max-running",
+        "min-free-vram-mib",
+        "min-p",
+        "model",
+        "model-cache-mib",
+        "more-samplers",
+        "outside-mib",
+        "penalty-last-n",
+        "port",
+        "presence-penalty",
+        "reasoning-budget-tokens",
+        "reasoning-effort",
+        "repetition-penalty",
+        "seed",
+        "session-headers",
+        "smoothing-curve",
+        "smoothing-factor",
+        "temperature",
+        "thinking-loop-tokens",
+        "tokenizer",
+        "top-a",
+        "top-k",
+        "top-p",
+        "totals-file",
+        "tfs",
+        "typical",
+        "video-max-tokens",
+        "vision",
+        "xtc-probability",
+        "xtc-threshold",
+    ];
     // A `--serve` substring in a `--name` flag form needs the name to start
-    // with `serve`.
-    for name in table {
+    // with `serve`: asserted over EVERY name of BOTH sources first, so a new
+    // `serve*` name in either table trips here whatever else it does.
+    for name in clap_table.iter().chain(schema_table.iter()) {
         assert!(
             !format!("--{name}").contains("--serve"),
             "the server flag --{name} carries the substring --serve (llm-serve's do_status would read a basalt --serve ps line as an ENGINE line)"
         );
     }
-    // Every table name is the parser's own: it lands in `server_words`
+    // Every schema name is one the public API agrees is the server's own.
+    for name in schema_table {
+        assert!(
+            flowtilla_config::schema::is_server_option(name),
+            "--{name} is in the test's schema table but schema::is_server_option refuses it: schema.rs's server_option changed - update the table read off it"
+        );
+    }
+    // Every clap name is the parser's own: it lands in `server_words`
     // (a switch given an explicit value is the parser's own refusal naming
     // the flag - also a proof the name is in the table).
-    for name in table {
+    for name in clap_table {
         let flag = format!("--{name}");
         let probe = format!("--{name}=1");
         match parse_server_cli(&[probe]) {
@@ -633,6 +895,23 @@ fn identity_no_server_flag_is_named_serve() {
             Err(err) => assert!(
                 err.contains("ignored explicit argument"),
                 "--{name} is a switch of the table; its only legal refusal is the explicit-argument one, got: {err}"
+            ),
+        }
+    }
+    // Every schema name is the server's own to `parse_server_cli` too: a
+    // switch refuses the explicit value (the same argparse refusal, in the
+    // schema's own option forms), a value option is consumed - and NONE of
+    // them ever passes through as an engine word.
+    for name in schema_table {
+        let flag = format!("--{name}");
+        match parse_server_cli(&[format!("--{name}=1")]) {
+            Ok(parsed) => assert!(
+                !parsed.engine_words.iter().any(|w| w == &flag),
+                "--{name} is a schema option but parse_server_cli passed it through as an engine word"
+            ),
+            Err(err) => assert!(
+                err.contains("ignored explicit argument"),
+                "--{name} is a switch of the schema; its only legal refusal is the explicit-argument one, got: {err}"
             ),
         }
     }
