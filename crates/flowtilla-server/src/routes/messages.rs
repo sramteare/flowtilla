@@ -392,7 +392,12 @@ impl Format for MessagesFormat {
     /// death rides it as the loop's own arm writes it (`serve/handler.py`
     /// 1633-1635), a collect answers it through the `EngineDied` arm (876-877)
     /// - and re-raises a refusal (400, 863-867) or a failure (500, 851-856)
-    ///   before the headers.
+    ///   before the headers. The driver's `primed` wait splits the same way
+    ///   by the error's Python class before this table is ever asked
+    ///   (`turn::raised_as_value_error`), so a death read as the engine's
+    ///   first event rides the stream through the loop's arm above as well,
+    ///   and what reaches here from the wait is only ever a `ValueError` -
+    ///   the cell this table answers now.
     fn start_error(&self, error: &EngineError) -> StartError {
         error_map::start_error(Route::Messages, error)
     }

@@ -107,15 +107,18 @@ pub(super) trait Format: Send + Sync + 'static {
     /// (`serve/prompt.py` 136-162) re-raises a `ValueError` (an engine
     /// refusal or failure) before the stream's headers go out and holds a dead
     /// engine's exception to raise inside the replay (`serve/handler.py`
-    /// 1226-1230). The driver's own `primed` wait ([`Format::primed`]) runs an
-    /// error that arrives as the engine's **first event** through this hook too,
-    /// so a refusal the count finds is answered before the headers and a held
-    /// death rides the stream; what the wait does not reach - a prompt that
-    /// needs no count, a format that does not prime, or an error behind the
+    /// 1226-1230). The driver's own `primed` wait ([`Format::primed`]) asks this
+    /// hook for the error that arrives as the engine's **first event** only when
+    /// Python would have re-raised it - a [`raised_as_value_error`] - so a
+    /// refusal the count finds is answered before the headers; a death or a busy
+    /// of that kind is held by the class itself and rides the stream without the
+    /// hook being asked, which is the outcome Messages and Responses reach for
+    /// their deaths through [`error_map`](super::error_map)'s `Hold` cell
+    /// ([`StartError::Hold`]) either way. What the wait does not reach - a prompt
+    /// that needs no count, a format that does not prime, or an error behind the
     /// beat's bound - answers after the headers, as the pump's own error arm
-    /// writes it. The default is the refusal every route answers now - the
-    /// error as data, no retry ask; the Responses route holds the deaths
-    /// ([`StartError::Hold`]).
+    /// writes it. The default is the refusal every route answers now - the error
+    /// as data, no retry ask.
     fn start_error(&self, error: &EngineError) -> StartError {
         StartError::Refuse(engine_error(error))
     }
@@ -466,6 +469,62 @@ pub(super) fn engine_cause(error: &EngineError) -> EngineCause {
     }
 }
 
+/// Whether Python raises this engine error as a **`ValueError`**, which is the
+/// only class `primed` re-raises before a stream's headers go out (`basalt @
+/// 0db0a4faa, serve/prompt.py` 154-157: `except ValueError: events.close();
+/// raise`); every other exception is held (`later = e`, 158-160) to raise inside
+/// the replay, so the client has its 200 and the stream's own error frame
+/// (`serve/handler.py` 1131-1136 on chat, 1226-1230 on Responses, 1633-1638 on
+/// Messages). It is the driver's `primed` wait that asks ([`stream_driver`]); the
+/// engine call's own error never goes through it, because in Python that error is
+/// raised before the generator `primed` wraps and reaches the `do_POST` arms
+/// instead (`serve/handler.py` 851-877).
+///
+/// The Python class of every [`EngineError`] variant, as [`engine_cause`] and
+/// `flowtilla_api::errors::engine_error_data` already read it for the status:
+///
+/// | `EngineError` | Python raises | `serve/engine/errors.py` | `ValueError` |
+/// |---|---|---|---|
+/// | `Start(_)` | `EngineStartError(EngineDied)` | 28 over 24 | no - a `RuntimeError` |
+/// | `Died { .. }` | `EngineDied(RuntimeError)` | 24 | no |
+/// | `TimedOut { .. }` | `EngineSilent(EngineDied)` - the engine ended for running out its bound | 53 over 24 | no |
+/// | `Stuck { .. }` | `EngineStuck(RuntimeError)` | 66 | no |
+/// | `WakeBlocked { .. }` | `WakeBlocked(RuntimeError)` | 70 | no |
+/// | `Busy` | `GpuBusy(RuntimeError)`, and the busy `ModelBusy` | 74, 49 | no |
+/// | `Asleep` | the `GpuBusy` of the service's FIFO that wakes first (`serve/service.py` 489-490) | 74 | no |
+/// | `Unsupported(_)` | no exception at all: `Service.sleep`'s `"unsupported"` answer, which `Backend::generate` never raises | — | no |
+/// | `Failed { status: Some(503), .. }` | the starting/busy signal: `EngineStarting` (36), `GpuBusy` (74), `ModelUnavailable` (45) | as named | no |
+/// | `Failed { status: Some(400..=499), .. }` | the request's own fault: the plain `ValueError` of `room_error`/`overflow_error` (`serve/prompt.py` 16-29) and of `request_err` (`serve/engine/process.py` 200-209, whose `REQUEST_ERRS` line is a 400) | — | **yes** |
+/// | `Failed { status: None \| Some(5xx but 503), .. }` | `EngineError(ValueError)` - "the engine failed a request for a reason of its own (a CUDA error, a timed-out device wait): a 500… A `ValueError`, so every path that ends a request on the engine's ERR line still does" | 57 | **yes** |
+///
+/// Both `ValueError` rows are the count's own refusals too: the prompt over the
+/// context is the first row's plain `ValueError` from `settle`
+/// (`serve/prompt.py` 100-113), which is what the driver's wait reads as an
+/// engine's first event.
+#[must_use]
+pub(super) fn raised_as_value_error(error: &EngineError) -> bool {
+    match error {
+        // The deaths and the family around them: `RuntimeError`s, held by
+        // `primed` and raised inside the replay.
+        EngineError::Start(_)
+        | EngineError::Died { .. }
+        | EngineError::TimedOut { .. }
+        | EngineError::Stuck { .. }
+        | EngineError::WakeBlocked { .. }
+        | EngineError::Busy
+        | EngineError::Asleep
+        // Not an exception of Python's at all, and no generation produces it.
+        | EngineError::Unsupported(_)
+        // The child engine's 503 is its starting/busy signal, not a refusal of
+        // the request: Python's `RuntimeError`s above (`flowtilla-api`'s table
+        // reads it the same way for the status).
+        | EngineError::Failed { status: Some(503), .. } => false,
+        // The engine's ERR line of *this* request, whichever of the two
+        // `ValueError`s it is: re-raised before the headers.
+        EngineError::Failed { .. } => true,
+    }
+}
+
 /// The `RouterError` of a command that never reached the actor's door as the
 /// refusal it is. None of the three is a Python exception of
 /// `serve/engine/errors.py` - they are the server's own machinery - so they are
@@ -598,17 +657,20 @@ struct Refusal {
 
 /// What a format does with an engine error raised at the generation's start,
 /// before any event ([`Format::start_error`], Python's `primed` count
-/// `serve/prompt.py` 136-162).
+/// `serve/prompt.py` 136-162). The driver's `primed` wait asks the hook only for
+/// a [`raised_as_value_error`]; it holds the rest itself, as Python's `primed`
+/// holds what is not a `ValueError`.
 pub(super) enum StartError {
     /// The refusal the route answers now: the error as data, which
     /// [`start_generation_inner`] wraps in a `Refusal` with no retry ask (an
     /// engine error is never the RAM refusal).
     Refuse(Error),
     /// The error held to ride the stream: the engine call raised it before any
-    /// event, and the route answers it by opening the answer and writing the
-    /// failure through the writer, as Python's `primed` holds a dead engine to
-    /// raise inside the replay (`serve/handler.py` 1226-1230). The grant's turn
-    /// is owed its end as usual - the stream ends at once.
+    /// event (or the format's table holds this first event), and the route
+    /// answers it by opening the answer and writing the failure through the
+    /// writer, as Python's `primed` holds a dead engine to raise inside the
+    /// replay (`serve/handler.py` 1226-1230). The grant's turn is owed its end as
+    /// usual - the stream ends at once.
     Hold,
 }
 
@@ -1389,7 +1451,9 @@ async fn read_answer(writer: &mut dyn AnswerWriter, events: &mut Events<'_>) -> 
                 })
             }
             Some(GenEvent::Error(err)) => return Read::Failed(err),
-            // IR-11: held-header use comes with LD0b; ignored until then.
+            // The count writes no frame and no collected answer carries it: the
+            // use IR-11's event was added for is the driver's `primed` wait for
+            // a *stream* ([`stream_driver`]), which a collect never runs.
             Some(GenEvent::Counted { .. }) => {}
         }
     }
@@ -1710,9 +1774,13 @@ async fn stream_driver(
                     // the driver looked: this is the answer's first event, so
                     // the pump must see it before anything behind it.
                     GenEvent::Delta(_) | GenEvent::Done { .. } => replay = Some(event),
-                    // An error before the count: the format decides whether it
-                    // is answered now or held to ride the stream.
-                    GenEvent::Error(err) => match format.start_error(&err) {
+                    // An error before the count. Python's `primed` re-raises
+                    // only a `ValueError` here, and holds every other exception
+                    // to raise inside the replay (`serve/prompt.py` 154-160), so
+                    // only a `ValueError` reaches the format's hook; anything
+                    // else commits the headers and rides the stream, whatever
+                    // the hook would have made of it ([`raised_as_value_error`]).
+                    GenEvent::Error(err) if raised_as_value_error(&err) => match format.start_error(&err) {
                         // The refusal the handler answers before the headers,
                         // exactly as it answers a start-call refusal: the error
                         // as data, no retry ask (an engine error is never the
@@ -1731,6 +1799,10 @@ async fn stream_driver(
                         // stream, as the loop's own arm writes it.
                         StartError::Hold => replay = Some(GenEvent::Error(err)),
                     },
+                    // `primed`'s `later`: the death (or the busy, the starting)
+                    // that Python lets reach the opened stream. The pump writes
+                    // it as its own error arm does, through the writer.
+                    GenEvent::Error(err) => replay = Some(GenEvent::Error(err)),
                 },
             }
         }
@@ -1877,7 +1949,10 @@ async fn pump(writer: &mut dyn AnswerWriter, events: &mut Events<'_>, frames: &F
                 write_every(frames, writer.failed(&engine_error(&err))).await;
                 false
             }
-            // IR-11: held-header use comes with LD0b; ignored until then.
+            // The count writes no frame: Python's stream writes nothing for the
+            // count it reads inside `primed` (`serve/prompt.py` 136-162), and by
+            // here the driver's own wait has either ended on it or run out - the
+            // events behind it are the reply.
             Some(GenEvent::Counted { .. }) => true,
         };
     }
@@ -2270,7 +2345,7 @@ mod writer_tests {
     use flowtilla_engine::capabilities::Capabilities;
     use flowtilla_engine::fake::FakeBackend;
     use flowtilla_engine::generate::{channel, Producer};
-    use flowtilla_engine::outcome::{EngineError, EngineResult};
+    use flowtilla_engine::outcome::{EngineError, EngineResult, ShortCard};
     use flowtilla_hw::hardware::{CardReading, Snapshot};
     use flowtilla_router::api::{Config, Hooks, Outcome, ReplicaBackend, Setup, RAM_FLOOR_DEFAULT_MIB};
 
@@ -3135,6 +3210,97 @@ mod writer_tests {
                 body,
                 format!("{{\"type\":\"error\",\"error\":{{\"type\":\"server_error\",\"message\":\"{want}\"}}}}"),
                 "death {death}, stopping {stopping}"
+            );
+        }
+    }
+
+    /// The primed wait's own rule: which engine error Python raises as a
+    /// `ValueError`, which `primed` therefore re-raises before the headers, and
+    /// which it holds to raise inside the replay (`basalt @ 0db0a4faa,
+    /// serve/prompt.py` 154-160, `serve/engine/errors.py` 24-78). Every variant
+    /// of [`EngineError`] stands in the table, so a new one has to be placed
+    /// here before the driver can be asked what it does with it.
+    #[test]
+    fn only_a_value_error_is_re_raised_before_the_headers() {
+        for (name, error, value_error) in [
+            ("EngineStartError", EngineError::Start("no READY".to_string()), false),
+            (
+                "EngineDied",
+                EngineError::Died {
+                    note: "exit status 1".to_string(),
+                },
+                false,
+            ),
+            (
+                "EngineSilent",
+                EngineError::TimedOut {
+                    op: "generate",
+                    after_s: 30,
+                },
+                false,
+            ),
+            ("EngineStuck", EngineError::Stuck { pid: 7 }, false),
+            (
+                "WakeBlocked",
+                EngineError::WakeBlocked {
+                    short: vec![ShortCard {
+                        card: 0,
+                        need_mib: 1000,
+                        free_mib: 1,
+                        holders: vec![],
+                    }],
+                },
+                false,
+            ),
+            ("GpuBusy", EngineError::Busy, false),
+            ("GpuBusy (asleep)", EngineError::Asleep, false),
+            (
+                "no exception (`Service.sleep`'s answer)",
+                EngineError::Unsupported("sleep"),
+                false,
+            ),
+            (
+                "EngineStarting/GpuBusy/ModelUnavailable (the child's 503)",
+                EngineError::Failed {
+                    status: Some(503),
+                    kind: "server_error".to_string(),
+                    message: "loading".to_string(),
+                },
+                false,
+            ),
+            (
+                "request_err's ValueError (the engine's 4xx)",
+                EngineError::Failed {
+                    status: Some(400),
+                    kind: "invalid_request_error".to_string(),
+                    message: "the prompt is too large".to_string(),
+                },
+                true,
+            ),
+            (
+                "EngineError (the ERR line)",
+                EngineError::Failed {
+                    status: Some(500),
+                    kind: "server_error".to_string(),
+                    message: "cuda error".to_string(),
+                },
+                true,
+            ),
+            (
+                "EngineError (a DONE with no answer)",
+                EngineError::Failed {
+                    status: None,
+                    kind: "server_error".to_string(),
+                    message: "the stream ended early".to_string(),
+                },
+                true,
+            ),
+        ] {
+            assert_eq!(
+                raised_as_value_error(&error),
+                value_error,
+                "{name}: `primed` {} it before the headers",
+                if value_error { "re-raises" } else { "holds" }
             );
         }
     }

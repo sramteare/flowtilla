@@ -305,13 +305,15 @@ const GATE_TIMEOUT: EngineError = EngineError::TimedOut {
 /// generation's **first** event.
 ///
 /// The driver primes a streamed answer on a text prompt: it reads the engine's
-/// first event before the headers go out (`routes::turn`'s `Format::primed`),
-/// so the same engine failure is a real status when it is that first event and
-/// a frame inside the stream when anything - even a bare count - came first.
-/// The fake cannot say this itself: its count is spoken only after its
-/// `generate` gate opens, which is why the row that wants the count first needs
-/// an engine of its own. The lifecycle rides the fake behind it (the books, the
-/// start, `generating`) and only `generate` is its own.
+/// first event before the headers go out (`routes::turn`'s `Format::primed`), and
+/// re-raises only a Python `ValueError` from that read
+/// (`routes::turn`'s `raised_as_value_error`, `serve/prompt.py` 154-160) - so an
+/// engine error that is not one arrives as this generation's first event and is
+/// held to the stream, while the count in front of it ends the wait and sends the
+/// headers on its own. The fake cannot say this itself: its count is spoken only
+/// after its `generate` gate opens, which is why the row that wants the count
+/// first needs an engine of its own. The lifecycle rides the fake behind it (the
+/// books, the start, `generating`) and only `generate` is its own.
 struct GatedReply {
     inner: Arc<FakeBackend>,
     gate: Arc<Gate>,
@@ -443,12 +445,14 @@ impl Backend for GatedReply {
     }
 }
 
-/// The two `OpenAI` generation routes' shared error body, as `routes::body`'s
-/// `err_body` writes it: the sibling row below names the death of the engine's
+/// The chat stream's own error frame - the `data: ` line of the two-key error
+/// object `AnswerWriter::failed` writes for an error that rides the stream
+/// (`routes::turn`'s pump, `serve/handler.py` 1131-1136), with the event's
+/// closing blank line. The sibling row below names the death of the engine's
 /// `generate` bound, which `flowtilla-api`'s death arm words with `_died`'s
 /// restart hint.
-fn died_body(message: &str) -> String {
-    format!("{{\"error\": {{\"type\": \"server_error\", \"message\": \"{message}\"}}}}")
+fn died_frame(message: &str) -> String {
+    format!("data: {{\"error\": {{\"type\": \"server_error\", \"message\": \"{message}\"}}}}\n\n")
 }
 
 /// The streamed `/v1/chat/completions` of the row below, built the way
@@ -600,19 +604,26 @@ async fn a_stream_whose_grant_times_out_carries_the_refusal_body() {
 }
 
 /// The same engine failure with **nothing before it**: the generation's first
-/// event is the failure, the driver's `primed` wait
-/// (`routes::turn`'s `Format::primed`, bounded by the beat left since the
-/// request's birth) reads it before any header goes out, and the chat route's
-/// `Format::start_error` refuses it - so the answer is the route's own
-/// before-the-headers body: the 503, `application/json`, and the two-key error
-/// body with `flowtilla-api`'s death words and `_died`'s hint. No 200, and no
-/// error inside a stream.
+/// event is the failure. Python's `primed` re-raises only a `ValueError` before
+/// a stream's headers go out and holds every other exception to raise inside the
+/// replay (`basalt @ 0db0a4faa, serve/prompt.py` 154-160), and an engine that ran
+/// out its bound is `EngineSilent` - an `EngineDied` subclass, a `RuntimeError`
+/// (`serve/engine/errors.py` 53 over 24), not a `ValueError`. So the headers go
+/// out and the death rides the stream: 200, the opening chunk, the error frame
+/// worded by `_died` with the restart hint (`serve/handler.py` 1131-1133) and the
+/// `data: [DONE]` terminator - which is what `routes::turn`'s
+/// `raised_as_value_error` gives the driver to do, and what the chat route's
+/// refusing `Format::start_error` no longer does to it.
 ///
 /// The row above is this same failure with the engine's count in front of it,
-/// and that count is the only difference: it ends the wait, the headers go out,
-/// and the failure can only ride the stream. The beat stands at 30 s in both.
+/// and the count is the only difference there either: it ends the wait, the
+/// headers go out on it, and the failure rides the stream from there. The beat
+/// stands at 30 s in both, so nothing but the engine's first event commits the
+/// headers. The `ValueError` half of the same rule - the count's own refusal
+/// answered before the headers on all three priming routes - is
+/// `tests/turn_ld0b_primed.rs`.
 #[tokio::test]
-async fn an_engine_failure_that_arrives_as_the_first_event_is_answered_before_the_headers() {
+async fn an_engine_death_that_arrives_as_the_first_event_rides_the_stream() {
     let gate = Gate::new();
     let a = GatedReply::new("A", Arc::clone(&gate), false);
     let mut setup = Setup::new(Config::default());
@@ -647,7 +658,7 @@ async fn an_engine_failure_that_arrives_as_the_first_event_is_answered_before_th
     );
     let answer = tokio::time::timeout(Duration::from_secs(10), app.oneshot(stream_request("A")))
         .await
-        .expect("the refusal arrives before the headers would have")
+        .expect("the stream arrives within its bound")
         .expect("the answer");
     let status = answer.status().as_u16();
     let content_type = answer
@@ -661,19 +672,25 @@ async fn an_engine_failure_that_arrives_as_the_first_event_is_answered_before_th
         axum::body::to_bytes(answer.into_body(), 8 << 20),
     )
     .await
-    .expect("the refusal body reads within its bound")
-    .expect("the refusal body");
+    .expect("the streamed body reads within its bound")
+    .expect("the streamed body");
     let text = String::from_utf8_lossy(&bytes).to_string();
-    assert_eq!(status, 503, "the failure the wait read is the answer: {text}");
-    assert_eq!(
-        content_type, "application/json",
-        "a refusal before the headers is a body and not a stream: {text}"
-    );
-    assert!(!text.starts_with("data: "), "no SSE frame went out before it: {text}");
-    assert_eq!(
-        text,
-        died_body(&format!("{GATE_TIMEOUT}; the next request restarts it")),
-        "the route's own body, worded by the shared death arm"
+    assert_eq!(status, 200, "the held death is the stream's, not a status: {text}");
+    assert_eq!(content_type, "text/event-stream", "the headers went out: {text}");
+    // The opening chunk first, then the death as the writer's own failure frame,
+    // then the terminator: the shape of the same death mid-stream, which is what
+    // Python's replay raises it into.
+    let frame = died_frame(&format!("{GATE_TIMEOUT}; the next request restarts it"));
+    let opening = text
+        .find("chat.completion.chunk")
+        .expect("the answer opened with its first chunk");
+    let death = text
+        .find(frame.as_str())
+        .expect("the stream's error frame, worded by `_died`");
+    assert!(opening < death, "the opening came before the death it carries: {text}");
+    assert!(
+        text.ends_with("data: [DONE]\n\n"),
+        "the format's own terminator ends the stream: {text}"
     );
     gate.release();
 }

@@ -25,6 +25,15 @@
 //! grant inside the beat that waits to the beat's end and no longer, and a grant
 //! that lands after the beat committed, which waits for nothing.
 //!
+//! And the class of the event the wait reads, which is what `primed` decides by:
+//! only a `ValueError` is re-raised before the headers, so the count's refusal is
+//! the real status above while a death - `EngineDied`, a `RuntimeError` - is
+//! held and rides the stream on the routes whose table holds it
+//! (`a_death_held_by_the_wait_rides_the_messages_and_responses_streams`; chat's
+//! half is `tests/mutants_m4.rs`), and a client that leaves inside the wait gets
+//! its turn handed back
+//! (`a_client_that_leaves_during_the_wait_hands_its_turn_back_once`).
+//!
 //! Every case is driven over HTTP through `TestServer` with a
 //! `FakeBackend::builder(MODEL).count(...)` engine: `FakeCount::Refuse` is the
 //! count-time refusal (`FlowtillaEngineError`-free, the fake's own
@@ -41,14 +50,21 @@
     clippy::unwrap_used
 )]
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::body::to_bytes;
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderMap, HeaderName};
+use flowtilla_engine::backend::{
+    Backend, Exit, Generation as EngineGeneration, LaunchSpec, ParkCheck, ParkOutcome, Ready, SpawnReport,
+};
+use flowtilla_engine::capabilities::Capabilities;
 use flowtilla_engine::fake::{FakeBackend, FakeCount};
-use flowtilla_engine::fake_api::Gate;
+use flowtilla_engine::fake_api::{FakeLog, Gate};
+use flowtilla_engine::generate::{channel, GenRequest, GenStream, Lease as EngineLease};
+use flowtilla_engine::outcome::{EngineError, EngineResult};
 use flowtilla_engine::shaping::CTX_SLACK;
 use flowtilla_router::api::ReplicaBackend;
 use flowtilla_server::testing::TestServer;
@@ -83,6 +99,25 @@ const LATE: Duration = Duration::from_millis(2500);
 /// beat. Every case here is in-process, so this is timer resolution and the
 /// runtime's own lag rather than a network.
 const SLACK: Duration = Duration::from_millis(500);
+
+/// The beat of the case whose client leaves **during** the wait: far longer
+/// than the leave takes, so the wait is certainly still standing when the
+/// client goes - and far longer than the seconds the case waits for the turn
+/// back, which is what makes a wait that ignored the leave fail it instead of
+/// passing 30 s late.
+const BEAT_LONG: Duration = Duration::from_secs(30);
+/// How long the holding engine (`FirstError::holding`) holds a request that
+/// nobody cancels before it gives up on its own: far past the leave's fast
+/// window below, so a driver that notices the leave cancels the engine long
+/// before this, and a driver that does not still unwinds inside the case
+/// instead of hanging it.
+const HOLD_GIVEUP: Duration = Duration::from_secs(10);
+/// How fast the driver's wait must hand a left request back: the wait watches
+/// the client directly, so the leave lands in milliseconds - nowhere near the
+/// engine's [`HOLD_GIVEUP`] or the wait's own bound.
+const LEAVE_FAST: Duration = Duration::from_millis(1000);
+/// The holding engine's poll step for the driver's cancel.
+const HOLD_TICK: Duration = Duration::from_millis(10);
 
 // The engine's words: the count-time refusal, exactly as the fake writes it.
 
@@ -239,7 +274,12 @@ async fn raised(count: FakeCount, beat: Option<Duration>, gate: Option<Arc<Gate>
     if let Some(gate) = gate {
         builder = builder.gate_generate(gate);
     }
-    let backend: Arc<dyn ReplicaBackend> = Arc::new(builder.build());
+    raised_with(Arc::new(builder.build()), beat).await
+}
+
+/// [`raised`]'s rig around an engine of the model's of the case's own: the same
+/// resident single-model server under the queue beat it asks for.
+async fn raised_with(backend: Arc<dyn ReplicaBackend>, beat: Option<Duration>) -> TestServer {
     let server = TestServer::start_with(&[MODEL], vec![backend], move |cfg| {
         if let Some(beat) = beat {
             cfg.queue_beat = beat;
@@ -271,7 +311,13 @@ fn messages_ask() -> Value {
 }
 
 /// The count-time refusal on the three routes that prime: a real 400 with the
-/// route's own body, and no SSE byte anywhere.
+/// route's own body, and no SSE byte anywhere. This is the `ValueError` half of
+/// `primed`'s rule: the count's refusal is the plain `ValueError` of
+/// `room_error`/`overflow_error` (`serve/prompt.py` 16-29), which `primed`
+/// re-raises before the headers (`serve/prompt.py` 154-157, and
+/// `routes::turn`'s `raised_as_value_error`), so the wait reads it and the route
+/// answers it as a status - while the death of the case below, which is not a
+/// `ValueError`, is held.
 ///
 /// Chat answers it with the default `start_error` - the engine error as data at
 /// the engine's own status and type, no retry ask (`routes::turn`'s
@@ -583,4 +629,449 @@ async fn a_grant_that_lands_after_the_beat_adds_no_wait() {
         "and the stream still ends: {}",
         wire.body
     );
+}
+
+// The first event that is not a `ValueError`: `primed` holds it.
+
+/// The death's words: the note the engine gives and the restart hint `_died`
+/// adds while the router runs (`basalt @ 0db0a4faa, serve/handler.py` 449-451).
+const DEATH_NOTE: &str = "the engine died mid-turn";
+
+/// The engine whose generation answers with **one event and nothing else**: the
+/// `error` is the first thing the driver's `primed` wait can read - no count, no
+/// token before it. Which of the two the wait does with it is Python's class
+/// question (`serve/prompt.py` 154-160, `serve/engine/errors.py`): a `ValueError`
+/// is re-raised before the headers, a `RuntimeError` - a death, or the starting
+/// and busy family - is held and rides the stream.
+///
+/// The fake has no shape for this - it answers a request with its own words or
+/// holds it on a gate, and never fails inside a generation - so the generate is
+/// this wrapper's own and the lifecycle rides the fake behind it (the books, the
+/// start, `generating`), which is what lets the server raise the model at all.
+struct FirstError {
+    inner: Arc<FakeBackend>,
+    /// The one event the engine's stream carries, or `None` for the holding
+    /// figure: the engine takes the request, says nothing, and only lets go
+    /// when its side is cancelled. A holding engine holds its **first**
+    /// request only - the one under the test's eye - and answers later ones
+    /// through the fake, so the case can ask what the queue does after.
+    error: Option<EngineError>,
+    asked: std::sync::atomic::AtomicUsize,
+}
+
+impl FirstError {
+    fn new(model: &str, error: EngineError) -> Arc<Self> {
+        Arc::new(Self {
+            inner: FakeBackend::builder(model).build().into(),
+            error: Some(error),
+            asked: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+
+    /// The engine that took the request and says nothing: it notices no client
+    /// and releases the request only when the driver cancels it.
+    fn holding(model: &str) -> Arc<Self> {
+        Arc::new(Self {
+            inner: FakeBackend::builder(model).build().into(),
+            error: None,
+            asked: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+
+    /// The requests inside the engine.
+    fn generating(&self) -> usize {
+        self.inner.generating()
+    }
+
+    /// What the engine recorded.
+    fn log(&self) -> Arc<FakeLog> {
+        self.inner.log()
+    }
+}
+
+impl Backend for FirstError {
+    fn start(
+        &self,
+        spec: &LaunchSpec,
+        generation: EngineGeneration,
+        on_spawn: SpawnReport,
+    ) -> impl Future<Output = EngineResult<Ready>> + Send {
+        self.inner.start(spec, generation, on_spawn)
+    }
+
+    fn unload(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.unload()
+    }
+
+    fn park(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
+        self.inner.park(fits)
+    }
+
+    fn wake(&self, free_mib: &[(u32, u64)]) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.wake(free_mib)
+    }
+
+    fn evict(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.evict()
+    }
+
+    fn sleep(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
+        self.inner.sleep(fits)
+    }
+
+    fn wake_from_sleep(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.wake_from_sleep()
+    }
+
+    fn vram(&self, reserve_mib: u64) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.vram(reserve_mib)
+    }
+
+    fn exited(&self) -> impl Future<Output = Exit> + Send {
+        self.inner.exited()
+    }
+
+    fn generate(
+        &self,
+        lease: EngineLease,
+        request: GenRequest,
+    ) -> impl Future<Output = EngineResult<GenStream>> + Send {
+        let running = Arc::clone(&self.inner);
+        let error = self.error.clone();
+        let delegate = error.is_none() && self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0;
+        async move {
+            if delegate {
+                return running.generate(lease, request).await;
+            }
+            running.begin_generate();
+            let (stream, producer) = channel();
+            match error {
+                // No count and no token: the error is the first event the
+                // driver's wait can read, and the engine reports its end with
+                // it.
+                Some(error) => {
+                    producer.error(error);
+                    running.end_generate();
+                    producer.end();
+                }
+                // The holding figure: the stream opens like any other and
+                // says nothing; the request is let go only when the driver's
+                // cancel lands. The bound only keeps a driver that never
+                // cancels from hanging a test forever.
+                None => {
+                    tokio::spawn(async move {
+                        let held = tokio::time::Instant::now();
+                        while !producer.cancelled() && held.elapsed() < HOLD_GIVEUP {
+                            tokio::time::sleep(HOLD_TICK).await;
+                        }
+                        running.end_generate();
+                        producer.end();
+                    });
+                }
+            }
+            Ok(stream)
+        }
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        self.inner.capabilities()
+    }
+
+    fn death_note(&self) -> Option<String> {
+        self.inner.death_note()
+    }
+
+    fn weights_bytes(&self) -> Option<u64> {
+        self.inner.weights_bytes()
+    }
+
+    fn launch_fingerprint(&self) -> String {
+        self.inner.launch_fingerprint()
+    }
+}
+
+/// The death's `message` on the wire: the note with `_died`'s hint behind it,
+/// as `flowtilla-api`'s death arm words it for a stream's frame.
+fn hinted(note: &str) -> String {
+    format!("{note}; the next request restarts it")
+}
+
+/// A death the `primed` wait read as the engine's first event is **held**, on
+/// the two routes whose start table holds deaths through `error_map`: the answer
+/// opens 200 and the death rides the stream as that route's own error frame,
+/// with the hint and its own terminator (`serve/prompt.py` 158-160,
+/// `serve/handler.py` 1226-1230 on Responses and 1633-1638 on Messages) - the
+/// same outcome `tests/messages_ld5.rs` and `tests/responses_ld6.rs` pin for the
+/// engine call's own death, reached here through the wait instead of the call.
+///
+/// Chat's half of the same first event is `tests/mutants_m4.rs`'s
+/// `an_engine_death_that_arrives_as_the_first_event_rides_the_stream`, and the
+/// `ValueError` half of the rule - the count's refusal answered *before* the
+/// headers - is the case above.
+#[tokio::test]
+async fn a_death_held_by_the_wait_rides_the_messages_and_responses_streams() {
+    let backend: Arc<dyn ReplicaBackend> = FirstError::new(
+        MODEL,
+        EngineError::Died {
+            note: DEATH_NOTE.to_string(),
+        },
+    );
+    let server = raised_with(backend, None).await;
+
+    // Messages: the writer's opening writes nothing, so the death is the only
+    // frame - the `api_error` frame the stream loop's own arm writes.
+    let wire = drive(&server, "/v1/messages", messages_ask()).await;
+    assert_eq!(wire.status, 200, "the held death opens the stream: {}", wire.body);
+    assert_eq!(wire.content_type, "text/event-stream", "it is a stream");
+    assert_eq!(
+        wire.body,
+        format!(
+            "event: error\ndata: {{\"type\": \"error\", \"error\": {{\"type\": \"api_error\", \"message\": {}}}}}\n\n",
+            q(&hinted(DEATH_NOTE))
+        ),
+        "the Messages stream's own error frame and nothing else"
+    );
+
+    // Responses: the answer opened (its `response.created` went out) before the
+    // death, which is the opened answer's `response.failed` frame with the
+    // `server_error` code.
+    let wire = drive(&server, "/v1/responses", responses_ask()).await;
+    assert_eq!(wire.status, 200, "the held death opens the stream: {}", wire.body);
+    assert_eq!(wire.content_type, "text/event-stream", "it is a stream");
+    assert!(
+        wire.body.contains("event: response.created"),
+        "the answer opened before the death: {}",
+        wire.body
+    );
+    assert!(
+        wire.body.contains("event: response.failed"),
+        "the death is the opened answer's `response.failed`: {}",
+        wire.body
+    );
+    let failed = wire
+        .body
+        .split("event: response.failed")
+        .nth(1)
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        failed.contains(&q(&hinted(DEATH_NOTE))),
+        "the death note with `_died`'s hint: {failed}"
+    );
+    assert!(
+        failed.contains("\"server_error\""),
+        "the loop passes the `server_error` code: {failed}"
+    );
+}
+
+/// The other `RuntimeError` of the wait - and the one `error_map` alone gets
+/// wrong: the child engine's own HTTP 503 is its **starting/busy** signal, which
+/// Python raises as `EngineStarting`, `GpuBusy` or `ModelUnavailable`
+/// (`serve/engine/errors.py` 36, 74, 45). None of them is a `ValueError`, so
+/// `primed` holds it (`serve/prompt.py` 158-160) and it rides the opened stream;
+/// and because the classification runs before a route's Start cell is asked, all
+/// three priming routes agree on it - `routes::turn`'s `raised_as_value_error`
+/// and not `error_map::messages_start`'s or `responses_start`'s 500 cell decides
+/// (`flowtilla-api`'s status table reads the same 503 as the starting signal,
+/// which is why the frame carries it unbitten).
+///
+/// The message carries **no** restart hint: the engine is not dead, it is
+/// loading, and `flowtilla-api`'s 503 arm adds none.
+#[tokio::test]
+async fn a_starting_error_held_by_the_wait_rides_all_three_priming_streams() {
+    const LOADING: &str = "the engine is still loading";
+    let backend: Arc<dyn ReplicaBackend> = FirstError::new(
+        MODEL,
+        EngineError::Failed {
+            status: Some(503),
+            kind: "server_error".to_string(),
+            message: LOADING.to_string(),
+        },
+    );
+    let server = raised_with(backend, None).await;
+
+    let wire = drive(&server, "/v1/chat/completions", chat_ask()).await;
+    assert_eq!(
+        wire.status, 200,
+        "a starting error is not a `ValueError`, so it is held: {}",
+        wire.body
+    );
+    assert_eq!(
+        wire.content_type, "text/event-stream",
+        "the headers went out on the held error"
+    );
+    let frame = format!("data: {}\n\n", openai_error("server_error", LOADING));
+    assert!(
+        wire.body.starts_with("data: {\"id\": \"chatcmpl-"),
+        "the answer opened with its own chunk: {}",
+        wire.body
+    );
+    assert!(
+        wire.body.contains(frame.as_str()),
+        "then the stream's own failure frame: {}",
+        wire.body
+    );
+    assert!(
+        wire.body.ends_with("data: [DONE]\n\n"),
+        "and the terminator: {}",
+        wire.body
+    );
+
+    let wire = drive(&server, "/v1/messages", messages_ask()).await;
+    assert_eq!(wire.status, 200, "the same held error on Messages: {}", wire.body);
+    assert_eq!(
+        wire.body,
+        format!(
+            "event: error\ndata: {{\"type\": \"error\", \"error\": {{\"type\": \"api_error\", \"message\": {}}}}}\n\n",
+            q(LOADING)
+        ),
+        "the Messages stream's own error frame and nothing else"
+    );
+
+    let wire = drive(&server, "/v1/responses", responses_ask()).await;
+    assert_eq!(wire.status, 200, "the same held error on Responses: {}", wire.body);
+    assert!(
+        wire.body.contains("event: response.created"),
+        "the answer opened before the error: {}",
+        wire.body
+    );
+    let failed = wire
+        .body
+        .split("event: response.failed")
+        .nth(1)
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        failed.contains(&q(LOADING)),
+        "the opened answer's `response.failed` carries the engine's own words: {failed}"
+    );
+
+    // Neither the hint nor the death's words anywhere on the three answers.
+    for route in ["/v1/chat/completions", "/v1/messages", "/v1/responses"] {
+        let ask = match route {
+            "/v1/chat/completions" => chat_ask(),
+            "/v1/messages" => messages_ask(),
+            _ => responses_ask(),
+        };
+        let wire = drive(&server, route, ask).await;
+        assert!(
+            !wire.body.contains("restarts it"),
+            "{route}: a loading engine is not a death: {}",
+            wire.body
+        );
+    }
+}
+
+/// A client that leaves **while the driver waits** for the engine's first event
+/// ends the turn: the wait's `Gone` arm cancels the request and hands the turn
+/// back to the router - once, and now rather than when the wait's bound or the
+/// engine's own give-up runs out. The fast window ([`LEAVE_FAST`], far inside
+/// [`HOLD_GIVEUP`]) is what pins the *now*: a wait that stops watching the
+/// client still unwinds eventually - through the engine's give-up and the
+/// stream's end - so only the timing tells the two apart.
+///
+/// The figures of that: the engine took the request exactly once and gave it
+/// back exactly once (`("gen", ..)` and `("done", ..)`, and nothing inside it
+/// left), the router has its replica back (`/v1/unload`, which a turn still
+/// standing answers 409 `model_busy`) and serves the next request instead of
+/// queueing it behind the one that left. The beat of this case is
+/// [`BEAT_LONG`], so the read of the free replica is seconds and not the wait's
+/// own bound: a wait that did not notice the leave holds the replica for the
+/// whole 30 s and fails it.
+///
+/// What the case cannot see is a *second* report of the one turn: the router
+/// answers that with a stale-lease log line and nothing else
+/// (`flowtilla_router::schedule::on_request_ended`), which is why the end-once
+/// contract lives in `TurnGuard` itself (`routes::turn`, whose `Drop` asserts
+/// it) - the same note `tests/chat.rs`'s `a_granted_request_is_left_exactly_once`
+/// carries. What the case pins is the leave the router does see: one turn taken,
+/// one handed back, and the queue moving on.
+#[tokio::test]
+async fn a_client_that_leaves_during_the_wait_hands_its_turn_back_once() {
+    // The holding engine notices no client: the driver's wait and its cancel
+    // are the only way this request ever leaves the engine, which is what the
+    // case is about.
+    let backend = FirstError::holding(MODEL);
+    // The beat bounds the wait and stands far longer than the leave takes: the
+    // leave is *inside* the wait, with the headers not yet out.
+    let server = raised_with(Arc::clone(&backend) as Arc<dyn ReplicaBackend>, Some(BEAT_LONG)).await;
+    let waiting = tokio::spawn({
+        let driver = server.driver();
+        async move {
+            let req = driver.build_post("/v1/chat/completions", chat_ask().to_string().into_bytes(), &[]);
+            driver.response(req).await
+        }
+    });
+    // The request is inside the engine, held: nothing was counted and nothing
+    // errored, so the wait has nothing to read and the handler has no answer
+    // to hand back yet.
+    assert!(
+        poll_until(|| backend.generating() == 1).await,
+        "the request never reached the engine: {:?}",
+        backend.log().tuples()
+    );
+    // The client leaves: dropping the request's task is what a disconnect does
+    // to a handler that has not answered, and the driver's wait is the one
+    // thing watching for it.
+    waiting.abort();
+    let _ = waiting.await;
+    assert!(
+        poll_until_in(LEAVE_FAST, || backend.generating() == 0).await,
+        "the left request was not cancelled in the engine within the fast          window (a wait that does not watch the client only unwinds when the          engine gives up): {:?}",
+        backend.log().tuples()
+    );
+    let tuples = backend.log().tuples();
+    let taken = tuples
+        .iter()
+        .filter(|tuple| **tuple == ("gen".to_string(), MODEL.to_string()))
+        .count();
+    let left = tuples
+        .iter()
+        .filter(|tuple| **tuple == ("done".to_string(), MODEL.to_string()))
+        .count();
+    assert_eq!(taken, 1, "the request went to the engine once: {tuples:?}");
+    assert_eq!(left, 1, "the request left the engine once: {tuples:?}");
+    // The router's books carry no turn on the replica either, in the same
+    // window: `/v1/unload` answers 200, not the 409 of a turn still standing.
+    let unload_at = tokio::time::Instant::now();
+    let (status, body) = loop {
+        let answer = server
+            .post_json("/v1/unload", json!({"model": MODEL}).to_string().into_bytes(), &[])
+            .await;
+        if answer.0 == 200 || unload_at.elapsed() >= LEAVE_FAST {
+            break answer;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert_eq!(status, 200, "the left request kept its turn: {body}");
+    // And the queue moved on: the next request is served and does not end
+    // behind the one that left.
+    let next = drive(&server, "/v1/chat/completions", chat_ask()).await;
+    assert_eq!(next.status, 200, "the next request is answered: {}", next.body);
+    assert!(next.body.ends_with("data: [DONE]\n\n"), "and it ends: {}", next.body);
+}
+
+/// [`poll_until`] inside a shorter window: the figure a leave must land in.
+async fn poll_until_in(budget: Duration, test: impl Fn() -> bool) -> bool {
+    let start = tokio::time::Instant::now();
+    while start.elapsed() < budget {
+        if test() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    test()
+}
+
+/// Poll `test` every 10 ms for 3 s: the fake's `generating` and the router's
+/// books move inside their own tasks, so a case that reads them follows the
+/// state instead of sleeping a figure that has to be beaten.
+async fn poll_until(test: impl Fn() -> bool) -> bool {
+    for _ in 0..300 {
+        if test() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    false
 }
