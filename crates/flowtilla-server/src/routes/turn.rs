@@ -1075,6 +1075,8 @@ async fn read_answer(writer: &mut dyn AnswerWriter, events: &mut Events<'_>) -> 
                 })
             }
             Some(GenEvent::Error(err)) => return Read::Failed(err),
+            // IR-11: held-header use comes with LD0b; ignored until then.
+            Some(GenEvent::Counted { .. }) => {}
         }
     }
 }
@@ -1368,6 +1370,8 @@ async fn pump(writer: &mut dyn AnswerWriter, events: &mut Events<'_>, frames: &F
                 write_every(frames, writer.failed(&engine_error(&err))).await;
                 false
             }
+            // IR-11: held-header use comes with LD0b; ignored until then.
+            Some(GenEvent::Counted { .. }) => true,
         };
     }
 }

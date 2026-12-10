@@ -217,7 +217,7 @@ impl Engine {
 async fn collect(stream: &mut GenStream) -> FinishReason {
     loop {
         match bounded!(stream.next()) {
-            Some(GenEvent::Delta(_)) => {}
+            Some(GenEvent::Delta(_) | GenEvent::Counted { .. }) => {}
             Some(GenEvent::Done { finish_reason, .. }) => return finish_reason,
             Some(GenEvent::Error(error)) => panic!("the request failed: {error:?}"),
             None => panic!("the stream ended without the engine's end"),
@@ -290,7 +290,7 @@ async fn batch_cancel_writes_the_bytes_python_writes() {
     let mut reason = None;
     while let Some(event) = bounded!(stream.next()) {
         match event {
-            GenEvent::Delta(_) => {}
+            GenEvent::Delta(_) | GenEvent::Counted { .. } => {}
             GenEvent::Done { finish_reason, .. } => {
                 reason = Some(finish_reason);
                 break;

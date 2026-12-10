@@ -229,6 +229,7 @@ async fn collect(stream: &mut GenStream) -> Reply {
                 }
             }
             Some(GenEvent::Error(error)) => panic!("the request failed: {error:?}"),
+            Some(GenEvent::Counted { .. }) => {}
             None => panic!("the stream ended without the engine's end"),
         }
     }

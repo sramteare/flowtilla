@@ -60,6 +60,7 @@ async fn drain(stream: &mut GenStream) -> (Vec<String>, DoneFigures) {
                 break;
             }
             GenEvent::Error(err) => panic!("the engine failed the request: {err}"),
+            GenEvent::Counted { .. } => {}
         }
     }
     (seen, done.expect("the engine reported its end"))

@@ -716,7 +716,7 @@ fn content_of(events: &[GenEvent]) -> String {
         .iter()
         .map(|e| match e {
             GenEvent::Delta(d) => d.content.clone(),
-            GenEvent::Done { .. } | GenEvent::Error(_) => String::new(),
+            GenEvent::Done { .. } | GenEvent::Error(_) | GenEvent::Counted { .. } => String::new(),
         })
         .collect()
 }
@@ -786,6 +786,7 @@ async fn forward_streams_each_engines_ok_stream() {
                 }
                 GenEvent::Error(e) => panic!("{dir}: errored: {e}"),
                 GenEvent::Delta(_) => panic!("delta last"),
+                GenEvent::Counted { .. } => panic!("counted last"),
             }
             assert!(stream.wait_ended(Duration::from_secs(1)).await, "{dir}: ended");
             // The recorded POST is the child_chat_body JSON with the JSON
@@ -856,7 +857,7 @@ async fn forward_reports_a_mid_stream_error() {
                     assert_eq!(m, message, "{dir}: the fixture's message");
                 }
                 GenEvent::Error(other) => panic!("{dir}: wrong error: {other:?}"),
-                last @ (GenEvent::Delta(_) | GenEvent::Done { .. }) => {
+                last @ (GenEvent::Delta(_) | GenEvent::Done { .. } | GenEvent::Counted { .. }) => {
                     panic!("{dir}: not an error end: {last:?}")
                 }
             }
@@ -917,7 +918,7 @@ async fn forward_reports_a_first_error_response() {
                 assert_eq!(message, "unable to process the prompt: decoding failed");
             }
             GenEvent::Error(other) => panic!("wrong error: {other:?}"),
-            other @ (GenEvent::Delta(_) | GenEvent::Done { .. }) => {
+            other @ (GenEvent::Delta(_) | GenEvent::Done { .. } | GenEvent::Counted { .. }) => {
                 panic!("not an error: {other:?}")
             }
         }
@@ -949,7 +950,7 @@ async fn forward_stalls_out() {
                 assert_eq!(*after_s, 0, "300 ms is 0 whole seconds");
             }
             GenEvent::Error(other) => panic!("not a timeout: {other:?}"),
-            other @ (GenEvent::Delta(_) | GenEvent::Done { .. }) => {
+            other @ (GenEvent::Delta(_) | GenEvent::Done { .. } | GenEvent::Counted { .. }) => {
                 panic!("not a timeout: {other:?}")
             }
         }
@@ -1011,7 +1012,7 @@ async fn forward_a_disconnect_is_an_early_end() {
                 assert_eq!(message, "the stream ended before it finished");
             }
             GenEvent::Error(other) => panic!("not an error: {other:?}"),
-            other @ (GenEvent::Delta(_) | GenEvent::Done { .. }) => {
+            other @ (GenEvent::Delta(_) | GenEvent::Done { .. } | GenEvent::Counted { .. }) => {
                 panic!("not an error: {other:?}")
             }
         }
@@ -1185,7 +1186,7 @@ async fn forward_head_bound_is_a_first_token_timeout() {
                 assert_eq!(*op, "first_token");
                 assert_eq!(*after_s, 0, "300 ms is 0 whole seconds");
             }
-            other @ (GenEvent::Error(_) | GenEvent::Delta(_) | GenEvent::Done { .. }) => {
+            other @ (GenEvent::Error(_) | GenEvent::Delta(_) | GenEvent::Done { .. } | GenEvent::Counted { .. }) => {
                 panic!("not a first_token timeout: {other:?}")
             }
         }

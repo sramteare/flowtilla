@@ -157,6 +157,7 @@ async fn collect_all(stream: &mut GenStream) -> (usize, FinishReason, Usage) {
                 finish_reason, usage, ..
             }) => return (deltas, finish_reason, usage),
             Some(GenEvent::Error(error)) => panic!("the request failed: {error:?}"),
+            Some(GenEvent::Counted { .. }) => {}
             None => panic!("the stream ended without the engine's end"),
         }
     }
@@ -313,6 +314,7 @@ async fn a_sink_stop_keeps_the_sinks_final_text() {
             }
             Some(GenEvent::Done { .. }) => break,
             Some(GenEvent::Error(error)) => panic!("the request failed: {error:?}"),
+            Some(GenEvent::Counted { .. }) => {}
             None => panic!("the stream ended without the engine's end"),
         }
     }
@@ -348,6 +350,7 @@ async fn a_client_cancel_still_drops_later_deltas() {
             Some(GenEvent::Delta(_)) => deltas_after += 1,
             Some(GenEvent::Done { .. }) => break,
             Some(GenEvent::Error(error)) => panic!("the request failed: {error:?}"),
+            Some(GenEvent::Counted { .. }) => {}
             None => panic!("the stream ended without the engine's end"),
         }
     }
