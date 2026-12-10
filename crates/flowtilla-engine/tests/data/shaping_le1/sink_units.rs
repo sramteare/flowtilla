@@ -43,6 +43,8 @@ pub fn facts() -> SinkFacts {
     SinkFacts {
         max_context: 0,
         prompt_len: 4,
+        prompt_ids: None,
+        batched: false,
     }
 }
 
@@ -97,7 +99,24 @@ pub fn tools() -> Vec<ToolSpec> {
 
 /// A sink over the request, driven through `TokenSink` only.
 pub fn sink_for(m: &ShapeModel<ByteTokenizer, OutputParser>, req: &GenRequest, facts: SinkFacts) -> Box<dyn TokenSink> {
-    Box::new(ShaperSink::for_request(m, req, &facts))
+    // `SinkFacts` is not `Copy` since LE1b r1a: this takes it by value and hands the sink a
+    // borrow of the same facts.
+    let SinkFacts {
+        max_context,
+        prompt_len,
+        prompt_ids,
+        batched,
+    } = facts;
+    Box::new(ShaperSink::for_request(
+        m,
+        req,
+        &SinkFacts {
+            max_context,
+            prompt_len,
+            prompt_ids,
+            batched,
+        },
+    ))
 }
 
 /// The ids of `text` (byte tokens, specials parsed, as the LA7 crates feed).

@@ -598,7 +598,8 @@ fn put_sampling(body: &mut Map<String, Value>, s: &Sampling) {
 
 /// One message in the `OpenAI` shape: the role word; `content` as a string
 /// when it is one text part, else the `{"type":"text"}` /
-/// `{"type":"image_url"}` array; the tool words when present.
+/// `{"type":"image_url"}` / `{"type":"video_url"}` array; the tool words when
+/// present.
 fn message_json(m: &ChatMessage) -> Value {
     let role = match m.role {
         Role::System => "system",
@@ -609,7 +610,7 @@ fn message_json(m: &ChatMessage) -> Value {
     let one_text = if m.content.len() == 1 {
         match &m.content[0] {
             ContentPart::Text(t) => Some(json!(t)),
-            ContentPart::Image { .. } => None,
+            ContentPart::Image { .. } | ContentPart::Video { .. } => None,
         }
     } else {
         None
@@ -622,6 +623,10 @@ fn message_json(m: &ChatMessage) -> Value {
                     ContentPart::Text(t) => json!({"type": "text", "text": t}),
                     ContentPart::Image { url } => {
                         json!({"type": "image_url", "image_url": {"url": url}})
+                    }
+                    // options forwarding to a child: lane B/C's decision (IR-13 follow-up)
+                    ContentPart::Video { url, .. } => {
+                        json!({"type": "video_url", "video_url": {"url": url}})
                     }
                 })
                 .collect(),
@@ -663,7 +668,10 @@ fn message_json(m: &ChatMessage) -> Value {
 /// not valid JSON has a bug, and refusing the whole request says so.
 fn tool_json(t: &ToolSpec) -> Result<Value, EngineError> {
     let parameters: Value = serde_json::from_str(&t.parameters_json).map_err(|e| EngineError::Failed {
-        status: None,
+        // The request's own fault, not the engine's: Python's `request_err`
+        // ValueError (`serve/engine/process.py` 200-209), which `do_POST`
+        // answers 400 with its words (`serve/handler.py` 863-867).
+        status: Some(400),
         kind: "invalid_request_error".to_string(),
         message: format!("tool {:?} has a parameters_json that is not valid JSON: {e}", t.name),
     })?;
@@ -751,7 +759,10 @@ pub fn child_chat_body(model: &str, req: &GenRequest) -> Result<(&'static str, S
     if let ToolChoice::Named(name) = &req.tool_choice {
         if wanted.is_empty() {
             return Err(EngineError::Failed {
-                status: None,
+                // A tool the request never offered: the same `request_err`
+                // ValueError, answered 400 (`serve/engine/process.py`
+                // 200-209, `serve/handler.py` 863-867).
+                status: Some(400),
                 kind: "invalid_request_error".to_string(),
                 message: format!("the request chooses the tool {name:?}, which it does not offer"),
             });

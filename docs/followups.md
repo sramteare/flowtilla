@@ -335,6 +335,27 @@ basalt @ 0db0a4faa. Each is a change to `flowtilla-engine`'s `generate.rs` types
 - `FinishReason::Error` ends in `response.completed`; the route (LD6) sends every event of `failed()` (a `Vec`) on its
   error path, as Python's handler does.
 
+### LE1b stop path (r1c4/r1d reviews, LOW)
+
+- A slow consumer whose full channel raises the cancel bit on the very token that hits the stop string reports
+  finish `cancel` instead of `stop` (session_run_live.rs `reported`); Rust needs a client-cancel bit apart from the
+  full-channel cancel (`la4_fb5`) - then F2's override can follow Python's unconditional `if cancel.is_set()`
+  (serve/service.py 2273-2274) for every client cancel, not only after a sink stop.
+- A client cancel without a sink stop keeps the request's stall bound armed through the stop drain (F1 covers the
+  sink stop only).
+- A solo run that goes silent while still running with cancel set ends cancelled; Python raises from `next()`
+  (narrow race, stop table S16).
+- A Token/Progress output re-arms `Bound::Stall` after F1 set `Over` (session_run_steps.rs 235, 270-279); no drain
+  state emits either today.
+- `Ended` (tests/basalt_le1b_passes/helpers.rs) drops `stop_sequence`, so "stop_sequence kept under F2" is untested.
+- stop_bound.rs solo tests: the stop must reach the fake within its ~160 ms run (sleep 200-300 ms margins); poll
+  instead of fixed sleeps.
+- interleave.rs runs with the production stall bound (never exercises F1); dropped streams have no own assertion.
+- stop_release.rs `pfree_before_late_bdone`: 1 s margin (2 s wait vs the 3 s held BDONE); can only fail falsely.
+- F4 (stop table B11): a next pass after a slot EOF but before the ctl EOF writes its PROMPT to a dead door and ends
+  `Died`, not NOT_SENT; `start_next_pass` should treat the slot's EOF as "not alive" (serve/engine/process.py
+  2020-2025).
+- Stop table T2/T6 cells have no test.
 ## LC5a (start-up wiring, generic arm), open items (2026-12-09, lane-bc/lc5)
 
 LC5 is split into LC5a (this PR), LE1 (`ShaperSink: TokenSink`), LE3 (`mock::MockBackend`), LS1 (the llama-server GPU
@@ -388,3 +409,49 @@ Known gaps and intentional divergences
 Test dependencies
 - `socat` (openai_child start-up and boot tests) and `python3`, standard library only (conformance tests). A missing
   one fails the test with an install hint and never skips (README "Running the tests").
+
+## IR-12 (SinkEnd.completion_tokens) - review LOWs
+
+- Citations: `n += 1` on the raw path is S2497 (raw.rs comments say S2498); the chat count's increment is S1980
+  (the SinkEnd doc says S2002).
+- No test pins that a raw stop string's own tokens are counted, nor the raw Length cap's count.
+- The session test (basalt_ir12_usage.rs) drives a hand-written sink: ShaperSink/RawSink's count is tested at unit
+  level only, not end to end through the session.
+- ShaperSink's error branch returns Some(n) but is unreachable (an engine error becomes the Error terminal first).
+
+## LE4b render (lane A, review LOWs, 2026-12-10)
+- Tool-call arguments with non-standard JSON (NaN, Infinity, integers past u64) are kept as text where Python's
+  json.loads parses them (serve/frontend.py 700-706); same gap as the encoder's own follow-up.
+- The whitespace-only test uses `str::trim`; Python's `str.strip()` also strips \x1c-\x1f: reuse the encoder's
+  `py_strip` in render/messages.rs.
+- flowtilla-engine relies on serde_json `preserve_order` through feature unification (argument key order decides
+  parameter order): enable it explicitly in its Cargo.toml.
+- `RenderModel::effort_level` takes `&str`: LC5b's Qwen4 wiring should map a digit level to `EffortInput::Int` so a
+  numeric effort is Python's ValueError text (serve/models/qwen4.py 131), not the encoder's refusal.
+- render keeps an effort when thinking is off (the API clears it today, serve/frontend.py 741-742); clear it in
+  render too for other GenRequest producers.
+- Tests: label `checked == 42` as a regression pin; pin the Qwen4 effort text literally; add an object case to the
+  Qwen4 arguments table.
+- reasoning_content and the request's preserve_reasoning are not carried to the template (ChatMessage/GenRequest
+  have no field; serve/frontend.py 688-693, 155-161).
+
+## PK1a pack reader (lane A, review LOWs, 2026-12-10)
+- A non-string `general.architecture`, a non-object meta or `gguf_kv` read as absent/empty where Python raises
+  (serve/engine/modelfile.py 101-111): refuse instead.
+- Meta with NaN/Infinity (Python's json.loads takes them; the converters write them with allow_nan) is BadMeta here.
+- Integers above u64 in meta become f64 (no serde_json arbitrary_precision); negligible for sampling keys.
+- `usize::try_from(size).unwrap_or_default()` in `Pack::read` reads 0 bytes on a 32-bit target instead of refusing.
+- `Pack.path`/`Pack.version` are pub where the shape lists them private; `names()` is sorted, not index order.
+- Tests: take the synthetic dialect templates' expected answers from Python's is_qwen4_template in the fixture;
+  `pack_api_creates_nothing` should also run `with_conversation_dir` with a budget; temp dirs are on tmpfs; a
+  set-but-empty FLOWTILLA_QWEN*_PACK fails instead of skipping.
+
+## PK1b live-folder check (lane A, review LOWs, 2026-12-10)
+- tests/basalt_pk1b_live_folder.rs is 753 lines: split it under the 400-line cap (fake-tree tests / real-holder tests).
+- The scan blocks the async start for the length of a /proc walk (milliseconds); move it to spawn_blocking if it grows.
+- A process run under a wrapper whose argv carries the flag as separate words (env, timeout, a launcher) is an
+  ancestor, not a descendant, and is refused as a holder: document or skip ancestors.
+- An orphaned grandchild of a previous engine (reparented to init) still counts as a holder while it lives.
+- `--conversation-cache-disk-mib 0` still refuses on a shared folder although the engine does not use it then.
+- /proc/<pid>/cwd of a process in another mount namespace names a path in that namespace.
+- The scan and the start race: a holder found by the scan may have exited before the refusal reaches the client (the message names a dead pid), and a holder may start right after a clean scan (TOCTOU; ds-pk1b #3).

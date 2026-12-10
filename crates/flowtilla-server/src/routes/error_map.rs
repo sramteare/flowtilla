@@ -193,6 +193,31 @@ pub(super) fn words(cell: &Cell, message: &str, cause: &Cause, stopping: bool) -
     }
 }
 
+/// The words the `OpenAI` routes (chat, completions) answer with. Those formats
+/// write `err_body` of the `Error`'s own message, and `flowtilla-api`'s death
+/// arms arrive hinted. A stopping router answers a death's bare `str(e)`
+/// (`_died`, handler 449-451), so this takes [`RESTART_HINT`] off only while
+/// stopping AND only for a death. It gates on the [`Cause`], not the message
+/// suffix: the death arms are an engine death, `Cause::Engine(EngineCause::Died)`
+/// (the `EngineError` `Start`, `Died` and `TimedOut`, turn.rs 433), and the
+/// router's death, `Cause::Refused(RefusalCause::EngineDied)` (the `Outcome`
+/// `EngineDied`, turn.rs 411) - exactly the shared table's hinted arms. A
+/// non-death message that merely ends with the hint text keeps it, because
+/// nothing worded it via `_died`. This only removes the shared table's hint -
+/// never adds one - and, unlike [`hinted`] (which the Messages and Responses
+/// tables word themselves), it writes nothing.
+pub(super) fn strip_died_hint<'a>(message: &'a str, cause: &Cause, stopping: bool) -> &'a str {
+    let died = matches!(
+        cause,
+        Cause::Engine(EngineCause::Died) | Cause::Refused(RefusalCause::EngineDied { .. })
+    );
+    if stopping && died {
+        message.strip_suffix(RESTART_HINT).unwrap_or(message)
+    } else {
+        message
+    }
+}
+
 // The constructors: one per answer shape, so a cell is one line and cites one
 // line.
 const fn plain(status: StatusCode, kind: &'static str, words: Words, cite: &'static str) -> Cell {
@@ -337,6 +362,47 @@ pub(super) fn running() -> Stopping {
     std::sync::Arc::new(|| false)
 }
 
+/// The `ValueError` families a count can raise: the refused 4xx and the
+/// failed Basalt ERR line, every one of them re-raised by `primed` before
+/// the headers (`serve/prompt.py` 154-157).
+#[cfg(test)]
+pub(super) fn value_errors() -> Vec<flowtilla_engine::outcome::EngineError> {
+    use flowtilla_engine::outcome::EngineError;
+
+    vec![
+        EngineError::Failed {
+            status: None,
+            kind: "engine_error".to_string(),
+            message: "the engine failed this request".to_string(),
+        },
+        EngineError::Failed {
+            status: Some(400),
+            kind: "context_length_exceeded".to_string(),
+            message: "the prompt is too large".to_string(),
+        },
+        EngineError::Failed {
+            status: Some(500),
+            kind: "server_error".to_string(),
+            message: "cuda error".to_string(),
+        },
+    ]
+}
+
+/// Every `ValueError` family a start answer must refuse: the route's table
+/// is asked about each one and no answer may be `Hold`, the re-raise out of
+/// `primed` does not consult a table.
+#[cfg(test)]
+pub(super) fn assert_start_refuses_value_errors(
+    mut ask: impl FnMut(&flowtilla_engine::outcome::EngineError) -> StartError,
+) {
+    for error in value_errors() {
+        assert!(
+            matches!(ask(&error), StartError::Refuse(_)),
+            "{error}: the count's refusal is refused, never held"
+        );
+    }
+}
+
 /// The cell of one `(route, phase, cause)`: the answer as data, with its
 /// Python line.
 #[must_use]
@@ -451,6 +517,37 @@ pub(super) fn assert_died_words(make: &dyn Fn(Stopping) -> Box<dyn super::turn::
                 "{what}, stopping {stopping}: {text}"
             );
         }
+    }
+}
+
+/// The `OpenAI` counterpart of [`assert_died_words`] for a NON-death: a message
+/// that merely ENDS with the restart hint but carries a non-death cause (here
+/// [`EngineCause::Failed`]) must keep every word of it while stopping, both
+/// before the stream ([`Format::error_body_cause`]) and mid-stream (a writer's
+/// `failed`). The cause gate in [`strip_died_hint`] is what this pins: a suffix
+/// strip would wrongly cut the hint off a failure the router was only refusing.
+#[cfg(test)]
+pub(super) fn assert_non_death_keeps_its_hint(make: &dyn Fn(Stopping) -> Box<dyn super::turn::Format>) {
+    let error = super::turn::Error {
+        status: StatusCode::SERVICE_UNAVAILABLE,
+        kind: "server_error".to_owned(),
+        message: format!("the engine was not ready{RESTART_HINT}"),
+        cause: Cause::Engine(EngineCause::Failed),
+    };
+    let format = make(std::sync::Arc::new(|| true));
+    let before = format.error_body_cause(error.status, &error.kind, &error.message, &error.cause);
+    let mut writer = format.writer(super::turn::Meta {
+        id: String::from("hint_test"),
+        model: String::from("basalt"),
+        created: 0,
+    });
+    let after = writer.failed(&error).concat();
+    for (what, text) in [("before headers", before), ("streamed", after)] {
+        assert!(text.contains("the engine was not ready"), "{what}: {text}");
+        assert!(
+            text.contains(RESTART_HINT),
+            "{what} must keep a non-death's words: {text}"
+        );
     }
 }
 

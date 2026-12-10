@@ -32,15 +32,16 @@
 #     §3), so axum/tokio/... use inside it is a crate-level fact, not an edge.
 #
 # Intended direction (the point of this table): the HTTP HANDLERS are
-# routes::{cards,chat,control,status}; the SHARED HELPERS they sit on are the
-# `routes` root (shared handle + model-name helpers), `routes::body` (every
-# response is built through it) and `routes::gates` (the request gates), with
-# `security` (the Host/Origin name sets) a leaf below them. Handlers reach the
-# shared helpers (their ancestor `routes`, and the explicit body/gates/security
-# siblings); shared helpers never reach a handler and no handler reaches another
-# handler. The edges below are exactly the code's, and every runtime edge obeys
-# handler -> helper (see the per-entry notes and the C5 report): there is NO
-# handler -> handler or helper -> handler edge in the tree.
+# routes::{cards,chat,control,logs,monitor,pricing,status}; the SHARED HELPERS
+# they sit on are the `routes` root (shared handle + model-name helpers),
+# `routes::body` (every response is built through it) and `routes::gates` (the
+# request gates), with `security` (the Host/Origin name sets) a leaf below
+# them. Handlers reach the shared helpers (their ancestor `routes`, and the
+# explicit body/gates/security siblings); shared helpers never reach a handler
+# and no handler reaches another handler. The edges below are exactly the
+# code's, and every runtime edge obeys handler -> helper (see the per-entry
+# notes and the C5 report): there is NO handler -> handler or helper ->
+# handler edge in the tree.
 #
 # The two edges that are not a plain handler -> shared-helper, and why each
 # stands (both are TEST-support wiring, so they add no runtime dependency and
@@ -88,16 +89,27 @@ routes = ["security", "model_text", "facts"]
 # The handlers. Each reaches the `routes` root implicitly (up-navigation) and the
 # shared helpers `routes::body` and `routes::gates` explicitly. `chat` also
 # reaches the shared turn machinery `routes::turn` - which, like `body` and
-# `gates`, is a helper and not a handler. `util` also reaches `model_text`, the
+# `gates`, is a helper and not a handler. Both `chat` and `util` also reach the
+# answer table `routes::error_map`, a helper, to strip `_died`'s restart hint from
+# a death's message while the router stops. `util` also reaches `model_text`, the
 # per-model tokenizer/template port the `/tokenize`, `/detokenize` and
 # `/apply-template` routes it holds read (a helper reaching the leaf). No handler
 # reaches another handler.
 "routes::cards" = ["routes::body", "routes::gates"]
 
 # The one table of (route, phase, cause) -> answer: pure data over the
-# turn machinery's `Cause`, rendered by `routes::messages` and `routes::responses`.
+# turn machinery's `Cause`, rendered by `routes::messages` and `routes::responses`
+# and read for `_died`'s restart hint by the two `OpenAI` routes (`routes::chat`,
+# `routes::util`) through `error_map::Stopping` / `strip_died_hint`. Still a
+# helper: `error_map` reaches only `turn`, never a handler, so these stay
+# handler -> helper.
 "routes::error_map" = ["routes::turn"]
-"routes::chat" = ["routes::body", "routes::gates", "routes::turn"]
+"routes::chat" = [
+  "routes::body",
+  "routes::error_map",
+  "routes::gates",
+  "routes::turn",
+]
 "routes::messages" = [
   "routes::body",
   "routes::error_map",
@@ -115,7 +127,13 @@ routes = ["security", "model_text", "facts"]
 ]
 "routes::pyjson" = []
 "routes::status" = ["routes::body", "routes::gates", "facts"]
-"routes::util" = ["routes::body", "routes::gates", "routes::turn", "model_text"]
+"routes::util" = [
+  "routes::body",
+  "routes::error_map",
+  "routes::gates",
+  "routes::turn",
+  "model_text",
+]
 
 # `gates` is a shared helper (the Python's `_authorized`, `_foreign_page`,
 # `_own_page`, `_control_body` order: key, page, same-origin, body). It reaches
@@ -132,8 +150,9 @@ routes = ["security", "model_text", "facts"]
 # reaches `body` for the answers it builds and `security` for the body cap's size
 # text (both helper -> helper), and the `routes` root up-navigationally for the
 # `Shared` handle its helpers take. It reaches no handler and no gates: a route
-# gates its own request before it hands the turn over.
-"routes::turn" = ["routes::body", "security"]
+# gates its own request before it hands the turn over. Its one reach into
+# `media` is the image check `start_generation_inner` runs at the call.
+"routes::turn" = ["routes::body", "routes::media", "security"]
 
 # `model_text` is the per-model tokenizer/chat-template port the three text
 # routes read: a leaf like `security` - the port trait, reaching no other module.
@@ -146,6 +165,31 @@ facts = []
 # `security` is the Host/Origin/api-key name sets - a leaf over this table. It
 # reaches no other server module; helpers reach it, it reaches nothing.
 security = []
+
+# Telemetry (lane F): `telemetry` is the hub on its own thread, its submodules
+# the parts. `assemble` reads the parts it renders the `/metrics` answer from,
+# `hw` reads the registry, the rest are leaves; nothing here reaches a handler.
+telemetry = []
+"telemetry::assemble" = [
+  "telemetry::hw",
+  "telemetry::monitor",
+  "telemetry::prom",
+  "telemetry::registry",
+  "telemetry::totals",
+]
+"telemetry::hw" = ["telemetry::registry"]
+"telemetry::logs" = []
+"telemetry::monitor" = []
+"telemetry::prom" = []
+"telemetry::registry" = []
+"telemetry::spans" = []
+"telemetry::totals" = []
+
+# The lane F handlers (logs, monitor, pricing): handlers as the ones above -
+# the shared `routes::body`/`routes::gates` plus their telemetry part.
+"routes::logs" = ["routes::body", "routes::gates", "telemetry::logs"]
+"routes::monitor" = ["routes::body", "routes::gates", "telemetry::monitor"]
+"routes::pricing" = ["routes::body", "routes::gates", "telemetry::totals"]
 
 # `startup` is the start-up settings (`serve/server.py:637-668`, LC5): it
 # builds the `ServerConfig` that lives in the `routes` root from the parsed

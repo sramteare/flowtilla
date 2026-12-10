@@ -24,8 +24,9 @@ fn mapped_alphabet() -> Vec<String> {
         .collect()
 }
 
-/// The one pre-tokenizer this port covers (the pack's `tokenizer.json` names
-/// it too), so every synthetic `from_parts` call passes it.
+/// The pre-tokenizer of this pack (its `tokenizer.json` names it too), so
+/// every synthetic `from_parts` call passes it. (`"qwen35"`, the same split
+/// with `ignore_merges` off, is ported as well: `tests/qwen_tokenizer.rs`.)
 const PRE: &str = "qwen4";
 
 /// A tiny vocabulary worked out by hand: the 256 byte-alphabet chars at ids
@@ -275,13 +276,14 @@ fn tokens_outside_the_byte_alphabet_load_and_refuse_only_their_own_ids() {
 
 #[test]
 fn from_parts_refuses_other_pre_tokenizers() {
-    // Fix 4: only "qwen4" is ported. "qwen35" is the same split with
-    // ignore_merges off, so accepting its name would silently encode the
-    // wrong way.
+    // Fix 4: only "qwen4" and "qwen35" are ported ("qwen35" is the same split
+    // with ignore_merges off; its acceptance and behaviour are tested in
+    // tests/qwen_tokenizer.rs). Any other pre, such as "glm4", is a different
+    // split, so accepting its name would silently encode the wrong way.
     let (vocab, merges, types) = tiny_parts();
     assert_eq!(
-        Bpe::from_parts(&vocab, &merges, &types, "qwen35").unwrap_err(),
-        BpeError::UnsupportedPre("qwen35".to_string())
+        Bpe::from_parts(&vocab, &merges, &types, "glm4").unwrap_err(),
+        BpeError::UnsupportedPre("glm4".to_string())
     );
     assert_eq!(
         Bpe::from_parts(&vocab, &merges, &types, "").unwrap_err(),
