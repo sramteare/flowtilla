@@ -292,6 +292,13 @@ impl Task {
                     // `thinking_n` fills the usage (S2011/S2381).
                     let mut usage = usage;
                     usage.reasoning_tokens = end.reasoning_tokens;
+                    // IR-12: Python's `done["completion_tokens"]` is the loop's own n, not the
+                    // engine's `generated` (S2381 chat / S2633 raw, the stop-id rule of
+                    // S2494-2497); the sink's None keeps the engine's count (S2131-2138's
+                    // error path never reaches this Done either way).
+                    if let Some(n) = end.completion_tokens {
+                        usage.completion_tokens = n;
+                    }
                     // IR-1: the stop string that ended the reply rides on the Done (S2383).
                     live.producer
                         .done_stopped(end.finish, usage, timings, end.stop_sequence);

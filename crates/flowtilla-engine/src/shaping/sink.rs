@@ -127,10 +127,11 @@ fn no_step() -> Step {
     }
 }
 
-/// The `DoneInfo`'s `thinking_n` (an `i64`, S2382) as the [`SinkEnd`]'s `u32`:
-/// clamped at 0 and `u32::MAX` (the count only grows in Python's loop; a
-/// bound outside the `u32` is carried to the bound, never wrapped).
-fn reasoning_u32(n: i64) -> u32 {
+/// The `DoneInfo`'s `thinking_n` (an `i64`, S2382) and `completion_tokens` (the
+/// loop's own `n`, S2381/S2633) as the [`SinkEnd`]'s `u32`: clamped at 0 and
+/// `u32::MAX` (the counts only grow in Python's loop; a bound outside the `u32`
+/// is carried to the bound, never wrapped).
+fn count_u32(n: i64) -> u32 {
     u32::try_from(n.clamp(0, i64::from(u32::MAX))).unwrap_or(u32::MAX)
 }
 
@@ -191,6 +192,9 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                 finish: engine,
                 reasoning_tokens: 0,
                 stop_sequence: None,
+                // A sink that already finished has no count left to hand over: the
+                // backend keeps the engine's own count.
+                completion_tokens: None,
             };
         };
         match inner {
@@ -198,7 +202,7 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                 // IR-1: the matcher's hit string, None on a stop-id end
                 // (service.py 2635-2636); the raw path counts no reasoning
                 // (S2633-2634: its `done` carries no `reasoning_tokens`).
-                let (tail, hit, stop_sequence) = r.finish();
+                let (tail, hit, stop_sequence, n) = r.finish();
                 let delta = Delta {
                     content: tail,
                     ..Delta::default()
@@ -208,6 +212,9 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                     finish: if hit { FinishReason::Stop } else { engine },
                     reasoning_tokens: 0,
                     stop_sequence,
+                    // IR-12: the raw sink's own n (S2633's `done["completion_tokens"]`,
+                    // the count of S2494-2498 that never took the end token).
+                    completion_tokens: Some(count_u32(n)),
                 }
             }
             Inner::Shaped(s) => {
@@ -223,6 +230,9 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                         finish: FinishReason::Error,
                         reasoning_tokens: 0,
                         stop_sequence: None,
+                        // IR-12: the n so far (Python raises before its `done`, S2131-2138;
+                        // the Shaper's `n` of S1980 is what the loop had counted).
+                        completion_tokens: Some(count_u32(s.shaper.n)),
                     };
                 }
                 // The engine ended on its own (Stop or Length) and the sink
@@ -260,11 +270,15 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                 // IR-1 / IR-2: the `DoneInfo`'s `thinking_n` and `stop_sequence`
                 // (S2381-2383) ride on the `SinkEnd` on every path, the
                 // Continue->Length one included (the `done` is read whole).
+                // IR-12: so does its `completion_tokens` - the Shaper's `n`
+                // (S2381), already with the stop token counted (S1980/S2002) and
+                // the taking-back decrements applied (S1984/S1989/S1997).
                 SinkEnd {
                     delta,
                     finish: reason,
-                    reasoning_tokens: reasoning_u32(done.reasoning_tokens),
+                    reasoning_tokens: count_u32(done.reasoning_tokens),
                     stop_sequence: done.stop_sequence,
+                    completion_tokens: Some(count_u32(done.completion_tokens)),
                 }
             }
         }
