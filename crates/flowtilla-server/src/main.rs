@@ -298,22 +298,7 @@ async fn run(cli: &Cli, config_path: &Path) -> u8 {
     // (`serve/server.py:870-879 @ basalt 0db0a4faa`); its two-second wait and
     // the rc it decides are the stop machine's `BootWait` phase, where a
     // signal still cuts the wait short (see `stop_step`).
-    let first = tokio::select! {
-        biased;
-        _ = sigint.recv() => First::Interrupt,
-        _ = sigterm.recv() => First::Terminate,
-        // Ahead of the HTTP server's end: a failed load that is already in
-        // must not be lost to an HTTP end in the same poll, or its rc 1
-        // would be masked to 0 (the boot failure is watched only here).
-        why = eager_failed => {
-            // `serve/server.py:876-879 @ basalt 0db0a4faa`: the two seconds
-            // let the requests already waiting on the load receive the error
-            // before the stop begins.
-            tracing::error!("the eager start-up load failed ({why}); stopping with exit code {BOOT_ERROR_RC} in {} s", BOOT_ERROR_WAIT.as_secs());
-            First::BootFailed
-        }
-        ended = served.as_mut() => First::Ended(ended),
-    };
+    let first = first_of(sigint.recv(), sigterm.recv(), eager_failed, served.as_mut()).await;
     // The router stop as a FACTORY of futures: `RouterHandle::stop` answers
     // with the final `Core`, of which the stop keeps no use here - only its
     // error speaks, and a stop the router refused is re-filed from a fresh
@@ -321,6 +306,37 @@ async fn run(cli: &Cli, config_path: &Path) -> u8 {
     let stop = stop_factory(handle);
     let force = kill_engine_children;
     stop_after_first(stop, sigint, sigterm, drain_tx, first, served.as_mut(), force).await
+}
+
+/// The wait for the first stop event, in the order a tie is decided:
+/// - a signal first. It matches the Python, whose loop sleeps one second
+///   and only THEN reads `first.boot_error` (`serve/server.py:869-879 @
+///   basalt 0db0a4faa`): a Ctrl+C or TERM during that sleep raises before
+///   the check, with `rc` still 0, so a signal racing a pending eager
+///   failure is a normal stop;
+/// - then the failed eager load, ahead of the HTTP server's end: a failed
+///   load already in must not be lost to an HTTP end in the same poll, or
+///   its rc 1 would be masked to 0 (the boot failure is watched only here).
+async fn first_of<I, T, E, S>(int: I, term: T, eager_failed: E, served: S) -> First
+where
+    I: Future,
+    T: Future,
+    E: Future<Output = String>,
+    S: Future<Output = Result<(), std::io::Error>>,
+{
+    tokio::select! {
+        biased;
+        _ = int => First::Interrupt,
+        _ = term => First::Terminate,
+        why = eager_failed => {
+            // `serve/server.py:876-879 @ basalt 0db0a4faa`: the two seconds
+            // let the requests already waiting on the load receive the error
+            // before the stop begins.
+            tracing::error!("the eager start-up load failed ({why}); stopping with exit code {BOOT_ERROR_RC} in {} s", BOOT_ERROR_WAIT.as_secs());
+            First::BootFailed
+        }
+        ended = served => First::Ended(ended),
+    }
 }
 
 /// The eager load's oneshot as a serve-loop arm: only a failed load ever
@@ -525,8 +541,8 @@ impl std::fmt::Debug for Act {
 ///   so this is defence);
 /// - an HTTP server that ends on its own while serving starts the stop: the
 ///   Python's serve thread dying would leave the engines up. One that ends
-///   with an error (`ServedFailed`) also raises the rc to 1, in any phase: an
-///   error end never reports success;
+///   with an error (`ServedFailed`) also raises the rc to 1 in any phase
+///   before `Done`: an error end never reports success;
 /// - at `Done` (the reap pass) a signal is dropped: in the Python a
 ///   `KeyboardInterrupt` during `lifeline.reap()` (897-899) would raise out
 ///   of `main()` with a traceback instead of `return rc`.
@@ -1103,8 +1119,9 @@ fn first_snapshot(reader: &Arc<dyn Hardware>, now: Instant) -> Snapshot {
 #[cfg(test)]
 mod tests {
     use super::{
-        drain_deadline, eager_outcome, first_card, kill_engine_children, stop_after_first, stop_step, Act, Duration,
-        EagerRow, First, Future, Phase, StopEvent, StopState, BOOT_ERROR_RC, BOOT_ERROR_WAIT, DRAIN_GRACE,
+        drain_deadline, eager_outcome, first_card, first_event, first_of, kill_engine_children, stop_after_first,
+        stop_step, Act, Duration, EagerRow, First, Future, Phase, StopEvent, StopState, BOOT_ERROR_RC, BOOT_ERROR_WAIT,
+        DRAIN_GRACE,
     };
     use flowtilla_config::cli::{model_settings, parse_server_cli, ModelSettings};
     use flowtilla_config::schema::ConfigFile;
@@ -2109,7 +2126,7 @@ mod tests {
         let line_stop = Act::STOPPING_LINE | Act::START_STOP;
         let kill_drain = Act::FORCE | Act::OPEN_DRAIN;
         #[rustfmt::skip]
-        let cells: [Row; 32] = [
+        let cells: [Row; 33] = [
             (Stopping, OFF, 0, OPEN, Int, Draining, 0, OFF, kill_drain, "865, 888-894: an INT after a first TERM still raises: force"),
             (Draining, OFF, 0, OPEN, Int, Done, 0, OFF, Act::FORCE, "865, 888-894: an INT after a first TERM forces in the drain too"),
             (Stopping, ARMED, 0, GONE, StopClosed, Done, 1, ARMED, Act::OPEN_DRAIN, "deviation: rc 1, and nothing left to drain"),
@@ -2142,6 +2159,7 @@ mod tests {
             (BootWait, ARMED, 0, OPEN, ServedFailed, BootWait, 1, ARMED, Act::default(), "an error end in the wait is recorded with rc 1; the wait runs on"),
             (Stopping, ARMED, 0, OPEN, ServedFailed, Stopping, 1, ARMED, Act::default(), "an error end in router.stop() is recorded with rc 1"),
             (Draining, ARMED, 0, OPEN, ServedFailed, Done, 1, ARMED, Act::default(), "884-890: the drain ended, with an error: rc 1"),
+            (Done, ARMED, 0, OPEN, ServedFailed, Done, 0, ARMED, Act::default(), "Done: the executor has returned rc; nothing moves any more"),
         ];
         for (phase, term_armed, rc, served_ended, event, next_phase, next_rc, next_armed, want, why) in cells {
             let (next, act) = stop_step(
@@ -2157,6 +2175,11 @@ mod tests {
                 (next.phase, next.rc, next.term_armed, act),
                 (next_phase, next_rc, next_armed, want),
                 "{phase:?} + {event:?} (TERM armed {term_armed}, rc {rc}): `serve/server.py @ basalt 0db0a4faa` {why}"
+            );
+            assert_eq!(
+                next.served_ended,
+                served_after(served_ended, phase, event),
+                "{phase:?} + {event:?}: the HTTP server's end must be recorded exactly when it happens"
             );
         }
         every_other_cell_moves_nothing(&cells);
@@ -2219,6 +2242,11 @@ mod tests {
                                 continue;
                             }
                             let (next, act) = stop_step(state, event);
+                            assert_eq!(
+                                next.served_ended,
+                                served_after(served_ended, phase, event),
+                                "{phase:?} + {event:?} (served ended {served_ended}): the HTTP server's end must be recorded exactly when it happens"
+                            );
                             if let Some(want) = derived_cell(cells, state, event) {
                                 assert_eq!(
                                     (next.phase, next.rc, next.term_armed, act),
@@ -2239,6 +2267,59 @@ mod tests {
             }
         }
     }
+    /// The served flag after one step, by the contract and not by the
+    /// machine's code: an HTTP end (clean or with an error) is recorded in
+    /// every phase before `Done`; nothing else changes it, and at `Done` the
+    /// executor has already returned.
+    fn served_after(served_ended: bool, phase: Phase, event: StopEvent) -> bool {
+        served_ended || (phase != Phase::Done && matches!(event, StopEvent::ServedEnded | StopEvent::ServedFailed))
+    }
+
+    /// The first-select tie order (the round-5 review's F1): a signal in the
+    /// same poll as a pending eager failure is a normal stop with rc 0 - the
+    /// Python's loop sleeps one second and only then reads
+    /// `first.boot_error` (`serve/server.py:869-879 @ basalt 0db0a4faa`), so a
+    /// Ctrl+C or TERM during that sleep raises before the check, rc still 0 -
+    /// while a pending eager failure beats an HTTP end in the same poll, so
+    /// its rc 1 is never masked.
+    #[tokio::test]
+    async fn a_signal_racing_a_pending_eager_failure_stops_with_rc_0() {
+        use std::future::{pending, ready};
+        let failed = || async { "the eager load failed".to_string() };
+        let served = || ready(Ok::<(), std::io::Error>(()));
+        let first = first_of(ready(()), pending::<()>(), failed(), served()).await;
+        assert!(matches!(first, First::Interrupt), "a Ctrl+C in the same poll wins");
+        let (next, act) = stop_step(StopState::start(), first_event(first));
+        assert_eq!(
+            (next.phase, next.rc),
+            (Phase::Stopping, 0),
+            "869-879: the interrupted sleep stops with rc 0"
+        );
+        assert!(act.has(Act::STOPPING_LINE), "882-883: rc 0 says the stopping line");
+
+        let first = first_of(pending::<()>(), ready(()), failed(), served()).await;
+        assert!(matches!(first, First::Terminate), "a TERM in the same poll wins");
+        let (next, _) = stop_step(StopState::start(), first_event(first));
+        assert_eq!(
+            (next.phase, next.rc),
+            (Phase::Stopping, 0),
+            "858-860, 869-879: rc 0 for a TERM too"
+        );
+
+        let http_error = || ready(Err::<(), std::io::Error>(std::io::Error::other("the listener died")));
+        let first = first_of(pending::<()>(), pending::<()>(), failed(), http_error()).await;
+        assert!(
+            matches!(first, First::BootFailed),
+            "a pending eager failure beats an HTTP end in the same poll"
+        );
+        let (next, _) = stop_step(StopState::start(), first_event(first));
+        assert_eq!(
+            next.phase,
+            Phase::BootWait,
+            "876-877: the failed load's wait, on to rc 1"
+        );
+    }
+
     /// What a row's (phase, event) does at an rc or served flag the row does
     /// not name, or `None` when no row names the pair: the row's phase and
     /// act; an rc the row raises is raised (never lowered), any other rc is
