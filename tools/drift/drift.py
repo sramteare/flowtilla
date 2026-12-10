@@ -20,8 +20,11 @@ usage:
 
 A commit is listed when it changes a tracked path (TRACKED below); the files
 column shows the changed paths under those paths, sorted, comma separated. The
-listing is `git log --no-merges`, newest first, so a merge commit is never
-listed while the side commits it brings in are. No author name is printed.
+listing is `git log --diff-merges=dense-combined`, in git log order (newest
+first along the history, not sorted by date). A merge commit is listed only
+when its own combined diff changes a tracked path (a conflict resolution),
+never for the side commits it brings in, which are listed on their own. No
+author name is printed.
 
 With --other the rows are the commits that touch serve/ and no tracked path,
 counted only over the serve/ paths outside serve/tests/ and serve/web/: a
@@ -30,11 +33,18 @@ listed, and the files column shows its serve/ paths outside those two.
 
 `check` exits 0 when every commit `list` (without --other) would print is named
 in FILE, else 1 with one `missing: <hash> <date> <subject>` line per commit. A
-commit is named when FILE holds a token matching \\b[0-9a-f]{7,40}\\b that is a
-prefix of its full hash; a token of six hex characters or fewer never counts.
+commit is named when FILE holds a token matching \\b[0-9a-f]{7,40}\\b, upper or
+lower case, that is a prefix of its full hash compared lowercased; a token of
+six hex characters or fewer never counts.
+
+FROM..TO holds nothing when FROM is not an ancestor of TO, and `check` would
+then pass without listing a commit, so such a range is refused (exit 2). Every
+run also prints `drift: N tracked commits in FROM..TO` to stderr.
 
 Any git failure (a bad DIR, an unknown REV), an unreadable log or a bad
-argument prints to stderr and exits 2. Nothing is ever written into DIR.
+argument prints to stderr and exits 2. Nothing is ever written into DIR: a REV
+that starts with `-` is refused before git runs, and the range itself is passed
+to git after `--end-of-options`, so no revision can be read as an option.
 """
 
 from __future__ import annotations
@@ -48,7 +58,7 @@ from pathlib import Path
 TRACKED = ("serve/api", "serve/frontend.py", "serve/models")
 SERVE = "serve"
 SERVE_UNTRACKED = ("serve/tests", "serve/web")
-HASH_TOKEN = re.compile(r"\b[0-9a-f]{7,40}\b")
+HASH_TOKEN = re.compile(r"\b[0-9a-f]{7,40}\b", re.IGNORECASE)
 TABLE_HEAD = ("| commit | date | subject | files |", "| --- | --- | --- | --- |")
 SHORT_HASH = 9
 
@@ -78,29 +88,48 @@ def any_covers(path, prefixes):
     return any(covers(path, prefix) for prefix in prefixes)
 
 
+def path_names(names):
+    """The NUL-terminated paths of one record, without git's leading newline."""
+    paths = names.split("\0")
+    if paths and paths[0].startswith("\n"):
+        paths[0] = paths[0][1:]
+    return [path for path in paths if path]
+
+
 def commits(repo, rev_from, rev_to):
     """One (full hash, author date, subject, changed paths) per commit of
-    REV_FROM..REV_TO, newest first, merge commits left out."""
+    REV_FROM..REV_TO, in git log order.
+
+    A merge commit carries only the paths its own combined diff changes
+    (`--diff-merges=dense-combined`): a merge that just takes one side is not
+    listed, a merge whose conflict resolution edits a path is.
+
+    The paths are read NUL-terminated (`log -z`) and unquoted
+    (`-c core.quotePath=false`): git otherwise prints a path with a non-ASCII
+    character as "serve/api/\\303\\251.py", which no tracked path matches.
+    """
     out = git(
         repo,
+        "-c",
+        "core.quotePath=false",
         "log",
-        "--no-merges",
+        "-z",
+        "--diff-merges=dense-combined",
         "--name-only",
         "--no-renames",
         "--no-color",
         "--date=short",
         "--format=%x1e%H%x1f%ad%x1f%s",
+        "--end-of-options",
         f"{rev_from}..{rev_to}",
     )
     entries = []
     for record in out.split("\x1e"):
-        record = record.strip("\n")
-        if not record.strip():
+        if not record:
             continue
-        head, _, names = record.partition("\n")
+        head, _, names = record.partition("\0")
         full, date, subject = head.split("\x1f")
-        paths = [name.strip() for name in names.splitlines() if name.strip()]
-        entries.append((full, date, subject, paths))
+        entries.append((full, date, subject, path_names(names)))
     return entries
 
 
@@ -153,21 +182,65 @@ def read_log(path):
         raise DriftError(f"cannot read the log {path}: {exc}") from exc
 
 
+def hash_tokens(text):
+    """The hash tokens of a log, lowercased: a git hash is lowercase, and an
+    uppercase token in the log names a commit just the same."""
+    return {token.lower() for token in HASH_TOKEN.findall(text)}
+
+
 def is_named(full, tokens):
     """True when one of the log's hash tokens is a prefix of the full hash."""
     return any(full.startswith(token) for token in tokens)
 
 
-def cmd_list(args):
+def require_plain_rev(rev, what):
+    """Refuse a REV that starts with `-`: it would reach git as an option
+    (`--from=--output=X` makes git log write a file into the reference), so it
+    is rejected before any git call runs."""
+    if rev.startswith("-"):
+        raise DriftError(f"{what} must not start with '-': {rev}")
+
+
+def require_ancestor(repo, rev_from, rev_to):
+    """Refuse a range whose FROM is not an ancestor of TO: FROM..TO would then
+    hold nothing and `check` would pass without listing a single commit."""
+    proc = subprocess.run(
+        ["git", "-C", str(repo), "merge-base", "--is-ancestor", rev_from, rev_to],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        detail = proc.stderr.strip()
+        raise DriftError(
+            f"{rev_from} is not an ancestor of {rev_to}"
+            + (f": {detail}" if detail else "")
+        )
+
+
+def rows_and_entries(args):
+    """The tracked rows of the range and every commit of it, once the range is
+    checked; how many tracked commits the range holds goes to stderr."""
+    require_plain_rev(args.rev_from, "--from")
+    require_plain_rev(args.rev_to, "--to")
+    require_ancestor(args.ref_repo, args.rev_from, args.rev_to)
     entries = commits(args.ref_repo, args.rev_from, args.rev_to)
-    rows = other_entries(entries) if args.other else tracked_entries(entries)
-    print_table(rows)
+    rows = tracked_entries(entries)
+    print(
+        f"drift: {len(rows)} tracked commits in {args.rev_from}..{args.rev_to}",
+        file=sys.stderr,
+    )
+    return rows, entries
+
+
+def cmd_list(args):
+    rows, entries = rows_and_entries(args)
+    print_table(other_entries(entries) if args.other else rows)
     return 0
 
 
 def cmd_check(args):
-    rows = tracked_entries(commits(args.ref_repo, args.rev_from, args.rev_to))
-    tokens = set(HASH_TOKEN.findall(read_log(args.log)))
+    rows, _entries = rows_and_entries(args)
+    tokens = hash_tokens(read_log(args.log))
     missing = [row for row in rows if not is_named(row[0], tokens)]
     for full, date, subject, _files in missing:
         print(f"missing: {full[:SHORT_HASH]} {date} {subject}")

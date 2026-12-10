@@ -98,6 +98,13 @@ def run_git(repo, *args, env=None):
     return proc.stdout
 
 
+def run_git_status(repo, *args):
+    """Run git and hand back the whole result, whatever its exit status."""
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], capture_output=True, text=True
+    )
+
+
 def run_drift(*args):
     return subprocess.run(
         [sys.executable, str(DRIFT), *args], capture_output=True, text=True
@@ -240,6 +247,62 @@ class DriftTest(unittest.TestCase):
             lines[0], f"| {short} | 2026-01-10 | api: a \\| b | serve/api/p.py |"
         )
 
+    # (a3) paths git would quote are still tracked ----------------------------
+    def test_special_character_paths_are_listed_and_checked(self):
+        self.commit(
+            "accent",
+            "2026-01-11T09:00:00+00:00",
+            "api: accent",
+            {"serve/api/é.py": "e = 1\n"},
+        )
+        self.commit(
+            "space",
+            "2026-01-12T09:00:00+00:00",
+            "api: space",
+            {"serve/api/a b.py": "s = 1\n"},
+        )
+        listed = self.run_list()
+        self.assertEqual(listed.returncode, 0, listed.stdout + listed.stderr)
+        rows = table_rows(listed.stdout)
+        self.assertEqual(len(rows), 2 + len(TRACKED) + 2)
+        cells = {row[0]: row for row in rows[2:]}
+        self.assertEqual(cells[self.commits["accent"][:9]][3], "serve/api/é.py")
+        self.assertEqual(cells[self.commits["space"][:9]][3], "serve/api/a b.py")
+
+        log = self.log_path(
+            "\n".join(self.commits[label][:9] for label in TRACKED) + "\n"
+        )
+        proc = self.run_check(log)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertEqual(
+            self.missing_lines(proc),
+            [
+                f"missing: {self.commits['space'][:9]} 2026-01-12 api: space",
+                f"missing: {self.commits['accent'][:9]} 2026-01-11 api: accent",
+            ],
+        )
+
+    # (a4) paths that only look tracked are not tracked -----------------------
+    def test_paths_that_only_look_tracked_are_not_listed(self):
+        self.commit(
+            "apix",
+            "2026-01-11T09:00:00+00:00",
+            "apiX: look alike",
+            {"serve/apiX/x.py": "x = 1\n"},
+        )
+        self.commit(
+            "pyc",
+            "2026-01-12T09:00:00+00:00",
+            "frontend: compiled",
+            {"serve/frontend.pyc": "byte\n"},
+        )
+        listed = self.run_list()
+        self.assertEqual(listed.returncode, 0, listed.stdout + listed.stderr)
+        hashes = [row[0] for row in table_rows(listed.stdout)[2:]]
+        self.assertNotIn(self.commits["apix"][:9], hashes)
+        self.assertNotIn(self.commits["pyc"][:9], hashes)
+        self.assertEqual(hashes, [self.commits[label][:9] for label in TRACKED])
+
     # (b) list --other prints the untracked serve/ commit ---------------------
     def test_list_other_prints_only_the_untracked_serve_commit(self):
         proc = self.run_list("--other")
@@ -327,6 +390,15 @@ class DriftTest(unittest.TestCase):
             [f"missing: {self.commits['frontend'][:9]} 2026-01-02 frontend: tweak"],
         )
 
+    # (f3) a hash written in uppercase in the log counts ----------------------
+    def test_an_uppercase_hash_in_the_log_counts(self):
+        log = self.log_path(
+            "\n".join(self.commits[label][:9].upper() for label in TRACKED) + "\n"
+        )
+        proc = self.run_check(log)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(self.missing_lines(proc), [])
+
     # (g) an unknown --to REV exits 2 -----------------------------------------
     def test_unknown_rev_exits_two(self):
         listed = run_drift(
@@ -369,6 +441,81 @@ class DriftTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
         self.assertTrue(proc.stderr.strip())
 
+    # (g2) a range whose FROM is not an ancestor of TO is refused -------------
+    def test_a_reversed_range_exits_two(self):
+        listed = run_drift(
+            "list",
+            "--ref-repo",
+            str(self.repo),
+            "--from",
+            "HEAD",
+            "--to",
+            self.base,
+        )
+        self.assertEqual(listed.returncode, 2, listed.stdout + listed.stderr)
+        self.assertIn("is not an ancestor of", listed.stderr)
+
+        log = self.log_path("nothing here\n")
+        checked = run_drift(
+            "check",
+            "--ref-repo",
+            str(self.repo),
+            "--from",
+            "HEAD",
+            "--to",
+            self.base,
+            "--log",
+            str(log),
+        )
+        self.assertEqual(checked.returncode, 2, checked.stdout + checked.stderr)
+        self.assertIn("is not an ancestor of", checked.stderr)
+
+    # (g3) how many tracked commits the range holds goes to stderr ------------
+    def test_the_tracked_count_goes_to_stderr(self):
+        log = self.log_path(
+            "\n".join(self.commits[label][:9] for label in TRACKED) + "\n"
+        )
+        checked = self.run_check(log)
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        expected = f"drift: {len(TRACKED)} tracked commits in {self.base}..HEAD"
+        self.assertIn(expected, checked.stderr)
+
+        listed = self.run_list()
+        self.assertEqual(listed.returncode, 0, listed.stdout + listed.stderr)
+        self.assertIn(expected, listed.stderr)
+
+    # (g4) a REV that reads as a git option is refused ------------------------
+    def test_a_rev_starting_with_a_dash_is_refused(self):
+        listed = run_drift(
+            "list",
+            "--ref-repo",
+            str(self.repo),
+            "--from=--output=PWNED",
+            "--to",
+            "HEAD",
+        )
+        self.assertEqual(listed.returncode, 2, listed.stdout + listed.stderr)
+        self.assertIn("must not start with '-'", listed.stderr)
+
+        log = self.log_path("nothing here\n")
+        checked = run_drift(
+            "check",
+            "--ref-repo",
+            str(self.repo),
+            "--from=--output=PWNED",
+            "--to",
+            "HEAD",
+            "--log",
+            str(log),
+        )
+        self.assertEqual(checked.returncode, 2, checked.stdout + checked.stderr)
+        self.assertIn("must not start with '-'", checked.stderr)
+
+        self.assertEqual(
+            run_git(self.repo, "status", "--porcelain", "--ignored").strip(), ""
+        )
+        self.assertEqual(list(self.repo.glob("PWNED*")), [])
+
     # (h) the tool never writes into the reference repo -----------------------
     def test_the_tool_never_writes_into_the_ref_repo(self):
         head_before = run_git(self.repo, "rev-parse", "HEAD").strip()
@@ -403,6 +550,51 @@ class DriftTest(unittest.TestCase):
         listed = [row[0] for row in table_rows(proc.stdout)[2:]]
         self.assertIn(side[:9], listed)
         self.assertNotIn(merge[:9], listed)
+
+    # (i2) a merge that resolves a conflict in a tracked path is listed -------
+    def test_a_merge_with_its_own_change_to_a_tracked_path_is_listed(self):
+        run_git(self.repo, "checkout", "-q", "-b", "side")
+        self.commit(
+            "side_r",
+            "2026-01-11T09:00:00+00:00",
+            "api: side r",
+            {"serve/api/r.py": "side\n"},
+        )
+        run_git(self.repo, "checkout", "-q", "main")
+        self.commit(
+            "main_r",
+            "2026-01-12T09:00:00+00:00",
+            "api: main r",
+            {"serve/api/r.py": "main\n"},
+        )
+        conflicted = run_git_status(
+            self.repo, "merge", "--no-ff", "-m", "merge side", "side"
+        )
+        self.assertNotEqual(
+            conflicted.returncode, 0, conflicted.stdout + conflicted.stderr
+        )
+        self.write("serve/api/r.py", "resolved\n")
+        self.commit("merge_r", "2026-01-13T09:00:00+00:00", "merge: resolve r", {})
+        merge = self.commits["merge_r"]
+
+        listed = self.run_list()
+        self.assertEqual(listed.returncode, 0, listed.stdout + listed.stderr)
+        cells = {row[0]: row for row in table_rows(listed.stdout)[2:]}
+        self.assertEqual(
+            cells.get(merge[:9]),
+            [merge[:9], "2026-01-13", "merge: resolve r", "serve/api/r.py"],
+        )
+
+        named = list(TRACKED) + ["main_r", "side_r"]
+        log = self.log_path(
+            "\n".join(self.commits[label][:9] for label in named) + "\n"
+        )
+        proc = self.run_check(log)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertEqual(
+            self.missing_lines(proc),
+            [f"missing: {merge[:9]} 2026-01-13 merge: resolve r"],
+        )
 
 
 if __name__ == "__main__":
