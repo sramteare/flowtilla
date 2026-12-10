@@ -700,7 +700,8 @@ const ANSWERS: &[Answer] = &[
         label: "04-engine-error",
         route: "/v1/chat/completions",
         stream: false,
-        status: 503,
+        // basalt @ 0db0a4faa serve/handler.py 852-856: 500 `server_error`.
+        status: 500,
         content_type: "application/json",
         retry_after: None,
         body: "{\"error\": {\"type\": \"server_error\", \"message\": \"the engine failed the request\"}}",
@@ -718,7 +719,8 @@ const ANSWERS: &[Answer] = &[
         label: "04-engine-error",
         route: "/v1/completions",
         stream: false,
-        status: 503,
+        // basalt @ 0db0a4faa serve/handler.py 852-856: 500 `server_error`.
+        status: 500,
         content_type: "application/json",
         retry_after: None,
         body: "{\"error\": {\"type\": \"server_error\", \"message\": \"the engine failed the request\"}}",

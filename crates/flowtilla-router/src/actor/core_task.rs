@@ -19,7 +19,7 @@
 //! ones - each with a bounded wait, then the end (rule F11).
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -142,6 +142,9 @@ pub(crate) struct Actor {
     pub cmd_open: bool,
     /// `Stop` was handled: drain, then end.
     pub draining: bool,
+    /// F11's `stopping`: shared with every [`crate::actor::handles::RouterHandle`],
+    /// stored true with the `Stop` for the HTTP layer to read without a lock.
+    pub stopping: Arc<AtomicBool>,
     /// The stop drain's bound, armed once at `Stop`.
     pub drain_at: Option<Instant>,
     /// The `Core` hand-off for `stop()`: published with the actor's last act.
@@ -360,6 +363,8 @@ impl Actor {
             // F11: the core records the stop; the actor drains its effect
             // tasks bounded and ends (docs/design.md §3.3).
             self.draining = true;
+            // F11's `stopping = True`, published for the HTTP layer (the restart hint, serve/handler.py 449-451)
+            self.stopping.store(true, Ordering::Release);
             self.drain_at = Some(now + OP_DRAIN_WAIT);
             // F11's first word is `stopping = True`: from here the actor takes
             // no new work. What the queue already holds is taken first - a

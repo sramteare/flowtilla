@@ -16,6 +16,7 @@
 //! them.
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -937,7 +938,12 @@ fn head_stopped(producer: &Producer, stop: HeadStop, head: Duration) {
 /// finished"). The fixtures' ok streams all end with `[DONE]`; only a
 /// llama.cpp mid-stream error ends without it, and that path already errored,
 /// so a stream that carried a `finish_reason` and then hit EOF or a broken
-/// connection is ended as done anyway.
+/// connection is ended as done anyway. The choice stays this client's until
+/// the caller maps it: [`forward_with_death`] runs the terminal error through
+/// a `death` function, so the caller that holds the supervisor's exit
+/// (`openai_child::backend`) may turn a `transport` or `stream` failure into
+/// `Died` once the process is seen to be gone — this file itself never
+/// claims a death.
 pub async fn forward(
     addr: SocketAddr,
     model: &str,
@@ -946,28 +952,66 @@ pub async fn forward(
     stall: Duration,
     head: Duration,
 ) {
+    forward_with_death(addr, model, req, producer, stall, head, |e| async move { e }).await;
+}
+
+/// Report the stream's one terminal error through the caller's death map:
+/// the map guards its `FnOnce` through the `Option`, so the first report —
+/// and only it, every report point early-returns — is the one it runs on.
+async fn report_terminal<F, Fut>(death: &mut Option<F>, producer: &mut Producer, e: EngineError)
+where
+    F: FnOnce(EngineError) -> Fut,
+    Fut: Future<Output = EngineError>,
+{
+    let mapped = match death.take() {
+        Some(d) => d(e).await,
+        None => e,
+    };
+    producer.error(mapped);
+}
+
+/// [`forward`], with the caller's death map: the one terminal error the
+/// stream reports — the failures before the head (connect, handshake, send,
+/// building the request), the non-200 answer and everything the body loop
+/// ends with — first runs through `death` (the head deadline's own
+/// `TimedOut` from [`head_stopped`] is reported as it is), so the caller that
+/// holds the supervisor's exit ([`super::backend`] `error_or_death`) can
+/// turn a `transport` or `stream` `Failed`, or a `TimedOut`, into the `Died`
+/// the process actually left behind. `forward` is this with the identity
+/// map, so its behaviour is byte for byte unchanged.
+pub async fn forward_with_death<F, Fut>(
+    addr: SocketAddr,
+    model: &str,
+    req: &GenRequest,
+    producer: Producer,
+    stall: Duration,
+    head: Duration,
+    death: F,
+) where
+    F: FnOnce(EngineError) -> Fut,
+    Fut: Future<Output = EngineError>,
+{
     let mut end = EndOnDrop(producer);
+    let mut death = Some(death);
     let (path, body) = match child_chat_body(model, req) {
         Ok(v) => v,
-        Err(e) => return end.0.error(e),
+        Err(e) => return report_terminal(&mut death, end.writer(), e).await,
     };
     let head_deadline = tokio::time::Instant::now() + head;
     let stream = match under_head(TcpStream::connect(addr), end.writer(), head_deadline).await {
         Err(stop) => return head_stopped(&end.0, stop, head),
         Ok(Ok(s)) => s,
         Ok(Err(e)) => {
-            return end
-                .0
-                .error(transport(format!("could not reach the engine at {addr}: {e}")));
+            let e = transport(format!("could not reach the engine at {addr}: {e}"));
+            return report_terminal(&mut death, end.writer(), e).await;
         }
     };
     let (mut sender, conn) = match under_head(handshake(TokioIo::new(stream)), end.writer(), head_deadline).await {
         Err(stop) => return head_stopped(&end.0, stop, head),
         Ok(Ok(v)) => v,
         Ok(Err(e)) => {
-            return end
-                .0
-                .error(transport(format!("the engine broke the HTTP handshake: {e}")))
+            let e = transport(format!("the engine broke the HTTP handshake: {e}"));
+            return report_terminal(&mut death, end.writer(), e).await;
         }
     };
     let _driver = AbortOnDrop(tokio::spawn(async move {
@@ -982,12 +1026,18 @@ pub async fn forward(
         .body(Full::new(Bytes::from(body)))
     {
         Ok(r) => r,
-        Err(e) => return end.0.error(stream_error(format!("cannot build the request: {e}"))),
+        Err(e) => {
+            let e = stream_error(format!("cannot build the request: {e}"));
+            return report_terminal(&mut death, end.writer(), e).await;
+        }
     };
     let resp = match under_head(sender.send_request(request), end.writer(), head_deadline).await {
         Err(stop) => return head_stopped(&end.0, stop, head),
         Ok(Ok(r)) => r,
-        Ok(Err(e)) => return end.0.error(transport(format!("the engine broke the connection: {e}"))),
+        Ok(Err(e)) => {
+            let e = transport(format!("the engine broke the connection: {e}"));
+            return report_terminal(&mut death, end.writer(), e).await;
+        }
     };
     let status = resp.status().as_u16();
     let resp_body = resp.into_body();
@@ -1016,7 +1066,7 @@ pub async fn forward(
                 }
             }
         };
-        return end.0.error(http_error(status, &bytes));
+        return report_terminal(&mut death, end.writer(), http_error(status, &bytes)).await;
     }
     stream_body(
         resp_body,
@@ -1026,6 +1076,7 @@ pub async fn forward(
             first: head,
             between: stall,
         },
+        &mut death,
     )
     .await;
 }
@@ -1052,9 +1103,26 @@ struct StreamBound {
     between: Duration,
 }
 
+/// The `TimedOut` a body wait names when it runs out: which bound it was —
+/// the first-token deadline (`first_token`), the gap between two frames, or
+/// the ping-only cap (`stream`, from the last dispatched event) — as `op`,
+/// and that bound's own seconds as `after_s`.
+fn expired_bound(dispatched: bool, capped: bool, bound: &StreamBound) -> (&'static str, u64) {
+    if !dispatched {
+        ("first_token", bound.first.as_secs())
+    } else if capped {
+        ("stream", bound.first.as_secs())
+    } else {
+        ("stream", bound.between.as_secs())
+    }
+}
+
 /// Decode one 200 `text/event-stream` body into `producer`: the deltas in
 /// order, then `Done` on `data: [DONE]` (or at a clean EOF after a
-/// `finish_reason`), then the error that ended it.
+/// `finish_reason`), then the error that ended it — through the caller's
+/// death map of [`forward_with_death`] (`death`), so an early end or a stall
+/// that the supervisor confirms with the process's exit reaches the consumer
+/// as `Died`.
 ///
 /// Two bounds run under the body, and which one ends it says what the engine did.
 ///
@@ -1082,7 +1150,15 @@ struct StreamBound {
 /// frame would never elapse on a stream that answers faster than the poll
 /// period), and a cancel - like a delta the consumer's full channel refused -
 /// ends the request with [`FinishReason::Cancel`].
-async fn stream_body(mut resp_body: hyper::body::Incoming, producer: &mut Producer, bound: StreamBound) {
+async fn stream_body<F, Fut>(
+    mut resp_body: hyper::body::Incoming,
+    producer: &mut Producer,
+    bound: StreamBound,
+    death: &mut Option<F>,
+) where
+    F: FnOnce(EngineError) -> Fut,
+    Fut: Future<Output = EngineError>,
+{
     let mut decoder = SseDecoder::new();
     // The id and name last passed on for each tool-call index: this stream's
     // state for [`keep_firsts_only`].
@@ -1114,14 +1190,9 @@ async fn stream_body(mut resp_body: hyper::body::Incoming, producer: &mut Produc
                         // Which bound ran out says what the engine did: nothing at
                         // all, nothing since its last event, or a run of pings with
                         // no event in it for the whole first-token budget.
-                        let (op, after_s) = if !dispatched {
-                            ("first_token", bound.first.as_secs())
-                        } else if capped {
-                            ("stream", bound.first.as_secs())
-                        } else {
-                            ("stream", bound.between.as_secs())
-                        };
-                        return producer.error(EngineError::TimedOut { op, after_s });
+                        let (op, after_s) = expired_bound(dispatched, capped, &bound);
+                        report_terminal(death, producer, EngineError::TimedOut { op, after_s }).await;
+                        return;
                     }
                     Ok(None) => break,
                     Ok(Some(Err(_))) => {
@@ -1147,7 +1218,7 @@ async fn stream_body(mut resp_body: hyper::body::Incoming, producer: &mut Produc
         };
         let events = match decoder.push(&data) {
             Ok(e) => e,
-            Err(e) => return producer.error(e),
+            Err(e) => return report_terminal(death, producer, e).await,
         };
         // A frame is liveness for the gap once an event has come: the connection
         // answered, so the gap between two frames restarts on it whether or not it
@@ -1169,7 +1240,7 @@ async fn stream_body(mut resp_body: hyper::body::Incoming, producer: &mut Produc
                     ping_only = Some(now + bound.first);
                     dispatched = true;
                     match parse_chunk(&data) {
-                        Err(e) => return producer.error(e),
+                        Err(e) => return report_terminal(death, producer, e).await,
                         Ok(mut chunk) => {
                             // The `ToolCallDelta` contract: `id` and `name` ride each
                             // call's first fragment only, whatever the upstream sent.
@@ -1207,8 +1278,13 @@ async fn stream_body(mut resp_body: hyper::body::Incoming, producer: &mut Produc
             }
         }
     }
-    match finish {
-        Some(f) => producer.done(f, usage.unwrap_or_default(), timings.unwrap_or_default()),
-        None => producer.error(stream_error("the stream ended before it finished".to_string())),
+    if let Some(f) = finish {
+        return producer.done(f, usage.unwrap_or_default(), timings.unwrap_or_default());
     }
+    report_terminal(
+        death,
+        producer,
+        stream_error("the stream ended before it finished".to_string()),
+    )
+    .await;
 }

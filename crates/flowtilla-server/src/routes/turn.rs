@@ -100,6 +100,16 @@ pub(super) trait Format: Send + Sync + 'static {
         StartError::Refuse(engine_error(error))
     }
 
+    /// The status and the retry ask of a refusal answered **before any header
+    /// went out** - the head [`body::refusal_answer`] writes. The default is
+    /// the shared table's: the error's own status, and the `Retry-After` the
+    /// refusal carries. A route whose answers come from its own table
+    /// (`routes::error_map`) overrides it, so the status on the wire is that
+    /// table's figure and a change to the shared one cannot move it.
+    fn refusal_head(&self, error: &Error) -> (StatusCode, bool) {
+        (error.status, true)
+    }
+
     /// The route this format answers, named the way `routes::body`'s
     /// `confused_sentence` names it - the name a refusal that lands on the wrong
     /// command's shape gives the client.
@@ -176,7 +186,7 @@ pub(super) trait AnswerWriter: Send {
 /// The engine's word on how a reply ended, and what it cost: the `Done`'s three
 /// figures as an answer carries them, the timings `None` where the engine
 /// measured nothing.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct End {
     /// Why the reply ended.
     pub(super) finish_reason: FinishReason,
@@ -184,6 +194,12 @@ pub(super) struct End {
     pub(super) usage: Usage,
     /// How long it took, or `None` where the engine reported none.
     pub(super) timings: Option<Timings>,
+    /// The stop string the engine hit and ended the reply on (IR-1), `None`
+    /// when something else ended it: Python's `done["stop_sequence"] =
+    /// stops.hit` (`serve/service.py` 2383), which the Anthropic route
+    /// answers as its `stop_sequence` end reason (`serve/api/anthropic.py`
+    /// 96-98).
+    pub(super) stop_sequence: Option<String>,
 }
 
 /// The engine's timings as an answer carries them: the zero default stands for
@@ -333,7 +349,7 @@ pub(super) enum RefusalCause {
     /// (`serve/handler.py` 1144-1146).
     ModelBusy,
     /// `RamShort(GpuBusy)` (78): `_starting` - 503, the two-key body, and
-    /// the `Retry-After` (432-433, caught at 845-846).
+    /// the `Retry-After` (432-433, caught at 872-873).
     RamShort,
     /// `GpuBusy` (74), including the `_nowhere` 503 and the wake-blocked:
     /// the Responses route's prepare arm answers it with the Responses body,
@@ -699,10 +715,11 @@ pub(super) async fn generate(shared: &Shared, ask: Ask, format: &dyn Format) -> 
             // place the header goes onto a response. `routes::body`'s
             // `outcome_response` writes `OpenAI`'s for every route.
             let refused = Error::from_data(outcome_error_data(error), Cause::Refused(refusal_cause(error)));
+            let (status, retry) = format.refusal_head(&refused);
             return Err(refusal_answer(
-                refused.status,
+                status,
                 &refused.render(format),
-                retry_after_secs(error),
+                retry_after_secs(error).filter(|_| retry),
             ));
         }
         Reply::Turn { .. }
@@ -1315,12 +1332,14 @@ async fn read_answer(writer: &mut dyn AnswerWriter, events: &mut Events<'_>) -> 
                 finish_reason,
                 usage,
                 timings,
+                stop_sequence,
                 ..
             }) => {
                 return Read::Done(End {
                     finish_reason,
                     usage,
                     timings: reported(&timings),
+                    stop_sequence,
                 })
             }
             Some(GenEvent::Error(err)) => return Read::Failed(err),
@@ -1403,11 +1422,14 @@ pub(super) async fn sse_response(shared: Shared, ask: Ask, format: Arc<dyn Forma
         Ok(Ok(First::Commit)) => sse_open(FrameStream { rx, read }),
         // Refused while it still had no headers on the wire: the real status
         // code, with its `Retry-After` where the refusal asks for a retry.
-        Ok(Ok(First::Answer(refusal))) => refusal_answer(
-            refusal.error.status,
-            &refusal.error.render(&*format),
-            refusal.retry_after,
-        ),
+        Ok(Ok(First::Answer(refusal))) => {
+            let (status, retry) = format.refusal_head(&refusal.error);
+            refusal_answer(
+                status,
+                &refusal.error.render(&*format),
+                refusal.retry_after.filter(|_| retry),
+            )
+        }
         // The driver died before it had a word (a panic inside the task):
         // there is nothing to stream and no status code left to lie with.
         Ok(Err(_)) | Err(_) => {
@@ -1608,6 +1630,7 @@ async fn pump(writer: &mut dyn AnswerWriter, events: &mut Events<'_>, frames: &F
                 finish_reason,
                 usage,
                 timings,
+                stop_sequence,
                 ..
             }) => {
                 write_every(
@@ -1616,6 +1639,7 @@ async fn pump(writer: &mut dyn AnswerWriter, events: &mut Events<'_>, frames: &F
                         finish_reason,
                         usage,
                         timings: reported(&timings),
+                        stop_sequence,
                     }),
                 )
                 .await;
@@ -2580,7 +2604,8 @@ mod writer_tests {
     /// [`Format::error_body`] and the status `flowtilla-api`'s mapping gives the
     /// error: the engine's own error kept as data and rendered by the format,
     /// and not `OpenAI`'s body. A live engine's own 4xx keeps its status and its
-    /// `type`; every other `Failed` is a 503 `server_error`.
+    /// `type`; every other `Failed` is a 500 `server_error` (basalt @ 0db0a4faa
+    /// serve/handler.py 852-856).
     #[tokio::test]
     async fn a_collected_engine_error_answers_in_this_formats_error_body() {
         for (reply, status, kind) in [
@@ -2593,7 +2618,8 @@ mod writer_tests {
                 StatusCode::BAD_REQUEST,
                 "invalid_request_error",
             ),
-            (Reply::Error, StatusCode::SERVICE_UNAVAILABLE, "server_error"),
+            // basalt @ 0db0a4faa serve/handler.py 852-856: 500 `server_error`.
+            (Reply::Error, StatusCode::INTERNAL_SERVER_ERROR, "server_error"),
         ] {
             let backend = Scripted::new(reply);
             let (shared, model) = rig(backend, |_| {}).await;

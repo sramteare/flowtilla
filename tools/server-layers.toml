@@ -93,10 +93,22 @@ routes = ["security", "model_text", "facts"]
 # `/apply-template` routes it holds read (a helper reaching the leaf). No handler
 # reaches another handler.
 "routes::cards" = ["routes::body", "routes::gates"]
+
+# The one table of (route, phase, cause) -> answer: pure data over the
+# turn machinery's `Cause`, rendered by `routes::messages` and `routes::responses`.
+"routes::error_map" = ["routes::turn"]
 "routes::chat" = ["routes::body", "routes::gates", "routes::turn"]
+"routes::messages" = [
+  "routes::body",
+  "routes::error_map",
+  "routes::gates",
+  "routes::pyjson",
+  "routes::turn",
+]
 "routes::control" = ["routes::body", "routes::gates"]
 "routes::responses" = [
   "routes::body",
+  "routes::error_map",
   "routes::gates",
   "routes::pyjson",
   "routes::turn",
