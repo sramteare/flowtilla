@@ -2109,8 +2109,22 @@ mod tests {
     /// process dies by the signal) in the Python before 858-866 and here
     /// before `signal_pair`; neither runs any stop.
     /// One table row: (phase, TERM armed, rc, HTTP server ended, event) ->
-    /// (phase, rc, TERM armed, act), and the Python lines it follows.
-    type Row = (Phase, bool, u8, bool, StopEvent, Phase, u8, bool, Act, &'static str);
+    /// (phase, rc, TERM armed, HTTP server ended, act), and the Python lines
+    /// it follows. Every expected value is a literal written by hand from
+    /// `serve/server.py` and the declared deviations, never computed.
+    type Row = (
+        Phase,
+        bool,
+        u8,
+        bool,
+        StopEvent,
+        Phase,
+        u8,
+        bool,
+        bool,
+        Act,
+        &'static str,
+    );
 
     #[test]
     fn the_stop_table_matches_the_python() {
@@ -2127,41 +2141,43 @@ mod tests {
         let kill_drain = Act::FORCE | Act::OPEN_DRAIN;
         #[rustfmt::skip]
         let cells: [Row; 33] = [
-            (Stopping, OFF, 0, OPEN, Int, Draining, 0, OFF, kill_drain, "865, 888-894: an INT after a first TERM still raises: force"),
-            (Draining, OFF, 0, OPEN, Int, Done, 0, OFF, Act::FORCE, "865, 888-894: an INT after a first TERM forces in the drain too"),
-            (Stopping, ARMED, 0, GONE, StopClosed, Done, 1, ARMED, Act::OPEN_DRAIN, "deviation: rc 1, and nothing left to drain"),
-            (BootWait, ARMED, 0, GONE, BootWaitOver, Stopping, 1, ARMED, Act::START_STOP, "878-879: rc = 1 even with the HTTP server gone"),
-            (Running, ARMED, 0, OPEN, Int, Stopping, 0, ARMED, line_stop, "865, 880-885: the first Ctrl+C: the stopping line, router.stop()"),
-            (Running, ARMED, 0, OPEN, Term, Stopping, 0, OFF, line_stop, "858-860: the first TERM sets SIG_IGN, takes Ctrl+C's path"),
-            (Running, ARMED, 0, OPEN, ServedEnded, Stopping, 0, ARMED, Act::START_STOP, "deviation: the HTTP server ending on its own starts the stop"),
-            (Running, ARMED, 0, OPEN, BootFailed, BootWait, 0, ARMED, Act::BOOT_WAIT, "876-877: a failed eager load waits 2 s, rc not set yet"),
-            (BootWait, ARMED, 0, OPEN, Int, Stopping, 0, ARMED, line_stop, "877-878: Ctrl+C cuts sleep(2) before rc = 1: a normal stop"),
-            (BootWait, ARMED, 0, OPEN, Term, Stopping, 0, OFF, line_stop, "858-860, 877-878: a TERM cuts the wait the same way"),
-            (BootWait, ARMED, 0, OPEN, BootWaitOver, Stopping, 1, ARMED, Act::START_STOP, "878-879, 882: rc = 1, no stopping line"),
-            (BootWait, ARMED, 0, OPEN, ServedEnded, BootWait, 0, ARMED, Act::default(), "the HTTP server ending in the wait is only recorded"),
-            (Stopping, ARMED, 0, OPEN, Int, Draining, 0, ARMED, kill_drain, "888-894: kill the engines, abandon router.stop(), drain"),
-            (Stopping, ARMED, 1, OPEN, Int, Draining, 1, ARMED, kill_drain, "888-894 after a failed load: the force keeps rc 1"),
-            (Stopping, ARMED, 0, OPEN, Term, Draining, 0, OFF, kill_drain, "858-860, 888-894: a TERM after a first Ctrl+C forces"),
-            (Stopping, OFF, 0, OPEN, Term, Stopping, 0, OFF, Act::IGNORED, "859: a TERM after the first TERM is ignored"),
-            (Stopping, ARMED, 0, OPEN, StopOk, Draining, 0, ARMED, Act::OPEN_DRAIN, "884-890: router.stop() returned, httpd.shutdown()"),
-            (Stopping, ARMED, 0, OPEN, StopErr, Draining, 0, ARMED, Act::OPEN_DRAIN, "895-896: another exception: a warning, rc unchanged"),
-            (Stopping, ARMED, 0, OPEN, StopClosed, Draining, 1, ARMED, Act::OPEN_DRAIN, "deviation (integrator): an unproven filing: rc 1"),
-            (Stopping, ARMED, 0, OPEN, StopPanicked, Draining, 1, ARMED, Act::OPEN_DRAIN, "deviation (integrator, #4): a panicked stop task: rc 1"),
-            (Stopping, ARMED, 0, OPEN, StopBusy, Stopping, 0, ARMED, Act::REFILE, "deviation (defence): a Busy Stop is filed again (885 blocks)"),
-            (Stopping, ARMED, 0, OPEN, ServedEnded, Stopping, 0, ARMED, Act::default(), "the HTTP server ending in router.stop() is only recorded"),
-            (Stopping, ARMED, 0, GONE, StopOk, Done, 0, ARMED, Act::OPEN_DRAIN, "884-890: the HTTP server already gone: nothing to drain"),
-            (Draining, ARMED, 0, OPEN, Int, Done, 0, ARMED, Act::FORCE, "888-894: kill the engines, abandon httpd.shutdown()"),
-            (Draining, ARMED, 0, OPEN, Term, Done, 0, OFF, Act::FORCE, "858-860, 888-894: an armed TERM in the drain forces"),
-            (Draining, OFF, 0, OPEN, Term, Draining, 0, OFF, Act::IGNORED, "859: a later TERM is ignored in the drain too"),
-            (Draining, ARMED, 0, OPEN, ServedEnded, Done, 0, ARMED, Act::default(), "884-890: the drain ended: the closers are over"),
-            (Draining, ARMED, 0, OPEN, DrainTimedOut, Done, 0, ARMED, Act::default(), "deviation: the drain's own bound (the Python's exit Timer, 905-909, starts only after main() returns)"),
-            (Running, ARMED, 0, OPEN, ServedFailed, Stopping, 1, ARMED, Act::START_STOP, "deviation: an HTTP server that ends with an error starts the stop, rc 1"),
-            (BootWait, ARMED, 0, OPEN, ServedFailed, BootWait, 1, ARMED, Act::default(), "an error end in the wait is recorded with rc 1; the wait runs on"),
-            (Stopping, ARMED, 0, OPEN, ServedFailed, Stopping, 1, ARMED, Act::default(), "an error end in router.stop() is recorded with rc 1"),
-            (Draining, ARMED, 0, OPEN, ServedFailed, Done, 1, ARMED, Act::default(), "884-890: the drain ended, with an error: rc 1"),
-            (Done, ARMED, 0, OPEN, ServedFailed, Done, 0, ARMED, Act::default(), "Done: the executor has returned rc; nothing moves any more"),
+            (Stopping, OFF, 0, OPEN, Int, Draining, 0, OFF, OPEN, kill_drain, "865, 888-894: an INT after a first TERM still raises: force"),
+            (Draining, OFF, 0, OPEN, Int, Done, 0, OFF, OPEN, Act::FORCE, "865, 888-894: an INT after a first TERM forces in the drain too"),
+            (Stopping, ARMED, 0, GONE, StopClosed, Done, 1, ARMED, GONE, Act::OPEN_DRAIN, "deviation: rc 1, and nothing left to drain"),
+            (BootWait, ARMED, 0, GONE, BootWaitOver, Stopping, 1, ARMED, GONE, Act::START_STOP, "878-879: rc = 1 even with the HTTP server gone"),
+            (Running, ARMED, 0, OPEN, Int, Stopping, 0, ARMED, OPEN, line_stop, "865, 880-885: the first Ctrl+C: the stopping line, router.stop()"),
+            (Running, ARMED, 0, OPEN, Term, Stopping, 0, OFF, OPEN, line_stop, "858-860: the first TERM sets SIG_IGN, takes Ctrl+C's path"),
+            (Running, ARMED, 0, OPEN, ServedEnded, Stopping, 0, ARMED, GONE, Act::START_STOP, "deviation: the HTTP server ending on its own starts the stop"),
+            (Running, ARMED, 0, OPEN, BootFailed, BootWait, 0, ARMED, OPEN, Act::BOOT_WAIT, "876-877: a failed eager load waits 2 s, rc not set yet"),
+            (BootWait, ARMED, 0, OPEN, Int, Stopping, 0, ARMED, OPEN, line_stop, "877-878: Ctrl+C cuts sleep(2) before rc = 1: a normal stop"),
+            (BootWait, ARMED, 0, OPEN, Term, Stopping, 0, OFF, OPEN, line_stop, "858-860, 877-878: a TERM cuts the wait the same way"),
+            (BootWait, ARMED, 0, OPEN, BootWaitOver, Stopping, 1, ARMED, OPEN, Act::START_STOP, "878-879, 882: rc = 1, no stopping line"),
+            (BootWait, ARMED, 0, OPEN, ServedEnded, BootWait, 0, ARMED, GONE, Act::default(), "the HTTP server ending in the wait is only recorded"),
+            (Stopping, ARMED, 0, OPEN, Int, Draining, 0, ARMED, OPEN, kill_drain, "888-894: kill the engines, abandon router.stop(), drain"),
+            (Stopping, ARMED, 1, OPEN, Int, Draining, 1, ARMED, OPEN, kill_drain, "888-894 after a failed load: the force keeps rc 1"),
+            (Stopping, ARMED, 0, OPEN, Term, Draining, 0, OFF, OPEN, kill_drain, "858-860, 888-894: a TERM after a first Ctrl+C forces"),
+            (Stopping, OFF, 0, OPEN, Term, Stopping, 0, OFF, OPEN, Act::IGNORED, "859: a TERM after the first TERM is ignored"),
+            (Stopping, ARMED, 0, OPEN, StopOk, Draining, 0, ARMED, OPEN, Act::OPEN_DRAIN, "884-890: router.stop() returned, httpd.shutdown()"),
+            (Stopping, ARMED, 0, OPEN, StopErr, Draining, 0, ARMED, OPEN, Act::OPEN_DRAIN, "895-896: another exception: a warning, rc unchanged"),
+            (Stopping, ARMED, 0, OPEN, StopClosed, Draining, 1, ARMED, OPEN, Act::OPEN_DRAIN, "deviation (integrator): an unproven filing: rc 1"),
+            (Stopping, ARMED, 0, OPEN, StopPanicked, Draining, 1, ARMED, OPEN, Act::OPEN_DRAIN, "deviation (integrator, #4): a panicked stop task: rc 1"),
+            (Stopping, ARMED, 0, OPEN, StopBusy, Stopping, 0, ARMED, OPEN, Act::REFILE, "deviation (defence): a Busy Stop is filed again (885 blocks)"),
+            (Stopping, ARMED, 0, OPEN, ServedEnded, Stopping, 0, ARMED, GONE, Act::default(), "the HTTP server ending in router.stop() is only recorded"),
+            (Stopping, ARMED, 0, GONE, StopOk, Done, 0, ARMED, GONE, Act::OPEN_DRAIN, "884-890: the HTTP server already gone: nothing to drain"),
+            (Draining, ARMED, 0, OPEN, Int, Done, 0, ARMED, OPEN, Act::FORCE, "888-894: kill the engines, abandon httpd.shutdown()"),
+            (Draining, ARMED, 0, OPEN, Term, Done, 0, OFF, OPEN, Act::FORCE, "858-860, 888-894: an armed TERM in the drain forces"),
+            (Draining, OFF, 0, OPEN, Term, Draining, 0, OFF, OPEN, Act::IGNORED, "859: a later TERM is ignored in the drain too"),
+            (Draining, ARMED, 0, OPEN, ServedEnded, Done, 0, ARMED, GONE, Act::default(), "884-890: the drain ended: the closers are over"),
+            (Draining, ARMED, 0, OPEN, DrainTimedOut, Done, 0, ARMED, OPEN, Act::default(), "deviation: the drain's own bound (the Python's exit Timer, 905-909, starts only after main() returns)"),
+            (Running, ARMED, 0, OPEN, ServedFailed, Stopping, 1, ARMED, GONE, Act::START_STOP, "deviation: an HTTP server that ends with an error starts the stop, rc 1"),
+            (BootWait, ARMED, 0, OPEN, ServedFailed, BootWait, 1, ARMED, GONE, Act::default(), "an error end in the wait is recorded with rc 1; the wait runs on"),
+            (Stopping, ARMED, 0, OPEN, ServedFailed, Stopping, 1, ARMED, GONE, Act::default(), "an error end in router.stop() is recorded with rc 1"),
+            (Draining, ARMED, 0, OPEN, ServedFailed, Done, 1, ARMED, GONE, Act::default(), "884-890: the drain ended, with an error: rc 1"),
+            (Done, ARMED, 0, OPEN, ServedFailed, Done, 0, ARMED, OPEN, Act::default(), "unreachable: the driver returns at Done, before any HTTP end can reach it; pinned as nothing moving"),
         ];
-        for (phase, term_armed, rc, served_ended, event, next_phase, next_rc, next_armed, want, why) in cells {
+        for (phase, term_armed, rc, served_ended, event, next_phase, next_rc, next_armed, next_served, want, why) in
+            cells
+        {
             let (next, act) = stop_step(
                 StopState {
                     phase,
@@ -2172,14 +2188,9 @@ mod tests {
                 event,
             );
             assert_eq!(
-                (next.phase, next.rc, next.term_armed, act),
-                (next_phase, next_rc, next_armed, want),
-                "{phase:?} + {event:?} (TERM armed {term_armed}, rc {rc}): `serve/server.py @ basalt 0db0a4faa` {why}"
-            );
-            assert_eq!(
-                next.served_ended,
-                served_after(served_ended, phase, event),
-                "{phase:?} + {event:?}: the HTTP server's end must be recorded exactly when it happens"
+                (next.phase, next.rc, next.term_armed, next.served_ended, act),
+                (next_phase, next_rc, next_armed, next_served, want),
+                "{phase:?} + {event:?} (TERM armed {term_armed}, rc {rc}, served ended {served_ended}): `serve/server.py @ basalt 0db0a4faa` {why}"
             );
         }
         every_other_cell_moves_nothing(&cells);
@@ -2242,23 +2253,20 @@ mod tests {
                                 continue;
                             }
                             let (next, act) = stop_step(state, event);
-                            assert_eq!(
-                                next.served_ended,
-                                served_after(served_ended, phase, event),
-                                "{phase:?} + {event:?} (served ended {served_ended}): the HTTP server's end must be recorded exactly when it happens"
-                            );
                             if let Some(want) = derived_cell(cells, state, event) {
                                 assert_eq!(
-                                    (next.phase, next.rc, next.term_armed, act),
+                                    (next.phase, next.rc, next.term_armed, next.served_ended, act),
                                     want,
                                     "{phase:?} + {event:?} (TERM armed {term_armed}, rc {rc}, served ended {served_ended}): a named cell at another rc or served flag must do what its row does"
                                 );
                                 continue;
                             }
                             let expected_ignored = event == Term && !term_armed && phase != Done;
+                            // A cell no row names moves nothing - the HTTP
+                            // server's flag included.
                             assert_eq!(
-                                (next.phase, next.rc, act),
-                                (phase, rc, if expected_ignored { Act::IGNORED } else { Act::default() }),
+                                (next.phase, next.rc, next.served_ended, act),
+                                (phase, rc, served_ended, if expected_ignored { Act::IGNORED } else { Act::default() }),
                                 "{phase:?} + {event:?} (TERM armed {term_armed}, rc {rc}, served ended {served_ended}) is in no row of the table, so it must move nothing"
                             );
                         }
@@ -2267,14 +2275,6 @@ mod tests {
             }
         }
     }
-    /// The served flag after one step, by the contract and not by the
-    /// machine's code: an HTTP end (clean or with an error) is recorded in
-    /// every phase before `Done`; nothing else changes it, and at `Done` the
-    /// executor has already returned.
-    fn served_after(served_ended: bool, phase: Phase, event: StopEvent) -> bool {
-        served_ended || (phase != Phase::Done && matches!(event, StopEvent::ServedEnded | StopEvent::ServedFailed))
-    }
-
     /// The first-select tie order (the round-5 review's F1): a signal in the
     /// same poll as a pending eager failure is a normal stop with rc 0 - the
     /// Python's loop sleeps one second and only then reads
@@ -2325,9 +2325,11 @@ mod tests {
     /// act; an rc the row raises is raised (never lowered), any other rc is
     /// carried; the stopping line only at rc 0 (882, `if not rc`); a drain
     /// with the HTTP server already gone ends at once; a TERM disarms, no
-    /// other event touches the armed flag. The row with the same served flag
-    /// is preferred, so the GONE rows decide their own cells.
-    fn derived_cell(cells: &[Row], state: StopState, event: StopEvent) -> Option<(Phase, u8, bool, Act)> {
+    /// other event touches the armed flag; the HTTP server's end is the row's
+    /// own literal - an end its row records (OPEN to GONE) is recorded here
+    /// too, a server already gone stays gone. The row with the same served
+    /// flag is preferred, so the GONE rows decide their own cells.
+    fn derived_cell(cells: &[Row], state: StopState, event: StopEvent) -> Option<(Phase, u8, bool, bool, Act)> {
         let names = |cell: &&Row| {
             cell.0 == state.phase && cell.4 == event && (event != StopEvent::Term || cell.1 == state.term_armed)
         };
@@ -2341,12 +2343,14 @@ mod tests {
             phase = Phase::Done;
         }
         let rc = if row.6 > row.2 { state.rc.max(row.6) } else { state.rc };
-        let mut act = row.8;
+        let mut act = row.9;
         if state.rc != 0 && act.has(Act::STOPPING_LINE) {
             act = Act(act.0 & !Act::STOPPING_LINE.0);
         }
         let armed = state.term_armed && event != StopEvent::Term;
-        Some((phase, rc, armed, act))
+        let records_an_end = row.8 && !row.3;
+        let served = state.served_ended || records_an_end;
+        Some((phase, rc, armed, served, act))
     }
 
     /// The PRODUCTION force pass, run for real on the one child this test
