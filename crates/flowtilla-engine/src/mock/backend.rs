@@ -1,0 +1,313 @@
+//! `MockBackend`: the scripted [`MockEngine`] as a [`Backend`] over the LE1 sink.
+//!
+//! The engine replays scripts as token ids (`basalt @ 0db0a4faa,
+//! serve/engine/mock.py` 1-82); here every token goes through the request's
+//! [`TokenSink`](crate::basalt::backend::session_task::TokenSink) exactly as the Basalt session does: the push loop
+//! (`crate::basalt::backend::session_run_steps` 192-212 - push, hand the Delta
+//! to the producer, read `wants_stop`) and the end (269-296 - `sink.finish`,
+//! the last Delta, the sink's reasoning count into the usage, the stop string
+//! on the `Done`), which mirrors `Service.run`'s token loop
+//! (`basalt @ 0db0a4faa, serve/service.py` 1718-1750, 2060-2100).
+//! The process-less shape follows `FakeBackend` (`crate::fake` 345-906).
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
+
+use std::sync::Arc;
+
+use flowtilla_models::byte_tok::ByteTokenizer;
+use tokio::sync::Notify;
+
+use crate::backend::{Backend, Exit, Generation, LaunchSpec, ParkCheck, ParkOutcome, Ready, SpawnReport, Spawned};
+use crate::basalt::backend::session_task::{SinkFacts, SinkMaker};
+use crate::capabilities::{Capabilities, MemoryModel};
+use crate::generate::{channel, FinishReason, GenRequest, GenState, GenStream, Lease, Prompt, Timings, Usage};
+use crate::mock::MockEngine;
+use crate::outcome::{EngineError, EngineResult};
+
+/// The death note of an unloaded mock: there is no process and no log, only
+/// the unload (`Backend::exited` waits for it).
+const UNLOADED: &str = "the mock engine was unloaded";
+
+/// The one thing a mock backend tracks: whether the engine stands, and under
+/// which generation the last `start` put it (the `Exit` echo, `backend.rs`
+/// 599-612); `death` wakes an `exited` waiter at the unload, as `FakeBackend`'s
+/// `Shared::death` does (`crate::fake` 752-774).
+#[derive(Debug, Default)]
+struct Shared {
+    dead: AtomicBool,
+    generation: AtomicU64,
+    death: Notify,
+}
+
+/// A [`Backend`] over a scripted [`MockEngine`]: no process, Ready at once,
+/// and every request shaped through the [`SinkMaker`] exactly as the Basalt
+/// session shapes it.
+pub struct MockBackend {
+    engine: Arc<MockEngine>,
+    sinks: SinkMaker,
+    shared: Arc<Shared>,
+}
+
+impl MockBackend {
+    /// `engine` is the scripted engine; `sinks` makes each request's sink
+    /// (production: `shaper_sinks(model)`).
+    #[must_use]
+    pub fn new(engine: Arc<MockEngine>, sinks: SinkMaker) -> Self {
+        Self {
+            engine,
+            sinks,
+            shared: Arc::new(Shared::default()),
+        }
+    }
+
+    /// The ids the mock engine generates on: `Tokens` as they are, `Text` as
+    /// the byte ids of its own tokenizer (mock.py:18 `PromptText.ids()` - the
+    /// engine tokenizes); `Messages` has no rendering here and is the
+    /// request's fault, the 400 shape of `basalt/backend/session_map.rs`
+    /// 126-130.
+    fn ids_of(request: &GenRequest) -> EngineResult<Vec<u32>> {
+        match &request.input {
+            Prompt::Tokens(ids) => Ok(ids.clone()),
+            Prompt::Text(text) => ByteTokenizer::new()
+                .encode(text, true, &[], &[])
+                .map_err(|e| request_fault(format!("the mock cannot tokenize the prompt: {e}"))),
+            Prompt::Messages(_) => Err(request_fault(
+                "the mock engine takes token ids or text prompts, not messages".to_string(),
+            )),
+        }
+    }
+}
+
+/// A prompt the mock cannot take: the Python's 400 for a request the service
+/// itself would have rendered (`serve/frontend.py` renders messages before
+/// the engine; mock.py:51-53 only takes ids).
+fn request_fault(message: String) -> EngineError {
+    EngineError::Failed {
+        status: Some(400),
+        kind: "invalid_request_error".to_string(),
+        message,
+    }
+}
+
+impl Backend for MockBackend {
+    /// No process to spawn: the pid tree is empty (`Spawned::pids`,
+    /// `backend.rs` 268-275 - there are no pids to list) and Ready answers at
+    /// once with the engine's own context (`engine.max_context`, mock.py:13).
+    fn start(
+        &self,
+        _spec: &LaunchSpec,
+        generation: Generation,
+        on_spawn: SpawnReport,
+    ) -> impl Future<Output = EngineResult<Ready>> + Send {
+        let shared = Arc::clone(&self.shared);
+        let max_context = self.engine.max_context();
+        async move {
+            shared.generation.store(generation.0, Ordering::SeqCst);
+            shared.dead.store(false, Ordering::SeqCst);
+            on_spawn(Spawned {
+                pids: Vec::new(),
+                generation,
+            });
+            Ok(Ready {
+                // The mock has no slot table; one request at a time is what
+                // the engine does without batch mode (mock.py:40-42).
+                slots: 1,
+                max_context,
+                info: BTreeMap::new(),
+                capabilities: None,
+            })
+        }
+    }
+
+    /// The engine stands down but the backend keeps the scripts: a later
+    /// `start` finds it usable again (`unload` is Ok, brief LE3; the `Exit`
+    /// wakes).
+    fn unload(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        let shared = Arc::clone(&self.shared);
+        async move {
+            shared.dead.store(true, Ordering::SeqCst);
+            shared.death.notify_waiters();
+            Ok(())
+        }
+    }
+
+    /// No GPU memory: the park/sleep family is the `Unsupported` a backend
+    /// without the capability answers (`crate::fake` 486-488, 542-544,
+    /// 618-620), and the discard it never parked is the same.
+    fn park(&self, _fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
+        std::future::ready(Err(EngineError::Unsupported("park")))
+    }
+
+    /// See [`Backend::park`].
+    fn wake(&self, _free_mib: &[(u32, u64)]) -> impl Future<Output = EngineResult<()>> + Send {
+        std::future::ready(Err(EngineError::Unsupported("wake")))
+    }
+
+    /// See [`Backend::park`].
+    fn evict(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        std::future::ready(Err(EngineError::Unsupported("evict")))
+    }
+
+    /// See [`Backend::park`].
+    fn sleep(&self, _fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
+        std::future::ready(Err(EngineError::Unsupported("sleep")))
+    }
+
+    /// See [`Backend::park`].
+    fn wake_from_sleep(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        std::future::ready(Err(EngineError::Unsupported("wake")))
+    }
+
+    /// Pending until the unload (brief LE3): the wait stands on `death`,
+    /// re-armed on a bounded `notified` like `FakeBackend::exited`
+    /// (`crate::fake` 755-774) - no busy loop; the pid is 0 (no process).
+    fn exited(&self) -> impl Future<Output = Exit> + Send {
+        let shared = Arc::clone(&self.shared);
+        async move {
+            loop {
+                let gone = shared.dead.load(Ordering::SeqCst).then(|| Exit {
+                    pid: 0,
+                    generation: Generation(shared.generation.load(Ordering::SeqCst)),
+                    note: UNLOADED.to_string(),
+                });
+                if let Some(exit) = gone {
+                    return exit;
+                }
+                let _ = tokio::time::timeout(Duration::from_millis(10), shared.death.notified()).await;
+            }
+        }
+    }
+
+    /// One request through the engine and the sink, the session's loop
+    /// (`session_run_steps.rs` 192-212) on a mock engine: the sink shapes
+    /// every token, a client cancel only cancels the engine, and a sink stop
+    /// stops the engine without touching the producer's cancel (LE1 H1: the
+    /// sink's final Delta must survive it).
+    fn generate(&self, _lease: Lease, request: GenRequest) -> impl Future<Output = EngineResult<GenStream>> + Send {
+        let ids = match Self::ids_of(&request) {
+            Ok(ids) => ids,
+            Err(err) => return std::future::ready(Err(err)),
+        };
+        let facts = SinkFacts {
+            max_context: self.engine.max_context(),
+            prompt_len: u32::try_from(ids.len()).unwrap_or(u32::MAX),
+        };
+        let mut sink = (self.sinks)(&request, &facts);
+        let (stream, producer) = channel();
+        let engine = Arc::clone(&self.engine);
+        // The ENGINE's own state, never the producer's (brief LE3): the
+        // producer's cancel bit is the client's alone.
+        let engine_state = GenState::new();
+        // mock.py takes `script[:max_new]`; 0 is "the rest of the context"
+        // (GenRequest::max_new, generate.rs 400-401), so it stands for "no
+        // cap" here and the engine runs the whole script.
+        let cap = if request.max_new == 0 {
+            usize::MAX
+        } else {
+            usize::try_from(request.max_new).unwrap_or(usize::MAX)
+        };
+        let max_new = request.max_new;
+        let mut rx = engine.generate(ids, cap, request.sampling.clone(), Arc::clone(&engine_state));
+        tokio::spawn(async move {
+            let mut tokens = 0_u32;
+            let mut sink_stop = false;
+            let mut client_cancelled = false;
+            loop {
+                // The client's stop, watched between tokens with the
+                // `stopped_notify` enable-then-check pattern (generate.rs 667-693).
+                let mut stopped = std::pin::pin!(producer.state().stopped_notify());
+                stopped.as_mut().enable();
+                if producer.state().cancelled() || producer.state().consumer_left() {
+                    client_cancelled = true;
+                    break;
+                }
+                tokio::select! {
+                    biased;
+                    () = stopped.as_mut() => {
+                        client_cancelled = true;
+                        break;
+                    }
+                    token = rx.recv() => {
+                        let Some(id) = token else { break };
+                        tokens = tokens.saturating_add(1);
+                        let delta = sink.push(id, None);
+                        // A full channel is the too-slow request: the cancel
+                        // it raises is the client's, the session ignores the
+                        // error the same way (session_run_steps.rs 202).
+                        producer.delta(&delta).ok();
+                        // The sink's stop is NOT the client's cancel: it
+                        // cancels only the engine (LE1 H1, 203-210 above).
+                        if !sink_stop && sink.wants_stop() {
+                            sink_stop = true;
+                            engine_state.cancel();
+                        }
+                    }
+                }
+            }
+            if client_cancelled {
+                engine_state.cancel();
+            }
+            // The engine's release: like the session's drain after the STOP
+            // (session_run_steps.rs 259-268 "keep stepping after the End"),
+            // ride the stream out - these tokens are consumed, and the DONE
+            // the engine would write counts them (`generated`, process.py
+            // 750: completion_tokens is the engine's own count).
+            while rx.recv().await.is_some() {
+                tokens = tokens.saturating_add(1);
+            }
+            let engine_finish = if client_cancelled || sink_stop {
+                FinishReason::Cancel
+            } else if max_new > 0 && tokens == max_new {
+                FinishReason::Length
+            } else {
+                FinishReason::Stop
+            };
+            let end = sink.finish(engine_finish);
+            producer.delta(&end.delta).ok();
+            // IR-2 / IR-1 as the session fills them (session_run_steps.rs
+            // 284-291): the sink's reasoning count and stop string. Every
+            // Usage field named (no ..Default on a production literal).
+            let usage = Usage {
+                prompt_tokens: facts.prompt_len,
+                completion_tokens: tokens,
+                cached_tokens: 0,
+                reasoning_tokens: end.reasoning_tokens,
+            };
+            producer.done_stopped(end.finish, usage, Timings::default(), end.stop_sequence);
+            // The engine has released the request, whatever ended it.
+            producer.end();
+        });
+        std::future::ready(Ok(stream))
+    }
+
+    /// The mock shapes with the shaper (tools, token prompts) and holds no
+    /// GPU memory: [`MemoryModel::MappedWeights`] - "they can be dropped and
+    /// re-read", nothing of it is held in RAM (`capabilities.rs` 20-21);
+    /// single card, no logprobs, no grammar, no vision, no prompt cache.
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::new()
+            .with_can_unload(true)
+            .with_tools(true)
+            .with_token_prompts(true)
+            .with_memory_model(MemoryModel::MappedWeights)
+    }
+
+    /// The mock never died on its own.
+    fn death_note(&self) -> Option<String> {
+        None
+    }
+
+    /// There are no weights.
+    fn weights_bytes(&self) -> Option<u64> {
+        None
+    }
+
+    /// One identity for every mock launch: any resident mock serves any
+    /// mock request.
+    fn launch_fingerprint(&self) -> String {
+        "mock".to_string()
+    }
+}
