@@ -670,7 +670,7 @@ impl Supervised {
     /// zombie, whose pid cannot be reused) is the last word on the engine, so
     /// neither the merge nor the prune runs after the reap.
     fn merge_tree(&mut self) {
-        if self.reaped.is_some() {
+        if self.leader_reaped() {
             return;
         }
         // The prune rides on a read that answered: when the tree could not be
@@ -694,6 +694,14 @@ impl Supervised {
         registry::update(self.pid, self.members.clone());
     }
 
+    /// True once the leader's number is no longer the engine's: the handle
+    /// has a status, or the shared flag says a reap under the reap/kill gate
+    /// took it or failed (ECHILD: not ours to wait for, its number free) -
+    /// review round 2. Nothing is read or sent by the number after that.
+    fn leader_reaped(&self) -> bool {
+        self.reaped.is_some() || self.gate_reaped.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// One rung's signal to the engine, through [`signal::rung`]: the leader
     /// by pidfd, the group only while the group is still the engine's, and
     /// every snapshot member whose start time still matches (review R3, R7).
@@ -702,7 +710,7 @@ impl Supervised {
         signal::rung(
             self.leader.as_ref(),
             self.pid,
-            self.reaped.is_some(),
+            self.leader_reaped(),
             &self.members,
             signal,
         )
@@ -1089,6 +1097,46 @@ mod tests {
         assert!(
             !waitid_falls_through(Errno::INVAL),
             "EINVAL: not known to have exited yet - the next poll retries the waitid"
+        );
+    }
+
+    /// Review M (round 2): once the shared "reaped" flag is set - a reap
+    /// under the gate that failed (ECHILD) sets it without a status - the
+    /// handle must treat the leader's number as no longer the engine's: no
+    /// tree read by that number. The stand-in leader forks a worker 0.5 s
+    /// after the flag is set; a refresh after that must not take it in.
+    #[test]
+    fn a_set_reaped_flag_stops_the_tree_read_by_number() {
+        use std::sync::atomic::Ordering;
+        let dir = std::env::temp_dir().join(format!("lc5f1-flag-{}", std::process::id()));
+        let req = SpawnRequest::new(
+            vec!["sh".into(), "-c".into(), "sleep 0.5; sleep 30 & wait".into()],
+            dir.clone(),
+            "flag.log",
+        );
+        let mut handle = match spawn(&req) {
+            Ok(handle) => handle,
+            Err(e) => panic!("the stand-in spawns: {e}"),
+        };
+        let pids = |handle: &Supervised| handle.members().iter().map(|member| member.pid).collect::<Vec<u32>>();
+        let before = pids(&handle);
+        handle.gate_reaped.store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(1200));
+        handle.refresh_tree();
+        let flagged = pids(&handle);
+        // Cleared before the drop, so `Drop` still ends the whole group.
+        handle.gate_reaped.store(false, Ordering::SeqCst);
+        handle.refresh_tree();
+        let control = pids(&handle);
+        drop(handle);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            control.iter().any(|pid| !before.contains(pid)),
+            "the control read finds the late worker once the flag is clear: {before:?} -> {control:?}"
+        );
+        assert!(
+            flagged.iter().all(|pid| before.contains(pid)),
+            "a tree read by number ran with the reaped flag set: {before:?} -> {flagged:?}"
         );
     }
 }
