@@ -95,6 +95,15 @@ fn tool_fragment_no_index(id: &str, name: &str, arguments: &str) -> String {
     )
 }
 
+/// A tool-call fragment carrying **neither** `id` nor `function.name` - only
+/// argument text for the call already open at its index (the `OpenAI` shape:
+/// the id rides the call's first fragment, later fragments carry text).
+fn tool_fragment_args_only(index: u32, arguments: &str) -> String {
+    format!(
+        r#"{{"choices":[{{"index":0,"delta":{{"tool_calls":[{{"index":{index},"function":{{"arguments":"{arguments}"}}}}]}}}}]}}"#
+    )
+}
+
 /// The fragments' `id`/`name` as the consumer saw them, plus the joined
 /// argument text and the piece count.
 fn tool_view(events: &[GenEvent]) -> (Vec<String>, Vec<String>, String, usize) {
@@ -115,6 +124,20 @@ fn tool_view(events: &[GenEvent]) -> (Vec<String>, Vec<String>, String, usize) {
         }
     }
     (ids, names, arguments, pieces)
+}
+
+/// Every fragment the consumer saw, per piece: its `id`, its `name` and its
+/// argument text - the exact shape `keep_firsts_only` left on each fragment.
+fn piece_view(events: &[GenEvent]) -> Vec<(Option<String>, Option<String>, String)> {
+    let mut pieces = Vec::new();
+    for event in events {
+        if let GenEvent::Delta(delta) = event {
+            for c in &delta.tool_calls {
+                pieces.push((c.id.clone(), c.name.clone(), c.arguments.clone()));
+            }
+        }
+    }
+    pieces
 }
 
 // ------------------------------------------------------------ keep_firsts_only
@@ -384,14 +407,19 @@ fn keep_firsts_only_opens_a_new_call_by_name_for_a_first_empty_id() {
     assert_eq!(
         last.get(&0),
         Some(&(None, Some("g".to_string()))),
-        "the stored id stays absent, so a later real id still opens a new call"
+        "the stored id stays absent, so a later real id is this call's late id"
     );
     let mut later = vec![call(0, "c1", "g", "[]")];
     keep_firsts_only(&mut last, &mut later);
     assert_eq!(
         later,
-        vec![call(0, "c1", "g", "[]")],
-        "a real id after the empty one is a different id and opens its call"
+        vec![id_only(0, "c1", "[]")],
+        "the real id after the empty one repeats the stored name, so it is the SAME call's late id: the id passes, the repeated name is cleared"
+    );
+    assert_eq!(
+        last.get(&0),
+        Some(&(Some("c1".to_string()), Some("g".to_string()))),
+        "the late id joins the name-opened pair"
     );
 }
 
@@ -455,6 +483,121 @@ fn keep_firsts_only_opens_no_call_by_name_for_a_first_empty_name() {
         later,
         vec![unnamed(0, "g", "[]")],
         "the first real name at the index still opens the call"
+    );
+}
+
+#[test]
+fn keep_firsts_only_passes_a_late_id_to_the_call_whose_name_opened_it() {
+    // F1, the mirror of the late-name rule: index 0 opens by name ("f", no
+    // id) and the NEXT fragment brings the call's id while repeating the
+    // name. The id differs from the stored `None`, but the stored id is
+    // absent and the name matches, so it is the SAME call's late id: the id
+    // is passed and stored, and only the repeated name is cleared - name "f"
+    // must reach the consumer once, not once per fragment.
+    let mut last = last_pairs();
+    let mut chunks = vec![
+        vec![unnamed(0, "f", "{\"")],
+        vec![call(0, "c1", "f", "}")],
+        vec![call(0, "c1", "f", "")],
+    ];
+    for c in &mut chunks {
+        keep_firsts_only(&mut last, c);
+    }
+    assert_eq!(
+        chunks,
+        vec![
+            vec![unnamed(0, "f", "{\"")],
+            vec![id_only(0, "c1", "}")],
+            vec![stripped(0, "")],
+        ],
+        "the late id is passed once and the repeated name never names the call twice"
+    );
+    assert_eq!(
+        last.get(&0),
+        Some(&(Some("c1".to_string()), Some("f".to_string()))),
+        "the stored pair now carries the late id next to the opening name"
+    );
+}
+
+#[test]
+fn keep_firsts_only_passes_a_late_id_that_brought_no_name() {
+    // F1's "or it has none" branch: the call opened by name "g" and the
+    // fragment that finally brings id "c2" carries no name at all - still
+    // the same call's late id, passed on; a NEW call would have to arrive
+    // with a different name.
+    let mut last = last_pairs();
+    let mut chunks = vec![vec![unnamed(0, "g", "{}")], vec![id_only(0, "c2", "")]];
+    for c in &mut chunks {
+        keep_firsts_only(&mut last, c);
+    }
+    assert_eq!(
+        chunks,
+        vec![vec![unnamed(0, "g", "{}")], vec![id_only(0, "c2", "")]],
+        "the name-less late id reaches the consumer"
+    );
+    assert_eq!(
+        last.get(&0),
+        Some(&(Some("c2".to_string()), Some("g".to_string()))),
+        "the late id is stored beside the opening name"
+    );
+}
+
+#[test]
+fn keep_firsts_only_still_opens_a_new_call_by_id_with_a_different_name() {
+    // The boundary of the late-id rule: stored (no id, "f"), a fragment
+    // brings id "c1" AND a different name "g" - the name mismatch rules out
+    // a late id, so it is a new call and keeps both fields.
+    let mut last = last_pairs();
+    let mut chunks = vec![vec![unnamed(0, "f", "{}")], vec![call(0, "c1", "g", "[]")]];
+    for c in &mut chunks {
+        keep_firsts_only(&mut last, c);
+    }
+    assert_eq!(
+        chunks,
+        vec![vec![unnamed(0, "f", "{}")], vec![call(0, "c1", "g", "[]")]],
+        "a different name beside the id opens the new call - it keeps both"
+    );
+}
+
+#[test]
+fn keep_firsts_only_starts_a_name_opened_call_with_no_id() {
+    // F2: (c1,"f") -> (no id,"g") -> (c1,no name) at index 0. "g" opens a
+    // NEW call, and a new call stores the id it carried - here none - so the
+    // pair stored for "g" has NO id: it does not inherit the previous
+    // call's c1. The c1 fragment then is the "g" call's late id (the stored
+    // id is absent and the fragment brings no name) and is passed on.
+    // Fragment 1 passes id c1 AND name f, fragment 2 passes only name g,
+    // fragment 3 passes only id c1.
+    let mut last = last_pairs();
+    let mut first = vec![call(0, "c1", "f", "{}")];
+    keep_firsts_only(&mut last, &mut first);
+    assert_eq!(
+        last.get(&0),
+        Some(&(Some("c1".to_string()), Some("f".to_string()))),
+        "c1/f opens the first call with both stored"
+    );
+    let mut second = vec![unnamed(0, "g", "{}")];
+    keep_firsts_only(&mut last, &mut second);
+    assert_eq!(
+        last.get(&0),
+        Some(&(None, Some("g".to_string()))),
+        "the call opened by name g stores NO id, not the previous call's c1"
+    );
+    let mut third = vec![id_only(0, "c1", "{}")];
+    keep_firsts_only(&mut last, &mut third);
+    assert_eq!(
+        (first, second, third),
+        (
+            vec![call(0, "c1", "f", "{}")],
+            vec![unnamed(0, "g", "{}")],
+            vec![id_only(0, "c1", "{}")],
+        ),
+        "c1/f passes whole, g passes its name only, c1 passes as the late id of g"
+    );
+    assert_eq!(
+        last.get(&0),
+        Some(&(Some("c1".to_string()), Some("g".to_string()))),
+        "the late id joins g's pair"
     );
 }
 
@@ -557,6 +700,55 @@ async fn forward_opens_two_calls_piled_on_the_default_index() {
             "exactly the two opening fragments carry a name"
         );
         assert_eq!(arguments, "{\"a\":1}{\"b\":2}", "both calls' arguments arrive whole");
+        match events.last().expect("a terminal event") {
+            GenEvent::Done { finish_reason, .. } => {
+                assert_eq!(*finish_reason, FinishReason::Stop, "[DONE] finishes");
+            }
+            GenEvent::Error(e) => panic!("errored: {e}"),
+            GenEvent::Delta(_) => panic!("delta last"),
+        }
+        assert!(stream.wait_ended(Duration::from_secs(1)).await, "ended");
+    };
+    bounded(run).await;
+}
+
+#[tokio::test]
+async fn forward_splits_two_calls_at_one_index_with_the_id_on_the_first_fragment_only() {
+    let run = async {
+        // F3 end to end, the OpenAI shape: one index carries two calls and
+        // the id rides each call's FIRST fragment only - the later fragment
+        // of a call carries nothing but argument text: c1/"f" gets "a" then
+        // "b", c2/"g" gets "c" then "d". The second call's id must open a
+        // second call, and "b" must join c1/f rather than look like its own
+        // fragment of anything.
+        let steps = vec![
+            Step::SseHead(200),
+            sse(&tool_fragment(0, "c1", "f", "a")),
+            sse(&tool_fragment_args_only(0, "b")),
+            sse(&tool_fragment(0, "c2", "g", "c")),
+            sse(&tool_fragment_args_only(0, "d")),
+            sse("[DONE]"),
+        ];
+        let f = start(vec![Route::post("/v1/chat/completions", vec![steps])]);
+        let (mut stream, producer) = channel();
+        let h = spawn_forward(f.port, &chat_req(), producer, Duration::from_secs(5), EAGER_HEAD);
+        let events = collect_until_terminal(&mut stream).await;
+        h.await.expect("forward returns");
+        assert_eq!(
+            piece_view(&events),
+            vec![
+                (Some("c1".to_string()), Some("f".to_string()), "a".to_string()),
+                (None, None, "b".to_string()),
+                (Some("c2".to_string()), Some("g".to_string()), "c".to_string()),
+                (None, None, "d".to_string()),
+            ],
+            "call 1 is c1/f with \"a\" then \"b\", call 2 is c2/g with \"c\" then \"d\""
+        );
+        let (ids, names, arguments, pieces) = tool_view(&events);
+        assert_eq!(pieces, 4, "every fragment reaches the consumer");
+        assert_eq!(ids, vec!["c1".to_string(), "c2".to_string()], "each id exactly once");
+        assert_eq!(names, vec!["f".to_string(), "g".to_string()], "each name exactly once");
+        assert_eq!(arguments, "abcd", "the argument text joins in order");
         match events.last().expect("a terminal event") {
             GenEvent::Done { finish_reason, .. } => {
                 assert_eq!(*finish_reason, FinishReason::Stop, "[DONE] finishes");

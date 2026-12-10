@@ -433,11 +433,13 @@ pub fn parse_chunk(data: &str) -> Result<Chunk, EngineError> {
 /// `last` holds, per tool-call index (one map per stream), the `id` and `name`
 /// last passed on for that index. A fragment opens a NEW call at its index
 /// when nothing was sent there yet, or its `id` is set and differs from the
-/// id last sent there, or its `id` is absent, its `name` is set and differs
-/// from the name last sent there; such a fragment keeps its `id` and `name`
-/// and becomes the stored pair as the fragment carries it - only a new call
-/// opened by a name with no id inherits the stored id (the same call's late
-/// name, or an id-less call). An `id` or a `name` that is the empty string
+/// id last sent there - unless the stored id is absent and its own name is
+/// absent or equal, which makes that id the current call's late id - or its
+/// `id` is absent, its `name` is set and differs from the name last sent
+/// there; such a fragment keeps its `id` and `name`
+/// and becomes the stored pair exactly as the fragment carries it: a new call
+/// stores the id it brought, or none - it never inherits the id of the call
+/// it replaced. An `id` or a `name` that is the empty string
 /// (`"id": ""`, `"function": {"name": ""}`) is read as absent, the empty name
 /// exactly like the empty id: it neither opens a call nor counts as a different
 /// id or name, and it is never stored nor passed on - so a fragment that
@@ -450,7 +452,11 @@ pub fn parse_chunk(data: &str) -> Result<Chunk, EngineError> {
 /// argument text) and loses both - except one that repeats the stored id while
 /// the stored name is still absent and the fragment brings a name: that name is
 /// the current call's own name arriving late, so it is passed and stored and
-/// only the repeated `id` is cleared. The test is per fragment, not per field:
+/// only the repeated `id` is cleared; and except its mirror - one that brings
+/// an id while the stored id is still absent and its name is absent or equal to
+/// the stored name: that id is the current call's own id arriving late, so it
+/// is passed and stored and only the repeated `name` is cleared. The test is
+/// per fragment, not per field:
 /// an upstream that omits `index` puts every call at index 0 (`as_u32`'s
 /// default), so two different calls of the same function share index 0 and
 /// name - only the id change marks the second a new call, and it keeps its
@@ -465,15 +471,21 @@ pub fn keep_firsts_only(last: &mut BTreeMap<u32, (Option<String>, Option<String>
             call.name = None;
         }
         let (last_id, last_name) = last.get(&call.index).cloned().unwrap_or_default();
+        let late_id = last.contains_key(&call.index)
+            && last_id.is_none()
+            && call.id.is_some()
+            && (call.name.is_none() || call.name == last_name);
         let new_call = !last.contains_key(&call.index)
-            || (call.id.is_some() && call.id != last_id)
+            || (call.id.is_some() && call.id != last_id && !late_id)
             || (call.id.is_none() && call.name.is_some() && call.name != last_name);
         if new_call {
-            let stored_id = if call.id.is_some() { call.id.clone() } else { last_id };
-            last.insert(call.index, (stored_id, call.name.clone()));
+            last.insert(call.index, (call.id.clone(), call.name.clone()));
         } else if last_name.is_none() && call.name.is_some() {
             last.insert(call.index, (last_id, call.name.clone()));
             call.id = None;
+        } else if late_id {
+            last.insert(call.index, (call.id.clone(), last_name));
+            call.name = None;
         } else {
             call.id = None;
             call.name = None;
