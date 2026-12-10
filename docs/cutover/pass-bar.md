@@ -148,9 +148,11 @@ the time of every chunk; the proxy is in the path of both servers alike.
 
 Per request: **TTFT** is the time from the request leaving the client to the first chunk carrying content or
 reasoning; the **decode rate** is the tokens out (from the answer's usage) over the time from that first chunk to
-the last; the **prefill rate** is the prompt tokens over TTFT. Each server runs the perf set three times per model,
-interleaved (Python, Flowtilla, Python, Flowtilla, Python, Flowtilla), so drift of the card or the host shows in
-both. Each figure is taken over all requests of the three runs together.
+the last; the **prefill rate** is the prompt tokens over TTFT. Only one router holds the cards at a time, so the runs
+bracket Flowtilla's: the Python runs the perf set three times per model before the switch, Flowtilla three times in
+the window, and the Python three times again after it is back. Drift of the card or the host over the window then
+shows as a difference between the Python's two brackets. Each figure is taken over all requests of a server's runs
+together (six runs for the Python, three for Flowtilla).
 
 | figure | Flowtilla may be at most |
 | --- | --- |
@@ -159,10 +161,10 @@ both. Each figure is taken over all requests of the three runs together.
 | TTFT, median | 10% or 30 ms higher than the Python's, whichever is larger |
 | TTFT, p95 | 15% or 60 ms higher than the Python's, whichever is larger |
 
-A run's **spread** for a figure is (largest run value - smallest run value) / median of the three run values, taken
-on the Python's three runs. If the spread of a figure is wider than its margin (for TTFT, the percentage part of
-the margin), that figure is measured again with
-five runs each; if it is still wider, the figure is reported, not gated, and the user is told. The engines' own
+A run's **spread** for a figure is (largest run value - smallest run value) / median of the run values, taken on
+the Python's six runs. If the spread of a figure is wider than its margin (for TTFT, the percentage part of
+the margin), that figure is measured again in the next window with five runs per bracket and per server; if
+it is still wider, the figure is reported, not gated, and the user is told. The engines' own
 `timings` rates, and an `llm-bench` run per model, are reported beside the gate as a cross-check that the engines
 ran alike; they do not gate.
 
