@@ -17,6 +17,10 @@ ready = int(args[args.index("--ready") + 1]) if "--ready" in args else 4096
 MULTI = int(args[args.index("--multi") + 1]) if "--multi" in args else 3
 nopp = "--nopp" in args               # no PP lines while a prompt is read: a read beside the windows reports none
 bwait = int(args[args.index("--bwait") + 1]) if "--bwait" in args else 0   # admissions beside a running slot answered BWAIT
+# --- Flowtilla test extension (not in the Python fake; LE1b r1c): opt-in --late-bdone, default unchanged ---
+late_bd = float(args[args.index("--late-bdone") + 1]) if "--late-bdone" in args else 0   # the first slot BDONE comes this late (LE1b r1c)
+late_done = False                           # the late BDONE was already put on its thread
+# --- end of the Flowtilla test extension ---
 STEP = 0.02
 s0 = "--slot0solo" in args           # slot 0 is the solo session: GEN copies the best slot's conversation over slot 0
 CH = 4096 if s0 else 32
@@ -126,7 +130,20 @@ def window():        # one batch window: every active slot one token
             if "--windows" in args:
                 counts = (counts or " 0 0") + f" {wins.get(b, 0)}"
             wins.pop(b, None)
-            print(f"BDONE {b} {produced} {fin} 1.0{counts}", flush=True)
+            # Flowtilla test extension (--late-bdone, LE1b r1c): without the option the else branch prints
+            # exactly the Python fake's BDONE line.
+            lbd = f"BDONE {b} {produced} {fin} 1.0{counts}"
+            global late_done
+            if late_bd > 0 and not late_done:
+                late_done = True
+                def send_late(l=lbd, slot=b):
+                    time.sleep(late_bd)
+                    if log:
+                        log.write(f"LATEBDONE {slot}\n"); log.flush()
+                    print(l, flush=True)
+                threading.Thread(target=send_late, daemon=True).start()
+            else:
+                print(lbd, flush=True)
             held_slot[b] = active[b][3] + active[b][4][:produced][:-1]
             del active[b]
         else:
