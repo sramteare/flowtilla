@@ -435,8 +435,11 @@ pub fn parse_chunk(data: &str) -> Result<Chunk, EngineError> {
 /// when nothing was sent there yet, or its `id` is set and differs from the
 /// id last sent there - unless the stored id is absent and its own name is
 /// absent or equal, which makes that id the current call's late id - or its
-/// `id` is absent, its `name` is set and differs from the name last sent
-/// there; such a fragment keeps its `id` and `name`
+/// `id` is absent, its `name` is set and differs from a name already sent
+/// there (a name-only fragment over a call that has no name yet is that
+/// call's late name, below - never a new call, so the stored id survives and
+/// an upstream that repeats the id after the late name repeats the call);
+/// such a fragment keeps its `id` and `name`
 /// and becomes the stored pair exactly as the fragment carries it: a new call
 /// stores the id it brought, or none - it never inherits the id of the call
 /// it replaced. An `id` or a `name` that is the empty string
@@ -455,7 +458,15 @@ pub fn parse_chunk(data: &str) -> Result<Chunk, EngineError> {
 /// only the repeated `id` is cleared; and except its mirror - one that brings
 /// an id while the stored id is still absent and its name is absent or equal to
 /// the stored name: that id is the current call's own id arriving late, so it
-/// is passed and stored and only the repeated `name` is cleared. The test is
+/// is passed and stored and only the repeated `name` is cleared. One shape
+/// stays ambiguous and is read as a repeat: a name-only fragment whose name
+/// EQUALS the one already sent at its index - the open call's name repeated
+/// (an upstream that repeats the name per piece), or, index-less, the
+/// name-only opener of a second call of the same function whose id comes a
+/// fragment later. Python's `_call` (basalt @ 0db0a4faa `serve/monitor.py`
+/// L165-182) folds it into the open slot too; reading it as a new call would
+/// send the name twice for every name-repeating upstream, so the index-less
+/// second call loses its name (the known index-less LOW). The test is
 /// per fragment, not per field:
 /// an upstream that omits `index` puts every call at index 0 (`as_u32`'s
 /// default), so two different calls of the same function share index 0 and
@@ -477,7 +488,7 @@ pub fn keep_firsts_only(last: &mut BTreeMap<u32, (Option<String>, Option<String>
             && (call.name.is_none() || call.name == last_name);
         let new_call = !last.contains_key(&call.index)
             || (call.id.is_some() && call.id != last_id && !late_id)
-            || (call.id.is_none() && call.name.is_some() && call.name != last_name);
+            || (call.id.is_none() && call.name.is_some() && last_name.is_some() && call.name != last_name);
         if new_call {
             last.insert(call.index, (call.id.clone(), call.name.clone()));
         } else if last_name.is_none() && call.name.is_some() {

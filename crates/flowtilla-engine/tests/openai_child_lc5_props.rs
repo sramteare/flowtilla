@@ -20,7 +20,9 @@
 //!   absent) - argument text after it keeps flowing with neither field;
 //! - `g`: like `a`, but the `name` arrives late: the call's first fragment
 //!   has the `id` only, the second carries the `name` (with the id repeated
-//!   or absent) - argument text after it keeps flowing with neither field;
+//!   or absent) - argument text after it keeps flowing with neither field,
+//!   except when the late name came without the id: then every later
+//!   fragment repeats the id (a `c`-style upstream whose name arrives late);
 //! - `h`: like `d`, and its first call opens like `d`, but every later call
 //!   opens at the index the earlier calls already used with the `name` only
 //!   (no id), its `id` arriving on the next fragment (late id, with the name
@@ -193,7 +195,7 @@ fn call_frags<'a>(
                 opener(Some(id), None),
                 late(if coin == 1 { None } else { Some(id) }, Some(name)),
             ];
-            v.extend(tail(None, None, 2));
+            v.extend(tail(if coin == 1 { Some(id) } else { None }, None, 2));
             v
         }
         'h' => {
@@ -333,19 +335,15 @@ struct Consumer {
 impl Consumer {
     fn feed(&mut self, d: &ToolCallDelta) {
         let open = self.open.get(&d.index).copied();
-        let new_call = match open {
-            None => true,
-            Some(k) => {
-                let cur = self.calls[k].clone();
-                match (&d.id, &d.name) {
-                    (Some(id), _) if cur.0.is_some() => cur.0.as_deref() != Some(id.as_str()),
-                    (Some(_), Some(_)) => true,
-                    (_, None) => false,
-                    (None, Some(_)) if cur.0.is_some() && cur.1.is_none() => false,
-                    (None, Some(name)) => cur.1.as_deref() != Some(name.as_str()),
-                }
-            }
-        };
+        // The contract, not `keep_firsts_only`'s rules: a call's id and its
+        // name are each sent once, so a fragment that carries a field the open
+        // call already holds - equal or not - can only be the first fragment
+        // of the next call; a field the open call still lacks is its late id
+        // or late name.
+        let new_call = open.is_none_or(|k| {
+            let (id, name, _) = &self.calls[k];
+            (d.id.is_some() && id.is_some()) || (d.name.is_some() && name.is_some())
+        });
         let k = if new_call {
             let k = self.calls.len();
             self.calls.push((None, None, String::new()));
