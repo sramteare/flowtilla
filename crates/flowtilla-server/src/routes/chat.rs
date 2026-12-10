@@ -222,6 +222,7 @@ impl Format for ChatFormat {
                 finish_reason: FinishReason::Stop,
                 usage: Usage::default(),
                 timings: None,
+                stop_sequence: None,
             },
         })
     }
@@ -349,7 +350,7 @@ impl super::turn::AnswerWriter for ChatAnswer {
             ));
         }
         frames.push(super::turn::openai_done());
-        self.end = *end;
+        self.end = end.clone();
         frames
     }
 
