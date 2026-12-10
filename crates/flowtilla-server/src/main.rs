@@ -1023,7 +1023,7 @@ fn basalt_backend(
         more_samplers: model.is_some_and(|m| m.get("--more-samplers") == Some("on")),
         gbnf_grammar: model.is_some_and(|m| m.get("--gbnf-grammar") == Some("on")),
         debug: model.is_some_and(|m| m.has("--debug")),
-        vision: launch_vision(spec.launch.vision.as_deref()),
+        vision: vision_of(model, spec.launch.vision.as_deref()),
         cache_dir: basalt_cache_dir(&|key| std::env::var(key).ok(), &spec.entry.path)
             .map_err(|err| format!("--config: model {}: {err}", spec.name))?,
     };
@@ -1097,6 +1097,20 @@ fn kit_answer_room(room: AnswerRoom) -> ShapedAnswerRoom {
 /// encodes in the engine, any other named mode is a sidecar, and no vision
 /// at all is none); the modes the config writes are `off`, `dynamic`, `cpu`
 /// or a card number (`serve/engine/vision.py:819`, the config's placements).
+/// The model's vision mode off its MERGED words, the way the Python reads it:
+/// `mode = a.vision` (`basalt @ 0db0a4faa, serve/server.py:274`), `a` being the
+/// merged settings - the config entry's `"vision"` (rendered as `--vision MODE`
+/// into the entry's words, `flowtilla-config/src/schema.rs`) first and the
+/// command line's `--vision` last, the last one winning (`ModelSettings::get`).
+/// Only without merged settings does the entry's own value stand; neither
+/// gives `off`.
+fn vision_of(model: Option<&ModelSettings>, entry: Option<&str>) -> Vision {
+    match model {
+        Some(settings) => launch_vision(settings.get("--vision")),
+        None => launch_vision(entry),
+    }
+}
+
 fn launch_vision(vision: Option<&str>) -> Vision {
     match vision {
         None | Some("off") => Vision::Off,
@@ -1107,19 +1121,22 @@ fn launch_vision(vision: Option<&str>) -> Vision {
 
 /// The platform cache dir, read through `var` the way
 /// [`flowtilla_server::startup::ledger_path`] reads the environment:
-/// `XDG_CACHE_HOME` when it is set and non-blank, else `HOME` joined with
-/// `.cache`, else `None`. The XDG base directory spec ignores a relative
-/// `XDG_CACHE_HOME`; this build takes any non-blank one (integrator decision
-/// 2026-12-10, interim until PK1: the Basalt models' conversation cache gets
-/// a home this build controls).
+/// `XDG_CACHE_HOME` when it is set, non-blank and ABSOLUTE, else `HOME` joined
+/// with `.cache`, else `None`. A relative `XDG_CACHE_HOME` is ignored, as the
+/// XDG base directory spec says ("If an implementation encounters a relative
+/// path in any of these variables it should consider the path invalid and
+/// ignore it"); interim until PK1 (integrator decisions 2026-12-10).
 fn cache_root(var: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     let value = |name: &str| {
         var(name)
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty())
     };
-    if let Some(xdg) = value("XDG_CACHE_HOME") {
-        return Some(PathBuf::from(xdg));
+    if let Some(xdg) = value("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+    {
+        return Some(xdg);
     }
     value("HOME").map(|home| PathBuf::from(home).join(".cache"))
 }
@@ -1318,9 +1335,9 @@ fn first_snapshot(reader: &Arc<dyn Hardware>, now: Instant) -> Snapshot {
 #[cfg(test)]
 mod tests {
     use super::{
-        basalt_cache_dir, book_models, drain_deadline, eager_outcome, first_card, first_event, first_of, grammar_on,
-        kill_engine_children, stop_after_first, stop_step, Act, Duration, EagerRow, First, Future, Phase, StopEvent,
-        StopState, BOOT_ERROR_RC, BOOT_ERROR_WAIT, DRAIN_GRACE,
+        basalt_cache_dir, book_models, cache_root, drain_deadline, eager_outcome, first_card, first_event, first_of,
+        grammar_on, kill_engine_children, stop_after_first, stop_step, vision_of, Act, Duration, EagerRow, First,
+        Future, Phase, StopEvent, StopState, Vision, BOOT_ERROR_RC, BOOT_ERROR_WAIT, DRAIN_GRACE,
     };
     use flowtilla_config::cli::{model_settings, parse_server_cli, ModelSettings};
     use flowtilla_config::schema::{load_config_file_with_profiles, ConfigFile, LoadedConfig};
@@ -1385,6 +1402,59 @@ mod tests {
     fn a_no_grammar_word_is_off() -> Result<(), String> {
         assert!(!grammar_of(&["--no-grammar"])?, "--no-grammar turns it off");
         Ok(())
+    }
+
+    /// `mode = a.vision` (`basalt @ 0db0a4faa, serve/server.py:274`) off the
+    /// merged words: the command line's `--vision` (last) wins over the config
+    /// entry's (first), and the entry's own value is not read once merged
+    /// settings exist.
+    #[test]
+    fn the_command_line_vision_wins_over_the_entry_vision() -> Result<(), String> {
+        let merged = settings(&["--vision", "dynamic", "--vision", "off"])?;
+        assert!(
+            matches!(vision_of(Some(&merged), Some("dynamic")), Vision::Off),
+            "the later --vision off wins"
+        );
+        let merged = settings(&["--vision", "1"])?;
+        assert!(
+            matches!(vision_of(Some(&merged), None), Vision::Sidecar),
+            "a command-line card number is a sidecar even when the entry gave none"
+        );
+        let merged = settings(&["--vision", "dynamic"])?;
+        assert!(
+            matches!(vision_of(Some(&merged), Some("off")), Vision::InEngine),
+            "the merged words, not the entry's own value"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn no_vision_word_is_off() -> Result<(), String> {
+        let merged = settings(&[])?;
+        assert!(matches!(vision_of(Some(&merged), None), Vision::Off), "default off");
+        Ok(())
+    }
+
+    /// The XDG base directory spec: a relative `XDG_CACHE_HOME` is ignored and
+    /// `HOME/.cache` stands; an absolute one is used.
+    #[test]
+    fn a_relative_xdg_cache_home_falls_back_to_home() {
+        let env = |key: &str| -> Option<String> {
+            match key {
+                "XDG_CACHE_HOME" => Some("relative/cache".to_owned()),
+                "HOME" => Some("/u".to_owned()),
+                _ => None,
+            }
+        };
+        assert_eq!(cache_root(&env), Some(std::path::PathBuf::from("/u/.cache")));
+        let env = |key: &str| -> Option<String> {
+            match key {
+                "XDG_CACHE_HOME" => Some("/var/cache/x".to_owned()),
+                "HOME" => Some("/u".to_owned()),
+                _ => None,
+            }
+        };
+        assert_eq!(cache_root(&env), Some(std::path::PathBuf::from("/var/cache/x")));
     }
 
     #[test]
