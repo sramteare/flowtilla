@@ -8,4 +8,5 @@ pub mod model_text;
 pub mod routes;
 mod security;
 pub mod startup;
+pub mod telemetry;
 pub mod testing;

@@ -32,15 +32,16 @@
 #     §3), so axum/tokio/... use inside it is a crate-level fact, not an edge.
 #
 # Intended direction (the point of this table): the HTTP HANDLERS are
-# routes::{cards,chat,control,status}; the SHARED HELPERS they sit on are the
-# `routes` root (shared handle + model-name helpers), `routes::body` (every
-# response is built through it) and `routes::gates` (the request gates), with
-# `security` (the Host/Origin name sets) a leaf below them. Handlers reach the
-# shared helpers (their ancestor `routes`, and the explicit body/gates/security
-# siblings); shared helpers never reach a handler and no handler reaches another
-# handler. The edges below are exactly the code's, and every runtime edge obeys
-# handler -> helper (see the per-entry notes and the C5 report): there is NO
-# handler -> handler or helper -> handler edge in the tree.
+# routes::{cards,chat,control,logs,monitor,pricing,status}; the SHARED HELPERS
+# they sit on are the `routes` root (shared handle + model-name helpers),
+# `routes::body` (every response is built through it) and `routes::gates` (the
+# request gates), with `security` (the Host/Origin name sets) a leaf below
+# them. Handlers reach the shared helpers (their ancestor `routes`, and the
+# explicit body/gates/security siblings); shared helpers never reach a handler
+# and no handler reaches another handler. The edges below are exactly the
+# code's, and every runtime edge obeys handler -> helper (see the per-entry
+# notes and the C5 report): there is NO handler -> handler or helper ->
+# handler edge in the tree.
 #
 # The two edges that are not a plain handler -> shared-helper, and why each
 # stands (both are TEST-support wiring, so they add no runtime dependency and
@@ -163,6 +164,31 @@ facts = []
 # `security` is the Host/Origin/api-key name sets - a leaf over this table. It
 # reaches no other server module; helpers reach it, it reaches nothing.
 security = []
+
+# Telemetry (lane F): `telemetry` is the hub on its own thread, its submodules
+# the parts. `assemble` reads the parts it renders the `/metrics` answer from,
+# `hw` reads the registry, the rest are leaves; nothing here reaches a handler.
+telemetry = []
+"telemetry::assemble" = [
+  "telemetry::hw",
+  "telemetry::monitor",
+  "telemetry::prom",
+  "telemetry::registry",
+  "telemetry::totals",
+]
+"telemetry::hw" = ["telemetry::registry"]
+"telemetry::logs" = []
+"telemetry::monitor" = []
+"telemetry::prom" = []
+"telemetry::registry" = []
+"telemetry::spans" = []
+"telemetry::totals" = []
+
+# The lane F handlers (logs, monitor, pricing): handlers as the ones above -
+# the shared `routes::body`/`routes::gates` plus their telemetry part.
+"routes::logs" = ["routes::body", "routes::gates", "telemetry::logs"]
+"routes::monitor" = ["routes::body", "routes::gates", "telemetry::monitor"]
+"routes::pricing" = ["routes::body", "routes::gates", "telemetry::totals"]
 
 # `startup` is the start-up settings (`serve/server.py:637-668`, LC5): it
 # builds the `ServerConfig` that lives in the `routes` root from the parsed
