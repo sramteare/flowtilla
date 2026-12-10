@@ -206,6 +206,13 @@ impl Served {
             .count()
     }
 
+    /// Whether the engine's stdin recording already holds the exact line `line` (`r1c4`: the
+    /// `PFREE` the release's "wait" end sends).
+    pub(super) fn stdin_has(&self, line: &str) -> bool {
+        let bytes = std::fs::read(&self.rec).unwrap_or_default();
+        String::from_utf8_lossy(&bytes).lines().any(|l| l == line)
+    }
+
     /// The `GEN` lines the engine's stdin received, in order.
     pub(super) fn gens(&self) -> Vec<String> {
         let bytes = std::fs::read(&self.rec).unwrap_or_else(|why| panic!("the recording is there: {why}"));

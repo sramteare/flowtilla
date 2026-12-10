@@ -1,6 +1,8 @@
 //! The stop watch over the shared [`GenState`](crate::generate::GenState)s: the cancel a
 //! consumer raises reaches its core as [`Input::Cancel`] and the request that dropped its
-//! `GenStream` reaches it as [`Input::ConsumerLeft`], at once - the task waits on every live
+//! `GenStream` reaches it as [`Input::Cancel`] then [`Input::ConsumerLeft`] (Python's
+//! disconnect is `cancel.set()` then `close()`, handler.py 376-385, 1128-1130), at once - the
+//! task waits on every live
 //! request's [`stopped_notify`](crate::generate::GenState::stopped_notify) instead of polling
 //! it. The wait itself is [`stop_wake`](super::session_run::stop_wake).
 //!
@@ -10,21 +12,34 @@
 //! inputs and act exactly where the Python would, so the only thing the glue owes them is
 //! delivery, and delivery is "now" here rather than "within the poll".
 
+use std::sync::Arc;
+
 use crate::basalt::session::Input;
-use crate::generate::{FinishReason, STOP_CANCEL, STOP_LEFT};
+use crate::generate::{FinishReason, GenState, STOP_CANCEL, STOP_LEFT};
 
 use super::session_run::Task;
 
 impl Task {
     /// A live core whose sink asked to stop the engine (`sink_stop`, raised in `act`) whose
-    /// `Input::Cancel` is not delivered yet: no shared bit was set, so no `stop_wake` notice
-    /// exists - the run loop asks here and delivers via [`deliver_stops`](Self::deliver_stops).
+    /// `Input::ConsumerLeft` is not delivered yet (r1c3: the sink's stop is the close, not a
+    /// cancel, so it is the `STOP_LEFT` bit that says so): no shared bit was set, so no
+    /// `stop_wake` notice exists - the run loop asks here and delivers via
+    /// [`deliver_stops`](Self::deliver_stops).
     pub(super) fn sink_stop_due(&self) -> bool {
         self.cores
             .iter()
             .flatten()
             .filter_map(|live| live.req.as_ref())
-            .any(|req| req.sink_stop && req.stop_delivered & STOP_CANCEL == 0)
+            .any(|req| req.sink_stop && req.stop_delivered & STOP_LEFT == 0)
+    }
+
+    /// Whether the live core at `id` still serves the request whose shared state is `state`.
+    pub(super) fn holds_request(&self, id: usize, state: &Arc<GenState>) -> bool {
+        self.cores
+            .get(id)
+            .and_then(Option::as_ref)
+            .and_then(|live| live.req.as_ref())
+            .is_some_and(|req| Arc::ptr_eq(req.producer.state(), state))
     }
 
     /// Hand every stop that reached a request since the last look to its core: the live
@@ -33,7 +48,7 @@ impl Task {
     /// ends a batched one: a `Done` over nothing (P1373-1374's `return False`), no core,
     /// and its place in the solo line is given back.
     pub(super) async fn deliver_stops(&mut self) {
-        let mut deliver: Vec<(usize, Input, u8)> = Vec::new();
+        let mut deliver: Vec<(usize, Input, u8, Arc<GenState>)> = Vec::new();
         for id in self.live() {
             let Some(req) = self
                 .cores
@@ -45,15 +60,19 @@ impl Task {
                 // nothing anymore, and its drain ends on the engine's own lines.
                 continue;
             };
-            // The leaving subsumes the cancel: one `close()` after a cancel raises at the
-            // current yield, and the core's `ConsumerLeft` arm is the stronger of the two -
-            // a delivered leaving needs no `Input::Cancel` after it. A request that raised
-            // no stop at all is not looked at again. The sink's own stop (`sink_stop`) lives
-            // in the task, not in the `GenState`: the outside watch `undelivered`
-            // (session_run.rs) does not see it and needs no change - the run loop calls this
-            // delivery after the `act` that raised it.
+            // The hang-up is a cancel TOO (`LE1b` r1c4, M1): Python's client watch does
+            // `cancel.set()` on the disconnect (handler.py 376-385) and a write error does
+            // `cancel.set(); chunks.close()` (handler.py 1128-1130) - the generator closes
+            // WITH the cancel flag set, so the batch release takes the `now + wait_s` path
+            // (P1253-P1257) and frees the slot `cancelled=True` (P1248). The pair goes to the
+            // core in Python's order - `Cancel` first, then `ConsumerLeft` - each only while
+            // its bit is undelivered, so a sink stop's earlier `ConsumerLeft` is followed by
+            // the `Cancel` alone. A request that raised no stop at all is not looked at again.
+            // The sink's own stop (`sink_stop`) lives in the task, not in the `GenState`: the
+            // outside watch `undelivered` (session_run.rs) does not see it and needs no change
+            // - the run loop calls this delivery after the `act` that raised it.
             let inputs: Vec<(u8, Input)> = if req.producer.state().consumer_left() {
-                vec![(STOP_CANCEL | STOP_LEFT, Input::ConsumerLeft)]
+                vec![(STOP_CANCEL, Input::Cancel), (STOP_LEFT, Input::ConsumerLeft)]
             } else if req.producer.cancelled() {
                 // A client cancel that also found the sink's stop set closes the generator
                 // too - with the cancel FLAG set, which is exactly Python's `else` branch:
@@ -81,7 +100,7 @@ impl Task {
             };
             for (bit, input) in inputs {
                 if req.stop_delivered & bit != bit {
-                    deliver.push((id, input, bit));
+                    deliver.push((id, input, bit, Arc::clone(req.producer.state())));
                 }
             }
         }
@@ -99,7 +118,7 @@ impl Task {
         }
         // Mark everything delivered before the first step: a step can end its core and hand
         // the id to a new one, and that new core must not inherit the old one's delivery.
-        for (id, _, bit) in &deliver {
+        for (id, _, bit, _) in &deliver {
             if let Some(req) = self
                 .cores
                 .get_mut(*id)
@@ -109,8 +128,17 @@ impl Task {
                 req.stop_delivered |= *bit;
             }
         }
-        for (id, input, _) in deliver {
-            self.step(id, input).await;
+        // Each input goes to the request it was queued for, never to whoever holds the id now
+        // (`LE1b` r1c4c, review M1): a hang-up queues TWO inputs for one id, and the first
+        // (`Cancel`) can end a solo core outright - `end_pass_or_drop` drops it and
+        // `pump_solo` starts the next queued request on the same id; the queued
+        // `ConsumerLeft` must not reach that new, unrelated request. A core whose request side
+        // was detached meanwhile gets it no more either - Python's `close()` on a generator that
+        // already finished is a no-op.
+        for (id, input, _, state) in deliver {
+            if self.holds_request(id, &state) {
+                self.step(id, input).await;
+            }
         }
         // A queued solo request may now own the free control lines.
         self.pump_solo().await;

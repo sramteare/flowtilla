@@ -42,7 +42,8 @@ pub(super) struct RequestSide {
     pub(super) stalled: bool,
     /// The sink asked to stop the engine (`wants_stop` in `act`): not a client cancel - the
     /// cancel bit stays down so the `finish` tail still reaches the stream. `deliver_stops`
-    /// (where this flag is read) hands the core its `Input::Cancel`; the stop lives inside
+    /// (where this flag is read) hands the core its `Input::ConsumerLeft` (the generator's
+    /// close, `LE1b` r1c3 - not a cancel); the stop lives inside
     /// the task, so the outside watch `undelivered` neither sees it nor needs to. Per pass.
     pub(super) sink_stop: bool,
     /// The request itself, cloned when it started: the words of a pass are made from it
@@ -56,23 +57,23 @@ pub(super) struct RequestSide {
 }
 
 impl RequestSide {
-    /// A pass ended with the engine's own `DONE` (`LE1b` r1b, Python S2105-2128 + S2236-2270):
-    /// the figures join the tally, then the sink decides. `Some` words run another GEN on the
-    /// same sink and stream - this is Python's `gen.close()` (S2105-2112): the pass went to its
-    /// DONE already, and `close()` drained it - so neither `finish` nor the producer's end is
-    /// owed yet. `None` is today's end: the reply ends with the ONE `Done` of the tallied
-    /// figures. An unbuildable next spec is the request's error, ending it as any other spec
-    /// error does.
-    /// The pass's `DONE`/`BDONE` figures join the tally and the sink decides the next pass.
-    /// `draining` says the END came while the core still drains (the release's "wait"): there
-    /// a cancelled reply ends as the cancelled one (`LE1b` r1c3, P1214-P1215/P1240), while the
-    /// end of a FINISHED core keeps the tallied figures whatever the producer's own flag says
-    /// (a dying engine's machinery cancels too - `la4_fb5`'s late `BDONE` past the EOF).
+    /// A pass ended with the engine's own `DONE`/`BDONE` (`LE1b` r1b, Python S2105-2128 +
+    /// S2236-2270): the figures join the tally, then the sink decides. `Some` words run another
+    /// GEN on the same sink and stream - this is Python's `gen.close()` (S2105-2112): the pass
+    /// went to its DONE already, and `close()` drained it - so neither `finish` nor the
+    /// producer's end is owed yet. `None` is today's end: the reply ends with the ONE `Done` of
+    /// the tallied figures - except a reply the client cancelled or hung up while the core
+    /// still drains (`draining`, the release's "wait", `LE1b` r1c3 P1214-P1215/P1240), which
+    /// ends as the cancelled one through `finish_between_passes` (that ends the producer too);
+    /// a FINISHED core keeps the tallied figures whatever the producer's own flag says (a dying
+    /// engine's machinery cancels too - `la4_fb5`'s late `BDONE` past the EOF). An unbuildable
+    /// next spec is the request's error, ending it as any other spec error does.
     pub(super) fn pass_done(&mut self, last: &crate::basalt::wire::Last, draining: bool) {
         let (engine_finish, usage, timings) = cost_of(last);
         self.passes.note(&usage, &timings, last.reused, last.prompt_ms);
-        // Neither branch calls `producer.end` here: `finish` ends the producer exactly when no
-        // next pass is waiting (`next` is `None`), and leaves it open when one is.
+        // The producer's end is owed here and in `finish`: `finish_between_passes` ends it for
+        // the cancelled wait-end, and otherwise `finish` ends it exactly when no next pass is
+        // waiting (`next` is `None`), leaving it open when one is.
         if let Some(words) = self.sink.next_pass(engine_finish) {
             match pass_spec_of(&self.request, &words) {
                 Err(error) => self.producer.error(error),
