@@ -88,16 +88,27 @@ routes = ["security", "model_text", "facts"]
 # The handlers. Each reaches the `routes` root implicitly (up-navigation) and the
 # shared helpers `routes::body` and `routes::gates` explicitly. `chat` also
 # reaches the shared turn machinery `routes::turn` - which, like `body` and
-# `gates`, is a helper and not a handler. `util` also reaches `model_text`, the
+# `gates`, is a helper and not a handler. Both `chat` and `util` also reach the
+# answer table `routes::error_map`, a helper, to strip `_died`'s restart hint from
+# a death's message while the router stops. `util` also reaches `model_text`, the
 # per-model tokenizer/template port the `/tokenize`, `/detokenize` and
 # `/apply-template` routes it holds read (a helper reaching the leaf). No handler
 # reaches another handler.
 "routes::cards" = ["routes::body", "routes::gates"]
 
 # The one table of (route, phase, cause) -> answer: pure data over the
-# turn machinery's `Cause`, rendered by `routes::messages` and `routes::responses`.
+# turn machinery's `Cause`, rendered by `routes::messages` and `routes::responses`
+# and read for `_died`'s restart hint by the two `OpenAI` routes (`routes::chat`,
+# `routes::util`) through `error_map::Stopping` / `strip_died_hint`. Still a
+# helper: `error_map` reaches only `turn`, never a handler, so these stay
+# handler -> helper.
 "routes::error_map" = ["routes::turn"]
-"routes::chat" = ["routes::body", "routes::gates", "routes::turn"]
+"routes::chat" = [
+  "routes::body",
+  "routes::error_map",
+  "routes::gates",
+  "routes::turn",
+]
 "routes::messages" = [
   "routes::body",
   "routes::error_map",
@@ -115,7 +126,13 @@ routes = ["security", "model_text", "facts"]
 ]
 "routes::pyjson" = []
 "routes::status" = ["routes::body", "routes::gates", "facts"]
-"routes::util" = ["routes::body", "routes::gates", "routes::turn", "model_text"]
+"routes::util" = [
+  "routes::body",
+  "routes::error_map",
+  "routes::gates",
+  "routes::turn",
+  "model_text",
+]
 
 # `gates` is a shared helper (the Python's `_authorized`, `_foreign_page`,
 # `_own_page`, `_control_body` order: key, page, same-origin, body). It reaches
