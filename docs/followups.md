@@ -2,6 +2,24 @@
 
 LOW review findings that did not block a commit. Newest first.
 
+## LE1 ShaperSink (2026-12-09, agent review + DeepSeek ds-le1a/b)
+
+- **ShapeDialect gaps (one row for all three; IR-6's `minimal_off` and LD-IR6 point here):** `ShapeDialect` has no
+  `forced_opening`, `none_effort` or `minimal_effort`. So the sink's forced call opens with the Qwen default
+  (`forced_call(.., None)`; Python passes `dialect.forced_opening`, serve/handler.py 1091), a template with its own
+  `none` level does not still open a block (service.py 1388-1389), and `minimal` is not turned off for a template
+  without that level (service.py 1391-1395). Pinned by `le1_gap_dialect_effort_levels_are_not_applied`. Correct
+  today for the Qwen family only.
+- `has_grammar` is `req.grammar.is_some()`: Python also counts the injected non-thinking grammar guard (S1729-1737),
+  which differs only for a `thinks_in_blocks` dialect (none ported), and requires a JSON object (`isinstance(dict)`).
+- `grammar_at0` is always 0: Python's pass-0 grammar offset into the assembled prompt (LE1b).
+- Unannounced `tool_args` (no `tool_start` first) open a new call index; Python raises KeyError (openai.py 137).
+- An engine error before the first token drops a forced call's held opening; Python yields it before the error.
+- The raw path reports the engine's own Stop when no stop string or stop id ended it; run_raw keeps "length"
+  (S2399) unless one did - unreachable while the engine's stop ids are the dialect's.
+- Logprobs are not carried into `Delta.logprobs` (no `wire::Logprobs` -> `TokenLogprob` conversion yet).
+- Text prompts reach the sink with `prompt_len` 0 (IR-8), pinned by `le1_gap_text_prompt_has_no_prompt_length`.
+
 ## Static checks (2026-12-07, Claude + DeepSeek reviews of tools/check.sh)
 
 - `clippy.toml` bans `std`/`tokio`/`parking_lot` Mutex workspace-wide; plan §7 scopes the ban to the router, and
