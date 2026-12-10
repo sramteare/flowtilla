@@ -23,7 +23,9 @@
 mod hooks;
 mod telemetry;
 
-pub use hooks::{direct_child_pids, ledger_path, production_hooks, read_ledger, KillTree, LedgerFile};
+pub use hooks::{
+    direct_child_pids, engine_child_pids, ledger_path, production_hooks, read_ledger, KillTree, LedgerFile,
+};
 pub use telemetry::{init_telemetry, otlp_endpoint, traces_endpoint, Telemetry};
 
 use std::collections::BTreeSet;

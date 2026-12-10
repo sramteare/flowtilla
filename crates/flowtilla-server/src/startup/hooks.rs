@@ -61,6 +61,18 @@ pub struct KillTree;
 
 impl KillHook for KillTree {
     fn kill(&self, pid: u32) {
+        let _took_effect = self.kill_counted(pid);
+    }
+}
+
+impl KillTree {
+    /// [`KillHook::kill`] with its answer: `true` only when the SIGKILL
+    /// through the pidfd reached a live process. A refusal (pid 1, a pid that
+    /// is not ours, no pidfd) or a process that was already gone (ESRCH)
+    /// answers `false`, so the stop's reap pass reports only kills that took
+    /// effect (`serve/server.py:898-899 @ basalt 0db0a4faa`).
+    #[must_use]
+    pub fn kill_counted(&self, pid: u32) -> bool {
         // Integrator decision (c) before anything else: when THIS process is
         // pid 1 (a container entrypoint) the hook refuses outright - the
         // ancestor walk cannot prove the pid is ours there, because every
@@ -71,7 +83,7 @@ impl KillHook for KillTree {
             tracing::warn!(
                 "SIGKILL refused for {pid}: this server is pid 1, so the descendant check cannot prove the pid is ours"
             );
-            return;
+            return false;
         }
         // The pidfd before the check: from here on the process the number
         // named at the open is pinned, so the `to_pidfd` kill below can only
@@ -88,24 +100,29 @@ impl KillHook for KillTree {
                 tracing::warn!(
                     "SIGKILL refused for {pid}: it may not be signalled (0, 1, or this process' own pid or group)"
                 );
-                return;
+                return false;
             }
             Err(err) => {
                 tracing::warn!("SIGKILL refused for {pid}: no pidfd for it ({err})");
-                return;
+                return false;
             }
         };
         if !kill_allowed(own_pid, pid, proc_parent) {
             tracing::warn!(
                 "SIGKILL refused for {pid}: it is not a descendant of this process (a gone or recycled pid)"
             );
-            return;
+            return false;
         }
         if let Err(err) = flowtilla_engine::process::signal::to_group(pid, Signal::KILL) {
             tracing::warn!("SIGKILL to the process group of {pid} failed ({err})");
         }
-        if let Err(err) = flowtilla_engine::process::signal::to_pidfd(&pidfd, Signal::KILL) {
-            tracing::warn!("SIGKILL to the process {pid} failed ({err})");
+        match rustix::process::pidfd_send_signal(&pidfd, Signal::KILL) {
+            Ok(()) => true,
+            Err(errno) if errno == rustix::io::Errno::SRCH => false,
+            Err(err) => {
+                tracing::warn!("SIGKILL to the process {pid} failed ({err})");
+                false
+            }
         }
     }
 }
@@ -200,6 +217,32 @@ pub fn direct_child_pids() -> Vec<u32> {
     pids.sort_unstable();
     pids.dedup();
     pids
+}
+
+/// The engines among this process's direct children: those that lead their
+/// own process group. Every engine is spawned with `process_group(0)`
+/// (`flowtilla-engine/src/process/spawn.rs`), so its pgid is its own pid; a
+/// stray helper child normally runs in the server's group and is left alone.
+/// Like [`direct_child_pids`], a seam only: it signals nothing.
+#[must_use]
+pub fn engine_child_pids() -> Vec<u32> {
+    direct_child_pids()
+        .into_iter()
+        .filter(|&pid| {
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .ok()
+                .and_then(|stat| pgrp_of_stat(&stat))
+                == Some(pid)
+        })
+        .collect()
+}
+
+/// The process group of a `/proc/<pid>/stat` line: the third field after the
+/// command name's closing `)` (state, ppid, pgrp - `proc(5)`), read after the
+/// LAST `)` so a command name with `)` in it cannot shift the fields.
+fn pgrp_of_stat(stat: &str) -> Option<u32> {
+    let after_comm = stat.rfind(')')? + 1;
+    stat.get(after_comm..)?.split_whitespace().nth(2)?.parse::<u32>().ok()
 }
 
 /// Where flowtilla keeps its OWN `ram-needs.json` ledger, read through the
@@ -549,6 +592,16 @@ mod tests {
     // answer `false`. With another own pid the answer is the
     // [`is_descendant`] answer: own's own child is allowed, a stranger
     // whose chain runs to init is not.
+    /// The group-leader filter of `engine_child_pids` reads the third field
+    /// after the LAST `)` of `/proc/<pid>/stat` (state, ppid, pgrp), so a
+    /// command name with `)` in it cannot shift the fields.
+    #[test]
+    fn the_pgrp_is_read_after_the_last_paren() {
+        assert_eq!(pgrp_of_stat("42 (sleep) S 7 42 42 0"), Some(42));
+        assert_eq!(pgrp_of_stat("43 (a) b) S 7 9 9 0"), Some(9));
+        assert_eq!(pgrp_of_stat("garbage"), None);
+    }
+
     #[test]
     fn kill_allowed_refuses_everything_when_the_server_itself_is_pid_one() {
         let map = |pairs: &[(u32, u32)]| {
