@@ -419,10 +419,10 @@ fn drain_gate(
 /// (`serve/server.py:891-894 @ basalt 0db0a4faa`) - in production
 /// [`kill_engine_children`], injectable so tests count forces without
 /// signalling anything - and it answers whether it ended anything, the
-/// Python's `lifeline.reap()` answer: when a force happened, the SAME pass
-/// runs once more after the stop and the drain (898-899, "whatever one an
-/// engine object no longer holds ends here") and logs the Python's line when
-/// it finds one. The exit points are the Python's closers in order: the
+/// Python's `lifeline.reap()` answer: the SAME pass runs once more after
+/// the stop and the drain on EVERY stop, forced or not (897-899, "whatever
+/// one an engine object no longer holds ends here"), and logs the Python's
+/// line only when it finds one. The exit points are the Python's closers in order: the
 /// router stop's end opens the drain, the drain holds for `DRAIN_GRACE` at
 /// most - the figure of the Python's exit timer (905-909) - and BOTH exits
 /// run the reap pass before returning. The `stop` is a FACTORY of the router
@@ -461,9 +461,6 @@ where
     let mut drain_done = matches!(first, First::Ended(_));
     let mut term_ignored_logged = false;
     let mut term_disarmed = first_stop_lines(first);
-    // Did a force happen? Then the exit paths run the Python's
-    // `lifeline.reap()` pass (`serve/server.py:898-899 @ basalt 0db0a4faa`).
-    let mut forced = false;
     // The stop runs first and the drain opens when it ENDS, the Python's
     // in-order closers (`serve/server.py:884-890 @ basalt 0db0a4faa`:
     // `router.stop()` returns and only then does `httpd.shutdown()` run):
@@ -505,7 +502,6 @@ where
                 // if no signal had come. More INTs only repeat the kill.
                 tracing::warn!("SIGINT during the stop: the engine children are SIGKILLed and the stop carries on");
                 force();
-                forced = true;
             }
             _ = sigterm.recv() => {
                 if term_disarmed {
@@ -525,7 +521,6 @@ where
                     term_disarmed = true;
                     tracing::warn!("SIGTERM during the stop: the engine children are SIGKILLed and the stop carries on");
                     force();
-                    forced = true;
                 }
             }
             outcome = &mut stop_task, if stop_pending => {
@@ -606,27 +601,32 @@ where
             }
         }
         if stop_done && drain_done {
-            // The Python's last closer (`serve/server.py:898-899 @ basalt
-            // 0db0a4faa`): after a force, "whatever one an engine object no
-            // longer holds ends here" - the same direct-children pass once
-            // more, its answer logging the Python's line. Without a force
-            // the stop closed the engines through the router's own ladder and
-            // nothing is signalled. Then the rc decided BEFORE the stop comes
-            // back - a force never changed it.
-            reap_after_forced(forced, &force);
+            // The Python's last closer, the one AFTER the closer loop
+            // (`serve/server.py:897-899 @ basalt 0db0a4faa`): `lifeline.reap()`
+            // runs on EVERY stop, forced or not - "whatever one an engine
+            // object no longer holds ends here" - the same direct-children
+            // pass, its answer logging the Python's line only when it found
+            // one. Without a force the stop closed the engines through the
+            // router's own ladder, so the pass finds nothing and nothing is
+            // signalled. Then the rc decided BEFORE the stop comes back - a
+            // force never changed it.
+            final_reap(&force);
             return rc;
         }
     }
 }
 
-/// The Python's last closer of the close loop (`serve/server.py:898-899
-/// @ basalt 0db0a4faa`): after a force, the direct-children pass runs once
-/// more - "no engine outlives a server that says it stopped" - and its
-/// answer logs the Python's line when it ended one. Without a force the
-/// router's own stop ladder closed the engines and nothing is signalled.
-fn reap_after_forced(forced: bool, force: &impl Fn() -> bool) {
-    if forced && force() {
-        tracing::warn!("an engine was still running and was ended (`serve/server.py:898-899 @ basalt 0db0a4faa`)");
+/// The Python's last closer, the one AFTER the closer loop
+/// (`serve/server.py:897-899 @ basalt 0db0a4faa`): `lifeline.reap()` runs
+/// after EVERY stop - forced or not - "no engine outlives a server that
+/// says it stopped" - and its answer logs the Python's line only when it
+/// ended one. Without a force the router's own stop ladder closed the
+/// engines, so the pass finds nothing and nothing is signalled. A forced
+/// stop has already made its first kill pass when the force arrived: the
+/// hook runs twice for it, once for a stop that was never forced.
+fn final_reap(force: &impl Fn() -> bool) {
+    if force() {
+        tracing::warn!("an engine was still running and was ended (`serve/server.py:897-899 @ basalt 0db0a4faa`)");
     }
 }
 
@@ -1426,7 +1426,8 @@ mod tests {
     /// found": it signals nothing (the tests' safety rule) and its count
     /// pins the whole force path, because `stop_after_first` calls it once
     /// per force AND once for the final `lifeline.reap()` pass
-    /// (`serve/server.py:898-899 @ basalt 0db0a4faa`) when a force happened.
+    /// (`serve/server.py:897-899 @ basalt 0db0a4faa`) on EVERY stop, forced
+    /// or not.
     fn counting_force() -> (Arc<AtomicUsize>, impl Fn() -> bool) {
         let count = Arc::new(AtomicUsize::new(0));
         let hook = {
@@ -1583,8 +1584,11 @@ mod tests {
 
     /// L2: the first TERM set SIGTERM to `SIG_IGN` (`serve/server.py:859
     /// @ basalt 0db0a4faa`: "a later TERM must not cut the engine's QUIT
-    /// short"), so the second TERM is IGNORED: no force, no reap, the stop
-    /// runs on and leaves with the decided rc. The full 2 s virtual budget
+    /// short"), so the second TERM is IGNORED: no force at all, the stop
+    /// runs on and leaves with the decided rc - and it still ends with the
+    /// one unconditional reap pass (`serve/server.py:897-899 @ basalt
+    /// 0db0a4faa`: `lifeline.reap()` runs after every stop, forced or not).
+    /// The full 2 s virtual budget
     /// of beats passes after the raise - the ignored TERM is delivered and
     /// the arm runs well inside it - and still nothing is forced.
     #[tokio::test(start_paused = true)]
@@ -1607,8 +1611,89 @@ mod tests {
         assert_eq!(code, 0, "the ignored TERM leaves the decided rc alone");
         assert_eq!(
             rig.force_count.load(Ordering::SeqCst),
-            0,
-            "a TERM after the first TERM is ignored (`serve/server.py:859 @ basalt 0db0a4faa`): nothing forced, nothing reaps"
+            1,
+            "a TERM after the first TERM is ignored (`serve/server.py:859 @ basalt 0db0a4faa`): nothing forced, yet the final reap pass (`serve/server.py:897-899 @ basalt 0db0a4faa`) still runs once"
+        );
+        Ok(())
+    }
+
+    /// UNFORCED: the Python's `lifeline.reap()` runs after the closer loop
+    /// UNCONDITIONALLY (`serve/server.py:897-899 @ basalt 0db0a4faa`:
+    /// `if lifeline.reap(): print("[server] an engine was still running and
+    /// was ended")`), so a stop that saw no force at all - one TERM as the
+    /// first signal, the router stop and the drain ending normally - still
+    /// calls the kill hook EXACTLY ONCE, and only AFTER the stop and the
+    /// drain have both ended: the shared event channel pins the order - the
+    /// router stop ends, the gate opens and the served ends, and only then
+    /// the reap pass. The hook signals nothing (the tests' safety rule).
+    #[tokio::test(start_paused = true)]
+    async fn an_unforced_stop_reaps_once_after_the_drain() -> Result<(), String> {
+        let (drain_tx, drain_rx) = tokio::sync::watch::channel(false);
+        let sigint = signal(SignalKind::interrupt()).map_err(|err| format!("SIGINT: {err}"))?;
+        let sigterm = signal(SignalKind::terminate()).map_err(|err| format!("SIGTERM: {err}"))?;
+        let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel::<&'static str>();
+        let count = Arc::new(AtomicUsize::new(0));
+        let (release, release_rx) = tokio::sync::watch::channel(false);
+        let stop = {
+            let events = events_tx.clone();
+            let release = release_rx.clone();
+            move || {
+                let events = events.clone();
+                let mut release = release.clone();
+                async move {
+                    while !*release.borrow_and_update() {
+                        if release.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                    let _ = events.send("stop ended");
+                    Ok(())
+                }
+            }
+        };
+        let hook_events = events_tx.clone();
+        let hook_count = Arc::clone(&count);
+        let force = move || {
+            hook_count.fetch_add(1, Ordering::SeqCst);
+            let _ = hook_events.send("reap");
+            false
+        };
+        let drain_events = events_tx;
+        let served = async move {
+            let ended = served_until_open(drain_rx).await;
+            let _ = drain_events.send("drain ended");
+            ended
+        };
+        let join = tokio::spawn(async move {
+            let mut served = std::pin::pin!(served);
+            stop_after_first(
+                stop,
+                sigint,
+                sigterm,
+                drain_tx,
+                First::Terminate,
+                served.as_mut(),
+                force,
+            )
+            .await
+        });
+        release.send_replace(true);
+        let code = join.await.map_err(|err| format!("the stop task ended: {err}"))?;
+        assert_eq!(code, 0, "the unforced stop keeps the rc decided before it");
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            1,
+            "the unforced stop runs the Python's final reap pass exactly once (`serve/server.py:897-899 @ basalt 0db0a4faa`)"
+        );
+        events_rx.close();
+        let mut events: Vec<&'static str> = Vec::new();
+        while let Ok(event) = events_rx.try_recv() {
+            events.push(event);
+        }
+        assert_eq!(
+            events,
+            ["stop ended", "drain ended", "reap"],
+            "the final reap pass did not run after the stop and the drain had both ended (`serve/server.py:897-899 @ basalt 0db0a4faa`: `lifeline.reap()` is the closer AFTER the loop)"
         );
         Ok(())
     }
