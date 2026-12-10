@@ -1,0 +1,360 @@
+//! `LE1b` run r1c3: the SINK's stop on a batched engine - review H1 of 5cac8f6. A stop string
+//! or an `EndPass` `break` never sets the request's `cancel` (`basalt @ 0db0a4faa,
+//! serve/engine/process.py` 1253-1257): `_release_slot_when_done` WAITS for the slot's `BDONE`
+//! (P1254-P1255, only a client `cancel` arriving meanwhile cuts it short to the 2.0 s "wait"),
+//! frees the slot on it, and only then does `gen.close()` return and the pass loop go on - the
+//! Done's figures are the `BDONE`'s, and the next pass takes whatever `pick_slot` gives (the
+//! old slot is free again by then, process.py 1584-1640).
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::helpers::{collect_all, Ended, Served};
+use flowtilla_engine::basalt::backend::session_task::{ByteSink, PassWords, SinkEnd, SinkFacts, SinkMaker, TokenSink};
+use flowtilla_engine::generate::{FinishReason, GenEvent, GenRequest};
+
+/// The fake words: two slots, `continuous=1` (slot streams), and the first slot's `BDONE` held
+/// 3 s - over the 2.0 s `BDONE_WAIT_S`, so a release that took the WAIT path is told from one
+/// that waits for the `BDONE` (r1c2 mixed them up).
+const LATE3: &[&str] = &["--max-running", "2", "--continuous", "--late-bdone", "3"];
+
+/// The one-slot batched engine (the fake publishes a single slot only with an explicit
+/// `--fit`, `fake_batch.py:78-81`, r1c3): the follow-up request has no other slot to take.
+const LATE3_ONE: &[&str] = &["--max-running", "1", "--fit", "1", "--continuous", "--late-bdone", "3"];
+
+/// The Shaper's `EndPass` shape: STOPS the engine (`wants_stop` from its 2nd push) and
+/// `next_pass` says `Some` once (extend with the ids it got plus `[9, 9]`, cap 3, the reply
+/// mark at the first prompt's length), then `None`. The stop arms once.
+pub(super) struct EndPassWrap {
+    body: ByteSink,
+    ids: Vec<u32>,
+    first_len: u32,
+    pushed: usize,
+    stop_armed: bool,
+    asked: u32,
+}
+
+impl EndPassWrap {
+    pub(super) fn new(facts: &SinkFacts) -> Self {
+        let ids = facts.prompt_ids.as_ref().map_or_else(Vec::new, |ids| ids.to_vec());
+        Self {
+            body: ByteSink::new(),
+            first_len: u32::try_from(ids.len()).unwrap_or(u32::MAX),
+            ids,
+            pushed: 0,
+            stop_armed: true,
+            asked: 0,
+        }
+    }
+}
+
+impl TokenSink for EndPassWrap {
+    fn push(
+        &mut self,
+        id: u32,
+        logprobs: Option<flowtilla_engine::basalt::wire::Logprobs>,
+    ) -> flowtilla_engine::generate::Delta {
+        self.pushed += 1;
+        self.ids.push(id);
+        self.body.push(id, logprobs)
+    }
+
+    fn wants_stop(&self) -> bool {
+        self.stop_armed && self.pushed >= 2
+    }
+
+    fn first_pass(&mut self) -> Option<PassWords> {
+        Some(PassWords {
+            prompt: None,
+            cap: 8,
+            ban_ids: Vec::new(),
+            reply_at: Some(self.first_len),
+            grammar_at: None,
+        })
+    }
+
+    fn next_pass(&mut self, engine: FinishReason) -> Option<PassWords> {
+        let _ = engine;
+        self.asked += 1;
+        if self.asked > 1 {
+            return None;
+        }
+        self.stop_armed = false;
+        let mut prompt = self.ids.clone();
+        prompt.extend_from_slice(&[9, 9]);
+        Some(PassWords {
+            prompt: Some(prompt),
+            cap: 3,
+            ban_ids: Vec::new(),
+            reply_at: Some(self.first_len),
+            grammar_at: None,
+        })
+    }
+
+    fn finish(&mut self, engine: FinishReason) -> SinkEnd {
+        self.body.finish(engine)
+    }
+}
+
+/// The stop-string shape: the sink's stop and NO next pass (`next_pass` stays the trait's
+/// `None`); what the pass owes is the `BDONE` the release waits for.
+struct StopWrap {
+    body: ByteSink,
+    pushed: usize,
+}
+
+impl TokenSink for StopWrap {
+    fn push(
+        &mut self,
+        id: u32,
+        logprobs: Option<flowtilla_engine::basalt::wire::Logprobs>,
+    ) -> flowtilla_engine::generate::Delta {
+        self.pushed += 1;
+        self.body.push(id, logprobs)
+    }
+
+    fn wants_stop(&self) -> bool {
+        self.pushed >= 2
+    }
+
+    fn finish(&mut self, engine: FinishReason) -> SinkEnd {
+        self.body.finish(engine)
+    }
+}
+
+/// The stream's first delta under the helpers' bound.
+async fn first_delta(stream: &mut flowtilla_engine::generate::GenStream) {
+    let first = tokio::time::timeout(Duration::from_secs(30), stream.next())
+        .await
+        .expect("the stream answers")
+        .expect("a delta comes");
+    assert!(matches!(first, GenEvent::Delta(_)), "the first token streams");
+}
+
+/// Brief test 1: the sink's stop releases WITHOUT the cancel - the release WAITS for the old
+/// slot's `BDONE` (P1254-P1255), so the pass END comes after the `LATEBDONE`, the tallied
+/// figures are the `BDONE`'s, and the next pass goes out then (`pick_slot` gives it the freed
+/// slot or the free one - the slot number is the glue's business, the ORDER is Python's).
+#[tokio::test]
+async fn a_sink_stop_waits_for_the_old_slots_bdone_then_runs_the_next_pass() {
+    let maker: SinkMaker = Arc::new(|_request: &GenRequest, facts: &SinkFacts| Box::new(EndPassWrap::new(facts)));
+    let engine = Served::tee("sink-wait-bdone", maker, LATE3);
+    let _guard = engine.start(1).await;
+    let mut stream = engine.generate_session(vec![97, 98, 99], 8, 1, "conv-r1c3").await;
+    let ended = collect_all(&mut stream).await;
+    assert!(
+        engine.log_has("LATEBDONE"),
+        "the release waits for the slot's BDONE: no cancel was ever set (P1253-P1257)"
+    );
+    assert!(
+        engine.log_after("LATEBDONE", "BGEN "),
+        "the second pass is admitted only after the held BDONE freed the slot"
+    );
+    assert_eq!(
+        ended.finish,
+        FinishReason::Length,
+        "the second pass runs to its cap of 3"
+    );
+    assert!(
+        ended.usage.completion_tokens >= 7,
+        "the old pass tallies its BDONE's figures, not the admission run's 1: {}",
+        ended.usage.completion_tokens
+    );
+    let runs = engine.runs();
+    assert_eq!(runs.len(), 2, "one run line per pass: {runs:?}");
+    assert_eq!(runs[0], "BGEN 0 8 reply=3 #1", "the first pass holds its prompt");
+    assert!(
+        runs[1].ends_with(" 3 reply=3 #2"),
+        "the next pass at cap 3 on the reply mark: {:?}",
+        runs[1]
+    );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(30), stream.next())
+            .await
+            .expect("the bound")
+            .map(drop),
+        None,
+        "ONE Done ends the reply"
+    );
+    engine.unload().await;
+}
+
+/// Brief test 2: the same release with NO next pass: the single pass's `Done` goes out after
+/// the held `BDONE` and carries its `completion_tokens` - not the 1 of the admission `DONE`.
+#[tokio::test]
+async fn a_single_pass_stop_string_waits_for_the_bdone_on_a_batched_engine() {
+    let maker: SinkMaker = Arc::new(|_request: &GenRequest, _facts: &SinkFacts| {
+        Box::new(StopWrap {
+            body: ByteSink::new(),
+            pushed: 0,
+        })
+    });
+    let engine = Served::tee("stop-wait-bdone", maker, LATE3);
+    let _guard = engine.start(1).await;
+    let mut stream = engine.generate(vec![97, 98, 99], 8, 1).await;
+    let ended = collect_all(&mut stream).await;
+    assert!(
+        engine.log_has("LATEBDONE"),
+        "the Done waited for the slot's BDONE: the release ran unbounded (P1254)"
+    );
+    assert!(
+        ended.usage.completion_tokens >= 4,
+        "the BDONE's figures, not the admission run's DONE(1): {}",
+        ended.usage.completion_tokens
+    );
+    assert_eq!(
+        ended.finish,
+        FinishReason::Cancel,
+        "the stopped slot's BDONE says cancel"
+    );
+    engine.unload().await;
+}
+
+/// Brief test 3: a CLIENT cancel arriving while the sink's release waits cuts the unbounded
+/// drain short (P1253: `drain(inf, stop_ev=cancel)`; P1214-P1215, P1240: the "wait" end) - the
+/// `Done{Cancel}` goes out well before the held `BDONE`.
+#[tokio::test]
+async fn a_client_cancel_still_takes_the_wait_path() {
+    let maker: SinkMaker = Arc::new(|_request: &GenRequest, _facts: &SinkFacts| {
+        Box::new(StopWrap {
+            body: ByteSink::new(),
+            pushed: 0,
+        })
+    });
+    let engine = Served::tee("cancel-in-release", maker, LATE3);
+    let _guard = engine.start(1).await;
+    let mut stream = engine.generate(vec![97, 98, 99], 8, 1).await;
+    first_delta(&mut stream).await;
+    tokio::time::sleep(Duration::from_millis(500)).await; // the sink's stop is in, the release waits
+    stream.state().cancel();
+    let ended = collect_all(&mut stream).await;
+    assert_eq!(
+        ended.finish,
+        FinishReason::Cancel,
+        "the client's cancel ends the request as a cancelled one"
+    );
+    assert!(
+        !engine.log_has("LATEBDONE"),
+        "the cancel cut the unbounded drain short at the 2.0 s wait: Done before the BDONE"
+    );
+    engine.unload().await;
+}
+
+/// L1: on the ONE-slot batched engine the follow-up request needs the slot the stopped pass
+/// still holds - the request side is gone at the END, but the CORE keeps the slot's claim to
+/// the `BDONE` its release waits for (r1c F1): the follow-up's run line stands AFTER the held
+/// `LATEBDONE`. (The fake publishes one batch slot only with an explicit `--fit 1`,
+/// `fake_batch.py:78-81`; `--max-running 1` alone presents the engine as slot-less.)
+#[tokio::test]
+async fn a_follow_up_waits_for_the_slot_the_stopped_pass_held() {
+    let maker: SinkMaker = Arc::new(|request: &GenRequest, _facts: &SinkFacts| match &request.input {
+        flowtilla_engine::generate::Prompt::Tokens(ids) if ids == &vec![97, 98, 99] => Box::new(StopWrap {
+            body: ByteSink::new(),
+            pushed: 0,
+        }),
+        flowtilla_engine::generate::Prompt::Tokens(_)
+        | flowtilla_engine::generate::Prompt::Text(_)
+        | flowtilla_engine::generate::Prompt::Messages(_) => Box::new(ByteSink::new()),
+    });
+    let engine = Served::tee("follow-up-slot", maker, LATE3_ONE);
+    let _guard = engine.start(1).await;
+    let mut stream = engine.generate(vec![97, 98, 99], 8, 1).await;
+    first_delta(&mut stream).await;
+    let mut follow = engine.generate(vec![113, 114, 115, 116], 4, 1).await;
+    let ended = collect_all(&mut stream).await;
+    let follow = collect_all(&mut follow).await;
+    assert!(engine.log_has("LATEBDONE"), "the stopped pass waited for its BDONE");
+    assert_eq!(follow.finish, FinishReason::Length, "the follow-up ran its own run");
+    assert!(
+        engine.log_after("LATEBDONE", "BGEN "),
+        "the follow-up's run line stands after the held BDONE in the log"
+    );
+    assert!(
+        ended.usage.completion_tokens >= 4,
+        "the stopped pass tallied its BDONE: {}",
+        ended.usage.completion_tokens
+    );
+    engine.unload().await;
+}
+
+/// L2: a batch core's SOLO run (`GEN` on a non-`continuous` batched engine) answers the sink's
+/// stop with the finally's ONE `STOP` (P1827-P1829) - r1c2's `Cancel` + `ConsumerLeft` wrote
+/// two (`ctl` sent one on the cancel poll, the `generator_exit` arm "whatever else already
+/// sent one" sends the finally's).
+#[tokio::test]
+async fn a_sink_stop_on_a_batch_solo_run_writes_one_stop() {
+    let maker: SinkMaker = Arc::new(|_request: &GenRequest, _facts: &SinkFacts| {
+        Box::new(StopWrap {
+            body: ByteSink::new(),
+            pushed: 0,
+        })
+    });
+    let engine = Served::tee("solo-stop-once", maker, &["--max-running", "2"]);
+    let _guard = engine.start(1).await;
+    let mut stream = engine.generate(vec![97, 98, 99], 8, 1).await;
+    let ended: Ended = collect_all(&mut stream).await;
+    assert_eq!(engine.stop_count(), 1, "ONE STOP on stdin - and it ended: {ended:?}");
+    engine.unload().await;
+}
+
+/// Whether the release's `PFREE 1` reached the engine before the fake's held `BDONE`
+/// (`LATEBDONE`, 3 s after the slot's end): polls both every 50 ms, at most 5 s.
+async fn pfree_before_late_bdone(engine: &Served) -> bool {
+    for _ in 0..100 {
+        if engine.stdin_has("PFREE 1") {
+            return !engine.log_has("LATEBDONE");
+        }
+        if engine.log_has("LATEBDONE") {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    false
+}
+
+/// `r1c4` M1 (re-check, handler.py 376-385/1128-1130): a client hang-up SETS the cancel
+/// (`cancel.set()`) and THEN closes the generator. Here the hang-up follows a fired sink stop,
+/// whose release already waits for the `BDONE` unbounded (r1c3) - the hang-up's `Cancel` is the
+/// `stop_ev` that cuts that wait short at once (P1253-1255), so the `PFREE` comes right after
+/// the hang-up, well before the fake's held `BDONE`.
+#[tokio::test]
+async fn a_hang_up_after_a_sink_stop_takes_the_wait_path() {
+    let maker: SinkMaker = Arc::new(|_request: &GenRequest, _facts: &SinkFacts| {
+        Box::new(StopWrap {
+            body: ByteSink::new(),
+            pushed: 0,
+        })
+    });
+    let engine = Served::tee("hang-up-after-stop", maker, LATE3);
+    let _guard = engine.start(1).await;
+    let mut stream = engine.generate(vec![97, 98, 99], 8, 1).await;
+    first_delta(&mut stream).await;
+    tokio::time::sleep(Duration::from_millis(200)).await; // the sink's stop is in, the release waits
+    drop(stream); // the client hangs up: cancel.set() then close()
+    assert!(
+        pfree_before_late_bdone(&engine).await,
+        "the hang-up's release ended before the held BDONE and PFREE'd the slot"
+    );
+    engine.unload().await;
+}
+
+/// `r1c4` M1 without a sink stop in front: the plain hang-up is the same input pair - Cancel
+/// first, then the close - so its release takes the `now + wait_s` path (P1256-1257): `PFREE`
+/// at the 2.0 s wait, before the held `BDONE` (3 s). The drop stands 200 ms in: the slot's first window is
+/// the admission's `T`, and the hang-up must land in the SLOT stream (the phase whose release
+/// the wait path belongs to), not in the admission drain.
+#[tokio::test]
+async fn a_plain_hang_up_takes_the_wait_path() {
+    let maker: SinkMaker = Arc::new(|_request: &GenRequest, _facts: &SinkFacts| Box::new(ByteSink::new()));
+    let engine = Served::tee("plain-hang-up", maker, LATE3);
+    let _guard = engine.start(1).await;
+    let mut stream = engine.generate(vec![97, 98, 99], 8, 1).await;
+    first_delta(&mut stream).await;
+    tokio::time::sleep(Duration::from_millis(200)).await; // the core is in the slot stream now
+    drop(stream); // the client hangs up: cancel.set() then close()
+    assert!(
+        pfree_before_late_bdone(&engine).await,
+        "the hang-up's release ended before the held BDONE and PFREE'd the slot"
+    );
+    engine.unload().await;
+}

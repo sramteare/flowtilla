@@ -105,6 +105,21 @@ fn part_json(part: &ContentPart) -> Value {
     match part {
         ContentPart::Text(text) => json!({"type": "text", "text": text}),
         ContentPart::Image { url } => json!({"type": "image", "url": url}),
+        // A video as `_video_item` (basalt @ 0db0a4faa `serve/frontend.py` 216-241)
+        // records it: `type`, `source` and the `fps`/`max_frames` it asked for, each
+        // present only when the part carried a non-null value (IR-13 carries the item).
+        ContentPart::Video { url, fps, max_frames } => {
+            let mut item = Map::new();
+            item.insert("type".to_string(), json!("video"));
+            item.insert("source".to_string(), json!(url));
+            if let Some(fps) = fps {
+                item.insert("fps".to_string(), fps.clone());
+            }
+            if let Some(max_frames) = max_frames {
+                item.insert("max_frames".to_string(), max_frames.clone());
+            }
+            Value::Object(item)
+        }
     }
 }
 
@@ -572,14 +587,13 @@ fn the_corpus_counts_tokens_as_the_python_does() {
 ///   collects only `document`, so those two spellings are dropped in silence, and
 ///   Flowtilla refuses them (`DOCUMENT_PARTS`, `serve/api/documents.py` 25) rather than
 ///   dropping a block the client sent;
-/// * video - in a message, in a tool result's content and in a list `system`: the engine's
-///   [`ContentPart`] has no video, Python keeps a video item (basalt @ 0db0a4faa
-///   `serve/frontend.py` 164-166, 205-215, 236-237) and Flowtilla refuses one
-///   (`a_video_block_is_refused_in_a_message` and its siblings,
-///   `a_document_block_is_refused_in_a_message` for the document half);
 /// * a `developer` role after the first message - `_late_system_to_user` (557-560) maps
 ///   only `system`, and Flowtilla's closed [`Role`] reads `developer` as `system`, so the
 ///   late one becomes a user turn there. Pre-existing, and a followup.
+///
+/// A video part is NOT a divergence: IR-13's [`ContentPart::Video`] carries the item Python's
+/// `_video_item` (basalt @ 0db0a4faa `serve/frontend.py` 216-241) builds, so the video cases are
+/// compared like any other (`a_video_block_is_carried_in_a_message` and its siblings).
 #[test]
 fn the_corpus_marks_the_divergences_it_keeps() {
     let marked: Vec<String> = cases()
@@ -591,10 +605,6 @@ fn the_corpus_marks_the_divergences_it_keeps() {
         vec![
             "content_file_block_python_drops: file/input_file refused (deliberate; Python drops the block in a message)",
             "content_input_file_block_python_drops: file/input_file refused (deliberate; Python drops the block in a message)",
-            "content_video_part_python_keeps: video refused (the engine has no video part; Python keeps it)",
-            "content_video_only_python_keeps: video refused (the engine has no video part; Python keeps it)",
-            "tool_result_video_python_keeps: video refused (the engine has no video part; Python keeps it)",
-            "system_video_python_keeps: video refused (the engine has no video part; Python keeps it)",
             "developer_message_after_the_first: late developer role (pre-existing; followup)",
         ],
         "the marked cases are the divergences this task keeps"
@@ -853,8 +863,9 @@ fn the_message_content_shapes() {
 
 /// `basalt @ 0db0a4faa serve/frontend.py` 801-802: `text`, `input_text` and no `type` are text parts,
 /// joined into the one string `_text_of` joins them when the content holds no media;
-/// an image part is an image; a video part carries no frozen part and is dropped, as
-/// LC1's `parts_of` drops it (P0a's [`ContentPart`] is text and image).
+/// an image part is an image; a video part is a [`ContentPart::Video`], carried with
+/// its source and the raw `fps`/`max_frames` the part asks for (basalt @ 0db0a4faa
+/// `serve/frontend.py` 216-241, IR-13).
 #[test]
 fn the_content_block_kinds() {
     // No media: the three text parts are one string.
@@ -892,11 +903,17 @@ fn the_content_block_kinds() {
             },
         ]
     );
-    // A video part is refused, not carried: `a_video_block_is_refused_in_a_message`
+    // A video part is carried as a [`ContentPart::Video`]: `a_video_block_is_carried_in_a_message`
     // pins all three spellings, in a message, in a tool result and in the `system`.
+    let request = translates(json!({"messages": [{"role": "user", "content": [
+        {"type": "video", "source": "v", "fps": 2, "max_frames": 4}]}]}));
     assert_eq!(
-        refuses(json!({"messages": [{"role": "user", "content": [{"type": "video", "source": "v"}]}]})),
-        "video content parts are not supported yet"
+        messages_of(&request)[0].content,
+        vec![ContentPart::Video {
+            url: "v".to_string(),
+            fps: Some(json!(2)),
+            max_frames: Some(json!(4)),
+        }]
     );
     // A text part whose text is not a string is the raise.
     assert_eq!(
@@ -1308,45 +1325,63 @@ fn a_document_block_is_refused_in_system() {
     );
 }
 
-/// A video part is refused, not dropped. Python keeps one: `_has_image`
+/// A video part is carried, not dropped. Python keeps one: `_has_image`
 /// (basalt @ 0db0a4faa `serve/frontend.py` 164-166) counts `VIDEO_PARTS`, so a content
 /// holding one goes down `_parts_of`'s item path (228-241), which appends
-/// `_video_item(part)` (205-215) - its source and the `fps`/`max_frames` the part asks
-/// for. P0a's [`ContentPart`] is text and image, so LC1's `parts_of` drops the item in
-/// silence and the model would be sent a prompt without the video it was given; the
-/// request is therefore a 400, through the same path and at the same check position as
-/// the document refusal.
-const VIDEO_REFUSAL: &str = "video content parts are not supported yet";
+/// `_video_item(part)` (216-241) - its source and the `fps`/`max_frames` the part asks
+/// for. IR-13's [`ContentPart::Video`] carries that item, so the request translates
+/// through the same path and at the same position where the document refusal stands.
+const VIDEO_SOURCE: &str = "http://x/a.mp4";
 
-/// `VIDEO_PARTS` (basalt @ 0db0a4faa `serve/frontend.py` 106): the three spellings of a
-/// video part, refused in a message's content.
+/// `VIDEO_PARTS` (basalt @ 0db0a4faa `serve/frontend.py` 106): the three spellings of
+/// a video part, each carried as a [`ContentPart::Video`] in a message's content.
 #[test]
-fn a_video_block_is_refused_in_a_message() {
-    for kind in ["video", "video_url", "input_video"] {
+fn a_video_block_is_carried_in_a_message() {
+    for (kind, part) in [
+        ("video", json!({"type": "video", "source": VIDEO_SOURCE})),
+        ("video_url", json!({"type": "video_url", "video_url": VIDEO_SOURCE})),
+        (
+            "input_video",
+            json!({"type": "input_video", "input_video": {"url": VIDEO_SOURCE}}),
+        ),
+    ] {
+        // Alone it is the whole message: one video part, no sampling sent.
+        let request = translates(json!({"messages": [{"role": "user", "content": [part.clone()]}]}));
         assert_eq!(
-            refuses(json!({"messages": [{"role": "user", "content": [
-                {"type": kind, "source": "http://x/a.mp4"}]}]})),
-            VIDEO_REFUSAL,
+            messages_of(&request)[0].content,
+            vec![ContentPart::Video {
+                url: VIDEO_SOURCE.to_string(),
+                fps: None,
+                max_frames: None,
+            }],
             "kind {kind}"
         );
-        // Beside a text part, and after one: the part is refused wherever it sits.
+        // Beside a text part, and after one: the part keeps its own item.
+        let request = translates(json!({"messages": [{"role": "user", "content": [
+            {"type": "text", "text": "a"}, part.clone()]}]}));
         assert_eq!(
-            refuses(json!({"messages": [{"role": "user", "content": [
-                {"type": "text", "text": "a"}, {"type": kind, "source": "http://x/a.mp4"}]}]})),
-            VIDEO_REFUSAL,
+            messages_of(&request)[0].content,
+            vec![
+                ContentPart::Text("a".to_string()),
+                ContentPart::Video {
+                    url: VIDEO_SOURCE.to_string(),
+                    fps: None,
+                    max_frames: None,
+                },
+            ],
             "kind {kind} beside text"
         );
-        // Alone it is the whole message, and it is still refused.
-        assert_eq!(
-            refuses(json!({"messages": [{"role": "user", "content": [{"type": kind}]}]})),
-            VIDEO_REFUSAL,
-            "kind {kind} alone"
-        );
     }
-    // The token-count route refuses it too: it renders the same prompt.
+    // The token-count route carries it too: it renders the same prompt.
+    let (messages, _tools, _reasoning) =
+        counted(json!({"messages": [{"role": "user", "content": [{"type": "video", "source": "v"}]}]}));
     assert_eq!(
-        count_refuses(json!({"messages": [{"role": "user", "content": [{"type": "video"}]}]})),
-        VIDEO_REFUSAL
+        messages[0].content,
+        vec![ContentPart::Video {
+            url: "v".to_string(),
+            fps: None,
+            max_frames: None,
+        }]
     );
     // An image part is not a video part and is kept.
     let request = translates(json!({"messages": [{"role": "user", "content": [
@@ -1363,71 +1398,139 @@ fn a_video_block_is_refused_in_a_message() {
     );
 }
 
-/// A video part inside a `tool_result`'s content is refused where `_parts_of` would
-/// have kept it (basalt @ 0db0a4faa `serve/frontend.py` 811-813 with 236-237).
+/// The `fps`/`max_frames` a video part asks for, on the part and inside its source
+/// holder, are copied raw to the [`ContentPart::Video`] (basalt @ 0db0a4faa
+/// `serve/frontend.py` 238-241): the first holder with a non-null value wins, and a
+/// JSON `null` is absent.
 #[test]
-fn a_video_block_is_refused_in_a_tool_result() {
-    for kind in ["video", "video_url", "input_video"] {
-        assert_eq!(
-            refuses(json!({"messages": [
-                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
-                                              "content": [{"type": kind, "source": "http://x/a.mp4"}]}]}]})),
-            VIDEO_REFUSAL,
-            "kind {kind}"
-        );
-        // Beside a text part in the same content.
-        assert_eq!(
-            refuses(json!({"messages": [
-                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
-                                              "content": [{"type": "text", "text": "a.py"},
-                                                          {"type": kind, "source": "v"}]}]}]})),
-            VIDEO_REFUSAL,
-            "kind {kind} beside text"
-        );
-    }
-    // A single video object as the whole content is one block, and refused.
+fn a_video_block_carries_its_fps_and_max_frames() {
+    let request = translates(json!({"messages": [{"role": "user", "content": [
+        {"type": "video_url", "video_url": {"url": VIDEO_SOURCE, "fps": 10}, "fps": 2, "max_frames": 4}]}]}));
     assert_eq!(
-        refuses(json!({"messages": [
-            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
-                                          "content": {"type": "video", "source": "v"}}]}]})),
-        VIDEO_REFUSAL
+        messages_of(&request)[0].content,
+        vec![ContentPart::Video {
+            url: VIDEO_SOURCE.to_string(),
+            fps: Some(json!(2)),
+            max_frames: Some(json!(4)),
+        }]
     );
+    // A null `fps` on the part falls through to the source holder's value.
+    let request = translates(json!({"messages": [{"role": "user", "content": [
+        {"type": "video_url", "video_url": {"url": VIDEO_SOURCE, "fps": 10}, "fps": null}]}]}));
     assert_eq!(
-        count_refuses(json!({"messages": [
-            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
-                                          "content": [{"type": "video"}]}]}]})),
-        VIDEO_REFUSAL
+        messages_of(&request)[0].content,
+        vec![ContentPart::Video {
+            url: VIDEO_SOURCE.to_string(),
+            fps: Some(json!(10)),
+            max_frames: None,
+        }]
     );
 }
 
-/// A video part in `system` is refused where `_parts_of` would have kept it
-/// (basalt @ 0db0a4faa `serve/frontend.py` 775-779 with 236-237).
+/// A video part inside a `tool_result`'s content is carried where `_parts_of` keeps it
+/// (basalt @ 0db0a4faa `serve/frontend.py` 811-813 with 236-237).
 #[test]
-fn a_video_block_is_refused_in_system() {
-    for kind in ["video", "video_url", "input_video"] {
+fn a_video_block_is_carried_in_a_tool_result() {
+    for (kind, part) in [
+        ("video", json!({"type": "video", "source": VIDEO_SOURCE})),
+        ("video_url", json!({"type": "video_url", "video_url": VIDEO_SOURCE})),
+        (
+            "input_video",
+            json!({"type": "input_video", "input_video": {"url": VIDEO_SOURCE}}),
+        ),
+    ] {
+        let request = translates(json!({"messages": [
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
+                                          "content": [part.clone()]}]}]}));
         assert_eq!(
-            refuses(json!({"system": [{"type": kind, "source": "http://x/a.mp4"}],
-                           "messages": [{"role": "user", "content": "u"}]})),
-            VIDEO_REFUSAL,
+            messages_of(&request)[0].content,
+            vec![ContentPart::Video {
+                url: VIDEO_SOURCE.to_string(),
+                fps: None,
+                max_frames: None,
+            }],
             "kind {kind}"
         );
-        // Beside a text block, and as the whole system.
+        // Beside a text part in the same content: the video keeps its own item.
+        let request = translates(json!({"messages": [
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
+                                          "content": [{"type": "text", "text": "a.py"}, part]}]}]}));
         assert_eq!(
-            refuses(json!({"system": [{"type": "text", "text": "You are terse."},
-                                      {"type": kind, "source": "v"}],
-                           "messages": [{"role": "user", "content": "u"}]})),
-            VIDEO_REFUSAL,
+            messages_of(&request)[0].content,
+            vec![
+                ContentPart::Text("a.py".to_string()),
+                ContentPart::Video {
+                    url: VIDEO_SOURCE.to_string(),
+                    fps: None,
+                    max_frames: None,
+                },
+            ],
             "kind {kind} beside text"
         );
+    }
+    // A single video object as the whole content is one block, and carried.
+    let (messages, _tools, _reasoning) = counted(json!({"messages": [
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
+                                      "content": {"type": "video", "source": "v"}}]}]}));
+    assert_eq!(
+        messages[0].content,
+        vec![ContentPart::Video {
+            url: "v".to_string(),
+            fps: None,
+            max_frames: None,
+        }]
+    );
+}
+
+/// A video part in `system` is carried where `_parts_of` keeps it
+/// (basalt @ 0db0a4faa `serve/frontend.py` 775-779 with 236-237).
+#[test]
+fn a_video_block_is_carried_in_system() {
+    for (kind, part) in [
+        ("video", json!({"type": "video", "source": VIDEO_SOURCE})),
+        ("video_url", json!({"type": "video_url", "video_url": VIDEO_SOURCE})),
+        (
+            "input_video",
+            json!({"type": "input_video", "input_video": {"url": VIDEO_SOURCE}}),
+        ),
+    ] {
+        let request = translates(json!({"system": [part.clone()],
+                                        "messages": [{"role": "user", "content": "u"}]}));
         assert_eq!(
-            refuses(json!({"system": {"type": kind}, "messages": [{"role": "user", "content": "u"}]})),
-            VIDEO_REFUSAL,
-            "kind {kind} alone"
+            messages_of(&request)[0].content,
+            vec![ContentPart::Video {
+                url: VIDEO_SOURCE.to_string(),
+                fps: None,
+                max_frames: None,
+            }],
+            "kind {kind}"
+        );
+        // Beside a text block: the media keeps the item path, so the video is not
+        // joined into the system text.
+        let request = translates(json!({"system": [{"type": "text", "text": "You are terse."}, part],
+                                        "messages": [{"role": "user", "content": "u"}]}));
+        assert_eq!(
+            messages_of(&request)[0].content,
+            vec![
+                ContentPart::Text("You are terse.".to_string()),
+                ContentPart::Video {
+                    url: VIDEO_SOURCE.to_string(),
+                    fps: None,
+                    max_frames: None,
+                },
+            ],
+            "kind {kind} beside text"
         );
     }
+    let (messages, _tools, _reasoning) = counted(json!({
+        "system": [{"type": "video", "source": "v"}], "messages": [{"role": "user", "content": "u"}]}));
     assert_eq!(
-        count_refuses(json!({"system": [{"type": "video"}], "messages": [{"role": "user", "content": "u"}]})),
-        VIDEO_REFUSAL
+        messages[0].content,
+        vec![ContentPart::Video {
+            url: "v".to_string(),
+            fps: None,
+            max_frames: None,
+        }]
     );
 }
 

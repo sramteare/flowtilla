@@ -19,7 +19,8 @@ impl Task {
                 self.cores
                     .get(id)
                     .and_then(Option::as_ref)
-                    .and_then(|live| live.bound.deadline())
+                    .and_then(|live| live.req.as_ref())
+                    .and_then(|req| req.bound.deadline())
                     .is_some_and(|deadline| now >= deadline)
             })
             .collect();
@@ -47,7 +48,13 @@ impl Task {
             .cores
             .iter()
             .flatten()
-            .filter_map(|live| live.core.deadline().into_iter().chain(live.bound.deadline()).min())
+            .filter_map(|live| {
+                live.core
+                    .deadline()
+                    .into_iter()
+                    .chain(live.req.as_ref().and_then(|req| req.bound.deadline()))
+                    .min()
+            })
             .min()?;
         Some(earliest.0.saturating_sub(now.0))
     }

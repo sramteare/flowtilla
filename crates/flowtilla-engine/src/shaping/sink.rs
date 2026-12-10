@@ -90,7 +90,7 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                 )))),
             };
         }
-        let RequestShape { cfg, tools } = request_shape(model, req, *facts);
+        let RequestShape { cfg, tools } = request_shape(model, req, facts);
         // S1719: `Service.run`'s parser flag `stream_tools` defaults to True;
         // IR-9 carries the request's own word (S1719 default, the routes'
         // `bool(req.get("stream"))`: serve/api/openai.py 106, serve/api/anthropic.py 47).
