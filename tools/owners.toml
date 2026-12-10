@@ -1425,3 +1425,9 @@ why = "the kit tests (LC5b)"
 glob = "crates/flowtilla-server/tests/data/lc5b_tok*/**"
 owner = "LC5"
 why = "the kit tests' tiny tokenizer fixtures (LC5b)"
+
+# 2026-12-10: LC5-F1 (the engine-child registry, lane B/C)
+[[own]]
+glob = "crates/flowtilla-engine/tests/lc5f1_registry.rs"
+owner = "LC5"
+why = "the engine-child registry tests (LC5-F1)"
