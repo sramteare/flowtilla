@@ -24,9 +24,12 @@ const LATE3: &[&str] = &["--max-running", "2", "--continuous", "--late-bdone", "
 /// release numbered in one event log (`fake_ext.py --hold-bdone`, r1e): no timer decides the order.
 const HELD: &[&str] = &["--max-running", "2", "--continuous", "--hold-bdone"];
 
-/// How long an event wait may take before the test fails. It bounds only a FAILING run: no
-/// event the test waits for is timed against another.
-const EVENT_WAIT: Duration = Duration::from_secs(60);
+/// How long an event wait may take before the test fails. The order of the bounds is the point:
+/// `fake_ext.py`'s `HOLD_CAP_S` (20 s) < the reply's per-event bound (`helpers.rs` `WAIT`, 30 s)
+/// < `EVENT_WAIT` (90 s) < nextest's terminate-after (`.config/nextest.toml`: 4 x 30 s). A
+/// session too slow for the hold therefore fails at the cap's loud `HOLDCAP` line, which the
+/// `PFREE 1` wait watches for, never at a silent wait or a kill.
+const EVENT_WAIT: Duration = Duration::from_secs(90);
 
 /// The same, the first `BDONE` held 30 s: only the engine-silence kill can end the slot first.
 const LATE30: &[&str] = &["--max-running", "2", "--continuous", "--late-bdone", "30"];
@@ -198,18 +201,23 @@ async fn a_cancel_during_a_batched_stop_wait_ends_cancelled() {
     );
     stream.state().cancel();
     let ended = collect_all(&mut stream).await;
+    // The wait also ends on the cap's `HOLDCAP`, so a slow run fails loudly there.
+    eventually_within(EVENT_WAIT, || {
+        engine.event_seq("PFREE 1").is_some() || engine.event_has("HOLDCAP ")
+    })
+    .await;
     assert!(
-        eventually_within(EVENT_WAIT, || engine.event_seq("PFREE 1").is_some()).await,
+        !engine.event_has("HOLDCAP "),
+        "the held BDONE hit fake_ext's 20 s HOLDCAP before the test released it"
+    );
+    assert!(
+        engine.event_seq("PFREE 1").is_some(),
         "H1: the cancel's PFREE 1 reaches the engine while its BDONE is still held"
     );
     engine.release_bdone();
     assert!(
         eventually_within(EVENT_WAIT, || engine.event_has("BDONE-RELEASED ")).await,
         "the held BDONE goes out once the test releases it"
-    );
-    assert!(
-        !engine.event_has("HOLDCAP "),
-        "the hold ended by the test's release, not its cap"
     );
     let pfree = engine.event_seq("PFREE 1").expect("the PFREE 1 event is there");
     let released = engine

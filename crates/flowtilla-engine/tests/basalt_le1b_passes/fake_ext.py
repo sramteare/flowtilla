@@ -18,8 +18,10 @@ nothing changes.
 LE1b r1e adds `--hold-bdone` (needs `--log`): the FIRST `BDONE ` line is held until
 the TEST creates `<log>.release` - no timer decides the order - and one event log,
 `<log>.events`, numbers every stdin line the fake receives (logged as the fake's
-reader takes it, before the fake handles it) and the release (`BDONE-RELEASED <slot>`, after a `HOLDCAP <slot>` when
-the 120 s safety cap let it go instead) under one lock: one total order.
+reader takes it, before the fake handles it) and the release (`BDONE-RELEASED
+<slot>`, after a `HOLDCAP <slot>` when the 20 s safety cap let it go instead)
+under one lock: one total order. The cap stays below the test's bounds (see
+`stop_bound.rs` `EVENT_WAIT`), so a slow run fails at its loud `HOLDCAP` line.
 """
 import runpy
 import sys
@@ -57,7 +59,7 @@ _lock = threading.Lock()                                              # writes o
 _sent = [False]                                                       # the late BDONE was held
 _sent_done = [False]                                                  # the late solo DONE was held
 _pending = []                                                         # its thread, joined on a normal end
-HOLD_CAP_S = 120.0                                                    # --hold-bdone's safety cap
+HOLD_CAP_S = 20.0                                                     # --hold-bdone's safety cap
 _seq = [0]                                                            # the event log's last number
 
 
