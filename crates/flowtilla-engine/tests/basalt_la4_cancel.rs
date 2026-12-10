@@ -231,6 +231,7 @@ async fn collect(stream: &mut GenStream) -> (String, usize, FinishReason) {
             }
             Some(GenEvent::Done { finish_reason, .. }) => return (text, deltas, finish_reason),
             Some(GenEvent::Error(error)) => panic!("the request failed: {error:?}"),
+            Some(GenEvent::Counted { .. }) => {}
             None => panic!("the stream ended without the engine's end"),
         }
     }
@@ -260,6 +261,7 @@ async fn a_cancel_in_a_slot_stream_ends_on_its_bstops_bdone() {
             Some(GenEvent::Delta(_)) => extra += 1,
             Some(GenEvent::Done { finish_reason, .. }) => break finish_reason,
             Some(GenEvent::Error(error)) => panic!("the request failed: {error:?}"),
+            Some(GenEvent::Counted { .. }) => {}
             None => panic!("the stream ended without the engine's end"),
         }
     };

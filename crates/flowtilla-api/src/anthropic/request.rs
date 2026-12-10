@@ -162,8 +162,12 @@ pub fn messages_request(
         grammar,
         session,
         reasoning,
-        // IR-9: lane D sets bool(stream) here (anthropic.py 47).
-        stream_tools: true,
+        // IR-9: basalt @ 0db0a4faa serve/api/anthropic.py 47 passes
+        // `stream_tools=bool(req.get("stream"))` to `Service.run` - the request's own
+        // `stream` read with Python's truthiness, as the handler's `_take_turn`
+        // (`serve/handler.py` 1609) reads it and as the chat mapper reads it
+        // (`serve/api/openai.py` 106).
+        stream_tools: truthy(fields.get("stream").unwrap_or(&Value::Null)),
     })
 }
 

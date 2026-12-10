@@ -1,7 +1,8 @@
 //! What the session task reads OUT of the READY/INFO pair, one request and one `DONE`/`BDONE`, and
-//! writes IN to the core vocabulary: [`facts_of`], [`spec_of`], [`claimed`], [`engine_error`] and
-//! [`cost_of`] (brief `logs/briefs/la4-r3a-session-task.md` item 2, the 400-line rule split from
-//! [`session_run`](super::session_run)).
+//! writes IN to the core vocabulary: [`facts_of`], [`spec_of`], [`claimed`], [`engine_error`],
+//! [`cost_of`] and [`engine_end_error`] (brief `logs/briefs/la4-r3a-session-task.md` item 2, the
+//! 400-line rule split from [`session_run`](super::session_run); IR-1/2/9 r2 adds
+//! [`engine_end_error`]).
 
 use crate::backend::Ready;
 use crate::basalt::sampling::{from_gen, sampling_words};
@@ -148,12 +149,15 @@ pub(super) fn engine_error(end: &SessionError) -> EngineError {
 /// What an `End(Done{last})` cost and how long it took: the `DONE`/`BDONE` fields the tally left
 /// in `last` (`generate.rs`'s `Usage`/`Timings`: `generated`, `prompt_tokens`, `reused`,
 /// `prompt_ms`, `decode_ms`; zeros where the engine reported none).
+///
+/// IR-1/2/9 r2: `finish` words "error" and "room" are not a finish at all here -
+/// [`engine_end_error`] turns them into the request's `EngineError` before this runs, so the
+/// words that reach the match are `length`, `cancel`, `stop` and whatever else the engine wrote.
 pub(super) fn cost_of(last: &Last) -> (FinishReason, Usage, Timings) {
     let whole = |count: Option<i64>| u32::try_from(count.unwrap_or(0)).unwrap_or(u32::MAX);
     let finish = match last.finish.as_deref() {
         Some("length") => FinishReason::Length,
         Some("cancel") => FinishReason::Cancel,
-        Some("error") => FinishReason::Error,
         // `stop` - and any word the engine wrote that means no end of its own.
         _ => FinishReason::Stop,
     };
@@ -172,4 +176,100 @@ pub(super) fn cost_of(last: &Last) -> (FinishReason, Usage, Timings) {
             generate_ms: last.decode_ms.unwrap_or(0.0),
         },
     )
+}
+
+/// The [`EngineError`] an `End(Done{last})` must turn into: `basalt @ 0db0a4faa,
+/// serve/service.py 2130-2137` (see `sed -n 2126,2140p`) ends the request by raising
+/// `EngineError(err)` when the last DONE's `finish` is "error" or "room"; every other word
+/// (`stop`, `length`, `cancel`, anything unrecognised) returns `None` so the Done path stands.
+///
+/// The variant matches what [`engine_error`] already gives a `SessionError::Engine`: a definite
+/// answer to THIS request, not the request's fault (no HTTP 400) and not the engine process
+/// ending - `Failed { status: None, kind: "engine_error", message }`.
+pub(super) fn engine_end_error(last: &Last) -> Option<EngineError> {
+    let message = match last.finish.as_deref() {
+        // serve/service.py 2133-2134 (the room branch of the `finish in ("error","room")` guard).
+        Some("room") => Some(
+            "the KV pool had no room for this conversation to grow while every running request waited \
+             for room; the conversation is kept, so asking again continues it",
+        ),
+        // serve/service.py 2135-2136 (the else branch of the same guard).
+        Some("error") => Some("the grammar allowed no token to continue the reply; the engine log has the state"),
+        _ => None,
+    }?;
+    Some(EngineError::Failed {
+        status: None,
+        kind: "engine_error".to_string(),
+        message: message.to_string(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The word the DONE line writes in its `finish` slot.
+    fn last_with_finish(finish: Option<&str>) -> Last {
+        Last {
+            finish: finish.map(str::to_string),
+            ..Last::default()
+        }
+    }
+
+    /// Brief test 1 (r2): a DONE whose `finish` is "error" maps to Python's grammar
+    /// `EngineError` (basalt @ 0db0a4faa, serve/service.py 2130-2137) - so
+    /// `session_run_steps.rs::finish` sends the Error terminal and no Done. The variant is the
+    /// one `engine_error` already uses for `SessionError::Engine` (`Failed{None, "engine_error"}`):
+    /// an engine-side fault of THIS request, not the request's fault (no HTTP 400).
+    #[test]
+    fn an_engine_done_error_ends_as_an_error_not_a_done() {
+        match engine_end_error(&last_with_finish(Some("error"))) {
+            Some(EngineError::Failed { status, kind, message }) => {
+                assert_eq!(status, None, "the engine's own fault carries no HTTP status");
+                assert_eq!(
+                    kind, "engine_error",
+                    "the same kind session_map's `engine_error` gives a `SessionError::Engine`"
+                );
+                assert_eq!(
+                    message, "the grammar allowed no token to continue the reply; the engine log has the state",
+                    "Python's grammar message verbatim (serve/service.py:2136)"
+                );
+            }
+            other => panic!("an engine DONE 'error' must end the request as EngineError, got {other:?}"),
+        }
+    }
+
+    /// Brief test 2 (r2): a DONE whose `finish` is "room" maps to Python's room `EngineError`
+    /// (basalt @ 0db0a4faa, serve/service.py 2130-2137) - not the Stop `cost_of` writes today.
+    #[test]
+    fn an_engine_done_room_ends_as_an_error_not_a_done() {
+        match engine_end_error(&last_with_finish(Some("room"))) {
+            Some(EngineError::Failed { status, kind, message }) => {
+                assert_eq!(status, None, "the engine's own fault carries no HTTP status");
+                assert_eq!(
+                    kind, "engine_error",
+                    "the same kind session_map's `engine_error` gives a `SessionError::Engine`"
+                );
+                assert_eq!(
+                    message,
+                    "the KV pool had no room for this conversation to grow while every running request waited \
+                     for room; the conversation is kept, so asking again continues it",
+                    "Python's room message verbatim (serve/service.py:2133-2134)"
+                );
+            }
+            other => panic!("an engine DONE 'room' must end the request as EngineError, got {other:?}"),
+        }
+    }
+
+    /// Every other word keeps the Done path: `engine_end_error` says None for a finish word that
+    /// is not "error" or "room", including the absent one `last_of_done` can leave on a partial tally.
+    #[test]
+    fn a_done_without_error_or_room_finish_has_no_engine_end_error() {
+        for word in [None, Some("stop"), Some("length"), Some("cancel"), Some("unknown")] {
+            assert!(
+                engine_end_error(&last_with_finish(word)).is_none(),
+                "a DONE finish {word:?} must still end the request as a Done"
+            );
+        }
+    }
 }

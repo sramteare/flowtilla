@@ -223,6 +223,7 @@ async fn collect(stream: &mut GenStream) -> (String, usize, FinishReason, Usage)
                 assert!(!note.contains("not sent"), "the engine answered, no NOT_SENT: {note}");
                 panic!("the request failed: {error:?}")
             }
+            Some(GenEvent::Counted { .. }) => {}
             None => panic!("the stream ended without the engine's end"),
         }
     }
@@ -286,6 +287,7 @@ async fn a_cancelled_generate_ends_with_cancel() {
             Some(GenEvent::Delta(_)) => deltas_after += 1,
             Some(GenEvent::Done { finish_reason, .. }) => break finish_reason,
             Some(GenEvent::Error(error)) => panic!("the request failed: {error:?}"),
+            Some(GenEvent::Counted { .. }) => {}
             None => panic!("the stream ended without the engine's end"),
         }
     };

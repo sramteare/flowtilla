@@ -169,7 +169,7 @@ async fn a_stream_of_pings_is_not_progress() {
             GenEvent::Error(EngineError::Failed { message, .. }) => {
                 panic!("the pings ran the script out instead of the bound: {message}");
             }
-            other @ (GenEvent::Error(_) | GenEvent::Delta(_) | GenEvent::Done { .. }) => {
+            other @ (GenEvent::Error(_) | GenEvent::Delta(_) | GenEvent::Done { .. } | GenEvent::Counted { .. }) => {
                 panic!("not the first-token timeout: {other:?}")
             }
         }
@@ -250,7 +250,7 @@ async fn pings_after_the_first_event_restart_the_gap_until_the_ping_only_cap() {
             GenEvent::Error(EngineError::Failed { message, .. }) => {
                 panic!("the pings ran the script out instead of the bound: {message}");
             }
-            other @ (GenEvent::Error(_) | GenEvent::Delta(_) | GenEvent::Done { .. }) => {
+            other @ (GenEvent::Error(_) | GenEvent::Delta(_) | GenEvent::Done { .. } | GenEvent::Counted { .. }) => {
                 panic!("not the ping-only cap: {other:?}")
             }
         }
@@ -306,7 +306,7 @@ async fn a_ping_run_longer_than_the_gap_still_lets_the_reply_finish() {
             .iter()
             .map(|e| match e {
                 GenEvent::Delta(d) => d.content.clone(),
-                GenEvent::Done { .. } | GenEvent::Error(_) => String::new(),
+                GenEvent::Done { .. } | GenEvent::Error(_) | GenEvent::Counted { .. } => String::new(),
             })
             .collect();
         assert_eq!(content, "aa", "the pings are not content and the reply is whole");
@@ -367,7 +367,7 @@ async fn a_reply_that_keeps_dispatching_survives_its_pings() {
             .iter()
             .map(|e| match e {
                 GenEvent::Delta(d) => d.content.clone(),
-                GenEvent::Done { .. } | GenEvent::Error(_) => String::new(),
+                GenEvent::Done { .. } | GenEvent::Error(_) | GenEvent::Counted { .. } => String::new(),
             })
             .collect();
         assert_eq!(content, "Hello", "the ping is not content and the reply is whole");

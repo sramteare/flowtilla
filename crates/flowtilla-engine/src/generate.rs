@@ -592,6 +592,15 @@ pub enum GenEvent {
     },
     /// The engine failed the request.
     Error(EngineError),
+    /// The engine counted the prompt: Python's `tokens_known(prompt)` turning true, which `primed` waits for before
+    /// a stream's headers go out (basalt @ 0db0a4faa, serve/prompt.py 136-162). At most once per request, before any
+    /// Delta. A refusal the count finds (a prompt over the context) arrives as Error(Failed{status: Some(400), ..})
+    /// and no Counted. An engine that cannot tell skips it: a consumer holding headers stops waiting at the first
+    /// Delta, Done or Error.
+    Counted {
+        /// What the engine counted the prompt to be.
+        prompt_tokens: u32,
+    },
 }
 
 /// [`GenState::stopped`]'s bit for "asked to stop": the client went away, the
@@ -628,6 +637,10 @@ pub struct GenState {
     ended: AtomicBool,
     notify: Notify,
     terminal: std::sync::OnceLock<GenEvent>,
+    /// The [`Producer::counted`] guard's bits: whether a `Counted` went out,
+    /// and whether a `Delta` did. Both atomics - the workspace bans locks.
+    counted_sent: AtomicBool,
+    delta_sent: AtomicBool,
 }
 
 impl GenState {
@@ -702,6 +715,26 @@ impl GenState {
     #[must_use]
     pub fn ended(&self) -> bool {
         self.ended.load(Ordering::SeqCst)
+    }
+
+    /// Mark that a `Delta` went out: the count is too late from here on
+    /// ([`Producer::counted`] will not send).
+    pub(crate) fn note_delta_sent(&self) {
+        self.delta_sent.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the count may still go out: no `Counted` sent yet, no `Delta`
+    /// gone out, and the request not ended (terminal reported or released).
+    pub(crate) fn count_can_send(&self) -> bool {
+        !self.counted_sent.load(Ordering::SeqCst)
+            && !self.delta_sent.load(Ordering::SeqCst)
+            && self.terminal.get().is_none()
+            && !self.ended()
+    }
+
+    /// Mark the `Counted` as sent - only ever called when it went out.
+    pub(crate) fn note_counted_sent(&self) {
+        self.counted_sent.store(true, Ordering::SeqCst);
     }
 
     /// Wait, bounded by `limit`, for the engine to release the request.
@@ -852,13 +885,30 @@ impl Producer {
             return Err(Stopped::Cancelled);
         }
         match self.tx.try_send(GenEvent::Delta(delta.clone())) {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                self.state.note_delta_sent();
+                Ok(())
+            }
             Err(mpsc::error::TrySendError::Full(_)) => {
                 self.state.cancel();
                 Err(Stopped::TooSlow)
             }
             Err(mpsc::error::TrySendError::Closed(_)) => Err(Stopped::Cancelled),
         }
+    }
+
+    /// Send `Counted` once. Returns false and sends nothing when one was already sent, a Delta already went out, or
+    /// the request already ended.
+    #[must_use]
+    pub fn counted(&self, prompt_tokens: u32) -> bool {
+        if !self.state.count_can_send() {
+            return false;
+        }
+        if self.tx.try_send(GenEvent::Counted { prompt_tokens }).is_err() {
+            return false;
+        }
+        self.state.note_counted_sent();
+        true
     }
 
     /// Report the end of the request, with why, what it cost and how long it
@@ -1003,6 +1053,51 @@ mod tests {
         assert_eq!(built.name, None);
     }
 
+    /// `counted` sends the event once: the second call answers `false` and
+    /// sends nothing.
+    #[test]
+    fn counted_is_sent_once() {
+        let (mut stream, producer) = channel();
+        assert!(producer.counted(11));
+        assert!(!producer.counted(12));
+        assert!(matches!(
+            stream.events.try_recv(),
+            Ok(GenEvent::Counted { prompt_tokens: 11 })
+        ));
+        assert!(matches!(
+            stream.events.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+    }
+
+    /// A `counted` after a delta went out is not sent: the guard sees the
+    /// delta.
+    #[test]
+    fn counted_after_a_delta_is_not_sent() {
+        let (mut stream, producer) = channel();
+        assert!(producer.token("x").is_ok());
+        assert!(!producer.counted(3));
+        assert!(matches!(stream.events.try_recv(), Ok(GenEvent::Delta(_))));
+        assert!(matches!(
+            stream.events.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+    }
+
+    /// A `counted` after the request ended is not sent.
+    #[test]
+    fn counted_after_the_end_is_not_sent() {
+        let (mut stream, producer) = channel();
+        producer.done_simple(FinishReason::Stop);
+        producer.end();
+        assert!(!producer.counted(5));
+        assert!(matches!(stream.events.try_recv(), Ok(GenEvent::Done { .. })));
+        assert!(matches!(
+            stream.events.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+    }
+
     /// `ToolSpec::new` builds a tool with no description.
     #[test]
     fn tool_spec_new_equals_the_full_literal() {
@@ -1037,7 +1132,9 @@ mod tests {
             GenEvent::Done { stop_sequence, .. } => {
                 assert_eq!(stop_sequence, None, "`done` sends no stop string");
             }
-            other @ (GenEvent::Delta(_) | GenEvent::Error(_)) => panic!("the end was {other:?}"),
+            other @ (GenEvent::Delta(_) | GenEvent::Error(_) | GenEvent::Counted { .. }) => {
+                panic!("the end was {other:?}")
+            }
         }
     }
 
@@ -1056,7 +1153,9 @@ mod tests {
             GenEvent::Done { stop_sequence, .. } => {
                 assert_eq!(stop_sequence.as_deref(), Some("END"), "`done_stopped` sends it");
             }
-            other @ (GenEvent::Delta(_) | GenEvent::Error(_)) => panic!("the end was {other:?}"),
+            other @ (GenEvent::Delta(_) | GenEvent::Error(_) | GenEvent::Counted { .. }) => {
+                panic!("the end was {other:?}")
+            }
         }
     }
 }

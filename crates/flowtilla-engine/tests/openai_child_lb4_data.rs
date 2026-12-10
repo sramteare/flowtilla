@@ -362,7 +362,7 @@ fn content_of(events: &[GenEvent]) -> String {
         .iter()
         .map(|e| match e {
             GenEvent::Delta(d) => d.content.clone(),
-            GenEvent::Done { .. } | GenEvent::Error(_) => String::new(),
+            GenEvent::Done { .. } | GenEvent::Error(_) | GenEvent::Counted { .. } => String::new(),
         })
         .collect()
 }
@@ -451,6 +451,7 @@ async fn generate_streams_the_recorded_reply_to_done() {
             }
             GenEvent::Error(e) => panic!("the stream errored: {e}"),
             GenEvent::Delta(_) => panic!("a delta last"),
+            GenEvent::Counted { .. } => panic!("a counted last"),
         }
         assert!(
             stream.wait_ended(Duration::from_secs(5)).await,
