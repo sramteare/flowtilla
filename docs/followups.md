@@ -334,3 +334,25 @@ basalt @ 0db0a4faa. Each is a change to `flowtilla-engine`'s `generate.rs` types
   it (responses.py 566-567).
 - `FinishReason::Error` ends in `response.completed`; the route (LD6) sends every event of `failed()` (a `Vec`) on its
   error path, as Python's handler does.
+
+### LE1b stop path (r1c4/r1d reviews, LOW)
+
+- A slow consumer whose full channel raises the cancel bit on the very token that hits the stop string reports
+  finish `cancel` instead of `stop` (session_run_live.rs `reported`); Rust needs a client-cancel bit apart from the
+  full-channel cancel (`la4_fb5`) - then F2's override can follow Python's unconditional `if cancel.is_set()`
+  (serve/service.py 2273-2274) for every client cancel, not only after a sink stop.
+- A client cancel without a sink stop keeps the request's stall bound armed through the stop drain (F1 covers the
+  sink stop only).
+- A solo run that goes silent while still running with cancel set ends cancelled; Python raises from `next()`
+  (narrow race, stop table S16).
+- A Token/Progress output re-arms `Bound::Stall` after F1 set `Over` (session_run_steps.rs 235, 270-279); no drain
+  state emits either today.
+- `Ended` (tests/basalt_le1b_passes/helpers.rs) drops `stop_sequence`, so "stop_sequence kept under F2" is untested.
+- stop_bound.rs solo tests: the stop must reach the fake within its ~160 ms run (sleep 200-300 ms margins); poll
+  instead of fixed sleeps.
+- interleave.rs runs with the production stall bound (never exercises F1); dropped streams have no own assertion.
+- stop_release.rs `pfree_before_late_bdone`: 1 s margin (2 s wait vs the 3 s held BDONE); can only fail falsely.
+- F4 (stop table B11): a next pass after a slot EOF but before the ctl EOF writes its PROMPT to a dead door and ends
+  `Died`, not NOT_SENT; `start_next_pass` should treat the slot's EOF as "not alive" (serve/engine/process.py
+  2020-2025).
+- Stop table T2/T6 cells have no test.

@@ -7,7 +7,7 @@
 //! STOPs and drains a pass to its DONE before anything else): the next pass starts where the
 //! previous pass's core is gone - its drain read the DONE that ended it - and never before.
 
-use crate::basalt::session::{Core, End, Now, Output, SessionSpec};
+use crate::basalt::session::{Core, End, Now, Output, SessionError, SessionSpec};
 use crate::outcome::EngineError;
 
 use super::session_map::{engine_end_error, engine_error};
@@ -118,6 +118,15 @@ impl Task {
                     let draining = !live.core.finished();
                     req.pass_done(&last, draining);
                 }
+            }
+            // `LE1b` r1d F3 (stop table S10): the STOP the sink's stop wrote was never
+            // acknowledged and the drain's silence kill raised `EngineSilent` out of
+            // `gen.close()` - with the client's cancel set Python swallows it
+            // (basalt @ 0db0a4faa, serve/service.py L2108-2114) and the reply ends as a
+            // cancelled one (L2274-2275).
+            End::Error(SessionError::Silent(_)) if req.sink_stop && req.producer.cancelled() => {
+                req.next = None;
+                req.finish_between_passes();
             }
             // An error ends the request whatever pass it is in.
             End::Error(session_error) => req.producer.error(engine_error(&session_error)),

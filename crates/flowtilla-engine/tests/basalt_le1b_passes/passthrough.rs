@@ -38,9 +38,11 @@ const BATCHED_BEATS: &[(&str, &str)] = &[
 const BATCHED_LAST: &str = "PFREE 1\nQUIT\n";
 
 /// `solo-stop-once` (`logs/tmp/basalt_le1b_passes/solo-stop-once/stdin.bin`) after the head:
-/// one `GEN 8 #1`, `STOP`, `PFREE 1`, `QUIT` - the solo run answers no slot lines, so the
-/// head's two beats and this last beat are the whole feed.
-const SOLO_LAST: &str = "PMATCH 1\nGEN 8 #1\nSTOP\nPFREE 1\nQUIT\n";
+/// one `GEN 8 #1`, then `STOP`, `PFREE 1`, `QUIT`. The `STOP` goes in a beat AFTER the run's
+/// first `T` line (`LE1b` r1d L3): written together with the `GEN` it raced the run's own
+/// `stop.clear()` and the run usually ended `length`.
+const SOLO_BEATS: &[(&str, &str)] = &[("PMATCH 1\nGEN 8 #1\n", "T ")];
+const SOLO_LAST: &str = "STOP\nPFREE 1\nQUIT\n";
 
 /// The batched words as `plain-hang-up` ran them, minus `--late-bdone`: no test option.
 const BATCHED_WORDS: &[&str] = &["--max-running", "2", "--continuous"];
@@ -86,16 +88,24 @@ fn next_line(rx: &Receiver<String>) -> String {
     }
 }
 
-/// Write one beat and read on until a line starts with `until` (it joins `lines` too).
-fn beat_line(stdin: &mut ChildStdin, rx: &Receiver<String>, lines: &mut Vec<String>, beat: &str, until: &str) {
+/// Write one beat and read on until a line starts with `until` (it joins `lines` too); how long
+/// after the write that line came (`LE1b` r1d L1: the held `BDONE`'s delay).
+fn beat_line(
+    stdin: &mut ChildStdin,
+    rx: &Receiver<String>,
+    lines: &mut Vec<String>,
+    beat: &str,
+    until: &str,
+) -> Duration {
     stdin.write_all(beat.as_bytes()).expect("the beat goes in");
     stdin.flush().expect("the beat flushes");
+    let written = Instant::now();
     loop {
         let line = next_line(rx);
         let done = line.starts_with(until);
         lines.push(line);
         if done {
-            return;
+            return written.elapsed();
         }
     }
 }
@@ -103,6 +113,11 @@ fn beat_line(stdin: &mut ChildStdin, rx: &Receiver<String>, lines: &mut Vec<Stri
 /// `python3 <file> <words>` with the recorded stdin fed beat by beat ([`HEAD_BEATS`] then
 /// `tail`, then `last` with no expectation): its stdout's lines.
 fn run(file: &str, words: &[&str], tail: &[(&str, &str)], last: &str) -> Vec<String> {
+    run_timed(file, words, tail, last).0
+}
+
+/// [`run`], with how long each beat of `tail` waited for its answer line.
+fn run_timed(file: &str, words: &[&str], tail: &[(&str, &str)], last: &str) -> (Vec<String>, Vec<Duration>) {
     let mut child = Command::new("python3")
         .arg(fake_path(file))
         .args(words)
@@ -127,9 +142,13 @@ fn run(file: &str, words: &[&str], tail: &[(&str, &str)], last: &str) -> Vec<Str
         }
     });
     let mut lines: Vec<String> = Vec::new();
-    for (beat, until) in HEAD_BEATS.iter().chain(tail.iter()) {
+    for (beat, until) in HEAD_BEATS {
         beat_line(&mut stdin, &rx, &mut lines, beat, until);
     }
+    let waits: Vec<Duration> = tail
+        .iter()
+        .map(|(beat, until)| beat_line(&mut stdin, &rx, &mut lines, beat, until))
+        .collect();
     stdin.write_all(last.as_bytes()).expect("the last beat goes in");
     stdin.flush().expect("the last beat flushes");
     drop(stdin); // the fake's QUIT, and the stdin EOF behind it, end it
@@ -150,7 +169,7 @@ fn run(file: &str, words: &[&str], tail: &[(&str, &str)], last: &str) -> Vec<Str
         .expect("stderr reads");
     assert!(status.success(), "{file} ended on {status}: {err}");
     assert!(err.is_empty(), "{file} wrote to stderr: {err}");
-    lines
+    (lines, waits)
 }
 
 /// The one `INFO ` line of a fake's stdout.
@@ -189,18 +208,47 @@ fn the_wrapper_passes_the_batched_run_through_unchanged() {
 /// The solo script on the plain words: the same equality on the solo shape (`GEN`/`DONE`).
 #[test]
 fn the_wrapper_passes_the_solo_run_through_unchanged() {
-    let plain = run("fake_batch.py", SOLO_WORDS, &[], SOLO_LAST);
-    let wrapped = run("fake_ext.py", SOLO_WORDS, &[], SOLO_LAST);
+    let plain = run("fake_batch.py", SOLO_WORDS, SOLO_BEATS, SOLO_LAST);
+    let wrapped = run("fake_ext.py", SOLO_WORDS, SOLO_BEATS, SOLO_LAST);
+    // `LE1b` r1d L3: the STOP must land INSIDE the run (the recording's order) - a STOP sent in
+    // the same write as the GEN races the run's own `stop.clear()` and the DONE says `length`.
+    let done = plain
+        .iter()
+        .find(|line| line.starts_with("DONE "))
+        .expect("the solo run ends with a DONE");
+    assert_eq!(
+        done.split_whitespace().nth(5),
+        Some("cancel"),
+        "the STOP stopped the run: {done}"
+    );
     assert_eq!(plain, wrapped, "the solo script passes through untouched too");
 }
 
 /// Both test options on the batched script: (i) the `INFO` lines are equal once the wrapper's
 /// ` batch_slots=1` is removed, (ii) the two outputs hold the SAME multiset of lines and every
-/// non-`BDONE` line keeps its order - the held `BDONE` is all that moved.
+/// non-`BDONE` line keeps its order, (iii) the wrapped `BDONE` comes at least the held second
+/// after the `BSTOP` beat, the plain one well before (`LE1b` r1d L1). The feed waits for the
+/// `BDONE` before its last beat, so WHERE the held line lands among later lines is not seen
+/// here; the delay's effect on the session is covered by `stop_release::
+/// a_single_pass_stop_string_waits_for_the_bdone_on_a_batched_engine`,
+/// `stop_release::a_follow_up_waits_for_the_slot_the_stopped_pass_held`,
+/// `stop_release::a_sink_stop_waits_for_the_old_slots_bdone_then_runs_the_next_pass` and
+/// `drain::a_cancel_between_passes_ends_at_once_on_a_batched_engine`.
 #[test]
-fn the_wrapper_changes_only_the_info_line_and_the_late_bdone_place() {
-    let plain = run("fake_batch.py", LATE_FIT_WORDS, BATCHED_BEATS, BATCHED_LAST);
-    let wrapped = run("fake_ext.py", LATE_FIT_WORDS, BATCHED_BEATS, BATCHED_LAST);
+fn the_wrapper_changes_only_the_info_line_and_holds_the_bdone() {
+    let (plain, plain_waits) = run_timed("fake_batch.py", LATE_FIT_WORDS, BATCHED_BEATS, BATCHED_LAST);
+    let (wrapped, wrapped_waits) = run_timed("fake_ext.py", LATE_FIT_WORDS, BATCHED_BEATS, BATCHED_LAST);
+    // (iii): beat 2 is the `BSTOP` beat that waits for the `BDONE`; `--late-bdone 1`.
+    assert!(
+        wrapped_waits[1] >= Duration::from_millis(900),
+        "(iii) the wrapper held the BDONE ~1 s: {:?}",
+        wrapped_waits[1]
+    );
+    assert!(
+        plain_waits[1] < Duration::from_millis(500),
+        "(iii) the plain fake's BDONE comes at once: {:?}",
+        plain_waits[1]
+    );
     assert_ne!(
         info_line(&plain),
         info_line(&wrapped),
@@ -227,5 +275,29 @@ fn the_wrapper_changes_only_the_info_line_and_the_late_bdone_place() {
         not_bdone(&plain),
         not_bdone(&stripped),
         "comparison (ii): every non-BDONE line keeps its order"
+    );
+}
+
+/// `LE1b` r1d L2: with `--log`, the wrapper writes `LATEBDONE <slot>` (the slot of the `BDONE`
+/// it held) into the log file when it releases the line.
+#[test]
+fn the_wrapper_marks_the_held_bdone_in_its_log() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/basalt_le1b_passes/passthrough-log");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("the scratch dir creates under logs/tmp");
+    let log = dir.join("engine.log").display().to_string();
+    let mut words: Vec<&str> = LATE_FIT_WORDS.to_vec();
+    words.extend(["--log", log.as_str()]);
+    let wrapped = run("fake_ext.py", &words, BATCHED_BEATS, BATCHED_LAST);
+    let slot = wrapped
+        .iter()
+        .find(|line| line.starts_with("BDONE "))
+        .and_then(|line| line.split_whitespace().nth(1))
+        .expect("the held BDONE went out")
+        .to_string();
+    let text = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(
+        text.lines().any(|line| line == format!("LATEBDONE {slot}")),
+        "the log holds `LATEBDONE {slot}`: {text}"
     );
 }

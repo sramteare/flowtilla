@@ -149,6 +149,80 @@ fn pass_spec_of_grammar_at_with_a_grammar_sends_gprompt() {
     assert_eq!(spec.keys, " grammar={\"type\":\"object\"} gprompt=4");
 }
 
+/// `LE1b` r1d T3: the words of one pass over a grammar request (`{"type":"object"}`), its
+/// prompt the ids `prompt` (a continuation) or the request's own (`None`, pass 1).
+fn grammar_pass(prompt: Option<Vec<u32>>, grammar_at: Option<u32>, grammar: bool) -> String {
+    let mut req = GenRequest::new(Prompt::Tokens(vec![7, 8]), 8);
+    if grammar {
+        req.grammar = Some(r#"{"type":"object"}"#.to_string());
+    }
+    let pass = PassWords {
+        prompt,
+        cap: 8,
+        ban_ids: Vec::new(),
+        reply_at: None,
+        grammar_at,
+    };
+    let Ok(spec) = pass_spec_of(&req, &pass) else {
+        panic!("an ids request is supported");
+    };
+    spec.keys
+}
+
+/// T3 branch 1: pass 1 sends the request's own sampling untouched (basalt @ 0db0a4faa,
+/// serve/service.py L1868-1880 settle pass 1's `GPROMPT_KEY` before the loop; L2257-2272 only
+/// rewrite it on a continuation): the first pass's grammar mark goes out as given.
+#[test]
+fn the_first_pass_keeps_the_requests_gprompt() {
+    assert_eq!(
+        grammar_pass(None, Some(1), true),
+        " grammar={\"type\":\"object\"} gprompt=1"
+    );
+}
+
+/// T3 branch 2: a continuation whose offset lies inside the extended prompt sets it
+/// (L2269-2270 `if gprompt0 is not None and 0 < gprompt0 < len(prompt)`).
+#[test]
+fn a_continuation_inside_its_prompt_sets_gprompt() {
+    assert_eq!(
+        grammar_pass(Some(vec![1, 2, 3, 4, 5]), Some(3), true),
+        " grammar={\"type\":\"object\"} gprompt=3"
+    );
+}
+
+/// T3 branch 3: a continuation with no offset (`gprompt0 = None`, L2267-2268) under a grammar
+/// REMOVES the key (L2271-2272 `elif GPROMPT_KEY in sampling`).
+#[test]
+fn a_continuation_without_an_offset_removes_gprompt() {
+    assert_eq!(
+        grammar_pass(Some(vec![1, 2, 3, 4, 5]), None, true),
+        " grammar={\"type\":\"object\"}"
+    );
+}
+
+/// T3 branch 4: an offset NOT inside the extended prompt (`gprompt0 >= len(prompt)`) fails
+/// L2269's `0 < gprompt0 < len(prompt)` and the key is removed (L2271-2272).
+#[test]
+fn a_continuation_offset_outside_its_prompt_removes_gprompt() {
+    assert_eq!(
+        grammar_pass(Some(vec![1, 2, 3]), Some(3), true),
+        " grammar={\"type\":\"object\"}",
+        "len(prompt) = 3: 3 < 3 is false"
+    );
+    assert_eq!(
+        grammar_pass(Some(vec![1, 2, 3]), Some(9), true),
+        " grammar={\"type\":\"object\"}",
+        "9 lies past the 3-id prompt"
+    );
+}
+
+/// T3 branch 5: without a grammar the block of L2262-2272 never runs - the continuation's
+/// sampling carries no `GPROMPT_KEY` word whatever the offset says.
+#[test]
+fn a_continuation_without_a_grammar_leaves_gprompt_alone() {
+    assert_eq!(grammar_pass(Some(vec![1, 2, 3, 4, 5]), Some(3), false), "");
+}
+
 /// The word the DONE line writes in its `finish` slot.
 fn last_with_finish(finish: Option<&str>) -> Last {
     Last {

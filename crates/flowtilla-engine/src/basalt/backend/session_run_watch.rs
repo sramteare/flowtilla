@@ -17,7 +17,7 @@ use std::sync::Arc;
 use crate::basalt::session::Input;
 use crate::generate::{FinishReason, GenState, STOP_CANCEL, STOP_LEFT};
 
-use super::session_run::Task;
+use super::session_run::{Bound, Task};
 
 impl Task {
     /// A live core whose sink asked to stop the engine (`sink_stop`, raised in `act`) whose
@@ -126,6 +126,14 @@ impl Task {
                 .and_then(|live| live.req.as_mut())
             {
                 req.stop_delivered |= *bit;
+                // `LE1b` r1d F1 (stop table B20/S21): the sink's stop is `gen.close()`, and from
+                // here Python waits for the STOPped run's end bounded ONLY by the engine silence
+                // (basalt @ 0db0a4faa, serve/engine/process.py L1218-1226 batched, L2141-2156
+                // solo); Flowtilla's own stall bound is over - the core's drain deadline is the
+                // bound now.
+                if *bit == STOP_LEFT && req.sink_stop {
+                    req.bound = Bound::Over;
+                }
             }
         }
         // Each input goes to the request it was queued for, never to whoever holds the id now

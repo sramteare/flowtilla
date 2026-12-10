@@ -11,6 +11,10 @@ explicit `--fit 1` with ` batch_slots=1` on the INFO line, and holds the FIRST
 `BDONE ` line `--late-bdone S` seconds, marking `LATEBDONE <slot>` in the
 `--log` file before releasing it - exactly the two lines LE1b used to carry
 inside the fake (basalt @ 0db0a4faa, serve/tests/test_parallel.py, FAKE_BATCH).
+LE1b r1d adds `--late-done S`: the FIRST solo `DONE ` line that ends a STOPped
+run (finish word `cancel`) is held S seconds, marking `LATEDONE` in the `--log`
+file before it goes out - the solo twin of `--late-bdone`. Without the option
+nothing changes.
 """
 import runpy
 import sys
@@ -30,6 +34,12 @@ if "--late-bdone" in sys.argv:                                        # mode (b)
     del sys.argv[_at:_at + 2]                                         # the fake never sees it
 else:
     late = 0.0
+if "--late-done" in sys.argv:
+    _at = sys.argv.index("--late-done")
+    late_done = float(sys.argv[_at + 1])
+    del sys.argv[_at:_at + 2]
+else:
+    late_done = 0.0
 one_slot = "--fit" in sys.argv and int(sys.argv[sys.argv.index("--fit") + 1]) == 1
 log_path = sys.argv[sys.argv.index("--log") + 1] if "--log" in sys.argv else None
 FAKE = Path(__file__).resolve().parent / "../../../../conformance/fake-engine/fake_batch.py"
@@ -37,15 +47,16 @@ FAKE = Path(__file__).resolve().parent / "../../../../conformance/fake-engine/fa
 _real = sys.stdout                                                    # the fake's own print()
 _lock = threading.Lock()                                              # writes one whole line
 _sent = [False]                                                       # the late BDONE was held
+_sent_done = [False]                                                  # the late solo DONE was held
 _pending = []                                                         # its thread, joined on a normal end
 
 
-def _hold(line, slot):
-    time.sleep(late)
+def _hold(line, slot, wait=None, marker="LATEBDONE"):
+    time.sleep(late if wait is None else wait)
     with _lock:
         if log_path:                                                  # append only when writing
             with open(log_path, "a") as f:
-                f.write(f"LATEBDONE {slot}\n")
+                f.write(f"{marker} {slot}\n")
                 f.flush()
         _real.write(line)
         _real.flush()
@@ -60,6 +71,12 @@ class Proxy:
             if late > 0 and s.startswith("BDONE ") and not _sent[0]:
                 _sent[0] = True
                 t = threading.Thread(target=_hold, args=(s, s.split()[1]), daemon=True)
+                _pending.append(t)
+                t.start()
+                return len(s)
+            if late_done > 0 and s.startswith("DONE ") and s.split()[5:6] == ["cancel"] and not _sent_done[0]:
+                _sent_done[0] = True
+                t = threading.Thread(target=_hold, args=(s, "solo", late_done, "LATEDONE"), daemon=True)
                 _pending.append(t)
                 t.start()
                 return len(s)
