@@ -94,7 +94,7 @@ impl Pack {
         self.sections.get(name)
     }
 
-    /// Read one section's bytes (basalt @ 0db0a4faa `tools/model_file.py` 302-306 `read`).
+    /// Read one section's bytes (basalt @ 0db0a4faa `tools/model_file.py` 303-307 `read`).
     ///
     /// # Errors
     ///
