@@ -44,7 +44,7 @@ Python Basalt at `basalt-live-main 0db0a4faa`, as `llm-stats` parses it:
 
 | field | Python value | where the Python answers it | Flowtilla today | gap |
 | --- | --- | --- | --- | --- |
-| `engine` | `"basalt"` | `serve/handler.py` 559-568: `/health` 200 carries `"service": "basalt"` (L567); `llm-stats`' `detect()` returns `"basalt"` on it | `"llamacpp"` - `/health` and `/v1/status` answer `"flowtilla"`, so `detect()` falls back | TG1, the server identity hook (plan §10.2) |
+| `engine` | `"basalt"` | `serve/handler.py` 559-568: `/health` 200 carries `"service": "basalt"` (L567); `llm-stats`' `detect()` returns `"basalt"` on it | `"basalt"` - `/health` carries `service: "basalt"` since TG1a | none (must match) |
 | `info.model` | `"m"` | `serve/handler.py` 586-589: `/v1/models` lists `router.models()` (`serve/router.py` 756), whose rows are `Service.model_entry()` (`serve/service.py` 114-127): `"id": self.model`, the configured alias - `m` here | `"m"` - the same alias | none (must match) |
 | `info.ctx` | the model's `max_context` - **needs a Python capture** | `serve/service.py` 120-121: `meta.n_ctx` = `engine.max_context or known_ctx or configured_ctx`; `llm-stats` reads it from `/v1/models` (`serve/handler.py` 586-589) or `/props`' `default_generation_settings.n_ctx` (`serve/handler.py` 945-980) | `null` - no engine facts in this build | LC5 facts (`max_context`/`n_ctx`) |
 | `cards` | the machine's card map - **needs a Python capture** | `serve/handler.py` 607 answers `router.card_state()` (`serve/router.py` 1297): every card of the server, its residents and holder | machine-dependent; not compared while unpinned | TG1, the card view's parity |
@@ -91,7 +91,6 @@ fails the test by name, never skips. Every file the test writes lives under
 
 | field | closes | note |
 | --- | --- | --- |
-| `engine` | TG1 - the server identity hook (plan §10.2: `/health` and `/v1/status` carry `service: "basalt"`) | Flowtilla answers `"flowtilla"`, so `detect()` falls back to `"llamacpp"` and reads the llama.cpp Prometheus names instead of the Basalt JSON `/metrics` |
 | `info.ctx` | LC5 facts - the engine's `n_ctx` reaches `/v1/models` meta and `/props` | needs a Python capture: the value is the captured model's `max_context` (`serve/service.py` 120-121), which no handler line alone fixes |
 | `cards` | TG1 - the card view's parity (the R2.9 rows against Python's `card_state`) | needs a Python capture: the rows name the machine's cards and the model's placement (`serve/router.py` 1297) |
 | `counters` | TG1b - the `/metrics` `engine`/`live`/`totals`/`requests` blocks (and the `/slots` rows) | Flowtilla's `/metrics` carries no `totals`/`live` blocks yet, so `basalt_counters()` maps no counter |
