@@ -12,7 +12,7 @@ use crate::basalt::session::{
 };
 use crate::basalt::wire::{Command, Last};
 use crate::generate::{FinishReason, GenRequest, Prompt, Timings, Usage};
-use crate::outcome::EngineError;
+use crate::outcome::{EngineError, ENGINE_ERROR_KIND};
 
 /// The [`EngineFacts`] of one READY/INFO pair (process.py:108-113, 391-399); `silence_s` is
 /// the effective `ENGINE_SILENCE_S` (P74, `0.0` waits forever) the caller runs the cores
@@ -177,7 +177,7 @@ pub(super) fn engine_error(end: &SessionError) -> EngineError {
         },
         SessionError::Engine { message, .. } => EngineError::Failed {
             status: None,
-            kind: "engine_error".to_string(),
+            kind: ENGINE_ERROR_KIND.to_string(),
             message: message.clone(),
         },
         SessionError::Silent(why) => EngineError::Died { note: why.clone() },
@@ -245,7 +245,7 @@ pub(super) fn engine_end_error(last: &Last) -> Option<EngineError> {
     }?;
     Some(EngineError::Failed {
         status: None,
-        kind: "engine_error".to_string(),
+        kind: ENGINE_ERROR_KIND.to_string(),
         message: message.to_string(),
     })
 }

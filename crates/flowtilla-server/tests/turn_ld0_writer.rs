@@ -33,14 +33,21 @@
     clippy::unwrap_used
 )]
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::to_bytes;
 use axum::http::header::CONTENT_TYPE;
 use axum::response::Response;
+use flowtilla_engine::backend::{
+    Backend, Exit, Generation as EngineGeneration, LaunchSpec, ParkCheck, ParkOutcome, Ready, SpawnReport,
+};
+use flowtilla_engine::capabilities::Capabilities;
 use flowtilla_engine::fake::FakeBackend;
 use flowtilla_engine::fake_api::Gate;
+use flowtilla_engine::generate::{channel, FinishReason, GenRequest, GenStream, Lease as EngineLease, Timings, Usage};
+use flowtilla_engine::outcome::{EngineError, EngineResult};
 use flowtilla_router::api::ReplicaBackend;
 use flowtilla_server::testing::TestServer;
 use serde_json::{json, Value};
@@ -60,6 +67,133 @@ async fn raised(backend: Arc<FakeBackend>) -> TestServer {
         .expect("server");
     server.raise().await.expect("the engines start");
     server
+}
+
+/// How long the [`Failing`] engine lets its held reply stand before it fails
+/// it, and the engine's own words for that: what the fake's generate gate
+/// answers with when nobody releases it (`flowtilla_engine::fake`, `op`
+/// `generate` and the bound's whole seconds), so the failure this case reads is
+/// the one the fake engine has always produced.
+const GATE_WAIT: Duration = Duration::from_millis(100);
+
+/// A server whose one model is served by a [`Failing`] engine.
+async fn raised_failing(backend: Arc<Failing>) -> TestServer {
+    let server = TestServer::start(&[MODEL], vec![backend as Arc<dyn ReplicaBackend>])
+        .await
+        .expect("server");
+    server.raise().await.expect("the engines start");
+    server
+}
+
+/// The fake engine's own failure, after one step: a generation that decodes one
+/// token and then holds on a gate nobody releases, so the gate's bound turns the
+/// held reply into `GenEvent::Error`.
+///
+/// The one token first is the whole reason this engine exists: the driver primes
+/// a streamed answer on the engine's **first** event
+/// (`routes::turn`'s `Format::primed`), so an engine that fails without a word
+/// is answered *before* the headers - a real status and no stream at all - and
+/// there would be no failure after the headers for this file's case to read.
+/// The fake cannot put a count in front of its gate either (its count is spoken
+/// only once the gate opens), so the step is scripted here. The lifecycle rides
+/// the fake behind it and only `generate` is its own.
+struct Failing {
+    inner: Arc<FakeBackend>,
+    gate: Arc<Gate>,
+}
+
+impl Failing {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: FakeBackend::builder(MODEL).build().into(),
+            gate: Gate::new(),
+        })
+    }
+}
+
+impl Backend for Failing {
+    fn start(
+        &self,
+        spec: &LaunchSpec,
+        generation: EngineGeneration,
+        on_spawn: SpawnReport,
+    ) -> impl Future<Output = EngineResult<Ready>> + Send {
+        self.inner.start(spec, generation, on_spawn)
+    }
+
+    fn unload(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.unload()
+    }
+
+    fn park(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
+        self.inner.park(fits)
+    }
+
+    fn wake(&self, free_mib: &[(u32, u64)]) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.wake(free_mib)
+    }
+
+    fn evict(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.evict()
+    }
+
+    fn sleep(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
+        self.inner.sleep(fits)
+    }
+
+    fn wake_from_sleep(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.wake_from_sleep()
+    }
+
+    fn vram(&self, reserve_mib: u64) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.vram(reserve_mib)
+    }
+
+    fn exited(&self) -> impl Future<Output = Exit> + Send {
+        self.inner.exited()
+    }
+
+    fn generate(
+        &self,
+        _lease: EngineLease,
+        _request: GenRequest,
+    ) -> impl Future<Output = EngineResult<GenStream>> + Send {
+        let gate = Arc::clone(&self.gate);
+        async move {
+            let (stream, producer) = channel();
+            tokio::spawn(async move {
+                // One step: what puts the failure behind the headers.
+                if producer.token("o").is_ok() {
+                    if gate.wait_within(GATE_WAIT).await.is_err() {
+                        producer.error(EngineError::TimedOut {
+                            op: "generate",
+                            after_s: GATE_WAIT.as_secs(),
+                        });
+                    } else {
+                        producer.done(FinishReason::Stop, Usage::default(), Timings::default());
+                    }
+                }
+                producer.end();
+            });
+            Ok(stream)
+        }
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        self.inner.capabilities()
+    }
+
+    fn death_note(&self) -> Option<String> {
+        self.inner.death_note()
+    }
+
+    fn weights_bytes(&self) -> Option<u64> {
+        self.inner.weights_bytes()
+    }
+
+    fn launch_fingerprint(&self) -> String {
+        self.inner.launch_fingerprint()
+    }
 }
 
 /// Drive one request and hand back its status, its `content-type` and its whole
@@ -140,14 +274,14 @@ async fn every_frame_of_a_stream_is_one_whole_data_event() {
 #[tokio::test]
 async fn a_failure_after_the_headers_rides_the_stream_as_one_frame_then_the_terminator() {
     // The gate is never released: the engine's own bound turns the held reply
-    // into a `GenEvent::Error`, which is the failure this case reads.
-    let backend = Arc::new(
-        FakeBackend::builder(MODEL)
-            .gate_generate(Gate::new())
-            .gate_wait(Duration::from_millis(100))
-            .build(),
-    );
-    let server = raised(backend).await;
+    // into a `GenEvent::Error`, which is the failure this case reads - and the
+    // engine sent one token before it, so the headers were out and the failure
+    // really is after them. A failure with nothing before it is the engine's
+    // first event, which the driver reads before the headers
+    // (`routes::turn`'s `Format::primed`) and answers as a status: that arm is
+    // `tests/mutants_m4.rs`'s
+    // `an_engine_failure_that_arrives_as_the_first_event_is_answered_before_the_headers`.
+    let server = raised_failing(Failing::new()).await;
     let mut body = chat();
     body["stream"] = json!(true);
     let (status, content_type, text) = drive(&server, "/v1/chat/completions", body).await;

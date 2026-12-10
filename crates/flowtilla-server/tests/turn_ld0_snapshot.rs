@@ -741,7 +741,11 @@ const ANSWERS: &[Answer] = &[
         status: 503,
         content_type: "application/json",
         retry_after: None,
-        body: "{\"error\": {\"type\": \"server_error\", \"message\": \"the engine ended the reply without reporting its end\"}}",
+        // LD0b round 2: a collected engine death is worded by `_died` (basalt @
+        // 0db0a4faa serve/handler.py 449-451, 876-877), so it carries the restart
+        // hint while the router runs - the same words the streamed case below
+        // already carried.
+        body: "{\"error\": {\"type\": \"server_error\", \"message\": \"the engine ended the reply without reporting its end; the next request restarts it\"}}",
     },
     Answer {
         label: "05-engine-gone",
@@ -759,7 +763,8 @@ const ANSWERS: &[Answer] = &[
         status: 503,
         content_type: "application/json",
         retry_after: None,
-        body: "{\"error\": {\"type\": \"server_error\", \"message\": \"the engine ended the reply without reporting its end\"}}",
+        // LD0b round 2: the collected death's `_died` hint, as on chat above.
+        body: "{\"error\": {\"type\": \"server_error\", \"message\": \"the engine ended the reply without reporting its end; the next request restarts it\"}}",
     },
     Answer {
         label: "05-engine-gone",
