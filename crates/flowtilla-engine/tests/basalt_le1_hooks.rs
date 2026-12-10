@@ -15,7 +15,7 @@ use std::time::Duration;
 use flowtilla_engine::backend::{Backend, Generation, LaunchSpec, SpawnReport, Spawned};
 use flowtilla_engine::basalt::argv::{BasaltOptions, Vision};
 use flowtilla_engine::basalt::backend::life::BasaltBackend;
-use flowtilla_engine::basalt::backend::session_task::{ByteSink, SinkFacts, SinkMaker, TokenSink};
+use flowtilla_engine::basalt::backend::session_task::{ByteSink, SinkEnd, SinkFacts, SinkMaker, TokenSink};
 use flowtilla_engine::basalt::served::ServedBasalt;
 use flowtilla_engine::generate::{Delta, FinishReason, GenEvent, GenRequest, GenStream, Lease, Prompt, Usage};
 use flowtilla_engine::process::tree;
@@ -179,11 +179,16 @@ impl TokenSink for StopAfter3 {
         self.pushed >= 3
     }
 
-    fn finish(&mut self, engine: FinishReason) -> (Delta, FinishReason) {
+    fn finish(&mut self, engine: FinishReason) -> SinkEnd {
         if let Some(tx) = self.engine_tx.take() {
             let _ = tx.send(engine);
         }
-        (Delta::default(), FinishReason::Stop)
+        SinkEnd {
+            delta: Delta::default(),
+            finish: FinishReason::Stop,
+            reasoning_tokens: 0,
+            stop_sequence: None,
+        }
     }
 }
 
@@ -195,8 +200,13 @@ impl TokenSink for ToolCallsFinish {
         Delta::default()
     }
 
-    fn finish(&mut self, _engine: FinishReason) -> (Delta, FinishReason) {
-        (Delta::default(), FinishReason::ToolCalls)
+    fn finish(&mut self, _engine: FinishReason) -> SinkEnd {
+        SinkEnd {
+            delta: Delta::default(),
+            finish: FinishReason::ToolCalls,
+            reasoning_tokens: 0,
+            stop_sequence: None,
+        }
     }
 }
 
@@ -229,6 +239,7 @@ async fn the_maker_gets_the_engines_context_and_the_prompt_length() {
             prompt_tokens: 2,
             completion_tokens: 10,
             cached_tokens: 0,
+            ..Usage::default()
         },
         "the fake's DONE counts (DONE 10 2 ...)"
     );
@@ -262,6 +273,50 @@ async fn a_sink_that_wants_stop_ends_the_engine_early() {
         FinishReason::Cancel,
         "the stop reaches the engine through the client-cancel path (fake DONE says cancel)"
     );
+    engine.unload().await;
+}
+
+/// The sink of the IR-1/IR-2 hook test: its `SinkEnd` names a reasoning count and a stop string.
+struct EndReport;
+
+impl TokenSink for EndReport {
+    fn push(&mut self, _id: u32, _logprobs: Option<flowtilla_engine::basalt::wire::Logprobs>) -> Delta {
+        Delta::default()
+    }
+
+    fn finish(&mut self, engine: FinishReason) -> SinkEnd {
+        SinkEnd {
+            delta: Delta::default(),
+            finish: engine,
+            reasoning_tokens: 7,
+            stop_sequence: Some("X".to_string()),
+        }
+    }
+}
+
+/// IR-1 / IR-2 r1: what the sink's `finish` puts in its `SinkEnd` reaches the request's `Done`
+/// event: `usage.reasoning_tokens` carries the sink's count and `stop_sequence` the sink's string.
+#[tokio::test]
+async fn the_sinks_end_reaches_the_done_event() {
+    let maker: SinkMaker = Arc::new(|_request: &GenRequest, _facts: &SinkFacts| Box::new(EndReport));
+    let engine = Served::fake("sink-end-done", maker);
+    let _guard = engine.start(1).await;
+    let mut stream = engine.generate(vec![b'a'.into(), b'b'.into()], 32, 1).await;
+    let (reasoning, stop) = loop {
+        match bounded!(stream.next()) {
+            Some(GenEvent::Delta(_)) => {}
+            Some(GenEvent::Done {
+                usage, stop_sequence, ..
+            }) => break (usage.reasoning_tokens, stop_sequence),
+            Some(GenEvent::Error(error)) => panic!("the request failed: {error:?}"),
+            None => panic!("the stream ended without the engine's end"),
+        }
+    };
+    assert_eq!(
+        reasoning, 7,
+        "the sink's SinkEnd.reasoning_tokens rides on the Done's usage"
+    );
+    assert_eq!(stop.as_deref(), Some("X"), "the sink's stop_sequence rides on the Done");
     engine.unload().await;
 }
 

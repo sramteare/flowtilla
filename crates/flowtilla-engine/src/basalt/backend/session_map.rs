@@ -163,6 +163,9 @@ pub(super) fn cost_of(last: &Last) -> (FinishReason, Usage, Timings) {
             prompt_tokens: whole(last.prompt_tokens),
             completion_tokens: whole(last.generated),
             cached_tokens: whole(last.reused),
+            // IR-2: the engine's DONE line has no reasoning count (S2381 is the
+            // Shaper's own `thinking_n`); the session takes it from the sink.
+            reasoning_tokens: 0,
         },
         Timings {
             prompt_ms: last.prompt_ms.unwrap_or(0.0),

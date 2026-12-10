@@ -278,9 +278,15 @@ impl Task {
         match end {
             End::Done { last } => {
                 let (engine_finish, usage, timings) = cost_of(&last);
-                let (tail, finish) = live.sink.finish(engine_finish);
-                live.producer.delta(&tail).ok();
-                live.producer.done(finish, usage, timings);
+                let end = live.sink.finish(engine_finish);
+                live.producer.delta(&end.delta).ok();
+                // IR-2: the engine's DONE line has no reasoning count - the sink's
+                // `thinking_n` fills the usage (S2011/S2381).
+                let mut usage = usage;
+                usage.reasoning_tokens = end.reasoning_tokens;
+                // IR-1: the stop string that ended the reply rides on the Done (S2383).
+                live.producer
+                    .done_stopped(end.finish, usage, timings, end.stop_sequence);
             }
             End::Error(session_error) => live.producer.error(engine_error(&session_error)),
         }

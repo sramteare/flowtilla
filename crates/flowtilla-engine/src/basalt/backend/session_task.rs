@@ -104,9 +104,29 @@ pub trait TokenSink: Send {
     }
 
     /// The reply ended; `engine` is the engine's own finish (`Cancel` also when the sink's stop
-    /// request cancelled it). Returns the last Delta (whatever the sink still holds) and the
-    /// finish the request reports.
-    fn finish(&mut self, engine: FinishReason) -> (Delta, FinishReason);
+    /// request cancelled it). Returns the [`SinkEnd`]: the last Delta (whatever the sink still
+    /// holds), the finish the request reports, the sink's reasoning count and the stop string.
+    fn finish(&mut self, engine: FinishReason) -> SinkEnd;
+}
+
+/// Everything the reply says at its end (IR-1 / IR-2): the last [`Delta`], the finish the
+/// request reports, and the two figures the engine's `DONE` line does not carry but the Python's
+/// `done` dict does: the sink's reasoning token count - `thinking_n`, answered as
+/// `done["reasoning_tokens"]` (`basalt @ 0db0a4faa, serve/service.py` 2011, 2381; the Responses
+/// route's `output_tokens_details.reasoning_tokens`, `serve/api/responses.py` 622-625) - and the
+/// stop string that ended the reply (`done["stop_sequence"]`, `serve/service.py` 2383, read by
+/// `serve/api/anthropic.py` 96-98).
+#[derive(Debug)]
+pub struct SinkEnd {
+    /// The last Delta: whatever the sink still holds.
+    pub delta: Delta,
+    /// The finish the request reports.
+    pub finish: FinishReason,
+    /// The sink's reasoning tokens (`thinking_n`); `ByteSink` has no parser to count with: 0.
+    pub reasoning_tokens: u32,
+    /// The stop string that ended the reply; `None` when something else ended it (a `ByteSink`
+    /// matches no stop strings: none).
+    pub stop_sequence: Option<String>,
 }
 
 /// The test sink: a token id below 256 is that byte of text, every other id is ignored, and the
@@ -154,14 +174,17 @@ impl TokenSink for ByteSink {
         }
     }
 
-    fn finish(&mut self, engine: FinishReason) -> (Delta, FinishReason) {
-        (
-            Delta {
+    fn finish(&mut self, engine: FinishReason) -> SinkEnd {
+        SinkEnd {
+            delta: Delta {
                 content: String::from_utf8_lossy(&self.held).into_owned(),
                 ..Delta::default()
             },
-            engine,
-        )
+            finish: engine,
+            // No parser counts reasoning and no matcher hits a stop string here.
+            reasoning_tokens: 0,
+            stop_sequence: None,
+        }
     }
 }
 
