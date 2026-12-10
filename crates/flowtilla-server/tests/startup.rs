@@ -69,7 +69,7 @@ async fn a_route_that_needs_a_model_answers_503_with_retry_after() {
     let (status, body, headers) = server.get_headers("/health").await;
     assert_eq!(status, 503, "{body}");
     assert_eq!(body["status"], "starting", "{body}");
-    assert_eq!(body["service"], "flowtilla", "{body}");
+    assert_eq!(body["service"], "basalt", "{body}");
     assert_eq!(body["api_key"], json!(false), "{body}");
     assert_eq!(
         body["startup"],
