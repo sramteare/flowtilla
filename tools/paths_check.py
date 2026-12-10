@@ -17,8 +17,9 @@ Patterns (module-level PATTERNS, plus the run-time username one):
   tilde-dev    ~/dev/
   tilde-local  ~/.local/
   home-dev     $HOME/dev or ${HOME}/dev
-  home-path    /home/<name>/ where <name> is [A-Za-z0-9._-]+ and is NOT the
-               test placeholder `u` (so /home/u/x is allowed, /home/alice/x is not)
+  home-path    /home/<name>/ where <name> is [A-Za-z0-9._-]+ and is NOT one of
+               the test placeholders `u` or `user` (so /home/u/x and
+               /home/user/x are allowed, /home/alice/x is not)
   run-guarded  logs/run-guarded
   username     the machine's username as a whole word, read at RUN TIME from
                `id -un` (never stored anywhere); if `id -un` fails or prints
@@ -54,7 +55,7 @@ PATTERNS = [
     ("tilde-dev", re.compile(r"~/dev/")),
     ("tilde-local", re.compile(r"~/\.local/")),
     ("home-dev", re.compile(r"\$HOME/dev|\$\{HOME\}/dev")),
-    ("home-path", re.compile(r"/home/(?!u/)[A-Za-z0-9._-]+/")),
+    ("home-path", re.compile(r"/home/(?!(?:u|user)/)[A-Za-z0-9._-]+/")),
     ("run-guarded", re.compile(r"logs/run-guarded")),
 ]
 
@@ -250,9 +251,11 @@ def self_test() -> int:
             "hit_tilde_local.txt": "tool at ~/.local/bin/foo\n",
             "hit_home_dev.txt": "export X=$HOME/dev/x\n",
             "hit_home_path.txt": "path /home/alice/data\n",
+            "hit_home_username.txt": "path /home/userx/data\n",
             "hit_run_guarded.txt": "sh logs/run-guarded.sh x\n",
             "hit_username.txt": "user zz-test-user logged in\n",
             "neg_home_u.txt": "path /home/u/data\n",
+            "neg_home_user.txt": "path /home/user/data\n",
             "allow_one.txt": "~/dev/x\n",
             "allow_other.txt": "~/dev/y\n",
         }
@@ -289,8 +292,16 @@ def self_test() -> int:
               "case run-guarded: expected a run-guarded hit in hit_run_guarded.txt")
         check(("hit_username.txt", "username") in hitset,
               "case username: expected a username hit in hit_username.txt (injected zz-test-user)")
+        # allowed home-path placeholders: the generic test homes /home/u/ and
+        # /home/user/; any other name, even one starting with `user`, still hits
         check(not any(p == "neg_home_u.txt" for (p, _ln, _n, _line) in hits),
               "case home-path-u: /home/u/x must NOT hit (neg_home_u.txt was reported)")
+        check(not any(p == "neg_home_user.txt" for (p, _ln, _n, _line) in hits),
+              "case home-path-user: /home/user/x must NOT hit (neg_home_user.txt was reported)")
+        check(("hit_home_username.txt", "home-path") in hitset,
+              "case home-path-username: expected a home-path hit in hit_home_username.txt "
+              "(/home/userx/ is not the placeholder `user`; the lookahead must not "
+              "swallow longer names)")
         check(not any(p == "untracked.txt" for (p, _ln, _n, _line) in hits),
               "case untracked: an untracked file with a hit must NOT be reported")
         check(not any(p == "binary.bin" for (p, _ln, _n, _line) in hits),
