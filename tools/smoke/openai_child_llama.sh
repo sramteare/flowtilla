@@ -8,12 +8,13 @@
 #   start      flowtilla boots on the one-profile `--config`, loads the gguf on
 #              the child the profile launches, and says so over HTTP.
 #   chat       a non-streaming POST /v1/chat/completions answers with content.
-#   stream     the same with "stream": true answers `data:` frames ending in
-#              `data: [DONE]`.
+#   stream     the same with "stream": true answers `data:` frames: at least
+#              one token frame, then `data: [DONE]` last.
 #   cancel     a long stream cut by the client leaves the engine usable: within
 #              10 s a new short chat answers 200 again.
 #   unload     POST /v1/unload stops the llama-server child (found through the
-#              flowtilla pid's /proc children - no pattern match anywhere).
+#              session of the flowtilla pid - no pattern match, no parentage
+#              alone, anywhere).
 #   vram_load  some card's used memory rose by more than 1024 MiB on the load;
 #              those are "the engine's cards".
 #   vram_card  no card other than the `--gpu` one rose by more than 1024 MiB on
@@ -26,6 +27,10 @@
 # the three paths), `port` (the free loopback port) and `config` (the writer of
 # <work>/config.json). A failed step marks the run bad and the steps after it
 # report "not reached"; the run still walks to its cleanup and its summary.
+#
+# `--self-test` runs the process guards and the stream check on their own, with
+# no GPU, flowtilla or llama-server: the checks run on `sleep` processes the
+# self-test starts under its own `setsid` (see st_main below).
 #
 # It loads a real model onto a real card, so it is NOT run on a workstation:
 # the GPU session runs it as a queue job, and the job's card is the `--gpu` the
@@ -53,8 +58,8 @@
 # any step and before the work dir is made.
 #
 # The three paths are required and no default names a machine path; the script
-# builds nothing and takes the binaries as they come. It needs python3, curl
-# and nvidia-smi on PATH, reads the cards nvidia-smi lists (no card count,
+# builds nothing and takes the binaries as they come. It needs python3, curl,
+# nvidia-smi and setsid on PATH, reads the cards nvidia-smi lists (no card count,
 # index or device is assumed - `--gpu` is only checked against that list), and
 # talks to flowtilla on one free loopback port picked at run time. Binding port
 # 0 gets a port nothing listens on; --avoid-port lets a caller rule out ports it
@@ -93,10 +98,18 @@ it, and the profile's env renders it into the child's CUDA_VISIBLE_DEVICES -
 the openai_child adapter sets no cards itself. A CUDA_VISIBLE_DEVICES already
 set in this script's environment must be empty or exactly CARD.
 
-Needs python3, curl and nvidia-smi on PATH. Builds nothing. flowtilla listens
-on a free loopback port picked at run time: binding port 0 gets a port nothing
-listens on, and --avoid-port lets a caller rule out ports it wants kept free,
-e.g. ones a server may bind later.
+Needs python3, curl, nvidia-smi and setsid on PATH. Builds nothing. flowtilla
+listens on a free loopback port picked at run time: binding port 0 gets a port
+nothing listens on, and --avoid-port lets a caller rule out ports it wants kept
+free, e.g. ones a server may bind later.
+
+--self-test runs the process guards and the stream check on their own, with no
+GPU, no flowtilla and no llama-server: sleep processes the self-test starts
+under its own setsid show that a pid whose start time no longer matches gets no
+signal, that a matching one is signalled, that the session-id scan still finds
+a child whose parent was killed first, and that a lone `data: [DONE]` is
+rejected. It takes no other argument and exits 0 only when all four checks
+pass.
 EOF
 }
 
@@ -107,6 +120,7 @@ GPU=""
 ALIAS="smoke"
 WORK=""
 AVOID_PORTS=()
+SELF_TEST=0
 
 while (($# > 0)); do
   case "$1" in
@@ -126,6 +140,10 @@ while (($# > 0)); do
       AVOID_PORTS+=("$avoid_port")
       shift 2
       ;;
+    --self-test)
+      SELF_TEST=1
+      shift
+      ;;
     -h | --help)
       usage
       exit 0
@@ -137,6 +155,469 @@ while (($# > 0)); do
       ;;
   esac
 done
+
+# --------------------------------------------------------------------------------
+# process identity: the one helper that may ever signal, and the session scan
+# --------------------------------------------------------------------------------
+
+# This script runs on a shared machine: a pid it recorded can be recycled by
+# the kernel into somebody else's process the moment the original dies, so no
+# pid is ever signalled on the strength of its number alone. Every process this
+# script starts is remembered by its pid AND its start time - field 22 of
+# /proc/<pid>/stat, the clock ticks at boot of the process - and the only kill
+# in the whole script, signal_if_ours below, re-reads that field before it
+# signals and skips the pid when it no longer matches.
+
+# The comm field of /proc/<pid>/stat can hold spaces and parentheses, so the
+# fields after it are parsed after the LAST ')', never by splitting the line:
+# everything from the state (field 3) on, one word per field.
+stat_after_comm() {
+  local stat
+  stat=$(cat "/proc/$1/stat" 2>>"$SINK") || return 1
+  printf '%s\n' "${stat##*') '}"
+}
+
+# proc_field <pid> <n>: field n of /proc/<pid>/stat, counted as man 5 proc
+# counts it (comm included). Field 3 is the state, 4 the ppid, 6 the session
+# id, 22 the start time in clock ticks since boot.
+proc_field() {
+  local pid=$1 field=$2 rest
+  local -a words
+  rest=$(stat_after_comm "$pid") || return 1
+  read -ra words <<<"$rest"
+  # rest starts at field 3, so field n is word n-3 of it.
+  printf '%s\n' "${words[field - 3]-}"
+}
+
+proc_start() { proc_field "$1" 22; }
+
+# proc_argv0 <pid>: argv[0] of the process; empty when it has no cmdline (a
+# zombie, a kernel thread) - and then it is not ours to signal either.
+proc_argv0() {
+  local cmd
+  cmd=$(cat "/proc/$1/cmdline" 2>>"$SINK" | tr '\0' '\n') || return 1
+  printf '%s\n' "${cmd%%$'\n'*}"
+}
+
+# The argv[0] basenames this script may ever signal: the basenames of
+# --flowtilla and --llama-server, set once their paths are resolved below, and
+# in the self-test the processes the self-test itself starts.
+OURS_NAMES=""
+
+# is_ours <pid> <start>: the process of <pid> is the one that started at
+# <start> and its argv[0] names one of OURS_NAMES. A pid that died, was
+# recycled, or belongs to somebody else fails here - the script must never
+# signal it.
+is_ours() {
+  local pid=$1 start=${2-} now name base
+  [[ -n $pid && -n $start ]] || return 1
+  now=$(proc_start "$pid") || return 1
+  [[ $now == "$start" ]] || return 1
+  name=$(proc_argv0 "$pid") || return 1
+  [[ -n $name ]] || return 1
+  base=${name##*/}
+  case " $OURS_NAMES " in
+    *" $base "*) return 0 ;;
+  esac
+  return 1
+}
+
+# running <pid> <start>: the process of <pid> is still the one that started at
+# <start> (is_ours: its start time and its argv[0]), and it is not already
+# dead-but-unreaped: our own flowtilla child stays a zombie until this script
+# waits for it, and a zombie is gone.
+running() {
+  local state
+  is_ours "$1" "$2" || return 1
+  state=$(proc_field "$1" 3 2>>"$SINK") || return 1
+  [[ $state != Z ]]
+}
+
+# signal_if_ours <SIG> <pid> <start>: the ONE kill of this script - every
+# signal it ever sends goes through here. It signals only when the pid is
+# still the process of the recorded start time with an argv[0] of OURS_NAMES
+# (is_ours); anything else is logged to $SINK and skipped, never signalled.
+# <SIG> is a signal name or number (TERM, KILL).
+signal_if_ours() {
+  local sig=$1 pid=$2 start=$3
+  if is_ours "$pid" "$start"; then
+    kill "-$sig" "$pid" 2>>"$SINK" || true
+    printf 'signal_if_ours: %s -> pid %s (start %s)\n' \
+      "$sig" "$pid" "$start" >>"$SINK" || true
+  else
+    printf 'signal_if_ours: SKIP %s -> pid %s: not ours (recorded start %s, current start %s)\n' \
+      "$sig" "$pid" "$start" \
+      "$(proc_start "$pid" 2>>"$SINK" || printf 'gone')" >>"$SINK" || true
+  fi
+  return 0
+}
+
+# session_members <sid>: every pid whose session id (field 6 of its stat) is
+# <sid>. Parentage is not consulted here: a child re-parented to init after
+# its parent died keeps its session id, and a ppid says nothing about whose
+# process a pid is.
+session_members() {
+  local sid=$1 dir pid stat rest
+  local -a fields
+  for dir in /proc/[0-9]*; do
+    pid=${dir#/proc/}
+    stat=$(cat "$dir/stat" 2>>"$SINK") || continue
+    rest=${stat##*') '}
+    read -ra fields <<<"$rest"
+    # rest starts at field 3, so the session (field 6) is word 3 of it.
+    if [[ ${fields[3]-} == "$sid" ]]; then
+      printf '%s\n' "$pid"
+    fi
+  done
+  return 0
+}
+
+# record_session: adopt into CHILD_PIDS/CHILD_STARTS every live member of
+# flowtilla's session that is not recorded yet: its start time must not predate
+# flowtilla's own (a member of the session cannot have started before the
+# session leader), and its argv[0] must name one of OURS_NAMES. This is how a
+# child re-parented after flowtilla's own death is still found - and at the
+# cleanup still signalled - never by parentage alone.
+record_session() {
+  local pid start name base i
+  [[ -n $FLOWTILLA_PID && -n $FLOWTILLA_START ]] || return 0
+  while read -r pid; do
+    [[ -n $pid ]] || continue
+    [[ $pid == "$FLOWTILLA_PID" ]] && continue
+    start=$(proc_start "$pid" 2>>"$SINK") || continue
+    ((10#$start >= 10#$FLOWTILLA_START)) 2>>"$SINK" || continue
+    for ((i = 0; i < ${#CHILD_PIDS[@]}; i++)); do
+      if [[ ${CHILD_PIDS[$i]} == "$pid" ]]; then
+        break
+      fi
+    done
+    if ((i < ${#CHILD_PIDS[@]})); then
+      continue
+    fi
+    name=$(proc_argv0 "$pid" 2>>"$SINK") || continue
+    base=${name##*/}
+    case " $OURS_NAMES " in
+      *" $base "*) ;;
+      *) continue ;;
+    esac
+    CHILD_PIDS+=("$pid")
+    CHILD_STARTS+=("$start")
+  done < <(session_members "$FLOWTILLA_PID")
+  return 0
+}
+
+# stream_body_ok <file>: the body of a streaming chat completion is accepted
+# only with at least one token frame - a `data:` frame other than `data: [DONE]`
+# that carries content - AND the last `data:` frame being `data: [DONE]`. A
+# lone `data: [DONE]` (an answer that ends at once) is not a stream.
+stream_body_ok() {
+  python3 - "$1" <<'PY'
+import sys
+
+with open(sys.argv[1], encoding="utf-8", errors="replace") as handle:
+    lines = [line.strip() for line in handle if line.strip()]
+frames = [line for line in lines if line.startswith("data:")]
+tokens = [line for line in frames
+          if line != "data: [DONE]" and line[5:].strip()]
+raise SystemExit(0 if tokens and frames[-1:] == ["data: [DONE]"] else 1)
+PY
+}
+
+# --------------------------------------------------------------------------------
+# the self-test: the guards and the stream check on processes of its own
+# --------------------------------------------------------------------------------
+
+# `--self-test` runs without a GPU, flowtilla or llama-server: it starts `sleep`
+# processes under its own `setsid` and exercises signal_if_ours, the session
+# scan and stream_body_ok on them. It signals only pids it started itself, each
+# verified the same way (is_ours), and leaves nothing running.
+
+ST_PIDS=()
+ST_STARTS=()
+ST_PID=""
+ST_PASSES=0
+ST_FAILS=0
+ST_FAILED=0
+
+st_ok() {
+  printf 'PASS %s\n' "$1"
+  ST_PASSES=$((ST_PASSES + 1))
+}
+
+st_bad() {
+  printf 'FAIL %s\n' "$1"
+  ST_FAILS=$((ST_FAILS + 1))
+  ST_FAILED=1
+}
+
+# st_gone <pid>: the pid is dead or a zombie - gone for this script.
+st_gone() {
+  local state
+  [[ -e /proc/$1 ]] || return 0
+  state=$(proc_field "$1" 3 2>>"$SINK") || return 0
+  [[ $state == Z ]]
+}
+
+st_wait_gone() {
+  local waited=0
+  while ! st_gone "$1" && ((waited < 10)); do
+    sleep 1
+    waited=$((waited + 1))
+  done
+  st_gone "$1"
+}
+
+# st_start_sleep <seconds>: start `sleep <seconds>` in its own session - the
+# self-test's own setsid, as the review requires - and set ST_PID to its pid.
+# The pid is verified to lead its own session the same way the start step
+# verifies flowtilla (field 6 of its stat == its pid); the caller records
+# ST_PID and its start time in ST_PIDS/ST_STARTS for the cleanup.
+st_start_sleep() {
+  local sid
+  setsid sleep "$1" &
+  ST_PID=$!
+  sid=$(proc_field "$ST_PID" 6 2>>"$SINK") || sid=""
+  if [[ $sid != "$ST_PID" ]]; then
+    printf 'st_start_sleep: pid %s is not the leader of its own session (session %s)\n' \
+      "$ST_PID" "$sid" >>"$SINK"
+    return 1
+  fi
+  return 0
+}
+
+# st_a: a recorded pid whose start time no longer matches gets NO signal. The
+# wrong start time is recorded on purpose - a recycled pid would look exactly
+# like this - signal_if_ours must skip it, and the sleep must still be alive
+# afterwards.
+st_a() {
+  local pid start wrong
+  st_start_sleep 60 || {
+    st_bad "st_a: could not start a sleep in its own session (see $SINK)"
+    return 0
+  }
+  pid=$ST_PID
+  start=$(proc_start "$pid" 2>>"$SINK") || {
+    st_bad "st_a: no start time for pid $pid"
+    return 0
+  }
+  ST_PIDS+=("$pid")
+  ST_STARTS+=("$start")
+  wrong=$((start + 1000000))
+  signal_if_ours TERM "$pid" "$wrong"
+  if running "$pid" "$start"; then
+    st_ok "st_a: a pid recorded with a wrong start time got no signal (sleep $pid still alive)"
+  else
+    st_bad "st_a: the sleep $pid was gone after a signal that should have been skipped"
+  fi
+  signal_if_ours TERM "$pid" "$start"
+  if st_wait_gone "$pid"; then
+    wait "$pid" 2>>"$SINK" || true
+    st_ok "st_a: the same sleep died when signalled with its real start time"
+  else
+    st_bad "st_a: the sleep $pid survived its real SIGTERM"
+  fi
+  return 0
+}
+
+# st_b: a matching pid IS signalled: the sleep dies on the SIGTERM.
+st_b() {
+  local pid start
+  st_start_sleep 60 || {
+    st_bad "st_b: could not start a sleep in its own session (see $SINK)"
+    return 0
+  }
+  pid=$ST_PID
+  start=$(proc_start "$pid" 2>>"$SINK") || {
+    st_bad "st_b: no start time for pid $pid"
+    return 0
+  }
+  ST_PIDS+=("$pid")
+  ST_STARTS+=("$start")
+  signal_if_ours TERM "$pid" "$start"
+  if st_wait_gone "$pid"; then
+    wait "$pid" 2>>"$SINK" || true
+    st_ok "st_b: a pid with a matching start time was signalled and the sleep $pid is gone"
+  else
+    st_bad "st_b: the sleep $pid survived its SIGTERM"
+  fi
+  return 0
+}
+
+# st_c: the session scan finds a child even after its parent was killed first.
+# The parent is `setsid bash -c 'sleep 300 & wait'`: a session leader with a
+# sleep in its session. The parent bash is killed by its verified pid; the
+# sleep is re-parented and invisible to any parentage scan, but it keeps the
+# session id, so the session scan still finds it - and the cleanup stops it.
+st_c() {
+  local pbash pbash_start member sleep_pid="" sstart i waited=0 found=""
+  setsid bash -c 'sleep 300 & wait' &
+  pbash=$!
+  pbash_start=$(proc_start "$pbash" 2>>"$SINK") || {
+    st_bad "st_c: no start time for the parent bash $pbash"
+    return 0
+  }
+  if [[ $(proc_field "$pbash" 6 2>>"$SINK") != "$pbash" ]]; then
+    st_bad "st_c: the parent bash $pbash is not the leader of its own session (see $SINK)"
+    return 0
+  fi
+  ST_PIDS+=("$pbash")
+  ST_STARTS+=("$pbash_start")
+  # Wait until the session holds the sleep beside the parent.
+  while ((waited < 10)) && [[ -z $sleep_pid ]]; do
+    while read -r member; do
+      if [[ -n $member && $member != "$pbash" ]]; then
+        sleep_pid=$member
+        break
+      fi
+    done < <(session_members "$pbash")
+    if [[ -z $sleep_pid ]]; then
+      sleep 1
+      waited=$((waited + 1))
+    fi
+  done
+  if [[ -z $sleep_pid ]]; then
+    st_bad "st_c: the session of $pbash never held a second member"
+    return 0
+  fi
+  sstart=$(proc_start "$sleep_pid" 2>>"$SINK") || sstart=""
+  if [[ -n $sstart ]]; then
+    ST_PIDS+=("$sleep_pid")
+    ST_STARTS+=("$sstart")
+  fi
+  # Kill the parent by its verified pid.
+  signal_if_ours TERM "$pbash" "$pbash_start"
+  waited=0
+  while ! st_gone "$pbash" && ((waited < 10)); do
+    sleep 1
+    waited=$((waited + 1))
+  done
+  if ! st_gone "$pbash"; then
+    st_bad "st_c: the parent bash $pbash never died"
+    return 0
+  fi
+  # The live scan of the session must still find the re-parented sleep.
+  FLOWTILLA_PID=$pbash
+  FLOWTILLA_START=$pbash_start
+  CHILD_PIDS=()
+  CHILD_STARTS=()
+  record_session
+  for ((i = 0; i < ${#CHILD_PIDS[@]}; i++)); do
+    if [[ ${CHILD_PIDS[$i]} == "$sleep_pid" ]] &&
+      running "${CHILD_PIDS[$i]}" "${CHILD_STARTS[$i]}"; then
+      found=$sleep_pid
+    fi
+  done
+  if [[ -z $found ]]; then
+    st_bad "st_c: the session scan did not find the re-parented sleep $sleep_pid after its parent $pbash was killed"
+    CHILD_PIDS=()
+    CHILD_STARTS=()
+    FLOWTILLA_PID=""
+    FLOWTILLA_START=""
+    return 0
+  fi
+  st_ok "st_c: the session scan found the re-parented sleep $sleep_pid after its parent $pbash was killed"
+  # The cleanup path stops it, verified the same way.
+  for ((i = 0; i < ${#CHILD_PIDS[@]}; i++)); do
+    signal_if_ours TERM "${CHILD_PIDS[$i]}" "${CHILD_STARTS[$i]}"
+  done
+  for ((i = 0; i < ${#CHILD_PIDS[@]}; i++)); do
+    if ! st_wait_gone "${CHILD_PIDS[$i]}"; then
+      st_bad "st_c: the session member ${CHILD_PIDS[$i]} survived its SIGTERM"
+    fi
+  done
+  wait "$pbash" 2>>"$SINK" || true
+  CHILD_PIDS=()
+  CHILD_STARTS=()
+  FLOWTILLA_PID=""
+  FLOWTILLA_START=""
+  st_ok "st_c: the session scan's cleanup stopped the sleep"
+  return 0
+}
+
+# st_d: the stream check needs at least one token frame before `data: [DONE]`.
+# A lone `data: [DONE]` is rejected; token frames followed by [DONE] are
+# accepted. The check is fed the two texts directly.
+st_d() {
+  local lone="$WORK/selftest-lone.body" ok="$WORK/selftest-tokens.body"
+  printf 'data: [DONE]\n\n' >"$lone"
+  if stream_body_ok "$lone"; then
+    st_bad "st_d: a lone 'data: [DONE]' was accepted"
+  else
+    st_ok "st_d: a lone 'data: [DONE]' is rejected"
+  fi
+  printf 'data: {"choices":[{"delta":{"content":"one"}}]}\n\n' >"$ok"
+  printf 'data: {"choices":[{"delta":{"content":"two"}}]}\n\n' >>"$ok"
+  printf 'data: [DONE]\n\n' >>"$ok"
+  if stream_body_ok "$ok"; then
+    st_ok "st_d: token frames followed by 'data: [DONE]' are accepted"
+  else
+    st_bad "st_d: token frames followed by 'data: [DONE]' were rejected"
+  fi
+  return 0
+}
+
+# st_cleanup: the trap of the self-test - signal every pid the self-test
+# started that is still running, verified the same way, and leave nothing
+# running.
+st_cleanup() {
+  local i waited=0 alive_count
+  for ((i = 0; i < ${#ST_PIDS[@]}; i++)); do
+    signal_if_ours TERM "${ST_PIDS[$i]}" "${ST_STARTS[$i]}"
+  done
+  while ((waited < 10)); do
+    alive_count=0
+    for ((i = 0; i < ${#ST_PIDS[@]}; i++)); do
+      if running "${ST_PIDS[$i]}" "${ST_STARTS[$i]}"; then
+        alive_count=$((alive_count + 1))
+      fi
+    done
+    if ((alive_count == 0)); then
+      return 0
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  for ((i = 0; i < ${#ST_PIDS[@]}; i++)); do
+    signal_if_ours KILL "${ST_PIDS[$i]}" "${ST_STARTS[$i]}"
+  done
+  return 0
+}
+
+# st_main: the whole self-test. It needs no GPU, no flowtilla and no llama-
+# server: only the sleep processes it starts under its own setsid.
+st_main() {
+  if [[ -z $WORK ]]; then
+    WORK="logs/tmp/self-test-$(date +%Y%m%d-%H%M%S)"
+  fi
+  mkdir -p "$WORK" || return 2
+  WORK=$(cd "$WORK" && pwd)
+  SINK="$WORK/stderr.sink"
+  : >"$SINK" || return 2
+  OURS_NAMES="sleep bash"
+  FLOWTILLA_PID=""
+  FLOWTILLA_START=""
+  CHILD_PIDS=()
+  CHILD_STARTS=()
+  trap 'st_cleanup; exit 130' INT
+  trap 'st_cleanup; exit 143' TERM
+  trap 'st_cleanup' EXIT
+  st_a
+  st_b
+  st_c
+  st_d
+  st_cleanup
+  printf '\nself-test: %d passed, %d failed\n' "$ST_PASSES" "$ST_FAILS"
+  if ((ST_FAILED == 1)); then
+    return 1
+  fi
+  return 0
+}
+
+if ((SELF_TEST == 1)); then
+  st_rc=0
+  st_main || st_rc=$?
+  exit "$st_rc"
+fi
 
 missing=()
 [[ -n $FLOWTILLA ]] || missing+=(--flowtilla)
@@ -214,6 +695,11 @@ MODEL=$(abs_path "$MODEL")
 [[ $LLAMA_SERVER == /* ]] || LLAMA_SERVER="$PWD/$LLAMA_SERVER"
 [[ $MODEL == /* ]] || MODEL="$PWD/$MODEL"
 
+# The only argv[0] basenames this script may ever signal: the two binaries it
+# started. is_ours checks them, so a recycled pid belonging to anybody else -
+# or to another engine on this shared machine - is never signalled.
+OURS_NAMES="${FLOWTILLA##*/} ${LLAMA_SERVER##*/}"
+
 # --------------------------------------------------------------------------------
 # the step table and the cleanup of the processes this script started
 # --------------------------------------------------------------------------------
@@ -222,7 +708,10 @@ STEPS=()
 RESULTS=()
 FAILED=0
 FLOWTILLA_PID=""
+FLOWTILLA_START=""
+FLOWTILLA_SESSION=""
 CHILD_PIDS=()
+CHILD_STARTS=()
 VRAM_BEFORE="$WORK/vram-before.rows"
 VRAM_LOADED="$WORK/vram-loaded.rows"
 VRAM_AFTER="$WORK/vram-after.rows"
@@ -251,16 +740,8 @@ fail() {
   FAILED=1
 }
 
-alive() { kill -0 "$1" 2>>"$SINK"; }
-
-# Alive and signallable, and not already dead-but-unreaped: our own flowtilla
-# child stays a zombie until this script waits for it, and a zombie is gone.
-running() {
-  local state
-  alive "$1" || return 1
-  state=$(sed -e 's/.*) //' -e 's/ .*//' "/proc/$1/stat" 2>>"$SINK") || return 1
-  [[ $state != Z ]]
-}
+# running is defined with the process guards above (is_ours and signal_if_ours):
+# it is the liveness the whole script checks, and the self-test needs it too.
 
 children_of() {
   local pid=$1 file
@@ -269,43 +750,57 @@ children_of() {
   done | tr ' ' '\n' | sed '/^$/d'
 }
 
-# The pids the flowtilla child ever spawned, recorded while they are alive:
-# they are the only pids besides flowtilla itself this script may ever signal.
+# The pids the flowtilla child ever spawned, recorded while they are alive,
+# each with the start time (field 22 of its stat) read at that moment: they are
+# the only pids besides flowtilla itself this script may ever signal, and
+# signal_if_ours only ever signals a pid whose start time still matches. A pid
+# whose start time cannot be read is not recorded at all.
 record_children() {
-  local kid
+  local kid start
   [[ -n $FLOWTILLA_PID ]] || return 0
   while read -r kid; do
     [[ -n $kid ]] || continue
     case " ${CHILD_PIDS[*]-} " in
       *" $kid "*) continue ;;
     esac
+    start=$(proc_start "$kid" 2>>"$SINK") || continue
     CHILD_PIDS+=("$kid")
+    CHILD_STARTS+=("$start")
   done < <(children_of "$FLOWTILLA_PID")
 }
 
 cleanup() {
-  local pid waited=0 left=() still=()
+  local i waited=0 left=() left_starts=() still=()
   # First the children of the moment: one spawned since the last poll of the
-  # step that was running is then on the list this trap has to clear.
+  # step that was running is then on the list this trap has to clear, and so is
+  # any member of flowtilla's session the parentage scan has not seen.
   record_children
-  for pid in "$FLOWTILLA_PID" ${CHILD_PIDS[@]+"${CHILD_PIDS[@]}"}; do
-    { [[ -n $pid ]] && running "$pid" && left+=("$pid"); } || true
+  record_session
+  left=()
+  left_starts=()
+  if [[ -n $FLOWTILLA_PID && -n $FLOWTILLA_START ]]; then
+    left+=("$FLOWTILLA_PID")
+    left_starts+=("$FLOWTILLA_START")
+  fi
+  for ((i = 0; i < ${#CHILD_PIDS[@]}; i++)); do
+    left+=("${CHILD_PIDS[$i]}")
+    left_starts+=("${CHILD_STARTS[$i]}")
   done
   ((${#left[@]} > 0)) || return 0
-  for pid in "${left[@]}"; do
-    kill -TERM "$pid" 2>>"$SINK" || true
+  for ((i = 0; i < ${#left[@]}; i++)); do
+    signal_if_ours TERM "${left[$i]}" "${left_starts[$i]}"
   done
   while ((waited < 10)); do
     sleep 1
     waited=$((waited + 1))
     still=()
-    for pid in "${left[@]}"; do
-      { running "$pid" && still+=("$pid"); } || true
+    for ((i = 0; i < ${#left[@]}; i++)); do
+      { running "${left[$i]}" "${left_starts[$i]}" && still+=("$i"); } || true
     done
     ((${#still[@]} > 0)) || return 0
     if ((waited == 10)); then
-      for pid in "${still[@]}"; do
-        kill -KILL "$pid" 2>>"$SINK" || true
+      for i in ${still[@]+"${still[@]}"}; do
+        signal_if_ours KILL "${left[$i]}" "${left_starts[$i]}"
       done
     fi
   done
@@ -320,7 +815,7 @@ trap cleanup EXIT
 # --------------------------------------------------------------------------------
 
 tools=()
-for tool in python3 curl nvidia-smi; do
+for tool in python3 curl nvidia-smi setsid; do
   command -v "$tool" >>"$SINK" 2>>"$SINK" || tools+=("$tool")
 done
 [[ -x $FLOWTILLA ]] || tools+=("flowtilla is no executable file: $FLOWTILLA")
@@ -654,42 +1149,61 @@ if ((FAILED == 0)); then
   # crates/flowtilla-server/src/main.rs:203-209); an absolute XDG_CACHE_HOME is
   # the form the lookup accepts, and $WORK is absolute from the argument
   # parsing. Without it both would land in $HOME/.cache of the job.
+  #
+  # `setsid` makes flowtilla the leader of its own session, so its pid is the
+  # session id: every process it spawns - even one re-parented to init after
+  # flowtilla itself has been signalled - stays findable by that session id
+  # (field 6 of its stat). That is how the cleanup and the stop step look for
+  # leftovers; parentage alone is never used for it.
   XDG_CACHE_HOME="$WORK/cache" \
-    "$FLOWTILLA" --config "$WORK/config.json" --host 127.0.0.1 --port "$PORT" \
+    setsid "$FLOWTILLA" --config "$WORK/config.json" --host 127.0.0.1 --port "$PORT" \
     >"$WORK/flowtilla.log" 2>&1 &
   FLOWTILLA_PID=$!
+  FLOWTILLA_START=$(proc_start "$FLOWTILLA_PID" 2>>"$SINK") || FLOWTILLA_START=""
+  FLOWTILLA_SESSION=$(proc_field "$FLOWTILLA_PID" 6 2>>"$SINK") || FLOWTILLA_SESSION=""
 
-  # 600 s is the bound of a big gguf's first load; the poll step is 2 s.
-  loaded_at=0
-  deadline=$((SECONDS + 600))
-  while ((SECONDS < deadline)); do
-    record_children
-    if ! running "$FLOWTILLA_PID"; then
-      break
-    fi
-    if health_and_metrics_loaded; then
-      loaded_at=1
-      break
-    fi
-    sleep 2
-  done
-  record_children
-
-  if ((loaded_at == 1)); then
-    if ((VRAM_READY == 1)) && ! vram_snapshot "$WORK/vram-loaded.raw" "$VRAM_LOADED"; then
-      VRAM_READY=0
-      fail vram_loaded "nvidia-smi did not answer (see $SINK)"
-    fi
-    if ((${#CHILD_PIDS[@]} == 0)); then
-      fail start "the model reads loaded but no child pid was ever recorded under pid $FLOWTILLA_PID: the unload and stop steps have nothing to look for"
-    else
-      pass start
-      STARTED=1
-    fi
-  elif ! running "$FLOWTILLA_PID"; then
-    fail start "flowtilla (pid $FLOWTILLA_PID) exited before the model loaded: $(log_tail)"
+  # The session id has to be flowtilla's own pid right after the start: if
+  # setsid had to fork (it does when the caller is a process-group leader),
+  # the pid this script holds is not the session leader and the session scan
+  # would miss the child. The start step then fails and the cleanup clears it.
+  if [[ -z $FLOWTILLA_START || $FLOWTILLA_SESSION != "$FLOWTILLA_PID" ]]; then
+    signal_if_ours TERM "$FLOWTILLA_PID" "$FLOWTILLA_START"
+    fail start "flowtilla (pid $FLOWTILLA_PID) is not the leader of its own session (session ${FLOWTILLA_SESSION:-gone}): a re-parented child would be out of reach of the session scan"
   else
-    fail start "no loaded model within 600 s: health body [$(body_of "$WORK/health.body")] metrics body [$(body_of "$WORK/metrics.body")]"
+    # 600 s is the bound of a big gguf's first load; the poll step is 2 s.
+    loaded_at=0
+    deadline=$((SECONDS + 600))
+    while ((SECONDS < deadline)); do
+      record_children
+      record_session
+      if ! running "$FLOWTILLA_PID" "$FLOWTILLA_START"; then
+        break
+      fi
+      if health_and_metrics_loaded; then
+        loaded_at=1
+        break
+      fi
+      sleep 2
+    done
+    record_children
+    record_session
+
+    if ((loaded_at == 1)); then
+      if ((VRAM_READY == 1)) && ! vram_snapshot "$WORK/vram-loaded.raw" "$VRAM_LOADED"; then
+        VRAM_READY=0
+        fail vram_loaded "nvidia-smi did not answer (see $SINK)"
+      fi
+      if ((${#CHILD_PIDS[@]} == 0)); then
+        fail start "the model reads loaded but no child pid was ever recorded under pid $FLOWTILLA_PID: the unload and stop steps have nothing to look for"
+      else
+        pass start
+        STARTED=1
+      fi
+    elif ! running "$FLOWTILLA_PID" "$FLOWTILLA_START"; then
+      fail start "flowtilla (pid $FLOWTILLA_PID) exited before the model loaded: $(log_tail)"
+    else
+      fail start "no loaded model within 600 s: health body [$(body_of "$WORK/health.body")] metrics body [$(body_of "$WORK/metrics.body")]"
+    fi
   fi
 else
   if ((NO_VRAM_BASELINE == 1)); then
@@ -735,16 +1249,8 @@ if ((STARTED == 1)); then
     "$(request_body "Count from one to five." 64 stream)" 120)
   if [[ $code != 200 ]]; then
     fail stream "HTTP $code: $(body_of "$WORK/stream.body")"
-  elif ! python3 - "$WORK/stream.body" <<'PY'
-import sys
-
-with open(sys.argv[1], encoding="utf-8", errors="replace") as handle:
-    lines = [line.strip() for line in handle if line.strip()]
-frames = [line for line in lines if line.startswith("data:")]
-raise SystemExit(0 if frames and frames[-1] == "data: [DONE]" else 1)
-PY
-  then
-    fail stream "no data: frames ending in 'data: [DONE]': $(body_of "$WORK/stream.body")"
+  elif ! stream_body_ok "$WORK/stream.body"; then
+    fail stream "no token data: frame followed by a final 'data: [DONE]': $(body_of "$WORK/stream.body")"
   else
     pass stream
   fi
@@ -809,8 +1315,7 @@ fi
 # (crates/flowtilla-server/src/routes/status.rs:95-105).
 if ((STARTED == 1)); then
   record_children
-  # All recorded pids, not just the first: `${children-}` is element 0 alone.
-  children=(${CHILD_PIDS[@]+"${CHILD_PIDS[@]}"})
+  record_session
   code=$(http POST /v1/unload "$WORK/unload.body" "$(unload_body)" 60)
   if [[ $code != 200 ]]; then
     fail unload "HTTP $code: $(body_of "$WORK/unload.body")"
@@ -819,8 +1324,10 @@ if ((STARTED == 1)); then
     deadline=$((SECONDS + 60))
     while ((SECONDS < deadline)); do
       still_running=0
-      for pid in ${children[@]+"${children[@]}"}; do
-        { [[ -n $pid ]] && running "$pid" && still_running=1; } || true
+      # All recorded pids, not just the first, each checked against its own
+      # start time.
+      for ((index = 0; index < ${#CHILD_PIDS[@]}; index++)); do
+        { running "${CHILD_PIDS[$index]}" "${CHILD_STARTS[$index]}" && still_running=1; } || true
       done
       [[ $(children_of "$FLOWTILLA_PID" | wc -l) -eq 0 ]] || still_running=1
       if ((still_running == 0)); then
@@ -871,28 +1378,32 @@ fi
 # --------------------------------------------------------------------------------
 
 if ((STARTED == 1)); then
-  stop_children=(${CHILD_PIDS[@]+"${CHILD_PIDS[@]}"})
-  if running "$FLOWTILLA_PID"; then
-    kill -TERM "$FLOWTILLA_PID" 2>>"$SINK" || true
+  if running "$FLOWTILLA_PID" "$FLOWTILLA_START"; then
+    signal_if_ours TERM "$FLOWTILLA_PID" "$FLOWTILLA_START"
   fi
   rc=0
   deadline=$((SECONDS + 30))
-  while running "$FLOWTILLA_PID"; do
+  while running "$FLOWTILLA_PID" "$FLOWTILLA_START"; do
     ((SECONDS < deadline)) || break
     sleep 1
   done
-  if running "$FLOWTILLA_PID"; then
+  if running "$FLOWTILLA_PID" "$FLOWTILLA_START"; then
     fail stop "flowtilla (pid $FLOWTILLA_PID) still alive 30 s after SIGTERM: $(log_tail)"
   else
     wait "$FLOWTILLA_PID" 2>>"$SINK" || rc=$?
+    # The leftovers are judged from a LIVE scan of flowtilla's session at this
+    # moment, not from a list copied before the SIGTERM: a child that died and
+    # whose pid was recycled must not count, and one re-parented after
+    # flowtilla's own death is only visible through the session id.
+    record_session
     left_over=()
-    for pid in ${stop_children[@]+"${stop_children[@]}"}; do
-      { [[ -n $pid ]] && running "$pid" && left_over+=("$pid"); } || true
+    for ((index = 0; index < ${#CHILD_PIDS[@]}; index++)); do
+      { running "${CHILD_PIDS[$index]}" "${CHILD_STARTS[$index]}" && left_over+=("${CHILD_PIDS[$index]}"); } || true
     done
     if ((rc != 0)); then
       fail stop "flowtilla ended by SIGTERM with code $rc, not 0: $(log_tail)"
     elif ((${#left_over[@]} > 0)); then
-      fail stop "the recorded child pids are still alive: ${left_over[*]}"
+      fail stop "a live scan of the session of pid $FLOWTILLA_PID still finds a member after its SIGTERM: ${left_over[*]}"
     else
       pass stop
     fi
