@@ -349,7 +349,7 @@ change, no exceptions; #41, #46, #49 and #50 got theirs after the merge) and a g
 - Phase 3, lane D (MVP APIs) done: H1 and LD1 (#28), LD2 (#32), LD3 (#33), LD4 (#34), LD0 (#37), LD7 (#39), LD8 (#40),
   LD1b (#41), LD-IR6 (#45), LD-IR129 (#49), LD6 (#51), LD6b (#53), LD5 (#54).
 - In progress: LC5b, LE1b, LE3, LE4, IR-12, LS1, LB3c, LB5 (phase 2); LD0b (MVP APIs); MF1, TG1c, TG1d, RC1a, DL1 (MVP cutover).
-- Telemetry: moved up as a priority by the user (2026-12-10); lane F, TM1-TM13 ("Telemetry" below). Two questions for the user stay open (the monitor ring switch, the overhead budget); neither blocks TM1-TM8.
+- Telemetry: moved up as a priority by the user (2026-12-10); lane F, TM1-TM13 ("Telemetry" below); the user's answers are recorded there, and no question stays open.
 - Planned: LC5-F1, PK1, PK2 (phase 2, before cutover); MF1b, MF2, MF2b, MV1a, MV1b, IR-13, CC1, SH1, RB1, CN1 (MVP cutover).
 - Cancelled: IR-10 (the chat render moved into the Basalt adapter as LE4; GenRequest does not change).
 
@@ -530,14 +530,21 @@ lane before the cutover but does not block it. **After** = post-cutover.
 
 | piece | crate | module |
 | --- | --- | --- |
-| `CardStats`, `Hardware::card_stats()`, NVML impl, procfs host reads, fake | flowtilla-hw | `card_stats.rs` (new, TM1); the trait method and the fake in `hardware.rs`/`fake.rs` by integrator hook |
-| per-request record on `RequestEnded`, history ring | flowtilla-router | `records.rs` (new, TM8); `core/types.rs`, `dispatch.rs`, `state.rs` by integrator patch |
-| Basalt `Backend::metrics()` aggregation | flowtilla-engine | `basalt/metrics_agg.rs` (new, TM9); the `metrics()` call in `basalt/served.rs` by hook |
+| `CardStats`, `Hardware::card_stats()`, NVML impl, procfs host reads, fake | flowtilla-hw | `hardware.rs`, `nvml.rs`, `procfs.rs` (new), `fake.rs` |
+| per-request record on `RequestEnded`, history ring | flowtilla-router | `core/types.rs` (integrator patch), `actor/core_task.rs`, `views.rs` |
+| Basalt `Backend::metrics()` aggregation | flowtilla-engine | `basalt/backend/metrics_agg.rs` (new) |
 | telemetry hub, registry, Prometheus renderer, totals, monitor ring, log ring, sampler, spans | flowtilla-server | `telemetry/{mod,registry,prom,totals,monitor,logs,hw,spans,assemble}.rs` |
-| routes | flowtilla-server | `routes/{logs,monitor,pricing}.rs` (TM6, TM5, TM4; mounts via integrator patch); `/metrics` stays in `routes/status.rs`, which calls TM10's `assemble_metrics()` (a hook) |
+| routes | flowtilla-server | `routes/status.rs` (`/metrics`), `routes/{logs,monitor,pricing}.rs` (mounts via integrator patch) |
+
+**Its own thread, never the inference threads.** USER (quoted, 2026-12-10): "this should be on a different thread
+from the inference." All telemetry work (the hub, the sampler, rendering, totals writes, log tailing, OTLP export)
+runs on a dedicated telemetry thread with its own single-threaded runtime, never on the runtime that serves
+requests and never in an engine session task. The inference path's whole cost is a non-blocking `try_send` of
+data it already holds (once per request, and once per stream chunk for the monitor, which hands over the chunk it
+already has). A test asserts that every telemetry handler runs on the telemetry thread.
 
 **The hub** (chosen over a server-side mutex: same single-owner rule as the router, §7.4, and no lock on a request
-path). One task owns all mutable telemetry state: counters, histograms, totals, the monitor and log rings.
+path). One task on the telemetry thread owns all mutable telemetry state: counters, histograms, totals, the monitor and log rings.
 Producers (the route at a turn's end, the sampler, the log layer) send `TelemetryMsg` over a bounded channel; a
 full channel drops the message and bumps a drop counter, never blocks the sender. Readers get a `watch` snapshot.
 
@@ -555,8 +562,8 @@ aggregates its own finished-request figures into `Metrics` (today the trait's `U
 used/total, temperature, power and limit, PCIe gen/width/rx/tx, SM/memory clocks, throttle reasons
 (util/telemetry.py:130-203). Host: CPU %, RAM used/total/cached, disk read rate from procfs, the fallback spec of
 util/telemetry.py:224-254. `CardReading` and its 2 s `FREE_CACHE_S` cache stay the router's scheduling read,
-untouched. The sampler is a server task at a 1 s default period. Each tick reads on `spawn_blocking` with a
-deadline, over every card the `Hardware` trait reports (no count is assumed; cards the router does not watch are sampled too), never a fixed number. It never touches the router
+untouched. The sampler runs on the telemetry thread at a 1 s default period. Each tick's NVML read is a
+blocking call with a deadline, over every card the `Hardware` trait reports (no count is assumed; cards the router does not watch are sampled too), never a fixed number. It never touches the router
 actor or a decode loop. nvml-wrapper's safe API covers every call, so no new `unsafe`.
 
 **Prometheus names — decision: keep `basalt_*` and the `model_name`/`gpu`/`name` labels through the cutover,
@@ -575,8 +582,9 @@ JSON, temp-in-dir + rename, finite-only load-merge, reset to `.prev.json`, path 
 step (all three drafts agree). The hub writes after each request, as the Python does, off the request path.
 
 **Monitor ring.** Python's bounds verbatim: 100 records per model, 128 KiB per field, 128 tools / 64 params / 64
-calls (monitor.py:12-20). Hooks at begin, the stream capture and finish. `clear` keeps in-flight records. Memory
-only, never on disk (it holds prompt bodies: RC1's privacy rule).
+calls (monitor.py:12-20). Hooks at begin, the stream capture and finish; the route only sends, the hub stores.
+`clear` keeps in-flight records. Memory only, never on disk (it holds prompt bodies: RC1's privacy rule). On by
+default, as in Python (USER, 2026-12-10: "on by default"); one config switch turns it off.
 
 **Logs.** A `tracing` layer feeds a 2000-entry ring `{id, t, src: srv|eng, level, text}`: ANSI stripped, 2000-char
 cap, the `[server] ` prefix strip (util/logbuf.py:12-49). Engine logs are tailed from the P1 supervisor's files
@@ -606,28 +614,23 @@ are named for §7.12 sign-off; one consistent version set must build offline (UN
 
 #### 5. Overhead budget
 
-Nothing in a decode loop writes telemetry, except the monitor's bounded per-chunk append, which the Python also
-does. Per finished request: one record move and one `try_send`; the hub then does O(1) work (three histogram
-observations of 12 buckets). Rendering happens only in the `/metrics` handler. The sampler runs on the blocking
-pool. OTel is a no-op without an endpoint.
-**Gate:** a harness (`tools/bench/**`, std `Instant`, since criterion is not in the local registry) runs a
-scripted stream through the fake engines with telemetry on and off. It records decode tok/s and p50/p99 TTFT in
-`docs/cutover/telemetry-overhead.md`, and fails above the budget (proposal: on adds ≤ 1% to decode throughput and
-≤ 0.5 ms to p99 TTFT; open question 4). The PB1 `llm-bench` performance gate is the real-GPU backstop.
+Telemetry never runs on an inference thread (section 3). The inference path does only non-blocking sends of data it
+already holds: no formatting, no lock, no allocation per token. A full channel drops and counts; it never waits.
+OTel is a no-op without an endpoint.
+**Checks:** (a) a test that every telemetry handler runs on the telemetry thread, and a plant that moves one onto
+the request runtime and fails it; (b) a harness (`tools/bench/**`, std `Instant`) runs a scripted stream through the
+fake engines with telemetry on and off and records decode tok/s and p50/p99 TTFT in
+`docs/cutover/telemetry-overhead.md`, so any cost the sends add is measured, not assumed. The PB1 `llm-bench`
+performance gate is the real-GPU backstop.
 
-#### 7. Open questions for the user
+#### 7. User answers (2026-12-10)
 
-USER (quoted, 2026-12-10), on Prometheus scraping: "not right now but should be easily integratable". So the
-exposition must work with a stock Prometheus scrape and no extra setup: plain `/metrics` answers 0.0.4 text to the
-Accept header Prometheus itself sends (negotiation as `wants_prometheus`), and `docs/telemetry.md` carries a
-ready-to-copy scrape job. Also settled by a machine check (2026-12-10): nothing scrapes :8000 with Prometheus (no Prometheus,
-Grafana, vmagent or OTel collector process, unit or binary), so the `basalt_*` families are Before, not Gate. The
-user's `llm-stats` reads the JSON `/metrics`, its `?model=` blocks, the records list and `/slots`, and those stay
-Gate. Nothing parses `--request-lines`, so it stays dropped.
+- Prometheus: "not right now but should be easily integratable" (section 6, TM10).
+- Monitor ring: "on by default".
+- Overhead: "this should be on a different thread from the inference" (sections 3 and 5).
+- Machine checks: nothing scrapes :8000 with Prometheus; nothing parses `--request-lines`.
 
-1. **The monitor ring holds prompt and answer bodies in memory (100 per model).** Keep it always on, as the Python
-   does, or behind a config switch?
-2. **Overhead budget:** is "telemetry on adds ≤ 1% to decode throughput and ≤ 0.5 ms to p99 TTFT" the right gate?
+No open questions remain.
 
 #### Task table (lane F, telemetry)
 
@@ -640,10 +643,10 @@ file is a hook commit that lane approves.
 | id | task | owned files | depends | tests |
 | --- | --- | --- | --- | --- |
 | TM1 | hw: `CardStats`, `Hardware::card_stats()` (`Unsupported` default), the NVML impl behind the safe trait, procfs host reads (CPU, RAM, disk rate), the static block, the fake | hw/src/card_stats.rs (the trait method, the NVML and procfs readers), hw/tests/card_stats*.rs; hooks: the `Hardware` trait and the fake in hw/src (integrator) | - | fake round-trip; procfs fixtures; no NVML gives `[]` without a panic; the `nvml` feature compiles in the gate; a GPU-QUEUE row reads real cards once  PLANNED (lane F, NOW) |
-| TM2 | server: the telemetry hub - registry (counters, gauges, histograms), a bounded inbox with a drop counter, a `watch` snapshot | server/src/telemetry/{mod,registry}.rs, server/tests/telemetry_tm2*.rs | the lib.rs patch | cumulative counters, one-hot state, non-finite and negative skips (prometheus.py 28-29), a full inbox drops and counts and never blocks  PLANNED (lane F, NOW) |
+| TM2 | server: the telemetry thread and hub - a dedicated thread with its own single-threaded runtime, never the request runtime (the user, 2026-12-10: "this should be on a different thread from the inference"); registry (counters, gauges, histograms), a bounded inbox with a drop counter (the inference path only makes non-blocking sends), a `watch` snapshot | server/src/telemetry/{mod,registry}.rs, server/tests/telemetry_tm2*.rs | the lib.rs patch | cumulative counters, one-hot state, non-finite and negative skips (prometheus.py 28-29), a full inbox drops and counts and never blocks; every handler runs on the telemetry thread, not a request-runtime thread  PLANNED (lane F, NOW) |
 | TM3 | server: the Prometheus renderer (pure) - the `basalt_*` name table, buckets, `_num` via pyfmt, `wants_prometheus` | server/src/telemetry/prom.rs, server/tests/prom_tm3*.rs, server/tests/data/prom_tm3/** | TM2's module | golden text vs `render_prometheus` on the same inputs; NaN/Inf/0 edges; the Accept/`?format` matrix  PLANNED (lane F, NOW) |
 | TM4 | server: the totals and pricing store (pure) - load, save, merge, reset, slug, cost, in Python's file format | server/src/telemetry/totals.rs, server/src/routes/pricing.rs (`/api/pricing`, `/api/totals-reset`), server/tests/totals_tm4*.rs | TM2's module | a Python-written file read by Rust and a Rust-written file read by `totals_load_file`; slug goldens; `.prev.json`; a crash plant for the atomic write; cost goldens  PLANNED (lane F, NOW) |
-| TM5 | server: the monitor ring, `/api/monitor[?id=]`, `POST /api/monitor/clear` | server/src/telemetry/monitor.rs, server/src/routes/monitor.rs, server/tests/monitor_tm5*.rs | TM2's module; the mount patch | caps under a flood; clear keeps in-flight; newest first with `in_flight`/`capacity`; `?id=` 404  PLANNED (lane F, NOW) |
+| TM5 | server: the monitor ring, `/api/monitor[?id=]`, `POST /api/monitor/clear` | server/src/telemetry/monitor.rs, server/src/routes/monitor.rs, server/tests/monitor_tm5*.rs | TM2's module; the mount patch | on by default with a config switch to turn it off (the user, 2026-12-10: "on by default"); caps under a flood; clear keeps in-flight; newest first with `in_flight`/`capacity`; `?id=` 404  PLANNED (lane F, NOW) |
 | TM6 | server: the log ring, level markers, the engine-log tail, `GET /api/logs`, `/api/logs/stream` | server/src/telemetry/logs.rs, server/src/routes/logs.rs, server/tests/logs_tm6*.rs | TM2's module; the mount patch | ring overflow keeps the tail; `after`/`limit` cursor goldens; ANSI and prefix strip; tail-from-end and re-read on shrink with a rotating fixture; the SSE client bound  PLANNED (lane F, NOW) |
 | TM7 | server: the hardware sampler task - period, `spawn_blocking` with a deadline, every card the trait reports, a 60-sample history, the last reading kept | server/src/telemetry/hw.rs, server/tests/hw_tm7*.rs | TM1, TM2 | a fake-clock series rolls at 60; an unreadable card stays `None`; the read runs off the runtime threads; no NVML means absent sections  PLANNED (lane F, after TM1+TM2) |
 | TM8 | router: per-request records - `RequestEnded` carries the `Done` summary (integrator patch: core/types.rs, dispatch.rs, state.rs), `RequestRecord` grows, the record goes to the hub; the route's `ttft_s`/`duration_s` is a hook in routes/turn.rs (lane D) | router/src/records.rs, router tests records_tm8*.rs; hooks: routes/turn.rs | TM2; IR-12 for the Basalt goldens only | golden `requests` block vs service.py 2325-2337 on scripted turns (fake and generic adapter now, Basalt after IR-12); the ring caps at 500; the pool merge sums; history stays with the model  PLANNED (lane F, NOW on the fake) |
