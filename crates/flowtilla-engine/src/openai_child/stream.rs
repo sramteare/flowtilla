@@ -598,7 +598,8 @@ fn put_sampling(body: &mut Map<String, Value>, s: &Sampling) {
 
 /// One message in the `OpenAI` shape: the role word; `content` as a string
 /// when it is one text part, else the `{"type":"text"}` /
-/// `{"type":"image_url"}` array; the tool words when present.
+/// `{"type":"image_url"}` / `{"type":"video_url"}` array; the tool words when
+/// present.
 fn message_json(m: &ChatMessage) -> Value {
     let role = match m.role {
         Role::System => "system",
@@ -609,7 +610,7 @@ fn message_json(m: &ChatMessage) -> Value {
     let one_text = if m.content.len() == 1 {
         match &m.content[0] {
             ContentPart::Text(t) => Some(json!(t)),
-            ContentPart::Image { .. } => None,
+            ContentPart::Image { .. } | ContentPart::Video { .. } => None,
         }
     } else {
         None
@@ -622,6 +623,10 @@ fn message_json(m: &ChatMessage) -> Value {
                     ContentPart::Text(t) => json!({"type": "text", "text": t}),
                     ContentPart::Image { url } => {
                         json!({"type": "image_url", "image_url": {"url": url}})
+                    }
+                    // options forwarding to a child: lane B/C's decision (IR-13 follow-up)
+                    ContentPart::Video { url, .. } => {
+                        json!({"type": "video_url", "video_url": {"url": url}})
                     }
                 })
                 .collect(),
