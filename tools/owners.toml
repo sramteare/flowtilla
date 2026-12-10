@@ -936,6 +936,16 @@ owner = "LD6"
 why = "Python json.loads error messages, shared by the routes"
 
 [[own]]
+glob = "crates/flowtilla-server/src/routes/error_map.rs"
+owner = "LD5"
+why = "route error answers, shared by Messages and Responses"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/messages_ld5.rs"
+owner = "LD5"
+why = "/v1/messages golden replay and route tests"
+
+[[own]]
 glob = "crates/flowtilla-api/tests/data/anthropic/live/**"
 owner = "LD8"
 why = "sanitized live Anthropic request shapes"
