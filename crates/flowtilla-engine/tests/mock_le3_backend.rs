@@ -23,6 +23,8 @@ use flowtilla_engine::mock::{MockEngine, MockOptions};
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_engine::shaping::shaper_sinks;
 
+#[path = "mock_le3_backend/review.rs"]
+mod review;
 #[path = "data/shaping_la7/shaper_dialect.rs"]
 mod shaper_dialect;
 #[path = "data/shaping_le1/sink_units.rs"]

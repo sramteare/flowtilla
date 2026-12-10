@@ -20,7 +20,7 @@ use std::sync::Arc;
 use flowtilla_models::byte_tok::ByteTokenizer;
 use tokio::sync::Notify;
 
-use crate::backend::{Backend, Exit, Generation, LaunchSpec, ParkCheck, ParkOutcome, Ready, SpawnReport, Spawned};
+use crate::backend::{Backend, Exit, Generation, LaunchSpec, ParkCheck, ParkOutcome, Ready, SpawnReport};
 use crate::basalt::backend::session_task::{SinkFacts, SinkMaker};
 use crate::capabilities::{Capabilities, MemoryModel};
 use crate::generate::{channel, FinishReason, GenRequest, GenState, GenStream, Lease, Prompt, Timings, Usage};
@@ -48,19 +48,39 @@ struct Shared {
 pub struct MockBackend {
     engine: Arc<MockEngine>,
     sinks: SinkMaker,
+    /// The slot count `start` reports (see [`MockBackend::with_slots`]).
+    slots: u32,
     shared: Arc<Shared>,
 }
 
 impl MockBackend {
     /// `engine` is the scripted engine; `sinks` makes each request's sink
-    /// (production: `shaper_sinks(model)`).
+    /// (production: `shaper_sinks(model)`). Without [`with_slots`]
+    /// [`MockBackend::with_slots`], the Ready reports one slot.
+    ///
+    /// [`with_slots`]: MockBackend::with_slots
     #[must_use]
     pub fn new(engine: Arc<MockEngine>, sinks: SinkMaker) -> Self {
         Self {
             engine,
             sinks,
+            slots: 1,
             shared: Arc::new(Shared::default()),
         }
+    }
+
+    /// Report the engine's batch as its slot count: `Ready::slots` is "the
+    /// slots the engine opened" (`backend.rs` 291), and Python's slot line is
+    /// read off the engine's own batch (`basalt @ 0db0a4faa, serve/server.py`
+    /// 714: `slots_text(engine.batch, ...)`). `engine_batch` is the
+    /// `MockOptions.batch` the engine was built with: a batch below 2 is no
+    /// batch (`basalt @ 0db0a4faa, serve/engine/mock.py` 26), and an engine
+    /// without one reports the readiness minimum of 1, never 0
+    /// (`crate::openai_child::backend` 577-583).
+    #[must_use]
+    pub fn with_slots(mut self, engine_batch: usize) -> Self {
+        self.slots = u32::try_from(engine_batch).unwrap_or(u32::MAX).max(1);
+        self
     }
 
     /// The ids the mock engine generates on: `Tokens` as they are, `Text` as
@@ -93,28 +113,31 @@ fn request_fault(message: String) -> EngineError {
 }
 
 impl Backend for MockBackend {
-    /// No process to spawn: the pid tree is empty (`Spawned::pids`,
-    /// `backend.rs` 268-275 - there are no pids to list) and Ready answers at
-    /// once with the engine's own context (`engine.max_context`, mock.py:13).
+    /// No process to spawn, so NO spawn is reported: `on_spawn` stays
+    /// uncalled. The router books whatever the report names
+    /// (`flowtilla-router/src/registry.rs` ~107: `core.pids.insert`), and
+    /// `engine_lives` (`flowtilla-router/src/schedule/grant.rs` 200-202:
+    /// `core.pids.get(&replica).is_none_or(|tree| !tree.is_empty())`) reads a
+    /// booked EMPTY tree as a dead engine - reporting `pids: []` would leave
+    /// the replica ungrantable forever. A synthetic pid is worse: the router
+    /// kills reported pid trees for real (`Effect::Kill`). No entry, and
+    /// `is_none_or` says lives. Ready answers at once with the engine's own
+    /// context (`engine.max_context`, mock.py:13).
     fn start(
         &self,
         _spec: &LaunchSpec,
         generation: Generation,
-        on_spawn: SpawnReport,
+        _on_spawn: SpawnReport,
     ) -> impl Future<Output = EngineResult<Ready>> + Send {
         let shared = Arc::clone(&self.shared);
         let max_context = self.engine.max_context();
+        let slots = self.slots;
         async move {
             shared.generation.store(generation.0, Ordering::SeqCst);
             shared.dead.store(false, Ordering::SeqCst);
-            on_spawn(Spawned {
-                pids: Vec::new(),
-                generation,
-            });
             Ok(Ready {
-                // The mock has no slot table; one request at a time is what
-                // the engine does without batch mode (mock.py:40-42).
-                slots: 1,
+                // The engine's batch as slots; 1 without a batch mode.
+                slots,
                 max_context,
                 info: BTreeMap::new(),
                 capabilities: None,
@@ -186,7 +209,28 @@ impl Backend for MockBackend {
     /// every token, a client cancel only cancels the engine, and a sink stop
     /// stops the engine without touching the producer's cancel (LE1 H1: the
     /// sink's final Delta must survive it).
-    fn generate(&self, _lease: Lease, request: GenRequest) -> impl Future<Output = EngineResult<GenStream>> + Send {
+    ///
+    /// The lease is checked here, not by the caller (`Backend::generate`,
+    /// `backend.rs` 614-620), with the two `Died` refusals of
+    /// `FakeBackend::generate` (`crate::fake` 792-803) mirrored: an engine
+    /// that stood down at the `unload` serves nothing, and a lease naming an
+    /// older generation than the one the last `start` put this engine under
+    /// belongs to a run this engine has left.
+    fn generate(&self, lease: Lease, request: GenRequest) -> impl Future<Output = EngineResult<GenStream>> + Send {
+        if self.shared.dead.load(Ordering::SeqCst) {
+            return std::future::ready(Err(EngineError::Died {
+                note: UNLOADED.to_string(),
+            }));
+        }
+        let running = self.shared.generation.load(Ordering::SeqCst);
+        if lease.generation < running {
+            return std::future::ready(Err(EngineError::Died {
+                note: format!(
+                    "the request's lease names generation {}, which this engine has left: it runs {running}",
+                    lease.generation
+                ),
+            }));
+        }
         let ids = match Self::ids_of(&request) {
             Ok(ids) => ids,
             Err(err) => return std::future::ready(Err(err)),
@@ -202,10 +246,11 @@ impl Backend for MockBackend {
         // producer's cancel bit is the client's alone.
         let engine_state = GenState::new();
         // mock.py takes `script[:max_new]`; 0 is "the rest of the context"
-        // (GenRequest::max_new, generate.rs 400-401), so it stands for "no
-        // cap" here and the engine runs the whole script.
+        // (`GenRequest::max_new`, generate.rs 400-401), so the cap is what
+        // the window leaves after the prompt - saturating, never less than
+        // one token.
         let cap = if request.max_new == 0 {
-            usize::MAX
+            usize::try_from(self.engine.max_context().saturating_sub(facts.prompt_len).max(1)).unwrap_or(usize::MAX)
         } else {
             usize::try_from(request.max_new).unwrap_or(usize::MAX)
         };
