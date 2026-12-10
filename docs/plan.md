@@ -1,7 +1,8 @@
 # Flowtilla: plan
 
-Status 2026-12-09: phase 1 is merged into `main` (#2); phase-2 and lane D (phase-3 MVP API) work lands as one PR per
-item into `phase1` (§6 "Status (2026-12-09)"). One ready queue runs across the phases, and each task waits only for its
+Status 2026-12-10: phase 1 is merged into `main` (#2); phase-2, phase-3 MVP API and MVP-cutover work lands as one PR
+per item into `phase1` (§6 "Status (2026-12-10)"). The user asked (2026-12-10) to run as much of it in parallel as
+possible: every task starts as soon as its own depends are merged. One ready queue runs across the phases, and each task waits only for its
 own `depends` (§6 "Ready queue"). The plan was checked by four reviewers before any code (§13) and reviewed again
 after phase 1 (§14).
 
@@ -336,23 +337,26 @@ Prep ownership in `tools/owners.toml`: lane-a's test data is owned by the tasks 
 `engine/tests/data/basalt/**`; LA5: `models/tests/data/qwen4/**`); LB0 = lane-bc's generic-adapter fixtures (`engine/tests/fake_openai/**`,
 `engine/tests/data/openai_child/**`). The integrator hands `tests/fake_openai/**` to LB4 when LB4 starts.
 
-### Status (2026-12-09)
+### Status (2026-12-10)
 
-Phase 1: merged into `main` on 2026-12-09 (#2, 696303b). The blockers listed on 12-08 are closed: G1 (#12) and G2
-(#13) fixed in their own PRs, mutants task (a) recovered and landed (#14-#24), the test races fixed (#25), and the full
-gate re-run on the final tip before the merge.
+Phase 1: merged into `main` on 2026-12-09 (#2, 696303b).
 
-Since then, one PR per item into `phase1`, each merged after an agent review, a DeepSeek check (for code) and a green
-trial gate on the current `phase1` tip: #26-#42.
-- Phase 2 done: LA4 (#26), LC4 (#29), LC2 (#30), LE2 (#36), LA8 (#38), IR-6 (#42); docs and ownership rows #27, #31,
-  #35.
+Since then, one PR per item into `phase1`, each merged after an independent agent review, a DeepSeek check (every
+change, no exceptions; #41, #46, #49 and #50 got theirs after the merge) and a green trial gate on the current
+`phase1` tip: #26-#55.
+- Phase 2 done: LA4 (#26), LC4 (#29), LC2 (#30), LE2 (#36), LA8 (#38), IR-6 (#42), gdesc (#43), IE-1 (#46), LE1 (#47),
+  IR-1/IR-2/IR-9 (#48), IR-11a (#50), IR-11b (#52), LB3b (#55); docs and ownership rows #27, #31, #35, #44.
 - Phase 3, lane D (MVP APIs) done: H1 and LD1 (#28), LD2 (#32), LD3 (#33), LD4 (#34), LD0 (#37), LD7 (#39), LD8 (#40),
-  LD1b (#41).
-- In progress: LE1, LC5a, LS1, gdesc, IE-1 (phase 2); LD5, LD6, LD-IR6 (lane D).
-- Planned: LE3, LE1b (blocks the cutover), LC5b, IR-1/IR-2/IR-9.
+  LD1b (#41), LD-IR6 (#45), LD-IR129 (#49), LD6 (#51), LD6b (#53), LD5 (#54).
+- In progress: LC5a, LE1b, LE3, LS1 (phase 2); LD0b, LB3c (MVP); the MVP-cutover items below, by lane.
+- Planned: LC5b, LE4, LC5-F1 (phase 2 / MVP); the rest of the MVP-cutover table.
+- Cancelled: IR-10 (the chat render moved into the Basalt adapter as LE4; GenRequest does not change).
 
 Phase 2 is not done until its "done when" (§5) holds: the real-GPU smoke run per adapter via GPU-QUEUE is still OPEN
 (llama-server through the generic adapter = LS1, after LC5a; Basalt with Qwen4-35B-A3B = LC5b).
+
+Lanes (2026-12-10): A Basalt adapter; B/C generic adapter, server wiring, security; D the MVP APIs and chat formats;
+E (new) the cutover tooling and docs.
 
 ### Phase-2 task table (proposed)
 
@@ -386,15 +390,21 @@ as soon as the tasks in its `depends` column are merged, so most lane tasks do n
 | LC3 | security: keys, key file, Host, Origin/CORS, payload cap, chunked bodies | server/{security.rs,routes/gates.rs} | - | the inventory's security rows as tests  DONE (7ed32d1) |
 | LC4 | the conformance crate: the prototype harness and its 12 open fixes | crates/flowtilla-conformance/* | LA6, LC1 | its self-test fails on a planted golden  DONE (PR #29) |
 | LC5 | last: wiring (`main.rs`, backend dispatch, OTel init) and one real-GPU smoke test per adapter via GPU-QUEUE (Basalt with Qwen4-35B-A3B; llama-server through the generic adapter) | server/{main,lib}.rs | LA4, LB4 | `flowtilla` boots on the mock, the Basalt fake and the HTTP fake; smoke checklist: load, stream, cancel, unload, VRAM back  IN PROGRESS as LC5a (lane-bc/lc5: main.rs wiring, the openai_child arm, signals and stop order, KillTree via pidfd, boot tests on the HTTP fake; DeepSeek re-check pending); LC5b PLANNED (the Basalt arm over LE1/LE2, its boot tests, the IR-6 pins, the Basalt GPU-QUEUE row) |
-| LE1 | the production TokenSink: ShaperSink over LA7's Shaper (single pass; LE1b adds the pass loop), ShapeModel, shaper_sinks; session hooks SinkFacts, wants_stop, finish(engine) -> (Delta, FinishReason) | engine/shaping/sink{.rs,/**} | LA7, LA8, LE2 | LA7 corpora goldens; a zero-arg call ends on ToolCalls; the every-event precondition; a sink stop is not a client cancel; le1b_* gap tests  IN PROGRESS (lane A: review round done, DeepSeek check queued) |
-| LE1b | the Shaper's pass loop in the session (next_pass/first_pass): thinking-budget wrap-up, forced call after the thinking, answer_now/wrap_up and call-open continuations, per-pass ban ids and grammar offset. BLOCKS CUTOVER | engine/basalt/backend/session_*, LA3 cores (hooks) | LE1 | budget wrap-up and forced call after thinking end to end on the Basalt fake  PLANNED (lane A, starts when LE1 merges, beside LC5b) |
+| LE1 | the production TokenSink: ShaperSink over LA7's Shaper (single pass; LE1b adds the pass loop), ShapeModel, shaper_sinks; session hooks SinkFacts, wants_stop, finish(engine) -> (Delta, FinishReason) | engine/shaping/sink{.rs,/**} | LA7, LA8, LE2 | LA7 corpora goldens; a zero-arg call ends on ToolCalls; the every-event precondition; a sink stop is not a client cancel; le1b_* gap tests  DONE (PR #47) |
+| LE1b | the Shaper's pass loop in the session (next_pass/first_pass): thinking-budget wrap-up, forced call after the thinking, answer_now/wrap_up and call-open continuations, per-pass ban ids and grammar offset. BLOCKS CUTOVER | engine/basalt/backend/session_*, LA3 cores (hooks) | LE1 | budget wrap-up and forced call after thinking end to end on the Basalt fake  IN PROGRESS (lane A: the session pass loop first as its own PR, then r2 - the ShaperSink side, SinkEnd.completion_tokens, Basalt sends Counted) |
 | LE2 | Basalt: `basalt::served`, the production Backend wrapper: start, take Lines from the LinesInbox on Ready, `spawn_session(lines, &ready, replica, sinks)` with a caller's SinkMaker | engine/basalt/served{.rs,/**} | LA4 | ByteSink + basalt_la4 fakes: generate streams, cancel, unload, wake, restart after a crash, no NOT_SENT after Ready  DONE (PR #36) |
-| LE3 | MockBackend: the Rust mock engine as a Backend over the LE1 sink, for `--mock-engine` | engine/mock/** | LA6, LE1 | the Python MockEngine's streams through the sink  PLANNED (lane A) |
+| LE3 | MockBackend: the Rust mock engine as a Backend over the LE1 sink, for `--mock-engine` | engine/mock/** | LA6, LE1 | the Python MockEngine's streams through the sink  IN PROGRESS (lane A: review fixes) |
 | LS1 | smoke: `tools/smoke/openai_child_llama.sh`, the LC5 checklist (load, stream, cancel, unload, VRAM back per card) against a real llama-server through the generic adapter, run by the GPU session via GPU-QUEUE | tools/smoke/** | LC5a | the checklist passes on a free loopback port picked at run time  IN PROGRESS (lane B/C: script reviewed; its GPU-QUEUE row goes in after LC5a merges; the real-GPU run is the phase-2 "done when" item) |
 | IR-6 | an explicit thinking off in the engine request: `ReasoningSpec.thinking` (Python `thinking_on`), set by the OpenAI mappers | engine/generate.rs, api/openai/request.rs | LC1 | precedence and truthiness of the off switches, each with a plant  DONE (PR #42) |
-| gdesc | the chat route's grammar tools leave out `description` when none was sent, as the Python does | api/openai/request.rs (LC1), api/tests/openai_gdesc*.rs | LC1 | red first; the Anthropic and Responses routes unchanged  IN PROGRESS (lane B/C) |
-| IE-1 | engine-interface test literals use `..Default::default()` or one constructor (`GenRequest::new`, `ChatMessage::new`, `ToolSpec::new`), so a new field is no longer a cross-lane merge break; production literals stay explicit | engine/generate.rs (constructors), test files only | IR-6 | no field value changed (agent review); every corpus regenerates byte-identically  IN PROGRESS (lane A) |
-| IR-1/IR-2/IR-9 | `GenEvent::Done.stop_sequence`, `Usage.reasoning_tokens`, `GenRequest.stream_tools`, filled by the LE1 sink from the Shaper (`SinkEnd`) | engine/generate.rs, engine/session_task.rs, engine/shaping/sink/** | LE1, IE-1 | lane D's IR-1 and IR-2 marks come off; non-streamed chat with tools as in Python  PLANNED (lane A) |
+| gdesc | the chat route's grammar tools leave out `description` when none was sent, as the Python does | api/openai/request.rs (LC1), api/tests/openai_gdesc*.rs | LC1 | red first; the Anthropic and Responses routes unchanged  DONE (PR #43) |
+| IE-1 | engine-interface test literals use `..Default::default()` or one constructor (`GenRequest::new`, `ChatMessage::new`, `ToolSpec::new`), so a new field is no longer a cross-lane merge break; production literals stay explicit | engine/generate.rs (constructors), test files only | IR-6 | no field value changed (agent review); every corpus regenerates byte-identically  DONE (PR #46) |
+| IR-1/IR-2/IR-9 | `GenEvent::Done.stop_sequence`, `Usage.reasoning_tokens`, `GenRequest.stream_tools`, filled by the LE1 sink from the Shaper (`SinkEnd`) | engine/generate.rs, engine/session_task.rs, engine/shaping/sink/** | LE1, IE-1 | lane D's IR-1 and IR-2 marks come off; non-streamed chat with tools as in Python  DONE (PR #48) |
+| IR-11 | `GenEvent::Counted { prompt_tokens }` with a once-before-any-Delta guard, the fake engine as a sender; Producer `!Sync` so the guard cannot race | engine/generate.rs, engine/fake.rs | LE1 | the guard's three races impossible by type (compile_fail test)  DONE (PR #50, #52) |
+| IR-10 | (cancelled) the chat render's prompt spans and ids in `GenRequest` | - | - | CANCELLED: the render belongs to the Basalt adapter (LE4), as Python's service does it |
+| LE4 | the chat render in the Basalt adapter: `Prompt::Messages` -> the model's template (LA5's qwen4_encoding; jinja for the rest) -> the session's TextPrompt (body, plain spans, cuts, clip) for pass 1's GENT, and the locally encoded ids (PromptText.ids()) for later passes; the id fallback when the engine has no text prompt. BLOCKS CUTOVER | engine/basalt/render*.rs, a session_map hook | LA5, LE2 | GENT byte-diff against the Python render on the LD/LC request corpora; ids == PromptText.ids()  PLANNED (lane A, beside LE1b) |
+| LB3b | an engine failure answers 500 (handler.py 852-856); a child's own 503 stays 503; a child dying mid-request is a death (503 + hint) | api/errors.rs, engine/openai_child | LB3 | per-status tests, the death map  DONE (PR #55) |
+| LB3c | the chat and completions routes drop the restart hint while the router is stopping (`_died`, handler.py 449-451), via `RouterHandle::stopping()` | server/routes/{chat,util}.rs | LB3b, LD5 | hint while running, none while stopping  IN PROGRESS (lane B/C) |
+| LC5-F1 | the forced stop and KillTree act through the handles the supervisor holds (or the router's pid snapshot) via a C1/engine API, not the pgid heuristic: a reparented engine worker is never missed and a non-engine group leader never killed | router C1 API (integrator), engine supervisor, server/startup/hooks.rs | LC5a | a reparented worker is ended; a non-engine child survives  PLANNED (lane B/C, before cutover) |
 
 ### Phase-3 lane D task table (MVP APIs: Anthropic messages, Responses)
 
@@ -412,29 +422,32 @@ design note is lane D's. Reference: basalt @ 0db0a4faa. Engine-interface request
 | LD3 | Responses request half | api/responses/{mod,request}.rs | H1 | ported test_responses.py request tests; goldens from `input_messages` / `request_tools`  DONE (PR #33) |
 | LD4 | Responses Assembler and collect | api/responses/assembler.rs | H1 | goldens from the Python `Assembler` on scripted events  DONE (PR #34) |
 | LD0 | `routes::turn` `Format` as a per-answer writer (terminator, error frames, idle event, ordered collect) | server/routes/turn.rs and the `Format` impls (owner row moves at its PR) | LC2 | LC1/LC2 goldens unchanged  DONE (PR #37) |
-| LD5 | `/v1/messages`, `/v1/messages/count_tokens` (+ `/v1/v1` aliases) | server/routes/messages.rs | LD0, LD1, LD2, LD7 | the 05x goldens  IN PROGRESS (18/20; 053/074 behind a pinned IR-1 mark) |
-| LD6 | `/v1/responses`, `POST /v1/responses/{id}` 404 | server/routes/responses.rs | LD0, LD3, LD4, LD7 | the 06x goldens  IN PROGRESS (10 steps behind a pinned IR-2 mark; shared `routes/pyjson.rs`) |
+| LD5 | `/v1/messages`, `/v1/messages/count_tokens` (+ `/v1/v1` aliases) | server/routes/messages.rs | LD0, LD1, LD2, LD7 | the 05x goldens  DONE (PR #54; with routes/error_map.rs, one Python-cited error table for Messages and Responses, and RouterHandle::stopping()) |
+| LD6 | `/v1/responses`, `POST /v1/responses/{id}` 404 | server/routes/responses.rs | LD0, LD3, LD4, LD7 | the 06x goldens  DONE (PR #51) |
 | LD8 | live request shapes, every string replaced before it is written | api/tests/data/{anthropic,responses}/live/** | LD1, LD3 | each translates as the Python does  DONE (PR #40) |
-| LD-IR6 | Anthropic and Responses set `ReasoningSpec.thinking` as the Python's `thinking_on` (and a server default effort that means off) | api/anthropic/request.rs, api/responses/request.rs, their corpora | IR-6 | the IR-6 pins flip to the real value; corpora regenerate  IN PROGRESS (lane D) |
+| LD-IR6 | Anthropic and Responses set `ReasoningSpec.thinking` as the Python's `thinking_on` (and a server default effort that means off) | api/anthropic/request.rs, api/responses/request.rs, their corpora | IR-6 | the IR-6 pins flip to the real value; corpora regenerate  DONE (PR #45) |
+| LD-IR129 | the Anthropic mapper sets `stream_tools` = `bool(stream)` (anthropic.py 47) | api/anthropic/request.rs | IR-9 | truthiness cases  DONE (PR #49) |
+| LD6b | the Responses route reports the engine's `reasoning_tokens` (IR-2); the IR-2 mark removed | server/routes/responses.rs | LD6, IR-2 | the 11 marked steps byte-exact, goldens unedited  DONE (PR #53) |
+| LD0b | the driver holds stream headers until the prompt is counted (Python's `primed`, prompt.py 136-162) on chat, Responses and Messages (not completions), bounded by one queue beat (a declared deviation: Python is unbounded); a count-time refusal answers 400 before the headers. BLOCKS CUTOVER | server/routes/turn.rs, a util.rs hook | LD5, IR-11 | overflow is 400 before the headers per route; normal streams byte-unchanged; the bound path  IN PROGRESS (lane D) |
 
-### MVP cutover task table (PROPOSED, not started)
+### MVP cutover task table (active, user 2026-12-10)
 
-The MVP cutover milestone (§5, §10) has items no task row covered yet. Proposed 2026-12-09 for the stretch after phase 2
-and the lane D MVP items land; none is started, and none is taken from a lane's current queue. Ids, owned files and
-depends are proposals, settled when each item is briefed.
+The MVP cutover milestone (§5, §10) items. Proposed 2026-12-09; active since 2026-12-10, when the user asked to run as much
+in parallel as possible: each starts as soon as its own depends are merged, not after phase 2 reaches `main`. Owned files
+are settled when each item is briefed (the integrator approves them first).
 
 | id | task | owned files (proposed) | depends | tests |
 | --- | --- | --- | --- | --- |
-| MV1 | vision for the 3 vision models of the live config: image parts in the OpenAI, Anthropic and Responses requests, the engine's image input, the Basalt adapter's vision launch | api/{openai,anthropic,responses}/image*.rs, engine/basalt/vision*.rs, models/vision/** | LC5b, LE1b | the Python's image request goldens; one real-GPU check per vision model via GPU-QUEUE  PROPOSED |
-| MF1 | the Qwen3.8 chat format: encoding (or template), dialect and output parser, parity with the Python | models/qwen38_*.rs, their corpora | LE1 | corpora generated from the Python, byte-equal  PROPOSED |
-| MF2 | the DeepSeek chat format: encoding (or template), dialect and output parser, parity with the Python | models/deepseek_*.rs, their corpora | LE1 | corpora generated from the Python, byte-equal  PROPOSED |
-| CC1 | the conversation cache end to end: LA4 has the wiring (per-replica dirs, the clash check, spill at QUIT); restore, the router's session keys, and the figures | engine/basalt/cache*.rs, router hooks (integrator) | LC5b, LE1b | restore after sleep and after a restart on the Basalt fake; the Python's cache tests ported  PROPOSED |
-| TG1 | the tool compatibility gate (§10.2): `/health` service, `/v1/status`, `/slots`, `/props`, JSON `/metrics`, process identity for `llm-serve`, the Basalt engine argv form for `llm-stats` | tests/tool_gate/**, server identity hook | LC2, LC5b | the tools' parsed fields equal on Python and Flowtilla  PROPOSED |
-| RC1 | the recorder (F5): request bodies and engine stdin/stdout, with retention rules; recordings stay out of git | server/recorder/**, tools/recorder/** | LC5b | a recorded session replays into the fake engines  PROPOSED |
-| PB1 | the pass bar (F5), written before the shadow: the match rule and allowed differences, coverage per API and model, the performance gate, the soak and the error budget | docs/cutover/pass-bar.md | - | reviewed by the user before the shadow  PROPOSED |
-| DL1 | the drift log (F5) over the reference's `api/`, `frontend.py` and `models/`, and the goldens re-pinned before the shadow | docs/cutover/drift.md, tools/drift/** | - | the log names every reference commit since the pin  PROPOSED |
-| RB1 | the runbook and its dry run (§10.4): pre-checks, the rollback command and trigger, teardown, the soak | docs/cutover/runbook.md | TG1, PB1 | a dry run on the fakes, then the user reads it  PROPOSED |
-| CN1 | optional (F6): a canary on one reserved card, Flowtilla serving Qwen4-35B-A3B on another port for an opt-in provider, parking 0 | docs/cutover/canary.md, a GPU-QUEUE row | LC5b, LE1b, TG1 | a soak with no 5xx, RAM above the floor  PROPOSED (optional) |
+| MV1 | vision for the 3 vision models of the live config: image parts in the OpenAI, Anthropic and Responses requests, the engine's image input, the Basalt adapter's vision launch | api/{openai,anthropic,responses}/image*.rs, engine/basalt/vision*.rs, models/vision/** | LC5b, LE1b | the Python's image request goldens; one real-GPU check per vision model via GPU-QUEUE  PLANNED (lane D the API side - image parts in the three requests; lane A the engine input) |
+| MF1 | the Qwen3.8 chat format: encoding (or template), dialect and output parser, parity with the Python | models/qwen38_*.rs, their corpora | LE1 | corpora generated from the Python, byte-equal  IN PROGRESS (lane D, beside LD0b) |
+| MF2 | the DeepSeek chat format: encoding (or template), dialect and output parser, parity with the Python | models/deepseek_*.rs, their corpora | LE1 | corpora generated from the Python, byte-equal  PLANNED (lane D, after or beside MF1) |
+| CC1 | the conversation cache end to end: LA4 has the wiring (per-replica dirs, the clash check, spill at QUIT); restore, the router's session keys, and the figures | engine/basalt/cache*.rs, router hooks (integrator) | LC5b, LE1b | restore after sleep and after a restart on the Basalt fake; the Python's cache tests ported  PLANNED (lane A, after LE4) |
+| TG1 | the tool compatibility gate (§10.2): `/health` service, `/v1/status`, `/slots`, `/props`, JSON `/metrics`, process identity for `llm-serve`, the Basalt engine argv form for `llm-stats` | tests/tool_gate/**, server identity hook | LC2, LC5b | the tools' parsed fields equal on Python and Flowtilla  PLANNED (lane B/C, after LC5b) |
+| RC1 | the recorder (F5): request bodies and engine stdin/stdout, with retention rules; recordings stay out of git | server/recorder/**, tools/recorder/** | LC5b | a recorded session replays into the fake engines  PLANNED (lane E) |
+| PB1 | the pass bar (F5), written before the shadow: the match rule and allowed differences, coverage per API and model, the performance gate, the soak and the error budget | docs/cutover/pass-bar.md | - | reviewed by the user before the shadow  PLANNED (lane E) |
+| DL1 | the drift log (F5) over the reference's `api/`, `frontend.py` and `models/`, and the goldens re-pinned before the shadow | docs/cutover/drift.md, tools/drift/** | - | the log names every reference commit since the pin  PLANNED (lane E) |
+| RB1 | the runbook and its dry run (§10.4): pre-checks, the rollback command and trigger, teardown, the soak | docs/cutover/runbook.md | TG1, PB1 | a dry run on the fakes, then the user reads it  PLANNED (lane E, after TG1 and PB1) |
+| CN1 | optional (F6): a canary on one reserved card, Flowtilla serving Qwen4-35B-A3B on another port for an opt-in provider, parking 0 | docs/cutover/canary.md, a GPU-QUEUE row | LC5b, LE1b, TG1 | a soak with no 5xx, RAM above the floor  PLANNED (optional, lane E) |
 
 Tests per adapter: Basalt, wire goldens, a SessionCore property test, `fake_batch.py` end to end, then a byte diff of
 the engine's stdin against the Python's; the generic adapter, real engine payloads recorded once and a scripted fake
