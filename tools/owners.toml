@@ -1267,3 +1267,8 @@ why = "the overhead record"
 glob = "tests/tool_gate_telemetry/**"
 owner = "TM13"
 why = "the tool gate's telemetry rows"
+
+[[own]]
+glob = "docs/telemetry.md"
+owner = "TM10"
+why = "the telemetry doc with the Prometheus scrape job"
