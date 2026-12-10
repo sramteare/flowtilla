@@ -51,7 +51,8 @@ async fn a_zero_arg_call_ends_on_tool_calls() {
     let mut sink = sink_for(&m, &req, facts());
     let mut deltas = drive(&mut *sink, tok, CALL_DONE);
     deltas.push(sink.push(end_tok(tok), None));
-    let (fin, reason) = sink.finish(FinishReason::Stop);
+    let end = sink.finish(FinishReason::Stop);
+    let (fin, reason) = (end.delta, end.finish);
     let frags = all_tool_calls(&deltas, &fin);
     let named: Vec<&ToolCallDelta> = frags.iter().filter(|f| f.name.is_some()).collect();
     assert_eq!(named.len(), 1, "the one call announced itself once: {frags:?}");
@@ -91,7 +92,8 @@ async fn a_stop_string_ends_on_stop_and_asks_the_engine_to_stop() {
         late.content.is_empty() && late.reasoning.is_empty() && late.tool_calls.is_empty(),
         "a later push after the ask is empty: {late:?}"
     );
-    let (fin, reason) = sink.finish(FinishReason::Cancel);
+    let end = sink.finish(FinishReason::Cancel);
+    let (fin, reason) = (end.delta, end.finish);
     assert!(fin.content.is_empty(), "nothing is held past the stop: {fin:?}");
     assert_eq!(reason, FinishReason::Stop, "a sink stop is not a client cancel");
 }
@@ -106,7 +108,8 @@ async fn a_client_cancel_mid_stream_ends_on_cancel() {
     let deltas = drive(&mut *sink, tok, "hello world");
     assert_eq!(texts(&deltas).0, "hello world", "the content streamed");
     assert!(!sink.wants_stop(), "no stop was asked");
-    let (_fin, reason) = sink.finish(FinishReason::Cancel);
+    let end = sink.finish(FinishReason::Cancel);
+    let reason = end.finish;
     assert_eq!(reason, FinishReason::Cancel, "the client's cancel stands");
 }
 
@@ -133,7 +136,8 @@ async fn every_shaper_event_reaches_a_delta() {
     // The rest of the tail: its first byte was the first push above.
     deltas.extend(drive(&mut *sink, tok, &CALL_TAIL[1..]));
     deltas.push(sink.push(end_tok(tok), None));
-    let (fin, reason) = sink.finish(FinishReason::Stop);
+    let end = sink.finish(FinishReason::Stop);
+    let (fin, reason) = (end.delta, end.finish);
     assert_eq!(reason, FinishReason::ToolCalls, "the forced call closed on the stop");
     let all = all_tool_calls(&deltas, &fin);
     let joined: String = all.iter().map(|f| f.arguments.as_str()).collect();
@@ -148,7 +152,8 @@ async fn every_shaper_event_reaches_a_delta() {
     let mut sink = sink_for(&m, &req, facts());
     let mut deltas = drive(&mut *sink, tok, CALL_NO_CLOSE);
     deltas.push(sink.push(end_tok(tok), None));
-    let (fin, reason) = sink.finish(FinishReason::Stop);
+    let end = sink.finish(FinishReason::Stop);
+    let (fin, reason) = (end.delta, end.finish);
     assert_eq!(
         reason,
         FinishReason::ToolCalls,
@@ -166,7 +171,8 @@ async fn every_shaper_event_reaches_a_delta() {
     let deltas = drive(&mut *sink, tok, "abcE");
     assert_eq!(texts(&deltas).0, "abc", "the possible stop start is held");
     assert!(!sink.wants_stop(), "held is not a hit yet");
-    let (fin, reason) = sink.finish(FinishReason::Cancel);
+    let end = sink.finish(FinishReason::Cancel);
+    let (fin, reason) = (end.delta, end.finish);
     assert_eq!(fin.content, "E", "the held tail was not a stop: it is yielded");
     assert_eq!(reason, FinishReason::Cancel, "the client cancelled");
 }
@@ -206,7 +212,8 @@ async fn le1b_budget_wrap_up_ends_on_length() {
     // wants the wrap-up pass - its wrap-up text rides in the finish's Delta.
     // Five tokens: past the cap, the drain flag's clean budget point (S2145).
     drive(&mut *sink, tok, "<thin");
-    let (fin, reason) = sink.finish(FinishReason::Length);
+    let end = sink.finish(FinishReason::Length);
+    let (fin, reason) = (end.delta, end.finish);
     assert_eq!(reason, FinishReason::Length, "the single-pass sink keeps length");
     assert!(
         fin.reasoning.contains("I have thought about this long enough"),
@@ -223,7 +230,8 @@ async fn a_thinking_request_without_a_budget_takes_the_models_default() {
     m.reasoning_budget_tokens = Some(4);
     let mut sink = sink_for(&m, &budgetless_think_req(), facts());
     drive(&mut *sink, tok, "<thin");
-    let (fin, reason) = sink.finish(FinishReason::Length);
+    let end = sink.finish(FinishReason::Length);
+    let (fin, reason) = (end.delta, end.finish);
     assert_eq!(reason, FinishReason::Length, "the single-pass sink keeps length");
     let wrapped = fin.reasoning.contains("I have thought about this long enough");
     assert!(wrapped, "the default caps the thinking like a budget: {fin:?}");
@@ -231,7 +239,8 @@ async fn a_thinking_request_without_a_budget_takes_the_models_default() {
     req.reasoning.budget_tokens = Some(0);
     let mut sink = sink_for(&m, &req, facts());
     drive(&mut *sink, tok, "<thin");
-    let (fin, _reason) = sink.finish(FinishReason::Length);
+    let end = sink.finish(FinishReason::Length);
+    let fin = end.delta;
     let wrapped = fin.reasoning.contains("I have thought about this long enough");
     assert!(!wrapped, "an explicit 0 does not take the model's default: {fin:?}");
 }
@@ -248,7 +257,8 @@ async fn le1b_forced_call_after_thinking_ends_on_length() {
     let mut sink = sink_for(&m, &req, facts());
     drive(&mut *sink, tok, "<think>\nhmm\n</think>\n\n");
     assert!(sink.wants_stop(), "the Shaper wants the forced-call pass");
-    let (_fin, reason) = sink.finish(FinishReason::Stop);
+    let end = sink.finish(FinishReason::Stop);
+    let reason = end.finish;
     assert_eq!(reason, FinishReason::Length, "the single-pass sink keeps length");
 }
 
@@ -277,7 +287,8 @@ async fn a_raw_request_is_one_text_with_stops_cut() {
     );
     assert_eq!(content, "<think>x", "the raw text with the stop cut");
     assert!(sink.wants_stop(), "the stop hit asks the engine to stop");
-    let (fin, reason) = sink.finish(FinishReason::Cancel);
+    let end = sink.finish(FinishReason::Cancel);
+    let (fin, reason) = (end.delta, end.finish);
     assert_eq!(reason, FinishReason::Stop, "the hit ends on stop, not cancel");
     assert!(fin.content.is_empty(), "nothing is held past the stop: {fin:?}");
 }
@@ -300,7 +311,8 @@ async fn a_raw_reply_ends_at_the_end_token_without_its_text() {
     assert!(sink.wants_stop(), "the end token stops the engine");
     content.push_str(&sink.push(ids(tok, "c")[0], None).content);
     assert_eq!(content, "ab", "the stop id and what comes after it are out of the text");
-    let (fin, reason) = sink.finish(FinishReason::Cancel);
+    let end = sink.finish(FinishReason::Cancel);
+    let (fin, reason) = (end.delta, end.finish);
     assert!(fin.content.is_empty(), "the raw path flushes no detok tail");
     assert_eq!(reason, FinishReason::Stop, "the end token ends the reply on stop");
 }
@@ -360,7 +372,8 @@ async fn le1_gap_text_prompt_has_no_prompt_length() {
     facts.prompt_len = 0;
     let mut sink = Box::new(flowtilla_engine::shaping::ShaperSink::for_request(&m, &req, &facts));
     drive(&mut *sink, tok, "<think>\nhmm hmm hmm hmm hmm hmm hmm hmm\n");
-    let (_fin, reason) = sink.finish(FinishReason::Stop);
+    let end = sink.finish(FinishReason::Stop);
+    let reason = end.finish;
     assert_eq!(
         reason,
         FinishReason::Length,
@@ -382,8 +395,8 @@ async fn the_sink_maker_makes_one_sink_per_request() {
     assert!(s1.wants_stop(), "the first sink hit its stop");
     assert!(!s2.wants_stop(), "the second sink did not");
     s2.push(end_tok(tok), None);
-    let (_f1, r1) = s1.finish(FinishReason::Cancel);
-    let (_f2, r2) = s2.finish(FinishReason::Stop);
+    let r1 = s1.finish(FinishReason::Cancel).finish;
+    let r2 = s2.finish(FinishReason::Stop).finish;
     assert_eq!(r1, FinishReason::Stop, "the first ended on its stop");
     assert_eq!(r2, FinishReason::Stop, "the second ended on the engine");
     assert_eq!(y.content, "y", "the second sink kept its own text");

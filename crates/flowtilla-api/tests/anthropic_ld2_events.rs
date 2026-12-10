@@ -207,6 +207,7 @@ fn end_of<'a>(case: &'a Value, arguments: &'a [&'a str]) -> End<'a> {
             completion_tokens: u32::try_from(done["completion_tokens"].as_u64().unwrap_or_default())
                 .unwrap_or_default(),
             cached_tokens: u32::try_from(reused).unwrap_or_default(),
+            ..Usage::default()
         },
         timings: done.get("timings").and_then(|timings| {
             Some(Timings {
@@ -493,6 +494,7 @@ fn an_unknown_prompt_count_starts_at_zero() {
             prompt_tokens: 10,
             completion_tokens: 3,
             cached_tokens: 4,
+            ..Usage::default()
         },
         timings: None,
         stop_sequence: None,
