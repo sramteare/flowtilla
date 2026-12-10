@@ -4,13 +4,22 @@
 //! refusal in the Python's own words and status.
 //!
 //! Python: basalt @ 0db0a4faa `serve/frontend.py` 105 (`IMAGE_PARTS`), 164-166 (`_has_image`),
-//! 169-186 (`_image_source`), 217-241 (`_parts_of`), 679-745 (`openai_to_messages`), 773-837
-//! (`anthropic_to_messages`); `serve/api/responses.py` 56-118 (`_content`), 152-157
-//! (`_tool_output`), 165-262 (`input_messages`).
+//! 169-179 (`_image_source`), 217-241 (`_parts_of`), 678-744 (`openai_to_messages`), 774-837
+//! (`anthropic_to_messages`); `serve/api/responses.py` 56-107 (`_content`), 152-158
+//! (`_tool_output`), 161-250 (`input_messages`).
 //!
 //! The corpus is `tests/data/mv1a/images_corpus.jsonl`, generated from the Python by
 //! `$BASALT/.venv/bin/python -I crates/flowtilla-api/tests/data/mv1a/gen_mv1a_corpus.py --basalt
-//! $BASALT`; never edit it by hand (its README says the same).
+//! $BASALT`; never edit it by hand (its README says the same). Its records are what Python
+//! produced and nothing re-derived: a message dict exactly as the translator returned it, and a
+//! refusal as the exception raised carried it - so the comparison below takes its shape from the
+//! record: every key the recorded message holds is compared against the engine's own value for
+//! that key, a key the translator did not return (the popped `tool_call_id`, basalt @ 0db0a4faa
+//! `serve/frontend.py` 658-661, `serve/api/responses.py` 271-274) is not compared, and a refusal
+//! record built from a `ResponsesError` compares every attribute it holds while one built from a
+//! plain `ValueError` compares that Rust refused and the message - the per-route HTTP envelope of
+//! a `ValueError` (the 400 `invalid_request_error`, serve/handler.py 863-867) is pinned by the
+//! route goldens of LD1/LD5/LD6, not here.
 //!
 //! Video parts are out of scope (they wait for IR-13); the corpus sends none and the existing
 //! refusals stand where they are.
@@ -20,7 +29,7 @@
 use flowtilla_api::anthropic::request::messages_request;
 use flowtilla_api::openai::request::{chat_request, ChatDefaults};
 use flowtilla_api::responses::request::{responses_request, ResponsesError};
-use flowtilla_engine::generate::{ChatMessage, ContentPart, Prompt, Role};
+use flowtilla_engine::generate::{ChatMessage, ContentPart, Prompt, Role, ToolCall};
 use serde_json::{json, Map, Value};
 
 /// The golden corpus, generated from the Python by `gen_mv1a_corpus.py`.
@@ -63,11 +72,15 @@ fn cases() -> Vec<Case> {
 }
 
 // ---- the canonical content parts --------------------------------------------------------------------------------
+//
+// The ONE normalization of this comparison. It is a single function applied to BOTH sides - the
+// recorded content and the engine's parts both pass through `normalize` before they compare - and
+// nothing here is ever applied to one side alone.
 
 /// One content piece as the comparison sees it: the text of a text part, or an image's source.
 ///
 /// The image source is kept as the raw recorded `Value`, not a string: the Python writes whatever
-/// `_image_source` (basalt @ 0db0a4faa `serve/frontend.py` 169-186) answered - `url or ""` passes a
+/// `_image_source` (basalt @ 0db0a4faa `serve/frontend.py` 169-179) answered - `url or ""` passes a
 /// number or a bool through untouched - and only a `Value::String` can be the engine's
 /// [`ContentPart::Image`] url, so a non-string source shows as a difference instead of vanishing
 /// into an empty string.
@@ -80,8 +93,9 @@ enum Canon {
 /// Merge consecutive text and drop empty text, so a joined string and the parts that joined into
 /// it compare equal - the normalization `responses_ld3_request.rs` uses for the same reason:
 /// `_parts_of` (basalt @ 0db0a4faa `serve/frontend.py` 217-241) answers a content without media as
-/// the one string `_text_of` joins, while the engine carries the parts, and an image never joins
-/// into text and is never dropped, so the order and byte-content of every url still compare.
+/// the one string `_text_of` (86-102) joins, while the engine carries the parts, and an image never
+/// joins into text and is never dropped, so the order and byte-content of every url still compare.
+/// The one normalization of this file, and both sides come through it.
 fn normalize(parts: Vec<Canon>) -> Vec<Canon> {
     let mut out: Vec<Canon> = Vec::new();
     for part in parts {
@@ -97,11 +111,12 @@ fn normalize(parts: Vec<Canon>) -> Vec<Canon> {
     out
 }
 
-/// The recorded content of a Python message (a string, or `_parts_of`' list) as canonical pieces.
-///
-/// A part kind the corpus holds is a failure, not an empty list: the generator refuses to record
-/// one (its `norm_content` raises on a kind beyond text and image), so a corpus line carrying one
-/// here means it was edited by hand.
+/// The recorded content of a Python message as canonical pieces. The generator records it as the
+/// translator returned it: the string `_text_of` joined (basalt @ 0db0a4faa `serve/frontend.py`
+/// 86-102) or the list of items `_parts_of` built (217-241), so anything else in the record means
+/// it was edited by hand. A part kind beyond text and image is the same failure: the grid sends no
+/// video (that waits for IR-13), and the translators answer only text and image items for one that
+/// carries media.
 fn canon_from_recorded(content: &Value) -> Vec<Canon> {
     match content {
         Value::String(text) => vec![Canon::Text(text.clone())],
@@ -113,7 +128,9 @@ fn canon_from_recorded(content: &Value) -> Vec<Canon> {
                 other => panic!("the corpus holds a part kind nothing compares: {other:?}"),
             })
             .collect(),
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_) => Vec::new(),
+        other @ (Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_)) => {
+            panic!("the record holds a content as the translator returned it, a string or a list: {other:?}")
+        }
     }
 }
 
@@ -154,19 +171,16 @@ fn messages_of(input: &Prompt) -> &[ChatMessage] {
     }
 }
 
-/// What one api's translation answered: the engine's messages, or the refusal. The refusals of the
-/// chat and messages routes carry the message alone (the route wraps it as a 400
-/// `invalid_request_error`, basalt @ 0db0a4faa `serve/handler.py` 845-848); the Responses one
-/// carries its own status, kind, param and code (basalt @ 0db0a4faa `serve/api/responses.py` 36-49).
+/// What one api's translation answered: the engine's messages, or the refusal in the shape the
+/// seam itself gives. The chat and messages seams refuse with a message alone - the 400
+/// `invalid_request_error` the route wraps it in (basalt @ 0db0a4faa `serve/handler.py` 863-867)
+/// is the route's, pinned by the route goldens of LD1/LD5/LD6, and is claimed nowhere here; the
+/// Responses seam refuses with its own error, carrying its status, kind, param and code (basalt @
+/// 0db0a4faa `serve/api/responses.py` 36-44).
 enum Outcome {
     Messages(Vec<ChatMessage>),
-    Refused {
-        message: String,
-        param: Option<String>,
-        code: Option<String>,
-        status: u16,
-        kind: String,
-    },
+    Refused { message: String },
+    ResponsesRefused(ResponsesError),
 }
 
 /// The case through its api's own entry point - the one public seam each route calls, the same the
@@ -175,40 +189,17 @@ fn translate(case: &Case) -> Outcome {
     match case.api.as_str() {
         "openai" => match chat_request(&case.req, None, &ChatDefaults::default(), false) {
             Ok(request) => Outcome::Messages(messages_of(&request.input).to_vec()),
-            Err(message) => Outcome::Refused {
-                message,
-                param: None,
-                code: None,
-                status: 400,
-                kind: "invalid_request_error".to_string(),
-            },
+            Err(message) => Outcome::Refused { message },
         },
         "anthropic" => match messages_request(&case.req, None, &ChatDefaults::default(), false, true) {
             Ok(request) => Outcome::Messages(messages_of(&request.input).to_vec()),
-            Err(message) => Outcome::Refused {
-                message,
-                param: None,
-                code: None,
-                status: 400,
-                kind: "invalid_request_error".to_string(),
-            },
+            Err(message) => Outcome::Refused { message },
         },
         "responses" => match responses_request(&case.req, None, &ChatDefaults::default(), false) {
             Ok(ask) => Outcome::Messages(messages_of(&ask.gen.input).to_vec()),
-            Err(error) => refused_error(error),
+            Err(error) => Outcome::ResponsesRefused(error),
         },
         other => panic!("the corpus names an unknown api {other:?}"),
-    }
-}
-
-/// A [`ResponsesError`] as the outcome, its message, param, code, status and kind.
-fn refused_error(error: ResponsesError) -> Outcome {
-    Outcome::Refused {
-        message: error.message,
-        param: error.param,
-        code: error.code,
-        status: error.status,
-        kind: error.kind.to_string(),
     }
 }
 
@@ -229,53 +220,139 @@ fn differs<T: PartialEq + core::fmt::Debug>(out: &mut Vec<Diff>, what: &str, got
     }
 }
 
-/// The translated messages against the recorded ones: the role, the content parts in order (text
-/// vs image, every url byte-equal) and the tool turn's `tool_call_id`. `reasoning_content` and the
-/// tool calls are LD1's and LD3's comparisons, not this one's: the corpus does not record them.
+/// The engine's tool calls in the shape the record holds: the call dict as the translator returned
+/// it, `{"function": {"name", "arguments"}}` - `_order_chat_tool_results` (basalt @ 0db0a4faa
+/// `serve/frontend.py` 658-661) and `_order_tool_results` (`serve/api/responses.py` 271-274) pop
+/// `_call_id` off every call before the translation returns, so the returned call carries no id and
+/// the engine's own id is not compared here (LD1 and LD3 pin the call ids, as the tool turn's
+/// `tool_call_id` is not). `arguments`: the record holds the value the translator parsed (its
+/// `json.loads`, `serve/frontend.py` 697-703) and the engine carries the JSON text, so the text is
+/// parsed back for the comparison. Text that parses to no object would mean the record holds
+/// `_checked_tool_call`'s `{"arguments": <raw>}` wrap (`serve/frontend.py` 670-674) - the grid
+/// sends no such call, so a nameable failure, not a guess, if one ever arrives.
+fn rust_tool_calls(calls: &[ToolCall]) -> Value {
+    Value::Array(
+        calls
+            .iter()
+            .map(|call| {
+                let arguments = match serde_json::from_str::<Value>(&call.arguments) {
+                    Ok(object @ Value::Object(_)) => object,
+                    parsed => panic!(
+                        "the engine carries arguments text the record cannot hold: {:?} parsed to {parsed:?}",
+                        call.arguments
+                    ),
+                };
+                json!({"function": {"name": call.name, "arguments": arguments}})
+            })
+            .collect(),
+    )
+}
+
+/// The translated messages against the recorded ones. The record is the Python's message dict as
+/// it was returned, so its keys set the comparison: the role, the content parts in order (text vs
+/// image, every url byte-equal, through the one `normalize` both sides pass) and the `tool_calls`
+/// where the message returned any. A `tool_call_id` the record holds (none does - the pop above)
+/// compares too; a key the record does not hold is nothing this comparison claims.
 fn check_messages(name: &str, expected: &[Value], got: &[ChatMessage], out: &mut Vec<Diff>) {
     differs(out, &format!("{name}: the message count"), &got.len(), &expected.len());
     for (index, (got, expected)) in got.iter().zip(expected).enumerate() {
         let at = format!("{name}[{index}]");
-        differs(
-            out,
-            &format!("{at}: the role"),
-            &got.role,
-            &role_of(expected["role"].as_str().unwrap_or("?")),
-        );
-        differs(
-            out,
-            &format!("{at}: the content parts"),
-            &normalize(canon_from_parts(&got.content)),
-            &normalize(canon_from_recorded(&expected["content"])),
-        );
-        differs(
-            out,
-            &format!("{at}: the tool_call_id"),
-            &got.tool_call_id,
-            &expected.get("tool_call_id").and_then(Value::as_str).map(String::from),
-        );
+        let expected = expected
+            .as_object()
+            .unwrap_or_else(|| panic!("{at}: a recorded message is the translator's dict, a JSON object: {expected}"));
+        for (key, want) in expected {
+            match key.as_str() {
+                "role" => differs(
+                    out,
+                    &format!("{at}: the role"),
+                    &got.role,
+                    &role_of(want.as_str().unwrap_or("?")),
+                ),
+                "content" => differs(
+                    out,
+                    &format!("{at}: the content parts"),
+                    &normalize(canon_from_parts(&got.content)),
+                    &normalize(canon_from_recorded(want)),
+                ),
+                "tool_calls" => differs(
+                    out,
+                    &format!("{at}: the tool_calls"),
+                    &rust_tool_calls(&got.tool_calls),
+                    want,
+                ),
+                "tool_call_id" => differs(
+                    out,
+                    &format!("{at}: the tool_call_id"),
+                    &got.tool_call_id,
+                    &want.as_str().map(String::from),
+                ),
+                other => panic!(
+                    "{at}: the record holds a key nothing compares here: {other:?} - the grid grew a message shape \
+                     (reasoning_content and the like are LD1's and LD3's comparisons), extend the grid or the lane, \
+                     never the corpus by hand"
+                ),
+            }
+        }
     }
 }
 
-/// The refusal against the recorded one: the message and status in the Python's exact words, and
-/// for the Responses the param and code too (basalt @ 0db0a4faa `serve/api/responses.py` 36-49;
-/// the chat and messages refusals carry no param and no code, which the record pins as null).
+/// The refusal against the recorded one - what the Python's exception itself carried, in its exact
+/// words. A record built from a `ResponsesError` holds the attributes the object carries (basalt @
+/// 0db0a4faa `serve/api/responses.py` 36-44): status, kind, param, code and message, and every one
+/// of them compares against the Rust error's own. A record built from any other `ValueError` holds
+/// that exception's type name and message: the Rust seams refuse with values, not Python
+/// exceptions, and the per-route HTTP envelope of a `ValueError` (the 400 `invalid_request_error`
+/// the chat and messages routes wrap it in, `serve/handler.py` 863-867) is pinned by the route
+/// goldens of LD1/LD5/LD6, not here - so that record compares that Rust refused and the message,
+/// and nothing else.
 fn check_refusal(name: &str, expected: &Value, got: &Outcome, out: &mut Vec<Diff>) {
-    let Outcome::Refused {
+    let recorded_message = || expected["message"].as_str().unwrap_or("");
+    if expected.get("exception").is_some() {
+        let message = match got {
+            Outcome::Refused { message } | Outcome::ResponsesRefused(ResponsesError { message, .. }) => message,
+            Outcome::Messages(_) => {
+                out.push(Diff {
+                    detail: format!("{name}: the corpus refuses, the translation translated instead"),
+                });
+                return;
+            }
+        };
+        differs(
+            out,
+            &format!("{name}: the refusal message"),
+            message,
+            &recorded_message().to_string(),
+        );
+        return;
+    }
+    let ResponsesError {
         message,
         param,
         code,
         status,
         kind,
-    } = got
-    else {
-        panic!("{name}: the corpus refuses, the translation translated instead");
+    } = match got {
+        Outcome::ResponsesRefused(error) => error,
+        Outcome::Refused { message } => {
+            out.push(Diff {
+                detail: format!(
+                    "{name}: the record holds a ResponsesError, the translation refused with the plain {message:?}"
+                ),
+            });
+            return;
+        }
+        Outcome::Messages(_) => {
+            out.push(Diff {
+                detail: format!("{name}: the corpus refuses, the translation translated instead"),
+            });
+            return;
+        }
     };
     differs(
         out,
         &format!("{name}: the refusal message"),
         message,
-        &expected["message"].as_str().unwrap_or("").to_string(),
+        &recorded_message().to_string(),
     );
     differs(
         out,
@@ -286,7 +363,7 @@ fn check_refusal(name: &str, expected: &Value, got: &Outcome, out: &mut Vec<Diff
     differs(
         out,
         &format!("{name}: the refusal kind"),
-        kind,
+        &kind.to_string(),
         &expected["kind"].as_str().unwrap_or("").to_string(),
     );
     differs(
@@ -319,7 +396,13 @@ fn check_case(case: &Case) -> Vec<Diff> {
                 .unwrap_or_else(|| panic!("{}: the record must hold messages", case.name));
             check_messages(&case.name, expected, messages, &mut out);
         }
-        Outcome::Refused { message, .. } => {
+        refused @ (Outcome::Refused { .. } | Outcome::ResponsesRefused(_)) => {
+            let message = match refused {
+                Outcome::Refused { message } | Outcome::ResponsesRefused(ResponsesError { message, .. }) => {
+                    message.as_str()
+                }
+                Outcome::Messages(_) => unreachable!("the arm's pattern refused"),
+            };
             out.push(Diff {
                 detail: format!(
                     "{}: the corpus translates, the translation refused with {message:?}",
@@ -342,9 +425,10 @@ fn marked(cases: &[Case]) -> Vec<String> {
 
 // ---- the golden corpus -------------------------------------------------------------------------------------------
 
-/// Every case of the corpus: the api's translation against the Python's own translator, the
-/// content parts in order (text vs image, every url byte-equal) or the refusal's exact status,
-/// kind, message and - for the Responses - param and code.
+/// Every case of the corpus: the api's translation against the Python's own translator, every key
+/// of the recorded message (the content parts in order, text vs image, every url byte-equal) or the
+/// refusal the exception was recorded as - the `ResponsesError`'s every attribute, the plain
+/// `ValueError` its message and the fact that Rust refused.
 ///
 /// A case the corpus marks `rust_differs` is skipped and its name printed: its difference sits in
 /// `openai/request.rs`, a file MV1a does not own, and `the_corpus_marks_the_openai_differences`
@@ -421,7 +505,7 @@ fn the_responses_corpus_translates_images_as_the_python_does() {
 /// The divergences the corpus marks because their fix sits in `openai/request.rs`, the file MV1a
 /// does not own: `image_source` (its `parts_of` writes the frozen [`ContentPart::Image`] url under
 /// all three APIs - chat directly, Anthropic through `anthropic::request::content_parts`). Python's
-/// `_image_source` (basalt @ 0db0a4faa `serve/frontend.py` 169-186) keeps what the JSON part
+/// `_image_source` (basalt @ 0db0a4faa `serve/frontend.py` 169-179) keeps what the JSON part
 /// carried: `url or ""` passes a number or a bool through, `f"data:{media_type};base64,{data}"`
 /// renders a `None` or a number as its `str()`, and only the missing key falls to the default -
 /// while `image_source` reads every one of those fields `and_then(Value::as_str)`, so a non-string
@@ -464,7 +548,7 @@ fn the_corpus_marks_the_openai_differences() {
 
 /// The 16 marked cases differ today, byte for byte as the report says: each row names the case,
 /// the source the Python's `_image_source` puts into the item (basalt @ 0db0a4faa
-/// `serve/frontend.py` 169-186) and what `openai/request.rs`'s `image_source` answers instead (the
+/// `serve/frontend.py` 169-179) and what `openai/request.rs`'s `image_source` answers instead (the
 /// empty string, or the `image/png` default inside the `data:` URL). The case runs through its
 /// api's own seam: it must still answer its current value, not the Python's - so the day the other
 /// lane fixes `image_source`, this test names the cases whose marks can come off and the corpus
@@ -529,7 +613,7 @@ fn the_marked_cases_differ_as_reported_until_openai_is_fixed() {
 
 /// Every refusal of the Responses grid names its param: the part the Python blames, down the
 /// `input[i].content[j]` / `input[i].output[j]` / `instructions[j]` path
-/// (basalt @ 0db0a4faa `serve/api/responses.py` 56-118). The corpus records it and the comparison
+/// (basalt @ 0db0a4faa `serve/api/responses.py` 56-107). The corpus records it and the comparison
 /// above checks it; this pins that the grid really covers the three positions.
 #[test]
 fn the_responses_refusals_name_their_param() {
@@ -547,8 +631,8 @@ fn the_responses_refusals_name_their_param() {
 
 /// A refusal's exact message, straight from the seam, for the three spellings the task names: the
 /// Responses `file_id` image, and the two text refusals that sit beside an image part in the chat
-/// and messages routes (basalt @ 0db0a4faa `serve/api/responses.py` 88-98,
-/// `serve/frontend.py` 226-233).
+/// and messages routes (basalt @ 0db0a4faa `serve/api/responses.py` 89-97,
+/// `serve/frontend.py` 236-239).
 #[test]
 fn the_image_refusals_answer_in_the_pythons_words() {
     let refused = |body: Value| match responses_request(&obj(body), None, &ChatDefaults::default(), false) {
