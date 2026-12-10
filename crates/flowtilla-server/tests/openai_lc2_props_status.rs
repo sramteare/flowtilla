@@ -81,7 +81,7 @@ async fn without_facts_both_routes_answer_exactly_as_today() {
     let (status, body) = server.get_json("/v1/status").await;
     assert_eq!(
         (status, body.clone()),
-        (200, json!({"service": "flowtilla", "model": "A"})),
+        (200, json!({"service": "basalt", "model": "A"})),
         "{body}"
     );
 }
@@ -200,7 +200,7 @@ async fn basalt_facts_answer_the_status_of_the_loaded_model() {
     let (status, body) = server.get_json("/v1/status").await;
     assert_eq!(status, 200, "{body}");
     let expected = json!({
-        "service": "flowtilla",
+        "service": "basalt",
         "model": "A",
         "loaded": true,
         "loading": false,

@@ -171,15 +171,15 @@ multi-card words (split, peer, tensor, pool) to its own options or a refusal.
 | 1. Router port | config (whole file format), hw (trait + fake), engine (`Backend` trait, capabilities, `FakeBackend` with every fake-engine behaviour the Python tests use), router (core, choice, holds, RAM guard, scheduling, parking, sleep, start-up registry, load path, actor), and the HTTP surface the router tests drive: outcome -> status mapping, router routes (`/v1/chat/completions` on the fake, `/v1/models`, `/health`, `/v1/cards`, `/slots`, `/v1/load`, `/v1/unload`, `/load`, `/unload`, `/models/load|unload`, `/sleep`, `/wake`), the session-key/prefix extraction, shutdown | every Python router test (§1a union) is ported, adapted or replaced with a passing Rust twin in `docs/parity/router.csv` (dropped only with a reviewed reason), one planted bug per behaviour shown to fail them; fuzz clean over 10k seeds and failing on planted bugs; clippy pedantic + rustfmt clean |
 | 2. Basalt + the generic adapter + OpenAI | first the interface freeze (P0a engine interface, P0b config profile schema) and the process supervisor (P1); then the Basalt adapter (wire codec and session core; Qwen4-35B-A3B text: its BPE tokenizer, its encoding with parity against `qwen4_encoding.py` including the plain/cut spans (it has no Jinja template), and its dialect; engine flag probes; the conversation-cache wiring), the generic OpenAI-HTTP-child adapter with profiles for the engines the router serves, OpenAI chat/completions including tool calls and grammar (opencode uses tool calls through the OpenAI-compatible API, and `--grammar` is on by default), the per-request defaults the live config uses (reasoning effort, answer room, the thinking-loop guard), JSON `/metrics` and `/metrics?model=`, `/props`, `/v1/status`, `/tokenize`, `/detokenize`, `/apply-template`, the 501 family list, security (keys, key file, Host check, Origin/CORS, payload cap, chunked bodies). Task table: §6 "Phase-2 task table" | conformance scenarios match the Python goldens (mock mode); Basalt adapter passes against `fake_batch.py`; the generic adapter against a scripted HTTP fake; one real-GPU smoke run per adapter via GPU-QUEUE |
 | 3. APIs | Anthropic messages and count_tokens, Responses (and `POST /v1/responses/{id}` 404), structured output, logprobs, logit_bias, documents, KoboldCpp and llama.cpp-compatible routes, per-backend translation. The items the MVP cutover needs come first; the rest follows the cutover | scenarios match; a capability-matrix test per backend |
-| MVP cutover (milestone) | the cutover target (§10): phases 1-2; tools and grammar; Anthropic messages and count_tokens; the Responses API (Codex traffic is live); vision for the 3 vision models of the live config; the Qwen3.8 and DeepSeek chat formats; the conversation cache; security; the tool gate (§10.2). Vision and the two chat formats come forward from phase 4 for it | the shadow and the real-GPU window of §10 pass on this set; the user decides the switch |
-| 4. The rest | vision beyond the MVP set, the other model families (Basalt adapter), disk parking, telemetry, Prometheus, monitor, totals/pricing, logs, web UI; `/v1/vram`, `/v1/trace`, `/v1/answer_now`; more engine profiles for the generic adapter. After the MVP cutover | scenarios match; real-model dialect checks via the queue |
+| MVP cutover (milestone) | the cutover target (§10): phases 1-2; tools and grammar; Anthropic messages and count_tokens; the Responses API (Codex traffic is live); vision for the 3 vision models of the live config; the Qwen3.8 and DeepSeek chat formats; the conversation cache; security; the tool gate (§10.2); telemetry (lane F, TM1-TM13). Vision, the two chat formats and telemetry come forward from phase 4 for it | the shadow and the real-GPU window of §10 pass on this set; the user decides the switch |
+| 4. The rest | vision beyond the MVP set, the other model families (Basalt adapter), disk parking, the web UI pages; `/v1/vram`, `/v1/trace`, `/v1/answer_now`; more engine profiles for the generic adapter. After the MVP cutover | scenarios match; real-model dialect checks via the queue |
 | 5. Shadow and cutover | §10, run against the MVP cutover milestone, not after phase 4 | the user decides the switch |
 | 6. Beyond parity | the old router plan's steps 6-8, which no phase held until now: the cold-start split; grow/shrink a loaded model without a reload (with the cache rule: the KV of the conversations on a card moves or is dropped in a stated order); a job kind for non-LLM GPU work placed by the same card choice. This row summarizes the router plan's steps 6-8: step 6 splits a cold start across free cards, step 7 adds or drops cards of a loaded model in place under the cache rule, step 8 places non-LLM GPU work with the same card choice. Plus the measured engine handoff optimizations of §1 (non-goals), with their upstream Basalt PRs. Does not block the MVP cutover; low-risk pieces behind flags may start earlier without delaying it | each piece ships behind a capability flag with the plain path as fallback, a benchmark records its gain, and for an engine change its upstream PR is merged |
 
 Feature inventory with each item's scope (core / basalt / ui-ops): [inventory.md](inventory.md). Mapping: core router
 items -> 1; core OpenAI chat (with tools and grammar), the live per-request defaults, JSON `/metrics`, health, models,
 cards, slots, load -> 1-2 as above; other APIs and request features -> 3; the MVP set as listed; other basalt vision,
-caches and encodings, and ui/ops -> 4. Logging is `tracing` with OpenTelemetry (OTLP export) from phase 1; Basalt's
+caches and encodings, and the web UI -> 4; telemetry (Prometheus, monitor, totals/pricing, logs, hardware, records, traces) -> the MVP cutover set (lane F). Logging is `tracing` with OpenTelemetry (OTLP export) from phase 1; Basalt's
 `[server]` console lines are not copied, and no tool parses them (§10.2).
 
 What of the prototype is kept (the material is in `prototype/`; the commit f19690b named here before does not
@@ -343,20 +343,22 @@ Phase 1: merged into `main` on 2026-12-09 (#2, 696303b).
 
 Since then, one PR per item into `phase1`, each merged after an independent agent review, a DeepSeek check (every
 change, no exceptions; #41, #46, #49 and #50 got theirs after the merge) and a green trial gate on the current
-`phase1` tip: #26-#55.
+`phase1` tip: #26-#71; since #67 every merge is a local `--no-ff` merge as sramteare (GitHub's merge button authors with the account's full display name).
 - Phase 2 done: LA4 (#26), LC4 (#29), LC2 (#30), LE2 (#36), LA8 (#38), IR-6 (#42), gdesc (#43), IE-1 (#46), LE1 (#47),
-  IR-1/IR-2/IR-9 (#48), IR-11a (#50), IR-11b (#52), LB3b (#55); docs and ownership rows #27, #31, #35, #44.
+  IR-1/IR-2/IR-9 (#48), IR-11a (#50), IR-11b (#52), LB3b (#55); docs and ownership rows #27, #31, #35, #44, #56; MVP cutover: PB1 (#57).
 - Phase 3, lane D (MVP APIs) done: H1 and LD1 (#28), LD2 (#32), LD3 (#33), LD4 (#34), LD0 (#37), LD7 (#39), LD8 (#40),
   LD1b (#41), LD-IR6 (#45), LD-IR129 (#49), LD6 (#51), LD6b (#53), LD5 (#54).
-- In progress: LC5a, LE1b, LE3, LS1 (phase 2); LD0b, LB3c (MVP); the MVP-cutover items below, by lane.
-- Planned: LC5b, LE4, LC5-F1 (phase 2 / MVP); the rest of the MVP-cutover table.
+- In progress: LC5b, LE1b r2, LE3, LE4, LS1, LB5, LC5-F1 (phase 2); LD0b (MVP APIs); MF1, MF2, MV1a (video), TG1c, TG1d, RC1a, SH1 (driver), TM1-TM6, TM8 (MVP cutover).
+- Done since #60: LB3c (#62), SH1's design (#63), PB1 vision (#64), IR-12 (#65), the telemetry skeleton (#66), MV1a images and IR-13 (#67, #70), LE1b's session pass loop (#69), DL1 (#71).
+- Telemetry: moved up as a priority by the user (2026-12-10); lane F, TM1-TM13 ("Telemetry" below); the user's answers are recorded there, and no question stays open.
+- Planned: PK1, PK2, LC5-F1's main.rs hunk (phase 2, before cutover); MF1b, MF2b, MV1b, CC1, RB1, CN1, TG1b, TM7, TM9-TM13 (MVP cutover).
 - Cancelled: IR-10 (the chat render moved into the Basalt adapter as LE4; GenRequest does not change).
 
 Phase 2 is not done until its "done when" (§5) holds: the real-GPU smoke run per adapter via GPU-QUEUE is still OPEN
 (llama-server through the generic adapter = LS1, after LC5a; Basalt with Qwen4-35B-A3B = LC5b).
 
 Lanes (2026-12-10): A Basalt adapter; B/C generic adapter, server wiring, security; D the MVP APIs and chat formats;
-E (new) the cutover tooling and docs.
+E the cutover tooling and docs; F (new) telemetry.
 
 ### Phase-2 task table (proposed)
 
@@ -389,11 +391,11 @@ as soon as the tasks in its `depends` column are merged, so most lane tasks do n
 | LC2 | completions, tokenize/detokenize/apply-template, `/props`, `/v1/status`, JSON `/metrics` and `?model=` (F2), the 501 list | server/routes/{util,status}.rs | LC1 | scenarios 030-040  DONE (PR #30) |
 | LC3 | security: keys, key file, Host, Origin/CORS, payload cap, chunked bodies | server/{security.rs,routes/gates.rs} | - | the inventory's security rows as tests  DONE (7ed32d1) |
 | LC4 | the conformance crate: the prototype harness and its 12 open fixes | crates/flowtilla-conformance/* | LA6, LC1 | its self-test fails on a planted golden  DONE (PR #29) |
-| LC5 | last: wiring (`main.rs`, backend dispatch, OTel init) and one real-GPU smoke test per adapter via GPU-QUEUE (Basalt with Qwen4-35B-A3B; llama-server through the generic adapter) | server/{main,lib}.rs | LA4, LB4 | `flowtilla` boots on the mock, the Basalt fake and the HTTP fake; smoke checklist: load, stream, cancel, unload, VRAM back  IN PROGRESS as LC5a (lane-bc/lc5: main.rs wiring, the openai_child arm, signals and stop order, KillTree via pidfd, boot tests on the HTTP fake; DeepSeek re-check pending); LC5b PLANNED (the Basalt arm over LE1/LE2, its boot tests, the IR-6 pins, the Basalt GPU-QUEUE row) |
+| LC5 | last: wiring (`main.rs`, backend dispatch, OTel init) and one real-GPU smoke test per adapter via GPU-QUEUE (Basalt with Qwen4-35B-A3B; llama-server through the generic adapter) | server/{main,lib}.rs | LA4, LB4 | `flowtilla` boots on the mock, the Basalt fake and the HTTP fake; smoke checklist: load, stream, cancel, unload, VRAM back  IN PROGRESS: LC5a DONE (PR #58: main.rs wiring, the openai_child arm, the stop as Python's state machine, KillTree via pidfd); LC5b (the Basalt arm: the Qwen4 kit from --tokenizer, book_models, the --list-flags probe as Python does, boot tests on fake_batch, the IR-6 pins, the Basalt GPU-QUEUE row) in progress (lane B/C), with an interim cache dir and tokenizer until PK1/PK2 |
 | LE1 | the production TokenSink: ShaperSink over LA7's Shaper (single pass; LE1b adds the pass loop), ShapeModel, shaper_sinks; session hooks SinkFacts, wants_stop, finish(engine) -> (Delta, FinishReason) | engine/shaping/sink{.rs,/**} | LA7, LA8, LE2 | LA7 corpora goldens; a zero-arg call ends on ToolCalls; the every-event precondition; a sink stop is not a client cancel; le1b_* gap tests  DONE (PR #47) |
-| LE1b | the Shaper's pass loop in the session (next_pass/first_pass): thinking-budget wrap-up, forced call after the thinking, answer_now/wrap_up and call-open continuations, per-pass ban ids and grammar offset. BLOCKS CUTOVER | engine/basalt/backend/session_*, LA3 cores (hooks) | LE1 | budget wrap-up and forced call after thinking end to end on the Basalt fake  IN PROGRESS (lane A: the session pass loop first as its own PR, then r2 - the ShaperSink side, SinkEnd.completion_tokens, Basalt sends Counted) |
+| LE1b | the Shaper's pass loop in the session (next_pass/first_pass): thinking-budget wrap-up, forced call after the thinking, answer_now/wrap_up and call-open continuations, per-pass ban ids and grammar offset. BLOCKS CUTOVER | engine/basalt/backend/session_*, LA3 cores (hooks) | LE1 | budget wrap-up and forced call after thinking end to end on the Basalt fake  IN PROGRESS (lane A): the session pass loop DONE (PR #69); r2 (the ShaperSink side, Basalt sends Counted) in progress |
 | LE2 | Basalt: `basalt::served`, the production Backend wrapper: start, take Lines from the LinesInbox on Ready, `spawn_session(lines, &ready, replica, sinks)` with a caller's SinkMaker | engine/basalt/served{.rs,/**} | LA4 | ByteSink + basalt_la4 fakes: generate streams, cancel, unload, wake, restart after a crash, no NOT_SENT after Ready  DONE (PR #36) |
-| LE3 | MockBackend: the Rust mock engine as a Backend over the LE1 sink, for `--mock-engine` | engine/mock/** | LA6, LE1 | the Python MockEngine's streams through the sink  IN PROGRESS (lane A: review fixes) |
+| LE3 | MockBackend: the Rust mock engine as a Backend over the LE1 sink, for `--mock-engine` | engine/mock/** | LA6, LE1 | the Python MockEngine's streams through the sink  IN PROGRESS (lane A): round 3 reads IR-12's field (#65 merged) |
 | LS1 | smoke: `tools/smoke/openai_child_llama.sh`, the LC5 checklist (load, stream, cancel, unload, VRAM back per card) against a real llama-server through the generic adapter, run by the GPU session via GPU-QUEUE | tools/smoke/** | LC5a | the checklist passes on a free loopback port picked at run time  IN PROGRESS (lane B/C: script reviewed; its GPU-QUEUE row goes in after LC5a merges; the real-GPU run is the phase-2 "done when" item) |
 | IR-6 | an explicit thinking off in the engine request: `ReasoningSpec.thinking` (Python `thinking_on`), set by the OpenAI mappers | engine/generate.rs, api/openai/request.rs | LC1 | precedence and truthiness of the off switches, each with a plant  DONE (PR #42) |
 | gdesc | the chat route's grammar tools leave out `description` when none was sent, as the Python does | api/openai/request.rs (LC1), api/tests/openai_gdesc*.rs | LC1 | red first; the Anthropic and Responses routes unchanged  DONE (PR #43) |
@@ -401,10 +403,14 @@ as soon as the tasks in its `depends` column are merged, so most lane tasks do n
 | IR-1/IR-2/IR-9 | `GenEvent::Done.stop_sequence`, `Usage.reasoning_tokens`, `GenRequest.stream_tools`, filled by the LE1 sink from the Shaper (`SinkEnd`) | engine/generate.rs, engine/session_task.rs, engine/shaping/sink/** | LE1, IE-1 | lane D's IR-1 and IR-2 marks come off; non-streamed chat with tools as in Python  DONE (PR #48) |
 | IR-11 | `GenEvent::Counted { prompt_tokens }` with a once-before-any-Delta guard, the fake engine as a sender; Producer `!Sync` so the guard cannot race | engine/generate.rs, engine/fake.rs | LE1 | the guard's three races impossible by type (compile_fail test)  DONE (PR #50, #52) |
 | IR-10 | (cancelled) the chat render's prompt spans and ids in `GenRequest` | - | - | CANCELLED: the render belongs to the Basalt adapter (LE4), as Python's service does it |
-| LE4 | the chat render in the Basalt adapter: `Prompt::Messages` -> the model's template (LA5's qwen4_encoding; jinja for the rest) -> the session's TextPrompt (body, plain spans, cuts, clip) for pass 1's GENT, and the locally encoded ids (PromptText.ids()) for later passes; the id fallback when the engine has no text prompt. BLOCKS CUTOVER | engine/basalt/render*.rs, a session_map hook | LA5, LE2 | GENT byte-diff against the Python render on the LD/LC request corpora; ids == PromptText.ids()  PLANNED (lane A, beside LE1b) |
+| LE4 | the chat render in the Basalt adapter: `Prompt::Messages` -> the model's template (LA5's qwen4_encoding; jinja for the rest) -> the session's TextPrompt (body, plain spans, cuts, clip) for pass 1's GENT, and the locally encoded ids (PromptText.ids()) for later passes; the id fallback when the engine has no text prompt. BLOCKS CUTOVER | engine/basalt/render.rs, basalt/render/**, tests/basalt_le4*.rs, tests/data/basalt_le4/**, tools/le4_fixtures.py; hooks: session_map, ServedBasalt::with_render | LA5, LE2 | GENT byte-diff against the Python render on the LD/LC request corpora; ids == PromptText.ids()  IN PROGRESS (lane A) |
 | LB3b | an engine failure answers 500 (handler.py 852-856); a child's own 503 stays 503; a child dying mid-request is a death (503 + hint) | api/errors.rs, engine/openai_child | LB3 | per-status tests, the death map  DONE (PR #55) |
-| LB3c | the chat and completions routes drop the restart hint while the router is stopping (`_died`, handler.py 449-451), via `RouterHandle::stopping()` | server/routes/{chat,util}.rs | LB3b, LD5 | hint while running, none while stopping  IN PROGRESS (lane B/C) |
-| LC5-F1 | the forced stop and KillTree act through the handles the supervisor holds (or the router's pid snapshot) via a C1/engine API, not the pgid heuristic: a reparented engine worker is never missed and a non-engine group leader never killed | router C1 API (integrator), engine supervisor, server/startup/hooks.rs | LC5a | a reparented worker is ended; a non-engine child survives  PLANNED (lane B/C, before cutover) |
+| LB3c | the chat and completions routes drop the restart hint while the router is stopping (`_died`, handler.py 449-451), via `RouterHandle::stopping()` | server/routes/{chat,util}.rs | LB3b, LD5 | hint while running, none while stopping  DONE (PR #62) |
+| LC5-F1 | the forced stop and KillTree act through the handles the supervisor holds (or the router's pid snapshot) via a C1/engine API, not the pgid heuristic: a reparented engine worker is never missed and a non-engine group leader never killed | router C1 API (integrator), engine supervisor, server/startup/hooks.rs | LC5a | a reparented worker is ended; a non-engine child survives  IN PROGRESS (lane B/C): the engine-child registry (process/registry.rs); KillTree and the forced stop act on it |
+| LB5 | openai_child fills the launch alias where it fills the port (`plan_launch`), defaulting to the model name as the served name does (backend.rs ~530), so a profile with `{alias}` (llama-server's `--alias {alias}`) launches; the stale `from_model_spec` comment ("the router assigns ... the alias") is corrected. Found by LS1's real-GPU run (GPU-QUEUE row 26) | engine/openai_child/backend.rs | LC5a | `{alias}` with no alias renders the model name; an explicit alias wins; a boot test whose profile carries `--alias {alias}`  IN PROGRESS (lane B/C) |
+| IR-12 | `SinkEnd.completion_tokens`: the sink reports Python's count n (chat counts the stop token, minus 1 when quoted; raw checks the stop id before counting, service.py 2494-2497); MockBackend and the Basalt tally read it | shaping/sink.rs, shaping/sink/raw.rs, tests/shaping_ir12_*.rs, tests/basalt_ir12_*.rs; hooks: engine/generate.rs, basalt session_task.rs, session_run_steps.rs | LE1 | n != generated on both paths, a plant per assertion  DONE (PR #65) |
+| PK1 | the Basalt pack reader: `Pack::open` and `pack_info` as Python's ModelFile (meta, arch, chat protocol, model name, sampling, tokenizer sections), the cache dir name from the pack's stored meta digest, `dialect_for`; never creates or deletes a folder; a live process already using a conversation folder refuses that model (a /proc check in LA4's folders.rs). BLOCKS CUTOVER | engine/basalt/pack.rs, basalt/pack/**, tests/basalt_pk1*.rs, tests/data/basalt_pk1/**, tools/pk1_fixtures.py; PK1b hooks: LA4's folders.rs and start.rs (the live-folder refusal) | LA4, LA5, LA6 | every field equal to Python's on the local packs (FLOWTILLA_QWEN4_PACK, FLOWTILLA_QWEN38_PACK), synthetic packs for each refusal  PLANNED (lane A, after LE4) |
+| PK2 | main.rs takes each Basalt model's tokenizer, dialect and cache dir from PackInfo, replacing LC5b's interim `--tokenizer` option and Flowtilla-only cache dir, so the conversation cache carries over at cutover. BLOCKS CUTOVER | server main.rs (LC5) | PK1, LC5b | a Qwen4 and a Qwen3.8 pack boot with Python's dialect and cache dir  PLANNED (lane B/C) |
 
 ### Phase-3 lane D task table (MVP APIs: Anthropic messages, Responses)
 
@@ -428,7 +434,7 @@ design note is lane D's. Reference: basalt @ 0db0a4faa. Engine-interface request
 | LD-IR6 | Anthropic and Responses set `ReasoningSpec.thinking` as the Python's `thinking_on` (and a server default effort that means off) | api/anthropic/request.rs, api/responses/request.rs, their corpora | IR-6 | the IR-6 pins flip to the real value; corpora regenerate  DONE (PR #45) |
 | LD-IR129 | the Anthropic mapper sets `stream_tools` = `bool(stream)` (anthropic.py 47) | api/anthropic/request.rs | IR-9 | truthiness cases  DONE (PR #49) |
 | LD6b | the Responses route reports the engine's `reasoning_tokens` (IR-2); the IR-2 mark removed | server/routes/responses.rs | LD6, IR-2 | the 11 marked steps byte-exact, goldens unedited  DONE (PR #53) |
-| LD0b | the driver holds stream headers until the prompt is counted (Python's `primed`, prompt.py 136-162) on chat, Responses and Messages (not completions), bounded by one queue beat (a declared deviation: Python is unbounded); a count-time refusal answers 400 before the headers. BLOCKS CUTOVER | server/routes/turn.rs, a util.rs hook | LD5, IR-11 | overflow is 400 before the headers per route; normal streams byte-unchanged; the bound path  IN PROGRESS (lane D) |
+| LD0b | the driver holds stream headers until the prompt is counted (Python's `primed`, prompt.py 136-162) on chat, Responses and Messages (not completions), bounded by one queue beat (a declared deviation: Python is unbounded); a count-time refusal answers 400 before the headers. Round 2: a collected chat or completions engine death carries Python's restart hint while the router runs (`_died`, handler.py 449-451, 876-877), bare while stopping. BLOCKS CUTOVER | server/routes/turn.rs, a util.rs hook | LD5, IR-11 | overflow is 400 before the headers per route; normal streams byte-unchanged; the bound path  IN PROGRESS (lane D) |
 
 ### MVP cutover task table (active, user 2026-12-10)
 
@@ -438,20 +444,225 @@ are settled when each item is briefed (the integrator approves them first).
 
 | id | task | owned files (proposed) | depends | tests |
 | --- | --- | --- | --- | --- |
-| MV1 | vision for the 3 vision models of the live config: image parts in the OpenAI, Anthropic and Responses requests, the engine's image input, the Basalt adapter's vision launch | api/{openai,anthropic,responses}/image*.rs, engine/basalt/vision*.rs, models/vision/** | LC5b, LE1b | the Python's image request goldens; one real-GPU check per vision model via GPU-QUEUE  PLANNED (lane D the API side - image parts in the three requests; lane A the engine input) |
-| MF1 | the Qwen3.8 chat format: encoding (or template), dialect and output parser, parity with the Python | models/qwen38_*.rs, their corpora | LE1 | corpora generated from the Python, byte-equal  IN PROGRESS (lane D, beside LD0b) |
-| MF2 | the DeepSeek chat format: encoding (or template), dialect and output parser, parity with the Python | models/deepseek_*.rs, their corpora | LE1 | corpora generated from the Python, byte-equal  PLANNED (lane D, after or beside MF1) |
+| MV1a | vision, API half: image parts in the OpenAI, Anthropic and Responses requests mapped to `ContentPart::Image { url }` (already in GenRequest; an Anthropic base64 source becomes a data: URL, as Python's frontend does), and video parts (frontend.py 106-107, 182-215) once IR-13 lands | api/{openai,anthropic,responses}/image*.rs and their tests | LD1, LD3, LC1; IR-13 for video only | the Python's image request goldens, byte-exact  IN PROGRESS (lane D): images DONE (PR #67, #70: the translators, image_source parity, _check_images before generation); video mapping and _check_videos (step 3b) in progress |
+| MV1b | vision, engine half: the Basalt adapter's image input and its vision launch for the 3 vision models of the live config | engine/basalt/vision*.rs, models/vision/** | MV1a, LC5b, LE4 | one real-GPU check per vision model via GPU-QUEUE  PLANNED (lane A) |
+| IR-13 | `ContentPart::Video` in GenRequest (the video item with its frames settings, `fps`/`max_frames`, as Python's frontend passes them to the template); filled by MV1a, read by the renders | engine/generate.rs (integrator hook) | - | the type round-trips; every exhaustive ContentPart match takes the arm  DONE (PR #67) |
+| MF1 | the Qwen3.8 chat format: encoding (or template), dialect and output parser, parity with the Python | models/qwen_dialect.rs, tests/qwen_*.rs, tests/data/qwen/** | LE1 | corpora generated from the Python, byte-equal  IN PROGRESS (lane D): Python's generic `Qwen` dialect as models/qwen_dialect.rs; CI runs the grid through LA6's committed template; the Qwen3.8 pack's own template is never committed (morning question 19) and is checked from FLOWTILLA_QWEN38_PACK against a committed sha256 |
+| MF2 | the DeepSeek chat format: encoding (or template), dialect and output parser, parity with the Python | models/deepseek41_encoding.rs, models/deepseek41_dialect.rs, tests/deepseek41_*.rs, tests/data/deepseek41/**, a NOTICE hook | LE1 | corpora generated from the Python, byte-equal  IN PROGRESS (lane D): models/deepseek41_{encoding,dialect}.rs, a port of DeepSeek's MIT encoder (NOTICE) |
+| MF1b | the Qwen3.8 tokenizer: bpe.rs's `qwen35` pre-tokenizer (a hook to LA5's file), ids parity from the pack, committed ids and text only | models/bpe.rs (hook), tests/data/qwen/** | MF1 | ids == Python's on the corpus  PLANNED (lane D, after MF1) |
+| MF2b | the DeepSeek-V4.1 tokenizer, for pass-2 ids | models (files settled at the brief) | MF2 | ids == Python's on the corpus  PLANNED (lane D, after MF2) |
 | CC1 | the conversation cache end to end: LA4 has the wiring (per-replica dirs, the clash check, spill at QUIT); restore, the router's session keys, and the figures | engine/basalt/cache*.rs, router hooks (integrator) | LC5b, LE1b | restore after sleep and after a restart on the Basalt fake; the Python's cache tests ported  PLANNED (lane A, after LE4) |
-| TG1 | the tool compatibility gate (§10.2): `/health` service, `/v1/status`, `/slots`, `/props`, JSON `/metrics`, process identity for `llm-serve`, the Basalt engine argv form for `llm-stats` | tests/tool_gate/**, server identity hook | LC2, LC5b | the tools' parsed fields equal on Python and Flowtilla  PLANNED (lane B/C, after LC5b) |
-| RC1 | the recorder (F5): request bodies and engine stdin/stdout, with retention rules; recordings stay out of git | server/recorder/**, tools/recorder/** | LC5b | a recorded session replays into the fake engines  PLANNED (lane E) |
-| PB1 | the pass bar (F5), written before the shadow: the match rule and allowed differences, coverage per API and model, the performance gate, the soak and the error budget | docs/cutover/pass-bar.md | - | reviewed by the user before the shadow  PLANNED (lane E) |
-| DL1 | the drift log (F5) over the reference's `api/`, `frontend.py` and `models/`, and the goldens re-pinned before the shadow | docs/cutover/drift.md, tools/drift/** | - | the log names every reference commit since the pin  PLANNED (lane E) |
+| TG1 | the tool compatibility gate (§10.2): `/health` service, `/v1/status`, `/slots`, `/props`, JSON `/metrics`, process identity for `llm-serve`, the Basalt engine argv form for `llm-stats` | tests/tool_gate/**, server identity hook | LC2, LC5b | the tools' parsed fields equal on Python and Flowtilla  IN PROGRESS (lane B/C), split: TG1a /health, /v1/status and /v1/models identity (DONE, PR #60); TG1b /slots rows (after LC5b; the JSON /metrics is TM10's); TG1c the gate harness, reading the tools from FLOWTILLA_TOOLS_DIR, never vendoring them (after LC5a); TG1d process identity: a launcher with argv[0] basename `basalt`, so llm-serve works unchanged, plus its pins (no `--serve` in any flag, /props model_path = the engine's --model, TERM to the session ends the engines; after LC5a) |
+| RC1 | the recorder (F5), in two parts. RC1a: an opt-in recording proxy in front of the live port (the user opts clients in; streams pass unbuffered; no Authorization value recorded) and a replay of its requests through the Python over `fake_batch.py` for the engine command streams; the perf gate is measured client-side through it. RC1b: Flowtilla's in-server recorder in the same format. Retention: outside any repo, 0700/0600, per-day files, age and size caps, refuses a git checkout | tools/recorder/** (RC1a), server/recorder/** (RC1b) | RC1a none; RC1b LC5b | the refusal and expiry; a recorded session replays into the fake engines  IN PROGRESS (lane E: RC1a) |
+| PB1 | the pass bar (F5), written before the shadow: the match rule and allowed differences, coverage per API and model, the performance gate, the soak and the error budget | docs/cutover/pass-bar.md | - | reviewed by the user before the shadow  DONE (PR #57, vision in G2 #64) |
+| DL1 | the drift log (F5) over the reference's `api/`, `frontend.py` and `models/`, and the goldens re-pinned before the shadow | docs/cutover/drift.md, tools/drift/** | - | the log names every reference commit since the pin  DONE (PR #71) |
 | RB1 | the runbook and its dry run (§10.4): pre-checks, the rollback command and trigger, teardown, the soak | docs/cutover/runbook.md | TG1, PB1 | a dry run on the fakes, then the user reads it  PLANNED (lane E, after TG1 and PB1) |
+| SH1 | the shadow (F5): a two-server driver that replays RC1 recordings into Python and Flowtilla over the fake engines, takes /slots, /v1/cards, /v1/status and /v1/models after each event, and compares by the pass bar's §1.1; the fakes hold answers open until a snapshot is taken (hooks to the fakes' owners); its own conversation dir per Basalt model | tools/shadow/**, docs/cutover/shadow.md | RC1a, TG1, LC5b | a planted difference is reported; a clean replay passes  IN PROGRESS (lane E): the design DONE (PR #63); the driver waits for TG1 and LC5b |
 | CN1 | optional (F6): a canary on one reserved card, Flowtilla serving Qwen4-35B-A3B on another port for an opt-in provider, parking 0 | docs/cutover/canary.md, a GPU-QUEUE row | LC5b, LE1b, TG1 | a soak with no 5xx, RAM above the floor  PLANNED (optional, lane E) |
 
 Tests per adapter: Basalt, wire goldens, a SessionCore property test, `fake_batch.py` end to end, then a byte diff of
 the engine's stdin against the Python's; the generic adapter, real engine payloads recorded once and a scripted fake
 that replays them (there is no Python reference for it); the API, the Python mock-mode goldens.
+
+### Telemetry (lane F, priority before the MVP cutover; user 2026-12-10)
+
+The user (2026-12-10): "i see telemetry is at the end. I think telemetry should be priory. Can you move it up and work
+on it as a priority." Telemetry moves from phase 4 into the MVP cutover set. This section was merged from three
+opencode drafts (Qwen3.8, Qwen4-35B-A3B, DeepSeek); Python cites are basalt @ 0db0a4faa.
+
+#### 1. Goals and non-goals
+
+Goals: everything an operator or a tool reads from a running Flowtilla, at parity with the Python.
+1. JSON `/metrics` and `?model=` with every block: `engine`, `live`, `requests`, `totals`, `hardware`,
+   `hardware_static`, `history`, plus the router additions (service.py:1196-1251, router.py:793-817). LC2 landed the
+   skeleton (`server/src/routes/status.rs`, `models` + `requests` only).
+2. Prometheus text 0.0.4 on the same route, negotiated as `wants_prometheus` does (prometheus.py:79-104).
+3. Per-request records: 500 kept per model, 12 shown (service.py:79, 250), with the fields `llm-stats` reads.
+4. Hardware: per-card util/VRAM/temp/power/PCIe/clocks/throttle and host CPU/RAM/disk, 1 Hz, 60-sample history
+   (util/telemetry.py:16, 368-371), NVML behind flowtilla-hw's safe trait.
+5. Totals and pricing in the Python's file format, so a rollback reads them (§10.3).
+6. The monitor ring and the log ring with their routes.
+7. OpenTelemetry spans per request, exported over OTLP when an endpoint is set (the init lives in LC5's start-up code, through a hook).
+
+Non-goals: Basalt's `[server]` console lines, done/live lines, startup tags and `--request-lines` (§12.3; no tool parses
+them); the web UI pages and `/api/state/stream` (phase 4); `/v1/vram`, `/v1/trace`
+(phase 4); Basalt engine-console figures (`experts_map`, `gaps`, `conversation`, the expert/decode-gap/conversation
+Prometheus families, prometheus.py:227-321, 345-356) until an adapter reports them; OTel metrics (Prometheus is the
+metrics surface; OTLP carries traces only); dashboards; multi-host aggregation.
+
+#### 2. Parity list (inventory §8)
+
+Tiers: **Gate** = blocks the cutover (a tool or the cutover window breaks without it). **Before** = lands in this
+lane before the cutover but does not block it. **After** = post-cutover.
+
+| inventory item | Python | tier | reason |
+| --- | --- | --- | --- |
+| 8a `engine.model`, `max_context` | service.py:1237-1241 | Gate | `llm-stats` names residents and pairs records by `engine.model` (llm-stats:1566) |
+| 8a engine INFO words, `spill`, `expert_total` | service.py:1232-1237 | Gate | `llm-stats` reads `expert_total` and `slot_cards` (llm-stats 1503, 1540). The Basalt adapter returns the INFO words verbatim through `Backend::engine_info()` (TM9); TM10 spreads them into the engine block (`slot_cards` arrives that way, as Python's `**info`) and derives `spill` and `expert_total` |
+| 8a `live` (state, load, queued, slots{total,active,queue_depth}, queue, tok_s, phase, prefill_tok_s_mean) | service.py:1223-1233 | Gate | `llm-stats` reads `live.slots.active` and `live.queued` every frame (llm-stats:134-150) |
+| 8a `requests` core fields (id, path, slot, time, duration_s, finish, prompt_tokens, reused, output_tokens, prompt_ms, decode_tok_s, ttft_s) | service.py:2325-2337 | Gate | `llm-stats` `total_sample` computes its rates from them (llm-stats:1024-1120); Rust keeps only `{turn, replica}` today (router `core/types.rs:740`) |
+| 8a `requests` Basalt fields (hit_rate, pcie_share, ssd_share, drafts, draft_len) | same | Gate for `drafts_offered`/`drafts_accepted` (llm-stats 884 reads them; TM8 carries them in the record, filled by the Basalt session), After for the rest | the rest is engine-console data the Rust `Done` does not carry; `None` until an adapter reports it |
+| 8a `totals` + prices + `cost_usd` | service.py:1202-1209, totals.py:122-132 | Gate | `llm-stats` maps five totals keys (llm-stats:128-152) |
+| 8a `hardware`, `hardware_static` | util/telemetry.py:268-296, 373-383 | Gate | the cutover window is watched on per-card util/temp/power and host RAM (§10.4 pre-checks, the RAM-floor rollback trigger) |
+| 8a `history` (60 s series) | util/telemetry.py:16, 258-261 | Before | page graphs only; cheap once the sampler exists |
+| 8a `best` | service.py:1243 | After | page hero only; no tool reads it |
+| 8a `slots` rows | service.py:1140-1179 | Gate, owned by LC5 | the production `slot_rows` closure is LC5's (routes/mod.rs:128); TM tasks consume it |
+| 8a router: `models` | router.py:796-810 | Gate, done (LC2) | |
+| 8a router: pool `replicas`, summed tok_s/queue, queue rows in `queued` | router.py:800-817 | Gate | a pool must not read as one replica; `queued` is what `llm-stats` reads |
+| 8a router: `swap`, `startup` | router.py:784-791 (swap), 816-817 (startup) | Before | page banner only |
+| 8a `/v1/models` status/`asleep`/`parked_mib` | service.py:114-121, router.py:550 | Gate, done (task 13) | |
+| 8b core families: running/waiting, prompt/generation/prefix-cache counters, `requests_finished_total{finished_reason}`, TTFT/E2E/TPOT histograms, `model_state{state}`, decode/prefill tok/s, max_context, prompt/decode seconds | prometheus.py:186-226 | Before (checked 2026-12-10: nothing on this machine scrapes :8000) | dashboards; no tool parses `basalt_*` (verified: `llm-stats`' Prometheus reader matches `^llamacpp:` only, llm-stats:122, also for its `/metrics/prometheus` fallback, llm-stats:177) |
+| 8b draft counters | prometheus.py:202-205 | After | `Usage` carries no draft counts (engine/generate.rs:515-531) |
+| 8b hardware families (`basalt_gpu_memory_used/total_bytes`, util ratio, temperature, power `{gpu,name}`, `basalt_ram_used/total_bytes`) | prometheus.py:323-343, once per scrape (324) | Gate | the same window watch as the JSON hardware block |
+| 8b Basalt-only families | prometheus.py:227-321, 345-356 | After | no data source until an adapter reports it |
+| 8b label `model_name` | prometheus.py:170-180 | Gate with the families | dashboards join on it |
+| 8c persistent totals, `.prev.json` on reset | totals.py:21-106 | Gate | §10.3: the Python must read it after a rollback; the cost window must survive |
+| 8c pricing, `POST /api/pricing`, `POST /api/totals-reset` | totals.py:108-119; handler.py:702-741 | Before | operator routes; the config keys already parse (config `schema.rs:95-105`) |
+| 8c monitor ring, `/api/monitor[?id=]`, clear | monitor.py:12-131, 330-341; handler.py:505-513, 630 | Before | the operator's request inspector during the window; no tool reads it |
+| 8c log ring, `GET /api/logs?after=&limit=`, levels | util/logbuf.py:12-49; util/loglevel.py; handler.py:543-545, 1035-1049 | Gate | the operator diagnoses a bad engine during the window from the ring (engine stderr included) |
+| 8c `/api/logs/stream` SSE | handler.py:545 | Before | UI ticker |
+| 8c engine log rotation | engine/process.py:590 | done (P1) | |
+| 8c console lines (startup tags, done/live lines, router lines, engine relays) | service.py:2614, 1607; router.py:432; engine/process.py:103-150 | Never | §12.3; §10.2 keeps them out of the gate |
+| 8c `--request-lines` | engine/process.py:759 | Never | checked 2026-12-10: no tool or test in the engines repo mentions it (the inventory's "parsed by supervisors" has no reader) |
+
+#### 3. Design
+
+**Where it lives** (§3; no new crate edges).
+
+| piece | crate | module |
+| --- | --- | --- |
+| `CardStats`, `Hardware::card_stats()`, NVML impl, procfs host reads, fake | flowtilla-hw | `card_stats.rs` (new, TM1); the trait method and the fake in `hardware.rs`/`fake.rs` by integrator hook |
+| per-request record on `RequestEnded`, history ring | flowtilla-router | `records.rs` (new, TM8); `core/types.rs`, `dispatch.rs`, `state.rs` by integrator patch |
+| Basalt `Backend::metrics()` aggregation | flowtilla-engine | `basalt/metrics_agg.rs` (new, TM9); the `metrics()` call in `basalt/served.rs` by hook |
+| telemetry hub, registry, Prometheus renderer, totals, monitor ring, log ring, sampler, spans | flowtilla-server | `telemetry/{mod,registry,prom,totals,monitor,logs,hw,spans,assemble}.rs` |
+| routes | flowtilla-server | `routes/{logs,monitor,pricing}.rs` (TM6, TM5, TM4; mounts via integrator patch); `/metrics` stays in `routes/status.rs`, which calls TM10's `assemble_metrics()` (a hook) |
+
+**Its own thread, never the inference threads.** USER (quoted, 2026-12-10): "this should be on a different thread
+from the inference." All telemetry work (the hub, the sampler, rendering, totals writes, log tailing, OTLP export)
+runs on a dedicated telemetry thread with its own single-threaded runtime, never on the runtime that serves
+requests and never in an engine session task. The inference path's whole cost is a non-blocking `try_send` of
+data it already holds (once per request, and once per stream chunk for the monitor, which hands over the chunk it
+already has). A test asserts that every telemetry handler runs on the telemetry thread.
+
+**The hub** (chosen over a server-side mutex: same single-owner rule as the router, §7.4, and no lock on a request
+path). One task on the telemetry thread owns all mutable telemetry state: counters, histograms, totals, the monitor and log rings.
+Producers (the route at a turn's end, the sampler, the log layer) send `TelemetryMsg` over a bounded channel; a
+full channel drops the message and bumps a drop counter, never blocks the sender. Readers get a `watch` snapshot.
+
+**Per-request records** (one ring, one source). The route already sees `GenEvent::Done { finish_reason, usage,
+timings }` and knows path, arrival and first-token times. `Event::RequestEnded` (core/types.rs:1215) grows the
+`Done` summary (finish, usage, `ttft_s`, `duration_s`), and `RequestRecord` grows the Python record's core fields
+(the Gate row above; the Basalt-only ones stay `None`). The core keeps 500 per model; `Views::History` serves it, so
+`/metrics?model=` serialises it as LC2 does today. The same record goes to the hub for the histograms, the
+finished-reason counter and totals. Chosen over a server-side ring (two rings) and a router snapshot API. This is a
+router-internal event, not the frozen `Backend` interface; the patch goes through the integrator.
+The generic adapter already fills `Backend::metrics()` from its engine's scrape (LB2); the Basalt adapter
+aggregates its own finished-request figures into `Metrics` (today the trait's `Unsupported` default).
+
+**Hardware.** `CardStats` has every field `Option` (unreadable = `None`, never 0): name, bus id, util, VRAM
+used/total, temperature, power and limit, PCIe gen/width/rx/tx, SM/memory clocks, throttle reasons
+(util/telemetry.py:130-203). Host: CPU %, RAM used/total/cached, disk read rate from procfs, the fallback spec of
+util/telemetry.py:224-254. `CardReading` and its 2 s `FREE_CACHE_S` cache stay the router's scheduling read,
+untouched. The sampler runs on the telemetry thread at a 1 s default period. Each tick's NVML read is a
+blocking call with a deadline, over every card the `Hardware` trait reports (no count is assumed; cards the router does not watch are sampled too), never a fixed number. It never touches the router
+actor or a decode loop. nvml-wrapper's safe API covers every call, so no new `unsafe`.
+
+**Prometheus names — decision: keep `basalt_*` and the `model_name`/`gpu`/`name` labels through the cutover,
+from one name table in `telemetry/prom.rs`; no `flowtilla_*` aliases.** All three drafts keep `basalt_*`. The
+DeepSeek draft's alias set is dropped: it doubles every scrape and gives two series for one fact, while a later
+rename is a one-table change. Its premise that `llm-stats` reads `basalt_*` is wrong (verified above). A rollback
+restarts the Python, so a renamed family would break every dashboard's `rate()` at the worst moment. HELP texts say
+Flowtilla. The renderer follows prometheus.py exactly: 0.0.4 content type, one HELP/TYPE per family in order, the
+bucket bounds of :12-14 verbatim, number rendering of :117-129 via `flowtilla_models::pyfmt`, hardware once per
+scrape, pool replicas summed before render. It is hand-written, with no new dependency (the workspace already
+hand-parses Prometheus, `openai_child/metrics.rs`).
+
+**Totals.** The Python file contract byte for byte: keys `since` + the six `TOTALS_KEYS` + the cost keys, indent-2
+JSON, temp-in-dir + rename, finite-only load-merge, reset to `.prev.json`, path `<config>.totals[.<slug>].json`
+(totals.py:18-132). Same path as the Python, so the cost window survives the cutover and a rollback with no import
+step (all three drafts agree). The hub writes after each request, as the Python does, off the request path.
+
+**Monitor ring.** Python's bounds verbatim: 100 records per model, 128 KiB per field, 128 tools / 64 params / 64
+calls (monitor.py:12-20). Hooks at begin, the stream capture and finish; the route only sends, the hub stores.
+`clear` keeps in-flight records. Memory only, never on disk (it holds prompt bodies: RC1's privacy rule). On by
+default, as in Python (USER, 2026-12-10: "on by default"); one config switch turns it off.
+
+**Logs.** A `tracing` layer feeds a 2000-entry ring `{id, t, src: srv|eng, lvl, msg}` (Python's keys, logbuf.py 40-41): ANSI stripped, 2000-char
+cap, the `[server] ` prefix strip (util/logbuf.py:12-49). Engine logs are tailed from the P1 supervisor's files
+(tail from the end, re-read on shrink). `GET /api/logs?after=&limit=` uses the Python's cursor; the first-call 300
+and max 500 constants are UNVERIFIED (the task reads them from handler.py first). SSE stream: 8 clients.
+
+**Traces.** Spans: `http.server` (root: method, path, status, `flowtilla.model`, `flowtilla.api`), `router.grant`
+(queue wait to grant), `engine.generate` (grant to `Done`: finish reason, usage, timings, `ttft_s`), and
+`engine.lifecycle` (load/unload/park/wake). Inbound `traceparent` is honoured; `X-Request-Id` becomes an attribute.
+Configured by the standard `OTEL_*` environment variables, with no Flowtilla keys; no endpoint means no exporter
+and no cost. New dependencies (`opentelemetry`, `opentelemetry_sdk`, `opentelemetry-otlp`, `tracing-opentelemetry`)
+are named for §7.12 sign-off; one consistent version set must build offline (UNVERIFIED).
+
+#### 4. Generic, not machine-tuned
+
+- Cards come from `Hardware::card_count()`/`cards` and the placements' `watched_cards`, at run time. No card number,
+  count, port or path appears in any default.
+- Every card is read alone; a failed field is `None`, and one unreadable card never fails a scrape.
+- No NVML (no driver, no permission, a container, another vendor): `card_stats` answers `Unsupported`, `gpus: []`,
+  the GPU families are not emitted, host readings continue from procfs, and everything else answers. The Python
+  behaves the same (telemetry.py:46-48, 279; prometheus.py:328-338). The `nvml` feature stays as today, and the fake covers
+  every test, so no test needs a GPU.
+- Paths derive from the config path (totals.py:21-30). Ring sizes and buckets are parity constants, not tuning.
+  The sample period is a config default.
+- Engines: counters come through `Backend::metrics()`. An engine that reports nothing gives `None`, never invented
+  figures.
+
+#### 5. Overhead budget
+
+Telemetry never runs on an inference thread (section 3). The inference path does only non-blocking sends of data it
+already holds: no formatting, no lock, no allocation per token. A full channel drops and counts; it never waits.
+OTel is a no-op without an endpoint.
+**Checks:** (a) a test that every telemetry handler runs on the telemetry thread, and a plant that moves one onto
+the request runtime and fails it; (b) a harness (`tools/bench/**`, std `Instant`) runs a scripted stream through the
+fake engines with telemetry on and off and records decode tok/s and p50/p99 TTFT in
+`docs/cutover/telemetry-overhead.md`, so any cost the sends add is measured, not assumed. The PB1 `llm-bench`
+performance gate is the real-GPU backstop.
+
+#### 7. User answers (2026-12-10)
+
+- Prometheus: "not right now but should be easily integratable" (section 6, TM10).
+- Monitor ring: "on by default".
+- Overhead: "this should be on a different thread from the inference" (sections 3 and 5).
+- Machine checks: nothing scrapes :8000 with Prometheus; nothing parses `--request-lines`.
+
+No open questions remain.
+
+#### Task table (lane F, telemetry)
+
+Every row: real tests first, one plant per new or changed assertion shown failing first, goldens generated from the
+read-only Python and never hand-edited, the fast gate including taplo. Shared files go through an integrator patch
+first: `core/types.rs`, `core/dispatch.rs`, `state.rs` (the `RequestEnded` fields), `routes/mod.rs` (mounts),
+`server/src/lib.rs` (the `telemetry` module) and the workspace `Cargo.toml` (new dependencies). A hunk in another lane's
+file is a hook commit that lane approves. The module skeleton lands first, as TM2's opening hook commit (integrator-approved):
+`pub mod telemetry;` in server lib.rs, `telemetry/mod.rs` declaring every TM module with empty stubs, the three route
+modules declared in routes/mod.rs with stubs (mounts later), `pub mod card_stats;` in hw lib.rs, and the
+server-layers rows; TM3-TM6 branch from it.
+
+| id | task | owned files | depends | tests |
+| --- | --- | --- | --- | --- |
+| TM1 | hw: `CardStats`, `Hardware::card_stats()` (`Unsupported` default), the NVML impl behind the safe trait, procfs host reads (CPU, RAM, disk rate), the static block, the fake | hw/src/card_stats.rs (the trait method, the NVML and procfs readers), hw/tests/card_stats*.rs; hooks: the `Hardware` trait and the fake in hw/src (integrator) | - | fake round-trip; procfs fixtures; no NVML gives `[]` without a panic; the `nvml` feature compiles in the gate; a GPU-QUEUE row reads real cards once  IN PROGRESS (lane F): card_stats |
+| TM2 | server: the telemetry thread and hub - a dedicated thread with its own single-threaded runtime, never the request runtime (the user, 2026-12-10: "this should be on a different thread from the inference"); registry (counters, gauges, histograms), a bounded inbox with a drop counter (the inference path only makes non-blocking sends), a `watch` snapshot | server/src/telemetry/{mod,registry}.rs, server/tests/telemetry_tm2*.rs | the lib.rs patch | cumulative counters, one-hot state, non-finite and negative skips (prometheus.py 28-29), a full inbox drops and counts and never blocks; every handler runs on the telemetry thread, not a request-runtime thread  IN PROGRESS (lane F): the module skeleton DONE (PR #66); the hub in progress |
+| TM3 | server: the Prometheus renderer (pure) - the `basalt_*` name table, buckets, `_num` via pyfmt, `wants_prometheus` | server/src/telemetry/prom.rs, server/tests/prom_tm3*.rs, server/tests/data/prom_tm3/** | TM2's module | golden text vs `render_prometheus` on the same inputs; NaN/Inf/0 edges; the Accept/`?format` matrix  IN PROGRESS (lane F): the Prometheus renderer |
+| TM4 | server: the totals and pricing store (pure) - load, save, merge, reset, slug, cost, in Python's file format | server/src/telemetry/totals.rs, server/src/routes/pricing.rs (`/api/pricing`, `/api/totals-reset`), server/tests/totals_tm4*.rs | TM2's module | a Python-written file read by Rust and a Rust-written file read by `totals_load_file`; slug goldens; `.prev.json`; a crash plant for the atomic write; cost goldens  IN PROGRESS (lane F): totals and pricing |
+| TM5 | server: the monitor ring, `/api/monitor[?id=]`, `POST /api/monitor/clear` | server/src/telemetry/monitor.rs, server/src/routes/monitor.rs, server/tests/monitor_tm5*.rs | TM2's module; the mount patch | on by default with a config switch to turn it off (the user, 2026-12-10: "on by default"); caps under a flood; clear keeps in-flight; newest first with `in_flight`/`capacity`; `?id=` 404  IN PROGRESS (lane F): the monitor ring |
+| TM6 | server: the log ring, level markers, the engine-log tail, `GET /api/logs`, `/api/logs/stream` | server/src/telemetry/logs.rs, server/src/routes/logs.rs, server/tests/logs_tm6*.rs | TM2's module; the mount patch | ring overflow keeps the tail; `after`/`limit` cursor goldens; ANSI and prefix strip; tail-from-end and re-read on shrink with a rotating fixture; the SSE client bound  IN PROGRESS (lane F): the log ring |
+| TM7 | server: the hardware sampler - period, the blocking NVML/procfs read on its own blocking thread (never the hub's single-threaded runtime) with a deadline, every card the trait reports, a 60-sample history, the last reading kept | server/src/telemetry/hw.rs, server/tests/hw_tm7*.rs | TM1, TM2 | a fake-clock series rolls at 60; an unreadable card stays `None`; the read runs off the runtime threads; no NVML means absent sections  PLANNED (lane F, after TM1+TM2) |
+| TM8 | router: per-request records - `RequestEnded` carries the `Done` summary (integrator patch: core/types.rs, dispatch.rs, state.rs), `RequestRecord` grows, the record goes to the hub; the route's `ttft_s`/`duration_s` is a hook in routes/turn.rs (lane D) | router/src/records.rs, router tests records_tm8*.rs; hooks: routes/turn.rs | TM2; IR-12 for the Basalt goldens only | golden `requests` block vs service.py 2325-2337 on scripted turns, including `drafts_offered`/`drafts_accepted` (fake and generic adapter now, Basalt after IR-12); the ring caps at 500; the pool merge sums; history stays with the model  IN PROGRESS (lane F): the router patch, then records |
+| TM9 | engine: Basalt `Backend::metrics()` aggregation from finished-request figures | engine/src/basalt/metrics_agg.rs, tests/basalt_tm9*.rs; hook: the `metrics()` call in basalt/served.rs (LA4) | IR-12 | the four `Metrics` fields; `Backend::engine_info()` (an integrator-approved hook; Unsupported by default) returns the last INFO words verbatim, which TM10 spreads into the engine block with `spill` and `expert_total` derived as service.py 1232-1237; on scripted sessions; an engine that reports nothing gives `None`  PLANNED (lane F, after IR-12) |
+| TM10 | server: the JSON `/metrics` assembly as a pure `assemble_metrics()` - every block, the pool `replicas`/queue merge, the Prometheus branch through TM3; status.rs calls it in one line, a hook after TG1b | server/src/telemetry/assemble.rs, server/tests/metrics_tm10*.rs, docs/telemetry.md (a ready-to-copy Prometheus scrape job); hook: routes/status.rs | TM2, TM3, TM4, TM7, TM8, TM9, TG1b | the JSON dict vs Python `router.metrics` on the mock (key order, `None`); the engine block spreads `engine_info()` (`slot_cards` included) and derives `spill` and `expert_total` (an int `spill_total` only) as service.py 1232-1237, and an adapter without INFO gives Python's block without them; the Accept matrix on the route; `?model=` 404; hardware once per scrape; plain `/metrics` answers 0.0.4 text to the exact Accept headers a stock Prometheus 2.x and 3.x scrape sends (the user, 2026-12-10: Prometheus "not right now but should be easily integratable"). The JSON part BLOCKS CUTOVER (llm-stats reads it)  PLANNED (lane F) |
+| TM11 | server: OTel span definitions; the OTLP init goes into LC5's start-up code as a hook, over the four OTel dependencies LC5 already added behind the server's `otel` feature | server/src/telemetry/spans.rs, server/tests/spans_tm11*.rs; hooks: startup/** (LC5) | TM2's module; the init after LC5b | an in-memory exporter: span names, attributes, parent links; `traceparent` in; no endpoint gives zero spans  PLANNED (lane F, span module NOW) |
+| TM12 | tools: the overhead harness and `docs/cutover/telemetry-overhead.md` | tools/bench/**, docs/cutover/telemetry-overhead.md | TM8, TM10 | the harness runs on the fakes; a plant adding per-delta work fails it; the recorded margin is read before PB1's perf gate  PLANNED (lane F) |
+| TM13 | the tool gate's telemetry rows: `llm-stats` counters, records and `?model=` blocks equal on Python and Flowtilla, under TG1c's harness | tests/tool_gate_telemetry/** (its own folder, so TG1's tests/tool_gate/** stays one owner) | TG1c, TM10, LC5b | field-by-field equality on a fixture pair; a planted field breaks the diff. BLOCKS CUTOVER  PLANNED (lane F) |
+
+Start now in parallel: TM1-TM6, TM8 on the fake and the generic adapter, TM11's span module. The cutover-blocking chain
+is TM2 -> TM8 -> TM10 -> TM13, plus TM4 -> TM10 and TM1 -> TM7 -> TM10. TG1b keeps `/slots` rows only; the JSON
+`/metrics` is TM10's.
 
 ## 7. Guardrails
 
