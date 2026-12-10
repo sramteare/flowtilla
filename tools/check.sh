@@ -807,7 +807,7 @@ usage() {
   cat <<'USAGE'
 usage: tools/check.sh [fast|slow|all|versions] [--only STEP]...
 
-  fast      fmt clippy deny deps cycles machete typos taplo allows owners dup test doctest   (default)
+  fast      fmt clippy deny deps cycles machete typos paths taplo allows owners dup test doctest   (default)
   slow      deny-fetch miri mutants fuzz loom coverage
   all       fast + slow
   versions  write tools/versions.txt with one version line per tool

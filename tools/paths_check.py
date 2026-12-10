@@ -14,12 +14,18 @@ for each pattern the line matches. A hit is suppressed only when its (path,
 pattern name) pair appears in ALLOW below (exact match on both).
 
 Patterns (module-level PATTERNS, plus the run-time username one):
-  tilde-dev    ~/dev/
+  tilde-dev    the `dev` or `ws` workspace root under the home dir spelled with
+               a tilde, followed by /, a quote, whitespace or the end of the line
   tilde-local  ~/.local/
-  home-dev     $HOME/dev or ${HOME}/dev
-  home-path    /home/<name>/ where <name> is [A-Za-z0-9._-]+ and is NOT one of
-               the test placeholders `u` or `user` (so /home/u/x and
-               /home/user/x are allowed, /home/alice/x is not)
+  home-dev     the same `dev`/`ws` workspace root spelled through $HOME, ${HOME}
+               or "$HOME"
+  home-py      the same `dev`/`ws` workspace root spelled through Path.home() or
+               expanduser() in Python source
+  home-path    a per-user home /home/<name>: <name> is [A-Za-z0-9._-]+, ends at
+               /, a quote, whitespace, ) , , or the end of the line, and is NOT
+               `u` or a GENERIC_USERNAMES entry (so /home/u/x and
+               /home/runner/work stay allowed, /home/alice/x is not)
+  users-path   the same per-user home rule applied to /Users/<name>
   run-guarded  logs/run-guarded
   username     the machine's username as a whole word, read at RUN TIME from
                `id -un` (never stored anywhere); if `id -un` fails or prints
@@ -48,26 +54,48 @@ from pathlib import Path
 
 REPO_DEFAULT = Path(__file__).resolve().parent.parent
 
-# (name, compiled regex). The sixth pattern, `username`, is built at run time
-# from `id -un` and appended by scan_repo (see username_regex); it cannot live
-# here because the username is never known at import time and never stored.
-PATTERNS = [
-    ("tilde-dev", re.compile(r"~/dev/")),
-    ("tilde-local", re.compile(r"~/\.local/")),
-    ("home-dev", re.compile(r"\$HOME/dev|\$\{HOME\}/dev")),
-    ("home-path", re.compile(r"/home/(?!(?:u|user)/)[A-Za-z0-9._-]+/")),
-    ("run-guarded", re.compile(r"logs/run-guarded")),
-]
-
 # Account names that are generic on containers and CI machines. A run-time
 # username that is one of these (compared lower-cased) or shorter than 3
 # characters is not a personal account, so the username pattern is skipped for
-# it in scan_repo instead of matching ordinary text like "repo root".
+# it in scan_repo instead of matching ordinary text like "repo root". They are
+# also the allowed placeholders of the per-user home patterns below: a
+# /home/<name> or /Users/<name> hit is suppressed when <name> is `u` or one of
+# these, so /home/runner/work and /home/u/ stay allowed.
 GENERIC_USERNAMES = frozenset({
     "root", "runner", "user", "users", "admin", "build", "builder", "ci",
     "docker", "ubuntu", "debian", "vscode", "codespace", "node", "nobody",
     "dev", "test",
 })
+
+# The per-user home placeholders: `u` plus every GENERIC_USERNAMES entry,
+# longest first so the alternation prefers the longest name.
+_HP = "|".join(re.escape(p) for p in sorted({"u"} | GENERIC_USERNAMES, key=len, reverse=True))
+
+# A per-user home <name> ends at /, a quote, whitespace, ) , , or the end of
+# the line.
+_HTERM = r"""[/"'\s),]"""
+
+# (name, compiled regex). The sixth pattern, `username`, is built at run time
+# from `id -un` and appended by scan_repo (see username_regex); it cannot live
+# here because the username is never known at import time and never stored.
+PATTERNS = [
+    # (a) the `dev` and `ws` workspace roots under the home dir, every spelling
+    ("tilde-dev", re.compile(r"""~/(?:dev|ws)(?=[/"'\s]|$)""")),
+    ("home-dev", re.compile(r"""(?:\$HOME|\$\{HOME\}|"\$HOME")/(?:dev|ws)(?=[/"'\s]|$)""")),
+    ("home-py", re.compile(
+        r"""Path\.home\(\)\s*/\s*["'](?:dev|ws)(?=[/"'\s]|$)|expanduser\(\s*["']~/(?:dev|ws)(?=[/"'\s]|$)""")),
+    # (b) the local tool directory
+    ("tilde-local", re.compile(r"""~/\.local/""")),
+    # (c) a per-user home /home/<name> or /Users/<name>: <name> is
+    # [A-Za-z0-9._-]+, ends at /, a quote, whitespace, ) , , or the end of the
+    # line, and is not `u` or a GENERIC_USERNAMES entry
+    ("home-path", re.compile(
+        rf"""/home/(?!(?:{_HP})(?:{_HTERM}|$))[A-Za-z0-9._-]+(?={_HTERM}|$)""")),
+    ("users-path", re.compile(
+        rf"""/Users/(?!(?:{_HP})(?:{_HTERM}|$))[A-Za-z0-9._-]+(?={_HTERM}|$)""")),
+    # (d) the local guard script
+    ("run-guarded", re.compile(r"""logs/run-guarded""")),
+]
 
 # (path, pattern name, justification). A hit is allowed only when its file path
 # AND pattern name match an entry exactly. The gate's own file carries every
@@ -79,7 +107,9 @@ ALLOW: list[tuple[str, str, str]] = [
     ("tools/paths_check.py", "tilde-dev", "the gate's own patterns and self-test fixtures"),
     ("tools/paths_check.py", "tilde-local", "the gate's own patterns and self-test fixtures"),
     ("tools/paths_check.py", "home-dev", "the gate's own patterns and self-test fixtures"),
+    ("tools/paths_check.py", "home-py", "the gate's own patterns and self-test fixtures"),
     ("tools/paths_check.py", "home-path", "the gate's own patterns and self-test fixtures"),
+    ("tools/paths_check.py", "users-path", "the gate's own patterns and self-test fixtures"),
     ("tools/paths_check.py", "run-guarded", "the gate's own patterns and self-test fixtures"),
 ]
 
@@ -90,8 +120,8 @@ _RUNTIME = object()
 
 
 def username_regex(username: str) -> re.Pattern:
-    """The username pattern: the username as a whole word."""
-    return re.compile(r"\b" + re.escape(username) + r"\b")
+    """The username pattern: the username as a whole word, case-insensitive."""
+    return re.compile(r"\b" + re.escape(username) + r"\b", re.IGNORECASE)
 
 
 def runtime_username() -> str | None:
@@ -201,8 +231,28 @@ def main(argv) -> int:
 
 # ------------------------------------------------------------- self-test ----
 
+def _git_env() -> dict:
+    """A copy of the environment with every GIT_* variable removed.
+
+    The fixture commits must not be influenced by an inherited GIT_DIR /
+    GIT_WORK_TREE / GIT_INDEX_FILE / ... that points at the real repo; without
+    this, a `git commit` in a throwaway repo could write into the real one.
+    """
+    env = dict(os.environ)
+    for key in [k for k in env if k.startswith("GIT_")]:
+        del env[key]
+    return env
+
+
 def _git(repo: Path, *args) -> None:
-    subprocess.run(["git", *args], cwd=str(repo), capture_output=True)
+    proc = subprocess.run(
+        ["git", *args], cwd=str(repo), capture_output=True, env=_git_env()
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            "git " + " ".join(args) + " failed: "
+            + proc.stderr.decode("utf-8", "replace").strip()[:200]
+        )
 
 
 def _id_un_subprocess_case(repo_default: Path, tmp: Path):
@@ -227,7 +277,7 @@ def _id_un_subprocess_case(repo_default: Path, tmp: Path):
     _git(repo2, "add", "-A")
     _git(repo2, "commit", "-q", "-m", "id-un fixture")
     script = repo_default / "tools" / "paths_check.py"
-    env = dict(os.environ)
+    env = _git_env()
     env["PATH"] = str(fakebin) + ":" + env.get("PATH", "")
     proc = subprocess.run(
         [sys.executable, str(script)], cwd=str(repo2), capture_output=True, text=True, env=env
@@ -254,8 +304,22 @@ def self_test() -> int:
             "hit_home_username.txt": "path /home/userx/data\n",
             "hit_run_guarded.txt": "sh logs/run-guarded.sh x\n",
             "hit_username.txt": "user zz-test-user logged in\n",
+            # new spellings of the workspace roots and the per-user home
+            "hit_home_py.txt": 'p = Path.home() / "dev/x"\n',
+            "hit_home_dev_quoted.txt": 'export D="$HOME"/ws/x\n',
+            "hit_tilde_ws.txt": "work in ~/ws/x\n",
+            "hit_tilde_dev_eol.txt": "cd ~/dev\n",
+            "hit_home_path_eol.txt": "HOME=/home/alice\n",
+            "hit_home_path_quote.txt": 'export D="/home/alice"\n',
+            "hit_users_path.txt": "ls /Users/alice/x\n",
+            "hit_username_caps.txt": "user ZZ-TEST-USER logged in\n",
             "neg_home_u.txt": "path /home/u/data\n",
             "neg_home_user.txt": "path /home/user/data\n",
+            "neg_cargo.txt": "cargo at ~/.cargo/registry\n",
+            "neg_work.txt": "work in ~/work\n",
+            "neg_home_cache.txt": "cache at $HOME/.cache/flowtilla\n",
+            "neg_runner.txt": "path /home/runner/work/x\n",
+            "neg_home_user_x.txt": "path /home/user/x\n",
             "allow_one.txt": "~/dev/x\n",
             "allow_other.txt": "~/dev/y\n",
         }
@@ -313,6 +377,43 @@ def self_test() -> int:
         ln_tilde = [ln for (ln, n) in bypath.get("hit_tilde_dev.txt", []) if n == "tilde-dev"]
         check(ln_tilde == [3],
               f"case line-number: expected the tilde-dev hit on line 3 of hit_tilde_dev.txt, got {ln_tilde}")
+
+        # the new spellings of the workspace roots and the per-user home
+        check(("hit_home_py.txt", "home-py") in hitset,
+              "case home-py: expected a home-py hit in hit_home_py.txt (Path.home spelling)")
+        check(("hit_home_dev_quoted.txt", "home-dev") in hitset,
+              "case home-dev-quoted: expected a home-dev hit in hit_home_dev_quoted.txt "
+              "(quoted HOME with the ws root)")
+        check(("hit_tilde_ws.txt", "tilde-dev") in hitset,
+              "case tilde-ws: expected a tilde-dev hit in hit_tilde_ws.txt (ws root)")
+        check(("hit_tilde_dev_eol.txt", "tilde-dev") in hitset,
+              "case tilde-dev-eol: expected a tilde-dev hit in hit_tilde_dev_eol.txt "
+              "(dev at the end of the line)")
+        check(("hit_home_path_eol.txt", "home-path") in hitset,
+              "case home-path-eol: expected a home-path hit in hit_home_path_eol.txt "
+              "(home at the end of the line)")
+        check(("hit_home_path_quote.txt", "home-path") in hitset,
+              "case home-path-quote: expected a home-path hit in hit_home_path_quote.txt "
+              "(home inside quotes)")
+        check(("hit_users_path.txt", "users-path") in hitset,
+              "case users-path: expected a users-path hit in hit_users_path.txt")
+        check(("hit_username_caps.txt", "username") in hitset,
+              "case username-caps: expected a username hit in hit_username_caps.txt "
+              "(the injected name in capitals, matched case-insensitively)")
+        # fixtures that must NOT hit
+        check(not any(p == "neg_cargo.txt" for (p, _ln, _n, _line) in hits),
+              "case neg-cargo: a cargo registry under the home dir must NOT hit "
+              "(neg_cargo.txt was reported)")
+        check(not any(p == "neg_work.txt" for (p, _ln, _n, _line) in hits),
+              "case neg-work: a work dir under the home dir must NOT hit (neg_work.txt was reported)")
+        check(not any(p == "neg_home_cache.txt" for (p, _ln, _n, _line) in hits),
+              "case neg-home-cache: a cache dir under HOME must NOT hit "
+              "(neg_home_cache.txt was reported)")
+        check(not any(p == "neg_runner.txt" for (p, _ln, _n, _line) in hits),
+              "case neg-runner: a CI runner home must NOT hit (neg_runner.txt was reported)")
+        check(not any(p == "neg_home_user_x.txt" for (p, _ln, _n, _line) in hits),
+              "case neg-home-user-x: the user placeholder home must NOT hit "
+              "(neg_home_user_x.txt was reported)")
 
         # the gate's own file carries every pattern by nature: every pattern its
         # own text trips must be allowlisted, and the username pattern never is
