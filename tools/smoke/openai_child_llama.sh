@@ -503,12 +503,15 @@ st_s1() {
     st_bad "s1: the unit $ST_UNIT is not provably stopped after the cleanup (is-active: '$state', rc $rc)"
   fi
   pid_left_in_unit "$gc" "$ST_UNIT"
-  case "$PID_VERDICT" in
-    gone) st_ok "s1: the grandchild $gc is gone" ;;
-    elsewhere) st_ok "s1: the grandchild $gc is gone (its pid is another process now)" ;;
-    in) st_bad "s1: the grandchild $gc is still in the scope" ;;
-    *) st_bad "s1: /proc/$gc/cgroup cannot be read while the pid exists - unknown" ;;
-  esac
+  if grandchild_cleaned; then
+    st_ok "s1: the grandchild $gc is gone"
+  else
+    case "$PID_VERDICT" in
+      elsewhere) st_bad "s1: the grandchild $gc is alive outside the unit (cgroup: $PID_WHERE)" ;;
+      in) st_bad "s1: the grandchild $gc is still in the scope" ;;
+      *) st_bad "s1: /proc/$gc/cgroup cannot be read while the pid exists - unknown" ;;
+    esac
+  fi
   wait "$ST_MAIN" 2>>"$SINK" || true
   SCOPE=""
   FLOWTILLA_PID=""
@@ -625,9 +628,11 @@ st_s7() {
 # the unit), or unknown (its /proc/<pid>/cgroup cannot be read while it
 # exists). ST_FORCE_PROC_READ_FAIL (self-test only) forces that read to fail.
 PID_VERDICT=unknown
+PID_WHERE=""
 pid_left_in_unit() {
   local pid=$1 unit=$2 where
   PID_VERDICT=unknown
+  PID_WHERE=""
   if [[ ! -e /proc/$pid ]]; then
     PID_VERDICT=gone
     return 0
@@ -636,12 +641,21 @@ pid_left_in_unit() {
     [[ -e /proc/$pid ]] || PID_VERDICT=gone
     return 0
   fi
+  PID_WHERE=$(printf '%s' "$where" | tr '\n' ' ')
   if [[ $where == *"$unit"* ]]; then
     PID_VERDICT=in
   else
     PID_VERDICT=elsewhere
   fi
   return 0
+}
+
+# grandchild_cleaned: 0 only when PID_VERDICT is gone (/proc/<pid> does not
+# exist). A pid alive elsewhere - outside the unit's cgroup - escaped the
+# cleanup (or the number is reused: no way to tell them apart), so it fails,
+# as do in and unknown.
+grandchild_cleaned() {
+  [[ $PID_VERDICT == gone ]]
 }
 
 # s8: the grandchild check's three answers, on a sleep of the self-test's own
@@ -666,6 +680,11 @@ st_s8() {
   else
     st_bad "s8: a live pid outside the unit read $PID_VERDICT"
   fi
+  if grandchild_cleaned; then
+    st_bad "s8: a live pid outside the unit counted as cleaned up"
+  else
+    st_ok "s8: a live pid outside the unit fails the grandchild check"
+  fi
   kill "$pid" 2>>"$SINK" || true
   wait "$pid" 2>>"$SINK" || true
   pid_left_in_unit "$pid" "ls1-selftest-none.scope"
@@ -687,6 +706,7 @@ st_s9() {
   printf 'populated 1\nfrozen 0\n' >"$dir/cgroup.events"
   printf '123\n' >"$dir/cgroup.procs"
   printf '456\n' >"$dir/child/cgroup.procs"
+  ST_RESTORE+=("$dir/child")
   chmod 000 "$dir/child"
   if ls "$dir/child" >>"$SINK" 2>&1; then
     st_bad "s9: the mode-000 dir is readable (root?): the walk failure cannot be forced"
@@ -710,6 +730,7 @@ st_s4() {
   mkdir -p "$dir"
   printf 'populated 1\nfrozen 0\n' >"$dir/cgroup.events"
   printf '123\n' >"$dir/cgroup.procs"
+  ST_RESTORE+=("$dir/cgroup.events" "$dir/cgroup.procs")
   chmod 000 "$dir/cgroup.events" "$dir/cgroup.procs"
   if cat "$dir/cgroup.events" >>"$SINK" 2>&1; then
     st_bad "s4: the mode-000 file is readable (root?): the read failure cannot be forced"
@@ -935,8 +956,15 @@ fail() {
 
 # The trap: stop the scope by name (every process flowtilla ever started goes
 # with it) and say so when it does not end empty - the exit code turns 1 then.
+# Paths a self-test made mode 000, restored by the EXIT cleanup too, so an
+# interrupt mid-test never leaves one behind.
+ST_RESTORE=()
 cleanup() {
   local rc=$?
+  local path
+  for path in ${ST_RESTORE[@]+"${ST_RESTORE[@]}"}; do
+    chmod 700 "$path" || true
+  done
   if [[ -n $SCOPE ]] && ! cleanup_scope; then
     printf 'FAIL cleanup: the scope %s still reads %s after its stop: %s\n' \
       "$SCOPE" "$SCOPE_STATE" "${SCOPE_PIDS[*]-}"
