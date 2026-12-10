@@ -2174,9 +2174,9 @@ mod writer_tests {
                     | Reply::Gone
                     | Reply::Cancel(_)
                     | Reply::Quiet { .. }) => {
-                        let (stream, producer) = channel();
+                        let (stream, mut producer) = channel();
                         tokio::spawn(async move {
-                            decode(other, &producer).await;
+                            decode(other, &mut producer).await;
                             producer.end();
                         });
                         Ok(stream)
@@ -2202,8 +2202,10 @@ mod writer_tests {
         }
     }
 
-    /// One reply's events into the engine's half of the channel.
-    async fn decode(reply: Reply, producer: &Producer) {
+    /// One reply's events into the engine's half of the channel. The producer
+    /// is borrowed exclusively: it is `!Sync` (IR-11b), and this borrow lives
+    /// across the `Quiet` reply's sleep inside a spawned task.
+    async fn decode(reply: Reply, producer: &mut Producer) {
         match reply {
             Reply::Tokens(tokens) => {
                 for token in &tokens {
