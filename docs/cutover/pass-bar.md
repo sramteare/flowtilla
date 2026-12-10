@@ -113,10 +113,14 @@ themselves (mock mode, one model) are a separate check that must also be green; 
 | Anthropic `/v1/messages` | 100 | streamed and not; `tool_use` and `tool_result`; thinking; a stop sequence; `max_tokens` reached; a client cancel mid-stream; the errors of scenario 059 |
 | Anthropic `/v1/messages/count_tokens` | 20 | with and without tools |
 | Responses `/v1/responses` | 100 | streamed and not; a function tool round trip; a custom tool; reasoning; `previous_response_id`; an incomplete stream; `POST /v1/responses/{id}` 404 |
-| vision (each API above that takes images) | 20 per vision model | one image, two images, an image with tools |
 | errors, not per model | 5 each | an unknown model; a bad JSON body; a missing `messages`; a GET on a POST-only route; an unknown `/v1/` route (the 02x scenarios) |
 | security, not per model | 5 each | a missing key and a wrong key (each API); a Host not allowed; a CORS preflight from an allowed and from a refused origin; a body over the payload cap; a chunked request body |
 | router and admin routes | 20 per route, not per model | `/v1/models`, `/health`, `/v1/status`, `/slots` (all, `?model=`, 404), `/v1/cards` (read, a hold, a release), `/props`, `/metrics`, `/metrics?model=`, `/tokenize`, `/detokenize`, `/apply-template`, `/v1/load`, `/v1/unload`, `/sleep`, `/wake` |
+
+Vision is out of G1: the fake engines have no image path, so the vision cells (each API that takes images, per
+vision model: one image, two images, an image with tools; 20 requests each) are checked in the real-GPU window
+instead, as part of G2 (§2.2), and recorded vision requests are counted in the G1 report but not compared (shadow
+design, [shadow.md](shadow.md) §5).
 
 Router behaviour the recording rarely shows is driven on purpose in a scripted part of the replay, counted in its
 own rows: a load that must make room (park or unload another model), a RAM-guard refusal, a card hold that waits for
@@ -205,6 +209,17 @@ Flowtilla's p99 may be at most 10% or 1 ms higher than the Python's, whichever i
 
 - The tool compatibility gate (TG1, plan §10.2) passes against Flowtilla on the live port: `llm-stats` and
   `llm-serve` read the same fields from Flowtilla as from the Python.
+- The vision cells (§1.3): per vision model and API that takes images, 20 requests with every kind present (one
+  image, two images, an image with tools), sent live, each answering 2xx with its streamed answers ending in their
+  terminator. This is the only comparison of vision answers, so the same vision set goes to three runs, each sending
+  one request at a time, at temperature 0, with a fixed seed where the engine honours one, on the same card, and
+  with one shared run nonce (§2.1) so the prompts are identical: the Python in its before bracket, Flowtilla, and
+  the Python in its after bracket. Real cards are not always bit-deterministic even then, so:
+  - a request whose two Python answers agree (by the match rule of §1.1 item 1 with the allowed differences of
+    §1.2) gates on Flowtilla's answer matching them by the same rule;
+  - a request whose two Python answers differ gates only on the shape: status, the tracked headers, the SSE event
+    names and their order, the finish reason, and the tool calls' names with arguments that parse; its text is
+    reported, not gated.
 - One request per cell of §1.3, sent live, answers 2xx (or the expected error), with streamed answers ending in their
   terminator.
 - Card holds: a `POST /v1/cards` hold is granted, shows in `/slots` and `/v1/cards`, and its release frees the card.
@@ -255,6 +270,7 @@ and their pids, GPU memory and host RAM are seen released before the Python unit
 
 ## Changes
 
+- 2026-12-10: vision moved from G1 to G2 (the shadow's fakes have no image path; integrator's SH1 decision 3).
 - 2026-12-10: first version (PB1), revised after its agent review and the integrator's review (the Python's
   brackets, the drift rule, warm-up runs): decisions read from snapshots (no decision log
   exists), the performance gate measured on the client side, headers as the harness tracks them, security and
