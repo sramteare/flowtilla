@@ -331,7 +331,8 @@ def corpus() -> list[dict]:
             {"type": "image", "source": {"type": "url", "url": 5}}]}]}),
         declared_equivalence=DECLARED_EQUIVALENCE)
     # `src.get("url") or src.get("path")` keeps a TRUTHY non-string url even when a path follows,
-    # so Rust's "" is the declared equivalence; a falsy url (false, 0, "") falls to the path.
+    # so Rust's "" is the declared equivalence; a falsy url (false, 0, "", an empty list, an empty
+    # dict) falls to the path - Python's `or` treats an empty container as falsy, as Rust's `truthy`.
     add("openai", "chat-source-url-number-with-path", chat({"messages": [
         {"role": "user", "content": [
             {"type": "image", "source": {"type": "url", "url": 5, "path": "/x.png"}}]}]}),
@@ -342,6 +343,12 @@ def corpus() -> list[dict]:
     add("openai", "chat-source-url-zero-falls-to-path", chat({"messages": [
         {"role": "user", "content": [
             {"type": "image", "source": {"type": "url", "url": 0, "path": "/x.png"}}]}]}))
+    add("openai", "chat-source-url-empty-list-falls-to-path", chat({"messages": [
+        {"role": "user", "content": [
+            {"type": "image", "source": {"type": "url", "url": [], "path": "/x.png"}}]}]}))
+    add("openai", "chat-source-url-empty-dict-falls-to-path", chat({"messages": [
+        {"role": "user", "content": [
+            {"type": "image", "source": {"type": "url", "url": {}, "path": "/x.png"}}]}]}))
     add("openai", "chat-source-path-number", chat({"messages": [
         {"role": "user", "content": [
             {"type": "image", "source": {"type": "url", "path": 5}}]}]}),
@@ -435,6 +442,12 @@ def corpus() -> list[dict]:
     add("anthropic", "anth-image-url-zero-falls-to-path", anth({"messages": [
         {"role": "user", "content": [
             {"type": "image", "source": {"type": "url", "url": 0, "path": "/x.png"}}]}]}))
+    add("anthropic", "anth-image-url-empty-list-falls-to-path", anth({"messages": [
+        {"role": "user", "content": [
+            {"type": "image", "source": {"type": "url", "url": [], "path": "/x.png"}}]}]}))
+    add("anthropic", "anth-image-url-empty-dict-falls-to-path", anth({"messages": [
+        {"role": "user", "content": [
+            {"type": "image", "source": {"type": "url", "url": {}, "path": "/x.png"}}]}]}))
     add("anthropic", "anth-image-path-source-number", anth({"messages": [
         {"role": "user", "content": [
             {"type": "image", "source": {"type": "url", "path": 5}}]}]}),
