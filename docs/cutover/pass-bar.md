@@ -209,8 +209,12 @@ Flowtilla's p99 may be at most 10% or 1 ms higher than the Python's, whichever i
 
 - The tool compatibility gate (TG1, plan §10.2) passes against Flowtilla on the live port: `llm-stats` and
   `llm-serve` read the same fields from Flowtilla as from the Python.
-- The vision cells (§1.3): 20 requests per vision model and API, live, each answering 2xx with its streamed
-  answers ending in their terminator.
+- The vision cells (§1.3): per vision model and API that takes images, 20 requests with every kind present (one
+  image, two images, an image with tools), sent live, each answering 2xx with its streamed answers ending in their
+  terminator. The same vision set is also sent to the Python in its before bracket (§2.1), which already runs in
+  the window, one request at a time, at temperature 0 and with a fixed seed where the engine honours one; the two
+  servers' answers are compared by the match rule of §1.1 item 1 with the allowed differences of §1.2, and any
+  other difference is a mismatch that needs a register row. This is the only comparison of vision answers.
 - One request per cell of §1.3, sent live, answers 2xx (or the expected error), with streamed answers ending in their
   terminator.
 - Card holds: a `POST /v1/cards` hold is granted, shows in `/slots` and `/v1/cards`, and its release frees the card.
