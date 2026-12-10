@@ -42,10 +42,12 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// The fake wrapped in the stdin recorder (`basalt_la4_stdin.rs` 65-71).
+/// The fake wrapped in `fake_ext.py`, itself the stdin recorder's child (the same
+/// `--record` flow as `basalt_la4_stdin.rs` 65-71): the two test options live in the
+/// wrapper, the conformance fake stays the verbatim copy.
 fn tee_bin() -> String {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/basalt_la4/tee_engine.py")
+        .join("tests/basalt_le1b_passes/fake_ext.py")
         .display()
         .to_string()
 }

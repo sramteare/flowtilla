@@ -7,6 +7,7 @@
 
 mod drain;
 mod helpers;
+mod passthrough;
 mod stop_release;
 
 use std::sync::Arc;
