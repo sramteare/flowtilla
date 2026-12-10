@@ -16,6 +16,16 @@ use crate::generate::{FinishReason, STOP_CANCEL, STOP_LEFT};
 use super::session_run::Task;
 
 impl Task {
+    /// A live core whose sink asked to stop the engine (`sink_stop`, raised in `act`) whose
+    /// `Input::Cancel` is not delivered yet: no shared bit was set, so no `stop_wake` notice
+    /// exists - the run loop asks here and delivers via [`deliver_stops`](Self::deliver_stops).
+    pub(super) fn sink_stop_due(&self) -> bool {
+        self.cores
+            .iter()
+            .flatten()
+            .any(|live| live.sink_stop && live.stop_delivered & STOP_CANCEL == 0)
+    }
+
     /// Hand every stop that reached a request since the last look to its core: the live
     /// cores get their `Input`s once each (the cancel first when both came), and a queued
     /// solo request - which never reached the engine - ends the way the take loop's cancel
@@ -30,10 +40,13 @@ impl Task {
             // The leaving subsumes the cancel: one `close()` after a cancel raises at the
             // current yield, and the core's `ConsumerLeft` arm is the stronger of the two -
             // a delivered leaving needs no `Input::Cancel` after it. A request that raised
-            // no stop at all is not looked at again.
+            // no stop at all is not looked at again. The sink's own stop (`sink_stop`) is
+            // handled as a cancel here, but it lives in the task, not in the `GenState`: the
+            // outside watch `undelivered` (session_run.rs) does not see it and needs no
+            // change - the run loop calls this delivery after the `act` that raised it.
             let (bit, input) = if live.producer.state().consumer_left() {
                 (STOP_CANCEL | STOP_LEFT, Input::ConsumerLeft)
-            } else if live.producer.cancelled() {
+            } else if live.producer.cancelled() || live.sink_stop {
                 (STOP_CANCEL, Input::Cancel)
             } else {
                 continue;
