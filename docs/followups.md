@@ -12,15 +12,14 @@ LOW review findings that did not block a commit. Newest first.
 
 ## IR-1 / IR-2 / IR-9 (2026-12-09, agent review)
 
-- The server routes drop `GenEvent::Done.stop_sequence` (`..` in routes/turn.rs) and read no
-  `usage.reasoning_tokens` yet: Anthropic `stop_reason: "stop_sequence"` and Responses
-  `output_tokens_details.reasoning_tokens` stay empty until lanes C/D wire them (their IR-1/IR-2 marks).
+- DONE: Anthropic `stop_reason: "stop_sequence"` (LD5, #54) and Responses `output_tokens_details.reasoning_tokens`
+  (LD6b, #53) now carry the engine's values; the IR-1/IR-2 marks are gone.
 - The openai_child path sets `reasoning_tokens: 0` and no stop string: a child engine that reports either loses it.
-- The Anthropic mapper's `stream_tools` is a placeholder `true` until lane D sets `bool(stream)` (anthropic.py 47).
+- DONE: the Anthropic mapper sets `stream_tools` = `bool(stream)` (LD-IR129, #49).
 - `tests/basalt_le1_hooks.rs` is 437 lines after the LE1 r5 + IR-1/2 merge: split the sink-stop tests out.
 - An engine DONE "error"/"room" now ends as `EngineError::Failed { status: None, .. }` (service.py 2130-2137). The
   API maps that to 503 `server_error` (flowtilla-api errors.rs, LB3); Python's handler answers an `EngineError`
-  with 500 `server_error` (handler.py 852-856). Settle the status in LD0b/LB; the conformance fake cannot write a
+  with 500 `server_error` (handler.py 852-856). SETTLED: LB3b (#55) answers 500 for a live engine's failure, as Python; the conformance fake cannot write a
   DONE "error"/"room", so the session wiring is pinned at the unit level only (`engine_end_error`).
 
 ## LE1 ShaperSink (2026-12-09, agent review + DeepSeek ds-le1a/b)
@@ -250,7 +249,7 @@ basalt @ 0db0a4faa. Each is a change to `flowtilla-engine`'s `generate.rs` types
   `shaping/stops.rs` already knows the hit. Needed for Anthropic `stop_reason: "stop_sequence"` with its
   `stop_sequence` (serve/api/anthropic.py 96-98) and for the OpenAI `stop_reason` LC2 leaves null. Wanted before cutover.
 - IR-2: `Usage.reasoning_tokens`: Responses `usage.output_tokens_details.reasoning_tokens`
-  (serve/api/responses.py 622-625). Until then 0, as the Python gives when the engine reports none.
+  (serve/api/responses.py 622-625). DONE: #48 (the field), #53 (the Responses route).
 - IR-3: `ChatMessage.reasoning: Option<String>`: Anthropic `thinking` blocks and Responses `reasoning` items go back
   into the template as `reasoning_content` (serve/frontend.py 803-817, serve/api/responses.py 178-183). Without it the
   re-rendered prompt differs from the Python's and the conversation cache misses on Claude Code and Codex turns. LC1
@@ -336,6 +335,27 @@ basalt @ 0db0a4faa. Each is a change to `flowtilla-engine`'s `generate.rs` types
 - `FinishReason::Error` ends in `response.completed`; the route (LD6) sends every event of `failed()` (a `Vec`) on its
   error path, as Python's handler does.
 
+### LE1b stop path (r1c4/r1d reviews, LOW)
+
+- A slow consumer whose full channel raises the cancel bit on the very token that hits the stop string reports
+  finish `cancel` instead of `stop` (session_run_live.rs `reported`); Rust needs a client-cancel bit apart from the
+  full-channel cancel (`la4_fb5`) - then F2's override can follow Python's unconditional `if cancel.is_set()`
+  (serve/service.py 2273-2274) for every client cancel, not only after a sink stop.
+- A client cancel without a sink stop keeps the request's stall bound armed through the stop drain (F1 covers the
+  sink stop only).
+- A solo run that goes silent while still running with cancel set ends cancelled; Python raises from `next()`
+  (narrow race, stop table S16).
+- A Token/Progress output re-arms `Bound::Stall` after F1 set `Over` (session_run_steps.rs 235, 270-279); no drain
+  state emits either today.
+- `Ended` (tests/basalt_le1b_passes/helpers.rs) drops `stop_sequence`, so "stop_sequence kept under F2" is untested.
+- stop_bound.rs solo tests: the stop must reach the fake within its ~160 ms run (sleep 200-300 ms margins); poll
+  instead of fixed sleeps.
+- interleave.rs runs with the production stall bound (never exercises F1); dropped streams have no own assertion.
+- stop_release.rs `pfree_before_late_bdone`: 1 s margin (2 s wait vs the 3 s held BDONE); can only fail falsely.
+- F4 (stop table B11): a next pass after a slot EOF but before the ctl EOF writes its PROMPT to a dead door and ends
+  `Died`, not NOT_SENT; `start_next_pass` should treat the slot's EOF as "not alive" (serve/engine/process.py
+  2020-2025).
+- Stop table T2/T6 cells have no test.
 ## LC5a (start-up wiring, generic arm), open items (2026-12-09, lane-bc/lc5)
 
 LC5 is split into LC5a (this PR), LE1 (`ShaperSink: TokenSink`), LE3 (`mock::MockBackend`), LS1 (the llama-server GPU
@@ -389,3 +409,12 @@ Known gaps and intentional divergences
 Test dependencies
 - `socat` (openai_child start-up and boot tests) and `python3`, standard library only (conformance tests). A missing
   one fails the test with an install hint and never skips (README "Running the tests").
+
+## IR-12 (SinkEnd.completion_tokens) - review LOWs
+
+- Citations: `n += 1` on the raw path is S2497 (raw.rs comments say S2498); the chat count's increment is S1980
+  (the SinkEnd doc says S2002).
+- No test pins that a raw stop string's own tokens are counted, nor the raw Length cap's count.
+- The session test (basalt_ir12_usage.rs) drives a hand-written sink: ShaperSink/RawSink's count is tested at unit
+  level only, not end to end through the session.
+- ShaperSink's error branch returns Some(n) but is unreachable (an engine error becomes the Error terminal first).

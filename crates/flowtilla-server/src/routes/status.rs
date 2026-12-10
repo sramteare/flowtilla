@@ -1,7 +1,7 @@
 //! The read routes: `/health`, `/v1/models` and `/slots`
 //! (`docs/plan.md` §6, task 6b-1).
 //!
-//! Python: `serve/handler.py` 560-568 (`/health`), 585-589 (`/v1/models`)
+//! Python: `serve/handler.py` 561-568 (`/health`), 586-590 (`/v1/models`)
 //! and 879-928 (`_slots` / `_slot_rows`, rule R5).
 
 use std::time::Duration;
@@ -17,26 +17,72 @@ use super::body::{await_reply, confused_reply, err_body, json_response, q, refus
 use super::gates::check_auth;
 use super::{alias_of, await_name, query_model, shown_alias, shown_model, shown_or_answer, starting_gate, Shared};
 
-/// GET /health, /api/health. Python: `serve/handler.py` 560-568; the figures
-/// that need a live engine (`max_context`, `loading`, `percent`, `swap`)
-/// arrive with the engine session (task 12d) - until then the route answers
-/// the same shape without them, and unlike the rest of the surface it needs no
-/// key. The one figure the router already holds is `model`: the shown model's
-/// alias (`shown.model`, L566), in the Python's key order between `status` and
-/// `service`. While the registration runs and no service is shown the route is
-/// the start-up 503 of 559-562 instead.
+/// GET /health, /api/health. Python: `serve/handler.py` 565-568 - the whole
+/// dict it answers, in the Python's key order and types, and unlike the rest
+/// of the surface it needs no key. `status` (L565), `max_context` (L565,
+/// `shown.engine.max_context`: the wired engine facts' `n_ctx`, the Python's
+/// 0 while no engine has answered, `serve/engine/process.py` 317/351),
+/// `model` (L565, the shown model's alias `shown.model`), `images` (L566,
+/// `shown.vision is not None`: the facts' `vision`), `api_key` (L566,
+/// `bool(shared.api_key)`), `loaded` (L567, `shown.loaded()`,
+/// `serve/service.py` 290) and `loading` (L567, `shown.loading`) from the
+/// core's state word of the shown model, `service` (L567: Basalt's - the
+/// identity the operator tool `llm-stats` picks its parser by, plan §10.2
+/// TG1), `percent` (L568, the load's `shown.load_progress()` percent, which
+/// answers only while a load runs, `serve/service.py` 444-448 - and the core
+/// keeps its percent with the engine session, task 12d) and `swap` (L568,
+/// `router.swap_status()`, `serve/router.py` 784-787: `None` with no swap
+/// under way - this router has none yet, so it stands `null`). A core read
+/// that does not answer leaves `loaded`/`loading` false and `percent` null -
+/// the Python's figures with no engine running; the health check itself never
+/// fails over it. While the registration runs and no service is shown the
+/// route is the start-up 503 of 561-562 instead.
 pub(crate) async fn health(State(shared): State<Shared>, _req: Request) -> Response {
-    // Python: `serve/handler.py` 559-562 - while the registration runs and no
+    // Python: `serve/handler.py` 561-562 - while the registration runs and no
     // service is shown, the health check is the start-up 503: Python's own
     // body and the `Retry-After` of rule R4.10, not the error-body 503 the
     // model routes answer with.
     if let Some(answer) = starting_health(&shared) {
         return answer;
     }
-    let model = shown_alias(&shared).map_or_else(|| "null".to_string(), |name| q(&name));
+    let alias = shown_alias(&shared);
+    let facts = shown_model(&shared).and_then(|model| (shared.cfg.engine_facts)(model));
+    // The shown model's row of the core's books: the words `loaded` and
+    // `loading` answer L567 and the load's percent L568. The read is bounded
+    // by `control_wait` like every other router answer, and one that does not
+    // answer leaves the unloaded figures (the Python's reads are in-process
+    // and never fail).
+    let standing = match &alias {
+        Some(alias) => metrics_rows(&shared, "health read")
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .find(|status| &status.name == alias),
+        None => None,
+    };
+    let loaded = standing
+        .as_ref()
+        .is_some_and(|status| status.value == ModelValue::Loaded);
+    let loading = standing
+        .as_ref()
+        .is_some_and(|status| status.value == ModelValue::Loading);
+    // L568: `load.get("percent") if load else None` - the progress travels
+    // with a load under way only (`serve/service.py` 444-448).
+    let percent = standing
+        .filter(|status| status.value == ModelValue::Loading)
+        .and_then(|status| status.progress_percent);
+    let model = alias.map_or_else(|| "null".to_string(), |name| q(&name));
     json_response(
         StatusCode::OK,
-        &format!("{{\"status\": \"ok\", \"model\": {model}, \"service\": \"flowtilla\"}}"),
+        &format!(
+            "{{\"status\": \"ok\", \"max_context\": {}, \"model\": {model}, \"images\": {}, \"api_key\": {}, \
+             \"loaded\": {loaded}, \"loading\": {loading}, \"service\": \"basalt\", \"percent\": {}, \"swap\": \
+             null}}",
+            facts.as_ref().map_or(0, |facts| facts.n_ctx),
+            facts.as_ref().is_some_and(|facts| facts.vision),
+            !shared.cfg.api_key.is_empty(),
+            percent.map_or_else(|| "null".to_string(), |percent| percent.to_string()),
+        ),
     )
 }
 
@@ -77,7 +123,7 @@ fn starting_health(shared: &Shared) -> Option<Response> {
     Some(refusal_answer(
         StatusCode::SERVICE_UNAVAILABLE,
         &format!(
-            "{{\"status\": \"starting\", \"service\": \"flowtilla\", \"api_key\": {}, \"startup\": {}}}",
+            "{{\"status\": \"starting\", \"service\": \"basalt\", \"api_key\": {}, \"startup\": {}}}",
             !shared.cfg.api_key.is_empty(),
             startup
         ),
@@ -85,22 +131,46 @@ fn starting_health(shared: &Shared) -> Option<Response> {
     ))
 }
 
-/// GET /v1/models, /models. Python: `serve/handler.py` 585-589 -
+/// GET /v1/models, /models. Python: `serve/handler.py` 586-590 -
 /// `{"object": "list", "data": models, "models": models}`, the same list
-/// under both keys ("models" is what newer Codex builds decode).
+/// under both keys ("models" is what newer Codex builds decode). The rows are
+/// the Python's `Service.model_entry()` (`serve/service.py` 114-123) as far as
+/// this server knows them: `owned_by` is `"basalt"` (L117), `status` is the
+/// `{"value": ...}` word `model_entry` picks from the model's state (L116,
+/// L118) - read from the core's books, `unloaded` for every state but
+/// `loaded`/`loading` and for a row the core does not hold, as the Python's
+/// ternary counts a service that neither loads nor is loaded - and
+/// `meta.n_ctx` is the engine's context (L120-121): the wired facts' `n_ctx`,
+/// the Python chain's fall-through `0` while no engine figure exists
+/// (`serve/engine/process.py` 317). The entry's `asleep`, `architecture` and
+/// `_row`'s `parked_mib` stay out of the row until their figures have a seam
+/// (`TG1a`'s scope, plan §10.2). A core read that does not answer leaves every
+/// row `unloaded` - the Python's not-loaded value; the discovery route never
+/// fails over it.
 pub(crate) async fn models(State(shared): State<Shared>, req: Request) -> Response {
     if let Some(deny) = check_auth(&shared, req.headers()) {
         return deny;
     }
+    let statuses = metrics_rows(&shared, "models read").await.unwrap_or_default();
     let rows: Vec<String> = shared
         .cfg
         .models
         .iter()
-        .map(|(_id, name)| {
+        .map(|(id, name)| {
+            // Python: `serve/service.py` 116 - "loading" if the service
+            // loads, "loaded" if it is up, "unloaded" else.
+            let value = match statuses.iter().find(|status| status.name == *name) {
+                Some(status) if status.value == ModelValue::Loaded => "loaded",
+                Some(status) if status.value == ModelValue::Loading => "loading",
+                Some(_) | None => "unloaded",
+            };
             format!(
-                "{{\"id\": {}, \"object\": \"model\", \"created\": {}, \"owned_by\": \"flowtilla\"}}",
+                "{{\"id\": {}, \"object\": \"model\", \"created\": {}, \"owned_by\": \"basalt\", \"status\": \
+                 {{\"value\": {}}}, \"meta\": {{\"n_ctx\": {}}}}}",
                 super::body::q(name),
-                shared.cfg.created
+                shared.cfg.created,
+                super::body::q(value),
+                (shared.cfg.engine_facts)(*id).map_or(0, |facts| facts.n_ctx),
             )
         })
         .collect();
@@ -306,13 +376,13 @@ pub(crate) async fn v1_status(State(shared): State<Shared>, req: Request) -> Res
         return deny;
     }
     let Some(model) = shown_model(&shared) else {
-        return json_response(StatusCode::OK, "{\"service\": \"flowtilla\", \"model\": null}");
+        return json_response(StatusCode::OK, "{\"service\": \"basalt\"}");
     };
     let alias = alias_of(&shared, model);
     let Some(facts) = (shared.cfg.engine_facts)(model) else {
         return json_response(
             StatusCode::OK,
-            &format!("{{\"service\": \"flowtilla\", \"model\": {}}}", q(&alias)),
+            &format!("{{\"service\": \"basalt\", \"model\": {}}}", q(&alias)),
         );
     };
     // The state words are the core's, from the standing this file already
@@ -330,7 +400,7 @@ pub(crate) async fn v1_status(State(shared): State<Shared>, req: Request) -> Res
     };
     let serving = facts.batch.max(1);
     let body = json!({
-        "service": "flowtilla",
+        "service": "basalt",
         "model": alias,
         "loaded": loaded,
         "loading": loading,
