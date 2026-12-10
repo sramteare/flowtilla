@@ -176,7 +176,7 @@ pub(super) trait AnswerWriter: Send {
 /// The engine's word on how a reply ended, and what it cost: the `Done`'s three
 /// figures as an answer carries them, the timings `None` where the engine
 /// measured nothing.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct End {
     /// Why the reply ended.
     pub(super) finish_reason: FinishReason,
@@ -184,6 +184,12 @@ pub(super) struct End {
     pub(super) usage: Usage,
     /// How long it took, or `None` where the engine reported none.
     pub(super) timings: Option<Timings>,
+    /// The stop string the engine hit and ended the reply on (IR-1), `None`
+    /// when something else ended it: Python's `done["stop_sequence"] =
+    /// stops.hit` (`serve/service.py` 2383), which the Anthropic route
+    /// answers as its `stop_sequence` end reason (`serve/api/anthropic.py`
+    /// 96-98).
+    pub(super) stop_sequence: Option<String>,
 }
 
 /// The engine's timings as an answer carries them: the zero default stands for
@@ -1315,12 +1321,14 @@ async fn read_answer(writer: &mut dyn AnswerWriter, events: &mut Events<'_>) -> 
                 finish_reason,
                 usage,
                 timings,
+                stop_sequence,
                 ..
             }) => {
                 return Read::Done(End {
                     finish_reason,
                     usage,
                     timings: reported(&timings),
+                    stop_sequence,
                 })
             }
             Some(GenEvent::Error(err)) => return Read::Failed(err),
@@ -1608,6 +1616,7 @@ async fn pump(writer: &mut dyn AnswerWriter, events: &mut Events<'_>, frames: &F
                 finish_reason,
                 usage,
                 timings,
+                stop_sequence,
                 ..
             }) => {
                 write_every(
@@ -1616,6 +1625,7 @@ async fn pump(writer: &mut dyn AnswerWriter, events: &mut Events<'_>, frames: &F
                         finish_reason,
                         usage,
                         timings: reported(&timings),
+                        stop_sequence,
                     }),
                 )
                 .await;
