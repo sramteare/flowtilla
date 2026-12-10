@@ -108,17 +108,19 @@ pub(super) trait Format: Send + Sync + 'static {
     /// refusal or failure) before the stream's headers go out and holds a dead
     /// engine's exception to raise inside the replay (`serve/handler.py`
     /// 1226-1230). The driver's own `primed` wait ([`Format::primed`]) asks this
-    /// hook for the error that arrives as the engine's **first event** only when
-    /// Python would have re-raised it - a [`raised_as_value_error`] - so a
-    /// refusal the count finds is answered before the headers; a death or a busy
-    /// of that kind is held by the class itself and rides the stream without the
-    /// hook being asked, which is the outcome Messages and Responses reach for
-    /// their deaths through [`error_map`](super::error_map)'s `Hold` cell
-    /// ([`StartError::Hold`]) either way. What the wait does not reach - a prompt
-    /// that needs no count, a format that does not prime, or an error behind the
-    /// beat's bound - answers after the headers, as the pump's own error arm
-    /// writes it. The default is the refusal every route answers now - the error
-    /// as data, no retry ask.
+    /// hook for the one error of that class it can meet: a
+    /// [`raised_as_value_error`] read as the engine's **first event** - the
+    /// count's refusal, with nothing held before it. The re-raise is Python's
+    /// unconditional one, so a `Hold` answer is taken as a refusal and the
+    /// driver answers the error as data whatever the table said; the tables of
+    /// the routes that hold a death answer the two `ValueError` families as
+    /// refusals anyway. The errors the wait holds - a death, a busy, the
+    /// starting, and the error of an answer whose events were already running -
+    /// never reach the hook: they ride the stream as the pump's own arm writes
+    /// them. What the wait does not reach - a prompt that needs no count, a
+    /// format that does not prime, or an error behind the beat's bound -
+    /// answers after the headers the same way. The default is the refusal every
+    /// route answers now - the error as data, no retry ask.
     fn start_error(&self, error: &EngineError) -> StartError {
         StartError::Refuse(engine_error(error))
     }
@@ -475,8 +477,11 @@ pub(super) fn engine_cause(error: &EngineError) -> EngineCause {
 /// raise`); every other exception is held (`later = e`, 158-160) to raise inside
 /// the replay, so the client has its 200 and the stream's own error frame
 /// (`serve/handler.py` 1131-1136 on chat, 1226-1230 on Responses, 1633-1638 on
-/// Messages). It is the driver's `primed` wait that asks ([`stream_driver`]); the
-/// engine call's own error never goes through it, because in Python that error is
+/// Messages). It is the driver's `primed` wait that asks ([`stream_driver`]),
+/// and only for an error read as the engine's **first event**: once an event was
+/// held, Python's stream had begun (`_sse` precedes its consume loop) and its
+/// `except ValueError` arms write the error into the open stream. The engine
+/// call's own error never goes through the wait, because in Python that error is
 /// raised before the generator `primed` wraps and reaches the `do_POST` arms
 /// instead (`serve/handler.py` 851-877).
 ///
@@ -495,7 +500,22 @@ pub(super) fn engine_cause(error: &EngineError) -> EngineCause {
 /// | `Unsupported(_)` | no exception at all: `Service.sleep`'s `"unsupported"` answer, which `Backend::generate` never raises | — | no |
 /// | `Failed { status: Some(503), .. }` | the starting/busy signal: `EngineStarting` (36), `GpuBusy` (74), `ModelUnavailable` (45) | as named | no |
 /// | `Failed { status: Some(400..=499), .. }` | the request's own fault: the plain `ValueError` of `room_error`/`overflow_error` (`serve/prompt.py` 16-29) and of `request_err` (`serve/engine/process.py` 200-209, whose `REQUEST_ERRS` line is a 400) | — | **yes** |
-/// | `Failed { status: None \| Some(5xx but 503), .. }` | `EngineError(ValueError)` - "the engine failed a request for a reason of its own (a CUDA error, a timed-out device wait): a 500… A `ValueError`, so every path that ends a request on the engine's ERR line still does" | 57 | **yes** |
+/// | `Failed { status: Some(5xx but 503), .. }` | `EngineError(ValueError)` - "the engine failed a request for a reason of its own (a CUDA error, a timed-out device wait): a 500… A `ValueError`, so every path that ends a request on the engine's ERR line still does" | 57 | **yes** |
+///
+/// A `Failed` that never got a status is the generic `OpenAI` child's, and the
+/// `kind` field is what names it - a frozen type's own seam, no new variant.
+/// Python has no generic child; the nearest Python case is its own engine's
+/// connection breaking mid-request, which raises `EngineDied` (`serve/engine/
+/// errors.py` 24, a `RuntimeError`), held. Only the Basalt engine's ERR line is
+/// Python's `EngineError(ValueError)`:
+///
+/// | `Failed { status: None, kind }` | produced by | the nearest Python raises | `ValueError` |
+/// |---|---|---|---|
+/// | `"engine_error"` | the Basalt engine's ERR line: `basalt/backend/session_map.rs` 180 and 248 | `EngineError(ValueError)` (`serve/engine/errors.py` 57) | **yes** |
+/// | `"transport"` | the generic child's HTTP layer: a refused connect, a broken connection - `openai_child/backend.rs` 671-683 `error_may_mean_death` reads it as a possible death | `EngineDied(RuntimeError)` - the engine's connection (`serve/engine/errors.py` 24) | no |
+/// | `"stream"` | the generic child's SSE stream breaking: `openai_child/stream.rs` 41, 75, 226 | `EngineDied(RuntimeError)` - the reply's source died with it | no |
+/// | the probe's op kinds, `"slots"`, `"metrics"` | the generic child's control calls: `openai_child/probe.rs` 209-232 | `EngineDied(RuntimeError)` as the data plane's, once `error_may_mean_death` reads the end | no |
+/// | `"sleep"`, `"wake"`, `"unload"` | the generic child's lifecycle calls: `openai_child/backend.rs` 716, 1068 | the `RuntimeError`s of the service's sleep/wake path, not a request refusal | no |
 ///
 /// Both `ValueError` rows are the count's own refusals too: the prompt over the
 /// context is the first row's plain `ValueError` from `settle`
@@ -519,6 +539,12 @@ pub(super) fn raised_as_value_error(error: &EngineError) -> bool {
         // the request: Python's `RuntimeError`s above (`flowtilla-api`'s table
         // reads it the same way for the status).
         | EngineError::Failed { status: Some(503), .. } => false,
+        // A `Failed` with no status never reached an engine that could answer:
+        // only the Basalt engine's own ERR line (`kind: "engine_error"`, the
+        // ValueError of `serve/engine/errors.py` 57) is one; the generic child's
+        // transport/stream/control kinds name a broken connection, Python's
+        // `EngineDied` - a `RuntimeError`, held.
+        EngineError::Failed { status: None, kind, .. } => kind == "engine_error",
         // The engine's ERR line of *this* request, whichever of the two
         // `ValueError`s it is: re-raised before the headers.
         EngineError::Failed { .. } => true,
@@ -555,6 +581,24 @@ impl Error {
             message: message.into(),
             cause,
         }
+    }
+
+    /// This error with the shared table's death hint taken off its message:
+    /// `_died`'s bare side (`serve/handler.py` 449-451), read as the figure the
+    /// table itself puts on a death whose engine said nothing. Removal only -
+    /// a message without the hint is handed back as it stands.
+    fn without_died_hint(mut self) -> Self {
+        // The hint read from the table that owns the figure, exactly as
+        // [`died`] does: the words of a death whose engine said nothing are
+        // the hint alone.
+        if let Some(data) = engine_error_data(&EngineError::Died { note: String::new() }) {
+            let bare = self
+                .message
+                .strip_suffix(data.message.as_str())
+                .map_or_else(|| self.message.clone(), str::to_string);
+            self.message = bare;
+        }
+        self
     }
 
     /// `flowtilla-api`'s data for an error, as this file's: the status becomes
@@ -657,20 +701,19 @@ struct Refusal {
 
 /// What a format does with an engine error raised at the generation's start,
 /// before any event ([`Format::start_error`], Python's `primed` count
-/// `serve/prompt.py` 136-162). The driver's `primed` wait asks the hook only for
-/// a [`raised_as_value_error`]; it holds the rest itself, as Python's `primed`
-/// holds what is not a `ValueError`.
+/// `serve/prompt.py` 136-162). The driver's `primed` wait does not ask the hook
+/// at all: it re-raises a [`raised_as_value_error`] itself and holds the rest,
+/// exactly as Python's `primed` does.
 pub(super) enum StartError {
     /// The refusal the route answers now: the error as data, which
     /// [`start_generation_inner`] wraps in a `Refusal` with no retry ask (an
     /// engine error is never the RAM refusal).
     Refuse(Error),
     /// The error held to ride the stream: the engine call raised it before any
-    /// event (or the format's table holds this first event), and the route
-    /// answers it by opening the answer and writing the failure through the
-    /// writer, as Python's `primed` holds a dead engine to raise inside the
-    /// replay (`serve/handler.py` 1226-1230). The grant's turn is owed its end as
-    /// usual - the stream ends at once.
+    /// event, and the route answers it by opening the answer and writing the
+    /// failure through the writer, as Python's `primed` holds a dead engine to
+    /// raise inside the replay (`serve/handler.py` 1226-1230). The grant's turn
+    /// is owed its end as usual - the stream ends at once.
     Hold,
 }
 
@@ -1475,7 +1518,7 @@ fn collected_answer(
             // engine error with the rendering taken off, so the format writes
             // the body - and the status too, where its Python answers the
             // collect errors at statuses of its own.
-            let error = engine_error(&err);
+            let error = died_hint_while_stopping(engine_error(&err), stopping);
             format.collected_error(&error)
         }
         // A cancelled reply is not a whole one: the Python's collect raises where
@@ -1545,6 +1588,24 @@ fn died(message: &str, stopping: bool) -> String {
         bare.to_string()
     } else {
         format!("{bare}{hint}")
+    }
+}
+
+/// A death's words off a **collect's** engine error, told by `stopping`: the
+/// shared table's death arms (`flowtilla_api::errors`' `Start`, `Died` and
+/// `TimedOut`, read back as the `Died` [`EngineCause`] this file gives them)
+/// arrive hinted, and Python's `_died` answers the bare `str(e)` while the
+/// router stops (`basalt @ 0db0a4faa, serve/handler.py` 449-451) - the same
+/// rule [`died`] and the `OpenAI` formats' `strip_died_hint` apply on the
+/// stream. Nothing is ever added; only the table's own hint comes off, and
+/// only for a death: the collect arm's own sentence ([`Read::Lost`]) is worded
+/// by [`cut`], not here.
+fn died_hint_while_stopping(error: Error, stopping: bool) -> Error {
+    let died = matches!(error.cause, Cause::Engine(EngineCause::Died));
+    if stopping && died {
+        error.without_died_hint()
+    } else {
+        error
     }
 }
 
@@ -1646,48 +1707,110 @@ fn waits_for_count(prompt: &Prompt) -> bool {
     !matches!(prompt, Prompt::Tokens(_))
 }
 
-/// What the driver's wait for the engine's first event found
-/// ([`wait_for_first_event`]).
+/// What the driver's primed wait found ([`wait_for_first_event`]).
 enum Waited {
-    /// The engine's first event: the count, the first token, the end, or the
-    /// engine's error. What the driver does with it is [`Format::start_error`]
-    /// and the shape of the reply's own.
-    Event(GenEvent),
-    /// Nothing came: the bound ran out, or the engine side ended without a
-    /// word. The headers go out and the pump reads the events from the top.
-    Nothing,
+    /// A `ValueError` the wait read **as the engine's first event** - what the
+    /// count found, which Python re-raises out of `primed` before the headers.
+    /// An error behind the first event reaches the answer after the headers,
+    /// through the pump's own arm, as every mid-stream error does.
+    ValueError(EngineError),
+    /// The count made the prompt known, or the events ended, or the bound ran
+    /// out. The events the wait held are already in the caller's `held`; the
+    /// headers go out and the pump reads them, then the events behind.
+    Bound,
     /// The client left while the driver waited. Nothing is answered - there is
     /// no one to answer - and the turn ends as every other exit ends it.
     Gone,
 }
 
 /// The engine's first event, read **before** a streamed answer's headers go
-/// out - the driver's `primed` wait ([`Format::primed`]).
+/// out - the driver's `primed` wait ([`Format::primed`]) - handed to the caller
+/// in `held` when it was read, so the pump replays it as the answer's own first
+/// event.
 ///
 /// Python: `primed` (`basalt @ 0db0a4faa, serve/prompt.py` 136-162) advances a
 /// streamed answer's events until the engine has counted a text prompt, so an
 /// error the count finds - a prompt over the context - is answered before the
-/// headers and not as a 200 carrying an error inside the stream. It writes
-/// nothing while it waits and neither does this: an answer's frames start with
-/// the writer's opening, which the pump writes once the headers are out.
+/// headers and not as a 200 carrying an error inside the stream. A
+/// `ValueError` - a [`raised_as_value_error`] - read as the **first event**
+/// leaves the wait as `Waited::ValueError`: Python re-raises it out of `primed`
+/// (154-157). Every other first event - the count, a token, the end, and the
+/// exception Python holds (`later = e`, 158-160) - ends the wait as
+/// `Waited::Bound` with the event in `held`, for the pump to write after the
+/// headers.
 ///
-/// **A declared deviation.** Python's `primed` waits without a bound; Flowtilla
-/// waits at most the **rest of the queue beat** - what is left of the beat when
-/// the request's birth is subtracted (`bound` is the driver's `beat` minus the
-/// time already spent waiting for the grant) - so the first bytes come no later
-/// than they do without the wait: a request whose grant has not landed at all is
-/// committed on that beat at the latest, and a wait that starts inside the beat
-/// ends on it, exactly when the beat path would have committed the headers.
-/// Nothing moves later because a count was asked for. What the bound gives up is
-/// a count that lands after the beat is spent, which commits the headers and
-/// lets the event ride the stream as the beat path does today; in practice the
-/// count lands well inside one beat, the engine counting the prompt before it
-/// decodes its first token.
-async fn wait_for_first_event(events: &mut Events<'_>, frames: &Frames, bound: Duration) -> Waited {
+/// **A declared deviation.** Python's `primed` loops until the count is known;
+/// this reads **one** event. Python's loop runs after `_sse` wrote the headers
+/// (`serve/handler.py` 1120/1618), so what it holds was never pre-header: a
+/// stream that ends inside Python's hold-loop was already an open stream whose
+/// end the client may watch. Flowtilla's wait runs before the headers: reading
+/// past the first event here would let the engine's end - a `Done`, or a
+/// transport `Failed` the generic child raises when its connection breaks -
+/// close an answer the beat had not even committed yet, cutting short the
+/// queue's own wait (`tests/boot_lc5_stop.rs`'s
+/// `the_stop_does_not_wait_for_a_held_stream` pins the open stream). A first
+/// token means the engine was decoding before it counted - an engine that
+/// counts does it before its first token, which is the count the wait is
+/// waiting for - so nothing observable waits past the first event. Python's
+/// bound-less wait likewise stands at most until the first event here: it too
+/// has nothing to hold behind a decoding engine's token.
+///
+/// The beat bound: Flowtilla waits at most the **rest of the queue beat** -
+/// what is left of the beat when the request's birth is subtracted (`bound` is
+/// the driver's `beat` minus the time already spent waiting for the grant) -
+/// so the first bytes come no later than they do without the wait: a request
+/// whose grant has not landed at all is committed on that beat at the latest,
+/// and a wait that starts inside the beat ends on it, exactly when the beat
+/// path would have committed the headers. Nothing moves later because a count
+/// was asked for. What the bound gives up is a count that lands after the beat
+/// is spent, which commits the headers and lets the event ride the stream as
+/// the beat path does today; in practice the count lands well inside one beat,
+/// the engine counting the prompt before it decodes its first token.
+async fn wait_for_first_event(
+    events: &mut Events<'_>,
+    frames: &Frames,
+    bound: Duration,
+    held: &mut Vec<GenEvent>,
+) -> Waited {
     tokio::select! {
-        event = events.next() => event.map_or(Waited::Nothing, Waited::Event),
-        () = tokio::time::sleep(bound) => Waited::Nothing,
+        event = events.next() => match event {
+            // The engine counted the prompt: no frame is made of a count and
+            // there is nothing to hand the pump - the pump reads on from the
+            // events behind it. The stream ended with no word at all: the
+            // pump's own arm says the answer ended.
+            Some(GenEvent::Counted { .. }) | None => Waited::Bound,
+            // Python's `primed` re-raises a `ValueError` read before the count
+            // (`serve/prompt.py` 154-157): the answer the count found goes out
+            // before the headers.
+            Some(GenEvent::Error(err)) if raised_as_value_error(&err) => Waited::ValueError(err),
+            // `primed`'s `held.append(next(events))`: a token already
+            // decoding, or the end of a reply that counted nothing, is held
+            // for the pump, which replays it as the answer's first frame.
+            // The engine's exception that is not a `ValueError` - the death,
+            // the busy, the starting, the generic child's broken transport -
+            // is Python's `later` (158-160): held too, and the pump's own
+            // error arm writes it behind the headers.
+            Some(event) => {
+                held.push(event);
+                Waited::Bound
+            }
+        },
+        () = tokio::time::sleep(bound) => Waited::Bound,
         () = frames.tx.closed() => Waited::Gone,
+    }
+}
+
+/// The answer to a `Waited::ValueError`: the format's own refusal words from
+/// [`Format::start_error`], with one hard rule - a `Hold` is Python re-raising
+/// over a table that wanted to hold, and Python re-raises unconditionally
+/// (`serve/prompt.py` 154-157; `serve/handler.py` 851-867 answers both
+/// `ValueError` families as data: the 500 arm 851-856, the 400 arm 863-867).
+/// No format's table may turn the count's refusal back into a stream: the
+/// driver answers the error as data whatever the table said.
+fn wait_error_answer(format: &dyn Format, error: &EngineError) -> Error {
+    match format.start_error(error) {
+        StartError::Refuse(error) => error,
+        StartError::Hold => engine_error(error),
     }
 }
 
@@ -1740,21 +1863,24 @@ async fn stream_driver(
             return;
         }
     };
-    // The engine's first event, read before the headers went out and owed to
-    // the pump as this answer's own first (`Format::primed`).
-    let mut replay = None;
+    // The events the engine sent while the count was still unknown, read before
+    // the headers went out and owed to the pump as this answer's own first
+    // events, in order (`Format::primed`).
+    let mut held: Vec<GenEvent> = Vec::new();
     if let Some(sender) = first {
         // The grant came inside the beat: the headers go out now. A format that
         // primes and a prompt that needs the count wait read the engine's first
         // event first, so an error the count finds is answered before the
-        // headers and not as a 200 carrying an error inside the stream.
+        // headers and not as a 200 carrying an error inside the stream, and a
+        // token the engine sent before it counted is held for the pump and
+        // replayed as the answer's own first frame.
         if format.primed() && waits_for_count(&ask.gen_request.input) {
             // What is left of the beat the request was born under, so the
             // headers go out no later than they would have without the wait.
             let left = beat.saturating_sub(birth.elapsed());
             let waited = {
                 let mut events = guard.events();
-                wait_for_first_event(&mut events, &frames, left).await
+                wait_for_first_event(&mut events, &frames, left, &mut held).await
             };
             match waited {
                 Waited::Gone => {
@@ -1764,46 +1890,25 @@ async fn stream_driver(
                     guard.end_now(true).await;
                     return;
                 }
-                Waited::Nothing => {}
-                Waited::Event(event) => match event {
-                    // The engine counted the prompt: no frame is made of a
-                    // count and there is nothing to replay - the pump reads on
-                    // from the events behind it.
-                    GenEvent::Counted { .. } => {}
-                    // The engine was already decoding, or already done, when
-                    // the driver looked: this is the answer's first event, so
-                    // the pump must see it before anything behind it.
-                    GenEvent::Delta(_) | GenEvent::Done { .. } => replay = Some(event),
-                    // An error before the count. Python's `primed` re-raises
-                    // only a `ValueError` here, and holds every other exception
-                    // to raise inside the replay (`serve/prompt.py` 154-160), so
-                    // only a `ValueError` reaches the format's hook; anything
-                    // else commits the headers and rides the stream, whatever
-                    // the hook would have made of it ([`raised_as_value_error`]).
-                    GenEvent::Error(err) if raised_as_value_error(&err) => match format.start_error(&err) {
-                        // The refusal the handler answers before the headers,
-                        // exactly as it answers a start-call refusal: the error
-                        // as data, no retry ask (an engine error is never the
-                        // RAM refusal). A handler that gave up cannot be
-                        // answered; the engine took the request and must still
-                        // be let go, turn and all.
-                        StartError::Refuse(error) => {
-                            let _ = sender.send(First::Answer(Refusal {
-                                error,
-                                retry_after: None,
-                            }));
-                            guard.end_now(true).await;
-                            return;
-                        }
-                        // Held: the headers go out and the error rides the
-                        // stream, as the loop's own arm writes it.
-                        StartError::Hold => replay = Some(GenEvent::Error(err)),
-                    },
-                    // `primed`'s `later`: the death (or the busy, the starting)
-                    // that Python lets reach the opened stream. The pump writes
-                    // it as its own error arm does, through the writer.
-                    GenEvent::Error(err) => replay = Some(GenEvent::Error(err)),
-                },
+                Waited::ValueError(err) => {
+                    // The count's own refusal, read as the engine's first
+                    // event: Python re-raises it out of `primed`, before the
+                    // headers (`serve/prompt.py` 154-157) - unconditionally,
+                    // whatever a format's table would have made of it.
+                    let error = wait_error_answer(&*format, &err);
+                    // A handler that gave up cannot be answered; the engine
+                    // took the request and must still be let go, turn and all.
+                    let _ = sender.send(First::Answer(Refusal {
+                        error,
+                        retry_after: None,
+                    }));
+                    guard.end_now(true).await;
+                    return;
+                }
+                // The count came (or the events ran out, or the beat's left
+                // time did): the headers go out and the pump reads on - the
+                // events the wait held, if any, first.
+                Waited::Bound => {}
             }
         }
         // A handler that gave up cannot be answered; the engine took the request
@@ -1820,7 +1925,7 @@ async fn stream_driver(
         // and the driver never shares one between two.
         let mut writer = format.writer(meta);
         let mut events = guard.events();
-        pump(writer.as_mut(), &mut events, &frames, replay).await;
+        pump(writer.as_mut(), &mut events, &frames, held).await;
         // The engine reports the end whatever stopped the reading - the reply
         // finished, the client went away, the bound ran out - and the turn ends
         // only once it has.
@@ -1839,7 +1944,7 @@ async fn stream_driver(
 /// `[DONE]`: a format that ends its stream with a frame of its own put it in
 /// [`AnswerWriter::finish`] and [`AnswerWriter::failed`], and a format of
 /// another API ends its stream however it likes.
-async fn pump(writer: &mut dyn AnswerWriter, events: &mut Events<'_>, frames: &Frames, mut replay: Option<GenEvent>) {
+async fn pump(writer: &mut dyn AnswerWriter, events: &mut Events<'_>, frames: &Frames, held: Vec<GenEvent>) {
     // The write bound counts from the opening and not from the body's
     // birth: nothing could have been pulled before this frame, and a grant
     // that landed past `WRITE_STALL` of the birth - a `queue_beat` at or
@@ -1848,6 +1953,8 @@ async fn pump(writer: &mut dyn AnswerWriter, events: &mut Events<'_>, frames: &F
     // ([`Reading::opened`]).
     frames.read.opened();
     let idle_every = writer.idle_every();
+    // How far through the events the `primed` wait held this pump has gone.
+    let mut next_held = 0;
     let mut writing = true;
     for frame in writer.opening() {
         writing = send_frame(frames, &frame).await;
@@ -1885,12 +1992,14 @@ async fn pump(writer: &mut dyn AnswerWriter, events: &mut Events<'_>, frames: &F
         // handler writes `: keep-alive` for the engine's pings
         // (`serve/handler.py` 1068-1070).
         //
-        // The driver's `primed` wait may have read this answer's first event
-        // already (`Format::primed`): it is handed in as `replay` and goes
-        // through the writer before the engine is asked for another, so the
-        // event the wait found is the first frame of the stream and not a
-        // token dropped behind the opening.
-        let next = if let Some(event) = replay.take() {
+        // The driver's `primed` wait may have read this answer's first events
+        // already (`Format::primed`): they are handed in as `held` and go
+        // through the writer, in order, before the engine is asked for
+        // another, so the events the wait found are the stream's first frames
+        // and not tokens dropped behind the opening.
+        let next = if next_held < held.len() {
+            let event = held[next_held].clone();
+            next_held += 1;
             Some(event)
         } else {
             tokio::select! {
@@ -2699,6 +2808,157 @@ mod writer_tests {
         String::from_utf8_lossy(&bytes).to_string()
     }
 
+    // Round 4: the driver's primed wait and the collect arm.
+
+    /// The hint as the shared table words it: the words of a death whose
+    /// engine said nothing (the seam [`died`] reads).
+    fn death_hint() -> String {
+        engine_error_data(&EngineError::Died { note: String::new() }).map_or_else(String::new, |data| data.message)
+    }
+
+    /// The count's refusal is refused before the headers whatever the format's
+    /// start table answers: Python re-raises a `ValueError` unconditionally out
+    /// of `primed` (`serve/prompt.py` 154-157), so a format whose table would
+    /// `Hold` one cannot turn the refusal back into a stream - the driver
+    /// answers the error as data ([`wait_error_answer`],
+    /// `serve/handler.py` 851-867).
+    #[test]
+    fn the_counts_refusal_is_refused_even_when_the_formats_table_holds_it() {
+        for (what, error) in [
+            (
+                "the Basalt ERR line",
+                EngineError::Failed {
+                    status: None,
+                    kind: "engine_error".to_string(),
+                    message: "the engine failed this request".to_string(),
+                },
+            ),
+            (
+                "the count's overflow",
+                EngineError::Failed {
+                    status: Some(400),
+                    kind: "context_length_exceeded".to_string(),
+                    message: "the prompt is too large".to_string(),
+                },
+            ),
+            (
+                "a 5xx ERR",
+                EngineError::Failed {
+                    status: Some(500),
+                    kind: "server_error".to_string(),
+                    message: "cuda error".to_string(),
+                },
+            ),
+        ] {
+            assert!(raised_as_value_error(&error), "{what}: a ValueError by the table");
+            let answer = wait_error_answer(&HoldingFormat, &error);
+            let as_data = engine_error(&error);
+            assert_eq!(
+                answer.status, as_data.status,
+                "{what}: refused at the error's own status"
+            );
+            assert_eq!(answer.kind, as_data.kind, "{what}: the error's own type");
+            assert_eq!(answer.message, as_data.message, "{what}: the error's own words");
+        }
+    }
+
+    /// A collected answer the engine left with a death is worded by `died`:
+    /// the hint behind the engine's sentence while the router runs, and the
+    /// sentence **bare** while it stops (`serve/handler.py` 449-451) - the
+    /// same rule the stream's writers and `cut` already apply. The shared
+    /// table's death arms (`Start`, `Died`, `TimedOut`) arrive hinted through
+    /// `engine_error`, and the collect arm drops it (`Read::Failed`).
+    #[test]
+    fn a_collected_death_drops_the_hint_while_the_router_stops() {
+        let hint = death_hint();
+        assert!(!hint.is_empty(), "the table's death arms carry the hint");
+        for (what, error) in [
+            (
+                "EngineDied",
+                EngineError::Died {
+                    note: "exit status 1".to_string(),
+                },
+            ),
+            ("EngineStartError", EngineError::Start("no READY".to_string())),
+            (
+                "EngineSilent",
+                EngineError::TimedOut {
+                    op: "generate",
+                    after_s: 30,
+                },
+            ),
+        ] {
+            for (stopping, wants_hint) in [(false, true), (true, false)] {
+                let mut writer = EventFormat.writer(Meta {
+                    id: "answer-1".to_string(),
+                    model: MODEL.to_string(),
+                    created: 1_700_000_000,
+                });
+                let (status, body) =
+                    collected_answer(&EventFormat, writer.as_mut(), Read::Failed(error.clone()), stopping);
+                assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{what}: a death is a 503");
+                assert_eq!(
+                    body.contains(hint.as_str()),
+                    wants_hint,
+                    "{what}: the hint {} while stopping: {body}",
+                    if wants_hint { "stands" } else { "is off" }
+                );
+            }
+        }
+        // A non-death's words are nobody to strip: the `Failed` stays as the
+        // table words it and the `Stuck` keeps its own sentence, hinted or not
+        // it never was.
+        for error in [
+            EngineError::Failed {
+                status: Some(500),
+                kind: "server_error".to_string(),
+                message: "cuda error".to_string(),
+            },
+            EngineError::Stuck { pid: 7 },
+        ] {
+            for stopping in [false, true] {
+                let mut writer = EventFormat.writer(Meta {
+                    id: "answer-1".to_string(),
+                    model: MODEL.to_string(),
+                    created: 1_700_000_000,
+                });
+                let (_, body) = collected_answer(&EventFormat, writer.as_mut(), Read::Failed(error.clone()), stopping);
+                assert!(
+                    !body.contains(hint.as_str()),
+                    "{error}: never a death, never the hint: {body}"
+                );
+            }
+        }
+    }
+
+    /// A table that wants to hold the generation's start: what the driver's
+    /// seam for the count's refusal must answer with a refusal anyway.
+    struct HoldingFormat;
+
+    impl Format for HoldingFormat {
+        fn id(&self, turn: TurnId) -> String {
+            format!("holding-{}", turn.0)
+        }
+
+        fn writer(&self, meta: Meta) -> Box<dyn AnswerWriter> {
+            EventFormat.writer(meta)
+        }
+
+        fn error_body(&self, status: StatusCode, kind: &str, message: &str) -> String {
+            EventFormat.error_body(status, kind, message)
+        }
+
+        fn route(&self) -> &'static str {
+            "holding"
+        }
+
+        /// Holds every start error - including the `ValueError`s Python
+        /// re-raises, which is the point of the seam.
+        fn start_error(&self, _error: &EngineError) -> StartError {
+            StartError::Hold
+        }
+    }
+
     // The format of another API.
 
     /// The writer test's format: frames of an API that is not `OpenAI`'s, so
@@ -3278,22 +3538,49 @@ mod writer_tests {
                 true,
             ),
             (
-                "EngineError (the ERR line)",
+                "EngineError (a DONE with no answer)",
                 EngineError::Failed {
                     status: Some(500),
                     kind: "server_error".to_string(),
-                    message: "cuda error".to_string(),
+                    message: "the engine answered nothing".to_string(),
                 },
                 true,
             ),
             (
-                "EngineError (a DONE with no answer)",
+                "EngineError (the Basalt ERR line)",
                 EngineError::Failed {
                     status: None,
-                    kind: "server_error".to_string(),
-                    message: "the stream ended early".to_string(),
+                    kind: "engine_error".to_string(),
+                    message: "the prompt is over the context".to_string(),
                 },
                 true,
+            ),
+            (
+                "EngineDied (the generic child's broken transport)",
+                EngineError::Failed {
+                    status: None,
+                    kind: "transport".to_string(),
+                    message: "connection refused".to_string(),
+                },
+                false,
+            ),
+            (
+                "EngineDied (the generic child's broken stream)",
+                EngineError::Failed {
+                    status: None,
+                    kind: "stream".to_string(),
+                    message: "the stream ended early".to_string(),
+                },
+                false,
+            ),
+            (
+                "EngineDied (a generic child control call)",
+                EngineError::Failed {
+                    status: None,
+                    kind: "sleep".to_string(),
+                    message: "the connection broke".to_string(),
+                },
+                false,
             ),
         ] {
             assert_eq!(

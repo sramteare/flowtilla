@@ -63,7 +63,9 @@ use flowtilla_engine::backend::{
 use flowtilla_engine::capabilities::Capabilities;
 use flowtilla_engine::fake::{FakeBackend, FakeCount};
 use flowtilla_engine::fake_api::{FakeLog, Gate};
-use flowtilla_engine::generate::{channel, GenRequest, GenStream, Lease as EngineLease};
+use flowtilla_engine::generate::{
+    channel, Delta, FinishReason, GenEvent, GenRequest, GenStream, Lease as EngineLease, Timings, Usage,
+};
 use flowtilla_engine::outcome::{EngineError, EngineResult};
 use flowtilla_engine::shaping::CTX_SLACK;
 use flowtilla_router::api::ReplicaBackend;
@@ -790,6 +792,132 @@ impl Backend for FirstError {
     }
 }
 
+/// An engine that replays a fixed list of events and ends: the shape of a
+/// first event, or of the order between the count and what the engine sent
+/// before it, exactly as the case names it. The lifecycle rides the fake. The
+/// cases that put a `Delta` before the `Counted` deviate on purpose from
+/// `GenEvent`'s once-per-request note ("a real engine counts before it
+/// decodes"): they pin the wait's hold-and-replay against an engine that does
+/// not, which is what `primed`'s loop is written for.
+struct ScriptedEvents {
+    inner: Arc<FakeBackend>,
+    events: Vec<GenEvent>,
+}
+
+impl ScriptedEvents {
+    fn new(events: Vec<GenEvent>) -> Arc<Self> {
+        Arc::new(Self {
+            inner: FakeBackend::builder(MODEL).build().into(),
+            events,
+        })
+    }
+}
+
+impl Backend for ScriptedEvents {
+    fn start(
+        &self,
+        spec: &LaunchSpec,
+        generation: EngineGeneration,
+        on_spawn: SpawnReport,
+    ) -> impl Future<Output = EngineResult<Ready>> + Send {
+        self.inner.start(spec, generation, on_spawn)
+    }
+
+    fn unload(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.unload()
+    }
+
+    fn park(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
+        self.inner.park(fits)
+    }
+
+    fn wake(&self, free_mib: &[(u32, u64)]) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.wake(free_mib)
+    }
+
+    fn evict(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.evict()
+    }
+
+    fn sleep(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
+        self.inner.sleep(fits)
+    }
+
+    fn wake_from_sleep(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.wake_from_sleep()
+    }
+
+    fn vram(&self, reserve_mib: u64) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.vram(reserve_mib)
+    }
+
+    fn exited(&self) -> impl Future<Output = Exit> + Send {
+        self.inner.exited()
+    }
+
+    fn generate(
+        &self,
+        _lease: EngineLease,
+        _request: GenRequest,
+    ) -> impl Future<Output = EngineResult<GenStream>> + Send {
+        let events = self.events.clone();
+        async move {
+            let (stream, producer) = channel();
+            tokio::spawn(async move {
+                for event in &events {
+                    match event {
+                        GenEvent::Delta(delta) => {
+                            let _ = producer.delta(delta);
+                        }
+                        GenEvent::Counted { prompt_tokens } => {
+                            let _ = producer.counted(*prompt_tokens);
+                        }
+                        GenEvent::Done { .. } => producer.done_simple(FinishReason::Stop),
+                        GenEvent::Error(error) => producer.error(error.clone()),
+                    }
+                    tokio::task::yield_now().await;
+                }
+                producer.end();
+            });
+            Ok(stream)
+        }
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        self.inner.capabilities()
+    }
+
+    fn death_note(&self) -> Option<String> {
+        self.inner.death_note()
+    }
+
+    fn weights_bytes(&self) -> Option<u64> {
+        self.inner.weights_bytes()
+    }
+
+    fn launch_fingerprint(&self) -> String {
+        self.inner.launch_fingerprint()
+    }
+}
+
+/// One held token's delta, worded so a body can be asked for it.
+fn held_delta(text: &str) -> GenEvent {
+    GenEvent::Delta(Delta {
+        content: text.to_string(),
+        ..Delta::default()
+    })
+}
+
+/// One priming route: its path and the streamed ask that primes it.
+type RouteCase = (&'static str, fn() -> Value);
+
+/// The three priming routes with their asks.
+const THREE_ROUTES: [RouteCase; 3] = [
+    ("/v1/chat/completions", chat_ask),
+    ("/v1/messages", messages_ask),
+    ("/v1/responses", responses_ask),
+];
+
 /// The death's `message` on the wire: the note with `_died`'s hint behind it,
 /// as `flowtilla-api`'s death arm words it for a stream's frame.
 fn hinted(note: &str) -> String {
@@ -957,6 +1085,206 @@ async fn a_starting_error_held_by_the_wait_rides_all_three_priming_streams() {
         assert!(
             !wire.body.contains("restarts it"),
             "{route}: a loading engine is not a death: {}",
+            wire.body
+        );
+    }
+}
+
+/// The Basalt engine's ERR line as a `Failed` with no status: `kind
+/// "engine_error"` is the seam that tells it from the generic child's transport
+/// failures, which carry the same missing status (`basalt/backend/
+/// session_map.rs` 180, 248) but are Python's `EngineDied` - a `RuntimeError`,
+/// held. Python's `EngineError(ValueError)` (`serve/engine/errors.py` 57): a
+/// `ValueError`, so `primed` re-raises it before the headers.
+const ERR_MESSAGE: &str = "the engine failed this request for a reason of its own";
+
+/// The generic child's refused connect: the same `status: None`, the kind
+/// `"transport"` (`openai_child/backend.rs` 671-683 `error_may_mean_death` -
+/// the adapter reads it as a possible death). The nearest Python is its own
+/// engine's connection breaking: `EngineDied(RuntimeError)` (`serve/engine/
+/// errors.py` 24), held by `primed`, and a breaking mid-stream connection is
+/// the chat loop's `EngineDied` arm (handler 1131-1132): the `_died` frame.
+const TRANSPORT_MESSAGE: &str = "connection refused";
+
+/// The Responses four-key body with the `null` the Python writes for a cell
+/// that names no `param` or `code` (`flowtilla_api::responses::request::
+/// error_body`'s `json_or_null`).
+fn responses_error_nulls(message: &str, kind: &str, param: Option<&str>, code: Option<&str>) -> String {
+    let param = param.map_or_else(|| "null".to_string(), q);
+    let code = code.map_or_else(|| "null".to_string(), q);
+    format!(
+        "{{\"error\": {{\"message\": {}, \"type\": {}, \"param\": {}, \"code\": {}}}}}",
+        q(message),
+        q(kind),
+        param,
+        code
+    )
+}
+
+/// A `Failed { status: None, kind: "engine_error" }` read as the engine's
+/// **first event** is Python's `EngineError(ValueError)`: `primed` re-raises it
+/// before the headers (`serve/prompt.py` 154-157), and `do_POST` answers the
+/// family - handler.py 851-856's 500 - with the route's own refusal body. The
+/// `kind` is what separates it from the generic child's identically
+/// status-less transport failure below: the classification reads the kind, not
+/// the missing status.
+#[tokio::test]
+async fn a_basalt_err_line_as_the_first_event_is_refused_before_the_headers() {
+    let backend = ScriptedEvents::new(vec![GenEvent::Error(EngineError::Failed {
+        status: None,
+        kind: "engine_error".to_string(),
+        message: ERR_MESSAGE.to_string(),
+    })]);
+    let server = raised_with(backend, None).await;
+    for (path, ask) in THREE_ROUTES {
+        let wire = drive(&server, path, ask()).await;
+        assert_eq!(
+            wire.status, 500,
+            "{path}: the ERR line is `EngineError(ValueError)`: refused, not a 200 stream: {}",
+            wire.body
+        );
+        assert_eq!(
+            wire.content_type, "application/json",
+            "{path}: a refusal before the headers is a body and not a stream"
+        );
+        assert!(
+            !wire.body.starts_with("data: "),
+            "{path}: no SSE frame went out before it: {}",
+            wire.body
+        );
+        let want = if path == "/v1/responses" {
+            responses_error_nulls(ERR_MESSAGE, "server_error", None, Some("server_error"))
+        } else {
+            openai_error("server_error", ERR_MESSAGE)
+        };
+        assert_eq!(wire.body, want, "{path}: the route's own refusal body");
+    }
+}
+
+/// A generic child's connect failure read as the engine's **first event** is
+/// NOT a `ValueError`: its `status: None` shares nothing with the Basalt ERR
+/// line but the missing status - the kind names a broken connection, Python's
+/// `EngineDied(RuntimeError)` (`serve/engine/errors.py` 24), and Python's
+/// primed holds it (`later = e`, `serve/prompt.py` 158-160) for the loop's own
+/// death arm to write (handler 1131-1132, 1226-1230, 1633-1635). The answer is
+/// the 200, the route's own error frame with the `_died`-family wording, and
+/// its terminator.
+#[tokio::test]
+async fn a_generic_connect_failure_as_the_first_event_rides_the_stream() {
+    let backend = ScriptedEvents::new(vec![GenEvent::Error(EngineError::Failed {
+        status: None,
+        kind: "transport".to_string(),
+        message: TRANSPORT_MESSAGE.to_string(),
+    })]);
+    let server = raised_with(backend, None).await;
+    for (path, ask) in THREE_ROUTES {
+        let wire = drive(&server, path, ask()).await;
+        assert_eq!(
+            wire.status, 200,
+            "{path}: a broken connection is a death, held and ridden: {}",
+            wire.body
+        );
+        assert!(
+            wire.body.contains(&q(TRANSPORT_MESSAGE)),
+            "{path}: the frame carries the engine's own words: {}",
+            wire.body
+        );
+        assert!(
+            !wire.body.contains("restarts it"),
+            "{path}: a transport failure is not a death that restarts the engine: {}",
+            wire.body
+        );
+    }
+    // The chat answer keeps its terminator behind the frame, the Responses
+    // answer its `response.failed`.
+    let chat = drive(&server, "/v1/chat/completions", chat_ask()).await;
+    assert!(
+        chat.body.ends_with("data: [DONE]\n\n"),
+        "the ridden stream still ends: {}",
+        chat.body
+    );
+    let responses = drive(&server, "/v1/responses", responses_ask()).await;
+    assert!(
+        responses.body.contains("event: response.failed"),
+        "the opened answer says it failed: {}",
+        responses.body
+    );
+}
+
+/// Python's `primed` holds **every** event it reads while the count is unknown
+/// - `while not tokens_known(prompt): held.append(next(events))` (`serve/
+/// prompt.py` 144-147) - not just an error, and the replay yields them all,
+/// first, in order. A token the engine sent before its count is therefore the
+/// stream's first frame once the headers go out, exactly as if the wait had
+/// never looked.
+#[tokio::test]
+async fn a_delta_held_before_the_count_is_the_streams_first_frame() {
+    let backend = ScriptedEvents::new(vec![
+        held_delta("held"),
+        GenEvent::Counted { prompt_tokens: 9 },
+        GenEvent::Done {
+            finish_reason: FinishReason::Stop,
+            usage: Usage::default(),
+            timings: Timings::default(),
+            stop_sequence: None,
+        },
+    ]);
+    let server = raised_with(backend, None).await;
+    for (path, ask) in THREE_ROUTES {
+        let wire = drive(&server, path, ask()).await;
+        assert_eq!(wire.status, 200, "{path}: the count came: {}", wire.body);
+        assert!(
+            wire.body.contains("held"),
+            "{path}: the held token is the answer's first content: {}",
+            wire.body
+        );
+    }
+}
+
+/// The held events are replayed **before** anything behind them: a token read
+/// ahead of the count's refusal keeps its place and precedes the error - and
+/// the refusal of an error whose stream had already begun rides the opened
+/// stream (Python's `_sse` precedes its consume loop, and its `except
+/// ValueError` arms - chat 1135-1136, Responses 1226-1230, Messages 1636-1638,
+/// golden `a_mid_stream_engine_failure_is_the_api_error_str_e` - write the
+/// error into the stream, whatever the wait had held). The count's refusal
+/// answered *before* the headers is the one read with nothing held: the case
+/// above's sibling `the_count_refusal_is_answered_before_the_headers_on_the_
+/// three_priming_routes`.
+#[tokio::test]
+async fn a_refusal_behind_held_events_rides_the_stream_after_them() {
+    let backend = ScriptedEvents::new(vec![
+        held_delta("held"),
+        GenEvent::Error(EngineError::Failed {
+            status: Some(400),
+            kind: "context_length_exceeded".to_string(),
+            message: "the prompt needs 9999 tokens; the context holds 4096".to_string(),
+        }),
+    ]);
+    let server = raised_with(backend, None).await;
+    for (path, ask) in THREE_ROUTES {
+        let wire = drive(&server, path, ask()).await;
+        assert_eq!(
+            wire.status, 200,
+            "{path}: an answer whose events had begun is not refused by a later error: {}",
+            wire.body
+        );
+        let delta_at = wire
+            .body
+            .find("held")
+            .unwrap_or_else(|| panic!("{path}: the held token rode first: {}", wire.body));
+        let error_at = wire
+            .body
+            .find("9999 tokens")
+            .unwrap_or_else(|| panic!("{path}: the error rode behind it: {}", wire.body));
+        assert!(
+            delta_at < error_at,
+            "{path}: the wait's held events come first, the error behind: {}",
+            wire.body
+        );
+        assert!(
+            !wire.body.contains("restarts it"),
+            "{path}: a refusal is no death: {}",
             wire.body
         );
     }

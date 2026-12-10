@@ -597,6 +597,20 @@ mod tests {
         super::super::error_map::assert_refusal_heads(&format);
     }
 
+    /// Python re-raises a `ValueError` out of `primed` unconditionally
+    /// (`serve/prompt.py` 154-157, `serve/handler.py` 851-867), so no start
+    /// answer of this table may `Hold` one: both `ValueError` families - the
+    /// refused 4xx and the failed ERR - are refusals, and only the death (no
+    /// `ValueError`) holds. The driver's seam refuses whatever a table said;
+    /// this pins that the seam is not needed on this route's own words.
+    #[test]
+    fn the_start_table_holds_no_value_error() {
+        let format = MessagesFormat {
+            input_tokens: None,
+            stopping: super::super::error_map::running(),
+        };
+        super::super::error_map::assert_start_refuses_value_errors(|error| super::Format::start_error(&format, error));
+    }
     /// `_died` on the Messages arms (`serve/handler.py` 877, 1634): the hint
     /// while the router runs, the bare `str(e)` once it is stopping.
     #[test]

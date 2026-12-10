@@ -724,6 +724,17 @@ mod tests {
     };
     use serde_json::Map;
 
+    /// Python re-raises a `ValueError` out of `primed` unconditionally
+    /// (`serve/prompt.py` 154-157, `serve/handler.py` 851-853), so no start
+    /// answer of this table may `Hold` one: both `ValueError` families - the
+    /// refused 4xx and the failed ERR - are refusals, and only the death (no
+    /// `ValueError`) holds. The driver's seam refuses whatever a table said;
+    /// this pins that the seam is not needed on this route's own words.
+    #[test]
+    fn the_start_table_holds_no_value_error() {
+        let format = ResponsesFormat::new(Map::new(), &[], false, super::super::error_map::running());
+        super::super::error_map::assert_start_refuses_value_errors(|error| Format::start_error(&format, error));
+    }
     /// Python's idle beat (`serve/handler.py` 1206-1219) as the writer
     /// repeats it: a tick inside the 15 s is the bare SSE comment, a tick
     /// past it is the `response.in_progress` event that starts the quiet
