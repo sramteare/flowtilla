@@ -392,7 +392,12 @@ impl Format for MessagesFormat {
     /// death rides it as the loop's own arm writes it (`serve/handler.py`
     /// 1633-1635), a collect answers it through the `EngineDied` arm (876-877)
     /// - and re-raises a refusal (400, 863-867) or a failure (500, 851-856)
-    ///   before the headers.
+    ///   before the headers. The driver's `primed` wait splits the same way
+    ///   by the error's Python class before this table is ever asked
+    ///   (`turn::raised_as_value_error`), so a death read as the engine's
+    ///   first event rides the stream through the loop's arm above as well,
+    ///   and what reaches here from the wait is only ever a `ValueError` -
+    ///   the cell this table answers now.
     fn start_error(&self, error: &EngineError) -> StartError {
         error_map::start_error(Route::Messages, error)
     }
@@ -592,6 +597,20 @@ mod tests {
         super::super::error_map::assert_refusal_heads(&format);
     }
 
+    /// Python re-raises a `ValueError` out of `primed` unconditionally
+    /// (`serve/prompt.py` 154-157, `serve/handler.py` 851-867), so no start
+    /// answer of this table may `Hold` one: both `ValueError` families - the
+    /// refused 4xx and the failed ERR - are refusals, and only the death (no
+    /// `ValueError`) holds. The driver's seam refuses whatever a table said;
+    /// this pins that the seam is not needed on this route's own words.
+    #[test]
+    fn the_start_table_holds_no_value_error() {
+        let format = MessagesFormat {
+            input_tokens: None,
+            stopping: super::super::error_map::running(),
+        };
+        super::super::error_map::assert_start_refuses_value_errors(|error| super::Format::start_error(&format, error));
+    }
     /// `_died` on the Messages arms (`serve/handler.py` 877, 1634): the hint
     /// while the router runs, the bare `str(e)` once it is stopping.
     #[test]
