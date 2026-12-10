@@ -599,6 +599,16 @@ glob = "crates/flowtilla-engine/tests/mock_le3*.rs"
 owner = "LE3"
 why = "LE3's tests"
 
+[[own]]
+glob = "crates/flowtilla-engine/tests/mock_le3_backend/**"
+owner = "LE3"
+why = "LE3's test modules (the r2 review tests)"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/mock_le3_router.rs"
+owner = "LE3"
+why = "LE3's router-level test: a mock replica is granted a request"
+
 # --- Lane task tests and module roots (2026-12-07, ready queue) ---
 # Module roots (`mod` lines) are shared by several lane tasks: integrator-owned;
 # a worker lists its one-line `mod x;` additions in its hand-over as approved hooks.
@@ -1108,6 +1118,11 @@ owner = "PK1"
 why = "the pack reader's tests"
 
 [[own]]
+glob = "crates/flowtilla-engine/tests/basalt_pk1_pack/**"
+owner = "PK1"
+why = "the pack reader's test modules (settings, support)"
+
+[[own]]
 glob = "crates/flowtilla-engine/tests/data/basalt_pk1/**"
 owner = "PK1"
 why = "the pack reader's fixtures (Python's values, no pack bytes)"
@@ -1353,3 +1368,18 @@ why = "the engine-child registry the forced stop acts on (LC5-F1)"
 glob = "crates/flowtilla-server/src/routes/media.rs"
 owner = "MV1a"
 why = "Python's _check_images, before dispatch"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/mv1a_*.rs"
+owner = "MV1a"
+why = "the vision API tests (image corpus, the image and video checks)"
+
+[[own]]
+glob = "crates/flowtilla-api/tests/mv1a_*.rs"
+owner = "MV1a"
+why = "the image corpus tests"
+
+[[own]]
+glob = "crates/flowtilla-api/tests/data/mv1a/**"
+owner = "MV1a"
+why = "the image corpus and its generator (Python as returned)"

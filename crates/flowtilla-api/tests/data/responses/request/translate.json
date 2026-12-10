@@ -2704,7 +2704,7 @@
    "logprobs": null,
    "logprobs_error": null,
    "first_error": null,
-   "rust_differs": "deliberate refusal: the engine has no file or video part"
+   "rust_differs": null
   },
   {
    "name": "content-video-url-spelling",
@@ -2755,7 +2755,7 @@
    "logprobs": null,
    "logprobs_error": null,
    "first_error": null,
-   "rust_differs": "deliberate refusal: the engine has no file or video part"
+   "rust_differs": null
   },
   {
    "name": "content-video-in-tool-output",
@@ -2826,7 +2826,7 @@
    "logprobs": null,
    "logprobs_error": null,
    "first_error": null,
-   "rust_differs": "deliberate refusal: the engine has no file or video part"
+   "rust_differs": null
   },
   {
    "name": "content-input-file-with-data",
@@ -2873,7 +2873,7 @@
    "logprobs": null,
    "logprobs_error": null,
    "first_error": null,
-   "rust_differs": "deliberate refusal: the engine has no file or video part"
+   "rust_differs": "deliberate refusal: the engine has no file part"
   },
   {
    "name": "content-input-file-with-data-in-tool-output",
@@ -2938,7 +2938,7 @@
    "logprobs": null,
    "logprobs_error": null,
    "first_error": null,
-   "rust_differs": "deliberate refusal: the engine has no file or video part"
+   "rust_differs": "deliberate refusal: the engine has no file part"
   },
   {
    "name": "video-part-with-bad-tools",
@@ -3012,7 +3012,7 @@
     "status": 400,
     "kind": "invalid_request_error"
    },
-   "rust_differs": "deliberate refusal: the engine has no file or video part"
+   "rust_differs": null
   },
   {
    "name": "video-part-with-bad-content-part",
@@ -3068,7 +3068,7 @@
     "status": 400,
     "kind": "invalid_request_error"
    },
-   "rust_differs": "deliberate refusal: the engine has no file or video part"
+   "rust_differs": null
   },
   {
    "name": "content-string-part",

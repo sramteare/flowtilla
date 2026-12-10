@@ -418,6 +418,11 @@ impl Format for CompletionsFormat {
         err_body(kind, error_map::strip_died_hint(message, cause, (self.stopping)()))
     }
 
+    // `_completions` (serve/handler.py) calls no `primed`: its stream opens first.
+    fn primed(&self) -> bool {
+        false
+    }
+
     /// The route this format answers, as `routes::body`'s `confused_sentence`
     /// names it: `/v1/completions`, named the way the URL names it and the chat
     /// route's own name names `/v1/chat/completions`.
