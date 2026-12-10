@@ -219,6 +219,25 @@ fn own_binary_exe() -> Option<PathBuf> {
     Path::new(env!("CARGO_BIN_EXE_flowtilla")).canonicalize().ok()
 }
 
+/// The canonical executables a Flowtilla server session may hold: the test's
+/// own flowtilla binary and the engine program (socat).
+fn session_exes() -> (Option<PathBuf>, Option<PathBuf>) {
+    (
+        own_binary_exe(),
+        which("socat").and_then(|path| path.canonicalize().ok()),
+    )
+}
+
+/// True when `/proc/<pid>/exe` is one of `exes`: the filter both
+/// `kill_recorded_session` and the session TERM apply, so a signal never
+/// reaches a session member that is not one of ours.
+fn exe_is_one_of(pid: u32, exes: &(Option<PathBuf>, Option<PathBuf>)) -> bool {
+    let Some(exe) = proc_exe(pid) else {
+        return false;
+    };
+    Some(&exe) == exes.0.as_ref() || Some(&exe) == exes.1.as_ref()
+}
+
 /// The session id of `pid` from `/proc/<pid>/stat` (the 4th field behind the
 /// comm: state, ppid, pgrp, session).
 fn sid_of(pid: u32) -> Option<u32> {
@@ -456,12 +475,27 @@ impl Boot {
 impl Drop for Boot {
     fn drop(&mut self) {
         if self.pid != 0 {
-            for kid in children_of(self.pid) {
-                if is_socat(kid) {
-                    signal("-9", kid);
+            if self.owns {
+                // `self.pid` is our own child; while `try_wait` still says
+                // running it is UNREAPED, so the pid cannot have been reused
+                // and its children are unambiguously ours to end. Once it is
+                // reaped (`finish`, `wait_health`'s exit check) the pid is
+                // free for reuse and nothing is signalled by it. Under
+                // `!owns` (the setsid fork case) `self.pid` is a grandchild
+                // we never reaped: had it died and the pid been reused,
+                // `children_of` would hand back a STRANGER's children and
+                // their socat ones would be SIGKILLed - so `!owns` relies on
+                // `kill_recorded_session`'s recorded-sid + exe filter alone
+                // (the engine socat is a session member and its exe matches).
+                let unreaped = self.child.try_wait().is_ok_and(|status| status.is_none());
+                if unreaped {
+                    for kid in children_of(self.pid) {
+                        if is_socat(kid) {
+                            signal("-9", kid);
+                        }
+                    }
                 }
-            }
-            if !self.owns {
+            } else {
                 self.kill_recorded_session();
             }
         }
@@ -492,13 +526,9 @@ impl Boot {
             );
             return;
         };
-        let own_exe = own_binary_exe();
-        let socat_exe = which("socat").and_then(|path| path.canonicalize().ok());
+        let exes = session_exes();
         for pid in session_pids(sid) {
-            let exe = proc_exe(pid);
-            let ours = exe.is_some() && exe == own_exe;
-            let engine = exe.is_some() && exe == socat_exe;
-            if ours || engine {
+            if exe_is_one_of(pid, &exes) {
                 signal("-9", pid);
             }
         }
@@ -901,13 +931,20 @@ fn identity_no_server_flag_is_named_serve() {
     // Every schema name is the server's own to `parse_server_cli` too: a
     // switch refuses the explicit value (the same argparse refusal, in the
     // schema's own option forms), a value option is consumed - and NONE of
-    // them ever passes through as an engine word.
+    // them ever passes through as an engine word. The passthrough check
+    // compares `engine_words` against the EXACT probe word (`--name=1`) and
+    // against the flag form (`--name`): `split_engine_extras` (cli.rs
+    // 346-363) splits a passed-through `--name=1` into `--name` + `1` (the
+    // serve* probe below asserts that split form), so both forms are checked
+    // - the exact probe word catches a parser that echoes the word unsplit.
     for name in schema_table {
         let flag = format!("--{name}");
-        match parse_server_cli(&[format!("--{name}=1")]) {
+        let probe = format!("--{name}=1");
+        match parse_server_cli(std::slice::from_ref(&probe)) {
             Ok(parsed) => assert!(
-                !parsed.engine_words.iter().any(|w| w == &flag),
-                "--{name} is a schema option but parse_server_cli passed it through as an engine word"
+                !parsed.engine_words.iter().any(|w| w == &probe || w == &flag),
+                "--{name} is a schema option but parse_server_cli passed it through as an engine word: {:?}",
+                parsed.engine_words
             ),
             Err(err) => assert!(
                 err.contains("ignored explicit argument"),
@@ -1130,14 +1167,19 @@ async fn identity_session_term_ends_server_and_engine() {
     );
     assert!(!engine.is_empty(), "the loaded model runs no socat engine child");
     // The session TERM, pid by pid from /proc (stop_session's `pkill -TERM
-    // -s <sid>` without pkill).
+    // -s <sid>` without pkill), filtered exactly as `kill_recorded_session`
+    // filters its own signals: only members whose `/proc/<pid>/exe` is the
+    // test's flowtilla binary or the engine program (socat) are signalled.
     let members = session_pids(sid);
     assert!(
         members.contains(&boot.pid),
         "the server is not a member of its own session"
     );
+    let exes = session_exes();
     for pid in &members {
-        signal("-TERM", *pid);
+        if exe_is_one_of(*pid, &exes) {
+            signal("-TERM", *pid);
+        }
     }
     // The stop bound: every member gone (ours reaped by us, the forked
     // grandchild by its reparent).
