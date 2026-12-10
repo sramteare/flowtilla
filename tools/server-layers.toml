@@ -94,7 +94,12 @@ routes = ["security", "model_text", "facts"]
 # reaches another handler.
 "routes::cards" = ["routes::body", "routes::gates"]
 "routes::chat" = ["routes::body", "routes::gates", "routes::turn"]
-"routes::messages" = ["routes::body", "routes::gates", "routes::turn"]
+"routes::messages" = [
+  "routes::body",
+  "routes::gates",
+  "routes::pyjson",
+  "routes::turn",
+]
 "routes::control" = ["routes::body", "routes::gates"]
 "routes::responses" = [
   "routes::body",
