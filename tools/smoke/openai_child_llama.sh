@@ -278,9 +278,52 @@ session_members() {
 # session leader), and its argv[0] must name one of OURS_NAMES. This is how a
 # child re-parented after flowtilla's own death is still found - and at the
 # cleanup still signalled - never by parentage alone.
+# same_process <pid> <start>: <pid> is still the process that started at
+# <start> - alive or an unreaped zombie (a zombie has no argv[0] but keeps its
+# pid, its start time and its session id). Pid plus start time names one
+# process for the life of the machine, so this is the identity test for
+# reading ids OFF a pid, where is_ours (which also wants an argv[0]) is the
+# test for signalling it.
+same_process() {
+  local now
+  [[ -n ${1-} && -n ${2-} ]] || return 1
+  now=$(proc_start "$1" 2>>"$SINK") || return 1
+  [[ $now == "$2" ]]
+}
+
+# session_still_ours: flowtilla's session id (== its pid) is not a stranger's.
+# Bash reaps a finished background job on its own, so a dead flowtilla does
+# not stay a zombie that pins its pid. What pins it: the kernel never hands out
+# a pid number that an existing process still uses as its session or group id,
+# so while any member of flowtilla's session lives, nobody else can get that
+# number or start a session with it. The id is therefore still ours when
+#   - flowtilla itself is still the recorded process (alive or a zombie), or
+#   - a recorded child is still its recorded process AND still in that session,
+#   - or no process at all holds the pid now (the leader is gone; any member
+#     still in the session was ours).
+# A DIFFERENT process holding the pid means the number was reused: refused.
+# Residual, documented: a stranger that got the pid after every one of our
+# members was gone, called setsid, and then exited itself leaving members of
+# its own named like our binaries - needs pid reuse, a setsid and our binary
+# names together.
+session_still_ours() {
+  local i
+  [[ -n $FLOWTILLA_PID && -n $FLOWTILLA_START ]] || return 1
+  same_process "$FLOWTILLA_PID" "$FLOWTILLA_START" && return 0
+  for ((i = 0; i < ${#CHILD_PIDS[@]}; i++)); do
+    if same_process "${CHILD_PIDS[$i]}" "${CHILD_STARTS[$i]}" &&
+      [[ $(proc_field "${CHILD_PIDS[$i]}" 6 2>>"$SINK") == "$FLOWTILLA_PID" ]]; then
+      return 0
+    fi
+  done
+  [[ ! -e /proc/$FLOWTILLA_PID ]]
+}
+
 record_session() {
   local pid start name base i
   [[ -n $FLOWTILLA_PID && -n $FLOWTILLA_START ]] || return 0
+  # Never read members off a session id that may have been reused.
+  session_still_ours || return 0
   while read -r pid; do
     [[ -n $pid ]] || continue
     [[ $pid == "$FLOWTILLA_PID" ]] && continue
@@ -306,9 +349,27 @@ record_session() {
   return 0
 }
 
+# wait_session_leader <pid> <argv0 basename>: poll every 0.1 s, 2 s at most,
+# until <pid> leads its own session (field 6 == pid) and its argv[0] basename
+# is the one given - the state right after `setsid PROGRAM &` has exec'd.
+# Answers nothing: the callers check field 6 themselves and fail when it never
+# came.
+wait_session_leader() {
+  local pid=$1 want=$2 n name
+  for ((n = 0; n < 20; n++)); do
+    name=$(proc_argv0 "$pid" 2>>"$SINK") || name=""
+    if [[ $(proc_field "$pid" 6 2>>"$SINK") == "$pid" && ${name##*/} == "$want" ]]; then
+      return 0
+    fi
+    sleep 0.1
+  done
+  return 0
+}
+
 # stream_body_ok <file>: the body of a streaming chat completion is accepted
-# only with at least one token frame - a `data:` frame other than `data: [DONE]`
-# that carries content - AND the last `data:` frame being `data: [DONE]`. A
+# only with at least one token frame - a `data:` frame whose JSON carries a
+# non-empty choices[0].delta.content (a role-only delta or an error frame is no
+# token) - AND the last `data:` frame being `data: [DONE]`. A
 # lone `data: [DONE]` (an answer that ends at once) is not a stream.
 stream_body_ok() {
   python3 - "$1" <<'PY'
@@ -316,9 +377,23 @@ import sys
 
 with open(sys.argv[1], encoding="utf-8", errors="replace") as handle:
     lines = [line.strip() for line in handle if line.strip()]
+import json
+
 frames = [line for line in lines if line.startswith("data:")]
+
+
+def content_of(frame):
+    """The frame's choices[0].delta.content, or "" for anything else: a
+    role-only delta, an error object or a frame that is not JSON is no token."""
+    try:
+        choice = json.loads(frame[5:].strip())["choices"][0]
+        return choice["delta"].get("content") or ""
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        return ""
+
+
 tokens = [line for line in frames
-          if line != "data: [DONE]" and line[5:].strip()]
+          if line != "data: [DONE]" and content_of(line)]
 raise SystemExit(0 if tokens and frames[-1:] == ["data: [DONE]"] else 1)
 PY
 }
@@ -376,6 +451,7 @@ st_start_sleep() {
   local sid
   setsid sleep "$1" &
   ST_PID=$!
+  wait_session_leader "$ST_PID" sleep
   sid=$(proc_field "$ST_PID" 6 2>>"$SINK") || sid=""
   if [[ $sid != "$ST_PID" ]]; then
     printf 'st_start_sleep: pid %s is not the leader of its own session (session %s)\n' \
@@ -452,6 +528,7 @@ st_c() {
   local pbash pbash_start member sleep_pid="" sstart i waited=0 found=""
   setsid bash -c 'sleep 300 & wait' &
   pbash=$!
+  wait_session_leader "$pbash" bash
   pbash_start=$(proc_start "$pbash" 2>>"$SINK") || {
     st_bad "st_c: no start time for the parent bash $pbash"
     return 0
@@ -556,6 +633,63 @@ st_d() {
   return 0
 }
 
+# st_e: frames that carry no token are not a stream: a role-only delta and an
+# error object followed by `data: [DONE]` are rejected.
+st_e() {
+  local body="$WORK/selftest-notokens.body"
+  printf 'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n' >"$body"
+  printf 'data: {"error":{"message":"boom"}}\n\n' >>"$body"
+  printf 'data: [DONE]\n\n' >>"$body"
+  if stream_body_ok "$body"; then
+    st_bad "st_e: a role-only delta and an error frame were accepted as tokens"
+  else
+    st_ok "st_e: a role-only delta and an error frame carry no token"
+  fi
+  return 0
+}
+
+# st_f: once flowtilla's pid is held by a DIFFERENT process (a reused pid),
+# nothing is read off it: same_process (the guard of record_children) is false,
+# session_still_ours is false, and record_session adopts nothing. A setsid'd
+# `sleep` of the self-test's own plays the different process: it is recorded
+# under a wrong start time, exactly how a reused pid looks.
+st_f() {
+  local pid start before
+  if ! st_start_sleep 300; then
+    st_bad "st_f: the stand-in sleep did not lead its own session (see $SINK)"
+    return 0
+  fi
+  pid=$ST_PID
+  start=$(proc_start "$pid" 2>>"$SINK") || {
+    st_bad "st_f: no start time for the stand-in sleep $pid"
+    return 0
+  }
+  ST_PIDS+=("$pid")
+  ST_STARTS+=("$start")
+  FLOWTILLA_PID=$pid
+  FLOWTILLA_START=$((start - 1))
+  before=${#CHILD_PIDS[@]}
+  if same_process "$FLOWTILLA_PID" "$FLOWTILLA_START"; then
+    st_bad "st_f: a pid held by another process counts as the recorded flowtilla"
+  else
+    st_ok "st_f: a pid held by another process is not the recorded flowtilla"
+  fi
+  if session_still_ours; then
+    st_bad "st_f: a session id whose pid another process holds counts as ours"
+  else
+    st_ok "st_f: a session id whose pid another process holds is not ours"
+  fi
+  record_session
+  if ((${#CHILD_PIDS[@]} == before)); then
+    st_ok "st_f: record_session adopted nothing off a reused session id"
+  else
+    st_bad "st_f: record_session adopted $((${#CHILD_PIDS[@]} - before)) pids off a reused session id"
+  fi
+  FLOWTILLA_PID=""
+  FLOWTILLA_START=""
+  return 0
+}
+
 # st_cleanup: the trap of the self-test - signal every pid the self-test
 # started that is still running, verified the same way, and leave nothing
 # running.
@@ -605,6 +739,8 @@ st_main() {
   st_b
   st_c
   st_d
+  st_e
+  st_f
   st_cleanup
   printf '\nself-test: %d passed, %d failed\n' "$ST_PASSES" "$ST_FAILS"
   if ((ST_FAILED == 1)); then
@@ -758,6 +894,11 @@ children_of() {
 record_children() {
   local kid start
   [[ -n $FLOWTILLA_PID ]] || return 0
+  # Children are read off flowtilla's pid only while that pid is still the
+  # flowtilla this script started: once it is reaped the pid may be a
+  # stranger's, and its children would be recorded with their own (matching)
+  # start times. A zombie flowtilla has no children left (they re-parent).
+  same_process "$FLOWTILLA_PID" "${FLOWTILLA_START-}" || return 0
   while read -r kid; do
     [[ -n $kid ]] || continue
     case " ${CHILD_PIDS[*]-} " in
@@ -1160,6 +1301,10 @@ if ((FAILED == 0)); then
     >"$WORK/flowtilla.log" 2>&1 &
   FLOWTILLA_PID=$!
   FLOWTILLA_START=$(proc_start "$FLOWTILLA_PID" 2>>"$SINK") || FLOWTILLA_START=""
+  # The fork answers before the child has exec'd setsid and called setsid():
+  # poll (2 s at most) until the child leads its own session AND has exec'd
+  # flowtilla, so neither the session id nor argv[0] is read too early.
+  wait_session_leader "$FLOWTILLA_PID" "${FLOWTILLA##*/}"
   FLOWTILLA_SESSION=$(proc_field "$FLOWTILLA_PID" 6 2>>"$SINK") || FLOWTILLA_SESSION=""
 
   # The session id has to be flowtilla's own pid right after the start: if
