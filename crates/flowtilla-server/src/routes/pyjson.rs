@@ -533,6 +533,123 @@ mod tests {
         }
     }
 
+    /// The rows LD5's own scanner carried in round 1 (its route port, since
+    /// dropped for this module) that [`the_python_json_message_table`]'s did
+    /// not cover: 42 error rows and 17 accept rows, re-recorded from this
+    /// interpreter (`python3 -I -c 'import json; json.loads(body)'`, C
+    /// scanner 3.14.4) - the interpreter's own answers, not the round-1
+    /// table's text. The module doc's out-of-scope rows (lone surrogate,
+    /// past-`u64` integer) are left out.
+    #[test]
+    fn the_rows_moved_from_ld5s_scanner() {
+        for (body, expected) in moved_rows() {
+            let got = decode_error(body.as_bytes());
+            assert_eq!(got.as_deref(), expected, "the Python message for {body:?}");
+        }
+    }
+
+    /// The moved rows, as the table's own shape: a body and the message
+    /// python3 3.14.4 records for it, `None` where the Python parses the body.
+    fn moved_rows() -> Vec<(&'static str, Option<&'static str>)> {
+        vec![
+            (
+                "{'a':1}",
+                Some("Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"),
+            ),
+            ("[1,", Some("Expecting value: line 1 column 4 (char 3)")),
+            ("[}", Some("Expecting value: line 1 column 2 (char 1)")),
+            ("[1,,2]", Some("Expecting value: line 1 column 4 (char 3)")),
+            ("{\"a\":\n}", Some("Expecting value: line 2 column 1 (char 6)")),
+            ("{\"a\"::1}", Some("Expecting value: line 1 column 6 (char 5)")),
+            ("}", Some("Expecting value: line 1 column 1 (char 0)")),
+            ("]", Some("Expecting value: line 1 column 1 (char 0)")),
+            ("nul", Some("Expecting value: line 1 column 1 (char 0)")),
+            ("+1", Some("Expecting value: line 1 column 1 (char 0)")),
+            ("   ", Some("Expecting value: line 1 column 4 (char 3)")),
+            ("\u{0}", Some("Expecting value: line 1 column 1 (char 0)")),
+            ("{\"a\"", Some("Expecting ':' delimiter: line 1 column 5 (char 4)")),
+            ("\t{\"a\"", Some("Expecting ':' delimiter: line 1 column 6 (char 5)")),
+            (
+                "{\"a\":1, \"b\":2 , }",
+                Some("Illegal trailing comma before end of object: line 1 column 15 (char 14)"),
+            ),
+            (
+                "[2,]",
+                Some("Illegal trailing comma before end of array: line 1 column 3 (char 2)"),
+            ),
+            (
+                "{\"a\":1 \"b\":2}",
+                Some("Expecting ',' delimiter: line 1 column 8 (char 7)"),
+            ),
+            ("[1, 2", Some("Expecting ',' delimiter: line 1 column 6 (char 5)")),
+            ("[[1]", Some("Expecting ',' delimiter: line 1 column 5 (char 4)")),
+            ("[1}", Some("Expecting ',' delimiter: line 1 column 3 (char 2)")),
+            (
+                "[\"a\" \"b\"]",
+                Some("Expecting ',' delimiter: line 1 column 6 (char 5)"),
+            ),
+            ("{\"a\": 1e", Some("Expecting ',' delimiter: line 1 column 8 (char 7)")),
+            ("[1e]", Some("Expecting ',' delimiter: line 1 column 3 (char 2)")),
+            ("[01]", Some("Expecting ',' delimiter: line 1 column 3 (char 2)")),
+            (
+                "{\"a\": \"x}",
+                Some("Unterminated string starting at: line 1 column 7 (char 6)"),
+            ),
+            (
+                "[\"a]",
+                Some("Unterminated string starting at: line 1 column 2 (char 1)"),
+            ),
+            (
+                "\"a\\",
+                Some("Unterminated string starting at: line 1 column 1 (char 0)"),
+            ),
+            ("\"a\\q\"", Some("Invalid \\escape: line 1 column 3 (char 2)")),
+            ("\"\\x41\"", Some("Invalid \\escape: line 1 column 2 (char 1)")),
+            ("\"\\uZZ\"", Some("Invalid \\uXXXX escape: line 1 column 3 (char 2)")),
+            ("\"\\u12\"", Some("Invalid \\uXXXX escape: line 1 column 3 (char 2)")),
+            ("\"a\\ub\"", Some("Invalid \\uXXXX escape: line 1 column 4 (char 3)")),
+            (
+                "\"\u{1}\"",
+                Some("Invalid control character at: line 1 column 2 (char 1)"),
+            ),
+            (
+                "\"unterminated\nmore",
+                Some("Invalid control character at: line 1 column 14 (char 13)"),
+            ),
+            ("{}x", Some("Extra data: line 1 column 3 (char 2)")),
+            ("1 2", Some("Extra data: line 1 column 3 (char 2)")),
+            ("truex", Some("Extra data: line 1 column 5 (char 4)")),
+            ("null1", Some("Extra data: line 1 column 5 (char 4)")),
+            ("{\"a\":1}{\"b\":2}", Some("Extra data: line 1 column 8 (char 7)")),
+            ("[1] [2]", Some("Extra data: line 1 column 5 (char 4)")),
+            (
+                "\n\n{",
+                Some("Expecting property name enclosed in double quotes: line 3 column 2 (char 3)"),
+            ),
+            (
+                "{\"a\":1,,}",
+                Some("Expecting property name enclosed in double quotes: line 1 column 8 (char 7)"),
+            ),
+            ("{ }", None),
+            ("[ ]", None),
+            ("null", None),
+            ("true", None),
+            ("false", None),
+            ("0", None),
+            ("-0", None),
+            ("1.5", None),
+            ("1e-5", None),
+            ("1E+5", None),
+            ("[1, 2]", None),
+            ("{\"a\": 1, \"b\": [true, null]}", None),
+            ("  {\"a\": 1}  ", None),
+            ("[NaN]", None),
+            ("{\"a\":NaN}", None),
+            ("\"a\\u0041b\"", None),
+            ("\"line1\\nline2\"", None),
+        ]
+    }
+
     /// [`value_error`] words the parser's position as the Python does: line,
     /// column and char off the whole document. The `N` of the first `NaN`
     /// sits at line 2 column 6, character 7; the second at line 3 column 18,
