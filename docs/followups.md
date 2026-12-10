@@ -455,3 +455,5 @@ Test dependencies
 - `--conversation-cache-disk-mib 0` still refuses on a shared folder although the engine does not use it then.
 - /proc/<pid>/cwd of a process in another mount namespace names a path in that namespace.
 - The scan and the start race: a holder found by the scan may have exited before the refusal reaches the client (the message names a dead pid), and a holder may start right after a clean scan (TOCTOU; ds-pk1b #3).
+- LE1b race (a6f5d04): the stop-wait cancel test fails loudly only if BSTOP-seen -> cancel -> PFREE handled takes over 10 s; raise LATE10 to 15-20 s if a gate ever shows freed=0 there.
+- LE1b race: helpers.rs `log_has` doc still names the `LATEBDONE <slot>` marker without the r1e `freed=` tail.
