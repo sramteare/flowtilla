@@ -5,6 +5,11 @@
 //! consumed, the drain discards without counting) and M4 (`max_new` 0 with
 //! the prompt filling the context generates nothing). The helpers are the
 //! parent's.
+//!
+//! r4 (IR-12 at the mock's `Done`): the raw reply's count is the sink's own
+//! n - the end token breaks before `n += 1` (`basalt @ 0db0a4faa,
+//! serve/service.py` S2494-2497) - the chat reply counts the end token
+//! (S1980/S2002), and a sink reporting no count keeps the loop's own.
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -102,7 +107,11 @@ impl TokenSink for Counting {
     }
 
     fn finish(&mut self, engine: FinishReason) -> SinkEnd {
-        self.inner.finish(engine)
+        let mut end = self.inner.finish(engine);
+        // r4: this sink reports no count of its own - `None` is the IR-12
+        // signal for the backend to keep the loop's own count.
+        end.completion_tokens = None;
+        end
     }
 }
 
@@ -296,4 +305,86 @@ async fn max_new_zero_with_a_full_context_generates_nothing() {
         "the sink's word on an empty reply with the engine's Length: length until a stop says else (S1741)"
     );
     assert_eq!(ended.stop_sequence, None, "no stop string ended it");
+}
+
+/// The engine's whole script: the text's byte ids plus the dialect's end
+/// token `MockEngine::from_scripts` appends to every script
+/// (`src/mock.rs` 132-141; `basalt @ 0db0a4faa, serve/engine/mock.py`
+/// 64-82 replays it).
+fn pushed_tokens(tok: flowtilla_models::byte_tok::ByteTokenizer, text: &str) -> u32 {
+    u32::try_from(ids(tok, text).len()).expect("the script tokenizes") + 1
+}
+
+/// r4: the raw reply's `Done` reports the raw sink's own n: the end token
+/// breaks BEFORE `n += 1` (`basalt @ 0db0a4faa, serve/service.py`
+/// S2494-2497), so the count is the script's tokens minus one - through the
+/// production `shaper_sinks` factory, so the count comes from the real
+/// raw sink path (`src/shaping/sink/raw.rs`, S2494-2498).
+#[tokio::test]
+async fn a_raw_reply_does_not_count_the_end_token() {
+    let tok = leaked_tok();
+    let b = super::backend_for("hello", MockOptions::default());
+    let mut req = base_req();
+    req.reasoning.raw = true;
+    let mut stream = tokio::time::timeout(T, b.generate(lease(0), req))
+        .await
+        .expect("generate returns at once")
+        .expect("the mock takes the raw request");
+    let ended = read_end(&mut stream).await;
+    let pushed = pushed_tokens(tok, "hello");
+    assert_eq!(
+        ended.usage.completion_tokens,
+        pushed - 1,
+        "{pushed} tokens were pushed but the end token breaks before `n += 1` (S2494-2497): {:?}",
+        ended.usage
+    );
+    assert_eq!(ended.finish, FinishReason::Stop, "the end token ends the raw reply");
+}
+
+/// r4: the same script as a chat reply counts the end token - S1980's
+/// `n += 1` sits BEFORE the stop-id test and the plain stop keeps it
+/// (S2002, `basalt @ 0db0a4faa, serve/service.py` 1980-2002): the pin.
+#[tokio::test]
+async fn a_chat_reply_counts_the_end_token() {
+    let tok = leaked_tok();
+    let b = super::backend_for("hello", MockOptions::default());
+    let mut stream = tokio::time::timeout(T, b.generate(lease(0), base_req()))
+        .await
+        .expect("generate returns at once")
+        .expect("the mock takes the chat request");
+    let ended = read_end(&mut stream).await;
+    let pushed = pushed_tokens(tok, "hello");
+    assert_eq!(
+        ended.usage.completion_tokens, pushed,
+        "the chat loop counts the end token before its break and keeps it (S1980/S2002): {:?}",
+        ended.usage
+    );
+}
+
+/// r4: a sink that reports no count (`completion_tokens: None`, what
+/// `Counting` now reports) keeps the loop's own count - here the whole raw
+/// script, the end token included: the loop consumed what the sink's own n
+/// would have been one less of.
+#[tokio::test]
+async fn a_sink_without_a_count_keeps_the_loops_count() {
+    let tok = leaked_tok();
+    let (b, pushes) = counting_backend("hello", MockOptions::default(), usize::MAX);
+    let mut req = base_req();
+    req.reasoning.raw = true;
+    let mut stream = tokio::time::timeout(T, b.generate(lease(0), req))
+        .await
+        .expect("generate returns at once")
+        .expect("the mock takes the raw request");
+    let ended = read_end(&mut stream).await;
+    let total = pushed_tokens(tok, "hello");
+    assert_eq!(
+        ended.usage.completion_tokens, total,
+        "the None count falls back to the loop's own, end token included: {:?} vs {total}",
+        ended.usage
+    );
+    assert_eq!(
+        ended.usage.completion_tokens,
+        pushes.seen(),
+        "the loop consumed exactly what it pushed"
+    );
 }

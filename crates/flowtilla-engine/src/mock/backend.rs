@@ -317,12 +317,21 @@ impl Backend for MockBackend {
             // IR-2 / IR-1 as the session fills them (session_run_steps.rs
             // 284-291): the sink's reasoning count and stop string. Every
             // Usage field named (no ..Default on a production literal).
-            let usage = Usage {
+            let mut usage = Usage {
                 prompt_tokens: facts.prompt_len,
                 completion_tokens: tokens,
                 cached_tokens: 0,
                 reasoning_tokens: end.reasoning_tokens,
             };
+            // IR-12 as the session fills it (session_run_steps.rs 295-301):
+            // the sink's own n stands when the sink counts - the raw loop's
+            // end token breaks BEFORE `n += 1`
+            // (`basalt @ 0db0a4faa, serve/service.py` S2494-2497), the chat
+            // loop's counts it (S1980/S2002) - and the loop's own count
+            // stands when it does not.
+            if let Some(n) = end.completion_tokens {
+                usage.completion_tokens = n;
+            }
             producer.done_stopped(end.finish, usage, Timings::default(), end.stop_sequence);
             // The engine has released the request, whatever ended it.
             producer.end();
