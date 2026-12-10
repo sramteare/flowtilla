@@ -220,6 +220,7 @@ async fn collect(stream: &mut GenStream) -> Reply {
                 finish_reason,
                 usage,
                 timings,
+                ..
             }) => {
                 return Reply {
                     text,

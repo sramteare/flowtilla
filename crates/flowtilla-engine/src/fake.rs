@@ -902,6 +902,8 @@ impl Backend for FakeBackend {
                         prompt_tokens: 0,
                         completion_tokens: sent_tokens,
                         cached_tokens: 0,
+                        // IR-2: no thinking here - the fake's reply is one block.
+                        reasoning_tokens: 0,
                     },
                     Timings::default(),
                 );

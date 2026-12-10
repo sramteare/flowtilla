@@ -51,6 +51,7 @@ async fn drain(stream: &mut GenStream) -> (Vec<String>, DoneFigures) {
                 finish_reason,
                 usage,
                 timings,
+                ..
             } => {
                 done = Some(DoneFigures {
                     finish_reason,

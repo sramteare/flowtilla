@@ -396,6 +396,9 @@ pub fn chat_request(
         grammar,
         session,
         reasoning,
+        // IR-9: `serve/api/openai.py` 106 passes `stream_tools=bool(req.get("stream"))` -
+        // the same `stream` read the handler's `truthy` (serve/handler.py 1053, 1061) is.
+        stream_tools: truthy(fields.get("stream").unwrap_or(&Value::Null)),
     })
 }
 
@@ -488,6 +491,9 @@ pub fn completions_request(
             thinking: false,
             ..ReasoningSpec::default()
         },
+        // IR-9: `run_raw` has no tool parser (serve/service.py 2387-2639): the
+        // flag decides nothing on this path, and the S1719 default stands.
+        stream_tools: true,
     })
 }
 
@@ -2512,5 +2518,43 @@ mod tests {
             reasoning_spec(json!({"reasoning_effort": false}), &ChatDefaults::default()).thinking,
             "a false reasoning_effort falls through to the absent reasoning.effort"
         );
+    }
+
+    #[test]
+    fn a_chat_request_streams_tools_only_when_streamed() {
+        // IR-9: basalt @ 0db0a4faa, serve/api/openai.py 106 passes
+        // `stream_tools=bool(req.get("stream"))` - the mapper's `stream` read
+        // (`truthy`, the same the handler's 1053/1061 stream read uses).
+        let streams_tools = |body: Value| match chat_request(&obj(body), None, &ChatDefaults::default(), false) {
+            Ok(request) => request.stream_tools,
+            Err(message) => panic!("the body must translate, refused with: {message}"),
+        };
+        let messages = json!({"messages": [{"role": "user", "content": "hi"}], "max_tokens": 8});
+        let mut streamed = messages.clone();
+        streamed["stream"] = json!(true);
+        assert!(
+            streams_tools(streamed),
+            "a streamed chat streams its tools (openai.py 106)"
+        );
+        assert!(
+            !streams_tools(messages.clone()),
+            "an absent stream is falsy: bool(None) is False"
+        );
+        let mut unstreamed = messages;
+        unstreamed["stream"] = json!(false);
+        assert!(!streams_tools(unstreamed), "stream false is falsy");
+    }
+
+    #[test]
+    fn a_completion_keeps_stream_tools_on() {
+        // IR-9: `run_raw` has no tool parser at all (serve/service.py 2387-2639),
+        // so the completions mapper pins `stream_tools: true` whatever the
+        // body's stream flag says.
+        let fields = obj(json!({"prompt": "hi", "max_tokens": 8, "stream": false}));
+        let got = match completions_request(&fields, None, &ChatDefaults::default(), false) {
+            Ok(request) => request.stream_tools,
+            Err(message) => panic!("the body must translate, refused with: {message}"),
+        };
+        assert!(got, "a completion keeps stream_tools on (no tool parser reads it)");
     }
 }

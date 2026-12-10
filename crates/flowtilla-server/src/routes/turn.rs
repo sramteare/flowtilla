@@ -1067,6 +1067,7 @@ async fn read_answer(writer: &mut dyn AnswerWriter, events: &mut Events<'_>) -> 
                 finish_reason,
                 usage,
                 timings,
+                ..
             }) => {
                 return Read::Done(End {
                     finish_reason,
@@ -1349,6 +1350,7 @@ async fn pump(writer: &mut dyn AnswerWriter, events: &mut Events<'_>, frames: &F
                 finish_reason,
                 usage,
                 timings,
+                ..
             }) => {
                 write_every(
                     frames,

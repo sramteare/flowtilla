@@ -69,14 +69,18 @@ impl<T: ShapeTok + 'static> RawSink<T> {
 
     /// The held tail released at the end when it was not a stop (S2630-2632:
     /// the stop-id end leaves `hit` None, so its held tail comes out too; the
-    /// detokenizer's tail is never flushed), and whether a stop - a hit or a
-    /// stop id - ended the reply with "stop" (S2495/S2518/S2636).
-    pub(crate) fn finish(mut self) -> (String, bool) {
-        let hit = self.stops.as_ref().is_some_and(|s| s.hit().is_some());
+    /// detokenizer's tail is never flushed), whether a stop - a hit or a
+    /// stop id - ended the reply with "stop" (S2495/S2518/S2636), and the stop
+    /// STRING that hit (IR-1): Python sets `done["stop_sequence"]` only when
+    /// `stops.hit is not None` (`serve/service.py` 2635-2636), so a stop-id
+    /// end reports none.
+    pub(crate) fn finish(mut self) -> (String, bool, Option<String>) {
+        let stop_sequence = self.stops.as_ref().and_then(|s| s.hit()).map(str::to_owned);
+        let hit = stop_sequence.is_some();
         let tail = match self.stops.as_mut() {
             Some(stops) if !hit => stops.flush(),
             _ => String::new(),
         };
-        (tail, hit || self.stop_id_hit)
+        (tail, hit || self.stop_id_hit, stop_sequence)
     }
 }

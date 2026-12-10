@@ -239,6 +239,7 @@ fn run(case: &Value) -> (Vec<(String, String)>, String) {
                 prompt_tokens: count(&usage["prompt_tokens"], "usage prompt"),
                 completion_tokens: count(&usage["completion_tokens"], "usage completion"),
                 cached_tokens: count(&usage["cached_tokens"], "usage cached"),
+                ..Usage::default()
             },
             count(&case["reasoning_tokens"], "`reasoning_tokens`"),
             case["completed_at"].as_u64().expect("`completed_at`"),

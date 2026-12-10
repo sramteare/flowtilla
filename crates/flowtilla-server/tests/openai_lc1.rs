@@ -67,6 +67,7 @@ const DEFAULT_SCRIPT: Script = Script {
         prompt_tokens: 246,
         completion_tokens: 56,
         cached_tokens: 0,
+        reasoning_tokens: 0,
     },
     finish: FinishReason::Stop,
 };
