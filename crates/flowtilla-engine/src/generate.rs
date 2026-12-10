@@ -852,10 +852,33 @@ pub enum Stopped {
 ///
 /// Every send is a `try_send`: the engine side never awaits a per-request
 /// channel (`docs/design.md` §3.2).
+///
+/// One writer: a `Producer` is `Send` (it moves into the task that writes the
+/// request) but not `Sync`, so a `&Producer` never reaches two threads and its
+/// once-guards (`counted`, the terminal) are check-then-act safe. Never wrap
+/// it in Arc to share it.
+///
+/// A `Producer` is `Send`: it moves into the task that writes the request.
+///
+/// ```
+/// fn send<T: Send>() {}
+/// send::<flowtilla_engine::generate::Producer>();
+/// ```
+///
+/// A `Producer` is not `Sync`: a `&Producer` never reaches two threads.
+///
+/// ```compile_fail
+/// fn sync<T: Sync>() {}
+/// sync::<flowtilla_engine::generate::Producer>();
+/// ```
 #[derive(Debug)]
 pub struct Producer {
     tx: mpsc::Sender<GenEvent>,
     state: Arc<GenState>,
+    /// IR-11b: `Cell<()>` is `Send` but `!Sync`, so this marker keeps the
+    /// `Send` it needs (it moves into the writing task) while making the
+    /// struct `!Sync`: its once-guards are single-writer by type.
+    _one_writer: std::marker::PhantomData<std::cell::Cell<()>>,
 }
 
 impl Producer {
@@ -993,7 +1016,11 @@ pub fn channel() -> (GenStream, Producer) {
             state: Arc::clone(&state),
             terminal_delivered: false,
         },
-        Producer { tx, state },
+        Producer {
+            tx,
+            state,
+            _one_writer: std::marker::PhantomData,
+        },
     )
 }
 
