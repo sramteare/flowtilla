@@ -75,7 +75,9 @@ def reader():
         lines.put(l)
     lines.put(None)
 threading.Thread(target=reader, daemon=True).start()
-print("INFO engine=0.0.1" + (" text_prompt=1" if fit >= 2 else "") + (f" batch_slots={fit}" if fit >= 2 else "") +
+# Flowtilla test extension (LE1b r1c3): an explicit --fit also publishes ONE slot (a batched
+# engine with a single slot, which the default fit >= 2 gate hides); without --fit unchanged.
+print("INFO engine=0.0.1" + (" text_prompt=1" if fit >= 2 else "") + (f" batch_slots={fit}" if fit >= 2 or ("--fit" in args and fit >= 1) else "") +
       (" slot_cache=1" if "--slotcache" in args else "") + (" slot0_solo=1" if s0 else "") +
       (" solo_any_slot=1" if s0 and "--soloany" in args else "") + (" continuous=1" if "--continuous" in args else ""), flush=True)
 print(f"READY {ready} stop", flush=True)
