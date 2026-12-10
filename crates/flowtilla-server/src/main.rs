@@ -1009,15 +1009,17 @@ fn basalt_backend(
     // 3. The launch options. `grammar`, `more_samplers` and `gbnf_grammar`
     // are the server's switches off the merged words (`server.py:457`,
     // `:463`, `:469-471`; Python: `a.grammar` is on by default
-    // (`GRAMMAR_DEFAULT`, `serve/config.py:33`, the merged words carry
-    // `--grammar`/`--no-grammar`), `a.more_samplers == "on"` and
-    // `a.gbnf_grammar == "on"` are off unless said so). `debug` is the
-    // server's `--debug` switch (`server.py:403`, `:411`), which the merged
-    // words carry as the one word. `vision` is the model's `--vision` mode
-    // (`build_model` 444-449). `known` stays `None` until the `--list-flags`
-    // probe lands (a later step; `serve/config.py:36-46` `engine_flags_of`).
+    // (`GRAMMAR_DEFAULT`, `serve/config.py:33`), and the merged words carry
+    // `--grammar`/`--no-grammar` as one `BooleanOptionalAction` pair whose
+    // last word wins - [`grammar_on`] reads that pair), `a.more_samplers ==
+    // "on"` and `a.gbnf_grammar == "on"` are off unless said so). `debug` is
+    // the server's `--debug` switch (`server.py:403`, `:411`), which the
+    // merged words carry as the one word. `vision` is the model's `--vision`
+    // mode (`build_model` 444-449). `known` stays `None` until the
+    // `--list-flags` probe lands (a later step; `serve/config.py:36-46`
+    // `engine_flags_of`).
     let opts = BasaltOptions {
-        grammar: !model.is_some_and(|m| m.has("--no-grammar")),
+        grammar: grammar_on(model),
         more_samplers: model.is_some_and(|m| m.get("--more-samplers") == Some("on")),
         gbnf_grammar: model.is_some_and(|m| m.get("--gbnf-grammar") == Some("on")),
         debug: model.is_some_and(|m| m.has("--debug")),
@@ -1031,6 +1033,27 @@ fn basalt_backend(
     let (backend, inbox) = BasaltBackend::new(engine_bin, log_dir.to_path_buf(), spec.name.clone(), None, opts);
     let served = ServedBasalt::new(backend, inbox, replica, shaper_sinks(Arc::new(kit)));
     Ok(Arc::new(served) as Arc<dyn ReplicaBackend>)
+}
+
+/// Whether the server's grammar switch is on for a model's merged words: the
+/// last `--grammar` against the last `--no-grammar`, whichever stands later
+/// winning, and on when neither word is there. `argparse`'s
+/// `BooleanOptionalAction` keeps the last of the pair (`basalt @ 0db0a4faa,
+/// serve/config.py:33` `GRAMMAR_DEFAULT`: grammar on by default), and the
+/// merged words are the config file's first and the command line's last
+/// (`flowtilla_config::cli::ModelSettings::argv`), so a config `"grammar":
+/// false` with `--grammar` on the command line ends with grammar ON.
+fn grammar_on(model: Option<&ModelSettings>) -> bool {
+    let Some(model) = model else {
+        return true;
+    };
+    let yes = model.argv.iter().rposition(|w| w == "--grammar");
+    let no = model.argv.iter().rposition(|w| w == "--no-grammar");
+    match (yes, no) {
+        (Some(yes), Some(no)) => yes > no,
+        (Some(_) | None, None) => true,
+        (None, Some(_)) => false,
+    }
 }
 
 /// The service settings the kit copies into every request's shaping
@@ -1295,7 +1318,7 @@ fn first_snapshot(reader: &Arc<dyn Hardware>, now: Instant) -> Snapshot {
 #[cfg(test)]
 mod tests {
     use super::{
-        basalt_cache_dir, book_models, drain_deadline, eager_outcome, first_card, first_event, first_of,
+        basalt_cache_dir, book_models, drain_deadline, eager_outcome, first_card, first_event, first_of, grammar_on,
         kill_engine_children, stop_after_first, stop_step, Act, Duration, EagerRow, First, Future, Phase, StopEvent,
         StopState, BOOT_ERROR_RC, BOOT_ERROR_WAIT, DRAIN_GRACE,
     };
@@ -1325,6 +1348,43 @@ mod tests {
 
     fn card(words: &[&str]) -> Result<u32, String> {
         Ok(first_card(Some(&settings(words)?)))
+    }
+
+    /// The grammar switch step 3 of `basalt_backend` reads off a model's
+    /// merged words, the words built the way [`settings`] builds them.
+    fn grammar_of(words: &[&str]) -> Result<bool, String> {
+        Ok(grammar_on(Some(&settings(words)?)))
+    }
+
+    /// `argparse`'s `BooleanOptionalAction` keeps the last of the pair
+    /// (`basalt @ 0db0a4faa, serve/config.py:33`), and the merged words are
+    /// the file's first and the command line's last: a config `"grammar":
+    /// false` with `--grammar` on the command line ends with grammar on.
+    #[test]
+    fn a_no_grammar_then_a_grammar_is_on() -> Result<(), String> {
+        assert!(grammar_of(&["--no-grammar", "--grammar"])?, "the later --grammar wins");
+        Ok(())
+    }
+
+    #[test]
+    fn a_grammar_then_a_no_grammar_is_off() -> Result<(), String> {
+        assert!(
+            !grammar_of(&["--grammar", "--no-grammar"])?,
+            "the later --no-grammar wins"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn no_grammar_word_is_on() -> Result<(), String> {
+        assert!(grammar_of(&[])?, "GRAMMAR_DEFAULT is on");
+        Ok(())
+    }
+
+    #[test]
+    fn a_no_grammar_word_is_off() -> Result<(), String> {
+        assert!(!grammar_of(&["--no-grammar"])?, "--no-grammar turns it off");
+        Ok(())
     }
 
     #[test]
