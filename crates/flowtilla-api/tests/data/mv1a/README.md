@@ -16,8 +16,11 @@ corpus line by hand fixes nothing. Regenerate instead.
   (`serve/api/responses.py` 253-274) pop every `_call_id` before the translation
   returns, so the returned tool turn carries no call id, none is recorded, and
   none is compared - LD1 and LD3 pin the call ids.
-- `images_corpus.jsonl` — one case per line. Video parts are out of scope (they
-  wait for IR-13): the grid sends none.
+- `images_corpus.jsonl` — one case per line. Image parts and, since MV1a's video
+  step (IR-13 landed), video parts: the grid sends both. A video part becomes a
+  `{"type": "video", "source": ..., "fps"?, "max_frames"?}` item (`_video_item`,
+  basalt @ 0db0a4faa `serve/frontend.py` 216-241): its source (`_video_source`,
+  182-215) and the sampling the part asks for, copied raw, a JSON `null` absent.
 
 ## Reading a case
 
@@ -31,7 +34,11 @@ list of items, 217-241) - nothing filtered, rewritten or renamed. A `{"type":
 "image", "source": ...}` item carries the url `_image_source` (169-179) produced,
 recorded exactly as produced, a non-string value included, so the corpus shows
 where the Python writes something the frozen `ContentPart::Image` url cannot
-carry.
+carry. A `{"type": "video", ...}` item carries the answer `_video_item` (216-241)
+built: its source from `_video_source` (182-215) and `fps`/`max_frames` copied raw
+from the first holder (the part, then `video_url`, then `input_video`) that has the
+key with a non-null value - so a key the record omits is a value the part left
+`null` or absent, exactly as the engine's `ContentPart::Video` leaves it.
 
 `out.refuse` is the refusal as the exception Python itself raised carried it: a
 `ResponsesError` with its own status, kind, param and code (basalt @ 0db0a4faa

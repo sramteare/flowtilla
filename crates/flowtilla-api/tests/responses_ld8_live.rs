@@ -673,15 +673,14 @@ fn check_grammar(name: &str, case: &Value, ask: &ResponsesAsk, out: &mut Vec<Dif
 /// "thinking off" mark is gone: LD-IR6 records `thinking` and the translation sets
 /// `ReasoningSpec.thinking` from it, so an effort that means off compares normally.)
 const DIFFERS_IR3: &str = "IR-3 reasoning_content not carried";
-const DIFFERS_PART: &str = "deliberate refusal: the engine has no file or video part";
+const DIFFERS_PART: &str = "deliberate refusal: the engine has no file part";
 const DIFFERS_SAMPLERS: &str = "more-samplers gate (known gap, LC5 config)";
 
-/// The two refusals a [`DIFFERS_PART`] case must answer with: the mark says the
-/// Rust refuses on purpose, so it must refuse with the refusal it designed - and
+/// The refusal a [`DIFFERS_PART`] case must answer with: the mark says the Rust
+/// refuses on purpose, so it must refuse with the refusal it designed - and
 /// with the one for the part its request leads with, which
 /// [`expected_part_refusal`] names.
 const REFUSAL_FILE: &str = "input_file content parts are not supported yet";
-const REFUSAL_VIDEO: &str = "video content parts are not supported yet";
 
 /// The comparisons a mark allows to differ, and nothing else: a difference
 /// outside them is a bug the mark must not hide.
@@ -692,8 +691,8 @@ fn covered(mark: &str, case: &Value, diff: &Diff) -> bool {
         DIFFERS_IR3 => diff.field == "messages.reasoning_content",
         // The Rust refuses a request the Python answers. The refusal stands in
         // for the first error only where the Python recorded none: `input_messages`
-        // accepts a well-formed video or file part (basalt @ 0db0a4faa
-        // `serve/api/responses.py` 98-103), so any first error it DID record is
+        // accepts a well-formed document part (basalt @ 0db0a4faa
+        // `serve/api/responses.py` 104-106), so any first error it DID record is
         // about something else - a tools list, another content part, an effort, a
         // stop string - and the Rust must give that too. A mark that stood in for
         // every first error would hide exactly that.
@@ -711,21 +710,16 @@ fn covered(mark: &str, case: &Value, diff: &Diff) -> bool {
 /// the refusal is the difference and there is nothing else to compare.
 ///
 /// An error the Python's `input_messages` DID raise is never one of these. That
-/// step ACCEPTS a well-formed video or file part - it keeps the part and the
+/// step ACCEPTS a well-formed document part - it keeps the part and the
 /// template renders it later (basalt @ 0db0a4faa `serve/api/responses.py`
-/// 98-103), and the part is refused only by the engine call - so a first error
+/// 104-106), and the part is refused only by the engine call - so a first error
 /// from it is an error about something ELSE in the content, which the Rust must
 /// match exactly. Exempting those was the bug: it would let the Rust answer a
-/// video request with its own part refusal while the Python had refused a
+/// document request with its own part refusal while the Python had refused a
 /// different part of the very same request.
 fn first_error_is_the_part(case: &Value) -> bool {
     case["first_error"].is_null()
 }
-
-/// The part types that are videos, as the Python names them (basalt @ 0db0a4faa
-/// `serve/frontend.py` 106). An image is a part the frozen [`ContentPart`]
-/// carries, so only these and a document are the ones it cannot.
-const VIDEO_PART_KINDS: [&str; 3] = ["video_url", "input_video", "video"];
 
 /// The part types that are images, as the Python names them (basalt @ 0db0a4faa
 /// `serve/frontend.py` 105). With `input_file` these are the only types a bare
@@ -749,14 +743,11 @@ fn carries(value: Option<&Value>) -> bool {
     true
 }
 
-/// The refusal for one content part the engine cannot carry: the video one for a
-/// video, the file one for a document carrying its bytes or a URL, and None for
-/// a part the frozen [`ContentPart`] can hold.
+/// The refusal for one content part the engine cannot carry: the file one for a
+/// document carrying its bytes or a URL, and None for a part the frozen
+/// [`ContentPart`] can hold - an image and, since IR-13, a video are ones it holds.
 fn refusal_of(part: &Map<String, Value>) -> Option<&'static str> {
     let kind = part.get("type").and_then(Value::as_str)?;
-    if VIDEO_PART_KINDS.contains(&kind) {
-        return Some(REFUSAL_VIDEO);
-    }
     if kind == "input_file" && (carries(part.get("file_data")) || carries(part.get("file_url"))) {
         return Some(REFUSAL_FILE);
     }

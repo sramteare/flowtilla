@@ -717,15 +717,15 @@ fn check_request_refuses_what_a_stateless_server_cannot_do() {
 const PNG_DATA: &str = "data:image/png;base64,AAAA";
 const MP4_DATA: &str = "data:video/mp4;base64,AAAA";
 
-// A document and a video part are refused here, where the Python carries them:
-// `expand_documents` (basalt @ 0db0a4faa `serve/api/documents.py` 52-70, called
-// from `serve/frontend.py` 224-225) turns an `input_file` into its document text
-// and page images, and `_parts_of` keeps a video part as a video item
-// (`serve/frontend.py` 231-233). ContentPart carries text and images only and
-// this stateless translation reads no file, so both are refused instead of
-// dropped - a deliberate divergence, not a port: the Python either expands the
-// part or refuses it for a media type it does not read, and neither answer is
-// one this server can give.
+// A document part is refused here, where the Python expands it: `expand_documents`
+// (basalt @ 0db0a4faa `serve/api/documents.py` 52-70, called from
+// `serve/frontend.py` 224-225) turns an `input_file` into its document text and
+// page images. ContentPart carries text, images and videos and this stateless
+// translation reads no file, so the document is refused instead of dropped - a
+// deliberate divergence, not a port: the Python expands a part this server
+// cannot. A video part is no longer refused: `_parts_of` keeps it as a video item
+// (`serve/frontend.py` 216-241) and IR-13's `ContentPart::Video` carries it, so a
+// video is compared, not refused.
 //
 // An `input_file` with neither `file_data` nor `file_url` is still the Python's
 // own refusal (`unsupported_items_are_named` above): that one is a port.
@@ -758,43 +758,55 @@ fn an_input_file_is_refused_in_a_function_call_output() {
     assert_eq!(error.code.as_deref(), Some("unsupported_parameter"));
 }
 
-/// A video part is refused in a message, naming the part.
+/// A video part is carried in a message as a `ContentPart::Video`: its source and,
+/// with none sent, no `fps`/`max_frames` (basalt @ 0db0a4faa
+/// `serve/api/responses.py` 98-103, `serve/frontend.py` 216-241; IR-13).
 #[test]
-fn a_video_part_is_refused_in_a_message() {
-    let error = refuses(json!({"input": [
+fn a_video_part_is_carried_in_a_message() {
+    let ask = translates(json!({"input": [
         {"role": "user", "content": [{"type": "input_video", "video_url": MP4_DATA}]},
     ]}));
-    assert_eq!(error.message, "video content parts are not supported yet");
-    assert_eq!(error.param.as_deref(), Some("input[0].content[0]"));
-    assert_eq!(error.code.as_deref(), Some("unsupported_parameter"));
-    assert_eq!(error.kind, "invalid_request_error");
-    assert_eq!(u64::from(error.status), 400);
+    assert_eq!(video_of(&messages(&ask)[0]), vec![(MP4_DATA.to_string(), None, None)]);
 }
 
-/// The same refusal for a video inside a tool result's content list.
+/// The same carrying for a video inside a tool result's content list.
 #[test]
-fn a_video_part_is_refused_in_a_tool_output_list() {
-    let error = refuses(json!({"input": [
+fn a_video_part_is_carried_in_a_tool_output_list() {
+    let ask = translates(json!({"input": [
         {"type": "function_call", "name": "f", "call_id": "c"},
         {"type": "function_call_output", "call_id": "c",
          "output": [{"type": "input_video", "video_url": MP4_DATA}]},
     ]}));
-    assert_eq!(error.message, "video content parts are not supported yet");
-    assert_eq!(error.param.as_deref(), Some("input[1].output[0]"));
+    assert_eq!(video_of(&messages(&ask)[1]), vec![(MP4_DATA.to_string(), None, None)]);
 }
 
-/// Refusing the video also removes the system-merge side effect: a developer
-/// message holding only a video used to translate to a system message with no
-/// text at all, once the dropped part emptied it. It is refused now, so no
-/// message is merged from it.
+/// A developer message holding only a video now carries it: the Python's
+/// `input_messages` accepts the video (basalt @ 0db0a4faa
+/// `serve/api/responses.py` 98-103) and `_parts_of` keeps a `developer` turn as a
+/// system turn whose content is the video item, not empty text, so no message is
+/// merged away from it.
 #[test]
-fn a_video_part_is_refused_in_a_developer_message() {
-    let error = refuses(json!({"input": [
+fn a_video_part_is_carried_in_a_developer_message() {
+    let ask = translates(json!({"input": [
         {"role": "developer", "content": [{"type": "input_video", "video_url": MP4_DATA}]},
         {"role": "user", "content": "u"},
     ]}));
-    assert_eq!(error.message, "video content parts are not supported yet");
-    assert_eq!(error.param.as_deref(), Some("input[0].content[0]"));
+    let conversation = messages(&ask);
+    assert_eq!(conversation.len(), 2);
+    assert_eq!(conversation[0].role, Role::System);
+    assert_eq!(video_of(&conversation[0]), vec![(MP4_DATA.to_string(), None, None)]);
+}
+
+/// A video's source with the raw `fps`/`max_frames` a message carries, in order.
+fn video_of(message: &ChatMessage) -> Vec<(String, Option<Value>, Option<Value>)> {
+    message
+        .content
+        .iter()
+        .filter_map(|part| match part {
+            ContentPart::Video { url, fps, max_frames } => Some((url.clone(), fps.clone(), max_frames.clone())),
+            ContentPart::Text(_) | ContentPart::Image { .. } => None,
+        })
+        .collect()
 }
 
 /// The wrap of `_tool_output` is the Python's own set - the image kinds and
@@ -1296,14 +1308,15 @@ fn check_text_format(name: &str, case: &Value, ask: &ResponsesAsk, out: &mut Vec
 /// "thinking off" mark is gone: LD-IR6 records `thinking` and the translation sets
 /// `ReasoningSpec.thinking` from it, so an effort that means off compares normally.)
 const DIFFERS_IR3: &str = "IR-3 reasoning_content not carried";
-const DIFFERS_PART: &str = "deliberate refusal: the engine has no file or video part";
+const DIFFERS_PART: &str = "deliberate refusal: the engine has no file part";
 const DIFFERS_SAMPLERS: &str = "more-samplers gate (known gap, LC5 config)";
 
-/// The two refusals a [`DIFFERS_PART`] case must answer with: the mark says the Rust
-/// refuses on purpose, so it must refuse with the refusal it designed - and with the
-/// one for the part its request leads with, which [`expected_part_refusal`] names.
+/// The refusal a [`DIFFERS_PART`] case must answer with: the mark says the Rust
+/// refuses on purpose, so it must refuse with the refusal it designed - and with
+/// the one for the part its request leads with, which [`expected_part_refusal`]
+/// names. A video part is no longer a part the engine cannot carry (IR-13), so
+/// only the document refusal remains here.
 const REFUSAL_FILE: &str = "input_file content parts are not supported yet";
-const REFUSAL_VIDEO: &str = "video content parts are not supported yet";
 
 /// The comparisons a mark allows to differ, and nothing else: a difference outside
 /// them is a bug the mark must not hide.
@@ -1314,8 +1327,8 @@ fn covered(mark: &str, case: &Value, diff: &Diff) -> bool {
         DIFFERS_IR3 => diff.field == "messages.reasoning_content",
         // The Rust refuses a request the Python answers. The refusal stands in for
         // the first error only where the Python recorded none: `input_messages`
-        // accepts a well-formed video or file part (basalt @ 0db0a4faa
-        // `serve/api/responses.py` 98-103), so any first error it DID record is
+        // accepts a well-formed document part (basalt @ 0db0a4faa
+        // `serve/api/responses.py` 96-97), so any first error it DID record is
         // about something else - a tools list, another content part, an effort, a
         // stop string - and the Rust must give that too. A mark that stood in for
         // every first error would hide exactly that.
@@ -1332,21 +1345,16 @@ fn covered(mark: &str, case: &Value, diff: &Diff) -> bool {
 /// the refusal is the difference and there is nothing else to compare.
 ///
 /// An error the Python's `input_messages` DID raise is never one of these. That
-/// step ACCEPTS a well-formed video or file part - it keeps the part and the
+/// step ACCEPTS a well-formed document part - it keeps the part and the
 /// template renders it later (basalt @ 0db0a4faa `serve/api/responses.py`
-/// 98-103), and the part is refused only by the engine call - so a first error
+/// 96-97), and the part is refused only by the engine call - so a first error
 /// from it is an error about something ELSE in the content, which the Rust must
 /// match exactly. Exempting those was the bug: it would let the Rust answer a
-/// video request with its own part refusal while the Python had refused a
+/// document request with its own part refusal while the Python had refused a
 /// different part of the very same request.
 fn first_error_is_the_part(case: &Value) -> bool {
     case["first_error"].is_null()
 }
-
-/// The part types that are videos, as the Python names them (basalt @ 0db0a4faa
-/// `serve/frontend.py` 106). An image is a part the frozen [`ContentPart`] carries,
-/// so only these and a document are the ones it cannot.
-const VIDEO_PART_KINDS: [&str; 3] = ["video_url", "input_video", "video"];
 
 /// The part types that are images, as the Python names them (basalt @ 0db0a4faa
 /// `serve/frontend.py` 105). With `input_file` these are the only types a bare
@@ -1369,14 +1377,11 @@ fn carries(value: Option<&Value>) -> bool {
     true
 }
 
-/// The refusal for one content part the engine cannot carry: the video one for a video,
-/// the file one for a document carrying its bytes or a URL, and None for a part the
-/// frozen [`ContentPart`] can hold.
+/// The refusal for one content part the engine cannot carry: the file one for a
+/// document carrying its bytes or a URL, and None for a part the frozen
+/// [`ContentPart`] can hold (a video is one it holds, since IR-13).
 fn refusal_of(part: &Map<String, Value>) -> Option<&'static str> {
     let kind = part.get("type").and_then(Value::as_str)?;
-    if VIDEO_PART_KINDS.contains(&kind) {
-        return Some(REFUSAL_VIDEO);
-    }
     if kind == "input_file" && (carries(part.get("file_data")) || carries(part.get("file_url"))) {
         return Some(REFUSAL_FILE);
     }
@@ -1901,13 +1906,8 @@ fn the_rust_differs_marks_are_pinned() {
         ("reasoning-encrypted-content-basalt-r1", DIFFERS_IR3),
         ("reasoning-starts-new-turn-after-content", DIFFERS_IR3),
         ("function-call-after-reasoning-new-turn", DIFFERS_IR3),
-        ("content-video-part", DIFFERS_PART),
-        ("content-video-url-spelling", DIFFERS_PART),
-        ("content-video-in-tool-output", DIFFERS_PART),
         ("content-input-file-with-data", DIFFERS_PART),
         ("content-input-file-with-data-in-tool-output", DIFFERS_PART),
-        ("video-part-with-bad-tools", DIFFERS_PART),
-        ("video-part-with-bad-content-part", DIFFERS_PART),
         ("more-samplers-xtc-probability", DIFFERS_SAMPLERS),
         ("more-samplers-tfs", DIFFERS_SAMPLERS),
         ("codex-shaped", DIFFERS_IR3),
