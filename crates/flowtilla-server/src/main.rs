@@ -930,6 +930,19 @@ fn book_models(
     log_dir: &Path,
 ) -> Result<(), String> {
     for (index, spec) in loaded.models.iter().enumerate() {
+        // An entry's "placements" are one argument set each (`ModelSettings::
+        // variants`); the Python books one Service per placement
+        // (`basalt @ 0db0a4faa, serve/server.py:765-776`). This build books ONE
+        // replica per model off the entry's own words, so a placement's
+        // cards, vision and words would be dropped without a word: refused
+        // until the placements row (PL1) books them.
+        if settings.get(index).is_some_and(|model| !model.placements.is_empty()) {
+            return Err(format!(
+                "--config: model {}: \"placements\" are not booked by this build yet (one replica per \
+                 placement is plan row PL1); give the entry its card with --gpu instead",
+                spec.name
+            ));
+        }
         let card = first_card(settings.get(index));
         let (model, replica) = setup.model(&spec.name, card, Vec::new());
         setup.launch_spec(model, LaunchSpec::from_model_spec(spec));
@@ -1138,7 +1151,12 @@ fn cache_root(var: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     {
         return Some(xdg);
     }
-    value("HOME").map(|home| PathBuf::from(home).join(".cache"))
+    // A relative HOME gives no usable root either: the cache dir would land
+    // under whatever the working directory happens to be.
+    value("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
+        .map(|home| home.join(".cache"))
 }
 
 /// The interim per-model cache dir (integrator decision 2026-12-10, interim
@@ -1155,7 +1173,9 @@ fn cache_root(var: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
 /// the path is the absolute one.
 fn basalt_cache_dir(var: &impl Fn(&str) -> Option<String>, model_path: &str) -> Result<PathBuf, String> {
     let root = cache_root(var).ok_or_else(|| {
-        "no cache home: set XDG_CACHE_HOME or HOME (the Basalt models keep their cache under it)".to_owned()
+        "no usable cache home: XDG_CACHE_HOME and HOME are unset, blank or relative \
+         (the Basalt models keep their cache under an absolute one)"
+            .to_owned()
     })?;
     let digest = Sha256::digest(model_path.as_bytes());
     // The first 16 hex of the digest, the way `flowtilla-router`'s
@@ -1457,6 +1477,28 @@ mod tests {
         assert_eq!(cache_root(&env), Some(std::path::PathBuf::from("/var/cache/x")));
     }
 
+    /// A relative `HOME`, with `XDG_CACHE_HOME` unset or relative, gives no
+    /// root: [`basalt_cache_dir`] refuses instead of creating a relative folder.
+    #[test]
+    fn a_relative_home_gives_no_cache_root() -> Result<(), String> {
+        let env = |key: &str| -> Option<String> {
+            match key {
+                "XDG_CACHE_HOME" => Some("rel/cache".to_owned()),
+                "HOME" => Some("rel/home".to_owned()),
+                _ => None,
+            }
+        };
+        assert_eq!(cache_root(&env), None);
+        let err = match basalt_cache_dir(&env, "/packs/x.basalt") {
+            Ok(dir) => return Err(format!("a relative HOME must give no cache dir, got {}", dir.display())),
+            Err(err) => err,
+        };
+        assert!(err.contains("no usable cache home"), "the refusal says why: {err}");
+        let env = |key: &str| -> Option<String> { (key == "HOME").then(|| "rel/home".to_owned()) };
+        assert_eq!(cache_root(&env), None, "XDG unset, HOME relative");
+        Ok(())
+    }
+
     #[test]
     fn a_plain_gpu_number_is_the_card() -> Result<(), String> {
         assert_eq!(card(&["--gpu", "0"])?, 0);
@@ -1529,6 +1571,58 @@ mod tests {
             "the refusal names the missing setting: {err}"
         );
         assert!(!err.contains("LA4"), "the refusal no longer names LA4: {err}");
+        Ok(())
+    }
+
+    fn placements_refusal(text: &str, file: &str, extra: &[&str]) -> Result<String, String> {
+        let (loaded, path) = write_config(text, file)?;
+        let mut words = vec!["--config".to_string(), path.display().to_string()];
+        words.extend(extra.iter().map(|word| (*word).to_string()));
+        let cli = parse_server_cli(&words)?;
+        let settings = model_settings(&loaded.file, &cli)?;
+        let mut setup = Setup::new(Config::default());
+        let mut cfg = ServerConfig::default();
+        let mut backends: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>> = BTreeMap::new();
+        let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/lc5b4_logs");
+        book_models(&mut setup, &mut cfg, &mut backends, &loaded, &settings, &log_dir)
+            .err()
+            .ok_or_else(|| "an entry with placements must refuse the start".to_string())
+    }
+
+    /// A Basalt entry with "placements" is refused at boot naming the model:
+    /// this build books one replica per model, so the placements' own cards
+    /// and vision would be dropped silently (plan row PL1 books them).
+    #[test]
+    fn a_basalt_entry_with_placements_is_refused() -> Result<(), String> {
+        let text = r#"{"server": {"co-resident": true},
+                       "models": [{"model": "packs/placed.basalt", "backend": "basalt",
+                       "placements": [{"gpu": 0, "vision": "1"}, {"gpu": 1}]}]}"#;
+        let err = placements_refusal(text, "lc5b4_placed_basalt.json", &["--engine-bin", "/nowhere/basalt"])?;
+        assert!(err.contains("placed"), "the refusal names the model: {err}");
+        assert!(
+            err.contains("\"placements\" are not booked"),
+            "the refusal says why: {err}"
+        );
+        Ok(())
+    }
+
+    /// The same refusal for an `openai_child` entry: the booking is the same
+    /// one-replica-per-model for both backends.
+    #[test]
+    fn an_openai_child_entry_with_placements_is_refused() -> Result<(), String> {
+        let text = r#"{"version": 2, "server": {"co-resident": true}, "engine": {},
+            "profiles": [{"name": "p", "argv": ["sh", "-c", "exit 0"], "env": [],
+                          "health": {"path": "/health", "loading_status": [503], "ready_status": 200},
+                          "stop": "signals",
+                          "caps": {"tools": false, "grammar": false, "logprobs": false, "vision": false,
+                                   "prompt_cache": false, "multi_card": "one"}}],
+            "models": [{"model": "m.gguf", "alias": "m", "backend": "openai_child", "profile": "p",
+                        "placements": [{"gpu": 0}, {"gpu": 1}]}]}"#;
+        let err = placements_refusal(text, "lc5b4_placed_child.json", &[])?;
+        assert!(
+            err.contains("\"placements\" are not booked"),
+            "the refusal says why: {err}"
+        );
         Ok(())
     }
 
