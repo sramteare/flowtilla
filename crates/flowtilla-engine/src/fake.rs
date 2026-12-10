@@ -29,8 +29,9 @@ use crate::backend::{
 };
 use crate::capabilities::Capabilities;
 use crate::fake_api::{FakeLog, FaultInjector, FaultOp, Gate, LogEvent, GATE_WAIT_S};
-use crate::generate::{channel, FinishReason, GenRequest, GenStream, Lease, Producer, Timings, Usage};
+use crate::generate::{channel, FinishReason, GenRequest, GenStream, Lease, Producer, Prompt, Timings, Usage};
 use crate::outcome::{EngineError, EngineResult, ShortCard};
+use crate::shaping::CTX_SLACK;
 
 /// The configured behaviours of one [`FakeBackend`].
 // The bools are the switches that select a Python fake engine (`up` flags of
@@ -76,8 +77,9 @@ pub enum FakeCount {
     Skip,
     /// Send `Counted { prompt_tokens }` before the first token.
     Sent(u32),
-    /// Refuse at the count: `Error(Failed { status: Some(400), kind: "invalid_request_error", .. })` with a
-    /// context-overflow message, no Counted, no token.
+    /// Refuse at the count: `Error(Failed { status: Some(400), kind: "invalid_request_error", .. })` with
+    /// Python's `overflow_error` message (`basalt @ 0db0a4faa, serve/prompt.py 22-29`) carrying the
+    /// request's own prompt length and cap, no Counted, no token.
     Refuse,
 }
 
@@ -851,7 +853,7 @@ impl Backend for FakeBackend {
                 // IR-11: the count comes before any token, as `primed` reads
                 // the engine's count before a stream's headers go out
                 // (`serve/prompt.py` 136-162).
-                if speak_of_the_count(&producer, &count, running_cfg.max_context) {
+                if speak_of_the_count(&producer, &count, &request, running_cfg.max_context) {
                     note_done(&running, &running_cfg, &running_log);
                     producer.end();
                     return;
@@ -936,7 +938,7 @@ impl Backend for FakeBackend {
 /// IR-11: what a generation says about the prompt count before its first
 /// token, per the [`FakeCount`] knob. `true` means the request ended at the
 /// count - a refusal - and no token follows.
-fn speak_of_the_count(producer: &Producer, count: &FakeCount, max_context: u32) -> bool {
+fn speak_of_the_count(producer: &Producer, count: &FakeCount, request: &GenRequest, max_context: u32) -> bool {
     match count {
         FakeCount::Skip => false,
         FakeCount::Sent(prompt_tokens) => {
@@ -944,16 +946,40 @@ fn speak_of_the_count(producer: &Producer, count: &FakeCount, max_context: u32) 
             false
         }
         FakeCount::Refuse => {
+            // F1: the words are Python's `overflow_error` (basalt @
+            // 0db0a4faa, serve/prompt.py 22-29) with the request's own prompt
+            // length and cap; `room` is Python's `ctx - CTX_SLACK - n` floored
+            // at 0 (`max(0, room)`, serve/prompt.py 23, 26).
+            let prompt_tokens = fake_prompt_len(&request.input);
+            let max_new = request.max_new;
+            let room = (i64::from(max_context) - CTX_SLACK - i64::from(prompt_tokens)).max(0);
             producer.error(EngineError::Failed {
                 status: Some(400),
                 kind: "invalid_request_error".to_string(),
                 message: format!(
-                    "request exceeds the context window: the prompt leaves no room to answer in the context \
-                     ({max_context}); requests are never truncated"
+                    "request exceeds the context window: prompt ({prompt_tokens} tokens) + max tokens \
+                     ({max_new}) exceeds the context ({max_context}); requests are never truncated. Send a \
+                     smaller max_tokens (at most {room} here), or start the server with --fit-max-tokens \
+                     (or set \"fit-max-tokens\": true in the \"engine\" section or a model entry of the \
+                     --config file) to shorten it to the room left"
                 ),
             });
             true
         }
+    }
+}
+
+/// The prompt's length in the tokens the fake counts: ids count themselves
+/// (Python settles on `len(ids)` for an ids prompt, `serve/prompt.py`
+/// 115-117), text counts one token per UTF-8 byte (the `ByteTokenizer`
+/// convention, "ids 0..=255 are single UTF-8 bytes",
+/// `flowtilla_models::byte_tok`), and messages the fake cannot render count
+/// as nothing - the same honesty as the `Done`'s `prompt_tokens: 0`.
+fn fake_prompt_len(input: &Prompt) -> u32 {
+    match input {
+        Prompt::Tokens(ids) => u32::try_from(ids.len()).unwrap_or(u32::MAX),
+        Prompt::Text(text) => u32::try_from(text.len()).unwrap_or(u32::MAX),
+        Prompt::Messages(_) => 0,
     }
 }
 

@@ -114,11 +114,15 @@ async fn skip_says_no_counted() {
 }
 
 /// `Refuse`: the only event is the 400 the count finds - no `Counted`, no
-/// `Delta`.
+/// `Delta` - and its message is Python's `overflow_error` wording with the
+/// request's own prompt length and `max_new`.
 #[tokio::test]
 async fn refuse_ends_the_request_at_the_count() {
     let be = up(FakeCount::Refuse, vec!["never".into()]).await;
-    let mut stream = tokio::time::timeout(WAIT, be.generate(lease(), request()))
+    // "abc" is 3 tokens to the fake (one token per UTF-8 byte) and the cap is
+    // 3; the builder's default context is 4096 (`FakeBackend::builder`).
+    let req = GenRequest::text("abc".into(), 3);
+    let mut stream = tokio::time::timeout(WAIT, be.generate(lease(), req))
         .await
         .expect("generate within the bound")
         .expect("the engine answers");
@@ -128,13 +132,18 @@ async fn refuse_ends_the_request_at_the_count() {
         GenEvent::Error(EngineError::Failed { status, kind, message }) => {
             assert_eq!(*status, Some(400));
             assert_eq!(kind, "invalid_request_error");
-            // The refusal's words are the context-overflow ones
-            // (`serve/prompt.py` 16-20: "request exceeds the context
-            // window: ... requests are never truncated").
-            assert!(
-                message.starts_with("request exceeds the context window: ")
-                    && message.contains("requests are never truncated"),
-                "the message is the context-overflow one: {message}"
+            // F1: the refusal's words are Python's `overflow_error`
+            // (`basalt @ 0db0a4faa, serve/prompt.py 22-29`), carrying the
+            // request's prompt length (3), its max_new (3), the context
+            // (4096) and the room Python computes:
+            // `ctx - CTX_SLACK - n` = 4096 - 8 - 3 = 4085.
+            assert_eq!(
+                message,
+                "request exceeds the context window: prompt (3 tokens) + max tokens (3) \
+                 exceeds the context (4096); requests are never truncated. Send a smaller \
+                 max_tokens (at most 4085 here), or start the server with --fit-max-tokens \
+                 (or set \"fit-max-tokens\": true in the \"engine\" section or a model entry \
+                 of the --config file) to shorten it to the room left"
             );
         }
         other @ (GenEvent::Delta(_) | GenEvent::Done { .. } | GenEvent::Error(_) | GenEvent::Counted { .. }) => {
