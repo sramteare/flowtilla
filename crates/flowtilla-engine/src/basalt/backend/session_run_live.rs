@@ -63,7 +63,12 @@ impl RequestSide {
     /// owed yet. `None` is today's end: the reply ends with the ONE `Done` of the tallied
     /// figures. An unbuildable next spec is the request's error, ending it as any other spec
     /// error does.
-    pub(super) fn pass_done(&mut self, last: &crate::basalt::wire::Last) {
+    /// The pass's `DONE`/`BDONE` figures join the tally and the sink decides the next pass.
+    /// `draining` says the END came while the core still drains (the release's "wait"): there
+    /// a cancelled reply ends as the cancelled one (`LE1b` r1c3, P1214-P1215/P1240), while the
+    /// end of a FINISHED core keeps the tallied figures whatever the producer's own flag says
+    /// (a dying engine's machinery cancels too - `la4_fb5`'s late `BDONE` past the EOF).
+    pub(super) fn pass_done(&mut self, last: &crate::basalt::wire::Last, draining: bool) {
         let (engine_finish, usage, timings) = cost_of(last);
         self.passes.note(&usage, &timings, last.reused, last.prompt_ms);
         // Neither branch calls `producer.end` here: `finish` ends the producer exactly when no
@@ -73,6 +78,12 @@ impl RequestSide {
                 Err(error) => self.producer.error(error),
                 Ok(spec) => self.next = Some(spec),
             }
+        } else if draining && (self.producer.cancelled() || self.producer.state().consumer_left()) {
+            // `LE1b` r1c3: the END of a request the client cancelled (or whose consumer left)
+            // while its release was still waiting for the slot's `BDONE` (P1214-P1215 cut the
+            // unbounded drain short to the "wait", P1240): the reply ends as the cancelled one,
+            // not with the tallied figures of a line the client stopped listening for.
+            self.finish_between_passes();
         } else {
             let end = self.sink.finish(engine_finish);
             // IR-2: the engine's DONE line has no reasoning count - the sink's

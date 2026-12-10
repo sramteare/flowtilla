@@ -111,10 +111,14 @@ impl Task {
             // is in. Otherwise the pass loop (`LE1b` r1b): the figures join the tally, then the
             // sink's `next_pass` decides - `Some` words go on to the next GEN at once (r1c F1),
             // `None` ends the reply with the ONE Done of the tallied figures.
-            End::Done { last } => match engine_end_error(&last) {
-                Some(engine_err) => req.producer.error(engine_err),
-                None => req.pass_done(&last),
-            },
+            End::Done { last } => {
+                if let Some(engine_err) = engine_end_error(&last) {
+                    req.producer.error(engine_err);
+                } else {
+                    let draining = !live.core.finished();
+                    req.pass_done(&last, draining);
+                }
+            }
             // An error ends the request whatever pass it is in.
             End::Error(session_error) => req.producer.error(engine_error(&session_error)),
         }
@@ -129,16 +133,20 @@ impl Task {
             }
             return;
         }
-        // The END came while the core still drains - today only the batch release's "wait"
-        // (r1c F1). The request does not wait: a cancelled or left one ends as the cancelled
-        // between-passes end, at once; one that wants its next pass MOVES to a new core (the old
-        // one keeps the slot's routing until its `BDONE` comes); with nothing waiting the reply
-        // is simply over. The detached core steps on to `finished()` and is dropped there.
+        // The END came while the core still drains - the batch release's "wait" (r1c F1),
+        // reached ONLY by a client cancel or leave: a SINK stop never sets the cancel flag, so
+        // its release waits for the slot's `BDONE` and ends finished (r1c3, P1253-P1257). The
+        // request does not wait: a cancelled or left one ends as the cancelled between-passes
+        // end, at once; one that wants its next pass MOVES to a new core (the old one keeps
+        // the slot's routing until its `BDONE` comes); with nothing waiting the reply is
+        // simply over. The detached core steps on to `finished()` and is dropped there.
         let over = {
             let Some(req) = live.req.as_mut() else {
                 return;
             };
             if req.next.is_none() {
+                // A cancelled reply's end already went in `pass_done` (r1c3); `end` on an
+                // already-ended producer is the standing no-op.
                 req.producer.end();
                 true
             } else if req.producer.cancelled() || req.producer.state().consumer_left() {

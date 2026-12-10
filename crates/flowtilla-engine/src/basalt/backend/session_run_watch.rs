@@ -48,23 +48,34 @@ impl Task {
             // The leaving subsumes the cancel: one `close()` after a cancel raises at the
             // current yield, and the core's `ConsumerLeft` arm is the stronger of the two -
             // a delivered leaving needs no `Input::Cancel` after it. A request that raised
-            // no stop at all is not looked at again. The sink's own stop (`sink_stop`) is
-            // handled as a cancel here, but it lives in the task, not in the `GenState`: the
-            // outside watch `undelivered` (session_run.rs) does not see it and needs no
-            // change - the run loop calls this delivery after the `act` that raised it.
+            // no stop at all is not looked at again. The sink's own stop (`sink_stop`) lives
+            // in the task, not in the `GenState`: the outside watch `undelivered`
+            // (session_run.rs) does not see it and needs no change - the run loop calls this
+            // delivery after the `act` that raised it.
             let inputs: Vec<(u8, Input)> = if req.producer.state().consumer_left() {
                 vec![(STOP_CANCEL | STOP_LEFT, Input::ConsumerLeft)]
             } else if req.producer.cancelled() {
-                vec![(STOP_CANCEL, Input::Cancel)]
+                // A client cancel that also found the sink's stop set closes the generator
+                // too - with the cancel FLAG set, which is exactly Python's `else` branch:
+                // the release takes the `now + wait_s` bound (P1253-P1257).
+                if req.sink_stop {
+                    vec![(STOP_CANCEL, Input::Cancel), (STOP_LEFT, Input::ConsumerLeft)]
+                } else {
+                    vec![(STOP_CANCEL, Input::Cancel)]
+                }
             } else if req.sink_stop {
-                // The sink's stop is Python's `gen.close()` landing on the stream's yield
-                // (`LE1b` r1c2, S2105-2112): the `finally` runs - so the cancel `BSTOP` goes
-                // first (P1765, what a stop the poll happens to read sends) and the close
-                // follows: the batch core releases its slot through the "wait" while the
-                // engine's `BDONE` is still pending, the solo core enters its drain. A `Cancel`
-                // alone would have the pass wait for the engine's own end and never reach the
-                // release.
-                vec![(STOP_CANCEL, Input::Cancel), (STOP_LEFT, Input::ConsumerLeft)]
+                // `LE1b` r1c3 (review H1): a stop string or an EndPass `break` is the
+                // generator's `close()` at the current yield - NEVER a cancel. The client's
+                // `cancel` flag stays down, so the batch release WAITS for the slot's `BDONE`
+                // unbounded and frees the slot on it (`_release_slot_when_done`'s drain of
+                // P1253-P1255, `if cancel is not None and not cancel.is_set():
+                // drain(float("inf"), stop_ev=cancel)` - only a client cancel arriving
+                // meanwhile cuts it short to the "wait"); the solo run gets the finally's ONE
+                // `STOP` (P1827-P1829), not a cancel-poll one on top; and the flag staying
+                // down keeps a later `cancel()` deliverable (`undelivered` checks the
+                // `STOP_CANCEL` bit). r1c2 delivered a `Cancel` first here - wrong on all
+                // three counts.
+                vec![(STOP_LEFT, Input::ConsumerLeft)]
             } else {
                 continue;
             };
