@@ -858,7 +858,7 @@ fn is_text_part(part: &Map<String, Value>) -> bool {
     }
 }
 
-/// An image part's source as a URL (`serve/frontend.py` 158-168
+/// An image part's source as a URL (`serve/frontend.py` 169-179
 /// `_image_source`): the Anthropic `image` part's `source` (a base64 source is
 /// a `data:` URL, else its `url` or `path`), or the `OpenAI` `image_url` (a
 /// string, or an object with a `url`).
@@ -867,8 +867,11 @@ fn image_source(part: &Map<String, Value>) -> String {
         let src = part.get("source").and_then(Value::as_object);
         if let Some(src) = src {
             if src.get("type").and_then(Value::as_str) == Some("base64") {
-                let media = src.get("media_type").and_then(Value::as_str).unwrap_or("image/png");
-                let data = src.get("data").and_then(Value::as_str).unwrap_or("");
+                // The f-string `f"data:{src.get('media_type', 'image/png')};base64,{src.get('data', '')}"`:
+                // only the missing key takes the default, a present one is
+                // formatted with Python's `str()`.
+                let media = src.get("media_type").map_or_else(|| "image/png".to_string(), py_str);
+                let data = src.get("data").map_or_else(String::new, py_str);
                 return format!("data:{media};base64,{data}");
             }
             let url = src.get("url").and_then(Value::as_str).unwrap_or("");
@@ -883,6 +886,18 @@ fn image_source(part: &Map<String, Value>) -> String {
         Some(Value::String(url)) => url.clone(),
         Some(Value::Object(url)) => url.get("url").and_then(Value::as_str).unwrap_or("").to_string(),
         _ => String::new(),
+    }
+}
+
+/// Python's `str()` of a JSON value, what the `_image_source` f-string formats a
+/// present `media_type` or `data` with: a string as it stands, everything else
+/// its `repr` - the spellings of [`py_repr`], with the container and float
+/// simplifications that function documents (`None`, `True`, `5`, `2.5` for a
+/// JSON `null`, `true`, `5`, `2.5`; the corpus holds these).
+fn py_str(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_) => py_repr(value),
     }
 }
 

@@ -21,7 +21,7 @@ nothing. Regenerate instead.
 ## Reading a case
 
     {"name": <str>, "api": "openai" | "anthropic" | "responses", "req": {...},
-     "out": {"messages": [...]} | {"refuse": {...}}, "rust_differs": <str>?}
+     "out": {"messages": [...]} | {"refuse": {...}}, "declared_equivalence": <str>?}
 
 `out.messages` is what the Python's translator answered: each template message as
 `{"role", "content", "tool_call_id"}`. A content string becomes one
@@ -33,19 +33,19 @@ writes something the frozen `ContentPart::Image` url cannot carry. `reasoning_co
 and `tool_calls` are LD1's and LD3's comparisons, not this one's.
 
 `out.refuse` is the refusal: a chat or messages `ValueError` as the route wraps
-it (basalt @ 0db0a4faa `serve/handler.py` 845-848 — status 400, kind
+it (basalt @ 0db0a4faa `serve/handler.py` 863-867 — status 400, kind
 `invalid_request_error`, the message alone, no param, no code) or a
 `ResponsesError`'s own status, kind, param and code
 (basalt @ 0db0a4faa `serve/api/responses.py` 36-49).
 
-`rust_differs` marks a case whose difference sits in `openai/request.rs`, the
-file this lane does not own: `_image_source`'s `url or ""` keeps a number or a
-bool and its f-string renders a `None` or a number as `str()`
-(basalt @ 0db0a4faa `serve/frontend.py` 169-186), while `image_source` reads
-every field `and_then(Value::as_str)`, so the value becomes `""` or the
-`image/png` default. `crates/flowtilla-api/tests/mv1a_images.rs` skips the
-marked cases, pins the marked list, and names them for the `openai/request.rs`
-lane. A mark may only come from `gen_mv1a_corpus.py`.
+`declared_equivalence` marks a case whose Python output a `ContentPart::Image` url cannot
+carry: `_image_source`'s `url or ""` keeps a number or a bool as the item's source
+(basalt @ 0db0a4faa `serve/frontend.py` 169-186), and Python's `load_image` later refuses it
+with its USAGE text (`serve/engine/image_source.py` 34, 577). Rust answers `""` there, which the
+pre-dispatch image check refuses with the same USAGE (MV1a step 3). The test checks that Rust
+answers exactly `""` for every such case. The base64 cases are no longer marked: `image_source`
+formats a present `media_type` or `data` with Python's `str()`, as the f-string does. A mark may
+only come from `gen_mv1a_corpus.py`.
 
 The comparison in the Rust test merges consecutive text parts and drops empty
 ones on both sides (the normalization `responses_ld3_request.rs` uses): `_parts_of`

@@ -28,14 +28,28 @@ const CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/mv1a/image
 
 // ---- the corpus records -----------------------------------------------------------------------------------------
 
-/// One corpus case: the api, the request, the Python's answer, and the marker a case whose
-/// difference sits in a file this lane does not own carries.
+/// One corpus case: the api, the request, the Python's answer, and the mark a skipped case carries:
+/// `declared_equivalence` for a non-string source whose two answers are equivalent at the engine,
+/// or `rust_differs` (the older, fixable kind), which no case carries anymore.
 struct Case {
     name: String,
     api: String,
     req: Map<String, Value>,
     out: Value,
+    declared_equivalence: Option<String>,
     rust_differs: Option<String>,
+}
+
+impl Case {
+    /// Whether the corpus marks the case, so the comparison skips it.
+    fn marked(&self) -> bool {
+        self.declared_equivalence.is_some() || self.rust_differs.is_some()
+    }
+
+    /// The mark's text, whichever mark it is.
+    fn mark(&self) -> Option<&str> {
+        self.declared_equivalence.as_deref().or(self.rust_differs.as_deref())
+    }
 }
 
 /// The corpus's cases, in file order.
@@ -56,6 +70,10 @@ fn cases() -> Vec<Case> {
                     .cloned()
                     .expect("the request must be a JSON object"),
                 out: parsed["out"].clone(),
+                declared_equivalence: parsed
+                    .get("declared_equivalence")
+                    .and_then(Value::as_str)
+                    .map(String::from),
                 rust_differs: parsed.get("rust_differs").and_then(Value::as_str).map(String::from),
             }
         })
@@ -99,10 +117,11 @@ fn normalize(parts: Vec<Canon>) -> Vec<Canon> {
 
 /// The recorded content of a Python message (a string, or `_parts_of`' list) as canonical pieces.
 ///
-/// A part kind the corpus holds is a failure, not an empty list: the generator refuses to record
-/// one (its `norm_content` raises on a kind beyond text and image), so a corpus line carrying one
-/// here means it was edited by hand.
-fn canon_from_recorded(content: &Value) -> Vec<Canon> {
+/// A content that is neither, or a part kind the corpus holds, is a failure naming the case, not an
+/// empty list: the generator's `norm_content` records a list in every case (a string becomes one
+/// text part, nothing becomes no parts) and raises on a kind beyond text and image, so a corpus line
+/// carrying either here means it was edited by hand.
+fn canon_from_recorded(name: &str, content: &Value) -> Vec<Canon> {
     match content {
         Value::String(text) => vec![Canon::Text(text.clone())],
         Value::Array(items) => items
@@ -110,10 +129,12 @@ fn canon_from_recorded(content: &Value) -> Vec<Canon> {
             .map(|item| match item.get("type").and_then(Value::as_str) {
                 Some("text") => Canon::Text(item.get("text").and_then(Value::as_str).unwrap_or("").to_string()),
                 Some("image") => Canon::Image(item.get("source").cloned().unwrap_or(Value::Null)),
-                other => panic!("the corpus holds a part kind nothing compares: {other:?}"),
+                other => panic!("{name}: the corpus holds a part kind nothing compares: {other:?}"),
             })
             .collect(),
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_) => Vec::new(),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_) => {
+            panic!("{name}: the corpus records a content that is neither a string nor a list: {content}")
+        }
     }
 }
 
@@ -246,7 +267,7 @@ fn check_messages(name: &str, expected: &[Value], got: &[ChatMessage], out: &mut
             out,
             &format!("{at}: the content parts"),
             &normalize(canon_from_parts(&got.content)),
-            &normalize(canon_from_recorded(&expected["content"])),
+            &normalize(canon_from_recorded(&at, &expected["content"])),
         );
         differs(
             out,
@@ -331,24 +352,16 @@ fn check_case(case: &Case) -> Vec<Diff> {
     out
 }
 
-/// The cases the corpus marks: the difference sits in a file this lane does not own.
-fn marked(cases: &[Case]) -> Vec<String> {
-    cases
-        .iter()
-        .filter(|case| case.rust_differs.is_some())
-        .map(|case| case.name.clone())
-        .collect()
-}
-
 // ---- the golden corpus -------------------------------------------------------------------------------------------
 
 /// Every case of the corpus: the api's translation against the Python's own translator, the
 /// content parts in order (text vs image, every url byte-equal) or the refusal's exact status,
 /// kind, message and - for the Responses - param and code.
 ///
-/// A case the corpus marks `rust_differs` is skipped and its name printed: its difference sits in
-/// `openai/request.rs`, a file MV1a does not own, and `the_corpus_marks_the_openai_differences`
-/// pins the marked list so one can never be added silently.
+/// A case the corpus marks is skipped and its name printed: its `declared_equivalence` sits in the
+/// frozen [`ContentPart::Image`], a difference no file can fix, and
+/// `the_corpus_marks_the_declared_equivalences` pins the marked list so one can never be added
+/// silently.
 #[test]
 fn the_corpus_translates_images_as_the_python_does() {
     let cases = cases();
@@ -359,12 +372,8 @@ fn the_corpus_translates_images_as_the_python_does() {
     let mut skipped = Vec::new();
     let mut failures: Vec<String> = Vec::new();
     for case in &cases {
-        if case.rust_differs.is_some() {
-            skipped.push(format!(
-                "{} ({})",
-                case.name,
-                case.rust_differs.as_deref().unwrap_or("?")
-            ));
+        if case.marked() {
+            skipped.push(format!("{} ({})", case.name, case.mark().unwrap_or("?")));
             continue;
         }
         let diffs = check_case(case);
@@ -379,7 +388,7 @@ fn the_corpus_translates_images_as_the_python_does() {
         failures.join("\n")
     );
     if !skipped.is_empty() {
-        println!("skipped, rust_differs: {}", skipped.join(", "));
+        println!("skipped, marked: {}", skipped.join(", "));
     }
 }
 
@@ -389,7 +398,7 @@ fn the_corpus_translates_images_as_the_python_does() {
 fn the_chat_corpus_translates_images_as_the_python_does() {
     let failures: Vec<String> = cases()
         .iter()
-        .filter(|case| case.api == "openai" && case.rust_differs.is_none())
+        .filter(|case| case.api == "openai" && !case.marked())
         .flat_map(check_case)
         .map(|diff| diff.detail)
         .collect();
@@ -400,7 +409,7 @@ fn the_chat_corpus_translates_images_as_the_python_does() {
 fn the_messages_corpus_translates_images_as_the_python_does() {
     let failures: Vec<String> = cases()
         .iter()
-        .filter(|case| case.api == "anthropic" && case.rust_differs.is_none())
+        .filter(|case| case.api == "anthropic" && !case.marked())
         .flat_map(check_case)
         .map(|diff| diff.detail)
         .collect();
@@ -411,119 +420,117 @@ fn the_messages_corpus_translates_images_as_the_python_does() {
 fn the_responses_corpus_translates_images_as_the_python_does() {
     let failures: Vec<String> = cases()
         .iter()
-        .filter(|case| case.api == "responses" && case.rust_differs.is_none())
+        .filter(|case| case.api == "responses" && !case.marked())
         .flat_map(check_case)
         .map(|diff| diff.detail)
         .collect();
     assert!(failures.is_empty(), "responses:\n{}", failures.join("\n"));
 }
 
-/// The divergences the corpus marks because their fix sits in `openai/request.rs`, the file MV1a
-/// does not own: `image_source` (its `parts_of` writes the frozen [`ContentPart::Image`] url under
-/// all three APIs - chat directly, Anthropic through `anthropic::request::content_parts`). Python's
-/// `_image_source` (basalt @ 0db0a4faa `serve/frontend.py` 169-186) keeps what the JSON part
-/// carried: `url or ""` passes a number or a bool through, `f"data:{media_type};base64,{data}"`
-/// renders a `None` or a number as its `str()`, and only the missing key falls to the default -
-/// while `image_source` reads every one of those fields `and_then(Value::as_str)`, so a non-string
-/// becomes the empty string or the `image/png` default. A case may only join this list with a
-/// `rust_differs` marker in `gen_mv1a_corpus.py`, so a divergence can never pass through unmarked;
-/// the names and reasons are the report's STOP list for the `openai/request.rs` lane.
+/// The corpus's `declared_equivalence` text, the same words `gen_mv1a_corpus.py` writes.
+const DECLARED_EQUIVALENCE: &str = "a non-string source: Python keeps the raw value and load_image refuses it with \
+                                    USAGE (basalt @ 0db0a4faa serve/engine/image_source.py 577); Rust answers \"\", \
+                                    which the pre-dispatch check refuses with the same USAGE (MV1a step 3)";
+
+/// The cases the corpus marks `declared_equivalence`: the eight whose image source is a raw number
+/// or bool, which the frozen [`ContentPart::Image`] (a `String`) can never carry - the Python's
+/// `_image_source` (basalt @ 0db0a4faa `serve/frontend.py` 169-179) passes the raw value through
+/// and the engine's `load_image` refuses it with the USAGE, while Rust answers `""` and MV1a step
+/// 3's pre-dispatch check refuses with the same USAGE: the two answers are equivalent at the
+/// engine, so no file can clear these marks. The base64 half of the old `rust_differs` list is
+/// fixed - `image_source` formats a present `media_type`/`data` with Python's `str()`, as the
+/// f-string does - so the fixable `rust_differs` mark must now be empty. A case may only join
+/// either list with its mark in `gen_mv1a_corpus.py`, so one can never be added silently.
 #[test]
-fn the_corpus_marks_the_openai_differences() {
-    let marked: Vec<String> = cases()
+fn the_corpus_marks_the_declared_equivalences() {
+    let cases = cases();
+    let declared: Vec<String> = cases
         .iter()
-        .filter_map(|case| case.rust_differs.as_ref().map(|why| format!("{}: {why}", case.name)))
+        .filter_map(|case| {
+            case.declared_equivalence
+                .as_ref()
+                .map(|why| format!("{}: {why}", case.name))
+        })
         .collect();
-    let why = "openai/request.rs image_source: a non-string url, media_type or data";
     assert_eq!(
-        marked,
-        vec![
+        declared,
+        [
             "chat-image-url-number",
             "chat-image-url-true",
             "chat-image-url-object-number",
-            "chat-source-base64-null-media-type",
-            "chat-source-base64-number-media-type",
-            "chat-source-base64-null-data",
-            "chat-source-base64-number-data",
             "chat-source-url-number",
             "chat-source-path-number",
-            "anth-image-base64-null-media-type",
-            "anth-image-base64-number-media-type",
-            "anth-image-base64-null-data",
-            "anth-image-base64-number-data",
             "anth-image-url-source-number",
             "anth-image-path-source-number",
             "anth-image-url-kind-number",
         ]
         .iter()
-        .map(|name| format!("{name}: {why}"))
+        .map(|name| format!("{name}: {DECLARED_EQUIVALENCE}"))
         .collect::<Vec<String>>(),
-        "the marked cases are the differences this task reports and does not fix"
+        "the marked cases are the declared equivalences, each with the generator's own words"
+    );
+    let fixable: Vec<String> = cases
+        .iter()
+        .filter_map(|case| case.rust_differs.as_ref().map(|why| format!("{}: {why}", case.name)))
+        .collect();
+    assert!(
+        fixable.is_empty(),
+        "the generic rust_differs mark must stay empty now that image_source formats the base64 \
+         source as the f-string does - a new one names a real divergence:\n{}",
+        fixable.join("\n")
     );
 }
 
-/// The 16 marked cases differ today, byte for byte as the report says: each row names the case,
-/// the source the Python's `_image_source` puts into the item (basalt @ 0db0a4faa
-/// `serve/frontend.py` 169-186) and what `openai/request.rs`'s `image_source` answers instead (the
-/// empty string, or the `image/png` default inside the `data:` URL). The case runs through its
-/// api's own seam: it must still answer its current value, not the Python's - so the day the other
-/// lane fixes `image_source`, this test names the cases whose marks can come off and the corpus
-/// comparison picks them up again.
+/// Every case the corpus still marks, run through its api's own seam: Rust's CURRENT answer,
+/// pinned. For all eight declared equivalences the canonical part Rust produces today is the one
+/// empty image url - whatever `image_source` answers now is what the mark stands on. So the test
+/// fires both ways: a mark whose answer changes (a `data:` URL `image_source` starts building, a
+/// raw value, a refusal, no image at all) fails naming the case, and the corpus comparison above
+/// keeps every unmarked case byte-exact. Nothing here hand-types the Python's answer: the expected
+/// part is the empty string, the value Rust computes today, never the number or bool the Python
+/// kept.
 #[test]
-fn the_marked_cases_differ_as_reported_until_openai_is_fixed() {
-    let expected: [(&str, &str); 16] = [
-        ("chat-image-url-number", "5"),
-        ("chat-image-url-true", "true"),
-        ("chat-image-url-object-number", "7"),
-        ("chat-source-base64-null-media-type", "data:None;base64,AAECAw"),
-        ("chat-source-base64-number-media-type", "data:5;base64,AAECAw"),
-        ("chat-source-base64-null-data", "data:image/png;base64,None"),
-        ("chat-source-base64-number-data", "data:image/png;base64,5"),
-        ("chat-source-url-number", "5"),
-        ("chat-source-path-number", "5"),
-        ("anth-image-base64-null-media-type", "data:None;base64,AAECAw"),
-        ("anth-image-base64-number-media-type", "data:5;base64,AAECAw"),
-        ("anth-image-base64-null-data", "data:image/png;base64,None"),
-        ("anth-image-base64-number-data", "data:image/png;base64,5"),
-        ("anth-image-url-source-number", "5"),
-        ("anth-image-path-source-number", "5"),
-        ("anth-image-url-kind-number", "5"),
-    ];
-    let names: Vec<String> = marked(&cases());
-    let mut differs: Vec<String> = Vec::new();
-    for (name, wanted) in expected {
-        assert!(names.iter().any(|m| m == name), "{name}: the corpus must mark it");
-        let case = cases()
-            .into_iter()
-            .find(|case| case.name == name)
-            .expect("a marked case");
-        assert!(
-            case.out["messages"][0]["content"][0]["source"] != Value::Null,
-            "{name}: the record holds the Python's source for the comparison"
-        );
-        let Outcome::Messages(messages) = translate(&case) else {
-            panic!("{name}: the translation must translate");
+fn the_marked_cases_answer_what_rust_answers_today() {
+    let cases = cases();
+    let mut failures: Vec<String> = Vec::new();
+    for case in cases.iter().filter(|case| case.marked()) {
+        let name = case.name.as_str();
+        // The record must still hold the Python's image part beside the mark: an index into a
+        // `Value::Null` is `Value::Null`, so a wrong shape fails here, named, and not in the seam.
+        if case.out["messages"][0]["content"][0]["type"] != json!("image") {
+            failures.push(format!("{name}: the record must hold the Python's image part"));
+        }
+        let messages = match translate(case) {
+            Outcome::Messages(messages) => messages,
+            Outcome::Refused { message, .. } => {
+                failures.push(format!(
+                    "{name}: the translation refused with {message:?}, a marked case must still translate"
+                ));
+                continue;
+            }
         };
-        let first_image = messages
+        let urls: Vec<String> = messages
             .iter()
             .flat_map(|m| &m.content)
-            .find_map(|part| match part {
+            .filter_map(|part| match part {
                 ContentPart::Image { url } => Some(url.clone()),
-                // A video is not the image the mark names: the mapper refuses
-                // one (MV1a's next step fills it); were one ever produced the
-                // `expect` below still fails the case rather than pass on it.
+                // A video is not the image the mark names: the mapper refuses one (MV1a's next
+                // step fills it); were one ever produced, the comparison below still fails the
+                // case by name rather than pass on it.
                 ContentPart::Text(_) | ContentPart::Video { .. } => None,
             })
-            .expect("a marked case carries an image");
-        if first_image == wanted {
-            differs.push(format!("{name}: answers the Python's {wanted}"));
+            .collect();
+        if urls != vec![String::new()] {
+            failures.push(format!(
+                "{name}: answers {urls:?}, the mark stands on the one empty image url Rust computes today"
+            ));
         }
     }
     assert!(
-        differs.is_empty(),
-        "these marked cases now answer the Python's value - the openai/request.rs lane has fixed \
-         image_source, drop the marks from gen_mv1a_corpus.py and let the corpus compare them:\n{}",
-        differs.join("\n")
+        failures.is_empty(),
+        "these marked cases no longer answer what Rust answers today - look the marks in \
+         gen_mv1a_corpus.py over:\n{}",
+        failures.join("\n")
     );
 }
 
