@@ -22,7 +22,7 @@ corpus line by hand fixes nothing. Regenerate instead.
 ## Reading a case
 
     {"name": <str>, "api": "openai" | "anthropic" | "responses", "req": {...},
-     "out": {"messages": [...]} | {"refuse": {...}}, "rust_differs": <str>?}
+     "out": {"messages": [...]} | {"refuse": {...}}, "declared_equivalence": <str>?}
 
 `out.messages` is what the Python's translator answered: each template message
 dict EXACTLY as returned - every key it has, its content as returned (the string
@@ -41,19 +41,36 @@ envelope a chat or messages route wraps a `ValueError` in (the 400
 `invalid_request_error`, `serve/handler.py` 863-867) is the route's, not the
 translator's output, and is pinned by the route goldens of LD1/LD5/LD6, not here.
 
-`rust_differs` marks a case whose difference sits in `openai/request.rs`, the
-file this lane does not own: `_image_source`'s `url or ""` keeps a number or a
-bool and its f-string renders a `None` or a number as `str()`
-(basalt @ 0db0a4faa `serve/frontend.py` 169-179), while `image_source` reads
-every field `and_then(Value::as_str)`, so the value becomes `""` or the
-`image/png` default. `crates/flowtilla-api/tests/mv1a_images.rs` skips the
-marked cases, pins the marked list, and names them for the `openai/request.rs`
-lane. A mark may only come from `gen_mv1a_corpus.py`.
+`declared_equivalence` marks a case whose image source is a raw non-string
+value - a number or a bool in an `image_url`, or a truthy one in a `source`
+`url`/`path`, ten cases. The Python keeps the value: `_image_source`'s
+`url or path or ""` passes the first truthy value through untouched, even when
+a path follows a truthy non-string url (basalt @ 0db0a4faa
+`serve/frontend.py` 169-179), and the engine's `load_image` refuses it - not
+a string, so the USAGE, `an image must
+be a data: URL, an http(s) URL or a local file path`
+(`serve/engine/image_source.py` 34, the raise at 577). The frozen
+`ContentPart::Image` url is a `String`, so Rust answers `""` - which the
+pre-dispatch check `routes/media.rs` runs at the generation's start (MV1a step
+3) refuses with the same USAGE. The two answers are equivalent at the engine,
+so these cases are declared, not fixed: no file can clear the mark.
+`crates/flowtilla-api/tests/mv1a_images.rs` skips them from the comparison,
+pins the marked list with the generator's own words, and pins that Rust still
+answers exactly `""` for each, failing by case name if that changes.
+
+There is no `rust_differs` mark anymore: the eight base64 cases that used to
+carry it are fixed - `openai/request.rs`'s `image_source` formats a present
+`media_type`/`data` with Python's `str()`, as the f-string does - and the test
+asserts the generic `rust_differs` list stays empty. A mark of either kind may
+only come from `gen_mv1a_corpus.py`.
 
 The Rust test compares what the record holds: every key of a recorded message
-against the engine's own value for that key, and a refusal against what its
-exception carried - the `ResponsesError`'s every attribute, the plain
-`ValueError` its message and the fact that Rust refused. Its ONE normalization
+against the engine's own value for that key - a recorded content or text part
+the translators cannot return fails the comparison by case name, never a
+coercion - and a refusal against what its exception carried: the
+`ResponsesError`'s every attribute, the plain `ValueError` its exception name
+(the record must say `ValueError` - the Rust seams' refusal is the
+ValueError-equivalent), its message, and the fact that Rust refused. Its ONE normalization
 merges consecutive text parts and drops empty ones (the normalization
 `responses_ld3_request.rs` uses) and is applied to BOTH sides: `_parts_of` joins
 a content without media into the one string `_text_of` writes, while the engine
