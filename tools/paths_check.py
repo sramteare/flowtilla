@@ -1,0 +1,348 @@
+#!/usr/bin/env python3
+"""Gate the tracked files of this repository against home-directory paths.
+
+A public repository must not carry a path that only exists on one machine: a
+`~/dev/...` checkout, a `~/.local/bin/...` tool, a `$HOME/dev/...` export, an
+absolute `/home/<name>/...`, a call into a local `logs/run-guarded` guard, or
+the machine's own username. This gate reads every tracked file and fails on a
+line that carries any of those.
+
+It reads the tracked files with `git ls-files -z` (cwd = repo root) and skips
+a file that contains a NUL byte in its first 8 KiB (binary). For every line it
+reports one `path:line: <pattern name>: <the line, stripped, cut to 160>` hit
+for each pattern the line matches. A hit is suppressed only when its (path,
+pattern name) pair appears in ALLOW below (exact match on both).
+
+Patterns (module-level PATTERNS, plus the run-time username one):
+  tilde-dev    ~/dev/
+  tilde-local  ~/.local/
+  home-dev     $HOME/dev or ${HOME}/dev
+  home-path    /home/<name>/ where <name> is [A-Za-z0-9._-]+ and is NOT the
+               test placeholder `u` (so /home/u/x is allowed, /home/alice/x is not)
+  run-guarded  logs/run-guarded
+  username     the machine's username as a whole word, read at RUN TIME from
+               `id -un` (never stored anywhere); if `id -un` fails or prints
+               nothing, a warning is printed and only this pattern is skipped.
+               A username that is a generic account name (GENERIC_USERNAMES) or
+               shorter than 3 characters is skipped too, with a note, because it
+               would match ordinary text.
+
+usage:
+  tools/paths_check.py            # the gate (what check.sh runs)
+  tools/paths_check.py --self-test  # run the built-in fixtures and exit
+
+Exit 0 with no output when clean, 1 on a hit, 2 on a git failure.
+stdlib only.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+REPO_DEFAULT = Path(__file__).resolve().parent.parent
+
+# (name, compiled regex). The sixth pattern, `username`, is built at run time
+# from `id -un` and appended by scan_repo (see username_regex); it cannot live
+# here because the username is never known at import time and never stored.
+PATTERNS = [
+    ("tilde-dev", re.compile(r"~/dev/")),
+    ("tilde-local", re.compile(r"~/\.local/")),
+    ("home-dev", re.compile(r"\$HOME/dev|\$\{HOME\}/dev")),
+    ("home-path", re.compile(r"/home/(?!u/)[A-Za-z0-9._-]+/")),
+    ("run-guarded", re.compile(r"logs/run-guarded")),
+]
+
+# Account names that are generic on containers and CI machines. A run-time
+# username that is one of these (compared lower-cased) or shorter than 3
+# characters is not a personal account, so the username pattern is skipped for
+# it in scan_repo instead of matching ordinary text like "repo root".
+GENERIC_USERNAMES = frozenset({
+    "root", "runner", "user", "users", "admin", "build", "builder", "ci",
+    "docker", "ubuntu", "debian", "vscode", "codespace", "node", "nobody",
+    "dev", "test",
+})
+
+# (path, pattern name, justification). A hit is allowed only when its file path
+# AND pattern name match an entry exactly. The gate's own file carries every
+# pattern by nature (its regexes, docstring and self-test fixtures), so once it
+# is committed the gate would flag it; the entries below allowlist exactly the
+# pattern names that hit in that file's own text (see file_pattern_names and the
+# self-allowlist self-test case). The username pattern is never allowlisted.
+ALLOW: list[tuple[str, str, str]] = [
+    ("tools/paths_check.py", "tilde-dev", "the gate's own patterns and self-test fixtures"),
+    ("tools/paths_check.py", "tilde-local", "the gate's own patterns and self-test fixtures"),
+    ("tools/paths_check.py", "home-dev", "the gate's own patterns and self-test fixtures"),
+    ("tools/paths_check.py", "home-path", "the gate's own patterns and self-test fixtures"),
+    ("tools/paths_check.py", "run-guarded", "the gate's own patterns and self-test fixtures"),
+]
+
+# Sentinel: "read the username from `id -un` at run time". The self-test injects
+# a made-up username instead (scan_repo's `username` parameter); the real run
+# always leaves this sentinel in place so `id -un` is what decides.
+_RUNTIME = object()
+
+
+def username_regex(username: str) -> re.Pattern:
+    """The username pattern: the username as a whole word."""
+    return re.compile(r"\b" + re.escape(username) + r"\b")
+
+
+def runtime_username() -> str | None:
+    """The machine username from `id -un`, or None when it fails/prints nothing.
+
+    The username is read here, at run time, and is never written anywhere.
+    """
+    try:
+        proc = subprocess.run(["id", "-un"], capture_output=True, text=True)
+    except OSError:
+        return None
+    if proc.returncode != 0:
+        return None
+    name = proc.stdout.strip()
+    return name or None
+
+
+def file_pattern_names(text: str) -> set[str]:
+    """The PATTERNS names whose regex matches at least one line of `text`.
+
+    This is how the self-test keeps the gate's own ALLOW entries in step with
+    what the file's own text would trip: scan the file's own lines with the
+    scanner's patterns and report which names hit. The username pattern is not
+    included: it is built at run time from `id -un` and must never be
+    allowlisted.
+    """
+    names = set()
+    for name, rx in PATTERNS:
+        if any(rx.search(line) for line in text.splitlines()):
+            names.add(name)
+    return names
+
+
+def git_ls_files(root: Path) -> list[bytes] | None:
+    """Tracked paths (repo-root relative, raw bytes) via `git ls-files -z`.
+
+    None when git fails (not a repo, or any git error): the caller exits 2.
+    """
+    try:
+        proc = subprocess.run(["git", "ls-files", "-z"], cwd=str(root), capture_output=True)
+    except OSError:
+        return None
+    if proc.returncode != 0:
+        return None
+    return [p for p in proc.stdout.split(b"\x00") if p]
+
+
+def scan_repo(root: Path, username= _RUNTIME, allow=None):
+    """Scan the tracked files of the repo at `root`.
+
+    Returns (hits, git_failed). Each hit is (path, lineno, name, line).
+    `username` defaults to the run-time sentinel (read from `id -un`); the
+    self-test injects a made-up one. `allow` defaults to the module ALLOW.
+    """
+    if allow is None:
+        allow = ALLOW
+    allowed = {(p, n) for (p, n, _j) in allow}
+    paths = git_ls_files(root)
+    if paths is None:
+        return [], True
+    if username is _RUNTIME:
+        username = runtime_username()
+        if not username:
+            print(
+                "warning: `id -un` failed or printed nothing; skipping the username pattern",
+                file=sys.stderr,
+            )
+    pats = list(PATTERNS)
+    if isinstance(username, str) and username:
+        if username.lower() in GENERIC_USERNAMES or len(username) < 3:
+            print(
+                f"note: username {username} is a generic account name; "
+                f"skipping the username pattern",
+                file=sys.stderr,
+            )
+        else:
+            pats.append(("username", username_regex(username)))
+    hits = []
+    for raw in paths:
+        path = raw.decode("utf-8", "replace")
+        try:
+            data = (root / path).read_bytes()
+        except OSError:
+            continue
+        if b"\x00" in data[:8192]:
+            continue
+        text = data.decode("utf-8", "replace")
+        for lineno, line in enumerate(text.splitlines(), 1):
+            for name, rx in pats:
+                if rx.search(line) and (path, name) not in allowed:
+                    hits.append((path, lineno, name, line))
+    return hits, False
+
+
+def main(argv) -> int:
+    if "--self-test" in argv:
+        return self_test()
+    root = Path.cwd()
+    hits, git_failed = scan_repo(root)
+    if git_failed:
+        print("error: `git ls-files` failed (is this the root of a git repo?)", file=sys.stderr)
+        return 2
+    for path, lineno, name, line in hits:
+        print(f"{path}:{lineno}: {name}: {line.strip()[:160]}")
+    return 1 if hits else 0
+
+
+# ------------------------------------------------------------- self-test ----
+
+def _git(repo: Path, *args) -> None:
+    subprocess.run(["git", *args], cwd=str(repo), capture_output=True)
+
+
+def _id_un_subprocess_case(repo_default: Path, tmp: Path):
+    """Prove the run-time username comes from `id -un`.
+
+    Builds a throwaway repo with one tracked file holding `zz-fake-user`, puts
+    an executable `id` that prints `zz-fake-user` for `-un` first on PATH (both
+    under the throwaway tmp dir), and runs this script as a subprocess on that
+    repo. Returns (returncode, combined output).
+    """
+    fakebin = tmp / "fakebin"
+    fakebin.mkdir()
+    idsh = fakebin / "id"
+    idsh.write_text('#!/bin/sh\nif [ "$1" = "-un" ]; then echo zz-fake-user; fi\n')
+    idsh.chmod(0o755)
+    repo2 = tmp / "repo2"
+    repo2.mkdir()
+    _git(repo2, "init", "-q")
+    _git(repo2, "config", "user.name", "paths-selftest")
+    _git(repo2, "config", "user.email", "paths-selftest@example.invalid")
+    (repo2 / "who.txt").write_text("zz-fake-user\n")
+    _git(repo2, "add", "-A")
+    _git(repo2, "commit", "-q", "-m", "id-un fixture")
+    script = repo_default / "tools" / "paths_check.py"
+    env = dict(os.environ)
+    env["PATH"] = str(fakebin) + ":" + env.get("PATH", "")
+    proc = subprocess.run(
+        [sys.executable, str(script)], cwd=str(repo2), capture_output=True, text=True, env=env
+    )
+    return proc.returncode, proc.stdout + proc.stderr
+
+
+def self_test() -> int:
+    logs_tmp = REPO_DEFAULT / "logs" / "tmp"
+    logs_tmp.mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(prefix="paths-selftest-", dir=str(logs_tmp)))
+    failures: list[str] = []
+    try:
+        repo = tmp / "repo"
+        repo.mkdir()
+        _git(repo, "init", "-q")
+        _git(repo, "config", "user.name", "paths-selftest")
+        _git(repo, "config", "user.email", "paths-selftest@example.invalid")
+        files = {
+            "hit_tilde_dev.txt": "alpha\nbeta\n~/dev/gamma\n",
+            "hit_tilde_local.txt": "tool at ~/.local/bin/foo\n",
+            "hit_home_dev.txt": "export X=$HOME/dev/x\n",
+            "hit_home_path.txt": "path /home/alice/data\n",
+            "hit_run_guarded.txt": "sh logs/run-guarded.sh x\n",
+            "hit_username.txt": "user zz-test-user logged in\n",
+            "neg_home_u.txt": "path /home/u/data\n",
+            "allow_one.txt": "~/dev/x\n",
+            "allow_other.txt": "~/dev/y\n",
+        }
+        for name, content in files.items():
+            (repo / name).write_text(content)
+        (repo / "binary.bin").write_bytes(b"\x00\x00" + b"~/dev/w\n" + b"\x00" * 64)
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "self-test fixtures")
+        (repo / "untracked.txt").write_text("~/dev/z\n")
+
+        allow = [("allow_one.txt", "tilde-dev", "self-test: prove the allowlist suppresses a hit")]
+        hits, git_failed = scan_repo(repo, username="zz-test-user", allow=allow)
+        if git_failed:
+            failures.append("case setup: `git ls-files` failed on the throwaway repo")
+
+        hitset = {(p, n) for (p, _ln, n, _line) in hits}
+        bypath: dict[str, list[tuple[int, str]]] = {}
+        for (p, ln, n, _line) in hits:
+            bypath.setdefault(p, []).append((ln, n))
+
+        def check(cond, msg):
+            if not cond:
+                failures.append(msg)
+
+        check(("hit_tilde_dev.txt", "tilde-dev") in hitset,
+              "case tilde-dev: expected a tilde-dev hit in hit_tilde_dev.txt")
+        check(("hit_tilde_local.txt", "tilde-local") in hitset,
+              "case tilde-local: expected a tilde-local hit in hit_tilde_local.txt")
+        check(("hit_home_dev.txt", "home-dev") in hitset,
+              "case home-dev: expected a home-dev hit in hit_home_dev.txt")
+        check(("hit_home_path.txt", "home-path") in hitset,
+              "case home-path: expected a home-path hit in hit_home_path.txt")
+        check(("hit_run_guarded.txt", "run-guarded") in hitset,
+              "case run-guarded: expected a run-guarded hit in hit_run_guarded.txt")
+        check(("hit_username.txt", "username") in hitset,
+              "case username: expected a username hit in hit_username.txt (injected zz-test-user)")
+        check(not any(p == "neg_home_u.txt" for (p, _ln, _n, _line) in hits),
+              "case home-path-u: /home/u/x must NOT hit (neg_home_u.txt was reported)")
+        check(not any(p == "untracked.txt" for (p, _ln, _n, _line) in hits),
+              "case untracked: an untracked file with a hit must NOT be reported")
+        check(not any(p == "binary.bin" for (p, _ln, _n, _line) in hits),
+              "case binary: a binary file with a hit must NOT be reported")
+        check(("allow_one.txt", "tilde-dev") not in hitset,
+              "case allowlist: the allowlisted (allow_one.txt, tilde-dev) must NOT be reported")
+        check(("allow_other.txt", "tilde-dev") in hitset,
+              "case allowlist: the same pattern in another file (allow_other.txt) must be reported")
+        ln_tilde = [ln for (ln, n) in bypath.get("hit_tilde_dev.txt", []) if n == "tilde-dev"]
+        check(ln_tilde == [3],
+              f"case line-number: expected the tilde-dev hit on line 3 of hit_tilde_dev.txt, got {ln_tilde}")
+
+        # the gate's own file carries every pattern by nature: every pattern its
+        # own text trips must be allowlisted, and the username pattern never is
+        own_path = REPO_DEFAULT / "tools" / "paths_check.py"
+        own_names = file_pattern_names(own_path.read_text(encoding="utf-8"))
+        allowed_own = {n for (p, n, _j) in ALLOW if p == "tools/paths_check.py"}
+        check(own_names <= allowed_own,
+              f"case self-allowlist: the gate's own file trips patterns that ALLOW does "
+              f"not cover: {sorted(own_names - allowed_own)}")
+        check("username" not in allowed_own,
+              "case self-allowlist: the username pattern must never be allowlisted")
+
+        # a generic account name must skip the username pattern: "repo root" in
+        # a tracked file is ordinary text, not a username hit
+        (repo / "generic.txt").write_text("repo root\n")
+        _git(repo, "add", "generic.txt")
+        _git(repo, "commit", "-q", "-m", "generic username fixture")
+        hits_root, _ = scan_repo(repo, username="root", allow=allow)
+        check(not any(n == "username" for (_p, _ln, n, _line) in hits_root),
+              "case generic-username: a generic account name (root) must skip the "
+              "username pattern, but generic.txt 'repo root' was reported as one")
+        check(any(n != "username" for (_p, _ln, n, _line) in hits_root),
+              "case generic-username: skipping the username pattern must not stop the "
+              "other patterns from running")
+
+        rc, out = _id_un_subprocess_case(REPO_DEFAULT, tmp)
+        check(rc == 1,
+              f"case id-un: expected the script to exit 1 with a fake `id` on PATH, got {rc}")
+        check("username" in out,
+              f"case id-un: expected the output to name the username pattern, got: {out[:200]!r}")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    if failures:
+        for f in failures:
+            print(f"FAIL {f}")
+        print(f"{len(failures)} self-test failure(s)")
+        return 1
+    print("self-test ok")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
