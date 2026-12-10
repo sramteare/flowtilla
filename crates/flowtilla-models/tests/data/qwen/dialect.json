@@ -444,6 +444,120 @@
      986640
     ]
    ]
+  },
+  {
+   "controls": [
+    "<|dup|>",
+    "<|dup|>"
+   ],
+   "output": [
+    [
+     "<|vision_start|>",
+     986627
+    ],
+    [
+     "</tool_response>",
+     986634
+    ],
+    [
+     "<tool_response>",
+     986633
+    ],
+    [
+     "<|vision_end|>",
+     986629
+    ],
+    [
+     "<|image_pad|>",
+     986628
+    ],
+    [
+     "<|video_pad|>",
+     986630
+    ],
+    [
+     "</tool_call>",
+     986631
+    ],
+    [
+     "<tool_call>",
+     986632
+    ],
+    [
+     "</think>",
+     986626
+    ],
+    [
+     "<think>",
+     986625
+    ],
+    [
+     "<|dup|>",
+     986641
+    ]
+   ]
+  },
+  {
+   "controls": [
+    "<|dup_first|>",
+    "<|other|>",
+    "<|dup_first|>",
+    "<|third|>"
+   ],
+   "output": [
+    [
+     "<|vision_start|>",
+     986627
+    ],
+    [
+     "</tool_response>",
+     986634
+    ],
+    [
+     "<tool_response>",
+     986633
+    ],
+    [
+     "<|vision_end|>",
+     986629
+    ],
+    [
+     "<|image_pad|>",
+     986628
+    ],
+    [
+     "<|video_pad|>",
+     986630
+    ],
+    [
+     "<|dup_first|>",
+     986642
+    ],
+    [
+     "</tool_call>",
+     986631
+    ],
+    [
+     "<tool_call>",
+     986632
+    ],
+    [
+     "<|other|>",
+     986641
+    ],
+    [
+     "<|third|>",
+     986643
+    ],
+    [
+     "</think>",
+     986626
+    ],
+    [
+     "<think>",
+     986625
+    ]
+   ]
   }
  ],
  "effort_level": [
@@ -546,6 +660,18 @@
      2
     ],
     "preserve_thinking": null
+   }
+  },
+  {
+   "input": {
+    "preserve_reasoning": true,
+    "x": 1,
+    "y": 2
+   },
+   "output": {
+    "x": 1,
+    "y": 2,
+    "preserve_thinking": true
    }
   }
  ]

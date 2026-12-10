@@ -228,7 +228,7 @@ fn template_kwargs_matches_dialect_json() {
             ));
         }
     }
-    assert_eq!(cases.len(), 6, "the corpus holds 6 template_kwargs records");
+    assert_eq!(cases.len(), 7, "the corpus holds 7 template_kwargs records");
     assert!(
         fails.is_empty(),
         "{} template_kwargs mismatch(es):\n{}",
@@ -324,7 +324,7 @@ fn literal_tags_matches_dialect_json() {
             fails.push(format!("literal_tags({controls:?}): got {got_pairs:?}, want {want:?}"));
         }
     }
-    assert_eq!(cases.len(), 6, "the corpus holds 6 literal_tags records");
+    assert_eq!(cases.len(), 8, "the corpus holds 8 literal_tags records");
     assert!(
         fails.is_empty(),
         "{} literal_tags mismatch(es):\n{}",

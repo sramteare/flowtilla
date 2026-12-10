@@ -88,20 +88,20 @@ rendered, x `enable_thinking` true/false/absent; the grid's int is refused by
 true/false/absent, and the template's own `raise_exception` cases. A case the
 reference refuses records `"error": "<class>: <message>"` and no `output`.
 
-The two templates are not identical: the pack's differs from BASALT's
-`serve/chat_template.jinja` in exactly one line, the condition of the
-`<|im_start|>user` opener of the tool branch (`chat_template.jinja:160`) - the
-mock says `loop.first or loop.previtem.role != "tool"`, the pack says
-`loop.previtem and loop.previtem.role != "tool"`. Three grid cases reach that
-line, one per shape of it: `tool_message_as_the_first_turn` (the tool message is
-`loop.first`: the mock opens the turn with `<|im_start|>user`, the pack's
-template opens nothing and its `<tool_response>` follows the system turn's
-`<|im_end|>` directly - the one case whose recorded render differs between the
-two corpora), `tool_message_after_a_tool_message` (its `loop.previtem` is a tool
-message: neither template opens) and
-`tool_message_after_a_non_tool_message` (its `loop.previtem` is an assistant
-turn: both open). So the opt-in layer really does exercise the pack's own
-template, and the sha256 checks still pin which template each layer rendered.
+The two templates are not identical: the pack's template treats a tool message
+that OPENS the conversation differently from the mock - it writes no user opener
+before it, so its `<tool_response>` block follows the previous turn's end
+marker directly, where the mock starts a fresh user turn. No line of the pack's
+template is quoted here (its license is qwen-community-1.0, so nothing of it
+belongs in this repo); the difference shows up as recorded renders, and it is
+the one case where the two corpora differ. Three grid cases reach that rule of
+the template, one per position of a tool message in the conversation:
+`tool_message_as_the_first_turn` (nothing before it - the case the two templates
+render differently), `tool_message_after_a_tool_message` (another tool message
+before it - neither template opens a user turn) and
+`tool_message_after_a_non_tool_message` (an assistant turn before it - both
+open one). So the opt-in layer really does exercise the pack's own template, and
+the sha256 checks still pin which template each layer rendered.
 
 ## The output parser corpus
 
@@ -129,6 +129,12 @@ sessions belong to the Qwen4 dialect and are counted and skipped.
   explicitly - different from leaving it out.
 - `literal_tags` output marks are recorded as Unicode code points (the
   private-use characters of basalt @ 0db0a4faa `serve/frontend.py:258-268`).
+- `literal_tags` inputs include a control listed twice: Python builds a dict, so
+  that control stays ONE entry, at its first position, carrying the mark of its
+  LAST occurrence while the mark counter advances over every occurrence.
+- `template_kwargs` inputs include `preserve_reasoning` FIRST with two keys
+  after it: Python's `dict.pop` keeps the others in order and appends
+  `preserve_thinking`, so the recorded key order is part of the expectation.
 
 ## Regenerate / verify
 

@@ -97,7 +97,10 @@ INHERITED_ATTRS = [
 EFFORT_INPUTS = ["none", "low", "medium", "high", "max", "xhigh", "off", "", 3, "weird"]
 
 # template_kwargs inputs: without the key, with it, and with both keys (the
-# existing preserve_thinking keeps its position).
+# existing preserve_thinking keeps its position). The last one is
+# preserve_reasoning FIRST with two keys after it: Python's `dict.pop` leaves
+# the others in order, so the rename lands last - the key order is the point of
+# the case.
 TEMPLATE_KWARGS_INPUTS = [
     {"a": 1, "b": 2},
     {"a": 1, "preserve_reasoning": True, "b": 2},
@@ -105,6 +108,7 @@ TEMPLATE_KWARGS_INPUTS = [
     {"preserve_thinking": False, "preserve_reasoning": True},
     {},
     {"preserve_reasoning": None, "x": [1, 2]},
+    {"preserve_reasoning": True, "x": 1, "y": 2},
 ]
 
 # video_text inputs: a few (times, rows) pairs.
@@ -118,7 +122,10 @@ VIDEO_TEXT_CASES = [
 ]
 
 # literal_tags inputs: a few control lists (none in LITERAL_TAGS, some in, some
-# new), plus one already in LITERAL_TAGS to show it is not re-marked.
+# new), plus one already in LITERAL_TAGS to show it is not re-marked. The last
+# two are duplicates: Python builds a dict, so a control listed twice stays ONE
+# entry at its first position with the LAST mark it was given, and the mark
+# counter still advances over every occurrence.
 LITERAL_TAGS_CASES = [
     [],
     ["<|foo|>"],
@@ -126,6 +133,8 @@ LITERAL_TAGS_CASES = [
     ["<|im_start|>", "<|im_end|>", "<think>", "<|custom_a|>", "<|custom_b|>"],
     ["<tool_call>", "</think>", "<|vision_start|>"],
     ["<|a|>", "<|bb|>", "<|ccc|>", "<|dddd|>"],
+    ["<|dup|>", "<|dup|>"],
+    ["<|dup_first|>", "<|other|>", "<|dup_first|>", "<|third|>"],
 ]
 
 FORCED_OPENING_CASES = [None, "get_weather", ""]
@@ -166,8 +175,8 @@ def call(i, name, args):
     return {"id": i, "type": "function", "function": {"name": name, "arguments": args}}
 
 
-# Two calls answered back to back: the second tool message has a tool message as
-# its `loop.previtem`.
+# Two calls answered back to back: the second tool message directly follows
+# another tool message.
 TOOL_PAIR = [USER, {"role": "assistant", "content": "", "tool_calls": [
     call("c1", "get_weather", {"city": "Paris"}), call("c2", "get_time", {"tz": "CET"})]},
     {"role": "tool", "tool_call_id": "c1", "content": "Sunny, 21C"},
@@ -348,11 +357,12 @@ def build_template_corpus(qwen, tpl):
         [TIME], True, {})
     add("a_tool_result_wrapped_as_a_user_turn", [{"role": "user", "content": "<tool_response>\nSunny\n</tool_response>"}],
         None, True, {})
-    # The three shapes of the template's `message.role == "tool"` opener,
-    # chat_template.jinja's `{%- if <cond> %}{{- '<|im_start|>user' }}`: the
-    # committed mock says `loop.first or loop.previtem.role != "tool"`, the
-    # pack's says `loop.previtem and loop.previtem.role != "tool"`, and the
-    # first shape is where the two disagree.
+    # The three positions a tool message can have in the conversation, which is
+    # where the committed mock template and the pack's own template part company:
+    # for a tool message that opens the conversation the pack's template writes no
+    # user opener before it, while the mock starts a fresh user turn. The other
+    # two positions (after another tool message, after a non-tool message) are
+    # where the two agree.
     add("tool_message_as_the_first_turn", TOOL_FIRST, [WEATHER], True, {})
     add("tool_message_after_a_tool_message", TOOL_PAIR, [WEATHER, TIME], True, {})
     add("tool_message_after_a_non_tool_message", TOOL_TURN, [WEATHER, TIME], True, {})
