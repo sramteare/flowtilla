@@ -12,15 +12,14 @@ LOW review findings that did not block a commit. Newest first.
 
 ## IR-1 / IR-2 / IR-9 (2026-12-09, agent review)
 
-- The server routes drop `GenEvent::Done.stop_sequence` (`..` in routes/turn.rs) and read no
-  `usage.reasoning_tokens` yet: Anthropic `stop_reason: "stop_sequence"` and Responses
-  `output_tokens_details.reasoning_tokens` stay empty until lanes C/D wire them (their IR-1/IR-2 marks).
+- DONE: Anthropic `stop_reason: "stop_sequence"` (LD5, #54) and Responses `output_tokens_details.reasoning_tokens`
+  (LD6b, #53) now carry the engine's values; the IR-1/IR-2 marks are gone.
 - The openai_child path sets `reasoning_tokens: 0` and no stop string: a child engine that reports either loses it.
-- The Anthropic mapper's `stream_tools` is a placeholder `true` until lane D sets `bool(stream)` (anthropic.py 47).
+- DONE: the Anthropic mapper sets `stream_tools` = `bool(stream)` (LD-IR129, #49).
 - `tests/basalt_le1_hooks.rs` is 437 lines after the LE1 r5 + IR-1/2 merge: split the sink-stop tests out.
 - An engine DONE "error"/"room" now ends as `EngineError::Failed { status: None, .. }` (service.py 2130-2137). The
   API maps that to 503 `server_error` (flowtilla-api errors.rs, LB3); Python's handler answers an `EngineError`
-  with 500 `server_error` (handler.py 852-856). Settle the status in LD0b/LB; the conformance fake cannot write a
+  with 500 `server_error` (handler.py 852-856). SETTLED: LB3b (#55) answers 500 for a live engine's failure, as Python; the conformance fake cannot write a
   DONE "error"/"room", so the session wiring is pinned at the unit level only (`engine_end_error`).
 
 ## LE1 ShaperSink (2026-12-09, agent review + DeepSeek ds-le1a/b)
@@ -250,7 +249,7 @@ basalt @ 0db0a4faa. Each is a change to `flowtilla-engine`'s `generate.rs` types
   `shaping/stops.rs` already knows the hit. Needed for Anthropic `stop_reason: "stop_sequence"` with its
   `stop_sequence` (serve/api/anthropic.py 96-98) and for the OpenAI `stop_reason` LC2 leaves null. Wanted before cutover.
 - IR-2: `Usage.reasoning_tokens`: Responses `usage.output_tokens_details.reasoning_tokens`
-  (serve/api/responses.py 622-625). Until then 0, as the Python gives when the engine reports none.
+  (serve/api/responses.py 622-625). DONE: #48 (the field), #53 (the Responses route).
 - IR-3: `ChatMessage.reasoning: Option<String>`: Anthropic `thinking` blocks and Responses `reasoning` items go back
   into the template as `reasoning_content` (serve/frontend.py 803-817, serve/api/responses.py 178-183). Without it the
   re-rendered prompt differs from the Python's and the conversation cache misses on Claude Code and Codex turns. LC1
