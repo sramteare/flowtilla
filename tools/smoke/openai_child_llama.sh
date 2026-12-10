@@ -173,6 +173,11 @@ done
 # everything from the state (field 3) on, one word per field.
 stat_after_comm() {
   local stat
+  # Self-test hook only (st_h): a forced read failure for one pid. Unset in a
+  # real run.
+  if [[ -n ${ST_FAIL_READ_PID-} && $1 == "$ST_FAIL_READ_PID" ]]; then
+    return 1
+  fi
   stat=$(cat "/proc/$1/stat" 2>>"$SINK") || return 1
   printf '%s\n' "${stat##*') '}"
 }
@@ -222,14 +227,28 @@ is_ours() {
   return 1
 }
 
-# running <pid> <start>: the process of <pid> is still the one that started at
-# <start> (is_ours: its start time and its argv[0]), and it is not already
-# dead-but-unreaped: our own flowtilla child stays a zombie until this script
-# waits for it, and a zombie is gone.
+# running <pid> <start>: the recorded process is NOT provably gone. It is gone
+# only when /proc/<pid> does not exist (ENOENT), when the pid now names a
+# process with another start time (ours ended and the number was reused), or
+# when it is a zombie (dead, only unreaped). Any OTHER failed read of a
+# /proc/<pid> that exists is "unknown" and counts as still there: a check that
+# passes on "no member left" must never pass because a read failed. Signalling
+# is a separate question - signal_if_ours still needs is_ours (start time and
+# argv[0]) and skips anything it cannot prove.
 running() {
-  local state
-  is_ours "$1" "$2" || return 1
-  state=$(proc_field "$1" 3 2>>"$SINK") || return 1
+  local pid=$1 start=${2-} now state
+  [[ -n $pid && -n $start ]] || return 1
+  [[ -e /proc/$pid ]] || return 1
+  if ! now=$(proc_start "$pid" 2>>"$SINK"); then
+    [[ -e /proc/$pid ]] || return 1
+    printf 'running: pid %s: /proc read failed while the dir exists - unknown, counted as there\n' "$pid" >>"$SINK"
+    return 0
+  fi
+  [[ $now == "$start" ]] || return 1
+  if ! state=$(proc_field "$pid" 3 2>>"$SINK"); then
+    [[ -e /proc/$pid ]] || return 1
+    return 0
+  fi
   [[ $state != Z ]]
 }
 
@@ -359,6 +378,48 @@ wait_session_leader() {
   for ((n = 0; n < 20; n++)); do
     name=$(proc_argv0 "$pid" 2>>"$SINK") || name=""
     if [[ $(proc_field "$pid" 6 2>>"$SINK") == "$pid" && ${name##*/} == "$want" ]]; then
+      return 0
+    fi
+    sleep 0.1
+  done
+  return 0
+}
+
+# session_child_of <wrapper pid> <argv0 basename>: the pid of the child of a
+# LIVE `setsid --fork --wait` wrapper that leads its own session (field 6 ==
+# its pid) and has exec'd the named program; empty when there is none (yet).
+# The wrapper is this script's own child and waits for that child, so the
+# child's parent is the wrapper for its whole life: the lookup reads the
+# wrapper's own children list, never a system-wide guess.
+session_child_of() {
+  local wrapper=$1 want=$2 file kid name
+  for file in /proc/"$wrapper"/task/*/children; do
+    [[ -r $file ]] || continue
+    for kid in $(cat "$file" 2>>"$SINK"); do
+      name=$(proc_argv0 "$kid" 2>>"$SINK") || continue
+      if [[ $(proc_field "$kid" 6 2>>"$SINK") == "$kid" && ${name##*/} == "$want" ]]; then
+        printf '%s\n' "$kid"
+        return 0
+      fi
+    done
+  done
+  return 0
+}
+
+# start_session_child <wrapper start> <argv0 basename>: after
+# `setsid --fork --wait PROGRAM ... &` (the wrapper's pid in SETSID_PID), poll
+# 5 s at most for the session-leading child and set FLOWTILLA_PID to it. The
+# fork is deliberate: setsid then never decides on its own whether to fork,
+# the wrapper stays our child while the program lives (and `wait` on it
+# answers the program's own exit code), and the program is provably the
+# wrapper's child - pid == sid is then asserted by the caller.
+start_session_child() {
+  local want=$1 n kid
+  FLOWTILLA_PID=""
+  for ((n = 0; n < 50; n++)); do
+    kid=$(session_child_of "$SETSID_PID" "$want")
+    if [[ -n $kid ]]; then
+      FLOWTILLA_PID=$kid
       return 0
     fi
     sleep 0.1
@@ -597,9 +658,11 @@ st_c() {
   for ((i = 0; i < ${#CHILD_PIDS[@]}; i++)); do
     signal_if_ours TERM "${CHILD_PIDS[$i]}" "${CHILD_STARTS[$i]}"
   done
+  local survived=0
   for ((i = 0; i < ${#CHILD_PIDS[@]}; i++)); do
     if ! st_wait_gone "${CHILD_PIDS[$i]}"; then
       st_bad "st_c: the session member ${CHILD_PIDS[$i]} survived its SIGTERM"
+      survived=1
     fi
   done
   wait "$pbash" 2>>"$SINK" || true
@@ -607,7 +670,7 @@ st_c() {
   CHILD_STARTS=()
   FLOWTILLA_PID=""
   FLOWTILLA_START=""
-  st_ok "st_c: the session scan's cleanup stopped the sleep"
+  ((survived == 0)) && st_ok "st_c: the session scan's cleanup stopped the sleep"
   return 0
 }
 
@@ -710,6 +773,77 @@ st_f() {
   return 0
 }
 
+# st_g: the start the real run uses - `setsid --fork --wait PROGRAM &` - is
+# resolved to the session-leading child (pid == sid), and signalling that
+# child stops it; the wrapper then exits by itself (its `wait` answers).
+st_g() {
+  local kid kstart n=0
+  setsid --fork --wait sleep 300 2>>"$SINK" &
+  SETSID_PID=$!
+  SETSID_START=$(proc_start "$SETSID_PID" 2>>"$SINK") || SETSID_START=""
+  ST_PIDS+=("$SETSID_PID")
+  ST_STARTS+=("$SETSID_START")
+  start_session_child sleep
+  kid=$FLOWTILLA_PID
+  FLOWTILLA_PID=""
+  if [[ -z $kid || $(proc_field "$kid" 6 2>>"$SINK") != "$kid" ]]; then
+    st_bad "st_g: the setsid --fork child was not resolved as its own session leader (got '${kid}')"
+    # Leave nothing running: the wrapper's own session-leading child, if any,
+    # is stopped the verified way (its start time read now, off our live
+    # wrapper's children list).
+    kid=$(session_child_of "$SETSID_PID" sleep)
+    if [[ -n $kid ]]; then
+      kstart=$(proc_start "$kid" 2>>"$SINK") || kstart=""
+      ST_PIDS+=("$kid")
+      ST_STARTS+=("$kstart")
+      signal_if_ours TERM "$kid" "$kstart"
+    fi
+    SETSID_PID=""
+    return 0
+  fi
+  kstart=$(proc_start "$kid" 2>>"$SINK") || kstart=""
+  ST_PIDS+=("$kid")
+  ST_STARTS+=("$kstart")
+  st_ok "st_g: the setsid --fork child $kid is resolved and leads its own session"
+  signal_if_ours TERM "$kid" "$kstart"
+  if st_wait_gone "$kid"; then
+    st_ok "st_g: signalling the resolved child stopped it"
+  else
+    st_bad "st_g: the resolved child $kid survived its SIGTERM"
+  fi
+  while same_process "$SETSID_PID" "$SETSID_START" && [[ $(proc_field "$SETSID_PID" 3 2>>"$SINK") != Z ]] && ((n < 50)); do
+    sleep 0.1
+    n=$((n + 1))
+  done
+  wait "$SETSID_PID" 2>>"$SINK" || true
+  SETSID_PID=""
+  SETSID_START=""
+  return 0
+}
+
+# st_h: a failed /proc read of a LIVE process is "unknown", never "gone":
+# running answers "still there" for it (the stop check then fails instead of
+# passing). The read failure is forced for one pid through the self-test hook.
+st_h() {
+  local pid start
+  if ! st_start_sleep 300; then
+    st_bad "st_h: the sleep did not start (see $SINK)"
+    return 0
+  fi
+  pid=$ST_PID
+  start=$(proc_start "$pid" 2>>"$SINK") || start=""
+  ST_PIDS+=("$pid")
+  ST_STARTS+=("$start")
+  ST_FAIL_READ_PID=$pid
+  if running "$pid" "$start"; then
+    st_ok "st_h: a live pid whose /proc read fails counts as still there"
+  else
+    st_bad "st_h: a live pid whose /proc read fails counted as gone"
+  fi
+  ST_FAIL_READ_PID=""
+  return 0
+}
+
 # st_cleanup: the trap of the self-test - signal every pid the self-test
 # started that is still running, verified the same way, and leave nothing
 # running.
@@ -761,6 +895,8 @@ st_main() {
   st_d
   st_e
   st_f
+  st_g
+  st_h
   st_cleanup
   printf '\nself-test: %d passed, %d failed\n' "$ST_PASSES" "$ST_FAILS"
   if ((ST_FAILED == 1)); then
@@ -865,6 +1001,10 @@ RESULTS=()
 FAILED=0
 FLOWTILLA_PID=""
 FLOWTILLA_START=""
+# The `setsid --fork --wait` wrapper flowtilla runs under (this script's own
+# child): `wait` on it answers flowtilla's exit code.
+SETSID_PID=""
+SETSID_START=""
 FLOWTILLA_SESSION=""
 CHILD_PIDS=()
 CHILD_STARTS=()
@@ -918,7 +1058,17 @@ record_children() {
   # flowtilla this script started: once it is reaped the pid may be a
   # stranger's, and its children would be recorded with their own (matching)
   # start times. A zombie flowtilla has no children left (they re-parent).
+  if [[ -n ${SETSID_PID-} ]] && same_process "$SETSID_PID" "${SETSID_START-}"; then
+    record_children_of "$SETSID_PID"
+  fi
   same_process "$FLOWTILLA_PID" "${FLOWTILLA_START-}" || return 0
+  record_children_of "$FLOWTILLA_PID"
+}
+
+# record_children_of <parent>: record the parent's live children (pid and
+# start time, read now). The caller has proved the parent is still ours.
+record_children_of() {
+  local kid start
   while read -r kid; do
     [[ -n $kid ]] || continue
     case " ${CHILD_PIDS[*]-} " in
@@ -927,7 +1077,7 @@ record_children() {
     start=$(proc_start "$kid" 2>>"$SINK") || continue
     CHILD_PIDS+=("$kid")
     CHILD_STARTS+=("$start")
-  done < <(children_of "$FLOWTILLA_PID")
+  done < <(children_of "$1")
 }
 
 cleanup() {
@@ -1316,24 +1466,33 @@ if ((FAILED == 0)); then
   # flowtilla itself has been signalled - stays findable by that session id
   # (field 6 of its stat). That is how the cleanup and the stop step look for
   # leftovers; parentage alone is never used for it.
+  #
+  # `setsid --fork --wait`: setsid would fork on its own when its caller leads
+  # a process group, and then the pid this script holds would be an exited
+  # parent. Forking on purpose makes it deterministic: SETSID_PID is the
+  # wrapper (our child, alive while flowtilla lives, its `wait` answering
+  # flowtilla's exit code) and flowtilla is resolved as the wrapper's child
+  # that leads its own session (start_session_child).
   XDG_CACHE_HOME="$WORK/cache" \
-    setsid "$FLOWTILLA" --config "$WORK/config.json" --host 127.0.0.1 --port "$PORT" \
+    setsid --fork --wait "$FLOWTILLA" --config "$WORK/config.json" --host 127.0.0.1 --port "$PORT" \
     >"$WORK/flowtilla.log" 2>&1 &
-  FLOWTILLA_PID=$!
-  FLOWTILLA_START=$(proc_start "$FLOWTILLA_PID" 2>>"$SINK") || FLOWTILLA_START=""
-  # The fork answers before the child has exec'd setsid and called setsid():
-  # poll (2 s at most) until the child leads its own session AND has exec'd
-  # flowtilla, so neither the session id nor argv[0] is read too early.
-  wait_session_leader "$FLOWTILLA_PID" "${FLOWTILLA##*/}"
-  FLOWTILLA_SESSION=$(proc_field "$FLOWTILLA_PID" 6 2>>"$SINK") || FLOWTILLA_SESSION=""
+  SETSID_PID=$!
+  SETSID_START=$(proc_start "$SETSID_PID" 2>>"$SINK") || SETSID_START=""
+  start_session_child "${FLOWTILLA##*/}"
+  FLOWTILLA_START=""
+  FLOWTILLA_SESSION=""
+  if [[ -n $FLOWTILLA_PID ]]; then
+    FLOWTILLA_START=$(proc_start "$FLOWTILLA_PID" 2>>"$SINK") || FLOWTILLA_START=""
+    FLOWTILLA_SESSION=$(proc_field "$FLOWTILLA_PID" 6 2>>"$SINK") || FLOWTILLA_SESSION=""
+  fi
 
-  # The session id has to be flowtilla's own pid right after the start: if
-  # setsid had to fork (it does when the caller is a process-group leader),
-  # the pid this script holds is not the session leader and the session scan
-  # would miss the child. The start step then fails and the cleanup clears it.
-  if [[ -z $FLOWTILLA_START || $FLOWTILLA_SESSION != "$FLOWTILLA_PID" ]]; then
-    signal_if_ours TERM "$FLOWTILLA_PID" "$FLOWTILLA_START"
-    fail start "flowtilla (pid $FLOWTILLA_PID) is not the leader of its own session (session ${FLOWTILLA_SESSION:-gone}): a re-parented child would be out of reach of the session scan"
+  # Asserted before anything relies on it: the recorded flowtilla leads its
+  # own session (pid == sid). Otherwise the start fails; the wrapper's
+  # children are still adopted by the cleanup (record_children reads them
+  # while the wrapper is our same process), so nothing is left running.
+  if [[ -z $FLOWTILLA_PID || -z $FLOWTILLA_START || $FLOWTILLA_SESSION != "$FLOWTILLA_PID" ]]; then
+    [[ -n $FLOWTILLA_PID ]] && signal_if_ours TERM "$FLOWTILLA_PID" "$FLOWTILLA_START"
+    fail start "flowtilla (pid ${FLOWTILLA_PID:-none} under setsid wrapper $SETSID_PID) is not the leader of its own session (session ${FLOWTILLA_SESSION:-gone}): a re-parented child would be out of reach of the session scan"
   else
     # 600 s is the bound of a big gguf's first load; the poll step is 2 s.
     loaded_at=0
@@ -1555,7 +1714,9 @@ if ((STARTED == 1)); then
   if running "$FLOWTILLA_PID" "$FLOWTILLA_START"; then
     fail stop "flowtilla (pid $FLOWTILLA_PID) still alive 30 s after SIGTERM: $(log_tail)"
   else
-    wait "$FLOWTILLA_PID" 2>>"$SINK" || rc=$?
+    # flowtilla is the wrapper's child, not this script's: `wait` on the
+    # `setsid --wait` wrapper answers flowtilla's own exit code.
+    wait "$SETSID_PID" 2>>"$SINK" || rc=$?
     # The leftovers are judged from a LIVE scan of flowtilla's session at this
     # moment, not from a list copied before the SIGTERM: a child that died and
     # whose pid was recycled must not count, and one re-parented after
