@@ -1126,3 +1126,144 @@ why = "the shadow driver and comparison, lane E"
 glob = "docs/cutover/shadow.md"
 owner = "SH1"
 why = "the shadow's design, lane E"
+
+# lane F, telemetry (plan §6 "Telemetry", 2026-12-10)
+[[own]]
+glob = "crates/flowtilla-hw/src/card_stats.rs"
+owner = "TM1"
+why = "per-card and host stats behind the safe hw trait"
+
+[[own]]
+glob = "crates/flowtilla-hw/tests/card_stats*.rs"
+owner = "TM1"
+why = "card stats tests"
+
+[[own]]
+glob = "crates/flowtilla-server/src/telemetry/mod.rs"
+owner = "TM2"
+why = "the telemetry hub"
+
+[[own]]
+glob = "crates/flowtilla-server/src/telemetry/registry.rs"
+owner = "TM2"
+why = "the metrics registry"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/telemetry_tm2*.rs"
+owner = "TM2"
+why = "hub tests"
+
+[[own]]
+glob = "crates/flowtilla-server/src/telemetry/prom.rs"
+owner = "TM3"
+why = "the Prometheus renderer"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/prom_tm3*.rs"
+owner = "TM3"
+why = "Prometheus golden tests"
+
+[[own]]
+glob = "crates/flowtilla-server/src/telemetry/totals.rs"
+owner = "TM4"
+why = "totals and pricing in Python's file format"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/totals_tm4*.rs"
+owner = "TM4"
+why = "totals tests"
+
+[[own]]
+glob = "crates/flowtilla-server/src/telemetry/monitor.rs"
+owner = "TM5"
+why = "the monitor ring"
+
+[[own]]
+glob = "crates/flowtilla-server/src/routes/monitor.rs"
+owner = "TM5"
+why = "the /api/monitor routes"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/monitor_tm5*.rs"
+owner = "TM5"
+why = "monitor tests"
+
+[[own]]
+glob = "crates/flowtilla-server/src/telemetry/logs.rs"
+owner = "TM6"
+why = "the log ring and engine-log tail"
+
+[[own]]
+glob = "crates/flowtilla-server/src/routes/logs.rs"
+owner = "TM6"
+why = "the /api/logs routes"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/logs_tm6*.rs"
+owner = "TM6"
+why = "log tests"
+
+[[own]]
+glob = "crates/flowtilla-server/src/telemetry/hw.rs"
+owner = "TM7"
+why = "the hardware sampler task"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/hw_tm7*.rs"
+owner = "TM7"
+why = "sampler tests"
+
+[[own]]
+glob = "crates/flowtilla-router/src/records.rs"
+owner = "TM8"
+why = "per-request records"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/records_tm8*.rs"
+owner = "TM8"
+why = "record tests"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/metrics_agg.rs"
+owner = "TM9"
+why = "Basalt metrics() aggregation"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_tm9*.rs"
+owner = "TM9"
+why = "aggregation tests"
+
+[[own]]
+glob = "crates/flowtilla-server/src/telemetry/assemble.rs"
+owner = "TM10"
+why = "the JSON /metrics assembly"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/metrics_tm10*.rs"
+owner = "TM10"
+why = "/metrics golden tests"
+
+[[own]]
+glob = "crates/flowtilla-server/src/telemetry/spans.rs"
+owner = "TM11"
+why = "OTel span definitions"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/spans_tm11*.rs"
+owner = "TM11"
+why = "span tests"
+
+[[own]]
+glob = "tools/bench/**"
+owner = "TM12"
+why = "the telemetry overhead harness"
+
+[[own]]
+glob = "docs/cutover/telemetry-overhead.md"
+owner = "TM12"
+why = "the overhead record"
+
+[[own]]
+glob = "tests/tool_gate_telemetry/**"
+owner = "TM13"
+why = "the tool gate's telemetry rows"
