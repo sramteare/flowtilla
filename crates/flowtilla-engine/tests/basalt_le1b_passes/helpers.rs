@@ -116,7 +116,12 @@ impl Served {
             let _ = tx.send(spawned);
         });
         let mut words: Vec<String> = self.fake_words.iter().map(|word| (*word).to_string()).collect();
-        words.extend(["--record".to_string(), self.rec.display().to_string()]);
+        words.extend([
+            "--record".to_string(),
+            self.rec.display().to_string(),
+            "--log".to_string(),
+            self.dir.join("engine.log").display().to_string(),
+        ]);
         bounded!(self.backend.start(&spec(&words), Generation(generation), report))
             .unwrap_or_else(|err| panic!("generation {generation} never answered `ServedBasalt` with READY: {err:?}"));
         let spawned = seen.try_recv().expect("on_spawn ran before start returned");
@@ -136,6 +141,48 @@ impl Served {
             }
         ))
         .unwrap_or_else(|err| panic!("a lease of the running generation is taken, the answer was: {err}"))
+    }
+
+    /// The same with a session key (`r1c2`: the pass loop over a draining slot carries the
+    /// request's session into the next pass's spec - the Python's slot affinity, P1514/P1604).
+    pub(super) async fn generate_session(
+        &self,
+        ids: Vec<u32>,
+        max_new: u32,
+        generation: u64,
+        session: &str,
+    ) -> GenStream {
+        bounded!(self.backend.generate(
+            Lease {
+                replica: REPLICA,
+                generation
+            },
+            GenRequest {
+                input: Prompt::Tokens(ids),
+                session: Some(session.to_string()),
+                ..GenRequest::text(String::new(), max_new)
+            }
+        ))
+        .unwrap_or_else(|err| panic!("a lease of the running generation is taken, the answer was: {err}"))
+    }
+
+    /// The lines of the engine's stdin that start a run (`GEN`, `BGEN`, `SGEN`), in order.
+    pub(super) fn runs(&self) -> Vec<String> {
+        let bytes = std::fs::read(&self.rec).unwrap_or_else(|why| panic!("the recording is there: {why}"));
+        String::from_utf8_lossy(&bytes)
+            .lines()
+            .filter(|line| line.starts_with("GEN ") || line.starts_with("BGEN ") || line.starts_with("SGEN "))
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// The fake's `--log` file: `r1c` reads its `LATEBDONE <slot>` marker to tell whether a
+    /// slot's late `BDONE` line has gone out yet.
+    pub(super) fn log_has(&self, marker: &str) -> bool {
+        std::fs::read_to_string(self.dir.join("engine.log"))
+            .unwrap_or_default()
+            .lines()
+            .any(|line| line.starts_with(marker))
     }
 
     /// The `GEN` lines the engine's stdin received, in order.

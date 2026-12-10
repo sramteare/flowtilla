@@ -5,6 +5,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod drain;
 mod helpers;
 
 use std::sync::Arc;
@@ -79,13 +80,16 @@ async fn a_second_pass_runs_on_the_extended_prompt() {
 /// NEW prompt answers `prompt_ms` 500.0 and one that extends an earlier seen prompt 0.4
 /// (`fake_batch.py:244`): pass 1 is `DONE 8 3 500.0 160.0 length 0 0 0`, pass 2 - its prompt
 /// extends pass 1's - `DONE 3 13 0.4 60.0 length 0 0 0` (`decode_ms` = generated * 20 ms,
-/// reused 0). Python's arithmetic (`serve/service.py` 2125-2127 sums, 2289-2294 the replacement):
+/// reused 0). `r1c` F5 adds `--reuse`: the SECOND pass now reports `reused` 11 (its prompt
+/// extends pass 1's held stream, `fake_batch.py:159`) while pass 1 reports 0, so first-pass and
+/// last-pass figures are told apart and the `cached` pin below says which one the tally takes.
+/// Python's arithmetic (`serve/service.py` 2125-2127 sums, 2289-2294 the replacement):
 /// `completion_tokens` = 8 + 3 = 11, `generate_ms` = 160.0 + 60.0 = 220.0, `prompt_tokens` /
 /// `cached_tokens` / `prompt_ms` = pass 1's: 3 / 0 / 500.0.
 #[tokio::test]
 async fn the_done_sums_the_passes_as_python_does() {
     let maker: SinkMaker = Arc::new(|_request: &GenRequest, facts: &SinkFacts| Box::new(TwoPass::new(facts, None)));
-    let engine = Served::tee("done-sums", maker, &["--pms"]);
+    let engine = Served::tee("done-sums", maker, &["--pms", "--reuse"]);
     let _guard = engine.start(1).await;
     let mut stream = engine.generate(vec![97, 98, 99], 8, 1).await;
     let ended = collect_all(&mut stream).await;
@@ -99,6 +103,10 @@ async fn the_done_sums_the_passes_as_python_does() {
             reasoning_tokens: 0,
         },
         "completion sums the passes, prompt and cached are the first pass's"
+    );
+    assert_eq!(
+        ended.usage.cached_tokens, 0,
+        "F5: pass 2 reports reused 11 - the tally answers the FIRST pass that reported (pass 1's 0)"
     );
     assert_eq!(
         ended.prompt_ms, 500.0,
