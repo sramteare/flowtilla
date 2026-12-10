@@ -132,9 +132,14 @@ const fn usage(prompt: u32, completion: u32) -> Usage {
 /// hits the cap is yielded and counted like any other; the cap only stops
 /// what comes after, and the reply ends on the cap with the finish "length"
 /// (`serve/service.py` 1742 opens the run at "length", 2001 sets "stop" on
-/// the end token alone). The count is therefore the reasoning-state region
-/// cut at the cap - `min(cap, region)`, `cap` 0 being the rest of the
-/// context - the same truncation the rig's emission carries.
+/// the end token alone). The rig models a cap only where it lands inside the
+/// thinking text or exactly at its end, on a character boundary: there the
+/// count is the cap itself, and the emission is the first `cap` bytes of the
+/// thinking - one unit, bytes, for both. A cap that would cut at or past the
+/// closing tag, or anywhere in a reply with a call, spends tag and marker
+/// bytes the rig does not emit, so it panics rather than guess; no golden
+/// needs one (063 and 086 cap with thinking off, 089's cap is 0, the rest of
+/// the context). A real-sink rig over the mock engine is filed (LE3).
 ///
 /// The parser leaves the reasoning state at the completed `</think>`
 /// (`serve/frontend.py` 1876), or - a call the model writes inside its
@@ -148,31 +153,31 @@ const fn usage(prompt: u32, completion: u32) -> Usage {
 /// that opens with its call - `<tool_call>` plus its lead plus `<function=`
 /// (11 + 1 + 10 = 22 for the corpus's single newline).
 ///
-/// Shapes the rig does not model panic by name rather than guess: a thinking
-/// block whose last line before the tag carries an odd number of quotes -
-/// the parser may read the tag as the model mentioning it inside a quoted
-/// string rather than its close (`serve/frontend.py` 1724-1738), and the
-/// tally would not stop there - and a thinking-on script with neither a
-/// thinking block nor a call, where the parser would sit in the reasoning
-/// state for the whole reply and every token would count.
+/// The rig takes a script's `</think>` as its close; the parser's quoted-tag
+/// check (`serve/frontend.py` 1724-1738) is not modelled, and no corpus
+/// script quotes the tag. A thinking-on script with neither a thinking block
+/// nor a call panics: the parser would sit in the reasoning state for the
+/// whole reply and every token would count.
+/// The panic a cap the rig does not model raises.
+const UNMODELLED_CAP: &str = "rig does not model a cap past the reasoning region (see followups)";
+
 fn scripted_reasoning_tokens(script: &Script, thinking: bool, cap: u32) -> u32 {
+    if cap > 0 {
+        let cut = usize::try_from(cap).expect("a cap fits a usize");
+        assert!(script.call.is_none(), "{UNMODELLED_CAP}: a capped reply with a call");
+        if thinking {
+            assert!(
+                cut <= script.reasoning.len() && script.reasoning.is_char_boundary(cut),
+                "{UNMODELLED_CAP}: cap {cap} against {} bytes of thinking",
+                script.reasoning.len()
+            );
+            return cap;
+        }
+    }
     if !thinking {
         return 0;
     }
     let region = if !script.reasoning.is_empty() {
-        let last = script
-            .reasoning
-            .rsplit_once('\n')
-            .map_or(script.reasoning, |(_, last)| last);
-        if !last.trim_matches([' ', '\t']).is_empty()
-            && (last.matches('"').count() % 2 == 1 || last.matches('\'').count() % 2 == 1)
-        {
-            panic!(
-                "the rig does not model a thinking block whose last line before the closing tag \
-                 carries an odd number of quotes: the parser may read the tag as the model \
-                 mentioning it (serve/frontend.py 1724-1738), and the tally would not stop there"
-            );
-        }
         script.reasoning.len() + "</think>".len()
     } else if let Some(call) = &script.call {
         "<tool_call>".len() + call.lead.len() + "<function=".len()
@@ -183,12 +188,7 @@ fn scripted_reasoning_tokens(script: &Script, thinking: bool, cap: u32) -> u32 {
              (serve/frontend.py 1470) and every token would count"
         );
     };
-    let region = u32::try_from(region).expect("a script's count fits a u32");
-    if cap > 0 && cap < region {
-        cap
-    } else {
-        region
-    }
+    u32::try_from(region).expect("a script's count fits a u32")
 }
 
 /// The mock's default script (`serve/engine/mock.py`): a thinking block and an
@@ -401,14 +401,15 @@ impl Backend for GoldenBackend {
                 // granularity the streamed goldens carry (`serve/api/responses.py`
                 // feeds the Assembler one engine event at a time). The cap cuts the
                 // emission where it cuts the script (`serve/engine/mock.py` 77:
-                // `for t in script[:max_new]`; 0 is the rest of the context), so
-                // what goes out and what [`scripted_reasoning_tokens`] reads are
-                // one emission.
+                // `for t in script[:max_new]`; 0 is the rest of the context), in
+                // bytes as the byte tokenizer counts them, so what goes out and
+                // what [`scripted_reasoning_tokens`] reads are one emission.
                 let mut room = (cap > 0).then_some(cap);
                 for ch in script.reasoning.chars() {
+                    let bytes = u32::try_from(ch.len_utf8()).expect("a char's bytes fit a u32");
                     match room {
-                        Some(0) => break,
-                        Some(n) => room = Some(n - 1),
+                        Some(n) if n < bytes => break,
+                        Some(n) => room = Some(n - bytes),
                         None => {}
                     }
                     let delta = Delta {
@@ -420,9 +421,10 @@ impl Backend for GoldenBackend {
                     }
                 }
                 for ch in script.content.chars() {
+                    let bytes = u32::try_from(ch.len_utf8()).expect("a char's bytes fit a u32");
                     match room {
-                        Some(0) => break,
-                        Some(n) => room = Some(n - 1),
+                        Some(n) if n < bytes => break,
+                        Some(n) => room = Some(n - bytes),
                         None => {}
                     }
                     let delta = Delta {
@@ -1149,18 +1151,43 @@ async fn golden_086_responses_incomplete_stream() {
 /// not the script's whole 26.
 #[tokio::test]
 async fn a_cap_cutting_the_thinking_counts_only_what_was_produced() {
+    let (count, text) = capped_reply("Thinking about it.", 10).await;
+    assert_eq!(
+        Some(10),
+        count,
+        "the cap cut the thinking at 10 of its 26 reasoning-state tokens"
+    );
+    assert_eq!(
+        "Thinking a", text,
+        "the rig emitted the cap's cut, not the script's whole thinking"
+    );
+}
+
+/// The cap is bytes, as the byte tokenizer counts them, for the emission and
+/// the count alike: a cap of 3 inside `"\u{dc}ber"` is the two bytes of the
+/// `\u{dc}` and one more - `"\u{dc}b"`, counted 3 - not three characters.
+#[tokio::test]
+async fn a_cap_is_bytes_for_the_emission_and_the_count() {
+    let (count, text) = capped_reply("\u{dc}ber alles.", 3).await;
+    assert_eq!(Some(3), count);
+    assert_eq!("\u{dc}b", text);
+}
+
+/// A thinking-on reply of `reasoning` under `max_output_tokens: cap`: its
+/// reported reasoning count and the thinking text it emitted.
+async fn capped_reply(reasoning: &'static str, cap: u32) -> (Option<u64>, String) {
     let server = raised(GoldenBackend::new(vec![Script {
-        reasoning: "Thinking about it.",
+        reasoning,
         content: "Hello from the mock engine.",
         call: None,
-        usage: usage(246, 10),
+        usage: usage(246, cap),
         finish: FinishReason::Length,
         error: None,
     }]))
     .await;
     let req = server.build_post(
         "/v1/responses",
-        json!({ "model": MODEL, "input": "hi", "max_output_tokens": 10 })
+        json!({ "model": MODEL, "input": "hi", "max_output_tokens": cap })
             .to_string()
             .into_bytes(),
         &[("content-type", "application/json")],
@@ -1169,16 +1196,44 @@ async fn a_cap_cutting_the_thinking_counts_only_what_was_produced() {
     assert_eq!(200, response.status().as_u16());
     let bytes = to_bytes(response.into_body(), 10 << 20).await.expect("the body reads");
     let body: Value = serde_json::from_slice(&bytes).expect("a json body");
-    assert_eq!(
-        Some(10),
+    (
         body["usage"]["output_tokens_details"]["reasoning_tokens"].as_u64(),
-        "the cap cut the thinking at 10 of its 26 reasoning-state tokens"
-    );
-    assert_eq!(
-        Value::String("Thinking a".into()),
-        body["output"][0]["content"][0]["text"],
-        "the rig emitted the cap's cut, not the script's whole thinking"
-    );
+        body["output"][0]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+    )
+}
+
+/// The rig's cap model is narrow on purpose: a cap at the very end of the
+/// thinking text is modelled (all of it, counted whole), and a cap that
+/// would cut into the closing tag, past it into the answer, or anywhere in a
+/// reply with a call, panics by name - those spend tag and marker bytes the
+/// rig does not emit (`serve/engine/mock.py` 77).
+#[test]
+fn the_rig_models_a_cap_only_inside_the_thinking() {
+    assert_eq!(18, scripted_reasoning_tokens(&DEFAULT_SCRIPT, true, 18));
+    for cap in [19, 26, 30] {
+        let refused = std::panic::catch_unwind(|| scripted_reasoning_tokens(&DEFAULT_SCRIPT, true, cap));
+        let message = refused.expect_err("a cap past the thinking text panics");
+        let text = message.downcast_ref::<String>().map(String::as_str).unwrap_or_default();
+        assert!(text.contains(UNMODELLED_CAP), "cap {cap}: {text}");
+    }
+    let with_call = Script {
+        reasoning: "",
+        call: Some(Call {
+            lead: "\n",
+            name: "get_weather",
+            pieces: &[],
+        }),
+        ..DEFAULT_SCRIPT
+    };
+    for thinking in [true, false] {
+        let refused = std::panic::catch_unwind(|| scripted_reasoning_tokens(&with_call, thinking, 5));
+        let message = refused.expect_err("a capped reply with a call panics");
+        let text = message.downcast_ref::<String>().map(String::as_str).unwrap_or_default();
+        assert!(text.contains(UNMODELLED_CAP), "thinking {thinking}: {text}");
+    }
 }
 
 /// `087-responses-previous-response-id`: a stateless server refuses
