@@ -89,7 +89,7 @@ impl RequestSide {
             let end = self.sink.finish(engine_finish);
             // IR-2: the engine's DONE line has no reasoning count - the sink's
             // `thinking_n` fills the usage (S2011/S2381).
-            let usage = self.passes.usage_at(end.reasoning_tokens);
+            let usage = counted(self.passes.usage_at(end.reasoning_tokens), end.completion_tokens);
             // IR-1: the stop string that ended the reply rides on the Done (S2383).
             self.producer.delta(&end.delta).ok();
             let finish = self.reported(end.finish);
@@ -104,7 +104,7 @@ impl RequestSide {
     /// `Done` of the tallied figures.
     pub(super) fn finish_between_passes(&mut self) {
         let end = self.sink.finish(FinishReason::Cancel);
-        let usage = self.passes.usage_at(end.reasoning_tokens);
+        let usage = counted(self.passes.usage_at(end.reasoning_tokens), end.completion_tokens);
         self.producer.delta(&end.delta).ok();
         let finish = self.reported(end.finish);
         self.producer
@@ -238,6 +238,16 @@ impl PassTally {
             generate_ms: self.generate_ms,
         }
     }
+}
+
+/// IR-12: Python's `done["completion_tokens"]` is the loop's own `n`, not the engine's
+/// `generated` (basalt @ 0db0a4faa, serve/service.py S2381 chat / S2633 raw, the stop-id
+/// rule of S2494-2497); the sink's `None` keeps the tallied engine count.
+fn counted(mut usage: Usage, completion_tokens: Option<u32>) -> Usage {
+    if let Some(n) = completion_tokens {
+        usage.completion_tokens = n;
+    }
+    usage
 }
 
 #[cfg(test)]

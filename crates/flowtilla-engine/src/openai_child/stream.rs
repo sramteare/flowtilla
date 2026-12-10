@@ -15,6 +15,7 @@
 //! protocol) live in the profiles, not here: [`child_chat_body`] never sends
 //! them.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -426,6 +427,87 @@ pub fn parse_chunk(data: &str) -> Result<Chunk, EngineError> {
     }
     Ok(chunk)
 }
+
+/// Pass a chunk's tool-call fragments on under the [`ToolCallDelta`] contract:
+/// `id` and `name` are set on the call's **first** fragment only
+/// ([`ToolCallDelta`], `generate.rs` L166-178; Python `serve/api/openai.py`
+/// L132-145). Some upstreams repeat them on every fragment, and a consumer
+/// following the contract would then see the same call named again per piece.
+///
+/// `last` holds, per tool-call index (one map per stream), the `id` and `name`
+/// last passed on for that index. A fragment opens a NEW call at its index
+/// when nothing was sent there yet, or its `id` is set and differs from the
+/// id last sent there - unless the stored id is absent and its own name is
+/// absent or equal, which makes that id the current call's late id - or its
+/// `id` is absent, its `name` is set and differs from a name already sent
+/// there (a name-only fragment over a call that has no name yet is that
+/// call's late name, below - never a new call, so the stored id survives and
+/// an upstream that repeats the id after the late name repeats the call);
+/// such a fragment keeps its `id` and `name`
+/// and becomes the stored pair exactly as the fragment carries it: a new call
+/// stores the id it brought, or none - it never inherits the id of the call
+/// it replaced. An `id` or a `name` that is the empty string
+/// (`"id": ""`, `"function": {"name": ""}`) is read as absent, the empty name
+/// exactly like the empty id: it neither opens a call nor counts as a different
+/// id or name, and it is never stored nor passed on - so a fragment that
+/// repeats the call with both empty repeats it, rather than splitting it off
+/// under an empty name. A first fragment with both empty is the fragment that
+/// carries neither: it names nothing, and its stored pair is empty too, which
+/// leaves the index free for the name that follows. Every other
+/// fragment - `id` absent or equal to the stored one,
+/// `name` absent or equal - repeats the current call (or carries only
+/// argument text) and loses both - except one that repeats the stored id while
+/// the stored name is still absent and the fragment brings a name: that name is
+/// the current call's own name arriving late, so it is passed and stored and
+/// only the repeated `id` is cleared; and except its mirror - one that brings
+/// an id while the stored id is still absent and its name is absent or equal to
+/// the stored name: that id is the current call's own id arriving late, so it
+/// is passed and stored and only the repeated `name` is cleared. One shape
+/// stays ambiguous and is read as a repeat: a name-only fragment whose name
+/// EQUALS the one already sent at its index - the open call's name repeated
+/// (an upstream that repeats the name per piece), or, index-less, the
+/// name-only opener of a second call of the same function whose id comes a
+/// fragment later. Python's `_call` (basalt @ 0db0a4faa `serve/monitor.py`
+/// L165-182) folds it into the open slot too; reading it as a new call would
+/// send the name twice for every name-repeating upstream, so the index-less
+/// second call loses its name (the known index-less LOW). The test is
+/// per fragment, not per field:
+/// an upstream that omits `index` puts every call at index 0 (`as_u32`'s
+/// default), so two different calls of the same function share index 0 and
+/// name - only the id change marks the second a new call, and it keeps its
+/// name too. Argument text is never touched. Pure per stream, so
+/// [`parse_chunk`] stays stateless.
+pub fn keep_firsts_only(last: &mut BTreeMap<u32, (Option<String>, Option<String>)>, calls: &mut [ToolCallDelta]) {
+    for call in calls {
+        if call.id.as_deref() == Some("") {
+            call.id = None;
+        }
+        if call.name.as_deref() == Some("") {
+            call.name = None;
+        }
+        let (last_id, last_name) = last.get(&call.index).cloned().unwrap_or_default();
+        let late_id = last.contains_key(&call.index)
+            && last_id.is_none()
+            && call.id.is_some()
+            && (call.name.is_none() || call.name == last_name);
+        let new_call = !last.contains_key(&call.index)
+            || (call.id.is_some() && call.id != last_id && !late_id)
+            || (call.id.is_none() && call.name.is_some() && last_name.is_some() && call.name != last_name);
+        if new_call {
+            last.insert(call.index, (call.id.clone(), call.name.clone()));
+        } else if last_name.is_none() && call.name.is_some() {
+            last.insert(call.index, (last_id, call.name.clone()));
+            call.id = None;
+        } else if late_id {
+            last.insert(call.index, (call.id.clone(), last_name));
+            call.name = None;
+        } else {
+            call.id = None;
+            call.name = None;
+        }
+    }
+}
+
 /// The most of an error body text [`http_error`] keeps.
 const MAX_ERROR_TEXT: usize = 4 * 1024;
 
@@ -516,7 +598,8 @@ fn put_sampling(body: &mut Map<String, Value>, s: &Sampling) {
 
 /// One message in the `OpenAI` shape: the role word; `content` as a string
 /// when it is one text part, else the `{"type":"text"}` /
-/// `{"type":"image_url"}` array; the tool words when present.
+/// `{"type":"image_url"}` / `{"type":"video_url"}` array; the tool words when
+/// present.
 fn message_json(m: &ChatMessage) -> Value {
     let role = match m.role {
         Role::System => "system",
@@ -527,7 +610,7 @@ fn message_json(m: &ChatMessage) -> Value {
     let one_text = if m.content.len() == 1 {
         match &m.content[0] {
             ContentPart::Text(t) => Some(json!(t)),
-            ContentPart::Image { .. } => None,
+            ContentPart::Image { .. } | ContentPart::Video { .. } => None,
         }
     } else {
         None
@@ -540,6 +623,10 @@ fn message_json(m: &ChatMessage) -> Value {
                     ContentPart::Text(t) => json!({"type": "text", "text": t}),
                     ContentPart::Image { url } => {
                         json!({"type": "image_url", "image_url": {"url": url}})
+                    }
+                    // options forwarding to a child: lane B/C's decision (IR-13 follow-up)
+                    ContentPart::Video { url, .. } => {
+                        json!({"type": "video_url", "video_url": {"url": url}})
                     }
                 })
                 .collect(),
@@ -1078,6 +1165,9 @@ async fn stream_body<F, Fut>(
     Fut: Future<Output = EngineError>,
 {
     let mut decoder = SseDecoder::new();
+    // The id and name last passed on for each tool-call index: this stream's
+    // state for [`keep_firsts_only`].
+    let mut seen_tool_calls: BTreeMap<u32, (Option<String>, Option<String>)> = BTreeMap::new();
     let mut finish: Option<FinishReason> = None;
     let mut usage: Option<Usage> = None;
     let mut timings: Option<Timings> = None;
@@ -1156,7 +1246,10 @@ async fn stream_body<F, Fut>(
                     dispatched = true;
                     match parse_chunk(&data) {
                         Err(e) => return report_terminal(death, producer, e).await,
-                        Ok(chunk) => {
+                        Ok(mut chunk) => {
+                            // The `ToolCallDelta` contract: `id` and `name` ride each
+                            // call's first fragment only, whatever the upstream sent.
+                            keep_firsts_only(&mut seen_tool_calls, &mut chunk.delta.tool_calls);
                             let empty = chunk.delta.content.is_empty()
                                 && chunk.delta.reasoning.is_empty()
                                 && chunk.delta.tool_calls.is_empty()

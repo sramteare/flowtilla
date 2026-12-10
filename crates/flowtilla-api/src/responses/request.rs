@@ -1324,10 +1324,14 @@ fn late_system_to_user(messages: &mut [ChatMessage]) {
     }
 }
 
-/// Whether a message's content is text only (no image), the Python's
+/// Whether a message's content is text only (no image, no video), the Python's
 /// `isinstance(content, str)` for what `_parts_of` returns.
 fn is_text_content(content: &[ContentPart]) -> bool {
-    !content.iter().any(|part| matches!(part, ContentPart::Image { .. }))
+    // Video like image: `_parts_of` returns a list for a video part too, so a
+    // message carrying one is no `str` either.
+    !content
+        .iter()
+        .any(|part| matches!(part, ContentPart::Image { .. } | ContentPart::Video { .. }))
 }
 
 /// A message's text: its text parts joined, as `_text_of` joins them.
@@ -1337,7 +1341,9 @@ fn messages_text(message: &ChatMessage) -> String {
         .iter()
         .map(|part| match part {
             ContentPart::Text(text) => text.as_str(),
-            ContentPart::Image { .. } => "",
+            // Video like image: `_text_of` keeps only the text parts, so a
+            // video part joins the run as no text.
+            ContentPart::Image { .. } | ContentPart::Video { .. } => "",
         })
         .collect()
 }

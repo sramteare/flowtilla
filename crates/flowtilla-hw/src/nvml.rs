@@ -169,4 +169,8 @@ impl Hardware for Nvml {
     fn pid_identity(&self, _pid: u32) -> Result<Option<PidIdentity>, HwError> {
         Err(HwError::Unsupported)
     }
+
+    fn card_stats(&self, indices: &[u32]) -> Result<Vec<crate::card_stats::CardStats>, HwError> {
+        crate::card_stats::read_nvml(self, indices)
+    }
 }

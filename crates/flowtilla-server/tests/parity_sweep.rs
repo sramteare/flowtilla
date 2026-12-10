@@ -81,9 +81,9 @@ async fn a_get_on_a_post_only_route_names_the_method() {
 /// (adapted: with no chat route the loading half is the `/v1/load` round trip;
 /// the list carries both configured models, loaded or not, each row with the
 /// OpenAI object's required fields - `created` an integer and an `owned_by`.
-/// The Python's row `status.value` and `meta.n_ctx` are the start-up figures
-/// the `/v1/models` row grows with the adapter's figures (task 6b-2), and
-/// `owned_by` is this server's product, "flowtilla", not "basalt".)
+/// The Python's row `status.value` and `meta.n_ctx` answer from the core's
+/// books and the wired engine facts (TG1a), and `owned_by` is Basalt's
+/// "basalt" - the identity the operator tool keys on, plan §10.2.)
 #[tokio::test]
 async fn models_lists_every_one_loaded_or_not() {
     let server = TestServer::start(&["A", "B"], vec![fake_backend("A"), fake_backend("B")])
@@ -105,7 +105,7 @@ async fn models_lists_every_one_loaded_or_not() {
     for (id, row) in &data {
         assert!(row["created"].is_number(), "{id}: created is an integer: {row}");
         assert_eq!(row["object"], "model", "{id}");
-        assert_eq!(row["owned_by"], "flowtilla", "{id}");
+        assert_eq!(row["owned_by"], "basalt", "{id}");
     }
 }
 
