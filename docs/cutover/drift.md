@@ -17,6 +17,16 @@ touches the API layer, so that when the live tree moves, nothing it changed is f
 - **Upstream base of the pin**: c8a5f320b (2026-12-06). Upstream commits are listed from there.
 - **Checked to**: upstream 41f19c6da (2026-12-10). `tools/drift/` lists the commits after this one.
 
+The tool, run against a checkout of the reference:
+
+```
+tools/drift/drift.py list  --ref-repo <reference> --from c8a5f320b --to <new commit> [--other]
+tools/drift/drift.py check --ref-repo <reference> --from c8a5f320b --to <new commit> --log docs/cutover/drift.md
+```
+
+`list` prints the tracked commits as table rows to add (with `--other`, the other `serve/` commits, without those
+only in `serve/tests/` or `serve/web/`); `check` exits 1 and names every tracked commit this log does not name.
+
 ## The rule
 
 1. The shadow's reference is the live tree, not upstream main. A commit in this log changes nothing for the shadow
