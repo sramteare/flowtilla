@@ -193,6 +193,21 @@ pub(super) fn words(cell: &Cell, message: &str, cause: &Cause, stopping: bool) -
     }
 }
 
+/// The words the `OpenAI` routes (chat, completions) answer with: those formats
+/// write `err_body` of the `Error`'s own message, which `flowtilla-api`'s death
+/// arms arrive hinted. A stopping router answers the bare `str(e)` (`_died`,
+/// handler 449-451), so this takes the [`RESTART_HINT`] off while stopping and
+/// leaves every other message untouched. It only ever removes the shared table's
+/// hint - it never adds one - and, unlike [`hinted`] (which the Messages and
+/// Responses tables word themselves), it writes nothing.
+pub(super) fn strip_died_hint(message: &str, stopping: bool) -> &str {
+    if stopping {
+        message.strip_suffix(RESTART_HINT).unwrap_or(message)
+    } else {
+        message
+    }
+}
+
 // The constructors: one per answer shape, so a cell is one line and cites one
 // line.
 const fn plain(status: StatusCode, kind: &'static str, words: Words, cite: &'static str) -> Cell {

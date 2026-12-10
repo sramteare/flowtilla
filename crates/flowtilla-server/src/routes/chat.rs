@@ -45,6 +45,7 @@ use flowtilla_router::api::TurnId;
 use serde_json::Value;
 
 use super::body::{err_body, json_response, q};
+use super::error_map;
 use super::gates::api_gates;
 use super::turn::{collect_response, generate, header_pairs, json_chat_body, py_str, sse_response, Ask, Format, Meta};
 use super::{await_generation_name, shown_model, Shared};
@@ -56,8 +57,14 @@ pub(crate) async fn chat_completions(State(shared): State<Shared>, req: Request)
         Err(answer) => return answer,
     };
     // The shapes this route's turn is answered with, from what the body asked
-    // for; the turn itself is `super::turn`'s.
-    let format: Arc<dyn Format> = Arc::new(ChatFormat { include_usage });
+    // for; the turn itself is `super::turn`'s. `_died`'s restart hint rides the
+    // death only while the router runs, so the format reads `stopping` off the
+    // handle each time it words an error (messages.rs 92).
+    let handle = shared.handle.clone();
+    let format: Arc<dyn Format> = Arc::new(ChatFormat {
+        include_usage,
+        stopping: Arc::new(move || handle.stopping()),
+    });
     if streamed {
         // A streamed answer commits its SSE headers after one queue beat at
         // the latest (`serve/handler.py` 353-363): a request the join or the
@@ -202,6 +209,8 @@ struct ChatFormat {
     /// `stream_options.include_usage`: whether a streamed answer ends with
     /// `OpenAI`'s usage-only chunk (`serve/api/openai.py` 33-44).
     include_usage: bool,
+    /// Whether the router is stopping, for `_died`'s words.
+    stopping: error_map::Stopping,
 }
 
 impl Format for ChatFormat {
@@ -215,6 +224,7 @@ impl Format for ChatFormat {
     fn writer(&self, meta: Meta) -> Box<dyn super::turn::AnswerWriter> {
         Box::new(ChatAnswer {
             include_usage: self.include_usage,
+            stopping: Arc::clone(&self.stopping),
             meta,
             content: String::new(),
             reasoning: String::new(),
@@ -229,9 +239,11 @@ impl Format for ChatFormat {
 
     /// The `OpenAI` error body, byte for byte [`err_body`]'s: a refusal's status
     /// is the answer's own and the body carries no status field, so the status
-    /// is not read here.
+    /// is not read here. A death's message arrives hinted from the shared table;
+    /// a stopping router drops the hint (`_died`, handler 449-451), so the
+    /// message is run through [`error_map::strip_died_hint`] first.
     fn error_body(&self, _status: StatusCode, kind: &str, message: &str) -> String {
-        err_body(kind, message)
+        err_body(kind, error_map::strip_died_hint(message, (self.stopping)()))
     }
 
     /// The route this format answers, as `routes::body`'s `confused_sentence`
@@ -255,6 +267,9 @@ struct ChatAnswer {
     /// `stream_options.include_usage`: whether a streamed answer ends with
     /// `OpenAI`'s usage-only chunk (`serve/api/openai.py` 33-44).
     include_usage: bool,
+    /// Whether the router is stopping, for `_died`'s words on a mid-stream
+    /// failure.
+    stopping: error_map::Stopping,
     /// What the answer names itself with.
     meta: Meta,
     /// The answer text, the content deltas joined.
@@ -357,9 +372,12 @@ impl super::turn::AnswerWriter for ChatAnswer {
     /// A failure after the headers went out: the chat answer's error body as
     /// one `data: ` frame, then `[DONE]` (`serve/handler.py` 1078-1083). The
     /// error arrives as data, and this API's body is `err_body` of its `type`
-    /// and its message - the bytes `flowtilla-api`'s mapping has always written.
+    /// and its message - the bytes `flowtilla-api`'s mapping has always written,
+    /// with a stopping router's death stripped of its restart hint
+    /// (`_died`, handler 449-451).
     fn failed(&mut self, error: &super::turn::Error) -> Vec<String> {
-        super::turn::openai_failed(&err_body(&error.kind, &error.message))
+        let message = error_map::strip_died_hint(&error.message, (self.stopping)());
+        super::turn::openai_failed(&err_body(&error.kind, message))
     }
 
     /// The chat answer's quiet beat: the queue's keep-alive comment, written
@@ -393,5 +411,93 @@ impl super::turn::AnswerWriter for ChatAnswer {
                 timings: self.end.timings,
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod restart_hint_tests {
+    use super::super::error_map::{assert_died_words, running, Stopping, RESTART_HINT};
+    use super::super::turn::{AnswerWriter, Cause, EngineCause, Error, Format, Meta, StartError};
+    use super::ChatFormat;
+    use axum::http::StatusCode;
+    use flowtilla_engine::outcome::EngineError;
+    use std::sync::Arc;
+
+    fn chat(stopping: Stopping) -> ChatFormat {
+        ChatFormat {
+            include_usage: false,
+            stopping,
+        }
+    }
+
+    fn flipped(stopping: bool) -> Stopping {
+        Arc::new(move || stopping)
+    }
+
+    fn meta() -> Meta {
+        Meta {
+            id: "chatcmpl-test".to_string(),
+            model: "basalt".to_string(),
+            created: 0,
+        }
+    }
+
+    // The death through the route's own conversion: `Format::start_error` runs
+    // `engine_error`, whose message `flowtilla-api`'s `died` already hinted.
+    fn death(format: &ChatFormat) -> Error {
+        match format.start_error(&EngineError::Died {
+            note: "the engine died".to_string(),
+        }) {
+            StartError::Refuse(error) => error,
+            StartError::Hold => panic!("the chat route refuses a start death"),
+        }
+    }
+
+    fn before_and_after(format: &ChatFormat, error: &Error) -> (String, String) {
+        let before = format.error_body(error.status, &error.kind, &error.message);
+        let mut writer: Box<dyn AnswerWriter> = format.writer(meta());
+        let after = writer.failed(error).concat();
+        (before, after)
+    }
+
+    #[test]
+    fn a_death_carries_the_restart_hint_while_running() {
+        let format = chat(running());
+        let error = death(&format);
+        let (before, after) = before_and_after(&format, &error);
+        for (what, text) in [("before the stream", &before), ("mid-stream", &after)] {
+            assert!(text.contains("the engine died"), "{what}: {text}");
+            assert!(text.contains(RESTART_HINT), "{what} must keep the hint: {text}");
+        }
+    }
+
+    #[test]
+    fn a_death_drops_the_restart_hint_while_stopping() {
+        let format = chat(flipped(true));
+        let error = death(&format);
+        let (before, after) = before_and_after(&format, &error);
+        for (what, text) in [("before the stream", &before), ("mid-stream", &after)] {
+            assert!(text.contains("the engine died"), "{what}: {text}");
+            assert!(!text.contains(RESTART_HINT), "{what} must drop the hint: {text}");
+        }
+    }
+
+    #[test]
+    fn a_death_follows_the_shared_died_assertion() {
+        assert_died_words(&|stopping| -> Box<dyn Format> { Box::new(chat(stopping)) });
+    }
+
+    #[test]
+    fn a_non_death_message_is_the_same_whether_stopping_or_not() {
+        let error = Error {
+            status: StatusCode::BAD_REQUEST,
+            kind: "invalid_request_error".to_string(),
+            message: "prompt: a string or a list of one string".to_string(),
+            cause: Cause::Engine(EngineCause::Failed),
+        };
+        let while_running = before_and_after(&chat(running()), &error);
+        let while_stopping = before_and_after(&chat(flipped(true)), &error);
+        assert_eq!(while_running.0, while_stopping.0, "before the stream");
+        assert_eq!(while_running.1, while_stopping.1, "mid-stream");
     }
 }
