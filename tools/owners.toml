@@ -1360,6 +1360,16 @@ owner = "LE1b"
 why = "the pass-loop tests"
 
 [[own]]
+glob = "crates/flowtilla-engine/tests/basalt_le1b_r2*.rs"
+owner = "LE1b"
+why = "round 2's end-to-end pass tests (the sink's first_pass/next_pass hooks)"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/le1b_r2/**"
+owner = "LE1b"
+why = "round 2's scripted pass fixtures"
+
+[[own]]
 glob = "crates/flowtilla-engine/src/process/registry.rs"
 owner = "LC5"
 why = "the engine-child registry the forced stop acts on (LC5-F1)"
