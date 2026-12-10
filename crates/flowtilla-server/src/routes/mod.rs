@@ -33,6 +33,7 @@ mod chat;
 mod control;
 mod error_map;
 mod gates;
+mod media;
 mod messages;
 mod pyjson;
 mod responses;

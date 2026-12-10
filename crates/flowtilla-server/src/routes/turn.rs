@@ -33,6 +33,7 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
 use super::body::{confused_sentence, err_body, json_response, refusal_answer, AWAIT_BOUND, AWAIT_CLOSED};
+use super::media;
 #[cfg(test)]
 use super::ServerConfig;
 use super::Shared;
@@ -808,6 +809,46 @@ async fn start_generation_inner(
         replica: replica.0,
         generation: generation.0,
     };
+    // The request's image faults, answered where Python's `_check_images` runs:
+    // inside `prepare`, so after the grant and before the engine call (see
+    // [`media`]). The refusal is the format's own start error at 400, and it is
+    // handled exactly as the engine call's own start-time error is handled below
+    // - the refusal answered now, or held to ride the stream as the error the
+    // answer opens with - so the route's answer is one shape either way.
+    //
+    // The vision flag is the server's own record of Python's `svc.vision is not
+    // None` (`serve/service.py` 1507), which [`crate::facts::Facts::vision`]
+    // carries: the actor's object seam (`flowtilla_router::api::ReplicaBackend`)
+    // hands the handler the engine's *operations* only, never
+    // `Backend::capabilities`, so the request path reads the facts the start-up
+    // wiring filled. A model with no facts is a model with no vision, which is
+    // what a server started without `--vision` is in the Python.
+    let vision = (shared.cfg.engine_facts)(model).is_some_and(|facts| facts.vision);
+    if let Err(message) = media::check_images(&gen_request, vision) {
+        let error = EngineError::Failed {
+            status: Some(400),
+            kind: "invalid_request_error".to_string(),
+            message,
+        };
+        return match format.start_error(&error) {
+            StartError::Refuse(error) => Err(Refusal {
+                error,
+                retry_after: None,
+            }),
+            StartError::Hold => {
+                let (stream, producer) = channel();
+                producer.error(error);
+                producer.end();
+                Ok((
+                    Answer {
+                        generation,
+                        meta: answer_meta(format, shared, Some(turn), model),
+                    },
+                    stream,
+                ))
+            }
+        };
+    }
     let stream =
         match tokio::time::timeout(shared.cfg.control_wait, engine.backend.generate_op(lease, gen_request)).await {
             Ok(Ok(stream)) => stream,
