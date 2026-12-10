@@ -1,0 +1,216 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+//! `LC5b` step 1: the start-up kit the Basalt arm hands to `shaper_sinks`
+//! (`basalt_kit.rs`), against a tiny qwen4 tokenizer dir.
+//!
+//! The dir (`tests/data/lc5b_tok/`, pattern: `flowtilla-models/tests/
+//! qwen4_tokenizer.rs` 20-60): the byte alphabet at ids 0..255, then the type-3
+//! controls `<|im_end|>` 256, `<|endoftext|>` 257, `<think>` 258, `</think>`
+//! 259, `<tool_call>` 260, `</tool_call>` 261; one merge (`a b`).
+//! The rules pinned here, with the Python (`basalt @ 0db0a4faa`): the
+//! tokenizer files (`serve/server.py 351-366`), the marks check
+//! (`serve/service.py 136-147`), the stop ids (`serve/models/qwen4.py 12`,
+//! `serve/service.py 156-161`) and the settings copy (`serve/service.py
+//! 274-277`).
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use flowtilla_engine::basalt::backend::session_task::SinkFacts;
+use flowtilla_engine::generate::{GenRequest, ReasoningSpec};
+use flowtilla_engine::shaping::{shaper_sinks, AnswerRoom, ShapeEncode};
+use flowtilla_models::qwen4_dialect::{mark, Qwen4Parser};
+use flowtilla_server::basalt_kit::{qwen4_shape_model, KitError, KitSettings};
+
+/// One of the tiny-pack dirs under `tests/data/`.
+fn dir(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(name)
+}
+
+/// Unit settings: a loop length and an answer room distinct from the defaults.
+fn settings() -> KitSettings {
+    KitSettings {
+        thinking_loop_tokens: 64,
+        reasoning_budget_tokens: None,
+        answer_room: AnswerRoom::Auto,
+    }
+}
+
+/// The expected stop ids (`<|im_end|>`, `<|endoftext|>`, dialect `stop_texts` of
+/// `serve/models/qwen4.py 12`, encoded `parse_special=True` - the `stop_ids`
+/// property, `serve/service.py 156-161`).
+const STOP_IDS: [u32; 2] = [256, 257];
+
+/// The expected marks: id -> the tag's mark text (Python `MARK`,
+/// `serve/models/qwen4.py 19`; `Service.marks`, `serve/service.py 136-147`).
+fn expected_marks() -> HashMap<u32, String> {
+    [
+        (258, "<think>"),
+        (259, "</think>"),
+        (260, "<tool_call>"),
+        (261, "</tool_call>"),
+    ]
+    .into_iter()
+    .map(|(id, tag)| (id, mark(tag).unwrap().to_string()))
+    .collect()
+}
+
+/// a. The kit builds off the tiny pack: the stop ids, the four marks, the
+/// parser, the caps and the copied settings are what the Python puts on the
+/// service.
+#[test]
+fn the_kit_builds_with_the_qwen4_marks_and_stop_ids() {
+    let m = qwen4_shape_model(&dir("lc5b_tok"), settings()).expect("the tiny qwen4 pack builds a kit");
+    assert_eq!(m.tok.vocab_size(), 262, "the tiny vocabulary");
+    assert_eq!(
+        m.dialect.stop_ids, STOP_IDS,
+        "the dialect stop ids, qwen4.py 12 + service.py 156-161"
+    );
+    assert_eq!(m.marks, expected_marks(), "the four control marks, service.py 136-147");
+    let want: fn(bool, Option<&serde_json::Value>, bool) -> Qwen4Parser = Qwen4Parser::new;
+    assert!(
+        std::ptr::fn_addr_eq(m.parser, want),
+        "the parser is Qwen4Parser::new (qwen4.py 126-127)"
+    );
+    assert!(m.caps.soft_stops, "soft_stops on");
+    assert!(!m.caps.has_grammar, "has_grammar false");
+    assert_eq!(m.thinking_loop_tokens, 64, "the setting copied (service.py 277)");
+    assert_eq!(m.answer_room, AnswerRoom::Auto, "the setting copied (service.py 275)");
+    assert_eq!(m.reasoning_budget_tokens, None, "no default budget (service.py 274)");
+}
+
+/// a. A `pre` the tokenizer itself refuses - a name `bpe.rs` does not cover,
+/// here `"nope"` (`tests/data/lc5b_tok_pre_nope`) - is refused as
+/// `UnsupportedPre` naming it: the kit maps `BpeError::UnsupportedPre` from
+/// `Bpe::from_parts` unchanged, and its text no longer claims the port speaks
+/// `"qwen4"` only (integrator decision 2026-12-10: which pres are allowed is
+/// the tokenizer's call, not the kit's; more pres are coming).
+#[test]
+fn a_pre_the_tokenizer_refuses_is_unsupported_pre_naming_it() {
+    let err = qwen4_shape_model(&dir("lc5b_tok_pre_nope"), settings())
+        .err()
+        .expect("a nope pack is refused");
+    assert!(
+        matches!(&err, KitError::UnsupportedPre(pre) if pre.as_str() == "nope"),
+        "the refusal is UnsupportedPre naming nope: {err:?}"
+    );
+    assert!(
+        !err.to_string().contains("qwen4"),
+        "the text no longer says the port speaks qwen4 only: {err}"
+    );
+}
+
+/// b. A `pre` the tokenizer builds but this kit has no shaping dialect wired
+/// for is refused with the dialect's own words - NOT the tokenizer's
+/// `UnsupportedPre` (`flowtilla-models/src/bpe.rs` covers `"qwen4"` and
+/// `"qwen35"` as of #76) - and a missing tokenizer file is refused naming
+/// the file (`serve/server.py 352-365`).
+#[test]
+fn an_unwired_dialect_pre_and_a_missing_file_are_refused_by_name() {
+    let err = qwen4_shape_model(&dir("lc5b_tok_pre35"), settings())
+        .err()
+        .expect("a qwen35 pack is refused");
+    assert!(
+        matches!(&err, KitError::NoDialect(pre) if pre.as_str() == "qwen35"),
+        "the qwen35 pack is refused as NoDialect naming qwen35, not UnsupportedPre: {err:?}"
+    );
+    let err = qwen4_shape_model(&dir("lc5b_tok_no_merges"), settings())
+        .err()
+        .expect("a pack without merges.txt is refused");
+    assert!(
+        err.to_string().contains("merges.txt"),
+        "the message names the file: {err}"
+    );
+}
+
+/// c. A tag that is not one control token - `<think>` here is an ordinary
+/// type-1 token, so it encodes to several ids - is refused (the marks check,
+/// `serve/service.py 136-147`).
+#[test]
+fn a_tag_that_is_not_one_control_token_is_refused() {
+    let err = qwen4_shape_model(&dir("lc5b_tok_two_ids"), settings())
+        .err()
+        .expect("a tag that is not one control token is refused");
+    assert!(err.to_string().contains("<think>"), "the message names the tag: {err}");
+}
+
+/// IR-6: through `shaper_sinks(Arc::new(kit))` the request's own thinking
+/// switch routes the reply: thinking off (effort `None`) keeps `<think>`-led
+/// text in the content with nothing in the reasoning; thinking on puts it in
+/// the reasoning (`ReasoningSpec.thinking`, the sink's IR-6 switch).
+#[test]
+fn ir6_the_kit_sink_routes_thinking_by_the_request_switch() {
+    let kit = Arc::new(qwen4_shape_model(&dir("lc5b_tok"), settings()).expect("the kit builds"));
+    let maker = shaper_sinks(Arc::clone(&kit));
+    let facts = SinkFacts {
+        max_context: 0,
+        prompt_len: 4,
+        prompt_ids: None,
+        batched: false,
+    };
+    let think = ShapeEncode::encode(kit.tok, "<think>", true);
+    assert_eq!(think, vec![258], "the tag is its one control id");
+    let text = ShapeEncode::encode(kit.tok, "hi", false);
+    assert_eq!(text, vec![104, 105], "the text is its bytes");
+
+    let mut off = GenRequest::text("hi".to_string(), 64);
+    off.reasoning = ReasoningSpec {
+        thinking: false,
+        budget_tokens: None,
+        raw: false,
+        ..ReasoningSpec::default()
+    };
+    let mut sink = maker(&off, &facts);
+    let mut content = String::new();
+    let mut reasoning = String::new();
+    for id in think.iter().chain(text.iter()) {
+        let delta = sink.push(*id, None);
+        content.push_str(&delta.content);
+        reasoning.push_str(&delta.reasoning);
+    }
+    assert!(
+        content.contains("hi"),
+        "IR-6: thinking off keeps the text in the content"
+    );
+    assert!(reasoning.is_empty(), "IR-6: thinking off opens no reasoning");
+
+    let on = GenRequest {
+        reasoning: ReasoningSpec {
+            thinking: true,
+            ..ReasoningSpec::default()
+        },
+        ..GenRequest::text("hi".to_string(), 64)
+    };
+    let mut sink = maker(&on, &facts);
+    let mut content = String::new();
+    let mut reasoning = String::new();
+    for id in think.iter().chain(text.iter()) {
+        let delta = sink.push(*id, None);
+        content.push_str(&delta.content);
+        reasoning.push_str(&delta.reasoning);
+    }
+    assert!(
+        reasoning.contains("hi"),
+        "IR-6: thinking on puts the text in the reasoning"
+    );
+    assert!(content.is_empty(), "IR-6: nothing reaches the answer while thinking");
+}
+
+/// e. The service's default budget of 0 is no default: `Some(0)` becomes
+/// `None` (`reasoning_budget_tokens = 0  # (0: none)`, `serve/service.py 274`
+/// - `reasoning_budget` reads a 0 as none, S345-373).
+#[test]
+fn a_zero_default_reasoning_budget_is_no_budget() {
+    let zero = KitSettings {
+        reasoning_budget_tokens: Some(0),
+        ..settings()
+    };
+    let m = qwen4_shape_model(&dir("lc5b_tok"), zero).expect("the kit builds");
+    assert_eq!(m.reasoning_budget_tokens, None, "0 is none (service.py 274)");
+    let real = KitSettings {
+        reasoning_budget_tokens: Some(8),
+        ..settings()
+    };
+    let m = qwen4_shape_model(&dir("lc5b_tok"), real).expect("the kit builds");
+    assert_eq!(m.reasoning_budget_tokens, Some(8), "a real default is copied");
+}

@@ -364,6 +364,12 @@ impl OpenAiChildBackend {
     /// EADDRINUSE retry calls this yet (`process::port::is_address_in_use`
     /// has no caller); a picked port taken between the pick and the child's
     /// bind fails the start.
+    ///
+    /// The ALIAS is settled at the same place and by the same rule, because
+    /// `{alias}` renders FROM the spec too: a launch the router gave no alias
+    /// gets the model's name rendered into argv/env, so a profile that writes
+    /// `--alias {alias}` (llama-server's word) launches instead of being
+    /// refused, and an alias the spec did give wins.
     fn plan_launch(&self, spec: &LaunchSpec) -> LaunchPlan {
         let port = match spec.port {
             Some(port) => {
@@ -377,10 +383,22 @@ impl OpenAiChildBackend {
             }
             None => pick_port().map_err(|e| format!("no free port for the engine: {e}"))?,
         };
-        let planned = spec.clone().with_port(Some(port));
+        // The alias is filled exactly where the port is filled, for the
+        // rendered argv/env AND for the fingerprint spec, with the same default
+        // the served name takes in `start_engine` (`spec.alias.clone()
+        // .unwrap_or_else(|| spec.model.clone())`, this file's line 530): the
+        // child is told to serve under the name the router reports, and an
+        // explicit `spec.alias` wins over it.
+        let planned = spec
+            .clone()
+            .with_port(Some(port))
+            .with_alias(Some(spec.alias.clone().unwrap_or_else(|| spec.model.clone())));
         let argv = render_argv(&self.profile, &planned)?;
         let env = render_env(&self.profile, &planned)?;
-        let named = spec.clone().with_port(Some(spec.port.unwrap_or(0)));
+        let named = spec
+            .clone()
+            .with_port(Some(spec.port.unwrap_or(0)))
+            .with_alias(Some(spec.alias.clone().unwrap_or_else(|| spec.model.clone())));
         let fingerprint = fingerprint_of(
             &render_argv(&self.profile, &named)?,
             &render_env(&self.profile, &named)?,
@@ -1485,6 +1503,108 @@ async fn error_or_death(mut states: watch::Receiver<RunState>, e: EngineError) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flowtilla_config::profile::parse_profiles;
+    use serde_json::json;
+
+    /// The LB5 profile: a child whose argv needs `--alias {alias}` — the shape
+    /// `llama-server` launches with (`--alias NAME`), and the one the real-GPU
+    /// smoke hit. Built by the one parser the built-ins go through, so the
+    /// placeholders are the config's own and not a hand-written struct's.
+    fn alias_profile() -> EngineProfile {
+        let section = json!([{
+            "name": "aliaschild",
+            "argv": ["llama-server", "--model", "{model_path}", "--alias", "{alias}", "--port", "{port}"],
+            "env": [],
+            "health": {"path": "/health", "loading_status": [], "ready_status": 200},
+            "stop": "signals",
+            "caps": {"tools": false, "grammar": false, "logprobs": false, "vision": false,
+                     "prompt_cache": false, "multi_card": "one"}
+        }]);
+        let Ok(profiles) = parse_profiles("profiles", &section) else {
+            panic!("the test profile parses");
+        };
+        match profiles.into_values().next() {
+            Some(profile) => profile,
+            None => panic!("the test profile carries the one profile it wrote"),
+        }
+    }
+
+    /// A backend for [`alias_profile`]. Its log home is never touched:
+    /// [`OpenAiChildBackend::plan_launch`] renders and fingerprints only, the
+    /// log file belongs to the fork this test never runs.
+    fn alias_backend() -> OpenAiChildBackend {
+        let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/lb5-alias-unit");
+        OpenAiChildBackend::new(alias_profile(), log_dir, "lb5-alias")
+    }
+
+    /// The plan of one launch, or the refusal's text: a test that cannot plan
+    /// has nothing to compare, so the refusal is the failure.
+    fn planned(backend: &OpenAiChildBackend, spec: &LaunchSpec) -> (Vec<String>, String) {
+        match backend.plan_launch(spec) {
+            Ok((argv, _env, _port, fingerprint)) => (argv, fingerprint),
+            Err(note) => panic!("the launch plans: {note}"),
+        }
+    }
+
+    /// The word that follows `--alias` in a rendered argv, `None` when the argv
+    /// carries no such flag.
+    fn alias_word(argv: &[String]) -> Option<&str> {
+        argv.iter()
+            .zip(argv.iter().skip(1))
+            .find(|(flag, _)| *flag == "--alias")
+            .map(|(_, value)| value.as_str())
+    }
+
+    /// The launch every alias test renders: one model, one pack, one explicit
+    /// port (a picked port would differ between two calls and blur what is
+    /// under test here), no alias.
+    fn alias_spec() -> LaunchSpec {
+        LaunchSpec::new("m", "/m/x.gguf").with_port(Some(18123))
+    }
+
+    /// (a) A profile whose argv carries `--alias {alias}` launches when the
+    /// spec has no alias: the backend fills the alias where it fills the port,
+    /// with the model's name.
+    #[test]
+    fn a_profile_needing_an_alias_renders_the_models_name() {
+        let backend = alias_backend();
+        let (argv, _fingerprint) = planned(&backend, &alias_spec());
+        assert_eq!(
+            alias_word(&argv),
+            Some("m"),
+            "the rendered argv carries the model's name where {{alias}} was: {argv:?}"
+        );
+    }
+
+    /// (b) An explicit alias wins: the spec's own word is what the child is
+    /// told to serve under, never the model's name.
+    #[test]
+    fn an_explicit_alias_wins_over_the_models_name() {
+        let backend = alias_backend();
+        let spec = alias_spec().with_alias(Some("served".to_string()));
+        let (argv, _fingerprint) = planned(&backend, &spec);
+        assert_eq!(
+            alias_word(&argv),
+            Some("served"),
+            "the rendered argv carries the spec's alias: {argv:?}"
+        );
+    }
+
+    /// (c) The default is the same launch: a spec with no alias and one whose
+    /// alias IS the model's name fingerprint alike — two starts of one launch
+    /// never split into two resident identities — while another alias is a
+    /// different launch.
+    #[test]
+    fn the_alias_default_does_not_split_the_launch_identity() {
+        let backend = alias_backend();
+        let named = alias_spec().with_alias(Some("m".to_string()));
+        let other = alias_spec().with_alias(Some("other".to_string()));
+        let (_argv, plain) = planned(&backend, &alias_spec());
+        let (_argv, as_name) = planned(&backend, &named);
+        let (_argv, elsewhere) = planned(&backend, &other);
+        assert_eq!(plain, as_name, "the default alias is the model's name, so one launch");
+        assert_ne!(plain, elsewhere, "another alias is another launch");
+    }
 
     /// The stamp arithmetic that used to run through a `u32` and broke past
     /// 71 min of uptime: a stamp taken at `born + 2 h` must still compare

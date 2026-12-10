@@ -100,6 +100,13 @@ impl BasaltBackend {
         // (each card gets its own backend), so this replica takes the first
         // entry and the router names the cards that lead to it.
         let bounds = self.bounds.unwrap_or_else(|| Bounds::production(&only.argv));
+        // PK1b: a folder a live process already holds is refused right
+        // before the folder is made sure to exist - the check runs first,
+        // so a refused start never creates the folder.
+        if let Err(why) = super::folders::refuse_live_folder(&only.argv) {
+            self.run.send(prior).ok();
+            return Err(EngineError::Start(why));
+        }
         // A disk tier's conversation folder is made sure to exist right
         // before the spawn (a deliberate divergence from modelfile.py:107,
         // see `folders::ensure_conversation_dir`): no process is forked

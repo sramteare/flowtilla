@@ -1,0 +1,106 @@
+{
+ "packs": {
+  "Qwen3.8-FN-UD-Q4_K_XL.self-converted.basalt": {
+   "arch": "qwen4exp",
+   "cache_dir_name": "ddfee9f3749c30fc",
+   "chat_protocol": null,
+   "dialect": "Qwen",
+   "model_name": "Qwen3.8-Flash-Next UD-Q4_K_XL",
+   "sampling": {
+    "temperature": 1.0,
+    "top_k": 20,
+    "top_p": 0.95
+   },
+   "sections": [
+    "tokenizer/chat_template.jinja",
+    "tokenizer/merges.txt",
+    "tokenizer/token_type.json",
+    "tokenizer/tokenizer.json",
+    "tokenizer/vocab.json",
+    "dense",
+    "dense.index",
+    "experts",
+    "experts.layout",
+    "gguf",
+    "mtp/dense",
+    "mtp/dense.index",
+    "mtp/experts",
+    "hc8",
+    "meta"
+   ],
+   "tokenizer": {
+    "chat_template.jinja": {
+     "sha256": "12827f24b742ea4e80cdc12dbcf9622227056b9f797252a3149263d4f9aaadce",
+     "size": 9993
+    },
+    "merges.txt": {
+     "sha256": "4ba698529766c7a2f5052083ea10cdf2485577f5237a332ee291054eb11e3332",
+     "size": 3353258
+    },
+    "token_type.json": {
+     "sha256": "5088c8c298fc06af8382ddb3b76c888703ac2634e82263b97eedcc2ad202738b",
+     "size": 744960
+    },
+    "tokenizer.json": {
+     "sha256": "47f715795cdd20c65e7c6198a58d8a9b70618e210d4f1368fcb3705abf062aa0",
+     "size": 531
+    },
+    "vocab.json": {
+     "sha256": "4ba64f0332abcfb0b600b7df1537d1e836e68009d5fb7cdb77339738dc6365c4",
+     "size": 5737005
+    }
+   }
+  },
+  "Qwen4-35B-A3B-UD-Q8_K_XL-mtp.basalt": {
+   "arch": "qwen4exp",
+   "cache_dir_name": "d88e7ebc05510efd",
+   "chat_protocol": "qwen4",
+   "dialect": "Qwen4",
+   "model_name": "Qwen4-35B-A3B-UD-Q8_K_XL",
+   "sampling": {
+    "temperature": 1.0,
+    "top_k": 20,
+    "top_p": 0.95
+   },
+   "sections": [
+    "tokenizer/chat_template.jinja",
+    "tokenizer/merges.txt",
+    "tokenizer/token_type.json",
+    "tokenizer/tokenizer.json",
+    "tokenizer/vocab.json",
+    "dense",
+    "dense.index",
+    "experts",
+    "experts.layout",
+    "gguf",
+    "mtp/dense",
+    "mtp/dense.index",
+    "mtp/experts",
+    "hc8",
+    "meta"
+   ],
+   "tokenizer": {
+    "chat_template.jinja": {
+     "sha256": "50383841da44f207c2963a785171af043576cd160e905140878537cf72dd4e78",
+     "size": 11373
+    },
+    "merges.txt": {
+     "sha256": "4ba698529766c7a2f5052083ea10cdf2485577f5237a332ee291054eb11e3332",
+     "size": 3353258
+    },
+    "token_type.json": {
+     "sha256": "4b6efcb1612066847b5ad7522d44908d311484f022bd521f470daa621c29db36",
+     "size": 744960
+    },
+    "tokenizer.json": {
+     "sha256": "8579a4c1b35f3bbad446ea8bb4ec417f2cbfbd416c18b4df3202d960a6d90c1a",
+     "size": 489
+    },
+    "vocab.json": {
+     "sha256": "4ba64f0332abcfb0b600b7df1537d1e836e68009d5fb7cdb77339738dc6365c4",
+     "size": 5737005
+    }
+   }
+  }
+ }
+}
