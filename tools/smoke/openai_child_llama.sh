@@ -650,22 +650,40 @@ st_e() {
 
 # st_f: once flowtilla's pid is held by a DIFFERENT process (a reused pid),
 # nothing is read off it: same_process (the guard of record_children) is false,
-# session_still_ours is false, and record_session adopts nothing. A setsid'd
-# `sleep` of the self-test's own plays the different process: it is recorded
-# under a wrong start time, exactly how a reused pid looks.
+# session_still_ours is false, and record_session adopts nothing - although the
+# session holds a member named like ours (`sleep`) that it WOULD adopt without
+# the guard. The self-test's own `setsid bash -c 'sleep 300 & wait'` plays the
+# different process, recorded under a wrong start time, exactly how a reused
+# pid looks.
 st_f() {
-  local pid start before
-  if ! st_start_sleep 300; then
-    st_bad "st_f: the stand-in sleep did not lead its own session (see $SINK)"
-    return 0
-  fi
-  pid=$ST_PID
+  local pid start member sleep_pid="" waited=0 before
+  setsid bash -c 'sleep 300 & wait' &
+  pid=$!
+  wait_session_leader "$pid" bash
   start=$(proc_start "$pid" 2>>"$SINK") || {
-    st_bad "st_f: no start time for the stand-in sleep $pid"
+    st_bad "st_f: no start time for the stand-in bash $pid"
     return 0
   }
   ST_PIDS+=("$pid")
   ST_STARTS+=("$start")
+  while ((waited < 10)) && [[ -z $sleep_pid ]]; do
+    while read -r member; do
+      if [[ -n $member && $member != "$pid" ]]; then
+        sleep_pid=$member
+        break
+      fi
+    done < <(session_members "$pid")
+    if [[ -z $sleep_pid ]]; then
+      sleep 1
+      waited=$((waited + 1))
+    fi
+  done
+  if [[ -z $sleep_pid ]]; then
+    st_bad "st_f: the stand-in session never held its sleep"
+    return 0
+  fi
+  ST_PIDS+=("$sleep_pid")
+  ST_STARTS+=("$(proc_start "$sleep_pid" 2>>"$SINK")")
   FLOWTILLA_PID=$pid
   FLOWTILLA_START=$((start - 1))
   before=${#CHILD_PIDS[@]}
@@ -681,10 +699,12 @@ st_f() {
   fi
   record_session
   if ((${#CHILD_PIDS[@]} == before)); then
-    st_ok "st_f: record_session adopted nothing off a reused session id"
+    st_ok "st_f: record_session adopted nothing off a reused session id (its sleep $sleep_pid stayed out)"
   else
     st_bad "st_f: record_session adopted $((${#CHILD_PIDS[@]} - before)) pids off a reused session id"
   fi
+  CHILD_PIDS=("${CHILD_PIDS[@]:0:before}")
+  CHILD_STARTS=("${CHILD_STARTS[@]:0:before}")
   FLOWTILLA_PID=""
   FLOWTILLA_START=""
   return 0
