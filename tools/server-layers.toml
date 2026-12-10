@@ -95,7 +95,12 @@ routes = ["security", "model_text", "facts"]
 "routes::cards" = ["routes::body", "routes::gates"]
 "routes::chat" = ["routes::body", "routes::gates", "routes::turn"]
 "routes::control" = ["routes::body", "routes::gates"]
-"routes::responses" = ["routes::body", "routes::gates", "routes::pyjson", "routes::turn"]
+"routes::responses" = [
+  "routes::body",
+  "routes::gates",
+  "routes::pyjson",
+  "routes::turn",
+]
 "routes::pyjson" = []
 "routes::status" = ["routes::body", "routes::gates", "facts"]
 "routes::util" = ["routes::body", "routes::gates", "routes::turn", "model_text"]
