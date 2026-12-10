@@ -89,6 +89,13 @@ const STOP_FILING_RETRY: Duration = Duration::from_millis(100);
 /// @ basalt 0db0a4faa`).
 const EAGER_ROW_POLL: Duration = Duration::from_secs(1);
 
+/// The bound [`kill_engine_children`] gives the engine registry to answer
+/// (LC5-F1, rule 6): the registry's owner thread signals and answers in
+/// microseconds; the bound stands in for one that never answers - an owner
+/// thread that is gone or wedged - after which the registry falls back to
+/// the direct-children walk (rule 5).
+const FORCE_KILL_BOUND: Duration = Duration::from_secs(2);
+
 /// The steps of `fn main`, in the Python's order (`serve/server.py
 /// @ basalt 0db0a4faa`): telemetry, the command line, the start-up refusals
 /// this build still holds, then everything below inside one multi-thread
@@ -863,22 +870,30 @@ fn stop_factory(
 /// holds (`serve/server.py:891-894 @ basalt 0db0a4faa`: `proc.kill()`) and
 /// its `lifeline.reap()` (897-899). The Python kills through the `Popen`
 /// handles it holds; those handles sit inside the backends here, out of
-/// reach of `main` (followup LC5-F1), so the pass takes the engines from
-/// `/proc` instead: THIS process's direct children that lead their own
-/// process group ([`startup::engine_child_pids`]) - every engine is spawned
-/// with `process_group(0)` (`flowtilla-engine/src/process/spawn.rs`), a stray
-/// helper child normally is not. Each goes through
-/// [`startup::KillTree::kill_counted`] (the pidfd pin, the descendant and
-/// pid-1 guards), and the answer is whether a kill TOOK EFFECT - a child
-/// already gone or refused counts for nothing. This does NOT rely on the
-/// spawn's `setpriv --pdeathsig` prefix: pdeathsig fires when the SPAWNING
-/// THREAD exits, so it is a backstop alone.
+/// reach of `main`, so LC5-F1 (integrator decision 2026-12-10) gives the
+/// pass the engines through the registry instead of the `/proc` guess:
+/// [`flowtilla_engine::process::registry::kill_all`] ends exactly the
+/// engines the supervisor spawned - a reparented or daemonized worker is
+/// never missed (its leader's registry entry carries the tree), and a
+/// non-engine child in its own group is never killed (it registered
+/// nothing). The report's counts are logged; the answer is whether a kill
+/// TOOK EFFECT - an engine already gone or refused counts for nothing. When
+/// the registry's owner thread is unreachable the registry falls back to
+/// this server's direct children that lead their own process group (rule 5)
+/// and says so in the report. This does NOT rely on the spawn's
+/// `setpriv --pdeathsig` prefix: pdeathsig fires when the SPAWNING THREAD
+/// exits, so it is a backstop alone.
 fn kill_engine_children() -> bool {
-    let mut killed = false;
-    for pid in startup::engine_child_pids() {
-        killed |= startup::KillTree.kill_counted(pid);
-    }
-    killed
+    let report = flowtilla_engine::process::registry::kill_all(FORCE_KILL_BOUND);
+    tracing::warn!(
+        "the forced stop ended {} of the {} registered engine(s), {} pid(s) refused: {:?} \
+         (`serve/server.py:891-899 @ basalt 0db0a4faa`)",
+        report.killed,
+        report.engines,
+        report.refused.len(),
+        report.refused
+    );
+    report.killed > 0
 }
 
 /// The drain bound's deadline once the router stop has ended at
@@ -2907,46 +2922,56 @@ mod tests {
         Some((phase, rc, armed, served, act))
     }
 
-    /// The PRODUCTION force pass, run for real on the one child this test
-    /// spawned: it SIGKILLs this process's direct children
-    /// (`serve/server.py:891-894 @ basalt 0db0a4faa`: `proc.kill()`, the
-    /// engines run in a process group of their own, as the pass's own
-    /// `process_group(0)` child here does), each through `KillTree`'s pidfd
-    /// path with its guards. Nothing else is ever signalled: the pids come
-    /// from `/proc/<own pid>/task/*/children`, and `nextest` runs every test
-    /// in a process of its own, so this process has no child but this test's
-    /// own sleeper.
+    /// The PRODUCTION force pass, run for real on the one engine this test
+    /// spawned: LC5-F1 (integrator decision 2026-12-10) - the pass ends the
+    /// engines the supervisor spawned through the engine registry
+    /// (`flowtilla_engine::process::registry::kill_all`), so the engine here
+    /// is spawned through the supervisor and registered, and the pass
+    /// SIGKILLs it (`serve/server.py:891-894 @ basalt 0db0a4faa`:
+    /// `proc.kill()`, the engine runs in a process group of its own, as the
+    /// supervisor's spawn does). A second child of this test - a bare
+    /// `sleep 30` in a process group of its own, registered nowhere - is a
+    /// non-engine child that looks engine-shaped: the pass must leave it
+    /// alone (P3: selection is by provenance, not by pgid), and the test
+    /// ends it itself below. `nextest` runs every test in a process of its
+    /// own, so this process has no child but this test's own.
     #[test]
     fn the_production_force_pass_sigkills_the_child_this_test_spawned() -> Result<(), String> {
         use std::os::unix::process::{CommandExt, ExitStatusExt};
-        let mut sleeper = std::process::Command::new("sleep")
-            .arg("30")
-            .process_group(0)
-            .spawn()
-            .map_err(|err| format!("`sleep 30` spawns: {err}"))?;
-        let pid = sleeper.id();
-        // A second child of this test in the TEST's own process group: not
-        // an engine (engines lead their own group), so the pass must leave
-        // it alone. The test ends it itself below.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/lc5f1_force_pass");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).map_err(|err| format!("the scratch dir creates: {err}"))?;
+        let mut engine = flowtilla_engine::process::spawn::spawn(&flowtilla_engine::process::spawn::SpawnRequest::new(
+            vec!["sleep".to_string(), "30".to_string()],
+            dir,
+            "lc5f1_force_pass",
+        ))
+        .map_err(|err| format!("the engine spawns: {err}"))?;
+        let pid = engine.pid();
+        // A second child of this test in a process group of its own but
+        // registered nowhere: not an engine, so the pass must leave it alone.
+        // The test ends it itself below.
         let mut helper = std::process::Command::new("sleep")
             .arg("30")
+            .process_group(0)
             .spawn()
             .map_err(|err| format!("the helper `sleep 30` spawns: {err}"))?;
         let listed = flowtilla_server::startup::direct_child_pids();
         assert!(
             listed.contains(&pid),
-            "`/proc/{}/task/*/children` must list this test's own child {pid}, it read {listed:?}",
+            "`/proc/{}/task/*/children` must list this test's own engine {pid}, it read {listed:?}",
             std::process::id()
         );
         let ended = kill_engine_children();
         assert!(ended, "the pass must report the engine it found");
-        let status = sleeper
-            .wait()
-            .map_err(|err| format!("the sleeper this test spawned is waited for: {err}"))?;
+        let status = engine
+            .wait_bounded(Duration::from_secs(2))
+            .map_err(|err| format!("the engine this test spawned is waited for: {err}"))?
+            .ok_or_else(|| "the killed engine must end within the bound".to_string())?;
         assert_eq!(
             status.signal(),
             Some(9),
-            "the production pass must SIGKILL the direct child"
+            "the production pass must SIGKILL the registered engine"
         );
         // A SIGKILL is not reaped at once: watch the helper for 300 ms, so a
         // kill the pass sent it has time to show.
@@ -2970,7 +2995,7 @@ mod tests {
             .map_err(|err| format!("the helper is waited for: {err}"))?;
         assert!(
             helper_alive,
-            "the pass killed a child that does not lead its own process group: only engines may be killed"
+            "the pass killed a child the supervisor never spawned: only engines may be killed"
         );
         Ok(())
     }
