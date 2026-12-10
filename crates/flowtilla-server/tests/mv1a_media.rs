@@ -397,7 +397,7 @@ async fn the_image_faults_answer_in_pythons_order() {
 /// router and its image fault is never reached, because `_check_images` runs
 /// inside `prepare` and `_take_turn` comes first
 /// (`serve/handler.py` 1106-1110, 1294-1302, 1607-1611). Once the model is up the
-/// same request reaches the check and answers (b).
+/// same request reaches the check and answers (a) on this `vision=false` server.
 ///
 /// The router's refusal of a request that cannot be granted within the wait bound
 /// is the 503 `server_error`: a request is never the 409 `model_busy`, which is
@@ -435,7 +435,7 @@ async fn a_busy_model_is_refused_before_the_image_check() {
                 "{route}: the image words are not the router's: {answer}"
             );
             // The model is up: the very same request now reaches `prepare` and
-            // answers (b).
+            // answers (a) on this `vision=false` server.
             gate.release();
             let (status, answer) = retry_until(&server, route, body.clone(), 400).await;
             assert_eq!(

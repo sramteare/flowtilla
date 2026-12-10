@@ -42,10 +42,12 @@ envelope a chat or messages route wraps a `ValueError` in (the 400
 translator's output, and is pinned by the route goldens of LD1/LD5/LD6, not here.
 
 `declared_equivalence` marks a case whose image source is a raw non-string
-value - a number or a bool in an `image_url` or in a `source` `url`/`path`,
-eight cases. The Python keeps the value: `_image_source`'s `url or ""` passes
-it through untouched (basalt @ 0db0a4faa `serve/frontend.py` 169-179), and the
-engine's `load_image` refuses it - not a string, so the USAGE, `an image must
+value - a number or a bool in an `image_url`, or a truthy one in a `source`
+`url`/`path`, ten cases. The Python keeps the value: `_image_source`'s
+`url or path or ""` passes the first truthy value through untouched, even when
+a path follows a truthy non-string url (basalt @ 0db0a4faa
+`serve/frontend.py` 169-179), and the engine's `load_image` refuses it - not
+a string, so the USAGE, `an image must
 be a data: URL, an http(s) URL or a local file path`
 (`serve/engine/image_source.py` 34, the raise at 577). The frozen
 `ContentPart::Image` url is a `String`, so Rust answers `""` - which the

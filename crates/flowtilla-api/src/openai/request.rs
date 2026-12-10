@@ -860,8 +860,8 @@ fn is_text_part(part: &Map<String, Value>) -> bool {
 
 /// An image part's source as a URL (`serve/frontend.py` 169-179
 /// `_image_source`): the Anthropic `image` part's `source` (a base64 source is
-/// a `data:` URL, else its `url` or `path`), or the `OpenAI` `image_url` (a
-/// string, or an object with a `url`).
+/// a `data:` URL, else the first truthy `url` or `path`), or the `OpenAI`
+/// `image_url` (a string, or an object with a `url`).
 fn image_source(part: &Map<String, Value>) -> String {
     if part.get("type").and_then(Value::as_str) == Some("image") {
         let src = part.get("source").and_then(Value::as_object);
@@ -874,11 +874,17 @@ fn image_source(part: &Map<String, Value>) -> String {
                 let data = src.get("data").map_or_else(String::new, py_str);
                 return format!("data:{media};base64,{data}");
             }
-            let url = src.get("url").and_then(Value::as_str).unwrap_or("");
-            if !url.is_empty() {
-                return url.to_string();
+            // `src.get("url") or src.get("path") or ""` takes the first truthy
+            // value: a truthy non-string url is Python's source even when a
+            // path follows. The frozen `ContentPart::Image` url is a `String`,
+            // so a truthy non-string answer is the empty string the pre-dispatch
+            // check refuses with Python's `load_image` USAGE.
+            for key in ["url", "path"] {
+                if let Some(value) = src.get(key).filter(|value| truthy(value)) {
+                    return value.as_str().map_or_else(String::new, String::from);
+                }
             }
-            return src.get("path").and_then(Value::as_str).unwrap_or("").to_string();
+            return String::new();
         }
         return String::new();
     }

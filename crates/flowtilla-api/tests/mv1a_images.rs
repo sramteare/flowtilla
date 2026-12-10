@@ -99,8 +99,8 @@ fn cases() -> Vec<Case> {
 /// One content piece as the comparison sees it: the text of a text part, or an image's source.
 ///
 /// The image source is kept as the raw recorded `Value`, not a string: the Python writes whatever
-/// `_image_source` (basalt @ 0db0a4faa `serve/frontend.py` 169-179) answered - `url or ""` passes a
-/// number or a bool through untouched - and only a `Value::String` can be the engine's
+/// `_image_source` (basalt @ 0db0a4faa `serve/frontend.py` 169-179) answered - `url or path or ""`
+/// passes a number or a bool through untouched - and only a `Value::String` can be the engine's
 /// [`ContentPart::Image`] url, so a non-string source shows as a difference instead of vanishing
 /// into an empty string.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -552,9 +552,9 @@ const DECLARED_EQUIVALENCE: &str = "a non-string source: Python keeps the raw va
                                     USAGE (basalt @ 0db0a4faa serve/engine/image_source.py 577); Rust answers \"\", \
                                     which the pre-dispatch check refuses with the same USAGE (MV1a step 3)";
 
-/// The cases the corpus marks `declared_equivalence`: the eight whose image source is a raw number
+/// The cases the corpus marks `declared_equivalence`: the ten whose image source is a raw number
 /// or bool, which the frozen [`ContentPart::Image`] (a `String`) can never carry - the Python's
-/// `_image_source` (basalt @ 0db0a4faa `serve/frontend.py` 169-179) passes the raw value through
+/// `_image_source` (basalt @ 0db0a4faa `serve/frontend.py` 169-179) passes the raw truthy value through
 /// and the engine's `load_image` refuses it with the USAGE, while Rust answers `""` and MV1a step
 /// 3's pre-dispatch check refuses with the same USAGE: the two answers are equivalent at the
 /// engine, so no file can clear these marks. The base64 half of the old `rust_differs` list is
@@ -579,8 +579,10 @@ fn the_corpus_marks_the_declared_equivalences() {
             "chat-image-url-true",
             "chat-image-url-object-number",
             "chat-source-url-number",
+            "chat-source-url-number-with-path",
             "chat-source-path-number",
             "anth-image-url-source-number",
+            "anth-image-url-source-number-with-path",
             "anth-image-path-source-number",
             "anth-image-url-kind-number",
         ]
@@ -602,7 +604,7 @@ fn the_corpus_marks_the_declared_equivalences() {
 }
 
 /// Every case the corpus still marks, run through its api's own seam: Rust's CURRENT answer,
-/// pinned. For all eight declared equivalences the canonical part Rust produces today is the one
+/// pinned. For all ten declared equivalences the canonical part Rust produces today is the one
 /// empty image url - whatever `image_source` answers now is what the mark stands on. So the test
 /// fires both ways: a mark whose answer changes (a `data:` URL `image_source` starts building, a
 /// raw value, a refusal, no image at all) fails naming the case, and the corpus comparison above
