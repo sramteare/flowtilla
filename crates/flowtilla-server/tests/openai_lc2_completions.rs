@@ -62,6 +62,7 @@ const GOLDEN_USAGE: Usage = Usage {
     prompt_tokens: 4,
     completion_tokens: 55,
     cached_tokens: 0,
+    reasoning_tokens: 0,
 };
 
 /// The reply both completions goldens recorded: the thinking and its close tag

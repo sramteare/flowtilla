@@ -65,6 +65,7 @@ const USAGE: Usage = Usage {
     prompt_tokens: 7,
     completion_tokens: 3,
     cached_tokens: 0,
+    reasoning_tokens: 0,
 };
 
 // The scripted engine.

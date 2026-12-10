@@ -547,6 +547,11 @@ glob = "crates/flowtilla-engine/tests/basalt_le2*.rs"
 owner = "LE2"
 why = "LE2's tests against the basalt_la4 fakes"
 
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_le1*.rs"
+owner = "LE1"
+why = "LE1's session-hook tests (SinkFacts, wants_stop, finish) against the basalt_la4 fakes"
+
 # LE1 (ShaperSink: the production TokenSink over LA7's Shaper).
 [[own]]
 glob = "crates/flowtilla-engine/src/shaping/sink.rs"
@@ -811,6 +816,11 @@ owner = "LD1"
 why = "Anthropic request translation"
 
 [[own]]
+glob = "crates/flowtilla-api/tests/openai_gdesc*.rs"
+owner = "LC1"
+why = "the chat-route grammar tool description test for LC1's request mapper (integrator 2026-12-09)"
+
+[[own]]
 glob = "crates/flowtilla-api/tests/anthropic_ld1*.rs"
 owner = "LD1"
 why = "Anthropic request tests"
@@ -921,6 +931,11 @@ owner = "LD6"
 why = "Responses route tests"
 
 [[own]]
+glob = "crates/flowtilla-server/src/routes/pyjson.rs"
+owner = "LD6"
+why = "Python json.loads error messages, shared by the routes"
+
+[[own]]
 glob = "crates/flowtilla-api/tests/data/anthropic/live/**"
 owner = "LD8"
 why = "sanitized live Anthropic request shapes"
@@ -929,6 +944,21 @@ why = "sanitized live Anthropic request shapes"
 glob = "crates/flowtilla-api/tests/data/responses/live/**"
 owner = "LD8"
 why = "sanitized live Responses request shapes"
+
+[[own]]
+glob = "crates/flowtilla-api/tests/anthropic_ld8_live.rs"
+owner = "LD8"
+why = "the captured Anthropic shapes translate as the Python does"
+
+[[own]]
+glob = "crates/flowtilla-api/tests/responses_ld8_live.rs"
+owner = "LD8"
+why = "the captured Responses shapes translate as the Python does"
+
+[[own]]
+glob = "tools/ld8_fixtures.py"
+owner = "LD8"
+why = "generator: the real Python translation of each captured shape"
 
 [[own]]
 glob = "crates/flowtilla-api/tests/live_shapes_ld8*.rs"

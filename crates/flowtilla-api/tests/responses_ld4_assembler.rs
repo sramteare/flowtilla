@@ -103,7 +103,7 @@ fn delta_of(value: &Value) -> Delta {
                     .collect()
             })
             .unwrap_or_default(),
-        logprobs: Vec::new(),
+        ..Delta::default()
     }
 }
 
@@ -239,6 +239,7 @@ fn run(case: &Value) -> (Vec<(String, String)>, String) {
                 prompt_tokens: count(&usage["prompt_tokens"], "usage prompt"),
                 completion_tokens: count(&usage["completion_tokens"], "usage completion"),
                 cached_tokens: count(&usage["cached_tokens"], "usage cached"),
+                ..Usage::default()
             },
             count(&case["reasoning_tokens"], "`reasoning_tokens`"),
             case["completed_at"].as_u64().expect("`completed_at`"),
@@ -381,7 +382,7 @@ fn stopped(asm: &mut Assembler, completion_tokens: u32, reasoning_tokens: u32) -
         Usage {
             prompt_tokens: 4,
             completion_tokens,
-            cached_tokens: 0,
+            ..Usage::default()
         },
         reasoning_tokens,
         1_700_000_009,
@@ -514,7 +515,7 @@ fn ported_max_output_tokens_ends_incomplete() {
         Usage {
             prompt_tokens: 4,
             completion_tokens: 5,
-            cached_tokens: 0,
+            ..Usage::default()
         },
         0,
         1_700_000_009,
@@ -1349,7 +1350,7 @@ fn a_custom_tool_without_an_input_string_sends_its_arguments() {
         Usage {
             prompt_tokens: 4,
             completion_tokens: 20,
-            cached_tokens: 0,
+            ..Usage::default()
         },
         0,
         1_700_000_009,

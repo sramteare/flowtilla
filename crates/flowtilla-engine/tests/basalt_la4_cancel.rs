@@ -83,15 +83,12 @@ fn spec(words: &[String]) -> LaunchSpec {
 
 /// The test sink: one sink per request, the ids below 256 read as bytes of text.
 fn sinks() -> SinkMaker {
-    Arc::new(|_| Box::new(ByteSink::new()))
+    Arc::new(|_, _| Box::new(ByteSink::new()))
 }
 
 /// One tokens-prompt request with a named token cap.
 fn request(prompt: &str, max_new: u32) -> GenRequest {
-    GenRequest {
-        input: Prompt::Tokens(prompt.bytes().map(u32::from).collect()),
-        ..GenRequest::text(String::new(), max_new)
-    }
+    GenRequest::new(Prompt::Tokens(prompt.bytes().map(u32::from).collect()), max_new)
 }
 
 /// The drop guard that ends the child when an assertion below fails.
@@ -234,6 +231,7 @@ async fn collect(stream: &mut GenStream) -> (String, usize, FinishReason) {
             }
             Some(GenEvent::Done { finish_reason, .. }) => return (text, deltas, finish_reason),
             Some(GenEvent::Error(error)) => panic!("the request failed: {error:?}"),
+            Some(GenEvent::Counted { .. }) => {}
             None => panic!("the stream ended without the engine's end"),
         }
     }
@@ -263,6 +261,7 @@ async fn a_cancel_in_a_slot_stream_ends_on_its_bstops_bdone() {
             Some(GenEvent::Delta(_)) => extra += 1,
             Some(GenEvent::Done { finish_reason, .. }) => break finish_reason,
             Some(GenEvent::Error(error)) => panic!("the request failed: {error:?}"),
+            Some(GenEvent::Counted { .. }) => {}
             None => panic!("the stream ended without the engine's end"),
         }
     };

@@ -115,7 +115,7 @@ fn silence_bounds() -> SilenceBounds {
 }
 
 fn sinks() -> SinkMaker {
-    Arc::new(|_| Box::new(ByteSink::new()))
+    Arc::new(|_, _| Box::new(ByteSink::new()))
 }
 
 /// The park check that always fits.
@@ -207,10 +207,7 @@ impl Engine {
                 replica: REPLICA,
                 generation: 1,
             },
-            GenRequest {
-                input: Prompt::Tokens(prompt.bytes().map(u32::from).collect()),
-                ..GenRequest::text(String::new(), cap)
-            }
+            GenRequest::new(Prompt::Tokens(prompt.bytes().map(u32::from).collect()), cap)
         ))
         .expect("a lease of the running generation is taken")
     }

@@ -335,17 +335,13 @@ fn lease(generation: u64) -> Lease {
 
 /// A chat request whose served-name assertion reads back the JSON body.
 fn chat_req() -> GenRequest {
-    GenRequest {
-        input: Prompt::Messages(vec![ChatMessage {
-            role: Role::User,
-            content: vec![ContentPart::Text("hi".to_string())],
-            tool_calls: Vec::new(),
-            tool_call_id: None,
-            name: None,
-        }]),
-        max_new: 16,
-        ..GenRequest::text(String::new(), 0)
-    }
+    GenRequest::new(
+        Prompt::Messages(vec![ChatMessage::new(
+            Role::User,
+            vec![ContentPart::Text("hi".to_string())],
+        )]),
+        16,
+    )
 }
 
 /// Reads the stream to its terminal event.
@@ -366,7 +362,7 @@ fn content_of(events: &[GenEvent]) -> String {
         .iter()
         .map(|e| match e {
             GenEvent::Delta(d) => d.content.clone(),
-            GenEvent::Done { .. } | GenEvent::Error(_) => String::new(),
+            GenEvent::Done { .. } | GenEvent::Error(_) | GenEvent::Counted { .. } => String::new(),
         })
         .collect()
 }
@@ -448,13 +444,14 @@ async fn generate_streams_the_recorded_reply_to_done() {
                     Usage {
                         prompt_tokens: 12,
                         completion_tokens: 4,
-                        cached_tokens: 0
+                        ..Usage::default()
                     },
                     "the fixture's usage on the Done"
                 );
             }
             GenEvent::Error(e) => panic!("the stream errored: {e}"),
             GenEvent::Delta(_) => panic!("a delta last"),
+            GenEvent::Counted { .. } => panic!("a counted last"),
         }
         assert!(
             stream.wait_ended(Duration::from_secs(5)).await,

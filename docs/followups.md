@@ -2,6 +2,47 @@
 
 LOW review findings that did not block a commit. Newest first.
 
+## IR-11 GenEvent::Counted (2026-12-09, agent review)
+
+- `tests/basalt_la4_fix_la4_fb1_solo_die.rs` `terminal()` returns any non-Delta event, so a Basalt engine that
+  sends Counted (LE1b/LE4) would hand it back as the end and `died()` would panic: skip Counted there when Basalt
+  starts sending it.
+- `Producer::counted` checks and sends in two steps and does not look at a requested cancel: a Counted can follow a
+  cancel (consumers ignore it). Fine for one producer per request; revisit if a Producer is ever shared.
+
+## IR-1 / IR-2 / IR-9 (2026-12-09, agent review)
+
+- The server routes drop `GenEvent::Done.stop_sequence` (`..` in routes/turn.rs) and read no
+  `usage.reasoning_tokens` yet: Anthropic `stop_reason: "stop_sequence"` and Responses
+  `output_tokens_details.reasoning_tokens` stay empty until lanes C/D wire them (their IR-1/IR-2 marks).
+- The openai_child path sets `reasoning_tokens: 0` and no stop string: a child engine that reports either loses it.
+- The Anthropic mapper's `stream_tools` is a placeholder `true` until lane D sets `bool(stream)` (anthropic.py 47).
+- `tests/basalt_le1_hooks.rs` is 437 lines after the LE1 r5 + IR-1/2 merge: split the sink-stop tests out.
+- An engine DONE "error"/"room" now ends as `EngineError::Failed { status: None, .. }` (service.py 2130-2137). The
+  API maps that to 503 `server_error` (flowtilla-api errors.rs, LB3); Python's handler answers an `EngineError`
+  with 500 `server_error` (handler.py 852-856). Settle the status in LD0b/LB; the conformance fake cannot write a
+  DONE "error"/"room", so the session wiring is pinned at the unit level only (`engine_end_error`).
+
+## LE1 ShaperSink (2026-12-09, agent review + DeepSeek ds-le1a/b)
+
+- **ShapeDialect gaps (one row for all three; IR-6's `minimal_off` and LD-IR6 point here):** `ShapeDialect` has no
+  `forced_opening`, `none_effort` or `minimal_effort`. So the sink's forced call opens with the Qwen default
+  (`forced_call(.., None)`; Python passes `dialect.forced_opening`, serve/handler.py 1091), a template with its own
+  `none` level does not still open a block (service.py 1388-1389), and `minimal` is not turned off for a template
+  without that level (service.py 1391-1395). Pinned by `le1_gap_dialect_effort_levels_are_not_applied`. Correct
+  today for the Qwen family only.
+- `has_grammar` is `req.grammar.is_some()`: Python also counts the injected non-thinking grammar guard (S1729-1737),
+  which differs only for a `thinks_in_blocks` dialect (none ported), and requires a JSON object (`isinstance(dict)`).
+- `grammar_at0` is always 0: Python's pass-0 grammar offset into the assembled prompt (LE1b).
+- Unannounced `tool_args` (no `tool_start` first) open a new call index; Python raises KeyError (openai.py 137).
+- An engine error before the first token drops a forced call's held opening; Python yields it before the error.
+- The raw path reports the engine's own Stop when no stop string or stop id ended it; run_raw keeps "length"
+  (S2399) unless one did - unreachable while the engine's stop ids are the dialect's.
+- Logprobs are not carried into `Delta.logprobs` (no `wire::Logprobs` -> `TokenLogprob` conversion yet).
+- Text prompts reach the sink with `prompt_len` 0 (IR-8), pinned by `le1_gap_text_prompt_has_no_prompt_length`.
+- The sink-stop tests (`basalt_le1_hooks.rs`) run the fake with no `--max-running`, so only the solo core is
+  exercised; the batch core shares `Task::finish` but has no test of its own for the sink-stop tail.
+
 ## Static checks (2026-12-07, Claude + DeepSeek reviews of tools/check.sh)
 
 - `clippy.toml` bans `std`/`tokio`/`parking_lot` Mutex workspace-wide; plan §7 scopes the ban to the router, and

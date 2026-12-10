@@ -96,7 +96,7 @@ fn spec(words: &[String]) -> LaunchSpec {
 
 /// The test sink: one sink per request, the ids below 256 read as bytes of text.
 fn sinks() -> SinkMaker {
-    Arc::new(|_| Box::new(ByteSink::new()))
+    Arc::new(|_, _| Box::new(ByteSink::new()))
 }
 
 /// One tokens-prompt request: the prompt as the fake tokenizes it (one id per byte,
@@ -104,10 +104,7 @@ fn sinks() -> SinkMaker {
 /// however high the cap, the stub streams `max_new` of them
 /// (`tests/basalt_la4/stub_engine.sh`).
 fn request_cap(prompt: &str, max_new: u32) -> GenRequest {
-    GenRequest {
-        input: Prompt::Tokens(prompt.bytes().map(u32::from).collect()),
-        ..GenRequest::text(String::new(), max_new)
-    }
+    GenRequest::new(Prompt::Tokens(prompt.bytes().map(u32::from).collect()), max_new)
 }
 
 /// The drop guard that ends the child when an assertion below fails.
@@ -246,6 +243,7 @@ async fn collect(stream: &mut GenStream) -> (String, usize, FinishReason, Usage)
                 finish_reason, usage, ..
             }) => return (text, deltas, finish_reason, usage),
             Some(GenEvent::Error(error)) => panic!("the request failed: {error:?}"),
+            Some(GenEvent::Counted { .. }) => {}
             None => panic!("the stream ended without the engine's end"),
         }
     }
@@ -271,7 +269,7 @@ async fn one_request_on_a_solo_engine_answers_over_the_control_lines() {
         Usage {
             prompt_tokens: 2,
             completion_tokens: 10,
-            cached_tokens: 0,
+            ..Usage::default()
         },
         "DONE 10 2 5.0 200.0 stop 0 0 0"
     );
@@ -336,6 +334,7 @@ async fn a_cancelled_solo_request_ends_on_the_stops_done() {
                 finish_reason, usage, ..
             }) => break (finish_reason, usage),
             Some(GenEvent::Error(error)) => panic!("the request failed: {error:?}"),
+            Some(GenEvent::Counted { .. }) => {}
             None => panic!("the stream ended without the engine's end"),
         }
     };

@@ -1146,22 +1146,22 @@ fn check_tools(name: &str, case: &Value, ask: &ResponsesAsk, out: &mut Vec<Diff>
 /// One corpus case's `template_kwargs` against the reasoning the translation sent.
 ///
 /// Python: `template_kwargs` (basalt @ 0db0a4faa `serve/api/responses.py`
-/// 404-408) is `effort_kwargs` (`serve/frontend.py` 115-128), which answers `{}`
+/// 401-406) is `effort_kwargs` (`serve/frontend.py` 115-127), which answers `{}`
 /// for no effort, `{"enable_thinking": false}` for one that turns thinking off,
 /// and `{"reasoning_effort": level}` for a level - a word, or a number 1 to 100
 /// the dialect takes as its own.
 ///
 /// The recorded kwargs are compared as recorded: a `reasoning_effort` is the
 /// level the engine's [`ReasoningSpec`](flowtilla_engine::generate::ReasoningSpec)
-/// carries, and anything else is no level. That last is where the two answers of
-/// the Python's differ and the Rust cannot follow: `{"enable_thinking": false}`
-/// says thinking is OFF for this request and the server's default must not fill
-/// it, while `{}` says nothing was asked and the default does apply.
-/// `ReasoningSpec` has only `effort: Option<String>`, so "off" and "unasked" are
-/// the same `None` here and the distinction is lost - IR-6, filed by the
-/// integrator. A case whose kwargs turn thinking off is therefore marked
-/// `rust_differs` rather than mapped to `None`, which would let the loss pass as
-/// agreement.
+/// carries, and anything else is no level. `{"enable_thinking": false}` says
+/// thinking is OFF for this request: the effort is unset and the server's default
+/// must not fill it, while `{}` says nothing was asked and the default does apply.
+/// `thinking` is the fixture's own record of Python's `Service.thinking_on`
+/// (`serve/service.py` 1383-1389) applied to those kwargs -
+/// `kwargs.get("enable_thinking", True) is not False` - compared against the
+/// spec's switch, so off and unasked are told apart again; the dialect's
+/// `none_effort` exception is out of scope, the corpus assumes a template without
+/// its own none level.
 fn check_kwargs(name: &str, case: &Value, ask: &ResponsesAsk, out: &mut Vec<Diff>) {
     let kwargs = case["kwargs"]
         .as_object()
@@ -1184,33 +1184,17 @@ fn check_kwargs(name: &str, case: &Value, ask: &ResponsesAsk, out: &mut Vec<Diff
                 &expected,
             );
         }
-        // No level named, and the Python says thinking is off. The IR-6 difference
-        // is reported - `ReasoningSpec` has no field for off - but the effort itself
-        // is still compared, against no level at all. Without that comparison this
-        // arm would pass whatever the Rust sent, an effort and none alike, and the
-        // mark would cover a check that never looked.
-        //
-        // The two diffs carry different fields on purpose: `covered` lets the IR-6
-        // mark stand for the whole of `"kwargs"`, so an effort diff filed under that
-        // field would be covered too and this arm could not fail. An effort the
-        // engine sent for a request that asked for no thinking is not IR-6 - the
-        // engine cannot say "off", it can only say nothing - so it is filed under
-        // `"kwargs.effort"`, which no mark covers.
-        None if kwargs.get("enable_thinking").is_some() => {
-            differs(
-                out,
-                "kwargs.effort",
-                &format!("{name}: the effort for the thinking the Python turned off ({recorded})"),
-                &ask.gen.reasoning.effort,
-                &None,
-            );
-            out.push(Diff {
-                field: "kwargs",
-                detail: format!(
-                    "{name}: the Python turned thinking off ({recorded}); ReasoningSpec has no field for off (IR-6)"
-                ),
-            });
-        }
+        // No level named, and the Python says thinking is off: the effort is
+        // compared against no level at all, under a field no mark covers - an
+        // effort the engine sent for a request that asked for no thinking is not
+        // a divergence any mark stands in for.
+        None if kwargs.get("enable_thinking").is_some() => differs(
+            out,
+            "kwargs.effort",
+            &format!("{name}: the effort for the thinking the Python turned off ({recorded})"),
+            &ask.gen.reasoning.effort,
+            &None,
+        ),
         None => differs(
             out,
             "kwargs",
@@ -1219,6 +1203,18 @@ fn check_kwargs(name: &str, case: &Value, ask: &ResponsesAsk, out: &mut Vec<Diff
             &None,
         ),
     }
+    // The switch itself: the fixture's `Service.thinking_on` record against the
+    // spec's `thinking`.
+    let expected = case["thinking"]
+        .as_bool()
+        .unwrap_or_else(|| panic!("{name}: the fixture must record a thinking for a translated request"));
+    differs(
+        out,
+        "kwargs.thinking",
+        &format!("{name}: the thinking ({recorded})"),
+        &ask.gen.reasoning.thinking,
+        &expected,
+    );
 }
 
 /// One corpus case's `requested_logprobs` against the logprobs the translation
@@ -1295,9 +1291,10 @@ fn check_text_format(name: &str, case: &Value, ask: &ResponsesAsk, out: &mut Vec
 }
 
 /// The reasons the generator marks a case `rust_differs`: a difference the Rust
-/// cannot match by design, recorded as it is rather than mapped away.
+/// cannot match by design, recorded as it is rather than mapped away. (The IR-6
+/// "thinking off" mark is gone: LD-IR6 records `thinking` and the translation sets
+/// `ReasoningSpec.thinking` from it, so an effort that means off compares normally.)
 const DIFFERS_IR3: &str = "IR-3 reasoning_content not carried";
-const DIFFERS_IR6: &str = "IR-6 thinking off (filed by the integrator)";
 const DIFFERS_PART: &str = "deliberate refusal: the engine has no file or video part";
 const DIFFERS_SAMPLERS: &str = "more-samplers gate (known gap, LC5 config)";
 
@@ -1314,9 +1311,6 @@ fn covered(mark: &str, case: &Value, diff: &Diff) -> bool {
         // The Python puts the thinking of a turn on the message; the engine has no
         // field for it.
         DIFFERS_IR3 => diff.field == "messages.reasoning_content",
-        // The Python says thinking is off for this request; the engine's effort
-        // cannot say off.
-        DIFFERS_IR6 => diff.field == "kwargs",
         // The Rust refuses a request the Python answers. The refusal stands in for
         // the first error only where the Python recorded none: `input_messages`
         // accepts a well-formed video or file part (basalt @ 0db0a4faa
@@ -1913,7 +1907,6 @@ fn the_rust_differs_marks_are_pinned() {
         ("content-input-file-with-data-in-tool-output", DIFFERS_PART),
         ("video-part-with-bad-tools", DIFFERS_PART),
         ("video-part-with-bad-content-part", DIFFERS_PART),
-        ("effort-none", DIFFERS_IR6),
         ("more-samplers-xtc-probability", DIFFERS_SAMPLERS),
         ("more-samplers-tfs", DIFFERS_SAMPLERS),
         ("codex-shaped", DIFFERS_IR3),

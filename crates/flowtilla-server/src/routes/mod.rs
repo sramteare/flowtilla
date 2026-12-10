@@ -33,6 +33,8 @@ mod chat;
 mod control;
 mod gates;
 mod messages;
+mod pyjson;
+mod responses;
 mod status;
 mod turn;
 mod util;
@@ -203,6 +205,9 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
         .route("/v1/v1/messages", post(messages::messages))
         .route("/v1/v1/messages/count_tokens", post(messages::count_tokens))
         .route("/v1/completions", post(util::completions))
+        .route("/v1/responses", post(responses::responses))
+        .route("/v1/responses/", post(responses::responses))
+        .route("/v1/responses/{*rest}", post(responses::responses_nested))
         .route("/tokenize", post(util::tokenize))
         .route("/detokenize", post(util::detokenize))
         .route("/apply-template", post(util::apply_template))

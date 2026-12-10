@@ -48,6 +48,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -65,6 +66,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -141,6 +143,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -169,6 +172,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -246,6 +250,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -274,6 +279,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -356,6 +362,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -384,6 +391,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -459,6 +467,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -476,6 +485,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -542,6 +552,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -559,6 +570,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -625,6 +637,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -642,6 +655,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -719,6 +733,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -747,6 +762,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -833,6 +849,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -861,6 +878,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -947,6 +965,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -975,6 +994,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -1061,6 +1081,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -1089,6 +1110,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -1175,6 +1197,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -1203,6 +1226,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -1280,6 +1304,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -1308,6 +1333,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -1385,6 +1411,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -1413,6 +1440,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -1479,6 +1507,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -1496,6 +1525,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -1572,6 +1602,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -1600,6 +1631,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -1677,6 +1709,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -1705,6 +1738,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -1782,6 +1816,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -1810,6 +1845,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -1887,6 +1923,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -1915,6 +1952,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -1996,6 +2034,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -2028,6 +2067,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -2129,6 +2169,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -2168,6 +2209,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -2253,6 +2295,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -2270,6 +2313,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -2335,6 +2379,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -2352,6 +2397,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -2421,6 +2467,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -2438,6 +2485,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -2506,6 +2554,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -2523,6 +2572,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -2592,6 +2642,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -2609,6 +2660,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -2835,6 +2887,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -2852,6 +2905,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -2926,6 +2980,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -2943,6 +2998,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -3013,6 +3069,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -3030,6 +3087,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -3099,6 +3157,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -3116,6 +3175,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -3190,6 +3250,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -3207,6 +3268,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -3282,6 +3344,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -3299,6 +3362,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -3435,6 +3499,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -3456,6 +3521,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -3534,6 +3600,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -3551,6 +3618,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -3624,6 +3692,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -3641,6 +3710,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -3714,6 +3784,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -3731,6 +3802,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -3808,6 +3880,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -3829,6 +3902,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -3904,6 +3978,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -3921,6 +3996,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -3992,6 +4068,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -4009,6 +4086,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -4101,6 +4179,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -4133,6 +4212,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -4375,6 +4455,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -4403,6 +4484,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -4569,6 +4651,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -4586,6 +4669,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -4740,6 +4824,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -4757,6 +4842,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -4831,6 +4917,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -4848,6 +4935,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -4921,6 +5009,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -4938,6 +5027,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -5065,6 +5155,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -5082,6 +5173,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -5134,7 +5226,23 @@
     "value": null
    },
    "grammar": {
-    "value": null
+    "value": {
+     "kind": "tools",
+     "tool_choice": "auto",
+     "tools": [
+      {
+       "function": {
+        "description": "the weather",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {},
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    }
    },
    "grammar_on": true,
    "logprobs": {
@@ -5169,6 +5277,7 @@
       ]
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -5203,6 +5312,7 @@
       ]
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -5278,7 +5388,23 @@
     "value": null
    },
    "grammar": {
-    "value": null
+    "value": {
+     "kind": "tools",
+     "tool_choice": "auto",
+     "tools": [
+      {
+       "function": {
+        "description": "the weather",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {},
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    }
    },
    "grammar_on": true,
    "logprobs": {
@@ -5311,6 +5437,7 @@
       ]
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -5343,6 +5470,7 @@
       ]
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -5415,7 +5543,23 @@
     "value": null
    },
    "grammar": {
-    "value": null
+    "value": {
+     "kind": "tools",
+     "tool_choice": "auto",
+     "tools": [
+      {
+       "function": {
+        "description": "the weather",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {},
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    }
    },
    "grammar_on": true,
    "logprobs": {
@@ -5448,6 +5592,7 @@
       ]
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -5480,6 +5625,7 @@
       ]
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -5553,7 +5699,23 @@
     "value": null
    },
    "grammar": {
-    "value": null
+    "value": {
+     "kind": "tools",
+     "tool_choice": "auto",
+     "tools": [
+      {
+       "function": {
+        "description": "the weather",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {},
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    }
    },
    "grammar_on": true,
    "logprobs": {
@@ -5591,6 +5753,7 @@
       ]
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -5628,6 +5791,7 @@
       ]
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -5704,7 +5868,23 @@
     "value": null
    },
    "grammar": {
-    "value": null
+    "value": {
+     "kind": "tools",
+     "tool_choice": "auto",
+     "tools": [
+      {
+       "function": {
+        "description": "the weather",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {},
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    }
    },
    "grammar_on": true,
    "logprobs": {
@@ -5737,6 +5917,7 @@
       ]
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -5769,6 +5950,7 @@
       ]
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -5979,7 +6161,23 @@
     "value": null
    },
    "grammar": {
-    "value": null
+    "value": {
+     "kind": "tools",
+     "tool_choice": "auto",
+     "tools": [
+      {
+       "function": {
+        "description": "the weather",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {},
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    }
    },
    "grammar_on": true,
    "logprobs": {
@@ -6012,6 +6210,7 @@
       ]
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -6044,6 +6243,7 @@
       ]
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -6121,7 +6321,31 @@
     "value": null
    },
    "grammar": {
-    "value": null
+    "value": {
+     "kind": "tools",
+     "tool_choice": "auto",
+     "tools": [
+      {
+       "function": {
+        "description": "the weather",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {},
+         "type": "object"
+        }
+       },
+       "type": "function"
+      },
+      {
+       "function": {
+        "description": "",
+        "name": "Read",
+        "parameters": {}
+       },
+       "type": "function"
+      }
+     ]
+    }
    },
    "grammar_on": true,
    "logprobs": {
@@ -6159,6 +6383,7 @@
       ]
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -6201,6 +6426,7 @@
       ]
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -6289,7 +6515,23 @@
     "value": null
    },
    "grammar": {
-    "value": null
+    "value": {
+     "kind": "tools",
+     "tool_choice": "auto",
+     "tools": [
+      {
+       "function": {
+        "description": "the weather",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {},
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    }
    },
    "grammar_on": true,
    "logprobs": {
@@ -6333,6 +6575,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -6376,6 +6619,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -6459,7 +6703,23 @@
     "value": null
    },
    "grammar": {
-    "value": null
+    "value": {
+     "kind": "tools",
+     "tool_choice": "auto",
+     "tools": [
+      {
+       "function": {
+        "description": "the weather",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {},
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    }
    },
    "grammar_on": true,
    "logprobs": {
@@ -6503,6 +6763,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -6546,6 +6807,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -6634,7 +6896,23 @@
     "value": null
    },
    "grammar": {
-    "value": null
+    "value": {
+     "kind": "tools",
+     "tool_choice": "auto",
+     "tools": [
+      {
+       "function": {
+        "description": "the weather",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {},
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    }
    },
    "grammar_on": true,
    "logprobs": {
@@ -6678,6 +6956,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -6721,6 +7000,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -6803,7 +7083,23 @@
     "value": null
    },
    "grammar": {
-    "value": null
+    "value": {
+     "kind": "tools",
+     "tool_choice": "auto",
+     "tools": [
+      {
+       "function": {
+        "description": "the weather",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {},
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    }
    },
    "grammar_on": true,
    "logprobs": {
@@ -6847,6 +7143,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -6890,6 +7187,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -7057,7 +7355,31 @@
     "value": null
    },
    "grammar": {
-    "value": null
+    "value": {
+     "kind": "tools",
+     "tool_choice": "auto",
+     "tools": [
+      {
+       "function": {
+        "description": "the weather",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {},
+         "type": "object"
+        }
+       },
+       "type": "function"
+      },
+      {
+       "function": {
+        "description": "",
+        "name": "Read",
+        "parameters": {}
+       },
+       "type": "function"
+      }
+     ]
+    }
    },
    "grammar_on": true,
    "logprobs": {
@@ -7117,6 +7439,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -7181,6 +7504,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -7302,6 +7626,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -7319,6 +7644,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -7372,7 +7698,23 @@
     "value": null
    },
    "grammar": {
-    "value": null
+    "value": {
+     "kind": "tools",
+     "tool_choice": "auto",
+     "tools": [
+      {
+       "function": {
+        "description": "the weather",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {},
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    }
    },
    "grammar_on": true,
    "logprobs": {
@@ -7399,6 +7741,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -7425,6 +7768,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -7488,7 +7832,20 @@
     "value": null
    },
    "grammar": {
-    "value": null
+    "value": {
+     "kind": "tools",
+     "tool_choice": "auto",
+     "tools": [
+      {
+       "function": {
+        "description": "",
+        "name": "Bash",
+        "parameters": {}
+       },
+       "type": "function"
+      }
+     ]
+    }
    },
    "grammar_on": true,
    "logprobs": {
@@ -7515,6 +7872,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "",
@@ -7538,6 +7896,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "",
@@ -7593,7 +7952,20 @@
     "value": null
    },
    "grammar": {
-    "value": null
+    "value": {
+     "kind": "tools",
+     "tool_choice": "auto",
+     "tools": [
+      {
+       "function": {
+        "description": "",
+        "name": "Bash",
+        "parameters": {}
+       },
+       "type": "function"
+      }
+     ]
+    }
    },
    "grammar_on": true,
    "logprobs": {
@@ -7620,6 +7992,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "",
@@ -7643,6 +8016,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "",
@@ -7699,7 +8073,20 @@
     "value": null
    },
    "grammar": {
-    "value": null
+    "value": {
+     "kind": "tools",
+     "tool_choice": "auto",
+     "tools": [
+      {
+       "function": {
+        "description": "",
+        "name": "Bash",
+        "parameters": {}
+       },
+       "type": "function"
+      }
+     ]
+    }
    },
    "grammar_on": true,
    "logprobs": {
@@ -7726,6 +8113,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "",
@@ -7749,6 +8137,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "",
@@ -7805,7 +8194,20 @@
     "value": null
    },
    "grammar": {
-    "value": null
+    "value": {
+     "kind": "tools",
+     "tool_choice": "auto",
+     "tools": [
+      {
+       "function": {
+        "description": "",
+        "name": "Bash",
+        "parameters": {}
+       },
+       "type": "function"
+      }
+     ]
+    }
    },
    "grammar_on": true,
    "logprobs": {
@@ -7832,6 +8234,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "",
@@ -7855,6 +8258,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "",
@@ -7932,6 +8336,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -7949,6 +8354,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -8015,6 +8421,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -8032,6 +8439,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -8536,7 +8944,23 @@
     "value": null
    },
    "grammar": {
-    "value": null
+    "value": {
+     "kind": "tools",
+     "tool_choice": "auto",
+     "tools": [
+      {
+       "function": {
+        "description": "the weather",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {},
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    }
    },
    "grammar_on": true,
    "logprobs": {
@@ -8563,6 +8987,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -8589,6 +9014,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -8656,7 +9082,23 @@
     "value": null
    },
    "grammar": {
-    "value": null
+    "value": {
+     "kind": "tools",
+     "tool_choice": "auto",
+     "tools": [
+      {
+       "function": {
+        "description": "the weather",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {},
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    }
    },
    "grammar_on": true,
    "logprobs": {
@@ -8683,6 +9125,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -8709,6 +9152,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -8793,6 +9237,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -8819,6 +9264,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -8904,6 +9350,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -8930,6 +9377,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -8999,7 +9447,25 @@
     "value": null
    },
    "grammar": {
-    "value": null
+    "value": {
+     "kind": "tools",
+     "tool_choice": {
+      "type": "any"
+     },
+     "tools": [
+      {
+       "function": {
+        "description": "the weather",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {},
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    }
    },
    "grammar_on": true,
    "logprobs": {
@@ -9026,6 +9492,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -9052,6 +9519,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -9121,7 +9589,23 @@
     "value": null
    },
    "grammar": {
-    "value": null
+    "value": {
+     "kind": "tools",
+     "tool_choice": "required",
+     "tools": [
+      {
+       "function": {
+        "description": "the weather",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {},
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    }
    },
    "grammar_on": true,
    "logprobs": {
@@ -9148,6 +9632,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -9174,6 +9659,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -9241,7 +9727,26 @@
     "value": null
    },
    "grammar": {
-    "value": null
+    "value": {
+     "kind": "tools",
+     "tool_choice": {
+      "name": "get_weather",
+      "type": "tool"
+     },
+     "tools": [
+      {
+       "function": {
+        "description": "the weather",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {},
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    }
    },
    "grammar_on": true,
    "logprobs": {
@@ -9268,6 +9773,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -9294,6 +9800,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -9364,7 +9871,28 @@
     "value": null
    },
    "grammar": {
-    "value": null
+    "value": {
+     "kind": "tools",
+     "tool_choice": {
+      "function": {
+       "name": "get_weather"
+      },
+      "type": "function"
+     },
+     "tools": [
+      {
+       "function": {
+        "description": "the weather",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {},
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    }
    },
    "grammar_on": true,
    "logprobs": {
@@ -9391,6 +9919,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -9417,6 +9946,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -9504,6 +10034,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -9530,6 +10061,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -9615,6 +10147,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -9632,6 +10165,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -9685,7 +10219,31 @@
     "value": null
    },
    "grammar": {
-    "value": null
+    "value": {
+     "kind": "tools",
+     "tool_choice": "required",
+     "tools": [
+      {
+       "function": {
+        "description": "the weather",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {},
+         "type": "object"
+        }
+       },
+       "type": "function"
+      },
+      {
+       "function": {
+        "description": "",
+        "name": "Read",
+        "parameters": {}
+       },
+       "type": "function"
+      }
+     ]
+    }
    },
    "grammar_on": true,
    "logprobs": {
@@ -9712,6 +10270,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -9743,6 +10302,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -9831,6 +10391,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -9857,6 +10418,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -9936,6 +10498,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -9962,6 +10525,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -10041,6 +10605,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -10067,6 +10632,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -10146,6 +10712,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -10172,6 +10739,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -10241,7 +10809,23 @@
     "value": null
    },
    "grammar": {
-    "value": null
+    "value": {
+     "kind": "tools",
+     "tool_choice": "auto",
+     "tools": [
+      {
+       "function": {
+        "description": "the weather",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {},
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    }
    },
    "grammar_on": true,
    "logprobs": {
@@ -10268,6 +10852,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -10294,6 +10879,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -10379,6 +10965,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -10396,6 +10983,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -10461,6 +11049,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -10478,6 +11067,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -10544,6 +11134,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -10561,6 +11152,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -10627,6 +11219,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -10644,6 +11237,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -10710,6 +11304,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -10727,6 +11322,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -10793,6 +11389,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -10810,6 +11407,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -10876,6 +11474,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -10893,6 +11492,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -10959,6 +11559,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -10976,6 +11577,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -11042,6 +11644,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -11059,6 +11662,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -11125,6 +11729,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -11142,6 +11747,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -11208,6 +11814,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -11227,6 +11834,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "req": {
@@ -11293,6 +11901,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "on": {
@@ -11310,6 +11919,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -11378,6 +11988,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "on": {
@@ -11397,6 +12008,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -11466,6 +12078,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "on": {
@@ -11485,6 +12098,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -11553,6 +12167,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "on": {
@@ -11572,6 +12187,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -11640,6 +12256,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "on": {
@@ -11659,6 +12276,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -11727,6 +12345,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "on": {
@@ -11746,6 +12365,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -11812,6 +12432,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "on": {
@@ -11829,6 +12450,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -11895,6 +12517,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "on": {
@@ -11912,6 +12535,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -11978,6 +12602,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -11995,6 +12620,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -12061,6 +12687,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -12080,6 +12707,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "req": {
@@ -12149,6 +12777,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "on": {
@@ -12168,6 +12797,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -12236,6 +12866,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -12255,6 +12886,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "req": {
@@ -12323,6 +12955,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "on": {
@@ -12342,6 +12975,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -12410,6 +13044,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "on": {
@@ -12429,6 +13064,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -12497,6 +13133,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -12514,6 +13151,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -12582,6 +13220,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -12599,6 +13238,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -12722,6 +13362,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "on": {
@@ -12741,6 +13382,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -12812,6 +13454,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -12829,6 +13472,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -12893,6 +13537,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "on": {
@@ -12910,6 +13555,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -12974,6 +13620,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "on": {
@@ -12991,6 +13638,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -13057,6 +13705,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "on": {
@@ -13076,6 +13725,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -13144,6 +13794,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "on": {
@@ -13161,6 +13812,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -13242,6 +13894,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -13259,6 +13912,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -13334,6 +13988,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -13351,6 +14006,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -13421,6 +14077,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -13438,6 +14095,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -13511,6 +14169,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -13528,6 +14187,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -13598,6 +14258,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -13615,6 +14276,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -13689,6 +14351,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -13706,6 +14369,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -13787,6 +14451,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -13804,6 +14469,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -13875,6 +14541,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -13892,6 +14559,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -13962,7 +14630,20 @@
      "schema": {
       "properties": {},
       "type": "object"
-     }
+     },
+     "tools": [
+      {
+       "function": {
+        "description": "the weather",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {},
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
     }
    },
    "grammar_on": true,
@@ -13990,6 +14671,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -14016,6 +14698,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -14109,6 +14792,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -14126,6 +14810,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -14191,6 +14876,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -14208,6 +14894,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -14276,6 +14963,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -14293,6 +14981,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -14365,6 +15054,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -14382,6 +15072,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -14448,6 +15139,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -14465,6 +15157,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -14531,6 +15224,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -14548,6 +15242,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -14617,6 +15312,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -14634,6 +15330,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -14706,6 +15403,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -14723,6 +15421,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -14794,6 +15493,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -14811,6 +15511,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -14877,6 +15578,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -14894,6 +15596,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -14966,6 +15669,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -14983,6 +15687,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -15049,6 +15754,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -15066,6 +15772,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -15132,6 +15839,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -15149,6 +15857,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -15217,6 +15926,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -15234,6 +15944,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -15305,6 +16016,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -15322,6 +16034,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -15395,6 +16108,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -15412,6 +16126,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -15483,6 +16198,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -15500,6 +16216,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -15566,6 +16283,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -15583,6 +16301,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -15649,6 +16368,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -15666,6 +16386,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -15732,6 +16453,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -15749,6 +16471,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -15815,6 +16538,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -15832,6 +16556,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -15898,6 +16623,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -15915,6 +16641,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -15982,6 +16709,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -15999,6 +16727,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -16065,6 +16794,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -16082,6 +16812,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -16148,6 +16879,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -16165,6 +16897,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -16226,6 +16959,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -16252,6 +16986,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -16338,6 +17073,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -16355,6 +17091,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -16426,6 +17163,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -16443,6 +17181,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -16514,6 +17253,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -16531,6 +17271,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -16599,6 +17340,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -16616,6 +17358,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -16681,6 +17424,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -16700,6 +17444,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "req": {
@@ -16768,6 +17513,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "on": {
@@ -16787,6 +17533,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -16855,6 +17602,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "on": {
@@ -16874,6 +17622,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -17260,6 +18009,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -17277,6 +18027,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -17333,7 +18084,23 @@
     "value": null
    },
    "grammar": {
-    "value": null
+    "value": {
+     "kind": "tools",
+     "tool_choice": "auto",
+     "tools": [
+      {
+       "function": {
+        "description": "the weather",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {},
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    }
    },
    "grammar_on": true,
    "logprobs": {
@@ -17377,6 +18144,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -17420,6 +18188,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -17522,6 +18291,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -17539,6 +18309,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -17592,7 +18363,31 @@
     "value": null
    },
    "grammar": {
-    "value": null
+    "value": {
+     "kind": "tools",
+     "tool_choice": "auto",
+     "tools": [
+      {
+       "function": {
+        "description": "the weather",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {},
+         "type": "object"
+        }
+       },
+       "type": "function"
+      },
+      {
+       "function": {
+        "description": "",
+        "name": "Read",
+        "parameters": {}
+       },
+       "type": "function"
+      }
+     ]
+    }
    },
    "grammar_on": true,
    "logprobs": {
@@ -17652,6 +18447,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -17716,6 +18512,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -17824,7 +18621,31 @@
     "value": null
    },
    "grammar": {
-    "value": null
+    "value": {
+     "kind": "tools",
+     "tool_choice": "auto",
+     "tools": [
+      {
+       "function": {
+        "description": "the weather",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {},
+         "type": "object"
+        }
+       },
+       "type": "function"
+      },
+      {
+       "function": {
+        "description": "",
+        "name": "Read",
+        "parameters": {}
+       },
+       "type": "function"
+      }
+     ]
+    }
    },
    "grammar_on": true,
    "logprobs": {
@@ -17884,6 +18705,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -17948,6 +18770,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -18056,7 +18879,31 @@
     "value": null
    },
    "grammar": {
-    "value": null
+    "value": {
+     "kind": "tools",
+     "tool_choice": "auto",
+     "tools": [
+      {
+       "function": {
+        "description": "the weather",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {},
+         "type": "object"
+        }
+       },
+       "type": "function"
+      },
+      {
+       "function": {
+        "description": "",
+        "name": "Read",
+        "parameters": {}
+       },
+       "type": "function"
+      }
+     ]
+    }
    },
    "grammar_on": true,
    "logprobs": {
@@ -18105,6 +18952,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -18158,6 +19006,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -18261,7 +19110,31 @@
     "value": null
    },
    "grammar": {
-    "value": null
+    "value": {
+     "kind": "tools",
+     "tool_choice": "auto",
+     "tools": [
+      {
+       "function": {
+        "description": "the weather",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {},
+         "type": "object"
+        }
+       },
+       "type": "function"
+      },
+      {
+       "function": {
+        "description": "",
+        "name": "Read",
+        "parameters": {}
+       },
+       "type": "function"
+      }
+     ]
+    }
    },
    "grammar_on": true,
    "logprobs": {
@@ -18321,6 +19194,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -18385,6 +19259,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -18493,7 +19368,31 @@
     "value": null
    },
    "grammar": {
-    "value": null
+    "value": {
+     "kind": "tools",
+     "tool_choice": "auto",
+     "tools": [
+      {
+       "function": {
+        "description": "the weather",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {},
+         "type": "object"
+        }
+       },
+       "type": "function"
+      },
+      {
+       "function": {
+        "description": "",
+        "name": "Read",
+        "parameters": {}
+       },
+       "type": "function"
+      }
+     ]
+    }
    },
    "grammar_on": true,
    "logprobs": {
@@ -18553,6 +19452,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -18617,6 +19517,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -18749,6 +19650,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": null
    },
    "on": {
@@ -18777,6 +19679,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": null
    },
    "req": {
@@ -18835,7 +19738,23 @@
     "value": null
    },
    "grammar": {
-    "value": null
+    "value": {
+     "kind": "tools",
+     "tool_choice": "auto",
+     "tools": [
+      {
+       "function": {
+        "description": "the weather",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {},
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    }
    },
    "grammar_on": true,
    "logprobs": {
@@ -18879,6 +19798,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -18922,6 +19842,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -19010,7 +19931,31 @@
     "value": null
    },
    "grammar": {
-    "value": null
+    "value": {
+     "kind": "tools",
+     "tool_choice": "auto",
+     "tools": [
+      {
+       "function": {
+        "description": "the weather",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {},
+         "type": "object"
+        }
+       },
+       "type": "function"
+      },
+      {
+       "function": {
+        "description": "",
+        "name": "Read",
+        "parameters": {}
+       },
+       "type": "function"
+      }
+     ]
+    }
    },
    "grammar_on": true,
    "logprobs": {
@@ -19086,6 +20031,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -19166,6 +20112,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -19285,7 +20232,31 @@
     "value": null
    },
    "grammar": {
-    "value": null
+    "value": {
+     "kind": "tools",
+     "tool_choice": "auto",
+     "tools": [
+      {
+       "function": {
+        "description": "the weather",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {},
+         "type": "object"
+        }
+       },
+       "type": "function"
+      },
+      {
+       "function": {
+        "description": "",
+        "name": "Read",
+        "parameters": {}
+       },
+       "type": "function"
+      }
+     ]
+    }
    },
    "grammar_on": true,
    "logprobs": {
@@ -19389,6 +20360,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -19497,6 +20469,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -19637,7 +20610,31 @@
     "value": null
    },
    "grammar": {
-    "value": null
+    "value": {
+     "kind": "tools",
+     "tool_choice": "auto",
+     "tools": [
+      {
+       "function": {
+        "description": "the weather",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {},
+         "type": "object"
+        }
+       },
+       "type": "function"
+      },
+      {
+       "function": {
+        "description": "",
+        "name": "Read",
+        "parameters": {}
+       },
+       "type": "function"
+      }
+     ]
+    }
    },
    "grammar_on": true,
    "logprobs": {
@@ -19741,6 +20738,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -19849,6 +20847,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",
@@ -19989,7 +20988,31 @@
     "value": null
    },
    "grammar": {
-    "value": null
+    "value": {
+     "kind": "tools",
+     "tool_choice": "auto",
+     "tools": [
+      {
+       "function": {
+        "description": "the weather",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {},
+         "type": "object"
+        }
+       },
+       "type": "function"
+      },
+      {
+       "function": {
+        "description": "",
+        "name": "Read",
+        "parameters": {}
+       },
+       "type": "function"
+      }
+     ]
+    }
    },
    "grammar_on": true,
    "logprobs": {
@@ -20060,6 +21083,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": false,
     "tools": [
      {
       "description": "the weather",
@@ -20135,6 +21159,7 @@
       "tool_calls": []
      }
     ],
+    "thinking": true,
     "tools": [
      {
       "description": "the weather",

@@ -97,7 +97,7 @@ impl Drop for KillGuard {
 }
 
 fn sinks() -> SinkMaker {
-    Arc::new(|_| Box::new(ByteSink::new()))
+    Arc::new(|_, _| Box::new(ByteSink::new()))
 }
 
 /// M7: the `Lines` of the FIRST process must not become the task of the SECOND. The wiring
@@ -146,10 +146,7 @@ async fn stale_lines_never_own_the_live_generation() {
             replica: REPLICA,
             generation: 2,
         },
-        GenRequest {
-            input: Prompt::Tokens(vec![65, 66, 67]),
-            ..GenRequest::text(String::new(), 3)
-        }
+        GenRequest::new(Prompt::Tokens(vec![65, 66, 67]), 3)
     ))
     .expect("a lease of the running generation is taken");
     let mut saw_delta = false;

@@ -239,8 +239,12 @@ fn defaults_of(case: &Value) -> ChatDefaults {
 
 /// The reasoning the corpus's kwargs and budget name, mapped the way
 /// `openai::request::reasoning_of` maps `enable_thinking: false` and
-/// `reasoning_effort`: an off leaves the effort unset (P0a's [`ReasoningSpec`] has
-/// no field of its own for the switch), and a level is the level.
+/// `reasoning_effort`: an off leaves the effort unset, and a level is the level.
+/// `thinking` is the corpus's own record - Python's `Service.thinking_on`
+/// (basalt @ 0db0a4faa `serve/service.py` 1383-1389) applied to the kwargs
+/// `anthropic_to_messages` built, `kwargs.get("enable_thinking", True) is not
+/// False`; the dialect's `none_effort` exception is out of scope, the corpus
+/// assumes a template without its own none level.
 fn expected_reasoning(case: &Value, variant: &str, defaults: &ChatDefaults) -> ReasoningSpec {
     let kwargs = &case[variant]["kwargs"];
     let off = kwargs.get("enable_thinking").and_then(Value::as_bool) == Some(false);
@@ -258,6 +262,12 @@ fn expected_reasoning(case: &Value, variant: &str, defaults: &ChatDefaults) -> R
             .as_u64()
             .and_then(|tokens| u32::try_from(tokens).ok())
             .or_else(|| explicit_opt_out(&case["req"])),
+        thinking: case[variant]["thinking"].as_bool().unwrap_or_else(|| {
+            panic!(
+                "{}: the corpus must record a thinking for a translated request",
+                case["name"]
+            )
+        }),
         raw: false,
     }
 }
@@ -318,13 +328,13 @@ fn rust_differs(case: &Value) -> Option<String> {
     case.get("rust_differs").and_then(Value::as_str).map(String::from)
 }
 
-/// The reasoning the count route carries: the kwargs' level and no budget at all,
-/// because `_count_tokens` (basalt @ 0db0a4faa `serve/handler.py` 1584-1589) never calls
+/// The reasoning the count route carries: the kwargs' level, the ask's thinking
+/// switch and no budget at all, because `_count_tokens`
+/// (basalt @ 0db0a4faa `serve/handler.py` 1584-1589) never calls
 /// `reasoning_budget` - neither the request's budget nor the server default is read.
 fn expected_count_reasoning(case: &Value, variant: &str, defaults: &ChatDefaults) -> ReasoningSpec {
     ReasoningSpec {
         budget_tokens: None,
-        raw: false,
         ..expected_reasoning(case, variant, defaults)
     }
 }
@@ -348,14 +358,81 @@ fn string_list(value: &Value) -> Vec<String> {
 
 // ---- the golden corpus ------------------------------------------------------------------------
 
+/// The `tool_choice` a grammar spec spells for one [`ToolChoice`]: the word for the
+/// three choices that are words, and the function object for a named one - the
+/// shape `openai::request::grammar_spec` writes into the spec
+/// [`GenRequest::grammar`] carries.
+fn grammar_choice(choice: &ToolChoice) -> Value {
+    match choice {
+        ToolChoice::Auto => json!("auto"),
+        ToolChoice::None => json!("none"),
+        ToolChoice::Required => json!("required"),
+        ToolChoice::Named(tool) => json!({"type": "function", "function": {"name": tool}}),
+    }
+}
+
+/// How one case's grammar differs from the grammar the corpus recorded, or `None`
+/// when the two agree.
+///
+/// The recorded step is `grammar_spec` (basalt @ 0db0a4faa `serve/api/grammar.py`
+/// 34-58), which `tools/ld1_fixtures.py` 271-276 calls with the server's `--grammar`,
+/// the tools `forced_call` offered, the request's raw `tool_choice`, its raw `tools`
+/// and the response format - the answer `Service.grammar_for`
+/// (basalt @ 0db0a4faa `serve/service.py` 715-719) hands the engine through
+/// `serve/handler.py` 1600-1601.
+///
+/// `kind`, `tools`, `schema` and the whole of the spec are compared exactly, once
+/// its one differently spelled field is put beside the other: `grammar_spec` puts
+/// the request's RAW `tool_choice` in the spec (basalt @ 0db0a4faa
+/// `serve/api/grammar.py` 54) while `openai::request::grammar_of` puts its
+/// normalized [`ToolChoice`] - the difference `tools/ld1_fixtures.py` 48-54 names
+/// for Anthropic's `{"type": "any"}` and `{"type": "tool", "name": N}`. So a
+/// recorded spec that carries a `tool_choice` is compared with that field read as
+/// the normalized choice `tool_choice_of` answered; a spec with no such field - the
+/// format's answer, which `grammar_spec` answers as it is when the request offers no
+/// tools, or merges its tools into it under an auto choice - is compared as it
+/// stands. Everything else is a difference this names.
+fn grammar_difference(case: &Value, grammar: Option<&str>) -> Option<String> {
+    let name = case["name"].as_str().unwrap_or("?");
+    let recorded = &case["grammar"]["value"];
+    let expected = if recorded.is_null() {
+        Value::Null
+    } else {
+        let mut spec = recorded
+            .as_object()
+            .cloned()
+            .unwrap_or_else(|| panic!("{name}: the recorded grammar must be an object or null"));
+        if spec.contains_key("tool_choice") {
+            spec.insert("tool_choice".to_string(), grammar_choice(&expected_choice(case)));
+        }
+        canonical(&Value::Object(spec))
+    };
+    let got = grammar.map_or(Value::Null, |text| {
+        serde_json::from_str(text).unwrap_or_else(|error| panic!("{name}: the grammar is JSON: {error}"))
+    });
+    let got = canonical(&got);
+    if got == expected {
+        return None;
+    }
+    Some(format!(
+        "{name}: the grammar is {got} and the corpus recorded {expected}"
+    ))
+}
+
 /// Every case of `tools/ld1_fixtures.py`: the translation against the Python's
 /// `anthropic_to_messages` for `think_unasked` true and false, the tools
 /// `forced_call` offers, the cap, the stop strings, the logprobs, the tool choice,
-/// the reasoning and the session - and, when a check fails, its exact text.
+/// the reasoning, the grammar and the session - and, when a check fails, its exact
+/// text.
 ///
 /// A case the corpus marks `rust_differs` is skipped and its name printed: the
 /// divergence is a followup, not a bug, and `the_corpus_marks_the_divergences_it_keeps`
 /// pins the marked list so one can never be added silently.
+///
+/// The grammar differences are collected rather than asserted at the first, so one
+/// run names every case whose grammar is not the one the corpus recorded instead of
+/// the first alone - the same reason `the_live_shapes_translate_as_the_python_does`
+/// in `responses_ld8_live.rs` collects its refusals.
 #[test]
 fn the_corpus_translates_as_the_python_does() {
     let cases = cases();
@@ -365,6 +442,7 @@ fn the_corpus_translates_as_the_python_does() {
         cases.len()
     );
     let mut skipped = Vec::new();
+    let mut grammar_differs: Vec<String> = Vec::new();
     for case in &cases {
         let name = case["name"]
             .as_str()
@@ -415,11 +493,20 @@ fn the_corpus_translates_as_the_python_does() {
                         expected_reasoning(case, variant, &defaults),
                         "{name}: the reasoning"
                     );
+                    if let Some(diff) = grammar_difference(case, request.grammar.as_deref()) {
+                        grammar_differs.push(format!("{diff} [{variant}]"));
+                    }
                     assert_eq!(request.session.as_deref(), Some("sess"), "{name}: the session");
                 }
             }
         }
     }
+    assert!(
+        grammar_differs.is_empty(),
+        "{} case(s) whose grammar is not the one the corpus recorded:\n{}",
+        grammar_differs.len(),
+        grammar_differs.join("\n")
+    );
     if !skipped.is_empty() {
         println!("skipped, rust_differs: {}", skipped.join(", "));
     }
@@ -1450,7 +1537,7 @@ fn test_a_tool_schema_that_is_not_an_object_is_a_400() {
 /// basalt @ 0db0a4faa `serve/tests/test_server.py` 1044-1058
 /// `test_well_formed_tools_still_work` (the Anthropic rows): a well-formed tool
 /// reaches the engine with its name and its `input_schema` as the parameters, and
-/// `serve/frontend.py` 817-818's `description or ""` is the empty string when the
+/// `serve/frontend.py` 821's `description or ""` is the empty string when the
 /// request names none.
 #[test]
 fn test_well_formed_tools_still_work() {
@@ -1459,7 +1546,7 @@ fn test_well_formed_tools_still_work() {
                                     "tools": [{"name": "get_weather", "input_schema": {"type": "object"}}]}));
     assert_eq!(request.tools.len(), 1);
     assert_eq!(request.tools[0].name, "get_weather");
-    assert_eq!(request.tools[0].description.as_deref(), None);
+    assert_eq!(request.tools[0].description.as_deref(), Some(""));
     assert_eq!(request.tools[0].parameters_json, r#"{"type":"object"}"#);
     // The description is kept when the request names one.
     let request = translates(json!({"messages": messages,
@@ -1560,10 +1647,14 @@ fn test_anthropic_thinks_only_when_asked() {
     );
     // `think_unasked` false: the same request asks for no thinking.
     assert_eq!(unasked_off(json!({"messages": messages})).reasoning.effort, None);
-    // "thinking": {"type": "disabled"} turns it off.
+    // "thinking": {"type": "disabled"} turns it off: the ask is `enable_thinking:
+    // false`, so the spec's switch is false (Python's `thinking_on`).
     assert_eq!(
         translates(json!({"messages": messages, "thinking": {"type": "disabled"}})).reasoning,
-        ReasoningSpec::default()
+        ReasoningSpec {
+            thinking: false,
+            ..ReasoningSpec::default()
+        }
     );
     // An effort asks for a level, and never for the switch.
     for (effort, level) in [
@@ -1576,11 +1667,15 @@ fn test_anthropic_thinks_only_when_asked() {
         let request = translates(json!({"messages": messages, "output_config": {"effort": effort}}));
         assert_eq!(request.reasoning.effort.as_deref(), Some(level), "effort {effort}");
     }
-    // An effort of "none" is the switch off, which P0a's `ReasoningSpec` carries as no
-    // effort at all - the value LC1's `reasoning_of` answers for `enable_thinking: false`.
+    // An effort of "none" is the switch off: no effort at all, and the spec's
+    // thinking false - the value LC1's `reasoning_of` answers for
+    // `enable_thinking: false`.
     assert_eq!(
         translates(json!({"messages": messages, "output_config": {"effort": "none"}})).reasoning,
-        ReasoningSpec::default()
+        ReasoningSpec {
+            thinking: false,
+            ..ReasoningSpec::default()
+        }
     );
     // A budget asks for a level and is the budget.
     assert_eq!(
@@ -1588,6 +1683,7 @@ fn test_anthropic_thinks_only_when_asked() {
         ReasoningSpec {
             effort: Some("low".to_string()),
             budget_tokens: Some(2048),
+            thinking: true,
             raw: false,
         }
     );
@@ -1596,6 +1692,7 @@ fn test_anthropic_thinks_only_when_asked() {
         let request = unasked_off(json!({"messages": messages, key: 30}));
         assert_eq!(request.reasoning.effort, None, "{key} asks for thinking");
         assert_eq!(request.reasoning.budget_tokens, Some(30), "{key}");
+        assert!(request.reasoning.thinking, "{key} asks for thinking");
     }
     // An unknown effort is the 400, in `effort_kwargs`' own words - and it is raised
     // inside `anthropic_to_messages`, ahead of every later check.
@@ -1965,6 +2062,75 @@ fn test_bad_values_are_a_400() {
     );
 }
 
+// ---- the stream (serve/api/anthropic.py 47) ---------------------------------------------------
+
+/// IR-9: `anthropic_events` passes `stream_tools=bool(req.get("stream"))` to
+/// `Service.run` (basalt @ 0db0a4faa serve/api/anthropic.py 47), so the flag is the
+/// request's own `stream` read with Python's truthiness - the same `bool(req.get("stream"))`
+/// `serve/handler.py` 1609 `_take_turn` reads and the same read the chat mapper makes
+/// (`serve/api/openai.py` 106). Nothing checks `stream`'s type on the way, so every JSON
+/// value reaches the mapper and every one of them is Python's `bool(...)`.
+#[test]
+fn the_anthropic_stream_tools_flag_is_the_request_stream() {
+    let streams_tools = |stream: Value| {
+        let body = json!({"messages": [{"role": "user", "content": "hi"}], "max_tokens": 8, "stream": stream});
+        translates(body).stream_tools
+    };
+    assert!(
+        streams_tools(json!(true)),
+        "a streamed request streams its tools (anthropic.py 47)"
+    );
+    assert!(!streams_tools(json!(false)), "a collected request does not");
+    // Absent and null are Python's None: `bool(None)` is False.
+    assert!(
+        !translates(json!({"messages": [{"role": "user", "content": "hi"}], "max_tokens": 8})).stream_tools,
+        "an absent stream is falsy"
+    );
+    assert!(!streams_tools(Value::Null), "a null stream is falsy");
+    // The non-bools Python's `bool(...)` lets through, as `truthy` reads them: everything
+    // is false except a non-zero number, a non-empty string, a non-empty list and a
+    // non-empty object.
+    for (stream, expected) in [
+        (json!(1), true),
+        (json!(0), false),
+        (json!(2), true),
+        (json!(1.5), true),
+        (json!(""), false),
+        (json!("x"), true),
+        // A string is truthy whatever it spells: `"false"` streams, as `"true"` does.
+        (json!("false"), true),
+        (json!([]), false),
+        (json!([1]), true),
+        (json!({}), false),
+        (json!({"a": 1}), true),
+    ] {
+        assert_eq!(streams_tools(stream.clone()), expected, "stream {stream}");
+    }
+}
+
+/// `_count_tokens` (basalt @ 0db0a4faa serve/handler.py 1584-1589) renders the prompt and
+/// tokenizes it: it never calls `Service.run`, so it builds no [`GenRequest`] and passes
+/// no `stream_tools`. The count route reads the same fields with a `stream` and without
+/// one and answers the same.
+#[test]
+fn the_count_route_carries_no_stream_flag() {
+    let plain = json!({"messages": [{"role": "user", "content": "hi"}], "max_tokens": 8});
+    let mut streamed = plain.clone();
+    streamed["stream"] = json!(true);
+    let mut collected = plain.clone();
+    collected["stream"] = json!(false);
+    assert_eq!(
+        counted(streamed),
+        counted(plain.clone()),
+        "a streamed count is the count it always was"
+    );
+    assert_eq!(
+        counted(collected),
+        counted(plain),
+        "a collected count is the count it always was"
+    );
+}
+
 // ---- the 404 body (serve/handler.py 1059-1070) ------------------------------------------------
 
 /// `_unknown_model`'s Anthropic branch: the `type: "error"` envelope with
@@ -2034,11 +2200,18 @@ fn count_tokens_reads_the_same_prompt_as_the_request() {
         count_refuses(json!({"messages": [{"role": "user", "content": "u"}], "stop_sequences": [1]})),
         "stop_sequences must be a list of strings"
     );
-    // `think_unasked` false reaches the count too.
+    // `think_unasked` false reaches the count too: the unasked request is the
+    // opt-in off there as well, so the count carries the switch off.
     let fields = obj(json!({"messages": [{"role": "user", "content": "u"}]}));
     let (_, _, reasoning) = count_tokens_request(&fields, &ChatDefaults::default(), false)
         .unwrap_or_else(|error| panic!("the count must translate: {error}"));
-    assert_eq!(reasoning, ReasoningSpec::default());
+    assert_eq!(
+        reasoning,
+        ReasoningSpec {
+            thinking: false,
+            ..ReasoningSpec::default()
+        }
+    );
 }
 
 /// `_count_tokens` (basalt @ 0db0a4faa `serve/handler.py` 1584-1589) renders the prompt
@@ -2057,6 +2230,7 @@ fn the_count_route_carries_no_reasoning_budget() {
         ReasoningSpec {
             effort: Some("low".to_string()),
             budget_tokens: None,
+            thinking: true,
             raw: false,
         }
     );
@@ -2067,6 +2241,7 @@ fn the_count_route_carries_no_reasoning_budget() {
         ReasoningSpec {
             effort: Some("low".to_string()),
             budget_tokens: Some(30),
+            thinking: true,
             raw: false,
         }
     );

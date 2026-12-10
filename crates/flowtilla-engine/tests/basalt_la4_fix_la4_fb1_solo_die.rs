@@ -66,7 +66,7 @@ fn options(dir: &Path) -> BasaltOptions {
 }
 
 fn sinks() -> SinkMaker {
-    Arc::new(|_| Box::new(ByteSink::new()))
+    Arc::new(|_, _| Box::new(ByteSink::new()))
 }
 
 /// Short first-token/stall bounds: with F1 unfixed the queued request is started
@@ -148,10 +148,7 @@ impl Engine {
                 replica: REPLICA,
                 generation: 1,
             },
-            GenRequest {
-                input: Prompt::Tokens(prompt.bytes().map(u32::from).collect()),
-                ..GenRequest::text(String::new(), cap)
-            }
+            GenRequest::new(Prompt::Tokens(prompt.bytes().map(u32::from).collect()), cap)
         ))
         .expect("a lease of the running generation is taken")
     }
@@ -178,7 +175,7 @@ async fn terminal(stream: &mut GenStream) -> GenEvent {
 fn died(event: GenEvent) -> EngineError {
     match event {
         GenEvent::Error(error) => error,
-        other @ (GenEvent::Delta(_) | GenEvent::Done { .. }) => {
+        other @ (GenEvent::Delta(_) | GenEvent::Done { .. } | GenEvent::Counted { .. }) => {
             panic!("expected the request to end in an error, got {other:?}")
         }
     }
