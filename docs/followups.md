@@ -418,3 +418,19 @@ Test dependencies
 - The session test (basalt_ir12_usage.rs) drives a hand-written sink: ShaperSink/RawSink's count is tested at unit
   level only, not end to end through the session.
 - ShaperSink's error branch returns Some(n) but is unreachable (an engine error becomes the Error terminal first).
+
+## LE4b render (lane A, review LOWs, 2026-12-10)
+- Tool-call arguments with non-standard JSON (NaN, Infinity, integers past u64) are kept as text where Python's
+  json.loads parses them (serve/frontend.py 700-706); same gap as the encoder's own follow-up.
+- The whitespace-only test uses `str::trim`; Python's `str.strip()` also strips \x1c-\x1f: reuse the encoder's
+  `py_strip` in render/messages.rs.
+- flowtilla-engine relies on serde_json `preserve_order` through feature unification (argument key order decides
+  parameter order): enable it explicitly in its Cargo.toml.
+- `RenderModel::effort_level` takes `&str`: LC5b's Qwen4 wiring should map a digit level to `EffortInput::Int` so a
+  numeric effort is Python's ValueError text (serve/models/qwen4.py 131), not the encoder's refusal.
+- render keeps an effort when thinking is off (the API clears it today, serve/frontend.py 741-742); clear it in
+  render too for other GenRequest producers.
+- Tests: label `checked == 42` as a regression pin; pin the Qwen4 effort text literally; add an object case to the
+  Qwen4 arguments table.
+- reasoning_content and the request's preserve_reasoning are not carried to the template (ChatMessage/GenRequest
+  have no field; serve/frontend.py 688-693, 155-161).
