@@ -2062,6 +2062,75 @@ fn test_bad_values_are_a_400() {
     );
 }
 
+// ---- the stream (serve/api/anthropic.py 47) ---------------------------------------------------
+
+/// IR-9: `anthropic_events` passes `stream_tools=bool(req.get("stream"))` to
+/// `Service.run` (basalt @ 0db0a4faa serve/api/anthropic.py 47), so the flag is the
+/// request's own `stream` read with Python's truthiness - the same `bool(req.get("stream"))`
+/// `serve/handler.py` 1609 `_take_turn` reads and the same read the chat mapper makes
+/// (`serve/api/openai.py` 106). Nothing checks `stream`'s type on the way, so every JSON
+/// value reaches the mapper and every one of them is Python's `bool(...)`.
+#[test]
+fn the_anthropic_stream_tools_flag_is_the_request_stream() {
+    let streams_tools = |stream: Value| {
+        let body = json!({"messages": [{"role": "user", "content": "hi"}], "max_tokens": 8, "stream": stream});
+        translates(body).stream_tools
+    };
+    assert!(
+        streams_tools(json!(true)),
+        "a streamed request streams its tools (anthropic.py 47)"
+    );
+    assert!(!streams_tools(json!(false)), "a collected request does not");
+    // Absent and null are Python's None: `bool(None)` is False.
+    assert!(
+        !translates(json!({"messages": [{"role": "user", "content": "hi"}], "max_tokens": 8})).stream_tools,
+        "an absent stream is falsy"
+    );
+    assert!(!streams_tools(Value::Null), "a null stream is falsy");
+    // The non-bools Python's `bool(...)` lets through, as `truthy` reads them: everything
+    // is false except a non-zero number, a non-empty string, a non-empty list and a
+    // non-empty object.
+    for (stream, expected) in [
+        (json!(1), true),
+        (json!(0), false),
+        (json!(2), true),
+        (json!(1.5), true),
+        (json!(""), false),
+        (json!("x"), true),
+        // A string is truthy whatever it spells: `"false"` streams, as `"true"` does.
+        (json!("false"), true),
+        (json!([]), false),
+        (json!([1]), true),
+        (json!({}), false),
+        (json!({"a": 1}), true),
+    ] {
+        assert_eq!(streams_tools(stream.clone()), expected, "stream {stream}");
+    }
+}
+
+/// `_count_tokens` (basalt @ 0db0a4faa serve/handler.py 1584-1589) renders the prompt and
+/// tokenizes it: it never calls `Service.run`, so it builds no [`GenRequest`] and passes
+/// no `stream_tools`. The count route reads the same fields with a `stream` and without
+/// one and answers the same.
+#[test]
+fn the_count_route_carries_no_stream_flag() {
+    let plain = json!({"messages": [{"role": "user", "content": "hi"}], "max_tokens": 8});
+    let mut streamed = plain.clone();
+    streamed["stream"] = json!(true);
+    let mut collected = plain.clone();
+    collected["stream"] = json!(false);
+    assert_eq!(
+        counted(streamed),
+        counted(plain.clone()),
+        "a streamed count is the count it always was"
+    );
+    assert_eq!(
+        counted(collected),
+        counted(plain),
+        "a collected count is the count it always was"
+    );
+}
+
 // ---- the 404 body (serve/handler.py 1059-1070) ------------------------------------------------
 
 /// `_unknown_model`'s Anthropic branch: the `type: "error"` envelope with
