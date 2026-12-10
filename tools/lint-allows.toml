@@ -59,7 +59,7 @@ reason = "test support / conformance mock only, not router state: the MockEngine
 [[allow]]
 path = "crates/flowtilla-engine/src/process/registry.rs"
 lints = ["clippy::disallowed_types"]
-reason = "LC5-F1 review M1 (integrator-approved): REAP_KILL_GATE, one std Mutex<()> that orders an engine leader's reap against the registry's signals by its number - process-table ordering, not router state (plan section 7's ban guards router state owned by one task); no data lives in it and only non-blocking calls run under it"
+reason = "LC5-F1 review M1 (integrator-approved): REAP_KILL_GATE, one std Mutex over the spawned engine leaders' (pid, start time) record, which orders an engine leader's reap against the registry's signals by its number and bounds the rule-5 fallback to engines - process-table ordering, not router state (plan section 7's ban guards router state owned by one task); only non-blocking calls run under it"
 
 [[allow]]
 path = "crates/flowtilla-engine/src/fake.rs"

@@ -286,11 +286,10 @@ fn a_spawn_racing_kill_all_ends_dead() {
 
 /// (test g, rule 5): the bound path. With the owner thread made unreachable
 /// (the test-only hook drops its channel), `kill_all` falls back to the
-/// leaders it can still reach without the registry - this server's direct
-/// children that lead their own process group - by pidfd: it SIGKILLs the
-/// direct engine child and lists in `refused` every leader it could not
-/// reach (the zombie leader of this test's own). It never silently does
-/// nothing: every leader it found is either killed or refused.
+/// engine leaders the supervisor recorded at spawn (review round 3), by
+/// pidfd: it SIGKILLs the engine and reports it. Children of this test's own
+/// that lead their own group but are no engine - a live one and a zombie -
+/// are never touched and never listed: the fallback acts on engines only.
 #[test]
 fn kill_all_falls_back_when_the_owner_is_unreachable() {
     let dir = scratch("g_fallback");
@@ -298,8 +297,14 @@ fn kill_all_falls_back_when_the_owner_is_unreachable() {
     // finds it as a direct child that leads its own group.
     let engine = spawn_engine(dir, vec!["sleep".into(), "30".into()], "lc5f1_g_fallback");
     let engine_pid = engine.pid();
-    // A zombie leader of this test's own, in a group of its own: the walk
-    // lists it, and it is no live process to reach - it must be refused.
+    // A zombie leader of this test's own, in a group of its own, and a live
+    // one: no engine, so the fallback must neither signal nor list them.
+    let mut stranger = Command::new("sleep")
+        .arg("30")
+        .process_group(0)
+        .spawn()
+        .expect("the stranger's `sleep 30` spawns");
+    let stranger_pid = stranger.id();
     let mut zombie = Command::new("sleep")
         .arg("30")
         .process_group(0)
@@ -318,6 +323,9 @@ fn kill_all_falls_back_when_the_owner_is_unreachable() {
     let engine_dead = wait_until_dead(engine_pid);
     drop(engine);
     zombie.wait().expect("the test reaps its own zombie");
+    let stranger_alive = proc_state(stranger_pid).is_some_and(|state| state != 'Z');
+    let _ = stranger.kill();
+    let _ = stranger.wait();
     assert!(
         engine_dead,
         "the fallback SIGKILLs the direct engine child by pidfd (rule 5)"
@@ -327,7 +335,11 @@ fn kill_all_falls_back_when_the_owner_is_unreachable() {
         "the fallback reports the kill, never an empty report: {report:?}"
     );
     assert!(
-        report.refused.contains(&zombie_pid),
-        "the fallback lists in refused what it could not reach: {report:?}"
+        stranger_alive,
+        "the fallback killed a live child that is no engine: {report:?}"
+    );
+    assert!(
+        !report.refused.contains(&zombie_pid) && !report.refused.contains(&stranger_pid),
+        "the fallback listed a child that is no engine: {report:?}"
     );
 }
