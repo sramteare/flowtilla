@@ -22,7 +22,7 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
 use flowtilla_api::errors::{engine_error_data, outcome_error_data, retry_after_secs, ErrorData};
 use flowtilla_engine::generate::{
-    channel, Delta, FinishReason, GenEvent, GenRequest, GenStream, Lease, Timings, Usage,
+    channel, Delta, FinishReason, GenEvent, GenRequest, GenStream, Lease, Prompt, Timings, Usage,
 };
 use flowtilla_engine::outcome::EngineError;
 use flowtilla_router::api::{
@@ -84,6 +84,21 @@ pub(super) trait Format: Send + Sync + 'static {
             error.status,
             self.error_body_cause(error.status, &error.kind, &error.message, &error.cause),
         )
+    }
+
+    /// Whether a streamed answer waits for the engine's prompt count before
+    /// its headers go out.
+    ///
+    /// Python: `primed` (`basalt @ 0db0a4faa, serve/prompt.py` 136-162)
+    /// advances a streamed answer's events until the engine has counted a text
+    /// prompt, so an error the count finds - a prompt over the context - is
+    /// answered before the headers and not as a 200 carrying an error inside
+    /// the stream. Python calls it on chat (`basalt @ 0db0a4faa,
+    /// serve/handler.py` 1113), on Responses (1172) and on Messages (1614);
+    /// `_completions` has none - its stream opens first - so that format
+    /// answers `false` and nothing waits for it.
+    fn primed(&self) -> bool {
+        true
     }
 
     /// What a format does with an engine error the engine call itself
@@ -1471,6 +1486,61 @@ fn sse_open(body: FrameStream) -> Response {
     response
 }
 
+/// Whether a request's prompt needs the driver's count wait before a stream's
+/// headers go out.
+///
+/// Python: `primed` (`basalt @ 0db0a4faa, serve/prompt.py` 136-162) advances a
+/// streamed answer's events until `tokens_known(prompt)` is true, and a prompt
+/// that is not text is known from the start - an ids prompt is counted by the
+/// client that sent it, so there is no count for the engine to report and
+/// nothing to wait for. Text and messages are the engine's to render and count.
+fn waits_for_count(prompt: &Prompt) -> bool {
+    !matches!(prompt, Prompt::Tokens(_))
+}
+
+/// What the driver's wait for the engine's first event found
+/// ([`wait_for_first_event`]).
+enum Waited {
+    /// The engine's first event: the count, the first token, the end, or the
+    /// engine's error. What the driver does with it is [`Format::start_error`]
+    /// and the shape of the reply's own.
+    Event(GenEvent),
+    /// Nothing came: the bound ran out, or the engine side ended without a
+    /// word. The headers go out and the pump reads the events from the top.
+    Nothing,
+    /// The client left while the driver waited. Nothing is answered - there is
+    /// no one to answer - and the turn ends as every other exit ends it.
+    Gone,
+}
+
+/// The engine's first event, read **before** a streamed answer's headers go
+/// out - the driver's `primed` wait ([`Format::primed`]).
+///
+/// Python: `primed` (`basalt @ 0db0a4faa, serve/prompt.py` 136-162) advances a
+/// streamed answer's events until the engine has counted a text prompt, so an
+/// error the count finds - a prompt over the context - is answered before the
+/// headers and not as a 200 carrying an error inside the stream. It writes
+/// nothing while it waits and neither does this: an answer's frames start with
+/// the writer's opening, which the pump writes once the headers are out.
+///
+/// **A declared deviation.** Python's `primed` waits without a bound; this one
+/// is bounded by one queue beat, the driver's own. One beat keeps the client's
+/// first bytes no worse than today's beat path puts them - a request whose
+/// grant has not landed is committed on that beat at the latest, and a count
+/// that has not landed by then commits it just as late - and the count lands
+/// well inside one beat in practice, the engine counting the prompt before it
+/// decodes its first token. The bound is slack, not a deadline that cuts a real
+/// wait: what it gives up is a count that arrives later than a whole beat,
+/// which commits the headers and lets the event ride the stream as the beat
+/// path does today.
+async fn wait_for_first_event(events: &mut Events<'_>, frames: &Frames, beat: Duration) -> Waited {
+    tokio::select! {
+        event = events.next() => event.map_or(Waited::Nothing, Waited::Event),
+        () = tokio::time::sleep(beat) => Waited::Nothing,
+        () = frames.tx.closed() => Waited::Gone,
+    }
+}
+
 /// The task behind a streamed answer: it waits for the grant under the
 /// queue's keep-alive beat and commits the headers on that beat at the
 /// latest, owns the generation and its [`TurnGuard`], writes each frame into
@@ -1519,10 +1589,63 @@ async fn stream_driver(
             return;
         }
     };
+    // The engine's first event, read before the headers went out and owed to
+    // the pump as this answer's own first (`Format::primed`).
+    let mut replay = None;
     if let Some(sender) = first {
-        // The grant came inside the beat: the headers go out now. A handler
-        // that gave up cannot be answered; the engine took the request and
-        // must still be let go, turn and all.
+        // The grant came inside the beat: the headers go out now. A format that
+        // primes and a prompt that needs the count wait read the engine's first
+        // event first, so an error the count finds is answered before the
+        // headers and not as a 200 carrying an error inside the stream.
+        if format.primed() && waits_for_count(&ask.gen_request.input) {
+            let waited = {
+                let mut events = guard.events();
+                wait_for_first_event(&mut events, &frames, beat).await
+            };
+            match waited {
+                Waited::Gone => {
+                    // The client left while the driver waited: nothing is
+                    // answered, and the engine took the request and must still
+                    // be let go, turn and all.
+                    guard.end_now(true).await;
+                    return;
+                }
+                Waited::Nothing => {}
+                Waited::Event(event) => match event {
+                    // The engine counted the prompt: no frame is made of a
+                    // count and there is nothing to replay - the pump reads on
+                    // from the events behind it.
+                    GenEvent::Counted { .. } => {}
+                    // The engine was already decoding, or already done, when
+                    // the driver looked: this is the answer's first event, so
+                    // the pump must see it before anything behind it.
+                    GenEvent::Delta(_) | GenEvent::Done { .. } => replay = Some(event),
+                    // An error before the count: the format decides whether it
+                    // is answered now or held to ride the stream.
+                    GenEvent::Error(err) => match format.start_error(&err) {
+                        // The refusal the handler answers before the headers,
+                        // exactly as it answers a start-call refusal: the error
+                        // as data, no retry ask (an engine error is never the
+                        // RAM refusal). A handler that gave up cannot be
+                        // answered; the engine took the request and must still
+                        // be let go, turn and all.
+                        StartError::Refuse(error) => {
+                            let _ = sender.send(First::Answer(Refusal {
+                                error,
+                                retry_after: None,
+                            }));
+                            guard.end_now(true).await;
+                            return;
+                        }
+                        // Held: the headers go out and the error rides the
+                        // stream, as the loop's own arm writes it.
+                        StartError::Hold => replay = Some(GenEvent::Error(err)),
+                    },
+                },
+            }
+        }
+        // A handler that gave up cannot be answered; the engine took the request
+        // and must still be let go, turn and all.
         if sender.send(First::Commit).is_err() {
             guard.end_now(true).await;
             return;
@@ -1535,7 +1658,7 @@ async fn stream_driver(
         // and the driver never shares one between two.
         let mut writer = format.writer(meta);
         let mut events = guard.events();
-        pump(writer.as_mut(), &mut events, &frames).await;
+        pump(writer.as_mut(), &mut events, &frames, replay).await;
         // The engine reports the end whatever stopped the reading - the reply
         // finished, the client went away, the bound ran out - and the turn ends
         // only once it has.
@@ -1554,7 +1677,7 @@ async fn stream_driver(
 /// `[DONE]`: a format that ends its stream with a frame of its own put it in
 /// [`AnswerWriter::finish`] and [`AnswerWriter::failed`], and a format of
 /// another API ends its stream however it likes.
-async fn pump(writer: &mut dyn AnswerWriter, events: &mut Events<'_>, frames: &Frames) {
+async fn pump(writer: &mut dyn AnswerWriter, events: &mut Events<'_>, frames: &Frames, mut replay: Option<GenEvent>) {
     // The write bound counts from the opening and not from the body's
     // birth: nothing could have been pulled before this frame, and a grant
     // that landed past `WRITE_STALL` of the birth - a `queue_beat` at or
@@ -1599,16 +1722,26 @@ async fn pump(writer: &mut dyn AnswerWriter, events: &mut Events<'_>, frames: &F
         // format's idle frame goes out every `idle_every`, as Python's
         // handler writes `: keep-alive` for the engine's pings
         // (`serve/handler.py` 1068-1070).
-        let next = tokio::select! {
-            next = events.next() => next,
-            () = tokio::time::sleep_until(written + idle_every) => {
-                if !send_frame(frames, &writer.idle()).await {
-                    break;
+        //
+        // The driver's `primed` wait may have read this answer's first event
+        // already (`Format::primed`): it is handed in as `replay` and goes
+        // through the writer before the engine is asked for another, so the
+        // event the wait found is the first frame of the stream and not a
+        // token dropped behind the opening.
+        let next = if let Some(event) = replay.take() {
+            Some(event)
+        } else {
+            tokio::select! {
+                next = events.next() => next,
+                () = tokio::time::sleep_until(written + idle_every) => {
+                    if !send_frame(frames, &writer.idle()).await {
+                        break;
+                    }
+                    written = tokio::time::Instant::now();
+                    continue;
                 }
-                written = tokio::time::Instant::now();
-                continue;
+                () = frames.tx.closed() => break,
             }
-            () = frames.tx.closed() => break,
         };
         writing = match next {
             // The engine side went away without ever reporting an end: the
@@ -2885,6 +3018,26 @@ mod writer_tests {
 mod tests {
     use super::*;
     use futures_util::{stream, StreamExt};
+
+    /// Python's `tokens_known` (`basalt @ 0db0a4faa, serve/prompt.py` 136-162):
+    /// `primed` waits for the count of a prompt the engine has to render, and a
+    /// prompt that is not text is counted by the client that sent it - so an ids
+    /// prompt needs no wait and the other two do.
+    #[test]
+    fn a_prompt_that_is_not_text_needs_no_count_wait() {
+        assert!(
+            waits_for_count(&Prompt::Text("Hi".to_string())),
+            "a text prompt is the engine's to count"
+        );
+        assert!(
+            waits_for_count(&Prompt::Messages(Vec::new())),
+            "a conversation is the engine's to render and count"
+        );
+        assert!(
+            !waits_for_count(&Prompt::Tokens(vec![1, 2, 3])),
+            "an ids prompt is already counted"
+        );
+    }
 
     /// `py_str` is Python's `str()` of a `json.loads` value, the name
     /// `_unknown_model` puts in its 404 text (`serve/handler.py:1066`). The
