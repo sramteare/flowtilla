@@ -388,7 +388,7 @@ fn plain_cut_corpus_matches_pack() {
             .map(|(_, &cut)| cut)
             .collect();
         // Every case's header_words is a human note (a string), not a list of
-        // token ids for the same call, so it is ignored; see the report.
+        // token ids for the same call, so it is ignored.
         let want = ids_of(&case["ids"]);
         let got = bpe.encode(text, true, &plain, &cuts).unwrap();
         if got != want {
