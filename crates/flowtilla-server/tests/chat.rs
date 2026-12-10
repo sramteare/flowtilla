@@ -1491,7 +1491,7 @@ impl Backend for PromptSpy {
                                 .iter()
                                 .filter_map(|part| match part {
                                     ContentPart::Text(text) => Some(text.as_str()),
-                                    ContentPart::Image { .. } => None,
+                                    ContentPart::Image { .. } | ContentPart::Video { .. } => None,
                                 })
                                 .collect::<String>()
                         })
