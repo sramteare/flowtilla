@@ -8,6 +8,7 @@
 //! back-pressure, never an unbounded wait.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -84,6 +85,9 @@ impl Router {
         let backends = Arc::new(backends);
         let published = Actor::seed_generations(&core);
         let (generations_tx, generations) = watch::channel(published.clone());
+        // F11's `stopping`: one atomic shared by the actor and this handle,
+        // false until a `Stop` is filed with the actor.
+        let stopping = Arc::new(AtomicBool::new(false));
         let actor = Actor {
             core,
             clock: Clock::new(),
@@ -100,6 +104,7 @@ impl Router {
             side_tasks: tokio::task::JoinSet::new(),
             cmd_open: true,
             draining: false,
+            stopping: Arc::clone(&stopping),
             drain_at: None,
             stopped_tx,
             registry,
@@ -120,6 +125,7 @@ impl Router {
             ids,
             alive,
             stopped,
+            stopping,
             registry_ctl: RegistryCtl { tx: reg_tx },
             startup: startup.map(|(_tx, rx)| rx),
             backends,
@@ -225,6 +231,9 @@ pub struct RouterHandle {
     #[allow(dead_code)]
     alive: Arc<AliveGuard>,
     stopped: watch::Receiver<Option<Arc<Core>>>,
+    /// F11's `stopping`, shared with the actor: true once a `Stop` has been
+    /// filed with it (see [`RouterHandle::stopping`]).
+    stopping: Arc<AtomicBool>,
     /// The registration pass's seam to the actor (rule 12c); inert on a
     /// router started without the registry, whose actor says so in the log.
     registry_ctl: RegistryCtl,
@@ -509,6 +518,14 @@ impl RouterHandle {
             Ok(Err(_gone)) => Err(RouterError::Closed),
             Ok(Ok(())) => stopped.borrow_and_update().clone().ok_or(RouterError::Closed),
         }
+    }
+
+    /// Whether the router is stopping (F11): turns true once a `Stop` has been
+    /// filed with the actor, and never back - the Python's `router.stopping`,
+    /// the restart hint the HTTP layer reads (serve/handler.py 449-451).
+    #[must_use]
+    pub fn stopping(&self) -> bool {
+        self.stopping.load(Ordering::Acquire)
     }
 
     /// One command on the bounded channel: a full queue answers
