@@ -682,50 +682,13 @@ impl OpenAiChildBackend {
         }
     }
 
-    /// The owner thread's report that its child ended, waiting at most
-    /// [`DEATH_WAIT`] for it (the owner reaps on a [`REAP_POLL`] tick, so a
-    /// death that is already written is published within one tick). `None` when
-    /// the window ran out with the process still `Running` — the child lives and
-    /// the caller reports the call's own error.
-    async fn exit_within_reap_window(&self) -> Option<Exit> {
-        let mut states = self.run.subscribe();
-        let published = tokio::time::timeout(DEATH_WAIT, states.wait_for(|s| matches!(s, RunState::Exited { .. })))
-            .await
-            .is_ok_and(|seen| seen.is_ok());
-        if !published {
-            return None;
-        }
-        // Cloned out first: the borrow must not outlive the local it is read
-        // from, and nothing here may hold one across an await.
-        let state = states.borrow_and_update().clone();
-        match state {
-            RunState::Exited { exit, .. } => Some(exit),
-            RunState::Down | RunState::Starting { .. } | RunState::Running { .. } => None,
-        }
-    }
-
-    /// The adapter's own answer for a data-plane call that failed: the probe's
-    /// error while the process lives, `Died` with the death note once the owner
-    /// thread has published the child's end — including the end it publishes
-    /// within [`DEATH_WAIT`] after the call failed, so a process that died
-    /// DURING the call is reported as the death that caused the error and not
-    /// as the transport error itself.
+    /// The adapter's own answer for a data-plane call that failed:
+    /// [`error_or_death`] on the backend's own run state — the probe's error
+    /// while the process lives, `Died` with the death note once the owner
+    /// thread has published the child's end, including the end it publishes
+    /// within [`DEATH_WAIT`] after the call failed.
     async fn probe_error_or_death(&self, e: EngineError) -> EngineError {
-        match self.state() {
-            RunState::Exited { exit, .. } => return EngineError::Died { note: exit.note },
-            RunState::Down | RunState::Starting { .. } => {
-                return EngineError::Died {
-                    note: "not running".to_string(),
-                };
-            }
-            RunState::Running { .. } => {}
-        }
-        if Self::error_may_mean_death(&e) {
-            if let Some(exit) = self.exit_within_reap_window().await {
-                return EngineError::Died { note: exit.note };
-            }
-        }
-        e
+        error_or_death(self.run.subscribe(), e).await
     }
 
     /// The recovery of a sleep that ran out [`LifeBounds::stall`]: with
@@ -761,7 +724,13 @@ impl OpenAiChildBackend {
     /// process names a launch this engine has left, and one of a NEWER
     /// generation names a process that does not exist yet — both are `Died`.
     /// The request then goes to the child's own port through
-    /// [`stream::forward`](super::stream::forward): the per-frame bound is
+    /// [`stream::forward_with_death`](super::stream::forward_with_death),
+    /// whose death map is [`error_or_death`] on a `subscribe` clone of the
+    /// run state: a child that dies DURING the request ends the stream
+    /// `Died`, not the status-less `Failed` its broken connection leaves
+    /// (which since `LB3b` would answer 500, while a death is Python's 503
+    /// with the restart hint, basalt @ 0db0a4faa serve/handler.py 876-877).
+    /// The per-frame bound is
     /// [`LifeBounds::stall`], the wait for the response head (a long prefill
     /// included) [`LifeBounds::first_token`]. The served model name is the
     /// one the launch rendered: the spec's `--alias`, else its model.
@@ -805,8 +774,23 @@ impl OpenAiChildBackend {
             .map_or_else(|| self.profile.name.clone(), |launch| launch.served.clone());
         let (stream, producer) = crate::generate::channel();
         let bounds = self.bounds;
+        // The run-state clone the death map waits on: an owned receiver,
+        // taken here because the spawned task cannot hold `&self`.
+        let run_states = self.run.subscribe();
         tokio::spawn(async move {
-            stream::forward(addr, &model, &request, producer, bounds.stall, bounds.first_token).await;
+            stream::forward_with_death(
+                addr,
+                &model,
+                &request,
+                producer,
+                bounds.stall,
+                bounds.first_token,
+                move |e| {
+                    let states = run_states.clone();
+                    async move { error_or_death(states, e).await }
+                },
+            )
+            .await;
         });
         Ok(stream)
     }
@@ -1444,6 +1428,58 @@ impl Backend for OpenAiChildBackend {
             |launch| launch.fingerprint.clone(),
         )
     }
+}
+
+/// The owner thread's report that its child ended, waited for at most
+/// [`DEATH_WAIT`] on the run-state watch receiver (the owner reaps on a
+/// [`REAP_POLL`] tick, so a death that is already written is published within
+/// one tick). `None` when the window ran out with the process still `Running`
+/// — the child lives and the caller reports the call's own error.
+/// [`OpenAiChildBackend`]'s reap window as a free function over a `subscribe`
+/// clone, so the spawned generate task can wait on it without `&self`.
+async fn exit_within_reap_window(states: &mut watch::Receiver<RunState>) -> Option<Exit> {
+    let published = tokio::time::timeout(DEATH_WAIT, states.wait_for(|s| matches!(s, RunState::Exited { .. })))
+        .await
+        .is_ok_and(|seen| seen.is_ok());
+    if !published {
+        return None;
+    }
+    // Cloned out first: the borrow must not outlive the local it is read
+    // from, and nothing here may hold one across an await.
+    let state = states.borrow_and_update().clone();
+    match state {
+        RunState::Exited { exit, .. } => Some(exit),
+        RunState::Down | RunState::Starting { .. } | RunState::Running { .. } => None,
+    }
+}
+
+/// A data-plane error as the adapter's own answer: the error while the
+/// process lives, `Died` with the death note once the owner thread has
+/// published the child's end — including the end it publishes within
+/// [`DEATH_WAIT`] after the call failed — so a process that died DURING the
+/// call is reported as the death that caused the error and not as the
+/// transport error itself (basalt @ 0db0a4faa serve/handler.py 876-877:
+/// `EngineDied` answers 503 with the restart hint). [`OpenAiChildBackend::probe_error_or_death`]
+/// runs this on the backend's own run state; the spawned generate task runs
+/// it on the `subscribe` clone it took before the spawn, as the stream
+/// client's death map ([`super::stream::forward_with_death`]).
+async fn error_or_death(mut states: watch::Receiver<RunState>, e: EngineError) -> EngineError {
+    // Cloned out first: no watch borrow may reach the awaits below.
+    match states.borrow_and_update().clone() {
+        RunState::Exited { exit, .. } => return EngineError::Died { note: exit.note },
+        RunState::Down | RunState::Starting { .. } => {
+            return EngineError::Died {
+                note: "not running".to_string(),
+            };
+        }
+        RunState::Running { .. } => {}
+    }
+    if OpenAiChildBackend::error_may_mean_death(&e) {
+        if let Some(exit) = exit_within_reap_window(&mut states).await {
+            return EngineError::Died { note: exit.note };
+        }
+    }
+    e
 }
 
 #[cfg(test)]
