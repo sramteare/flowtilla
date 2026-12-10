@@ -24,7 +24,7 @@ use flowtilla_api::errors::{engine_error_data, outcome_error_data, retry_after_s
 use flowtilla_engine::generate::{
     channel, Delta, FinishReason, GenEvent, GenRequest, GenStream, Lease, Prompt, Timings, Usage,
 };
-use flowtilla_engine::outcome::EngineError;
+use flowtilla_engine::outcome::{EngineError, ENGINE_ERROR_KIND};
 use flowtilla_router::api::{
     Generation, ModelId, Outcome, ReplicaId, Reply, ReplyWaiter, RouterError, RouterHandle, TurnId,
 };
@@ -544,7 +544,7 @@ pub(super) fn raised_as_value_error(error: &EngineError) -> bool {
         // ValueError of `serve/engine/errors.py` 57) is one; the generic child's
         // transport/stream/control kinds name a broken connection, Python's
         // `EngineDied` - a `RuntimeError`, held.
-        EngineError::Failed { status: None, kind, .. } => kind == "engine_error",
+        EngineError::Failed { status: None, kind, .. } => kind == ENGINE_ERROR_KIND,
         // The engine's ERR line of *this* request, whichever of the two
         // `ValueError`s it is: re-raised before the headers.
         EngineError::Failed { .. } => true,
@@ -3587,6 +3587,43 @@ mod writer_tests {
                 raised_as_value_error(&error),
                 value_error,
                 "{name}: `primed` {} it before the headers",
+                if value_error { "re-raises" } else { "holds" }
+            );
+        }
+    }
+
+    /// The status-less kinds `flowtilla-engine` raises are the engine's
+    /// exceptions that are not a `ValueError`, and every one of them holds:
+    /// [`ENGINE_ERROR_KIND`] is the only kind the count's re-raise covers
+    /// (`serve/prompt.py` 154-157). `some_new_kind` is the future: a kind
+    /// nobody listed here is held, never re-raised.
+    #[test]
+    fn the_engine_error_kind_is_the_only_status_none_value_error() {
+        // Every site in the engine crate that raises a status-less `Failed`,
+        // named by its kind; a new site must join this table.
+        let kinds = [
+            // `EngineError(ValueError)`: the ERR line and a refused control
+            // command - the one kind re-raised before the headers.
+            (ENGINE_ERROR_KIND, true), // session_map.rs 180 and 248, sleep.rs 268
+            ("transport", false),      // openai_child/stream.rs 840
+            ("stream", false),         // openai_child/stream.rs 75 and 226
+            ("slots", false),          // openai_child/probe.rs 248, metrics.rs 205
+            ("metrics", false),        // openai_child/probe.rs 262
+            ("sleep", false),          // openai_child/probe.rs 284, backend.rs 716
+            ("wake", false),           // openai_child/probe.rs 293
+            ("unload", false),         // openai_child/backend.rs 1068, basalt owner_send.rs 163
+            ("some_new_kind", false),  // a kind added after this table: held
+        ];
+        for (kind, value_error) in kinds {
+            let error = EngineError::Failed {
+                status: None,
+                kind: kind.to_string(),
+                message: "the engine failed this request".to_string(),
+            };
+            assert_eq!(
+                raised_as_value_error(&error),
+                value_error,
+                "{kind}: `primed` {} it before the headers",
                 if value_error { "re-raises" } else { "holds" }
             );
         }
