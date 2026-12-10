@@ -24,8 +24,9 @@
 
 use flowtilla_engine::generate::{ContentPart, GenRequest, Prompt, Role};
 
-/// `_check_images`' first refusal (`serve/service.py` 1507-1508): the server has
-/// no vision sidecar, so no image of any request can reach the prompt.
+/// `_check_images`' first refusal (`serve/service.py` 1507-1508): the server
+/// knows the model has no vision sidecar, so no image of any request can reach
+/// the prompt. A model the server holds no fact for is not refused here.
 pub(super) const NO_VISION: &str = "this server was started without image input (--vision), so it cannot read images";
 
 /// `_check_images`' second refusal (`serve/service.py` 1509-1510): the template
@@ -41,7 +42,13 @@ pub(super) const IMAGE_USAGE: &str = "an image must be a data: URL, an http(s) U
 ///
 /// `vision` is the caller's answer to the check's first question, Python's
 /// `self.vision is not None` (`serve/service.py` 1507): the server's record of
-/// the model's image input, `crate::facts::Facts::vision`.
+/// the model's image input, `crate::facts::Facts::vision` - `Some` is the fact
+/// the server holds, `None` that it holds no fact for the model at all.
+///
+/// Unknown facts: not refused for vision, because nothing fills the facts for
+/// every model yet (followups: tighten once `LC5b` and PK2 fill vision for every
+/// model). So (a) fires only on `Some(false)`; `None` skips it and the request
+/// reaches the engine, where a model without image input answers on its own.
 ///
 /// `Ok` is the request the engine may see: one with no image at all (`_prepare`
 /// 1519 calls the check only `if images:`, so a text request is never refused by
@@ -51,7 +58,7 @@ pub(super) const IMAGE_USAGE: &str = "an image must be a data: URL, an http(s) U
 ///
 /// The order is `_check_images`' own and each fault wins over the ones below it:
 /// the model's vision first, then a system message's image, then an empty source.
-pub(super) fn check_images(request: &GenRequest, vision: bool) -> Result<(), String> {
+pub(super) fn check_images(request: &GenRequest, vision: Option<bool>) -> Result<(), String> {
     // The conversation is the only prompt that can hold an image; a rendered
     // text or token prompt carries none, as Python's `media_of` over a message
     // list has nothing to find.
@@ -69,7 +76,7 @@ pub(super) fn check_images(request: &GenRequest, vision: bool) -> Result<(), Str
     if images.is_empty() {
         return Ok(());
     }
-    if !vision {
+    if vision == Some(false) {
         return Err(NO_VISION.to_string());
     }
     // `images_of(m for m in messages if m.get("role") == "system")`: the role is

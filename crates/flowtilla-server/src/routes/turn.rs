@@ -821,9 +821,11 @@ async fn start_generation_inner(
     // carries: the actor's object seam (`flowtilla_router::api::ReplicaBackend`)
     // hands the handler the engine's *operations* only, never
     // `Backend::capabilities`, so the request path reads the facts the start-up
-    // wiring filled. A model with no facts is a model with no vision, which is
-    // what a server started without `--vision` is in the Python.
-    let vision = (shared.cfg.engine_facts)(model).is_some_and(|facts| facts.vision);
+    // wiring filled. `None` is a model the server holds no fact for, which is not
+    // a model known to be without vision: nothing fills the facts for every model
+    // yet, so such a model is not refused for vision (see [`media`]; tighten once
+    // LC5b and PK2 fill vision for every model).
+    let vision = (shared.cfg.engine_facts)(model).map(|facts| facts.vision);
     if let Err(message) = media::check_images(&gen_request, vision) {
         let error = EngineError::Failed {
             status: Some(400),

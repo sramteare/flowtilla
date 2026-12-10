@@ -12,6 +12,11 @@
 //! * (c) an image source reads as empty: `image_source.USAGE`
 //!   (`serve/engine/image_source.py` 34).
 //!
+//! (a) fires only on a KNOWN `vision == false`: while nothing fills
+//! `ServerConfig::engine_facts` for every model (until LC5b and PK2), the server
+//! holds no fact, and an image is not refused for vision - it reaches the engine,
+//! which is what the last section shows on the default config.
+//!
 //! WHERE it runs is part of the rule: `_prepare` comes after `_take_turn` and
 //! `svc.load()` (`serve/handler.py` 1106-1110 chat, 1607-1611 Messages,
 //! 1294-1302 Responses), so the router's refusals answer first - one test holds
@@ -100,6 +105,17 @@ async fn raised(vision: bool) -> TestServer {
     })
     .await
     .expect("server");
+    server.raise().await.expect("the engine starts");
+    server
+}
+
+/// A server of one raised engine whose model carries NO facts: `ServerConfig`'s
+/// own `engine_facts`, the `None` every production server answers with until LC5b
+/// and PK2 fill the vision for every model.
+async fn raised_without_facts() -> TestServer {
+    let server = TestServer::start(&[MODEL], vec![backend() as Arc<dyn ReplicaBackend>])
+        .await
+        .expect("server");
     server.raise().await.expect("the engine starts");
     server
 }
@@ -618,4 +634,30 @@ async fn an_image_refusal_inside_the_beat_answers_the_status() {
         refused(USAGE),
         serde_json::from_str::<Value>(&text).expect("a JSON body")
     );
+}
+
+// 9: the model whose facts the server does not have.
+
+/// A server that holds no fact for its model - `ServerConfig`'s default, which is
+/// every production server until LC5b and PK2 fill the facts: (a) needs a vision
+/// that is KNOWN off, so a request whose image the encoder could read is not
+/// refused for vision and reaches the engine, which answers 200. The two faults
+/// that do not ask the server for a fact still refuse: (c) the empty source on the
+/// `OpenAI`-shaped routes (on `/v1/responses` the route's own translation answers
+/// it one step earlier) and (b) the image in the system turn, on every route.
+#[tokio::test]
+async fn unknown_facts_do_not_refuse_an_image_for_vision() {
+    let server = raised_without_facts().await;
+    for route in ROUTES {
+        for stream in [false, true] {
+            let body = body_for(route, user_image(route), no_system(route), stream);
+            let (status, answer) = server.post(route, body.clone()).await;
+            assert_eq!(
+                200, status,
+                "{route} stream={stream}: an image of a model with unknown facts was refused for vision: {body} -> {answer}"
+            );
+        }
+    }
+    refuses(&server, &[CHAT, MESSAGES], user_empty_image, no_system, USAGE).await;
+    refuses(&server, &ROUTES, user_text, system_image, SYSTEM_IMAGE).await;
 }
