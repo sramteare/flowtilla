@@ -131,6 +131,8 @@ AVOID_PORTS=()
 SELF_TEST=0
 # A self-test hook only (st_s4): never taken from the caller's environment.
 unset ST_CGROUP_PATH
+# A self-test hook only (st_s8): never taken from the caller's environment.
+unset ST_FORCE_PROC_READ_FAIL
 
 while (($# > 0)); do
   case "$1" in
@@ -325,14 +327,28 @@ only_main_left() {
   # still the run's. Any read that fails is unknown, never "alone".
   local dir=${ST_CGROUP_PATH:-${SCOPE_DIRS[$unit]-}}
   [[ -n $dir ]] || return 2
+  # The walk is judged before any file of it is read: a find that fails or
+  # complains (a child cgroup unreadable, or gone mid-walk) skipped part of
+  # the tree, so the answer is unknown; a walk that found no cgroup.procs at
+  # all is unknown too - never "alone", never "not alone".
+  local list="$WORK/only_main_left.list" errs="$WORK/only_main_left.err" found=0
+  if ! find "$dir" -name cgroup.procs -print0 >"$list" 2>"$errs" || [[ -s $errs ]]; then
+    printf 'only_main_left %s: the walk of %s failed - unknown: %s\n' "$unit" "$dir" "$(tr '\n' ' ' <"$errs")" >>"$SINK"
+    return 2
+  fi
   while IFS= read -r -d '' file; do
+    found=$((found + 1))
     if ! text=$(cat "$file" 2>>"$SINK"); then
       printf 'only_main_left %s: %s cannot be read - unknown\n' "$unit" "$file" >>"$SINK"
       return 2
     fi
     read -ra words <<<"$(printf '%s' "$text" | tr '\n' ' ')"
     all+=(${words[@]+"${words[@]}"})
-  done < <(find "$dir" -name cgroup.procs -print0 2>>"$SINK")
+  done <"$list"
+  if ((found == 0)); then
+    printf 'only_main_left %s: no cgroup.procs under %s - unknown\n' "$unit" "$dir" >>"$SINK"
+    return 2
+  fi
   SCOPE_PIDS=(${all[@]+"${all[@]}"})
   ((${#all[@]} == 1)) && [[ ${all[0]} == "$pid" ]] && return 0
   return 1
@@ -481,26 +497,18 @@ st_s1() {
     FLOWTILLA_PID=""
     return 0
   fi
-  local state rc=0 where
+  local state rc=0
   state=$(systemctl --user is-active "$ST_UNIT" 2>>"$SINK") || rc=$?
   if ! { ((rc == 3 || rc == 4)) && [[ $state == inactive || $state == failed ]]; }; then
     st_bad "s1: the unit $ST_UNIT is not provably stopped after the cleanup (is-active: '$state', rc $rc)"
   fi
-  # Gone only when /proc/<pid> does not exist (ENOENT) or the pid now sits in
-  # another cgroup; a read that fails while it exists fails the check.
-  if [[ ! -e /proc/$gc ]]; then
-    st_ok "s1: the grandchild $gc is gone"
-  elif ! where=$(cat "/proc/$gc/cgroup" 2>>"$SINK"); then
-    if [[ -e /proc/$gc ]]; then
-      st_bad "s1: /proc/$gc/cgroup cannot be read while the pid exists - unknown"
-    else
-      st_ok "s1: the grandchild $gc is gone"
-    fi
-  elif [[ $where == *"$ST_UNIT"* ]]; then
-    st_bad "s1: the grandchild $gc is still in the scope"
-  else
-    st_ok "s1: the grandchild $gc is gone (its pid is another process now)"
-  fi
+  pid_left_in_unit "$gc" "$ST_UNIT"
+  case "$PID_VERDICT" in
+    gone) st_ok "s1: the grandchild $gc is gone" ;;
+    elsewhere) st_ok "s1: the grandchild $gc is gone (its pid is another process now)" ;;
+    in) st_bad "s1: the grandchild $gc is still in the scope" ;;
+    *) st_bad "s1: /proc/$gc/cgroup cannot be read while the pid exists - unknown" ;;
+  esac
   wait "$ST_MAIN" 2>>"$SINK" || true
   SCOPE=""
   FLOWTILLA_PID=""
@@ -611,6 +619,92 @@ st_s7() {
 # the self-test hook ST_CGROUP_PATH on a dir of the self-test's own whose
 # cgroup.procs is mode 000 (a root run can read it anyway: then the check
 # cannot be forced and says so).
+# pid_left_in_unit <pid> <unit>: where a pid the self-test recorded is now,
+# in PID_VERDICT - gone (/proc/<pid> does not exist), elsewhere (it exists
+# outside the unit's cgroup: the number is another process now), in (still in
+# the unit), or unknown (its /proc/<pid>/cgroup cannot be read while it
+# exists). ST_FORCE_PROC_READ_FAIL (self-test only) forces that read to fail.
+PID_VERDICT=unknown
+pid_left_in_unit() {
+  local pid=$1 unit=$2 where
+  PID_VERDICT=unknown
+  if [[ ! -e /proc/$pid ]]; then
+    PID_VERDICT=gone
+    return 0
+  fi
+  if [[ -n ${ST_FORCE_PROC_READ_FAIL-} ]] || ! where=$(cat "/proc/$pid/cgroup" 2>>"$SINK"); then
+    [[ -e /proc/$pid ]] || PID_VERDICT=gone
+    return 0
+  fi
+  if [[ $where == *"$unit"* ]]; then
+    PID_VERDICT=in
+  else
+    PID_VERDICT=elsewhere
+  fi
+  return 0
+}
+
+# s8: the grandchild check's three answers, on a sleep of the self-test's own
+# (not in any self-test unit): a forced read failure while it lives is
+# unknown, a readable one outside the unit is elsewhere, and once it is reaped
+# it is gone.
+st_s8() {
+  local pid
+  sleep 30 &
+  pid=$!
+  ST_FORCE_PROC_READ_FAIL=1
+  pid_left_in_unit "$pid" "ls1-selftest-none.scope"
+  unset ST_FORCE_PROC_READ_FAIL
+  if [[ $PID_VERDICT == unknown ]]; then
+    st_ok "s8: a failed /proc/<pid>/cgroup read of a live pid is unknown"
+  else
+    st_bad "s8: a failed /proc/<pid>/cgroup read of a live pid read $PID_VERDICT"
+  fi
+  pid_left_in_unit "$pid" "ls1-selftest-none.scope"
+  if [[ $PID_VERDICT == elsewhere ]]; then
+    st_ok "s8: a live pid outside the unit is elsewhere"
+  else
+    st_bad "s8: a live pid outside the unit read $PID_VERDICT"
+  fi
+  kill "$pid" 2>>"$SINK" || true
+  wait "$pid" 2>>"$SINK" || true
+  pid_left_in_unit "$pid" "ls1-selftest-none.scope"
+  if [[ $PID_VERDICT == gone ]]; then
+    st_ok "s8: a reaped pid is gone"
+  else
+    st_bad "s8: a reaped pid read $PID_VERDICT"
+  fi
+  return 0
+}
+
+# s9: the unload check's walk of the cgroup tree must be whole: a child
+# cgroup the walk cannot enter (mode 000) makes the answer unknown (rc 2),
+# never "alone" from the top cgroup.procs. A dir of the self-test's own stands
+# in through ST_CGROUP_PATH.
+st_s9() {
+  local dir="$WORK/s9-cgroup" rc=0
+  mkdir -p "$dir/child"
+  printf 'populated 1\nfrozen 0\n' >"$dir/cgroup.events"
+  printf '123\n' >"$dir/cgroup.procs"
+  printf '456\n' >"$dir/child/cgroup.procs"
+  chmod 000 "$dir/child"
+  if ls "$dir/child" >>"$SINK" 2>&1; then
+    st_bad "s9: the mode-000 dir is readable (root?): the walk failure cannot be forced"
+    chmod 700 "$dir/child"
+    return 0
+  fi
+  ST_CGROUP_PATH=$dir
+  only_main_left "s9.scope" 123 || rc=$?
+  ST_CGROUP_PATH=""
+  chmod 700 "$dir/child"
+  if ((rc == 2)); then
+    st_ok "s9: a child cgroup the walk cannot enter makes the unload check unknown"
+  else
+    st_bad "s9: a child cgroup the walk cannot enter answered rc $rc, not 2"
+  fi
+  return 0
+}
+
 st_s4() {
   local dir="$WORK/s4-cgroup"
   mkdir -p "$dir"
@@ -708,6 +802,8 @@ st_main() {
   st_s5
   st_s6
   st_s7
+  st_s8
+  st_s9
   st_cleanup
   printf '\nself-test: %d passed, %d failed\n' "$ST_PASSES" "$ST_FAILS"
   if ((ST_FAILED == 1)); then
