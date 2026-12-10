@@ -189,6 +189,7 @@ impl TokenSink for StopAfter3 {
             finish: FinishReason::Stop,
             reasoning_tokens: 0,
             stop_sequence: None,
+            completion_tokens: None,
         }
     }
 }
@@ -207,6 +208,7 @@ impl TokenSink for ToolCallsFinish {
             finish: FinishReason::ToolCalls,
             reasoning_tokens: 0,
             stop_sequence: None,
+            completion_tokens: None,
         }
     }
 }
@@ -216,7 +218,7 @@ impl TokenSink for ToolCallsFinish {
 async fn the_maker_gets_the_engines_context_and_the_prompt_length() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SinkFacts>();
     let maker: SinkMaker = Arc::new(move |_request: &GenRequest, facts: &SinkFacts| {
-        let _ = tx.clone().send(*facts);
+        let _ = tx.clone().send(facts.clone());
         Box::new(ByteSink::new())
     });
     let engine = Served::fake("maker-facts", maker);
@@ -291,6 +293,7 @@ impl TokenSink for EndReport {
             finish: engine,
             reasoning_tokens: 7,
             stop_sequence: Some("X".to_string()),
+            completion_tokens: None,
         }
     }
 }
@@ -346,6 +349,7 @@ impl TokenSink for StopAfter2Tail {
             finish: FinishReason::Stop,
             reasoning_tokens: 0,
             stop_sequence: None,
+            completion_tokens: None,
         }
     }
 }

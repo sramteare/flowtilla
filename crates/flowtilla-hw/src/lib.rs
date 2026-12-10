@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod card_stats;
 pub mod fake;
 pub mod hardware;
 #[cfg(feature = "nvml")]

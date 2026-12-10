@@ -38,20 +38,31 @@ impl Task {
         }
     }
 
-    /// Close and drain the request channel: a `SessionJob::Request` that was submitted but
-    /// never reached a core was not sent; the slot-table reads and control commands answer
-    /// their own receivers and are dropped with the task.
-    fn end_core(&mut self, id: usize) {
-        if let Some(live) = self.cores.get_mut(id).and_then(Option::as_mut) {
-            live.bound = Bound::Over;
-            if !live.stalled {
-                live.producer.error(EngineError::Died {
+    /// End one core's REQUEST with the not-sent `Died` and take the whole core. A core whose
+    /// request side is gone (`LE1b` r1c F1) has nothing left to answer: it just goes. The pass
+    /// loop ends a request the same way when the engine's EOF says no next run may start
+    /// (`LE1b` r1c F2, `session_run_passes`).
+    pub(super) fn end_core(&mut self, id: usize) {
+        if let Some(req) = self
+            .cores
+            .get_mut(id)
+            .and_then(Option::as_mut)
+            .and_then(|live| live.req.as_mut())
+        {
+            req.bound = Bound::Over;
+            if !req.stalled {
+                req.producer.error(EngineError::Died {
                     note: NOT_SENT.to_string(),
                 });
-                live.producer.end();
+                req.producer.end();
             }
         }
-        self.cores[id] = None;
+        if let Some(slot) = self.cores.get_mut(id) {
+            *slot = None;
+        }
+        // `LE1b` r1d M3 (stop table B23): the core's routing claims go with it, as in
+        // `drop_core` - no stale `slot_owner`/`ctl_owner`/`prompt_q` entry names a gone id.
+        self.release_claims(id);
     }
 }
 

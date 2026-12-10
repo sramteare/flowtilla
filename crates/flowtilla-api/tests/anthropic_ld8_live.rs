@@ -129,6 +129,10 @@ fn part_json(part: &ContentPart) -> Value {
     match part {
         ContentPart::Text(text) => json!({"type": "text", "text": text}),
         ContentPart::Image { url } => json!({"type": "image", "url": url}),
+        // Not the image shape (that would record a video as an image): the
+        // mapper refuses video (MV1a's next step fills it), so the fixture
+        // holds no video entry to match, and this records its own kind.
+        ContentPart::Video { url, .. } => json!({"type": "video", "url": url}),
     }
 }
 
