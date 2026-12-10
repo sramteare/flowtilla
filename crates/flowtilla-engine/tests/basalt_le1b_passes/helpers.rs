@@ -268,10 +268,17 @@ impl Served {
     /// The fake's `--log` file: `r1c` reads its `LATEBDONE <slot>` marker to tell whether a
     /// slot's late `BDONE` line has gone out yet.
     pub(super) fn log_has(&self, marker: &str) -> bool {
+        self.log_line(marker).is_some()
+    }
+
+    /// The first `--log` line starting with `marker` (`LE1b` r1e: the held `LATEBDONE` line's
+    /// `freed=` tail pins that the `PFREE` was handled before the release let the `BDONE` go).
+    pub(super) fn log_line(&self, marker: &str) -> Option<String> {
         std::fs::read_to_string(self.dir.join("engine.log"))
             .unwrap_or_default()
             .lines()
-            .any(|line| line.starts_with(marker))
+            .find(|line| line.starts_with(marker))
+            .map(str::to_string)
     }
 
     /// Whether the first `--log` line starting with `after` stands AFTER the first one starting

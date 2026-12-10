@@ -20,6 +20,9 @@ use std::sync::Arc;
 /// Two slots, slot streams, the first `BDONE` held 3 s (as `stop_release.rs`).
 const LATE3: &[&str] = &["--max-running", "2", "--continuous", "--late-bdone", "3"];
 
+/// The same, the first `BDONE` held 10 s: room for a stalled cancel to reach the engine first (r1e).
+const LATE10: &[&str] = &["--max-running", "2", "--continuous", "--late-bdone", "10"];
+
 /// The same, the first `BDONE` held 30 s: only the engine-silence kill can end the slot first.
 const LATE30: &[&str] = &["--max-running", "2", "--continuous", "--late-bdone", "30"];
 
@@ -110,6 +113,18 @@ async fn eventually(cond: impl Fn() -> bool) -> bool {
     cond()
 }
 
+/// Poll `cond` every 50 ms for at most `within`.
+async fn eventually_within(within: Duration, cond: impl Fn() -> bool) -> bool {
+    let polls = within.as_millis() / 50;
+    for _ in 0..polls {
+        if cond() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    cond()
+}
+
 /// F1 batched (cells B20, B10): after the sink's stop the release waits for the slot's held
 /// `BDONE` - 3 s, past the 1 s stall bound - bounded only by the engine silence (P1218-1226):
 /// the reply ends with the normal `Done` the stop string gives (finish `stop`, L2254-2256), not
@@ -157,18 +172,45 @@ async fn a_solo_sink_stop_waits_past_the_stall_bound_for_its_done() {
 /// waits for the held `BDONE` IS delivered - the release ends at the "wait" (P1214-1215) and the
 /// held prompt is freed before the late `BDONE` - and the reply's finish is `cancel`, not the
 /// stop string's (`if cancel.is_set(): finish = "cancel"`, `serve/service.py` L2274-2275).
+///
+/// H1 reads the engine's order, not the lagging stdin recording: the `PFREE` must reach the
+/// stdin, the held `BDONE` must still go out, and the marker's `freed=1` tail - written by
+/// `fake_ext._hold` from the fake's `.free` log (`conformance/fake-engine/fake_batch.py`
+/// L152-155) - pins that the fake had already handled the `PFREE` when the release let the held
+/// `BDONE` go. The old form read the recording right after the reply (it can lag the Done) and
+/// required no `LATEBDONE` yet (fails if the run drags past the 3 s hold). r1e cancels only once
+/// the sink's `BSTOP 0` is on the stdin (the release is waiting) and holds this test's `BDONE`
+/// 10 s (`LATE10`), so a stalled cancel still reaches the engine first; `freed` counts any
+/// handled `PFREE` - the fake logs the bare word - which is this one-request test's own.
 #[tokio::test]
 async fn a_cancel_during_a_batched_stop_wait_ends_cancelled() {
-    let engine = Served::tee("r1d-f2-batched", stop_at(2), LATE3);
+    let engine = Served::tee("r1d-f2-batched", stop_at(2), LATE10);
     let _guard = engine.start(1).await;
     let mut stream = engine.generate(vec![97, 98, 99], 8, 1).await;
     first_delta(&mut stream).await;
-    tokio::time::sleep(Duration::from_millis(500)).await; // the sink's stop is in, the release waits
+    // The sink's stop must be IN before the cancel: its `BSTOP` on the engine's stdin means the
+    // release now waits for the held `BDONE`. A fixed sleep let a loaded run cancel while the
+    // slot still generated, and that cancel's own `BDONE` was held before its `PFREE` (r1e).
+    assert!(
+        eventually_within(Duration::from_secs(15), || engine.stdin_has("BSTOP 0")).await,
+        "the sink's stop reaches the engine before the cancel"
+    );
     stream.state().cancel();
     let ended = collect_all(&mut stream).await;
     assert!(
-        engine.stdin_has("PFREE 1") && !engine.log_has("LATEBDONE"),
-        "H1: the cancel reached the waiting release: PFREE before the held BDONE"
+        eventually(|| engine.stdin_has("PFREE 1")).await,
+        "the cancel's PFREE reaches the engine's stdin"
+    );
+    assert!(
+        eventually_within(Duration::from_secs(15), || engine.log_has("LATEBDONE")).await,
+        "the held BDONE is still released after the reply"
+    );
+    let late = engine
+        .log_line("LATEBDONE")
+        .expect("the LATEBDONE marker line is there");
+    assert!(
+        late.ends_with("freed=1"),
+        "H1: the engine handled the PFREE before it released the held BDONE ({late})"
     );
     assert_eq!(
         ended.finish,

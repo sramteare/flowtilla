@@ -8,9 +8,11 @@ file, so the child lands in mode (b). tee_engine reads FAKE inside main().
 
 Mode (b), engine mode: the verbatim fake behind a stdout proxy that answers an
 explicit `--fit 1` with ` batch_slots=1` on the INFO line, and holds the FIRST
-`BDONE ` line `--late-bdone S` seconds, marking `LATEBDONE <slot>` in the
-`--log` file before releasing it - exactly the two lines LE1b used to carry
-inside the fake (basalt @ 0db0a4faa, serve/tests/test_parallel.py, FAKE_BATCH).
+`BDONE ` line `--late-bdone S` seconds, marking `LATEBDONE <slot> freed=<0|1>`
+in the `--log` file before releasing it - `freed=1` when the fake had already
+handled a `PFREE` (conformance/fake-engine/fake_batch.py L152-155). The marker is
+what LE1b used to carry inside the fake (basalt @ 0db0a4faa, serve/tests/test_parallel.py,
+FAKE_BATCH); the `freed=` tail is new in r1e and rides on `LATEDONE` lines too.
 LE1b r1d adds `--late-done S`: the FIRST solo `DONE ` line that ends a STOPped
 run (finish word `cancel`) is held S seconds, marking `LATEDONE` in the `--log`
 file before it goes out - the solo twin of `--late-bdone`. Without the option
@@ -55,8 +57,10 @@ def _hold(line, slot, wait=None, marker="LATEBDONE"):
     time.sleep(late if wait is None else wait)
     with _lock:
         if log_path:                                                  # append only when writing
+            free = Path(log_path + ".free")                           # the fake's PFREE log:
+            freed = int(free.exists() and "PFREE" in free.read_text().split())  # fake_batch.py L152-155
             with open(log_path, "a") as f:
-                f.write(f"{marker} {slot}\n")
+                f.write(f"{marker} {slot} freed={freed}\n")
                 f.flush()
         _real.write(line)
         _real.flush()
