@@ -67,6 +67,14 @@ const BOOT_ERROR_WAIT: Duration = Duration::from_secs(2);
 /// @ basalt 0db0a4faa`: `rc = 1`, decided before the stop).
 const BOOT_ERROR_RC: u8 = 1;
 
+/// The beat a Stop the router refused is re-filed on: `RouterError::Busy`
+/// means the bounded control queue was full and the Stop was not taken
+/// (`flowtilla-router/src/actor/channel.rs:64`); the Python's `router.stop()`
+/// blocks until the Stop is done (`serve/server.py:885 @ basalt 0db0a4faa`),
+/// and a beat is what empties a momentarily full queue - the stop re-files
+/// the Stop on it until the router takes it.
+const STOP_FILING_RETRY: Duration = Duration::from_millis(100);
+
 /// The beat the eager load's status row is read on: the Python's main loop
 /// looks at `first.boot_error` once a second (`serve/server.py:870-876
 /// @ basalt 0db0a4faa`).
@@ -262,10 +270,11 @@ async fn run(cli: &Cli, config_path: &Path) -> u8 {
     if flowtilla_config::cli::exposed_without_key(&host, &api_key) {
         tracing::warn!("no api key, open to the network (--api-key KEY)");
     }
-    // The first signal opens this gate beside the router stop - the Python's
-    // `router.stop` runs before `httpd.shutdown` (`serve/server.py:885
-    // @ basalt 0db0a4faa`): the stop begins first and the HTTP drain begins
-    // with it, it never has to finish before the stop.
+    // The gate of the HTTP drain: the first signal starts the router stop
+    // and this gate opens only once that stop has ENDED - the Python's
+    // closers run in order, `router.stop()` returns before `httpd.shutdown()`
+    // (`serve/server.py:884-890 @ basalt 0db0a4faa`): HTTP keeps serving
+    // through the stop.
     let (drain_tx, served) = drain_gate(listener, app);
     tokio::pin!(served);
     // k. the eager first load unless the first model's settings say `--lazy`
@@ -300,10 +309,12 @@ async fn run(cli: &Cli, config_path: &Path) -> u8 {
         tracing::error!("the eager start-up load failed ({why}); stopping with exit code {rc}");
         tokio::time::sleep(BOOT_ERROR_WAIT).await;
     }
-    // The router stop as a future: `RouterHandle::stop` answers with the
-    // final `Core`, of which the stop keeps no use here - only its error
-    // speaks. The stop's end is the drain bound's start (`stop_after_first`).
-    let stop = async move { handle.stop().await.map(|_core| ()) };
+    // The router stop as a FACTORY of futures: `RouterHandle::stop` answers
+    // with the final `Core`, of which the stop keeps no use here - only its
+    // error speaks, and a stop the router refused is re-filed from a fresh
+    // future (`stop_after_first`). The stop's end is the drain's opening and
+    // the drain bound's start (`stop_after_first`).
+    let stop = stop_factory(handle);
     stop_after_first(stop, sigint, sigterm, drain_tx, first, served.as_mut(), rc).await
 }
 
@@ -335,10 +346,9 @@ enum First {
 }
 
 /// The served future with its drain gate: axum's graceful shutdown waits on
-/// the watch's `true`, which the first signal sends once the router stop has
-/// begun - the Python arms `httpd.shutdown` beside `router.stop`, the stop
-/// first (`serve/server.py:877-890 @ basalt 0db0a4faa`), and the gate is
-/// that beside.
+/// the watch's `true`, which the stop sends once the router stop has ENDED -
+/// the Python's closers run in order, `router.stop()` returns before
+/// `httpd.shutdown()` runs (`serve/server.py:884-890 @ basalt 0db0a4faa`).
 fn drain_gate(
     listener: tokio::net::TcpListener,
     app: axum::Router,
@@ -365,98 +375,73 @@ fn drain_gate(
 
 /// Step l: the stop (`serve/server.py:847-909 @ basalt 0db0a4faa`). The first
 /// signal - of either kind, the TERM takes Ctrl+C's path
-/// (`server.py:857-860 @ basalt 0db0a4faa`) - logs the Python's line (883),
-/// starts `handle.stop()` right away and opens the HTTP drain once the stop
-/// has begun - the Python awaits `router.stop()` before `httpd.shutdown()`
-/// (885, 877-890): the stop task is spawned first and a oneshot handshake
-/// below opens the gate only after the stop's first poll has returned. The
-/// router stop never
-/// waits for the drain, a held stream or a queued request included. A second
+/// (`server.py:857-860 @ basalt 0db0a4faa`) - logs the Python's line (883)
+/// and starts `handle.stop()` right away; HTTP keeps serving through it. The
+/// Python's closers run IN ORDER (`serve/server.py:884-890 @ basalt
+/// 0db0a4faa`: `router.stop()` RETURNS and only then does `httpd.shutdown()`
+/// run), so the drain gate opens only when the router stop has ENDED, never
+/// on its first poll or before. The router stop never
+/// waits for the drain, a held stream or a queued request included.
+/// A stop the router REFUSED is not a stop: the Python's `router.stop()`
+/// blocks until the Stop is done (885), so a stop future that ends in the
+/// "not filed" answer - `RouterError::Busy`, the queue-full back-pressure
+/// variant (`flowtilla-router/src/actor/channel.rs:64`) - is re-filed from a
+/// fresh future of the factory every `STOP_FILING_RETRY` until the router
+/// takes it: an unfiled Stop must never end the server with rc 0. That API
+/// cannot tell "the Stop was never filed" from "filed, then the actor died",
+/// for both end `RouterHandle::stop` in `RouterError::Closed` (the filing
+/// over the closed report channel at `actor/handles.rs:523` and `553-555`,
+/// the death after filing at `528-529`) - so a stop that ends `Closed`, the
+/// one whose filing cannot be proven, ends here with rc 1, never 0. Any
+/// other stop error is logged as now and leaves the decided rc. A second
 /// TERM is ignored (859: `SIG_IGN`, "a later TERM must not cut the engine's
 /// QUIT short"); a second INT forces like the Python's close loop (888-894):
 /// the engine processes end and the stop returns - the exit code is the
 /// Python's rc decided before the stop (0 for a signal, 1 for a failed eager
-/// first load), never the signal's 130.
+/// first load), never the signal's 130; the retry loop above is bounded by
+/// the same signals, the forcing Ctrl+C still forcing.
 /// Once the router stop has ended, the drain may hold for `DRAIN_GRACE` at
-/// most, the figure of the Python's exit timer (905-909). The `stop` is the
-/// router stop's future (`RouterHandle::stop`), spawned so its beginning
-/// precedes the drain and its end can re-arm the drain bound (see
-/// `Sleep::reset` below). The `rc` is the
+/// most, the figure of the Python's exit timer (905-909). The `stop` is a
+/// FACTORY of the router stop futures (`RouterHandle::stop`): its first
+/// future is spawned at entry, a refused one is replaced by the next after
+/// the retry beat, and the future that ends opens the drain and re-arms the
+/// drain bound (see `Sleep::reset` below). The `rc` is the
 /// exit code decided BEFORE the stop - 0 for a signal, 1 for a failed eager
 /// first load (`serve/server.py:868-901 @ basalt 0db0a4faa`: `rc` is set
 /// first and every stop path returns it, the second Ctrl+C included); every
-/// exit path of this stop returns exactly it.
-async fn stop_after_first<S, F>(
-    stop: F,
+/// exit path of this stop returns it, alone excepted the `Closed` end, whose
+/// unprovable filing returns 1.
+async fn stop_after_first<S, F, St>(
+    mut stop: F,
     mut sigint: Signal,
     mut sigterm: Signal,
     drain_tx: tokio::sync::watch::Sender<bool>,
     first: First,
     mut served: std::pin::Pin<&mut S>,
-    rc: u8,
+    mut rc: u8,
 ) -> u8
 where
     S: Future<Output = Result<(), std::io::Error>>,
-    F: Future<Output = Result<(), RouterError>> + Send + 'static,
+    F: FnMut() -> St,
+    St: Future<Output = Result<(), RouterError>> + Send + 'static,
 {
     let mut drain_done = matches!(first, First::Ended(_));
-    let mut stop_begun = false;
-    let mut term_disarmed = false;
+    let (mut stop_begun, mut term_disarmed) = first_stop_lines(first);
     let mut term_ignored_logged = false;
-    match first {
-        First::Interrupt => {
-            tracing::info!("stopping (Ctrl+C again to force)");
-            stop_begun = true;
-        }
-        First::Terminate => {
-            tracing::info!("stopping (Ctrl+C again to force)");
-            stop_begun = true;
-            term_disarmed = true;
-        }
-        First::BootFailed(_) => {
-            // `run` logged the failure and served the Python's two seconds
-            // before entering; the stop is the ordinary one, and `if not
-            // rc` (`serve/server.py:882-883 @ basalt 0db0a4faa`) keeps the
-            // "stopping (Ctrl+C again to force)" line from a stop that
-            // already knows its exit code.
-            stop_begun = true;
-        }
-        First::Ended(Err(err)) => tracing::error!("the HTTP server ended ({err})"),
-        First::Ended(Ok(())) => {}
-    }
-    // The stop is begun before the drain is opened, the order of the Python
-    // (`serve/server.py:877-890 @ basalt 0db0a4faa`: `await router.stop()`
-    // runs before `httpd.shutdown()`). `tokio::spawn` alone only queues the
-    // task and this task's own yield is no order for it: on the
-    // multi-threaded runtime `main` builds, a worker polls the stop whenever
-    // it gets to it, and the drain used to open before any worker had polled
-    // the stop. The oneshot is the real handshake: the wrapper polls the stop
-    // once and signals only AFTER that first poll has RETURNED, so the drain
-    // opens only once the first poll is over - not while it still runs on the
-    // worker. A broken oneshot means the task was cancelled before it ever
-    // polled - there is then no stop left to begin before the drain, and the
-    // drain opens.
-    let (stop_polled_tx, stop_polled_rx) = tokio::sync::oneshot::channel::<()>();
-    let mut stop_task = tokio::spawn(async move {
-        tokio::pin!(stop);
-        let mut first_poll = None;
-        std::future::poll_fn(|cx| {
-            if first_poll.is_none() {
-                first_poll = Some(stop.as_mut().poll(cx));
-            }
-            std::task::Poll::Ready(())
-        })
-        .await;
-        if let Some(std::task::Poll::Ready(outcome)) = first_poll {
-            let _ = stop_polled_tx.send(());
-            outcome
-        } else {
-            let _ = stop_polled_tx.send(());
-            stop.await
-        }
-    });
-    let _ = stop_polled_rx.await;
-    drain_tx.send_replace(true);
+    // The stop runs first and the drain opens when it ENDS, the Python's
+    // in-order closers (`serve/server.py:884-890 @ basalt 0db0a4faa`:
+    // `router.stop()` returns and only then does `httpd.shutdown()` run):
+    // HTTP keeps serving through the stop, so nothing below opens the gate
+    // before the stop's own end. A stop the router refused with `Busy` -
+    // the control queue full, the Stop unfiled (`actor/channel.rs:64`) - is
+    // re-filed from a fresh future of the factory after `STOP_FILING_RETRY`,
+    // bounded only by the signals: the forcing Ctrl+C still forces from the
+    // arm above.
+    let mut stop_task = tokio::spawn(stop());
+    let mut stop_pending = true;
+    let mut stop_refile_armed = false;
+    let stop_refile = tokio::time::sleep(STOP_FILING_RETRY);
+    tokio::pin!(stop_refile);
     let mut stop_done = false;
     // The drain's bound. `tokio::time::sleep` fixes its deadline at
     // `Instant::now() + d` when the `Sleep` is created, not at its first
@@ -505,17 +490,64 @@ where
                     stop_begun = true;
                 }
             }
-            stopped = &mut stop_task, if !stop_done => {
-                stop_done = true;
-                // The drain's bound starts here: the `Sleep`'s deadline was
-                // fixed when it was created, so it is re-armed to run the
-                // full `DRAIN_GRACE` from the moment the router stop ends.
-                drain_timer.as_mut().reset(drain_deadline(tokio::time::Instant::now()));
-                match stopped {
-                    Ok(Ok(())) => {}
-                    Ok(Err(err)) => tracing::warn!("the router did not stop cleanly ({err})"),
-                    Err(err) => tracing::warn!("the router stop task ended ({err})"),
+            outcome = &mut stop_task, if stop_pending => {
+                stop_pending = false;
+                match outcome {
+                    Ok(Ok(())) => stop_done = true,
+                    Ok(Err(err @ RouterError::Busy)) => {
+                        // The Stop was refused, not run: the Python's
+                        // `router.stop()` blocks until the Stop is done
+                        // (`serve/server.py:885 @ basalt 0db0a4faa`), so the
+                        // server must not leave with the Stop unfiled -
+                        // re-file it from a fresh future after the beat.
+                        tracing::warn!(
+                            "the router refused the Stop ({err}): re-filing it in {} ms",
+                            STOP_FILING_RETRY.as_millis()
+                        );
+                        stop_refile_armed = true;
+                        stop_refile
+                            .as_mut()
+                            .reset(tokio::time::Instant::now() + STOP_FILING_RETRY);
+                    }
+                    Ok(Err(err)) => {
+                        tracing::warn!("the router did not stop cleanly ({err})");
+                        if matches!(err, RouterError::Closed) {
+                            // `Closed` is the API's only other end before a
+                            // filed stop answers, and it covers both "the
+                            // Stop was never filed" (the filing over the
+                            // closed report channel, `actor/handles.rs:523`)
+                            // and "filed, then the actor died"
+                            // (`actor/handles.rs:528-529`): the API cannot
+                            // tell the two apart, so a stop that may have
+                            // never been filed ends with 1, never the
+                            // signal's 0.
+                            rc = 1;
+                        }
+                        stop_done = true;
+                    }
+                    Err(err) => {
+                        tracing::warn!("the router stop task ended ({err})");
+                        stop_done = true;
+                    }
                 }
+                if stop_done {
+                    // The stop ENDED: now the Python's next closer may run -
+                    // the drain opens (`serve/server.py:884-890
+                    // @ basalt 0db0a4faa`).
+                    drain_tx.send_replace(true);
+                    // The drain's bound starts here: the `Sleep`'s deadline
+                    // was fixed when it was created, so it is re-armed to
+                    // run the full `DRAIN_GRACE` from the moment the router
+                    // stop ends.
+                    drain_timer
+                        .as_mut()
+                        .reset(drain_deadline(tokio::time::Instant::now()));
+                }
+            }
+            () = stop_refile.as_mut(), if stop_refile_armed => {
+                stop_refile_armed = false;
+                stop_task = tokio::spawn(stop());
+                stop_pending = true;
             }
             ended = served.as_mut(), if !drain_done => {
                 drain_done = true;
@@ -534,6 +566,49 @@ where
         if stop_done && drain_done {
             return rc;
         }
+    }
+}
+
+/// The first stop's log lines and the stop's start state, as
+/// `stop_after_first` speaks them: every first signal logs the Python's
+/// "stopping (Ctrl+C again to force)" (`serve/server.py:882-883
+/// @ basalt 0db0a4faa`), the TERM disarming its own further receipt right
+/// away (857-860). A failed eager load speaks nothing - `run` logged the
+/// failure and served the two seconds before entering, and `if not rc`
+/// (882) keeps the line from a stop that already knows its exit code. A
+/// `served` that ended on its own begins no stop: the next signal finds
+/// `stop_begun` unset and speaks the line then. Returns
+/// `(stop_begun, term_disarmed)`.
+fn first_stop_lines(first: First) -> (bool, bool) {
+    match first {
+        First::Interrupt => {
+            tracing::info!("stopping (Ctrl+C again to force)");
+            (true, false)
+        }
+        First::Terminate => {
+            tracing::info!("stopping (Ctrl+C again to force)");
+            (true, true)
+        }
+        First::BootFailed(_) => (true, false),
+        First::Ended(Err(err)) => {
+            tracing::error!("the HTTP server ended ({err})");
+            (false, false)
+        }
+        First::Ended(Ok(())) => (false, false),
+    }
+}
+
+/// The factory of the router stop futures `stop_after_first` files: every
+/// future is one `RouterHandle::stop` call - it answers with the final
+/// `Core`, of which the stop keeps no use, only the error speaks - so a
+/// refused one (the queue full, the Stop unfiled) is replaced by a fresh
+/// filing over the handle the factory holds.
+fn stop_factory(
+    handle: RouterHandle,
+) -> impl FnMut() -> std::pin::Pin<Box<dyn Future<Output = Result<(), RouterError>> + Send + 'static>> {
+    move || {
+        let handle = handle.clone();
+        Box::pin(async move { handle.stop().await.map(|_core| ()) })
     }
 }
 
@@ -782,8 +857,8 @@ mod tests {
     use super::{drain_deadline, eager_outcome, first_card, stop_after_first, Duration, EagerRow, First, DRAIN_GRACE};
     use flowtilla_config::cli::{model_settings, parse_server_cli, ModelSettings};
     use flowtilla_config::schema::ConfigFile;
-    use flowtilla_router::api::ModelValue;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use flowtilla_router::api::{ModelValue, RouterError};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
     use tokio::signal::unix::{signal, SignalKind};
 
@@ -862,7 +937,7 @@ mod tests {
         let sigterm = signal(SignalKind::terminate()).map_err(|err| format!("SIGTERM: {err}"))?;
         let drain_ended = Arc::new(AtomicBool::new(false));
         let ended = Arc::clone(&drain_ended);
-        let stop = async move {
+        let stop = move || async move {
             tokio::time::sleep(stop_ends_at).await;
             Ok(())
         };
@@ -887,19 +962,99 @@ mod tests {
         Ok(())
     }
 
-    /// The stop begins before the drain opens: the Python awaits
-    /// `router.stop()` before `httpd.shutdown()` (`serve/server.py:877-890
-    /// @ basalt 0db0a4faa`), so the router stop's first poll must find the
-    /// drain gate still closed. The shared log - an unbounded channel, the
-    /// lock-free shape the workspace ban on shared-memory locks leaves
-    /// (`clippy.toml`: "use channels") - records the stop's first poll
-    /// together with the gate as the stop sees it at that moment, and a
-    /// watcher task records the flip of the gate; stop-first is the stop's
-    /// entry standing first with a closed gate in it. The served future
-    /// stands `pending` - a connection the client holds - so the stop leaves
-    /// through the drain's bound, long after both entries were sent.
+    /// The served future of the stop tests: the drain gate's twin - like
+    /// `drain_gate`'s axum graceful shutdown it stands `pending` while the
+    /// gate is closed and ends the moment the gate opens, so the stop leaves
+    /// through the drain's end and never through the `DRAIN_GRACE`.
+    async fn served_until_open(mut gate: tokio::sync::watch::Receiver<bool>) -> Result<(), std::io::Error> {
+        loop {
+            if *gate.borrow_and_update() {
+                return Ok(());
+            }
+            if gate.changed().await.is_err() {
+                return Ok(());
+            }
+        }
+    }
+
+    /// The drain opens only when the router stop has RETURNED, and only
+    /// then: the Python's closers run IN ORDER, `router.stop()` returns and
+    /// only then does `httpd.shutdown()` run (`serve/server.py:884-890
+    /// @ basalt 0db0a4faa`), so HTTP keeps serving - the drain gate stands
+    /// closed - for the whole stop, and the stop's end opens it.
+    /// The order the current-thread runtime of `#[tokio::test]` cannot see:
+    /// `main` drives the stop through `block_on` on the MAIN THREAD of a
+    /// multi-threaded runtime (the builder in `main`), where a worker polls
+    /// the spawned stop whenever it gets to it, so only the stop's OWN END
+    /// may open the gate. This test rebuilds that shape: `new_multi_thread`
+    /// with two workers, `block_on` from the test thread, a stop that sleeps
+    /// 50 ms and records the drain gate just BEFORE returning `Ok`, and a
+    /// served future standing `pending` until the gate opens - so the 10 s
+    /// `DRAIN_GRACE` never runs. The gate must read closed at every stop's
+    /// end and stand open once `stop_after_first` has returned. Fifty
+    /// drives: the order is a race, and one lucky drive proves nothing.
+    #[test]
+    fn the_drain_opens_only_when_the_router_stop_returns_on_a_multi_thread_runtime() -> Result<(), String> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|err| format!("the multi-threaded runtime: {err}"))?;
+        for drive in 1..=50 {
+            let (drain_tx, drain_rx) = tokio::sync::watch::channel(false);
+            let gate_at_stop_end = Arc::new(AtomicBool::new(true));
+            let outer_gate = drain_rx.clone();
+            let (code, open_at_stop_end) = runtime
+                .block_on(async move {
+                    let sigint = signal(SignalKind::interrupt()).map_err(|err| format!("SIGINT: {err}"))?;
+                    let sigterm = signal(SignalKind::terminate()).map_err(|err| format!("SIGTERM: {err}"))?;
+                    let stop_gate = drain_rx.clone();
+                    let stop = {
+                        let record = Arc::clone(&gate_at_stop_end);
+                        move || {
+                            let record = Arc::clone(&record);
+                            let gate = stop_gate.clone();
+                            async move {
+                                tokio::time::sleep(Duration::from_millis(50)).await;
+                                record.store(*gate.borrow(), Ordering::SeqCst);
+                                Ok(())
+                            }
+                        }
+                    };
+                    let mut served = std::pin::pin!(served_until_open(drain_rx));
+                    let code =
+                        stop_after_first(stop, sigint, sigterm, drain_tx, First::Terminate, served.as_mut(), 0).await;
+                    Ok::<(u8, bool), String>((code, gate_at_stop_end.load(Ordering::SeqCst)))
+                })
+                .map_err(|err| format!("drive {drive}: {err}"))?;
+            assert_eq!(code, 0, "drive {drive}: the stop leaves with the rc decided before it");
+            assert!(
+                !open_at_stop_end,
+                "drive {drive}: the drain gate stood open as the router stop returned: the Python's `router.stop()` RETURNS before `httpd.shutdown()` runs (`serve/server.py:884-890 @ basalt 0db0a4faa`), so the drain must stay closed while the stop runs"
+            );
+            assert!(
+                *outer_gate.borrow(),
+                "drive {drive}: the drain gate stood closed after `stop_after_first` returned: the stop ended, so the drain must have opened with it"
+            );
+        }
+        Ok(())
+    }
+
+    /// A Stop the router REFUSED is not a stop and must not end the server:
+    /// the Python's `router.stop()` blocks until the Stop is done
+    /// (`serve/server.py:885 @ basalt 0db0a4faa`), so a stop future that
+    /// ends in the "not filed" answer - `RouterError::Busy`, the queue-full
+    /// back-pressure variant (`actor/channel.rs:64`) - is re-filed from a
+    /// fresh future of the factory every `STOP_FILING_RETRY` until the
+    /// router takes it, never a clean exit with the Stop unfiled. Here the
+    /// first two futures are refused and the third is filed and ends `Ok`;
+    /// the shared log (an unbounded channel, the lock-free shape the
+    /// workspace ban on shared-memory locks leaves: `clippy.toml`: "use
+    /// channels") shows the gate closed at all three calls and the drain
+    /// opening only after the third. `start_paused`: the two retry beats are
+    /// virtual 100 ms.
     #[tokio::test(start_paused = true)]
-    async fn the_router_stop_begins_before_the_drain_opens() -> Result<(), String> {
+    async fn a_refused_router_stop_is_refiled_until_the_router_takes_it() -> Result<(), String> {
         let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
         let (drain_tx, drain_rx) = tokio::sync::watch::channel(false);
         let flip_tx = event_tx.clone();
@@ -909,17 +1064,40 @@ mod tests {
                 let _ = flip_tx.send("drain opened".to_owned());
             }
         });
-        let stop_gate = drain_rx;
-        let stop = async move {
-            let _ = event_tx.send(format!("router stop first poll: drain open={}", *stop_gate.borrow()));
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            Ok(())
+        let calls = Arc::new(AtomicUsize::new(0));
+        let stop_gate = drain_rx.clone();
+        let stop = {
+            let events = event_tx.clone();
+            let calls = Arc::clone(&calls);
+            move || {
+                let events = events.clone();
+                let calls = Arc::clone(&calls);
+                let gate = stop_gate.clone();
+                async move {
+                    let call = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                    let _ = events.send(format!("stop {call}: drain open={}", *gate.borrow()));
+                    if call < 3 {
+                        Err(RouterError::Busy)
+                    } else {
+                        Ok(())
+                    }
+                }
+            }
         };
         let sigint = signal(SignalKind::interrupt()).map_err(|err| format!("SIGINT: {err}"))?;
         let sigterm = signal(SignalKind::terminate()).map_err(|err| format!("SIGTERM: {err}"))?;
-        let mut served = std::pin::pin!(std::future::pending::<Result<(), std::io::Error>>());
+        let mut served = std::pin::pin!(served_until_open(drain_rx));
         let code = stop_after_first(stop, sigint, sigterm, drain_tx, First::Terminate, served.as_mut(), 0).await;
-        assert_eq!(code, 0, "the stop leaves with the rc decided before it");
+        assert_eq!(
+            code, 0,
+            "the stop whose Stop stands filed leaves with the rc decided before it"
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            3,
+            "a refused Stop must be re-filed from a fresh future until the router takes it, never left unfiled"
+        );
+        tokio::task::yield_now().await;
         event_rx.close();
         let mut events: Vec<String> = Vec::new();
         while let Ok(event) = event_rx.try_recv() {
@@ -927,83 +1105,14 @@ mod tests {
         }
         assert_eq!(
             events,
-            ["router stop first poll: drain open=false", "drain opened"],
-            "the drain gate opened before the router stop's first poll: the stop must begin first, as the Python awaits router.stop before httpd.shutdown"
+            [
+                "stop 1: drain open=false",
+                "stop 2: drain open=false",
+                "stop 3: drain open=false",
+                "drain opened",
+            ],
+            "a refused Stop must keep the drain closed (HTTP serves through the stop, as the Python's does) and the drain must open only when the filed stop has returned"
         );
-        Ok(())
-    }
-
-    /// The order the current-thread runtime of `#[tokio::test]` cannot see:
-    /// `main` drives the stop through `block_on` on the MAIN THREAD of a
-    /// multi-threaded runtime (the builder in `main`), where `tokio::spawn`
-    /// only queues the stop task and this task's own yield is no order - a
-    /// worker may first poll the stop only after the drain has opened. This
-    /// test rebuilds that shape: `new_multi_thread` with two workers,
-    /// `block_on` from the test thread, the stop recording the drain gate at
-    /// its first poll, busy-waiting 2 ms on the worker and recording the gate
-    /// AGAIN before returning `Pending` on a real 50 ms sleep, and a served
-    /// future standing `pending` until the gate opens - so the 10 s
-    /// `DRAIN_GRACE` never runs.
-    /// Fifty drives: the reversal is a race, and one lucky drive proves
-    /// nothing.
-    #[test]
-    fn the_stop_is_first_polled_before_the_drain_opens_on_a_multi_thread_runtime() -> Result<(), String> {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .map_err(|err| format!("the multi-threaded runtime: {err}"))?;
-        for drive in 1..=50 {
-            let (drain_tx, drain_rx) = tokio::sync::watch::channel(false);
-            let gate_at_first_poll = Arc::new(AtomicBool::new(false));
-            let gate_after_busy_wait = Arc::new(AtomicBool::new(false));
-            let record_first = Arc::clone(&gate_at_first_poll);
-            let record_second = Arc::clone(&gate_after_busy_wait);
-            let read_first = Arc::clone(&gate_at_first_poll);
-            let read_second = Arc::clone(&gate_after_busy_wait);
-            let (code, open_at_first_poll, open_after_busy_wait) = runtime
-                .block_on(async move {
-                    let sigint = signal(SignalKind::interrupt()).map_err(|err| format!("SIGINT: {err}"))?;
-                    let sigterm = signal(SignalKind::terminate()).map_err(|err| format!("SIGTERM: {err}"))?;
-                    let stop_gate = drain_rx.clone();
-                    let stop = async move {
-                        record_first.store(*stop_gate.borrow(), Ordering::SeqCst);
-                        std::thread::sleep(Duration::from_millis(2));
-                        record_second.store(*stop_gate.borrow(), Ordering::SeqCst);
-                        tokio::time::sleep(Duration::from_millis(50)).await;
-                        Ok(())
-                    };
-                    let mut served_gate = drain_rx;
-                    let served = async move {
-                        loop {
-                            if *served_gate.borrow_and_update() {
-                                return Ok(());
-                            }
-                            if served_gate.changed().await.is_err() {
-                                return Ok(());
-                            }
-                        }
-                    };
-                    let mut served = std::pin::pin!(served);
-                    let code =
-                        stop_after_first(stop, sigint, sigterm, drain_tx, First::Terminate, served.as_mut(), 0).await;
-                    Ok::<(u8, bool, bool), String>((
-                        code,
-                        read_first.load(Ordering::SeqCst),
-                        read_second.load(Ordering::SeqCst),
-                    ))
-                })
-                .map_err(|err| format!("drive {drive}: {err}"))?;
-            assert_eq!(code, 0, "drive {drive}: the stop leaves with the rc decided before it");
-            assert!(
-                !open_at_first_poll,
-                "drive {drive}: the drain gate stood open at the router stop's first poll: on a multi-threaded runtime `tokio::spawn` + `yield_now` does not hand the stop a poll before `send_replace` opens the drain"
-            );
-            assert!(
-                !open_after_busy_wait,
-                "drive {drive}: the drain gate stood open when the router stop's FIRST poll returned: the handshake signalled before that first poll had run its body to `Pending`, so the drain opened while the stop was still on its first poll"
-            );
-        }
         Ok(())
     }
 
@@ -1022,7 +1131,7 @@ mod tests {
         let (drain_tx, _drain_gate) = tokio::sync::watch::channel(false);
         let sigint = signal(SignalKind::interrupt()).map_err(|err| format!("SIGINT: {err}"))?;
         let sigterm = signal(SignalKind::terminate()).map_err(|err| format!("SIGTERM: {err}"))?;
-        let stop = async move {
+        let stop = move || async move {
             tokio::time::sleep(stop_ends_at).await;
             Ok(())
         };
