@@ -31,14 +31,15 @@ use flowtilla_api::openai::request::{truthy, unknown_model_body, ChatDefaults};
 use flowtilla_api::responses::assembler::{random_ids, Assembler, CallKind, CallName, Event, Start};
 use flowtilla_api::responses::request::{error_body, responses_request, stored_response_not_found, ToolKind};
 use flowtilla_engine::generate::{Delta, FinishReason};
+use flowtilla_engine::outcome::EngineError;
 use flowtilla_router::api::TurnId;
 
 use super::body::json_response;
 use super::gates::api_gates;
 use super::pyjson::{decode_error, strip_utf8_bom, value_error};
 use super::turn::{
-    chat_body_bytes, collect_response, generate, header_pairs, py_str, sse_response, AnswerWriter, Ask, Cause, End,
-    EngineCause, Error, Format, Meta, RefusalCause, HTTP_BODY_S, KEEPALIVE_S, KEEP_ALIVE,
+    chat_body_bytes, collect_response, engine_cause, generate, header_pairs, py_str, sse_response, AnswerWriter, Ask,
+    Cause, End, EngineCause, Error, Format, Meta, RefusalCause, StartError, HTTP_BODY_S, KEEPALIVE_S, KEEP_ALIVE,
 };
 use super::{await_generation_name, shown_model, Shared};
 
@@ -424,8 +425,15 @@ impl Format for ResponsesFormat {
                 RefusalCause::RamShort | RefusalCause::ModelUnavailable | RefusalCause::Other => {
                     plain_error_body("server_error", message)
                 }
-                RefusalCause::GpuBusy | RefusalCause::EngineStuck | RefusalCause::EngineDied => {
+                RefusalCause::GpuBusy | RefusalCause::EngineStuck => {
                     error_body(message, "server_error", None, Some("server_error"))
+                }
+                // The router's `EngineDied`: the prepare arm's `str(e)` - the
+                // plain message the `Outcome` carries on the cause, before the
+                // API's `died()` wraps it with the restart hint for the chat arm
+                // (`serve/handler.py` 1147-1149).
+                RefusalCause::EngineDied { plain_message } => {
+                    error_body(plain_message, "server_error", None, Some("server_error"))
                 }
             },
             Cause::Engine(engine) => match engine {
@@ -458,6 +466,28 @@ impl Format for ResponsesFormat {
             status,
             self.error_body_cause(error.status, &error.kind, &error.message, &error.cause),
         )
+    }
+
+    fn start_error(&self, error: &EngineError) -> StartError {
+        // The `primed` count (`serve/prompt.py` 136-162) answers an engine
+        // error raised before the stream opens. A death - and the start error
+        // and the bound-run-out with it, all `EngineDied` - is held to raise
+        // inside the replay, so it rides the stream like any mid-stream death
+        // (`serve/handler.py` 1226-1227). Every other `EngineError` is
+        // re-raised at once and the `do_POST` arm answers it 500 with the
+        // Responses body (`serve/handler.py` 851-856): not the shared table's
+        // 503, and not the mid-stream collect arm's 400 `ResponsesError`
+        // (1188-1190), which is the engine refusing a request already under
+        // generation.
+        match engine_cause(error) {
+            EngineCause::Died => StartError::Hold,
+            EngineCause::Failed | EngineCause::Refused => StartError::Refuse(Error {
+                status: StatusCode::INTERNAL_SERVER_ERROR,
+                kind: "server_error".to_string(),
+                message: error.to_string(),
+                cause: Cause::Engine(EngineCause::Failed),
+            }),
+        }
     }
 
     fn route(&self) -> &'static str {
@@ -624,12 +654,27 @@ impl AnswerWriter for ResponsesAnswer {
                 // no `response.failed`, which is an engine failure's frame.
                 let code = match refusal {
                     RefusalCause::ModelBusy => "\"model_busy\"",
-                    RefusalCause::GpuBusy | RefusalCause::EngineStuck | RefusalCause::EngineDied => "\"server_error\"",
+                    RefusalCause::GpuBusy | RefusalCause::EngineStuck | RefusalCause::EngineDied { .. } => {
+                        "\"server_error\""
+                    }
                     RefusalCause::RamShort | RefusalCause::ModelUnavailable | RefusalCause::Other => "null",
+                };
+                // The router's `EngineDied` answers the plain `str(e)` the
+                // `Outcome` carries on the cause, not the hinted message the
+                // API's table built for the chat arm (`serve/handler.py`
+                // 1147-1149); every other refusal's words are the error's own.
+                let message = match refusal {
+                    RefusalCause::EngineDied { plain_message } => plain_message.as_str(),
+                    RefusalCause::ModelBusy
+                    | RefusalCause::RamShort
+                    | RefusalCause::GpuBusy
+                    | RefusalCause::EngineStuck
+                    | RefusalCause::ModelUnavailable
+                    | RefusalCause::Other => error.message.as_str(),
                 };
                 let data = format!(
                     "{{\"type\": \"error\", \"code\": {code}, \"message\": {}}}",
-                    py_string(&error.message)
+                    py_string(message)
                 );
                 vec![frame(&Event { kind: "error", data })]
             }
@@ -770,25 +815,41 @@ mod tests {
             ),
             error_body("the model is busy", "server_error", None, Some("model_busy")),
         );
-        // `GpuBusy` (the `_nowhere` and the wake-blocked with it),
-        // `EngineStuck` and the router's `EngineDied`: the Responses body,
-        // type and code `server_error`, the message as it came (1147-1149).
-        for cause in [
-            RefusalCause::GpuBusy,
-            RefusalCause::EngineStuck,
-            RefusalCause::EngineDied,
-        ] {
+        // `GpuBusy` (the `_nowhere` and the wake-blocked with it) and
+        // `EngineStuck`: the Responses body, type and code `server_error`, the
+        // message as it came (1147-1149).
+        for cause in [RefusalCause::GpuBusy, RefusalCause::EngineStuck] {
             assert_eq!(
                 format.error_body_cause(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "server_error",
                     "the card is held",
-                    &Cause::Refused(cause),
+                    &Cause::Refused(cause.clone()),
                 ),
                 error_body("the card is held", "server_error", None, Some("server_error")),
                 "{cause:?} answers the Responses body",
             );
         }
+        // The router's `EngineDied`: the plain `str(e)` the `Outcome` carries on
+        // the cause, not the hinted message the table built for the chat arm
+        // (1147-1149).
+        assert_eq!(
+            format.error_body_cause(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "server_error",
+                "basalt did not load: exit status 1; the next request restarts it",
+                &Cause::Refused(RefusalCause::EngineDied {
+                    plain_message: "basalt did not load: exit status 1".to_string(),
+                }),
+            ),
+            error_body(
+                "basalt did not load: exit status 1",
+                "server_error",
+                None,
+                Some("server_error"),
+            ),
+            "the router's EngineDied answers the plain message, no hint",
+        );
         // The RAM refusal and its two-key siblings (`_starting` 432-433, the
         // `do_POST` arms 871-873): the two-key body.
         for cause in [
@@ -801,7 +862,7 @@ mod tests {
                     StatusCode::SERVICE_UNAVAILABLE,
                     "server_error",
                     "A did not load",
-                    &Cause::Refused(cause),
+                    &Cause::Refused(cause.clone()),
                 ),
                 plain_error_body("server_error", "A did not load"),
                 "{cause:?} answers the two-key body",
@@ -877,14 +938,9 @@ mod tests {
             frames[0].starts_with("event: error\ndata: ") && frames[0].contains("\"code\": \"model_busy\""),
             "{frames:?}"
         );
-        // `GpuBusy`, `EngineStuck` and the router's `EngineDied`: the
-        // Responses body's code.
-        for cause in [
-            RefusalCause::GpuBusy,
-            RefusalCause::EngineStuck,
-            RefusalCause::EngineDied,
-        ] {
-            let frames = writer.failed(&refusal(cause));
+        // `GpuBusy` and `EngineStuck`: the Responses body's code.
+        for cause in [RefusalCause::GpuBusy, RefusalCause::EngineStuck] {
+            let frames = writer.failed(&refusal(cause.clone()));
             assert_eq!(1, frames.len(), "{frames:?}");
             assert!(
                 frames[0].starts_with("event: error\ndata: ")
@@ -893,13 +949,32 @@ mod tests {
                 "{cause:?}: {frames:?}"
             );
         }
+        // The router's `EngineDied`: the bare frame carries the plain `str(e)`
+        // the `Outcome` carries on the cause, not the hinted message the table
+        // built (1147-1149).
+        let frames = writer.failed(&Error {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            kind: "server_error".to_owned(),
+            message: "basalt did not load: exit status 1; the next request restarts it".to_owned(),
+            cause: Cause::Refused(RefusalCause::EngineDied {
+                plain_message: "basalt did not load: exit status 1".to_owned(),
+            }),
+        });
+        assert_eq!(1, frames.len(), "{frames:?}");
+        assert!(
+            frames[0].starts_with("event: error\ndata: ")
+                && frames[0].contains("\"code\": \"server_error\"")
+                && frames[0].contains("basalt did not load: exit status 1")
+                && !frames[0].contains("the next request restarts it"),
+            "the plain message, no hint: {frames:?}"
+        );
         // The RAM refusal and its two-key siblings: no code in that body.
         for cause in [
             RefusalCause::RamShort,
             RefusalCause::ModelUnavailable,
             RefusalCause::Other,
         ] {
-            let frames = writer.failed(&refusal(cause));
+            let frames = writer.failed(&refusal(cause.clone()));
             assert_eq!(1, frames.len(), "{frames:?}");
             assert!(
                 frames[0].starts_with("event: error\ndata: ") && frames[0].contains("\"code\": null"),

@@ -149,6 +149,13 @@ struct GoldenBackend {
     /// cold model's first request waits on ends in failure, which the router
     /// answers `Outcome::EngineDied` (`schedule/fail.rs`).
     fail_start: Option<EngineError>,
+    /// A `generate` that fails at once with this error, before any event: the
+    /// engine call of a *granted* turn ending in failure - distinct from
+    /// [`fail_start`], which fails the load and so is a router refusal. This is
+    /// the error Python's `primed` meets when the engine call raises before the
+    /// stream opens (`serve/prompt.py` 136-162): a `ValueError` re-raised at
+    /// once, a dead engine held to raise inside the replay.
+    fail_generate: Option<EngineError>,
 }
 
 impl GoldenBackend {
@@ -171,6 +178,7 @@ impl GoldenBackend {
             calls: AtomicUsize::new(0),
             start_delay,
             fail_start: None,
+            fail_generate: None,
         })
     }
 
@@ -184,6 +192,24 @@ impl GoldenBackend {
             calls: AtomicUsize::new(0),
             start_delay: delay,
             fail_start: Some(error),
+            fail_generate: None,
+        })
+    }
+
+    /// The backend whose `generate` fails at once with `error`, before any
+    /// event: the engine call of a granted turn ending in failure (the error
+    /// Python's `primed` meets before the stream opens, `serve/prompt.py`
+    /// 136-162). The engine still starts (the load succeeds), so the grant
+    /// comes and the failure is the generation's own.
+    fn failing_generate(scripts: Vec<Script>, error: EngineError) -> Arc<Self> {
+        Arc::new(Self {
+            inner: Arc::new(FakeBackend::builder(MODEL).build()),
+            scripts,
+            turn: AtomicUsize::new(0),
+            calls: AtomicUsize::new(0),
+            start_delay: Duration::ZERO,
+            fail_start: None,
+            fail_generate: Some(error),
         })
     }
 }
@@ -243,10 +269,17 @@ impl Backend for GoldenBackend {
         _lease: EngineLease,
         _request: GenRequest,
     ) -> impl Future<Output = EngineResult<GenStream>> + Send {
+        let failed = self.fail_generate.clone();
         let picked = self.turn.fetch_add(1, Ordering::Relaxed);
         let call_id = format!("call_{:024x}", self.calls.fetch_add(1, Ordering::Relaxed) + 1);
         let script = self.scripts[picked.min(self.scripts.len() - 1)].clone();
         async move {
+            // The engine call of a granted turn failing before any event: the
+            // error Python's `primed` meets when the engine raises before the
+            // stream opens (`serve/prompt.py` 136-162).
+            if let Some(error) = failed {
+                return Err(error);
+            }
             let (stream, producer) = channel();
             tokio::spawn(async move {
                 // The thinking first, a character per step, then the answer: the
@@ -1642,6 +1675,16 @@ async fn a_load_failure_after_the_stream_opened_carries_the_server_error_code() 
             .is_some_and(|m| m.contains("did not load")),
         "the load's own words: {error:?}"
     );
+    // Item 2: the router's `EngineDied` is the prepare arm's `(GpuBusy,
+    // EngineStarting, EngineStuck, EngineDied)` - `str(e)`, the message as it
+    // came and **no** restart hint (`serve/handler.py` 1147-1149). The hint
+    // belongs to the chat arm's `_died` (874-875), not to this one.
+    assert!(
+        !error["data"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("the next request restarts it")),
+        "the plain str(e), no restart hint (handler 1147-1149): {error:?}"
+    );
     assert!(
         !frames.iter().any(|frame| frame["event"] == "response.failed"),
         "a router refusal is not the engine's death on the stream: {frames:?}"
@@ -1699,6 +1742,290 @@ async fn a_collected_engine_death_answers_503_with_the_hint() {
     let bytes = to_bytes(response.into_body(), 10 << 20).await.expect("the body reads");
     let body: Value = serde_json::from_slice(&bytes).expect("a json body");
     assert_eq!(Value::String("server_error".into()), body["error"]["type"]);
+    assert_eq!(Value::String("server_error".into()), body["error"]["code"]);
+    let message = body["error"]["message"].as_str().expect("the message");
+    assert!(message.contains("exit status 1"), "the death note: {message}");
+    assert!(
+        message.contains("; the next request restarts it"),
+        "the restart hint of died(): {message}"
+    );
+}
+
+// Item 1: the engine that ran out its bound is a death, not a live failure.
+
+/// Item 1, collected: an engine that ran out its bound mid-answer is silent -
+/// `EngineSilent` is an `EngineDied` subclass (`serve/engine/errors.py` 53) -
+/// so the collect arm's first answer is the death's: 503, the Responses body
+/// with the `server_error` code and the restart hint (`serve/handler.py`
+/// 1181-1183), not the 500 of a live engine's failure (1184-1186).
+#[tokio::test]
+async fn a_collected_timed_out_death_answers_503_with_the_hint() {
+    let server = raised(GoldenBackend::new(vec![Script {
+        reasoning: "",
+        content: "",
+        call: None,
+        usage: usage(0, 0),
+        finish: FinishReason::Stop,
+        error: Some(EngineError::TimedOut {
+            op: "start",
+            after_s: 30,
+        }),
+    }]))
+    .await;
+    let req = server.build_post(
+        "/v1/responses",
+        json!({ "model": MODEL, "input": "hi" }).to_string().into_bytes(),
+        &[("content-type", "application/json")],
+    );
+    let response = server.response(req).await;
+    assert_eq!(
+        503,
+        response.status().as_u16(),
+        "handler 1181-1183: a silent engine is a death, not a 500 failure"
+    );
+    let bytes = to_bytes(response.into_body(), 10 << 20).await.expect("the body reads");
+    let body: Value = serde_json::from_slice(&bytes).expect("a json body");
+    assert_eq!(Value::String("server_error".into()), body["error"]["type"]);
+    assert_eq!(Value::String("server_error".into()), body["error"]["code"]);
+    let message = body["error"]["message"].as_str().expect("the message");
+    assert!(
+        message.contains("did not finish start within 30 s"),
+        "the bound the engine ran out: {message}"
+    );
+    assert!(
+        message.contains("; the next request restarts it"),
+        "the restart hint of died(): {message}"
+    );
+}
+
+// Item 2, collected: the router's EngineDied carries the plain message.
+
+/// Item 2, collected: a cold load that failed is the router's `EngineDied` -
+/// the prepare arm's `(GpuBusy, EngineStarting, EngineStuck, EngineDied)`: 503,
+/// the Responses body, type and code `server_error`, the message as it came and
+/// **no** restart hint (`serve/handler.py` 1147-1149). The hint belongs to the
+/// chat arm's `_died` (874-875), which this route does not share.
+#[tokio::test]
+async fn a_collected_router_death_answers_the_plain_message() {
+    let backend = GoldenBackend::failing(
+        vec![DEFAULT_SCRIPT],
+        Duration::from_millis(50),
+        EngineError::Died {
+            note: "exit status 1".to_string(),
+        },
+    );
+    let server = TestServer::start_cold_with(&[MODEL], vec![backend], |cfg| {
+        cfg.control_wait = Duration::from_secs(2);
+    })
+    .await
+    .expect("the server starts");
+    let req = server.build_post(
+        "/v1/responses",
+        json!({ "model": MODEL, "input": "hi" }).to_string().into_bytes(),
+        &[("content-type", "application/json")],
+    );
+    let response = server.response(req).await;
+    assert_eq!(503, response.status().as_u16(), "{response:?}");
+    let bytes = to_bytes(response.into_body(), 10 << 20).await.expect("the body reads");
+    let body: Value = serde_json::from_slice(&bytes).expect("a json body");
+    assert_eq!(Value::String("server_error".into()), body["error"]["type"]);
+    assert_eq!(Value::String("server_error".into()), body["error"]["code"]);
+    let message = body["error"]["message"].as_str().expect("the message");
+    assert!(message.contains("did not load"), "the load's own words: {message}");
+    assert!(
+        !message.contains("the next request restarts it"),
+        "the plain str(e), no restart hint (handler 1147-1149): {message}"
+    );
+}
+
+// Item 3: the engine error at the generation's start - after the grant, before
+// any event - which Python's `primed` answers before the stream opens
+// (`serve/prompt.py` 136-162): a `ValueError` re-raised at once as the 500 of
+// the `do_POST` arm (851-856), a dead engine held to raise inside the replay.
+
+/// Item 3, collected: the engine's 5xx at the generation's start is an
+/// `EngineError` the `primed` count re-raises before any header, which the
+/// `do_POST` arm answers 500 with the Responses body (`serve/handler.py`
+/// 851-856) - not the shared table's 503.
+#[tokio::test]
+async fn a_start_engine_failure_collected_answers_500() {
+    let server = raised(GoldenBackend::failing_generate(
+        vec![DEFAULT_SCRIPT],
+        EngineError::Failed {
+            status: Some(500),
+            kind: "internal_error".to_string(),
+            message: "the engine failed the request".to_string(),
+        },
+    ))
+    .await;
+    let req = server.build_post(
+        "/v1/responses",
+        json!({ "model": MODEL, "input": "hi" }).to_string().into_bytes(),
+        &[("content-type", "application/json")],
+    );
+    let response = server.response(req).await;
+    assert_eq!(
+        500,
+        response.status().as_u16(),
+        "handler 851-856: the start-time EngineError is 500, not the table's 503"
+    );
+    let bytes = to_bytes(response.into_body(), 10 << 20).await.expect("the body reads");
+    let body: Value = serde_json::from_slice(&bytes).expect("a json body");
+    assert_eq!(Value::String("server_error".into()), body["error"]["type"]);
+    assert_eq!(Value::String("server_error".into()), body["error"]["code"]);
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("the engine failed the request")),
+        "{body}"
+    );
+}
+
+/// Item 3, streamed: the same start-time 5xx is answered before the stream
+/// opens - the `primed` count re-raises it before `_sse()` - so it is the 500
+/// JSON of the `do_POST` arm (851-856), not a 200 SSE and not the table's 503.
+#[tokio::test]
+async fn a_start_engine_failure_streamed_answers_500() {
+    let server = raised(GoldenBackend::failing_generate(
+        vec![DEFAULT_SCRIPT],
+        EngineError::Failed {
+            status: Some(500),
+            kind: "internal_error".to_string(),
+            message: "the engine failed the request".to_string(),
+        },
+    ))
+    .await;
+    let req = server.build_post(
+        "/v1/responses",
+        json!({ "model": MODEL, "input": "hi", "stream": true })
+            .to_string()
+            .into_bytes(),
+        &[("content-type", "application/json")],
+    );
+    let response = server.response(req).await;
+    assert_eq!(
+        500,
+        response.status().as_u16(),
+        "handler 851-856: the start-time EngineError is 500 before the stream opens"
+    );
+    let bytes = to_bytes(response.into_body(), 10 << 20).await.expect("the body reads");
+    let body: Value = serde_json::from_slice(&bytes).expect("a json body");
+    assert_eq!(Value::String("server_error".into()), body["error"]["code"]);
+}
+
+/// Item 3, collected: the engine's 4xx at the generation's start is still an
+/// `EngineError` the `primed` count re-raises, and the `do_POST` arm answers it
+/// 500 (`serve/handler.py` 851-856) - not the mid-stream collect arm's 400
+/// `ResponsesError` (1188-1190), which is the engine refusing a request already
+/// under generation.
+#[tokio::test]
+async fn a_start_engine_4xx_answers_500_not_the_param_input() {
+    let server = raised(GoldenBackend::failing_generate(
+        vec![DEFAULT_SCRIPT],
+        EngineError::Failed {
+            status: Some(400),
+            kind: "invalid_request_error".to_string(),
+            message: "the context is too long".to_string(),
+        },
+    ))
+    .await;
+    let req = server.build_post(
+        "/v1/responses",
+        json!({ "model": MODEL, "input": "hi" }).to_string().into_bytes(),
+        &[("content-type", "application/json")],
+    );
+    let response = server.response(req).await;
+    assert_eq!(
+        500,
+        response.status().as_u16(),
+        "handler 851-856: a start-time EngineError is 500 even at a 4xx"
+    );
+    let bytes = to_bytes(response.into_body(), 10 << 20).await.expect("the body reads");
+    let body: Value = serde_json::from_slice(&bytes).expect("a json body");
+    assert_eq!(Value::String("server_error".into()), body["error"]["code"]);
+    assert!(
+        body["error"]["param"].is_null(),
+        "not the mid-stream param-input shape: {body}"
+    );
+}
+
+/// Item 3, streamed: a dead engine at the generation's start is held by the
+/// `primed` count and re-raised inside the replay (`serve/prompt.py` 136-162:
+/// a `BaseException` waits for `later`), so - the headers already out - it rides
+/// the stream: 200, the opening events, then `response.failed` with the
+/// `server_error` code and the restart hint (`serve/handler.py` 1226-1227).
+#[tokio::test]
+async fn a_start_engine_death_streamed_rides_the_answer() {
+    let server = raised(GoldenBackend::failing_generate(
+        vec![DEFAULT_SCRIPT],
+        EngineError::Died {
+            note: "exit status 1".to_string(),
+        },
+    ))
+    .await;
+    let req = server.build_post(
+        "/v1/responses",
+        json!({ "model": MODEL, "input": "hi", "stream": true })
+            .to_string()
+            .into_bytes(),
+        &[("content-type", "application/json")],
+    );
+    let response = server.response(req).await;
+    assert_eq!(
+        200,
+        response.status().as_u16(),
+        "the death is held and rides the stream, not a 503 before it (primed, prompt.py 136-162)"
+    );
+    let bytes = to_bytes(response.into_body(), 10 << 20).await.expect("the body reads");
+    let frames = parse_sse(&String::from_utf8_lossy(&bytes));
+    assert!(
+        frames.iter().any(|f| f["event"] == "response.created"),
+        "the stream opens: {frames:?}"
+    );
+    assert!(
+        frames.iter().any(|f| f["event"] == "response.in_progress"),
+        "created then in_progress (asm.start, responses.py 447-449): {frames:?}"
+    );
+    let failed = frames
+        .iter()
+        .find(|f| f["event"] == "response.failed")
+        .expect("response.failed (handler 1226-1227)");
+    assert_eq!(
+        Value::String("server_error".into()),
+        failed["data"]["response"]["error"]["code"]
+    );
+    let message = failed["data"]["response"]["error"]["message"]
+        .as_str()
+        .expect("the message");
+    assert!(message.contains("exit status 1"), "the death note: {message}");
+    assert!(
+        message.contains("; the next request restarts it"),
+        "the restart hint of _died (handler 1226-1227): {message}"
+    );
+}
+
+/// Item 3, collected, the pin: a dead engine at the generation's start is held
+/// by the `primed` count and re-raised inside the replay, and the collect arm
+/// answers the death 503 with the restart hint (`serve/handler.py`
+/// 1181-1183). Holding it changes the path, not this answer.
+#[tokio::test]
+async fn a_start_engine_death_collected_answers_503_with_the_hint() {
+    let server = raised(GoldenBackend::failing_generate(
+        vec![DEFAULT_SCRIPT],
+        EngineError::Died {
+            note: "exit status 1".to_string(),
+        },
+    ))
+    .await;
+    let req = server.build_post(
+        "/v1/responses",
+        json!({ "model": MODEL, "input": "hi" }).to_string().into_bytes(),
+        &[("content-type", "application/json")],
+    );
+    let response = server.response(req).await;
+    assert_eq!(503, response.status().as_u16(), "handler 1181-1183");
+    let bytes = to_bytes(response.into_body(), 10 << 20).await.expect("the body reads");
+    let body: Value = serde_json::from_slice(&bytes).expect("a json body");
     assert_eq!(Value::String("server_error".into()), body["error"]["code"]);
     let message = body["error"]["message"].as_str().expect("the message");
     assert!(message.contains("exit status 1"), "the death note: {message}");
