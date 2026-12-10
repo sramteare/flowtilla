@@ -1121,6 +1121,56 @@ fn responses_error_nulls(message: &str, kind: &str, param: Option<&str>, code: O
     )
 }
 
+/// The generic child's two request faults - a tool's `parameters_json` that is
+/// not valid JSON and a `tool_choice` naming a tool the request does not offer
+/// (`openai_child/stream.rs` 674 and 765) - are the `request_err` ValueError:
+/// a `Failed` carrying its 400 (`serve/engine/process.py` 200-209, whose
+/// `REQUEST_ERRS` line is a 400), and `do_POST` answers a ValueError 400 with
+/// the request's own words (`serve/handler.py` 863-867). `primed` re-raises a
+/// ValueError before the headers, so either one read as the engine's **first
+/// event** is refused - a 400 body, the route's own refusal shape with the
+/// engine's words, and not a 200 stream (`serve/prompt.py` 154-157).
+#[tokio::test]
+async fn a_request_fault_as_the_first_event_is_refused_with_a_400_before_the_headers() {
+    for message in [
+        "tool \"broken\" has a parameters_json that is not valid JSON: expected value at line 1 column 1",
+        "the request chooses the tool \"nope\", which it does not offer",
+    ] {
+        let backend = ScriptedEvents::new(vec![GenEvent::Error(EngineError::Failed {
+            status: Some(400),
+            kind: "invalid_request_error".to_string(),
+            message: message.to_string(),
+        })]);
+        let server = raised_with(backend, None).await;
+        for (path, ask) in THREE_ROUTES {
+            let wire = drive(&server, path, ask()).await;
+            assert_eq!(
+                wire.status, 400,
+                "{path}: the request's fault is refused at its own 400: {}",
+                wire.body
+            );
+            assert_eq!(
+                wire.content_type, "application/json",
+                "{path}: a refusal before the headers is a body and not a stream"
+            );
+            assert!(
+                !wire.body.starts_with("data: "),
+                "{path}: no SSE frame went out before it: {}",
+                wire.body
+            );
+            let want = if path == "/v1/responses" {
+                responses_error_nulls(message, "invalid_request_error", Some("input"), None)
+            } else {
+                openai_error("invalid_request_error", message)
+            };
+            assert_eq!(
+                wire.body, want,
+                "{path}: the route's own refusal body, the request's words"
+            );
+        }
+    }
+}
+
 /// A `Failed { status: None, kind: "engine_error" }` read as the engine's
 /// **first event** is Python's `EngineError(ValueError)`: `primed` re-raises it
 /// before the headers (`serve/prompt.py` 154-157), and `do_POST` answers the
@@ -1241,16 +1291,19 @@ async fn a_delta_held_before_the_count_is_the_streams_first_frame() {
     }
 }
 
-/// The held events are replayed **before** anything behind them: a token read
-/// ahead of the count's refusal keeps its place and precedes the error - and
-/// the refusal of an error whose stream had already begun rides the opened
-/// stream (Python's `_sse` precedes its consume loop, and its `except
-/// ValueError` arms - chat 1135-1136, Responses 1226-1230, Messages 1636-1638,
-/// golden `a_mid_stream_engine_failure_is_the_api_error_str_e` - write the
-/// error into the stream, whatever the wait had held). The count's refusal
-/// answered *before* the headers is the one read with nothing held: the case
-/// above's sibling `the_count_refusal_is_answered_before_the_headers_on_the_
-/// three_priming_routes`.
+/// This event order **breaks IR-11** (`crates/flowtilla-engine/src/generate.rs`
+/// 611-615: the `Counted` - or the count's refusal, arriving as its `Error` -
+/// precedes any `Delta`): a conforming engine cannot emit a token ahead of the
+/// count's refusal. What this test pins is the graceful behaviour of the wait
+/// for an engine that breaks IR-11, not a normal ordering: the held token keeps
+/// its place and precedes the error, and the error of a stream that had already
+/// begun rides the opened stream (Python's `_sse` precedes its consume loop,
+/// and its `except ValueError` arms - chat 1135-1136, Responses 1226-1230,
+/// Messages 1636-1638, golden `a_mid_stream_engine_failure_is_the_api_error_
+/// str_e` - write the error into the stream, whatever the wait had held). The
+/// count's refusal answered *before* the headers is the one read with nothing
+/// held: the case above's sibling `the_count_refusal_is_answered_before_the_
+/// headers_on_the_three_priming_routes`.
 #[tokio::test]
 async fn a_refusal_behind_held_events_rides_the_stream_after_them() {
     let backend = ScriptedEvents::new(vec![

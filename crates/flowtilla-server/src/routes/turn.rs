@@ -3596,34 +3596,40 @@ mod writer_tests {
     /// exceptions that are not a `ValueError`, and every one of them holds:
     /// [`ENGINE_ERROR_KIND`] is the only kind the count's re-raise covers
     /// (`serve/prompt.py` 154-157). `some_new_kind` is the future: a kind
-    /// nobody listed here is held, never re-raised.
+    /// nobody listed here is held, never re-raised. The 400 group lists the
+    /// sites that carry the request fault's own status and so stand outside
+    /// the status-less question; a re-raised `request_err` `ValueError`
+    /// (`serve/engine/process.py` 200-209, `serve/handler.py` 863-867).
     #[test]
     fn the_engine_error_kind_is_the_only_status_none_value_error() {
-        // Every site in the engine crate that raises a status-less `Failed`,
-        // named by its kind; a new site must join this table.
-        let kinds = [
-            // `EngineError(ValueError)`: the ERR line and a refused control
-            // command - the one kind re-raised before the headers.
-            (ENGINE_ERROR_KIND, true), // session_map.rs 180 and 248, sleep.rs 268
-            ("transport", false),      // openai_child/stream.rs 840
-            ("stream", false),         // openai_child/stream.rs 75 and 226
-            ("slots", false),          // openai_child/probe.rs 248, metrics.rs 205
-            ("metrics", false),        // openai_child/probe.rs 262
-            ("sleep", false),          // openai_child/probe.rs 284, backend.rs 716
-            ("wake", false),           // openai_child/probe.rs 293
-            ("unload", false),         // openai_child/backend.rs 1068, basalt owner_send.rs 163
-            ("some_new_kind", false),  // a kind added after this table: held
+        // Every site in the engine crate that raises a `Failed`, named by
+        // its status and kind; a new site must join this table.
+        let cases = [
+            // Status-less kinds: the generic child's broken connections and
+            // control calls - all held.
+            (None, ENGINE_ERROR_KIND, true), // session_map.rs 180 and 248, sleep.rs 268
+            (None, "transport", false),      // openai_child/stream.rs 846
+            (None, "stream", false),         // openai_child/stream.rs 75 and 226
+            (None, "slots", false),          // openai_child/probe.rs 248, metrics.rs 205
+            (None, "metrics", false),        // openai_child/probe.rs 262
+            (None, "sleep", false),          // openai_child/probe.rs 284, backend.rs 716
+            (None, "wake", false),           // openai_child/probe.rs 293
+            (None, "unload", false),         // openai_child/backend.rs 1068, basalt owner_send.rs 163
+            (None, "some_new_kind", false),  // a kind added after this table: held
+            // The request's own faults, 400 from the start: the schema that
+            // does not parse and the tool named but not offered.
+            (Some(400), "invalid_request_error", true), // openai_child/stream.rs 674 and 765
         ];
-        for (kind, value_error) in kinds {
+        for (status, kind, value_error) in cases {
             let error = EngineError::Failed {
-                status: None,
+                status,
                 kind: kind.to_string(),
                 message: "the engine failed this request".to_string(),
             };
             assert_eq!(
                 raised_as_value_error(&error),
                 value_error,
-                "{kind}: `primed` {} it before the headers",
+                "{status:?} {kind}: `primed` {} it before the headers",
                 if value_error { "re-raises" } else { "holds" }
             );
         }
