@@ -16,7 +16,7 @@ use crate::basalt::wire::{Command, EngineLine};
 use crate::generate::Delta;
 
 use super::owner_send;
-use super::session_map::{claimed, cost_of, engine_error, spec_of};
+use super::session_map::{claimed, cost_of, engine_end_error, engine_error, spec_of};
 use super::session_run::{Bound, Channel, Event, Live, Task, SETTLE_ROUNDS};
 use super::session_run_mark::Mark;
 use super::session_task::SessionRequest;
@@ -279,16 +279,23 @@ impl Task {
         }
         match end {
             End::Done { last } => {
-                let (engine_finish, usage, timings) = cost_of(&last);
-                let end = live.sink.finish(engine_finish);
-                live.producer.delta(&end.delta).ok();
-                // IR-2: the engine's DONE line has no reasoning count - the sink's
-                // `thinking_n` fills the usage (S2011/S2381).
-                let mut usage = usage;
-                usage.reasoning_tokens = end.reasoning_tokens;
-                // IR-1: the stop string that ended the reply rides on the Done (S2383).
-                live.producer
-                    .done_stopped(end.finish, usage, timings, end.stop_sequence);
+                // IR-1/2/9 r2: `basalt @ 0db0a4faa, serve/service.py 2130-2137` raises
+                // `EngineError` when the last DONE says "error" or "room" - the request ends
+                // with the Error terminal and no Done event, no sink `finish`, no tail.
+                if let Some(engine_err) = engine_end_error(&last) {
+                    live.producer.error(engine_err);
+                } else {
+                    let (engine_finish, usage, timings) = cost_of(&last);
+                    let end = live.sink.finish(engine_finish);
+                    live.producer.delta(&end.delta).ok();
+                    // IR-2: the engine's DONE line has no reasoning count - the sink's
+                    // `thinking_n` fills the usage (S2011/S2381).
+                    let mut usage = usage;
+                    usage.reasoning_tokens = end.reasoning_tokens;
+                    // IR-1: the stop string that ended the reply rides on the Done (S2383).
+                    live.producer
+                        .done_stopped(end.finish, usage, timings, end.stop_sequence);
+                }
             }
             End::Error(session_error) => live.producer.error(engine_error(&session_error)),
         }

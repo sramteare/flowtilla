@@ -10,6 +10,10 @@ LOW review findings that did not block a commit. Newest first.
 - The openai_child path sets `reasoning_tokens: 0` and no stop string: a child engine that reports either loses it.
 - The Anthropic mapper's `stream_tools` is a placeholder `true` until lane D sets `bool(stream)` (anthropic.py 47).
 - `tests/basalt_le1_hooks.rs` is 437 lines after the LE1 r5 + IR-1/2 merge: split the sink-stop tests out.
+- An engine DONE "error"/"room" now ends as `EngineError::Failed { status: None, .. }` (service.py 2130-2137). The
+  API maps that to 503 `server_error` (flowtilla-api errors.rs, LB3); Python's handler answers an `EngineError`
+  with 500 `server_error` (handler.py 852-856). Settle the status in LD0b/LB; the conformance fake cannot write a
+  DONE "error"/"room", so the session wiring is pinned at the unit level only (`engine_end_error`).
 
 ## LE1 ShaperSink (2026-12-09, agent review + DeepSeek ds-le1a/b)
 
