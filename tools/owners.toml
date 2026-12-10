@@ -1393,3 +1393,14 @@ why = "the image corpus tests"
 glob = "crates/flowtilla-api/tests/data/mv1a/**"
 owner = "MV1a"
 why = "the image corpus and its generator (Python as returned)"
+
+# 2026-12-10: boot tests that had no row
+[[own]]
+glob = "crates/flowtilla-server/tests/boot_openai_child.rs"
+owner = "LC5"
+why = "boot tests of the flowtilla binary on the HTTP fake engine (added in LC5, 36ff21b)"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/boot_lb5_alias.rs"
+owner = "LB5"
+why = "the {alias} boot test (LB5, #78)"

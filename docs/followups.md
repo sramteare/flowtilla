@@ -445,3 +445,13 @@ Test dependencies
 - Tests: take the synthetic dialect templates' expected answers from Python's is_qwen4_template in the fixture;
   `pack_api_creates_nothing` should also run `with_conversation_dir` with a budget; temp dirs are on tmpfs; a
   set-but-empty FLOWTILLA_QWEN*_PACK fails instead of skipping.
+
+## PK1b live-folder check (lane A, review LOWs, 2026-12-10)
+- tests/basalt_pk1b_live_folder.rs is 753 lines: split it under the 400-line cap (fake-tree tests / real-holder tests).
+- The scan blocks the async start for the length of a /proc walk (milliseconds); move it to spawn_blocking if it grows.
+- A process run under a wrapper whose argv carries the flag as separate words (env, timeout, a launcher) is an
+  ancestor, not a descendant, and is refused as a holder: document or skip ancestors.
+- An orphaned grandchild of a previous engine (reparented to init) still counts as a holder while it lives.
+- `--conversation-cache-disk-mib 0` still refuses on a shared folder although the engine does not use it then.
+- /proc/<pid>/cwd of a process in another mount namespace names a path in that namespace.
+- The scan and the start race: a holder found by the scan may have exited before the refusal reaches the client (the message names a dead pid), and a holder may start right after a clean scan (TOCTOU; ds-pk1b #3).
