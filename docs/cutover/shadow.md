@@ -21,7 +21,8 @@ and compared request by request.
      fake engine         fake engine
 ```
 
-- **The two routers** each read the live config at shadow time, on free loopback ports. The Python runs from a
+- **The two routers** each read the live config at shadow time, on free loopback ports, with the one declared
+  shadow-only override of decision 2 (§5): shorter idle timers, the same in both. The Python runs from a
   checkout of the reference commit the drift log names; nothing in it is changed (plan §10.3). Flowtilla runs the
   commit under test.
 - **The engine wrapper** (`tools/shadow/`, SH1; RC1a has a record-only tee for its own row, which this extends) is
@@ -41,7 +42,7 @@ and compared request by request.
     RC1's engine tee in a GPU window) and from the engine's own protocol source, never from the shapes a router's
     tests use (both routers would then accept the same wrong reply and the rows would prove nothing). So sleep,
     wake, parking and a conversation continued after sleep can run. `ENC` (image input) is not answered: vision is
-    open question 3. If the fakes' owners later add these, the wrapper passes them through instead;
+    out of G1 (decision 3, §5). If the fakes' owners later add these, the wrapper passes them through instead;
   - **holds an answer open**: after the first token line of a request it forwards nothing more for it until the
     driver releases it over a control socket. It holds by slot in batch mode (`BT`/`BP`/`BDONE <slot>`) and by
     request in solo mode (`T`/`DONE`), and always passes `BWAIT`, `BADM` and `PMATCH` through; a `BSTOP` from the
@@ -83,7 +84,10 @@ The driver turns a recording set into one ordered list of **events**:
 | a request arrives | each record, at its recorded offset (pace kept, or compressed by a fixed factor, the same for both routers) |
 | a request ends | the fake finishes it after the driver releases it |
 | a client cancel | a record whose client disconnected (`error: "client disconnected"`) is cut at the same byte count |
-| a scripted command | the pass bar §1.3 scripted rows: a load that must make room, a RAM-guard refusal (the meminfo file lowered), a hold on a busy card, a wake, an idle unload (a clock jump: see open question 2), an engine death (the wrapper kills the fake), a conversation continued after sleep and after a restart |
+| a scripted command | the pass bar §1.3 scripted rows: a load that must make room, a RAM-guard refusal (the meminfo file lowered), a hold on a busy card, a wake, an idle unload (the shortened idle timers of decision 2, §5), an engine death (the wrapper kills the fake), a conversation continued after sleep and after a restart |
+
+Recorded vision requests (any request carrying an image part) are left out of the replay and only counted: the
+wrapper does not answer `ENC`, so replaying them would hang. They are checked in G2 (decision 3, §5).
 
 The same list drives both routers, one event at a time: the driver applies an event to both, waits until both are
 **quiet**, then takes the **snapshot**. Quiet means: no byte to or from any engine wrapper for 200 ms, every request
