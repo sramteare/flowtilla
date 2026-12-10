@@ -247,14 +247,13 @@ impl Backend for MockBackend {
         let engine_state = GenState::new();
         // mock.py takes `script[:max_new]`; 0 is "the rest of the context"
         // (`GenRequest::max_new`, generate.rs 400-401), so the cap is what
-        // the window leaves after the prompt - saturating, never less than
-        // one token.
+        // the window leaves after the prompt - saturating, and 0 when the
+        // prompt fills it: Python's `script[:0]` yields nothing.
         let cap = if request.max_new == 0 {
-            usize::try_from(self.engine.max_context().saturating_sub(facts.prompt_len).max(1)).unwrap_or(usize::MAX)
+            usize::try_from(self.engine.max_context().saturating_sub(facts.prompt_len)).unwrap_or(usize::MAX)
         } else {
             usize::try_from(request.max_new).unwrap_or(usize::MAX)
         };
-        let max_new = request.max_new;
         let mut rx = engine.generate(ids, cap, request.sampling.clone(), Arc::clone(&engine_state));
         tokio::spawn(async move {
             let mut tokens = 0_u32;
@@ -284,10 +283,14 @@ impl Backend for MockBackend {
                         // error the same way (session_run_steps.rs 202).
                         producer.delta(&delta).ok();
                         // The sink's stop is NOT the client's cancel: it
-                        // cancels only the engine (LE1 H1, 203-210 above).
+                        // cancels only the engine (LE1 H1, 203-210 above),
+                        // and the loop leaves at once: Python breaks out of
+                        // its token loop at the stop (`serve/service.py`
+                        // 2001-2011), pushing nothing after it.
                         if !sink_stop && sink.wants_stop() {
                             sink_stop = true;
                             engine_state.cancel();
+                            break;
                         }
                     }
                 }
@@ -297,15 +300,14 @@ impl Backend for MockBackend {
             }
             // The engine's release: like the session's drain after the STOP
             // (session_run_steps.rs 259-268 "keep stepping after the End"),
-            // ride the stream out - these tokens are consumed, and the DONE
-            // the engine would write counts them (`generated`, process.py
-            // 750: completion_tokens is the engine's own count).
-            while rx.recv().await.is_some() {
-                tokens = tokens.saturating_add(1);
-            }
+            // ride the stream out - these tokens are discarded, counted for
+            // nothing: Python's `completion_tokens` is `n`, the tokens its
+            // loop CONSUMED before the break, the stop token included
+            // (`serve/service.py` 2001-2011, S2002).
+            while rx.recv().await.is_some() {}
             let engine_finish = if client_cancelled || sink_stop {
                 FinishReason::Cancel
-            } else if max_new > 0 && tokens == max_new {
+            } else if usize::try_from(tokens).unwrap_or(usize::MAX) == cap {
                 FinishReason::Length
             } else {
                 FinishReason::Stop

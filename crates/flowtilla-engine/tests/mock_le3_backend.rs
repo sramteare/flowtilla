@@ -25,6 +25,8 @@ use flowtilla_engine::shaping::shaper_sinks;
 
 #[path = "mock_le3_backend/review.rs"]
 mod review;
+#[path = "mock_le3_backend/review_fixes.rs"]
+mod review_fixes;
 #[path = "data/shaping_la7/shaper_dialect.rs"]
 mod shaper_dialect;
 #[path = "data/shaping_le1/sink_units.rs"]
@@ -122,6 +124,8 @@ fn lease(generation: u64) -> Lease {
 }
 
 /// A plain script streams its text and the engine's end token ends it on Stop.
+/// The appended end token never reaches the output: the Shaper's stop-id check
+/// (`shaping/shaper_token.rs` 71) catches it before decode.
 #[tokio::test]
 async fn a_plain_script_streams_its_text_and_ends_on_stop() {
     let tok = leaked_tok();
