@@ -28,7 +28,7 @@ Flowtilla's runs sit next to the Python's second bracket, and the performance ve
 | --- | --- | --- | --- |
 | G1 decision shadow | fakes only, no GPU | answers, engine command streams, router decisions | zero unexplained mismatches, every cell covered |
 | G2 real-GPU window | a GPU-QUEUE window on the live cards | performance against the Python, the tool gate, the checklist | within the margins below |
-| G3 soak | in the same window, after G2's checks and before G2's perf runs | errors, holds, RAM, children, memory | inside the error budget |
+| G3 soak | in the same window, after G2's checks (§2.2) and before G2's perf runs (§2.1) | errors, holds, RAM, children, memory | inside the error budget |
 
 ## 1. G1: the decision shadow
 
@@ -163,16 +163,16 @@ bracket Flowtilla's:
 Every perf run is preceded, per server, bracket and model, by one **warm-up** run that is discarded (Flowtilla's
 first run would otherwise be cold).
 
+Flowtilla runs with its own conversation-cache directory for every Basalt model (never the Python's), as the
+runbook requires: the engine's store deletes block files it does not know, so a shared directory would destroy the
+Python's cache, and it would also let Flowtilla start warm from the Python's conversations.
+
 **No prompt is measured warm.** Neither router has a switch that turns its prompt and conversation caches off for
-one request, so the perf set is drawn as eight disjoint subsets of 200 requests per model, and no subset is sent
-twice to the same server in a window: the Python's before bracket uses subsets 1-3 and warm-up subset W1;
-Flowtilla, whose engines start fresh with their own cache paths, uses subsets 1-3 and W1 as well; the Python's
-after bracket, whose caches may still hold subsets 1-3, uses subsets 4-6 and warm-up subset W2. The soak load leaves
-out every request of the perf set. The requests' shared prefixes (system prompts, tool lists) still hit the caches,
-as they do in live traffic, and do so for both servers alike. All runs happen inside the booked window with no other traffic on
-the cards: other sessions keep off the serving port for the whole window (the runbook's freeze, RB1), and before each run the
-replayer checks `/slots` shows no request in flight; a run during which a request not its own appeared is discarded
-and taken again.
+one request. So every run (warm-up runs included) sends the same perf set, with a fresh **run nonce** as the first
+bytes of every prompt: a line `run <random id>` at the start of the first system message (one is added when the
+request has none). No prefix cache can hit across runs or across servers, and prompt lengths stay equal to within
+the nonce's few tokens, so all runs compare like with like, and a re-measure just uses new nonces. The soak (§3)
+sends its own prompts, never perf-set requests.
 
 **Drift rule.** For each figure, the median of the Python's before bracket and the median of its after bracket are
 compared. If they differ by more than the figure's margin (for TTFT, the percentage part of the margin), the card or
@@ -214,7 +214,8 @@ Flowtilla's p99 may be at most 10% or 1 ms higher than the Python's, whichever i
 ## 3. G3: the soak and the error budget
 
 The soak runs after G2, in the same window, with the agreed load: the recorded API traffic replayed at its recorded
-pace against the live port (real engines), plus the perf set at concurrency 2 every 10 minutes. Recorded admin and
+pace against the live port (real engines), plus, every 10 minutes, the soak's own fixed set of 20 streamed requests
+at concurrency 2 (never perf-set requests). Recorded admin and
 router calls (`/v1/load`, `/v1/unload`, `/load`, `/unload`, `/models/load|unload`, `/sleep`, `/wake`, `POST` and
 `DELETE` on `/v1/cards`) are left out of the soak load: G2 and the scripted rows cover them, and replaying them
 against live engines would reload models at random. The runbook lists every request kind the soak sends; that list
