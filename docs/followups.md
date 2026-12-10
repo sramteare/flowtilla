@@ -337,7 +337,13 @@ Known gaps and intentional divergences
   compares /proc/<pid>/stat field 22 through the pidfd and refuses on a mismatch or a missing
   record. Until then a server that is pid 1 (a container entrypoint) refuses every KillTree kill, so
   a forced stop kills nothing there (pdeathsig is the backstop), and pid reuse under our own tree is
-  the listed LOW. The live router runs as a systemd unit, not pid 1.
+  the listed LOW. The live router runs as a systemd unit, not pid 1. The handles also close the
+  `/proc` heuristic's two gaps (DeepSeek ds-lc5r4b P1/P3): "engine" today means a direct child
+  that leads its own process group, so (P1) an engine worker that daemonized or was reparented to
+  init after its leader died is invisible to the force and the reap, and its GPU stays held until
+  pdeathsig or the operator ends it; and (P3) a non-engine child that makes its own process group
+  (a helper spawned during shutdown) is SIGKILLed with the engines. Selecting by provenance (the
+  supervisor's handles) instead of by pgid fixes both.
 
 Test dependencies
 - `socat` (openai_child start-up and boot tests) and `python3`, standard library only (conformance tests). A missing
