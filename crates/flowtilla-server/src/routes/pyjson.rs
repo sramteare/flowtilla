@@ -486,6 +486,9 @@ mod tests {
                 Some("Invalid control character at: line 1 column 7 (char 6)"),
             ),
             ("{\"a\":\"\\q\"}", Some("Invalid \\escape: line 1 column 7 (char 6)")),
+            // The C scanner (`_json.c`, which `json.loads` uses) counts the
+            // escape's position in characters past a non-ASCII one.
+            ("[\"é\\q\"]", Some("Invalid \\escape: line 1 column 4 (char 3)")),
             (
                 "{\"a\":\"\\u12\"}",
                 Some("Invalid \\uXXXX escape: line 1 column 8 (char 7)"),
@@ -556,6 +559,42 @@ mod tests {
             "Expecting value: line 1 column 7 (char 6)",
             super::value_error("{\"é\": NaN}".as_bytes(), 1, 8),
         );
+    }
+
+    /// The position `serde_json` itself reports, not a hand-picked column:
+    /// non-ASCII text (two-byte `é`, `ü`, four-byte emoji) before the failure,
+    /// on its line and on earlier lines, so a unit mix-up between serde's
+    /// column and the line start would miscount or slice inside a character.
+    /// Each expectation is python3 3.14.4's own message for the same body with
+    /// `NaN` spelled `Nx` - a token Python refuses at the very character where
+    /// serde refuses `NaN` (`python3 -I -c 'import json; json.loads(...)'`).
+    #[test]
+    fn the_value_error_counts_characters_at_serde_s_own_position() {
+        let cases = [
+            ("{\"é\": NaN}", "Expecting value: line 1 column 7 (char 6)"),
+            ("{\"😀😀\": NaN}", "Expecting value: line 1 column 8 (char 7)"),
+            (
+                "{\"é\":\n \"ü😀\",\n \"k\": NaN}",
+                "Expecting value: line 3 column 7 (char 19)",
+            ),
+            ("[\"😀\", \"é\", NaN]", "Expecting value: line 1 column 12 (char 11)"),
+            (
+                "{\"a\\u00e9😀\": [1, NaN]}",
+                "Expecting value: line 1 column 18 (char 17)",
+            ),
+        ];
+        for (body, python) in cases {
+            let Err(error) = serde_json::from_str::<serde_json::Value>(body) else {
+                panic!("serde_json refuses NaN: {body}")
+            };
+            assert_eq!(
+                python,
+                super::value_error(body.as_bytes(), error.line(), error.column()),
+                "{body} (serde line {} column {})",
+                error.line(),
+                error.column(),
+            );
+        }
     }
 
     /// The UTF-8 BOM comes off once, at the caller, as the Python's

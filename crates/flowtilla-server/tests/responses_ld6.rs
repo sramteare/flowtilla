@@ -1712,12 +1712,48 @@ async fn a_collected_engine_failure_5xx_answers_500() {
     let body: Value = serde_json::from_slice(&bytes).expect("a json body");
     assert_eq!(Value::String("server_error".into()), body["error"]["type"]);
     assert_eq!(Value::String("server_error".into()), body["error"]["code"]);
-    assert!(
-        body["error"]["message"]
-            .as_str()
-            .is_some_and(|m| m.contains("the engine failed the request")),
+    assert!(body["error"]["param"].is_null(), "{body}");
+    // `str(e)`: the engine's own words, no restart hint and no prefix.
+    assert_eq!(
+        Value::String("the engine failed the request".into()),
+        body["error"]["message"],
         "{body}"
     );
+}
+
+/// E1, collected: the engine refusing the request is a plain `ValueError` in
+/// Python, answered as `ResponsesError(str(e), "input", ...)` - whose status
+/// is 400 whatever the engine's own 4xx was (basalt @ 0db0a4faa
+/// `serve/api/responses.py` 39 `status=400`; `serve/handler.py` 1186-1188).
+#[tokio::test]
+async fn a_collected_engine_refusal_answers_400_whatever_its_4xx() {
+    for engine_status in [400_u16, 413, 422] {
+        let server = raised(GoldenBackend::new(vec![Script {
+            error: Some(EngineError::Failed {
+                status: Some(engine_status),
+                kind: "invalid_request_error".to_string(),
+                message: "prompt (12 tokens) exceeds the context".to_string(),
+            }),
+            ..failed_script(400)
+        }]))
+        .await;
+        let req = server.build_post(
+            "/v1/responses",
+            json!({ "model": MODEL, "input": "hi" }).to_string().into_bytes(),
+            &[("content-type", "application/json")],
+        );
+        let response = server.response(req).await;
+        assert_eq!(
+            400,
+            response.status().as_u16(),
+            "engine {engine_status}: ResponsesError's status is 400"
+        );
+        let bytes = to_bytes(response.into_body(), 10 << 20).await.expect("the body reads");
+        let body: Value = serde_json::from_slice(&bytes).expect("a json body");
+        assert_eq!(Value::String("invalid_request_error".into()), body["error"]["type"]);
+        assert_eq!(Value::String("input".into()), body["error"]["param"]);
+        assert_eq!(Value::String("context_length_exceeded".into()), body["error"]["code"]);
+    }
 }
 
 /// B, collected: the engine dying under a collected answer is the collect

@@ -455,16 +455,20 @@ impl Format for ResponsesFormat {
     }
 
     fn collected_error(&self, error: &Error) -> (StatusCode, String) {
-        // The collect arm's statuses (`serve/handler.py` 1180-1190): the
+        // The collect arm's statuses (`serve/handler.py` 1181-1188): the
         // engine's 5xx and its other failures are 500, not the shared table's
-        // 503; the death keeps its 503 and the 4xx refusal its own status.
+        // 503; the death keeps its 503; the engine's refusal of the request is
+        // `ResponsesError(str(e), "input", ...)`, whose status is 400 whatever
+        // the engine's own 4xx was (basalt @ 0db0a4faa
+        // `serve/api/responses.py` 39).
         let status = match &error.cause {
             Cause::Engine(EngineCause::Failed) => StatusCode::INTERNAL_SERVER_ERROR,
-            Cause::Refused(_) | Cause::Engine(EngineCause::Died | EngineCause::Refused) => error.status,
+            Cause::Engine(EngineCause::Refused) => StatusCode::BAD_REQUEST,
+            Cause::Refused(_) | Cause::Engine(EngineCause::Died) => error.status,
         };
         (
             status,
-            self.error_body_cause(error.status, &error.kind, &error.message, &error.cause),
+            self.error_body_cause(status, &error.kind, &error.message, &error.cause),
         )
     }
 
