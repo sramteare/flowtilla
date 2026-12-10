@@ -3,8 +3,9 @@
 //! [`ContentPart::Image`] exactly as the Python's frontend does, in prompt order, with every
 //! refusal in the Python's own words and status.
 //!
-//! Python: basalt @ 0db0a4faa `serve/frontend.py` 105 (`IMAGE_PARTS`), 164-166 (`_has_image`),
-//! 169-179 (`_image_source`), 217-241 (`_parts_of`), 678-744 (`openai_to_messages`), 774-837
+//! Python: basalt @ 0db0a4faa `serve/frontend.py` 105-107 (`IMAGE_PARTS`, `VIDEO_PARTS`,
+//! `VIDEO_OPTIONS`), 164-166 (`_has_image`), 169-179 (`_image_source`), 182-215 (`_video_source`,
+//! `_video_item`), 217-241 (`_parts_of`), 678-744 (`openai_to_messages`), 774-837
 //! (`anthropic_to_messages`); `serve/api/responses.py` 56-107 (`_content`), 152-158
 //! (`_tool_output`), 161-250 (`input_messages`).
 //!
@@ -22,8 +23,9 @@
 //! HTTP envelope of a `ValueError` (the 400 `invalid_request_error`, serve/handler.py 863-867) is
 //! pinned by the route goldens of LD1/LD5/LD6, not here.
 //!
-//! Video parts are out of scope (they wait for IR-13); the corpus sends none and the existing
-//! refusals stand where they are.
+//! Video parts are in scope now that IR-13 has landed: a body that carries a video part translates
+//! into the engine's [`ContentPart::Video`] - its source and the raw `fps`/`max_frames` the part
+//! asks for - through the same one `normalize`, both sides compared as JSON.
 
 #![allow(clippy::doc_markdown, clippy::unwrap_used, clippy::expect_used)]
 
@@ -96,25 +98,35 @@ fn cases() -> Vec<Case> {
 // recorded content and the engine's parts both pass through `normalize` before they compare - and
 // nothing here is ever applied to one side alone.
 
-/// One content piece as the comparison sees it: the text of a text part, or an image's source.
+/// One content piece as the comparison sees it: the text of a text part, an
+/// image's source, or a video's source with its `fps`/`max_frames`.
 ///
-/// The image source is kept as the raw recorded `Value`, not a string: the Python writes whatever
-/// `_image_source` (basalt @ 0db0a4faa `serve/frontend.py` 169-179) answered - `url or path or ""`
-/// passes a number or a bool through untouched - and only a `Value::String` can be the engine's
-/// [`ContentPart::Image`] url, so a non-string source shows as a difference instead of vanishing
-/// into an empty string.
+/// The image and video sources are kept as the raw recorded `Value`, not a
+/// string: the Python writes whatever `_image_source` / `_video_source` (basalt @
+/// 0db0a4faa `serve/frontend.py` 169-179, 182-215) answered - `url or path or ""`
+/// passes a number or a bool through untouched - and only a `Value::String` can
+/// be the engine's [`ContentPart::Image`] or [`ContentPart::Video`] url, so a
+/// non-string source shows as a difference instead of vanishing into an empty
+/// string. A video's `fps`/`max_frames` are the raw copied JSON values too
+/// (`_video_item`'s `item[key] = h[key]`, 239-241): `None` is the key absent,
+/// which is how a JSON `null` comes out, and a present value compares as JSON.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Canon {
     Text(String),
     Image(Value),
+    Video {
+        source: Value,
+        fps: Option<Value>,
+        max_frames: Option<Value>,
+    },
 }
 
 /// Merge consecutive text and drop empty text, so a joined string and the parts that joined into
 /// it compare equal - the normalization `responses_ld3_request.rs` uses for the same reason:
 /// `_parts_of` (basalt @ 0db0a4faa `serve/frontend.py` 217-241) answers a content without media as
-/// the one string `_text_of` (86-102) joins, while the engine carries the parts, and an image never
-/// joins into text and is never dropped, so the order and byte-content of every url still compare.
-/// The one normalization of this file, and both sides come through it.
+/// the one string `_text_of` (86-102) joins, while the engine carries the parts, and an image or a
+/// video never joins into text and is never dropped, so the order and byte-content of every url
+/// still compare. The one normalization of this file, and both sides come through it.
 fn normalize(parts: Vec<Canon>) -> Vec<Canon> {
     let mut out: Vec<Canon> = Vec::new();
     for part in parts {
@@ -122,9 +134,9 @@ fn normalize(parts: Vec<Canon>) -> Vec<Canon> {
             Canon::Text(text) if text.is_empty() => {}
             Canon::Text(text) => match out.last_mut() {
                 Some(Canon::Text(previous)) => previous.push_str(&text),
-                Some(Canon::Image(_)) | None => out.push(Canon::Text(text)),
+                Some(Canon::Image(_) | Canon::Video { .. }) | None => out.push(Canon::Text(text)),
             },
-            Canon::Image(url) => out.push(Canon::Image(url)),
+            media @ (Canon::Image(_) | Canon::Video { .. }) => out.push(media),
         }
     }
     out
@@ -134,12 +146,14 @@ fn normalize(parts: Vec<Canon>) -> Vec<Canon> {
 /// one. The generator records it as the translator returned it: the string `_text_of` joined
 /// (basalt @ 0db0a4faa `serve/frontend.py` 86-102) or the list of items `_parts_of` built (217-241,
 /// and `serve/api/responses.py` 107 passes `_content`'s parts through it too), and every item that
-/// list holds is `{"type": "text", "text": <string>}` (`part.get("text") or ""`, frontend 235) or
-/// `{"type": "image", "source": ...}` (230). A content that is neither a string nor a list, a part
-/// kind beyond text and image (the grid sends no video, that waits for IR-13, and the translators
-/// answer only these two kinds for a content that carries media), or a text part whose text is not
-/// a string is therefore a record that was edited by hand: `Err` names the case and the comparison
-/// fails it - a text part is never coerced to the empty string and dropped.
+/// list holds is `{"type": "text", "text": <string>}` (`part.get("text") or ""`, frontend 235),
+/// `{"type": "image", "source": ...}` (230) or `{"type": "video", "source": ..., "fps"?,
+/// "max_frames"?}` (216-241) - `fps`/`max_frames` present only when the part carried a non-null
+/// value, so a key the record omits and a JSON `null` both canonicalise to `None`. A content that
+/// is neither a string nor a list, a part kind beyond these three (the translators answer only
+/// these for a content that carries media), or a text part whose text is not a string is therefore
+/// a record that was edited by hand: `Err` names the case and the comparison fails it - a text part
+/// is never coerced to the empty string and dropped.
 fn canon_from_recorded(name: &str, content: &Value) -> Result<Vec<Canon>, String> {
     match content {
         Value::String(text) => Ok(vec![Canon::Text(text.clone())]),
@@ -154,6 +168,11 @@ fn canon_from_recorded(name: &str, content: &Value) -> Result<Vec<Canon>, String
                     )),
                 },
                 Some("image") => Ok(Canon::Image(item.get("source").cloned().unwrap_or(Value::Null))),
+                Some("video") => Ok(Canon::Video {
+                    source: item.get("source").cloned().unwrap_or(Value::Null),
+                    fps: item.get("fps").cloned(),
+                    max_frames: item.get("max_frames").cloned(),
+                }),
                 other => Err(format!(
                     "{name}: the corpus holds a part kind nothing compares: {other:?}"
                 )),
@@ -172,11 +191,15 @@ fn canon_from_parts(parts: &[ContentPart]) -> Vec<Canon> {
         .map(|part| match part {
             ContentPart::Text(text) => Canon::Text(text.clone()),
             ContentPart::Image { url } => Canon::Image(Value::String(url.clone())),
-            // Not the image shape (that would compare a video as an image): the
-            // corpus records no video and the mapper refuses one (MV1a's next
-            // step fills it), so a video here has nothing to compare against -
-            // a failure, not a silent drop, as `canon_from_recorded` reasons.
-            ContentPart::Video { .. } => panic!("the engine carries a video part nothing compares"),
+            // The engine carries the video's url and the raw `fps`/`max_frames`; a
+            // `None` is the key absent (a JSON `null` the part carried never reaches
+            // here, exactly as `_video_item` leaves it out), so both sides agree on
+            // absent vs present as `Option<Value>`.
+            ContentPart::Video { url, fps, max_frames } => Canon::Video {
+                source: Value::String(url.clone()),
+                fps: fps.clone(),
+                max_frames: max_frames.clone(),
+            },
         })
         .collect()
 }
