@@ -194,7 +194,11 @@ class DriftTest(unittest.TestCase):
         )
 
     def missing_lines(self, proc):
-        return [ln for ln in proc.stdout.splitlines() if ln.startswith("missing:")]
+        # split("\n"), not splitlines(): a subject may hold a 0x1e, which
+        # splitlines() would also treat as a line break.
+        return [
+            ln for ln in proc.stdout.split("\n") if ln.startswith("missing:")
+        ]
 
     # (a) list prints the four tracked commits, newest first ------------------
     def test_list_prints_the_tracked_commits_newest_first(self):
@@ -302,6 +306,103 @@ class DriftTest(unittest.TestCase):
         self.assertNotIn(self.commits["apix"][:9], hashes)
         self.assertNotIn(self.commits["pyc"][:9], hashes)
         self.assertEqual(hashes, [self.commits[label][:9] for label in TRACKED])
+
+    # (a5) a subject with control characters parses, and is escaped -----------
+    def test_a_subject_with_control_characters_is_listed_escaped(self):
+        subject = "api: s\x1ex\x1fy"
+        self.commit(
+            "ctrl",
+            "2026-01-11T09:00:00+00:00",
+            subject,
+            {"serve/api/k.py": "k = 1\n"},
+        )
+        listed = self.run_list()
+        self.assertEqual(listed.returncode, 0, listed.stdout + listed.stderr)
+        self.assertNotIn("Traceback", listed.stderr)
+        cells = {row[0]: row for row in table_rows(listed.stdout)[2:]}
+        self.assertEqual(
+            cells[self.commits["ctrl"][:9]],
+            [
+                self.commits["ctrl"][:9],
+                "2026-01-11",
+                "api: s\\x1ex\\x1fy",
+                "serve/api/k.py",
+            ],
+        )
+
+        log = self.log_path(
+            "\n".join(self.commits[label][:9] for label in TRACKED) + "\n"
+        )
+        proc = self.run_check(log)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+        self.assertEqual(
+            self.missing_lines(proc),
+            [f"missing: {self.commits['ctrl'][:9]} 2026-01-11 {subject}"],
+        )
+
+    # (a6) paths git would C-quote are read raw -------------------------------
+    def test_paths_with_quotes_and_tabs_are_not_c_quoted(self):
+        quoted = 'serve/api/a"b\\c.py'
+        tabbed = "serve/api/t\tab.py"
+        self.commit(
+            "weird",
+            "2026-01-11T09:00:00+00:00",
+            "api: weird paths",
+            {quoted: "q = 1\n", tabbed: "t = 1\n"},
+        )
+        listed = self.run_list()
+        self.assertEqual(listed.returncode, 0, listed.stdout + listed.stderr)
+        self.assertNotIn("Traceback", listed.stderr)
+        cells = {row[0]: row for row in table_rows(listed.stdout)[2:]}
+        self.assertIn(self.commits["weird"][:9], cells)
+        self.assertIn(quoted, cells[self.commits["weird"][:9]][3])
+
+        proc = self.run_check(self.log_path(""))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn(
+            f"missing: {self.commits['weird'][:9]} 2026-01-11 api: weird paths",
+            self.missing_lines(proc),
+        )
+
+    # (a7) every cell escapes a pipe and shows control characters -------------
+    def test_every_cell_escapes_pipes_and_control_characters(self):
+        self.commit(
+            "newline_path",
+            "2026-01-11T09:00:00+00:00",
+            "api: newline path",
+            {"serve/api/nl\nx.py": "n = 1\n"},
+        )
+        self.commit(
+            "pipe_path",
+            "2026-01-12T09:00:00+00:00",
+            "api: pipe path",
+            {"serve/api/p|q.py": "p = 1\n"},
+        )
+        listed = self.run_list()
+        self.assertEqual(listed.returncode, 0, listed.stdout + listed.stderr)
+        rows = [ln for ln in listed.stdout.split("\n") if ln.startswith("|")]
+        self.assertEqual(len(rows), 2 + len(TRACKED) + 2)
+        newline_rows = [
+            ln
+            for ln in rows
+            if ln.startswith(f"| {self.commits['newline_path'][:9]} ")
+        ]
+        pipe_rows = [
+            ln for ln in rows if ln.startswith(f"| {self.commits['pipe_path'][:9]} ")
+        ]
+        self.assertEqual(len(newline_rows), 1)
+        self.assertEqual(len(pipe_rows), 1)
+        self.assertEqual(
+            newline_rows[0],
+            f"| {self.commits['newline_path'][:9]} | 2026-01-11 "
+            "| api: newline path | serve/api/nl\\x0ax.py |",
+        )
+        self.assertEqual(
+            pipe_rows[0],
+            f"| {self.commits['pipe_path'][:9]} | 2026-01-12 "
+            "| api: pipe path | serve/api/p\\|q.py |",
+        )
 
     # (b) list --other prints the untracked serve/ commit ---------------------
     def test_list_other_prints_only_the_untracked_serve_commit(self):
@@ -516,20 +617,91 @@ class DriftTest(unittest.TestCase):
         )
         self.assertEqual(list(self.repo.glob("PWNED*")), [])
 
+    # (g5) FROM equal to TO is an empty range ---------------------------------
+    def test_from_equal_to_to_is_refused(self):
+        listed = run_drift(
+            "list",
+            "--ref-repo",
+            str(self.repo),
+            "--from",
+            "HEAD",
+            "--to",
+            "HEAD",
+        )
+        self.assertEqual(listed.returncode, 2, listed.stdout + listed.stderr)
+        self.assertIn("empty range", listed.stderr)
+
+        log = self.log_path("nothing here\n")
+        checked = run_drift(
+            "check",
+            "--ref-repo",
+            str(self.repo),
+            "--from",
+            "HEAD",
+            "--to",
+            "HEAD",
+            "--log",
+            str(log),
+        )
+        self.assertEqual(checked.returncode, 2, checked.stdout + checked.stderr)
+        self.assertIn("empty range", checked.stderr)
+
     # (h) the tool never writes into the reference repo -----------------------
+    def git_snapshot(self):
+        """Every file under the reference .git directory — relative path, size
+        and mtime_ns, sorted: a tool that writes into the reference changes one."""
+        git_dir = self.repo / ".git"
+        snapshot = []
+        for root, _dirs, files in os.walk(git_dir):
+            for name in files:
+                path = Path(root) / name
+                stat = path.stat()
+                snapshot.append(
+                    (str(path.relative_to(git_dir)), stat.st_size, stat.st_mtime_ns)
+                )
+        return sorted(snapshot)
+
+    def pwned_files(self):
+        """Every file under the reference whose name contains PWNED, anywhere."""
+        found = []
+        for root, _dirs, files in os.walk(self.repo):
+            for name in files:
+                if "PWNED" in name:
+                    found.append(str((Path(root) / name).relative_to(self.repo)))
+        return sorted(found)
+
     def test_the_tool_never_writes_into_the_ref_repo(self):
+        status_before = run_git(self.repo, "status", "--porcelain", "--ignored")
+        snapshot_before = self.git_snapshot()
         head_before = run_git(self.repo, "rev-parse", "HEAD").strip()
+
         listed = self.run_list()
         self.assertEqual(listed.returncode, 0, listed.stdout + listed.stderr)
+        other = self.run_list("--other")
+        self.assertEqual(other.returncode, 0, other.stdout + other.stderr)
         log = self.log_path(
             "\n".join(self.commits[label][:9] for label in TRACKED) + "\n"
         )
         checked = self.run_check(log)
         self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
-        self.assertEqual(run_git(self.repo, "status", "--porcelain").strip(), "")
+        pwned = run_drift(
+            "list",
+            "--ref-repo",
+            str(self.repo),
+            "--from=--output=PWNED",
+            "--to",
+            "HEAD",
+        )
+        self.assertEqual(pwned.returncode, 2, pwned.stdout + pwned.stderr)
+
+        self.assertEqual(self.git_snapshot(), snapshot_before)
+        self.assertEqual(
+            run_git(self.repo, "status", "--porcelain", "--ignored"), status_before
+        )
         self.assertEqual(
             run_git(self.repo, "rev-parse", "HEAD").strip(), head_before
         )
+        self.assertEqual(self.pwned_files(), [])
 
     # (i) a merge commit is not listed, its side commit is --------------------
     def test_a_merge_commit_is_not_listed_but_its_side_commit_is(self):

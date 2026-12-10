@@ -20,11 +20,14 @@ usage:
 
 A commit is listed when it changes a tracked path (TRACKED below); the files
 column shows the changed paths under those paths, sorted, comma separated. The
-listing is `git log --diff-merges=dense-combined`, in git log order (newest
-first along the history, not sorted by date). A merge commit is listed only
-when its own combined diff changes a tracked path (a conflict resolution),
-never for the side commits it brings in, which are listed on their own. No
-author name is printed.
+commits come from `git rev-list`, in git log order (newest first along the
+history, not sorted by date), and every field of a commit is read on its own,
+so a subject holding a separator character cannot desync the parse. A merge
+commit is listed only when its own combined diff (`diff-tree --cc`) changes a
+tracked path (a conflict resolution), never for the side commits it brings in,
+which are listed on their own. No author name is printed. Every cell escapes a
+`|` as `\\|` and shows a control character as `\\xNN`, so neither can break a
+row.
 
 With --other the rows are the commits that touch serve/ and no tracked path,
 counted only over the serve/ paths outside serve/tests/ and serve/web/: a
@@ -37,9 +40,10 @@ commit is named when FILE holds a token matching \\b[0-9a-f]{7,40}\\b, upper or
 lower case, that is a prefix of its full hash compared lowercased; a token of
 six hex characters or fewer never counts.
 
-FROM..TO holds nothing when FROM is not an ancestor of TO, and `check` would
-then pass without listing a commit, so such a range is refused (exit 2). Every
-run also prints `drift: N tracked commits in FROM..TO` to stderr.
+FROM..TO holds nothing when FROM is not an ancestor of TO, or when both ends
+name the same commit, and `check` would then pass without listing a commit, so
+such a range is refused (exit 2). Every run also prints
+`drift: N tracked commits in FROM..TO` to stderr.
 
 Any git failure (a bad DIR, an unknown REV), an unreadable log or a bad
 argument prints to stderr and exits 2. Nothing is ever written into DIR: a REV
@@ -88,48 +92,56 @@ def any_covers(path, prefixes):
     return any(covers(path, prefix) for prefix in prefixes)
 
 
-def path_names(names):
-    """The NUL-terminated paths of one record, without git's leading newline."""
-    paths = names.split("\0")
-    if paths and paths[0].startswith("\n"):
-        paths[0] = paths[0][1:]
-    return [path for path in paths if path]
+def commit_field(repo, rev, *args):
+    """One field of one commit (`--format=%ad --date=short`, `--format=%s`),
+    read as the whole stdout minus its single trailing newline: no separator can
+    hide inside a value."""
+    out = git(repo, "show", "-s", *args, "--end-of-options", rev)
+    return out[:-1] if out.endswith("\n") else out
+
+
+def commit_parents(repo, rev):
+    """The parents of one commit (`rev-list --parents` prints the commit first;
+    more than one parent makes it a merge)."""
+    line = git(repo, "rev-list", "--parents", "-n", "1", "--end-of-options", rev)
+    return line.split()[1:]
+
+
+def commit_paths(repo, rev, merge):
+    """The paths one commit changes, NUL-separated and unquoted. A merge is read
+    with its combined diff (`--cc`), so only the paths its own resolution
+    touches come back."""
+    if merge:
+        options = ("diff-tree", "-z", "-r", "--name-only", "--no-commit-id", "--cc")
+    else:
+        options = (
+            "diff-tree", "-z", "-r", "--name-only", "--no-commit-id",
+            "--root", "--no-renames",
+        )
+    out = git(repo, "-c", "core.quotePath=false", *options, "--end-of-options", rev)
+    return [path for path in out.split("\0") if path]
 
 
 def commits(repo, rev_from, rev_to):
     """One (full hash, author date, subject, changed paths) per commit of
     REV_FROM..REV_TO, in git log order.
 
-    A merge commit carries only the paths its own combined diff changes
-    (`--diff-merges=dense-combined`): a merge that just takes one side is not
-    listed, a merge whose conflict resolution edits a path is.
-
-    The paths are read NUL-terminated (`log -z`) and unquoted
-    (`-c core.quotePath=false`): git otherwise prints a path with a non-ASCII
-    character as "serve/api/\\303\\251.py", which no tracked path matches.
+    Nothing is packed into a single git record: `rev-list` gives the commits and
+    every field is read on its own, so a subject holding a 0x1e or a 0x1f
+    cannot desync the parse.
     """
-    out = git(
-        repo,
-        "-c",
-        "core.quotePath=false",
-        "log",
-        "-z",
-        "--diff-merges=dense-combined",
-        "--name-only",
-        "--no-renames",
-        "--no-color",
-        "--date=short",
-        "--format=%x1e%H%x1f%ad%x1f%s",
-        "--end-of-options",
-        f"{rev_from}..{rev_to}",
-    )
+    listed = git(repo, "rev-list", "--end-of-options", f"{rev_from}..{rev_to}")
     entries = []
-    for record in out.split("\x1e"):
-        if not record:
-            continue
-        head, _, names = record.partition("\0")
-        full, date, subject = head.split("\x1f")
-        entries.append((full, date, subject, path_names(names)))
+    for rev in listed.split():
+        merge = len(commit_parents(repo, rev)) > 1
+        entries.append(
+            (
+                rev,
+                commit_field(repo, rev, "--format=%ad", "--date=short"),
+                commit_field(repo, rev, "--format=%s"),
+                commit_paths(repo, rev, merge),
+            )
+        )
     return entries
 
 
@@ -161,17 +173,33 @@ def other_entries(entries):
 
 
 def escape_cell(text):
-    """A markdown table cell: a literal pipe would end the cell early."""
-    return text.replace("|", "\\|")
+    """A markdown table cell: a literal pipe would end the cell and a control
+    character would break the row, so both are shown as escapes."""
+    escaped = []
+    for char in text:
+        code = ord(char)
+        if code < 0x20 or code == 0x7F:
+            escaped.append(f"\\x{code:02x}")
+        elif char == "|":
+            escaped.append("\\|")
+        else:
+            escaped.append(char)
+    return "".join(escaped)
 
 
 def print_table(rows):
-    """The markdown table: the header, then one row per commit."""
+    """The markdown table: the header, then one row per commit. Every cell is
+    escaped, so neither a pipe nor a control character can break a row."""
     for line in TABLE_HEAD:
         print(line)
     for full, date, subject, files in rows:
-        subject = escape_cell(subject)
-        print(f"| {full[:SHORT_HASH]} | {date} | {subject} | {', '.join(files)} |")
+        cells = (
+            full[:SHORT_HASH],
+            date,
+            escape_cell(subject),
+            escape_cell(", ".join(files)),
+        )
+        print("| " + " | ".join(cells) + " |")
 
 
 def read_log(path):
@@ -201,11 +229,27 @@ def require_plain_rev(rev, what):
         raise DriftError(f"{what} must not start with '-': {rev}")
 
 
+def resolve_rev(repo, rev):
+    """The commit a REV names (`rev-parse --verify <rev>^{commit}`), so that two
+    spellings of one commit compare equal; an unknown REV fails here."""
+    return git(repo, "rev-parse", "--verify", "--end-of-options", f"{rev}^{{commit}}")
+
+
+def require_distinct_commit(repo, rev_from, rev_to):
+    """Refuse a range whose two ends name the same commit: FROM..TO is then
+    empty, and `check` would pass without listing a single commit."""
+    if resolve_rev(repo, rev_from) == resolve_rev(repo, rev_to):
+        raise DriftError(f"empty range: {rev_from} and {rev_to} are the same commit")
+
+
 def require_ancestor(repo, rev_from, rev_to):
     """Refuse a range whose FROM is not an ancestor of TO: FROM..TO would then
     hold nothing and `check` would pass without listing a single commit."""
     proc = subprocess.run(
-        ["git", "-C", str(repo), "merge-base", "--is-ancestor", rev_from, rev_to],
+        [
+            "git", "-C", str(repo), "merge-base", "--is-ancestor",
+            "--end-of-options", rev_from, rev_to,
+        ],
         capture_output=True,
         text=True,
     )
@@ -222,6 +266,7 @@ def rows_and_entries(args):
     checked; how many tracked commits the range holds goes to stderr."""
     require_plain_rev(args.rev_from, "--from")
     require_plain_rev(args.rev_to, "--to")
+    require_distinct_commit(args.ref_repo, args.rev_from, args.rev_to)
     require_ancestor(args.ref_repo, args.rev_from, args.rev_to)
     entries = commits(args.ref_repo, args.rev_from, args.rev_to)
     rows = tracked_entries(entries)
