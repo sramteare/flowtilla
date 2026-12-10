@@ -8,7 +8,7 @@
 //! path but `/v1/responses` answers with - the PLAIN two-key body),
 //! `_anthropic` 1591-1641 (no try of its own: its pre-stream errors reach
 //! those arms, its stream loop's own arms are 1633-1638), `_stream_error`
-//! 418-430, `_died` 449-451, `_starting` 431-432, `primed`
+//! 418-430, `_died` 449-451, `_starting` 431-433, `primed`
 //! `serve/prompt.py` 136-162, `request_err` `serve/engine/process.py`
 //! 200-209, and for the Responses route the arms of `_responses`
 //! (1131-1149, 1175-1190, 1226-1230) the two routes share the shape of.
@@ -132,7 +132,7 @@ pub(super) struct Cell {
     /// status on the wire; the figure is the one the answer would have carried
     /// had the headers not gone out (or the collect answered it).
     pub status: StatusCode,
-    /// `_starting`'s `Retry-After` ask (handler 431-432): the RAM refusal's
+    /// `_starting`'s `Retry-After` ask (handler 431-433): the RAM refusal's
     /// 503, and nothing else.
     pub retry_after: bool,
     pub shape: Shape,
@@ -444,7 +444,7 @@ fn messages_before(cause: &Cause) -> Cell {
             StatusCode::SERVICE_UNAVAILABLE,
             "server_error",
             Words::AsIs,
-            "handler.py 845-846 with 431-432 (_starting)",
+            "handler.py 872-873 with 431-433 (_starting)",
         ),
         Cause::Refused(RefusalCause::GpuBusy | RefusalCause::ModelUnavailable) => plain(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -503,7 +503,7 @@ fn messages_after_beat(cause: &Cause) -> Cell {
             StatusCode::SERVICE_UNAVAILABLE,
             "server_error",
             Words::AsIs,
-            "handler.py 418-430 over 845-846 (the Retry-After has no headers to ride)",
+            "handler.py 418-430 over 872-873 (the Retry-After has no headers to ride)",
         ),
         Cause::Refused(RefusalCause::GpuBusy | RefusalCause::ModelUnavailable) => bare(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -673,7 +673,7 @@ fn responses_before(cause: &Cause) -> Cell {
             StatusCode::SERVICE_UNAVAILABLE,
             "server_error",
             Words::AsIs,
-            "handler.py 845-846 with 431-432 (_starting)",
+            "handler.py 1146-1147 with 431-433 (_starting)",
         ),
         Cause::Refused(RefusalCause::GpuBusy) => resp(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -750,7 +750,7 @@ fn responses_after_beat(cause: &Cause) -> Cell {
             StatusCode::SERVICE_UNAVAILABLE,
             Code::None,
             Words::AsIs,
-            "handler.py 425-427 over 845-846 (the Retry-After has no headers to ride)",
+            "handler.py 425-427 over 1146-1147 (the Retry-After has no headers to ride)",
         ),
         Cause::Refused(RefusalCause::GpuBusy | RefusalCause::EngineStuck) => rbare(
             StatusCode::SERVICE_UNAVAILABLE,

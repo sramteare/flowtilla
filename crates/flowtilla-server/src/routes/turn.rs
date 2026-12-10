@@ -349,7 +349,7 @@ pub(super) enum RefusalCause {
     /// (`serve/handler.py` 1144-1146).
     ModelBusy,
     /// `RamShort(GpuBusy)` (78): `_starting` - 503, the two-key body, and
-    /// the `Retry-After` (432-433, caught at 845-846).
+    /// the `Retry-After` (432-433, caught at 872-873).
     RamShort,
     /// `GpuBusy` (74), including the `_nowhere` 503 and the wake-blocked:
     /// the Responses route's prepare arm answers it with the Responses body,
