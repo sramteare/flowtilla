@@ -72,6 +72,11 @@ lints = ["clippy::disallowed_types"]
 reason = "the fakes share state across tasks with a std Mutex; not router code"
 
 [[allow]]
+path = "crates/flowtilla-models/src/qwen_dialect.rs"
+lints = ["clippy::struct_excessive_bools"]
+reason = "Caps: the five bools are the Python's five separate capability questions (tools, parallel tools, reasoning effort, system role, preserve reasoning); they do not form states"
+
+[[allow]]
 path = "crates/flowtilla-router/src/actor/handles.rs"
 lints = ["dead_code"]
 reason = "the `alive` field is never read: its only job is its Drop, which stops the actor when the last live handle goes"
