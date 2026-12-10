@@ -136,6 +136,7 @@ def case(api: str, name: str, req: dict, declared_equivalence: str | None = None
 PNG = "AAECAw"                                        # b"\x00\x01\x02\x03"
 JPG = "/9j/4AAQ"                                      # b"\xff\xd8\xff\xe1"
 WEBP = "UklGRh4A"                                     # b"RIFF\x1e\x00\x00\x00"
+MP4 = "AAAAGGZ0eHQ"                                   # a few bytes; never decoded
 
 
 def data_url(media: str, blob: str) -> str:
@@ -644,6 +645,267 @@ def corpus() -> list[dict]:
         {"type": "function_call", "call_id": "c1", "name": "read", "arguments": "{}"},
         {"type": "function_call_output", "call_id": "c1", "output": [
             {"type": "input_image"}]}]}))
+
+    # ================================================================ video parts (MV1a step 4)
+    # A video part becomes a `_video_item` (basalt @ 0db0a4faa `serve/frontend.py`
+    # 216-241): its source (`_video_source`, 182-215) and the `fps`/`max_frames`
+    # the part asks for (`VIDEO_OPTIONS`, 107) - the first holder that carries the
+    # key with a NON-null value (`if h.get(key) is not None`, 239-241), copied raw,
+    # so a JSON null comes out absent. The item is recorded exactly as the
+    # translator returned it: `{"type": "video", "source": <str>, ...}`. Sources
+    # here are strings (the base64 f-string and the `url or path or ""` answer a
+    # string); the raw non-string source that the frozen url cannot carry is the
+    # image grid's `declared_equivalence` shape, and the same `as_str` answer
+    # stands for video, so no video case needs the mark.
+
+    def video_block(source: dict | str) -> dict:
+        return {"type": "video", "source": source}
+
+    # ---- OpenAI chat: the video_url, input_video and video spellings ----
+    # `openai_to_messages` -> `_parts_of` -> `_video_item` (basalt @ 0db0a4faa
+    # `serve/frontend.py` 678-744, 217-241, 182-215).
+    add("openai", "chat-video-url-string", chat({"messages": [
+        {"role": "user", "content": [{"type": "video_url", "video_url": "http://x/v.mp4"}]}]}))
+    add("openai", "chat-video-url-string-data", chat({"messages": [
+        {"role": "user", "content": [{"type": "video_url", "video_url": data_url("video/mp4", MP4)}]}]}))
+    add("openai", "chat-video-url-object", chat({"messages": [
+        {"role": "user", "content": [{"type": "video_url", "video_url": {"url": "http://x/v.mp4"}}]}]}))
+    add("openai", "chat-video-url-object-no-url-key", chat({"messages": [
+        {"role": "user", "content": [{"type": "video_url", "video_url": {"detail": "high"}}]}]}))
+    # fps / max_frames on the part, and inside video_url - the part wins (holders
+    # = [part, video_url], basalt @ 0db0a4faa `serve/frontend.py` 238).
+    add("openai", "chat-video-fps-max-on-part", chat({"messages": [
+        {"role": "user", "content": [
+            {"type": "video_url", "video_url": "http://x/v.mp4", "fps": 2, "max_frames": 8}]}]}))
+    add("openai", "chat-video-fps-inside-url", chat({"messages": [
+        {"role": "user", "content": [
+            {"type": "video_url", "video_url": {"url": "http://x/v.mp4", "fps": 10}}]}]}))
+    add("openai", "chat-video-fps-part-wins-over-url", chat({"messages": [
+        {"role": "user", "content": [
+            {"type": "video_url", "video_url": {"url": "http://x/v.mp4", "fps": 10}, "fps": 2}]}]}))
+    add("openai", "chat-video-fps-null-part-falls-to-url", chat({"messages": [
+        {"role": "user", "content": [
+            {"type": "video_url", "video_url": {"url": "http://x/v.mp4", "fps": 10}, "fps": None}]}]}))
+    # fps / max_frames value kinds, copied raw.
+    add("openai", "chat-video-fps-string", chat({"messages": [
+        {"role": "user", "content": [
+            {"type": "video_url", "video_url": "http://x/v.mp4", "fps": "2"}]}]}))
+    add("openai", "chat-video-fps-float", chat({"messages": [
+        {"role": "user", "content": [
+            {"type": "video_url", "video_url": "http://x/v.mp4", "fps": 2.0}]}]}))
+    add("openai", "chat-video-fps-true", chat({"messages": [
+        {"role": "user", "content": [
+            {"type": "video_url", "video_url": "http://x/v.mp4", "fps": True}]}]}))
+    add("openai", "chat-video-fps-null-absent", chat({"messages": [
+        {"role": "user", "content": [
+            {"type": "video_url", "video_url": "http://x/v.mp4", "fps": None, "max_frames": 4}]}]}))
+    add("openai", "chat-video-max-frames-string", chat({"messages": [
+        {"role": "user", "content": [
+            {"type": "video_url", "video_url": "http://x/v.mp4", "max_frames": "2"}]}]}))
+    add("openai", "chat-video-max-frames-float", chat({"messages": [
+        {"role": "user", "content": [
+            {"type": "video_url", "video_url": "http://x/v.mp4", "max_frames": 2.0}]}]}))
+    add("openai", "chat-video-max-frames-true", chat({"messages": [
+        {"role": "user", "content": [
+            {"type": "video_url", "video_url": "http://x/v.mp4", "max_frames": True}]}]}))
+    add("openai", "chat-video-max-frames-null-absent", chat({"messages": [
+        {"role": "user", "content": [
+            {"type": "video_url", "video_url": "http://x/v.mp4", "fps": 2, "max_frames": None}]}]}))
+    add("openai", "chat-video-fps-object-raw", chat({"messages": [
+        {"role": "user", "content": [
+            {"type": "video_url", "video_url": "http://x/v.mp4", "fps": {"a": 1}}]}]}))
+    # llama.cpp's input_video ({"url"}, or {"data", "format"}).
+    add("openai", "chat-input-video-url", chat({"messages": [
+        {"role": "user", "content": [{"type": "input_video", "input_video": {"url": "http://x/v.mp4"}}]}]}))
+    add("openai", "chat-input-video-data-format", chat({"messages": [
+        {"role": "user", "content": [{"type": "input_video", "input_video": {"data": MP4, "format": "mov"}}]}]}))
+    add("openai", "chat-input-video-data-no-format", chat({"messages": [
+        {"role": "user", "content": [{"type": "input_video", "input_video": {"data": MP4}}]}]}))
+    add("openai", "chat-input-video-data-fps-inside", chat({"messages": [
+        {"role": "user", "content": [{"type": "input_video", "input_video": {
+            "data": MP4, "format": "mp4", "fps": 5, "max_frames": 12}}]}]}))
+    add("openai", "chat-input-video-empty-data-falls-to-url", chat({"messages": [
+        {"role": "user", "content": [{"type": "input_video",
+                                      "input_video": {"data": "", "url": "http://x/v.mp4"}}]}]}))
+    # The Anthropic-shaped video block inside a chat part.
+    add("openai", "chat-video-block-base64", chat({"messages": [
+        {"role": "user", "content": [video_block({"type": "base64", "media_type": "video/mp4", "data": MP4})]}]}))
+    add("openai", "chat-video-block-base64-no-media-type", chat({"messages": [
+        {"role": "user", "content": [video_block({"type": "base64", "data": MP4})]}]}))
+    add("openai", "chat-video-block-base64-number-media-type", chat({"messages": [
+        {"role": "user", "content": [video_block({"type": "base64", "media_type": 5, "data": MP4})]}]}))
+    add("openai", "chat-video-block-base64-bool-data", chat({"messages": [
+        {"role": "user", "content": [
+            video_block({"type": "base64", "media_type": "video/mp4", "data": True})]}]}))
+    add("openai", "chat-video-block-url", chat({"messages": [
+        {"role": "user", "content": [video_block({"type": "url", "url": "http://x/v.mp4"})]}]}))
+    add("openai", "chat-video-block-source-string", chat({"messages": [
+        {"role": "user", "content": [video_block("http://x/v.mp4")]}]}))
+    add("openai", "chat-video-block-fps-on-part", chat({"messages": [
+        {"role": "user", "content": [
+            {**video_block({"type": "url", "url": "http://x/v.mp4"}), "fps": 2, "max_frames": 4}]}]}))
+    add("openai", "chat-video-no-source", chat({"messages": [
+        {"role": "user", "content": [{"type": "video"}]}]}))
+    # A video beside images and text, in prompt order.
+    add("openai", "chat-video-and-images-and-text", chat({"messages": [
+        {"role": "user", "content": [
+            {"type": "text", "text": "one"},
+            {"type": "video_url", "video_url": "http://x/v.mp4", "fps": 2},
+            {"type": "text", "text": "two"},
+            image_part("image/png", PNG),
+            {"type": "text", "text": "three"}]}]}))
+    # A video in another role: the role refusals are the service's, not the
+    # translator's, so the grid records what the translator does with it.
+    add("openai", "chat-video-in-leading-system", chat({"messages": [
+        {"role": "system", "content": [{"type": "text", "text": "look"},
+                                       {"type": "video_url", "video_url": "http://x/s.mp4"}]},
+        {"role": "user", "content": "u"}]}))
+    add("openai", "chat-video-in-assistant", chat({"messages": [
+        {"role": "assistant", "content": [{"type": "video_url", "video_url": "http://x/a.mp4"},
+                                          {"type": "text", "text": "seen"}]}]}))
+    add("openai", "chat-video-in-tool-result", chat({"messages": [
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "read", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": [
+            {"type": "text", "text": "t"},
+            {"type": "video_url", "video_url": "http://x/t.mp4"}]}]}))
+
+    # ---- Anthropic: the video block and the OpenAI/Responses spellings ----
+    # `anthropic_to_messages` -> `_parts_of` -> `_video_item` (basalt @ 0db0a4faa
+    # `serve/frontend.py` 774-837, 217-241, 182-215).
+    add("anthropic", "anth-video-block-base64", anth({"messages": [
+        {"role": "user", "content": [video_block({"type": "base64", "media_type": "video/mp4", "data": MP4})]}]}))
+    add("anthropic", "anth-video-block-base64-no-media-type", anth({"messages": [
+        {"role": "user", "content": [video_block({"type": "base64", "data": MP4})]}]}))
+    add("anthropic", "anth-video-block-base64-null-media-type", anth({"messages": [
+        {"role": "user", "content": [
+            video_block({"type": "base64", "media_type": None, "data": MP4})]}]}))
+    add("anthropic", "anth-video-block-base64-number-data", anth({"messages": [
+        {"role": "user", "content": [
+            video_block({"type": "base64", "media_type": "video/mp4", "data": 5})]}]}))
+    add("anthropic", "anth-video-block-base64-empty-data", anth({"messages": [
+        {"role": "user", "content": [
+            video_block({"type": "base64", "media_type": "video/mp4", "data": ""})]}]}))
+    add("anthropic", "anth-video-block-url", anth({"messages": [
+        {"role": "user", "content": [video_block({"type": "url", "url": "http://x/v.mp4"})]}]}))
+    add("anthropic", "anth-video-block-fps-max-on-block", anth({"messages": [
+        {"role": "user", "content": [
+            {**video_block({"type": "url", "url": "http://x/v.mp4"}), "fps": 2, "max_frames": 4}]}]}))
+    add("anthropic", "anth-video-block-fps-null-absent", anth({"messages": [
+        {"role": "user", "content": [
+            {**video_block({"type": "url", "url": "http://x/v.mp4"}), "fps": None, "max_frames": 4}]}]}))
+    add("anthropic", "anth-video-block-cache-control", anth({"messages": [
+        {"role": "user", "content": [
+            {**video_block({"type": "base64", "media_type": "video/mp4", "data": MP4}),
+             "cache_control": {"type": "ephemeral"}}]}]}))
+    add("anthropic", "anth-video-url-kind", anth({"messages": [
+        {"role": "user", "content": [{"type": "video_url", "video_url": "http://x/v.mp4"}]}]}))
+    add("anthropic", "anth-input-video-kind-data", anth({"messages": [
+        {"role": "user", "content": [{"type": "input_video",
+                                      "input_video": {"data": MP4, "format": "mp4"}}]}]}))
+    add("anthropic", "anth-video-as-whole-content", anth({"messages": [
+        {"role": "user", "content": video_block({"type": "base64", "media_type": "video/mp4", "data": MP4})}]}))
+    add("anthropic", "anth-videos-and-text-interleaved", anth({"messages": [
+        {"role": "user", "content": [
+            {"type": "text", "text": "one"},
+            video_block({"type": "base64", "media_type": "video/mp4", "data": MP4}),
+            {"type": "text", "text": "two"},
+            {"type": "video_url", "video_url": "https://x/b.mp4"},
+            {"type": "text", "text": "three"}]}]}))
+    add("anthropic", "anth-video-in-assistant", anth({"messages": [
+        {"role": "assistant", "content": [video_block({"type": "base64", "media_type": "video/mp4", "data": MP4}),
+                                          {"type": "text", "text": "seen"}]}]}))
+    add("anthropic", "anth-video-in-system", anth({
+        "system": [{"type": "text", "text": "look"},
+                   {"type": "video_url", "video_url": "http://x/s.mp4"}],
+        "messages": [{"role": "user", "content": "u"}]}))
+    add("anthropic", "anth-tool-result-video", anth({
+        "tools": [{"name": "read", "input_schema": {}}],
+        "messages": [
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "read", "input": {}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": [
+                {"type": "text", "text": "t"},
+                {"type": "video_url", "video_url": "http://x/t.mp4"}]}]}]}))
+
+    # ---- Responses: the input_video spellings `serve/api/responses.py` 98-103 ----
+    # `input_messages` -> `_content` -> `_parts_of` -> `_video_item`.
+    add("responses", "resp-input-video-string", resp({"input": [
+        {"type": "message", "role": "user", "content": [
+            {"type": "input_video", "video_url": "http://x/v.mp4"}]}]}))
+    add("responses", "resp-video-url-kind", resp({"input": [
+        {"type": "message", "role": "user", "content": [
+            {"type": "video_url", "video_url": "http://x/v.mp4"}]}]}))
+    add("responses", "resp-video-kind", resp({"input": [
+        {"type": "message", "role": "user", "content": [
+            {"type": "video", "video_url": "http://x/v.mp4"}]}]}))
+    add("responses", "resp-input-video-with-fps", resp({"input": [
+        {"type": "message", "role": "user", "content": [
+            {"type": "input_video", "video_url": "http://x/v.mp4", "fps": 2}]}]}))
+    add("responses", "resp-input-video-with-max-frames", resp({"input": [
+        {"type": "message", "role": "user", "content": [
+            {"type": "input_video", "video_url": "http://x/v.mp4", "max_frames": 4}]}]}))
+    add("responses", "resp-input-video-fps-string", resp({"input": [
+        {"type": "message", "role": "user", "content": [
+            {"type": "input_video", "video_url": "http://x/v.mp4", "fps": "2"}]}]}))
+    add("responses", "resp-input-video-fps-float", resp({"input": [
+        {"type": "message", "role": "user", "content": [
+            {"type": "input_video", "video_url": "http://x/v.mp4", "fps": 2.0}]}]}))
+    add("responses", "resp-input-video-fps-true", resp({"input": [
+        {"type": "message", "role": "user", "content": [
+            {"type": "input_video", "video_url": "http://x/v.mp4", "fps": True}]}]}))
+    add("responses", "resp-input-video-fps-null-absent", resp({"input": [
+        {"type": "message", "role": "user", "content": [
+            {"type": "input_video", "video_url": "http://x/v.mp4", "fps": None, "max_frames": 4}]}]}))
+    add("responses", "resp-input-video-max-frames-null-absent", resp({"input": [
+        {"type": "message", "role": "user", "content": [
+            {"type": "input_video", "video_url": "http://x/v.mp4", "fps": 2, "max_frames": None}]}]}))
+    # A video beside an image and text.
+    add("responses", "resp-video-and-image-and-text", resp({"input": [
+        {"type": "message", "role": "user", "content": [
+            {"type": "input_text", "text": "one"},
+            {"type": "input_video", "video_url": "http://x/v.mp4", "fps": 2},
+            {"type": "input_image", "image_url": "http://x/i.png"},
+            "raw string part"]}]}))
+    add("responses", "resp-video-in-instructions", resp({
+        "instructions": [{"type": "input_video", "video_url": "http://x/s.mp4", "max_frames": 8}],
+        "input": "q"}))
+    add("responses", "resp-video-in-developer-message", resp({"input": [
+        {"type": "message", "role": "developer", "content": [
+            {"type": "input_video", "video_url": "http://x/d.mp4"}]},
+        {"type": "message", "role": "user", "content": "q"}]}))
+    add("responses", "resp-video-in-function-call-output", resp({"input": [
+        {"type": "function_call", "call_id": "c1", "name": "read", "arguments": "{}"},
+        {"type": "function_call_output", "call_id": "c1", "output": [
+            {"type": "input_text", "text": "t"},
+            {"type": "input_video", "video_url": "http://x/o.mp4", "fps": 3}]}]}))
+    # The `_content` refusals of a video part (`serve/api/responses.py` 98-103): a
+    # video_url that is not a non-empty string.
+    add("responses", "resp-input-video-empty-url", resp({"input": [
+        {"type": "message", "role": "user", "content": [
+            {"type": "input_video", "video_url": ""}]}]}))
+    add("responses", "resp-input-video-null-url", resp({"input": [
+        {"type": "message", "role": "user", "content": [
+            {"type": "input_video", "video_url": None}]}]}))
+    add("responses", "resp-input-video-number-url", resp({"input": [
+        {"type": "message", "role": "user", "content": [
+            {"type": "input_video", "video_url": 5}]}]}))
+    add("responses", "resp-input-video-object-url", resp({"input": [
+        {"type": "message", "role": "user", "content": [
+            {"type": "input_video", "video_url": {"url": "http://x/v.mp4"}}]}]}))
+    add("responses", "resp-input-video-no-url-key", resp({"input": [
+        {"type": "message", "role": "user", "content": [
+            {"type": "input_video", "fps": 2}]}]}))
+    add("responses", "resp-video-second-part-bad-names-its-index", resp({"input": [
+        {"type": "message", "role": "user", "content": [
+            {"type": "input_text", "text": "a"},
+            {"type": "input_video"}]}]}))
+    add("responses", "resp-instructions-video-no-url", resp({
+        "instructions": [{"type": "input_video", "video_url": ""}],
+        "input": "q"}))
+    add("responses", "resp-call-output-video-empty-url", resp({"input": [
+        {"type": "function_call", "call_id": "c1", "name": "read", "arguments": "{}"},
+        {"type": "function_call_output", "call_id": "c1", "output": [
+            {"type": "input_video", "video_url": ""}]}]}))
 
     return cases
 

@@ -787,13 +787,14 @@ fn role_of(message: &Value) -> Result<Role, String> {
     }
 }
 
-/// One message's content as its parts (`serve/frontend.py` 206-230
-/// `_parts_of` with 75-92 `_text_of`): a string is one text part; a list (or a
-/// single object) is its parts, a text part a [`ContentPart::Text`] and an
-/// image part a [`ContentPart::Image`] by its source; a missing or `null`
-/// content is no parts. Video and document parts are phase 3 (P0a's
-/// [`ContentPart`] is text and image only) and are skipped here, as
-/// `_parts_of` skips what the frozen part cannot carry.
+/// One message's content as its parts (`serve/frontend.py` 217-241
+/// `_parts_of` with 86-102 `_text_of`): a string is one text part; a list (or a
+/// single object) is its parts, a text part a [`ContentPart::Text`], an image
+/// part a [`ContentPart::Image`] by its source and a video part a
+/// [`ContentPart::Video`] by its source and sampling; a missing or `null`
+/// content is no parts. A document part is phase 3 (the frozen [`ContentPart`]
+/// carries no document) and is skipped here, as `_parts_of` expands it into text
+/// and page images the frozen part cannot stand in for.
 ///
 /// # Errors
 ///
@@ -822,6 +823,16 @@ pub(crate) fn parts_of(content: Option<&Value>) -> Result<Vec<ContentPart>, Stri
             parts.push(ContentPart::Image {
                 url: image_source(part),
             });
+        } else if is_video_part(part) {
+            // `_video_item` (`serve/frontend.py` 216-241): the source plus the sampling
+            // the part asks for, `fps` then `max_frames`, each the first holder that
+            // carries the key with a non-null value (236-241).
+            let holders = video_holders(part);
+            parts.push(ContentPart::Video {
+                url: video_source(part),
+                fps: video_option(&holders, "fps"),
+                max_frames: video_option(&holders, "max_frames"),
+            });
         } else if is_text_part(part) {
             // `_text_of`'s per-part text: a missing or null text is empty, a
             // non-string text is the raise (`messages_of` already checked the
@@ -833,8 +844,9 @@ pub(crate) fn parts_of(content: Option<&Value>) -> Result<Vec<ContentPart>, Stri
                 Some(_) => return Err("content text must be a string".to_string()),
             }
         }
-        // A video or document part, or a part with no known type, carries no
-        // frozen part here (phase 3).
+        // A document part, or a part with no known type, carries no frozen
+        // part here (phase 3): `_parts_of` expands a document to its text and
+        // page images, which the frozen part cannot stand in for.
     }
     Ok(parts)
 }
@@ -893,6 +905,89 @@ fn image_source(part: &Map<String, Value>) -> String {
         Some(Value::Object(url)) => url.get("url").and_then(Value::as_str).unwrap_or("").to_string(),
         _ => String::new(),
     }
+}
+
+/// `VIDEO_PARTS` (`serve/frontend.py` 106): `video_url`, `input_video`, `video`.
+fn is_video_part(part: &Map<String, Value>) -> bool {
+    matches!(
+        part.get("type").and_then(Value::as_str),
+        Some("video_url" | "input_video" | "video")
+    )
+}
+
+/// A video part's source as a URL (`serve/frontend.py` 182-215
+/// `_video_source`): the Anthropic `video` block's `source` (a `str` source is
+/// the source; a base64 source is a `data:` URL, else the first truthy `url` or
+/// `path`), else `video_url` (a string, or an object with a `url`), else a
+/// `input_video` object (`{"data", "format"}` as a `data:` URL, else its `url`).
+/// A non-string source answers the empty string, as [`image_source`] does: the
+/// frozen [`ContentPart::Video`] url is a `String`, and a truthy non-string
+/// answer is the empty string the pre-dispatch check refuses.
+fn video_source(part: &Map<String, Value>) -> String {
+    if part.get("type").and_then(Value::as_str) == Some("video") {
+        if let Some(src) = part.get("source").filter(|source| !source.is_null()) {
+            if let Value::String(text) = src {
+                return text.clone();
+            }
+            if let Some(src) = src.as_object() {
+                if src.get("type").and_then(Value::as_str) == Some("base64") {
+                    // `f"data:{src.get('media_type', 'video/mp4')};base64,{src.get('data', '')}"`:
+                    // only the missing key takes the default, a present one is
+                    // formatted with Python's `str()`.
+                    let media = src.get("media_type").map_or_else(|| "video/mp4".to_string(), py_str);
+                    let data = src.get("data").map_or_else(String::new, py_str);
+                    return format!("data:{media};base64,{data}");
+                }
+                // `src.get("url") or src.get("path") or ""` takes the first truthy
+                // value; a truthy non-string answer is the empty string above.
+                for key in ["url", "path"] {
+                    if let Some(value) = src.get(key).filter(|value| truthy(value)) {
+                        return value.as_str().map_or_else(String::new, String::from);
+                    }
+                }
+                return String::new();
+            }
+            // A `source` that is neither a `str` nor an object is `{}` to the Python.
+            return String::new();
+        }
+    }
+    let mut url = part.get("video_url").filter(|value| !value.is_null());
+    if url.is_none() {
+        if let Some(iv) = part.get("input_video").and_then(Value::as_object) {
+            if let Some(data) = iv.get("data").filter(|data| truthy(data)) {
+                // `f"data:video/{iv.get('format') or 'mp4'};base64,{iv['data']}"`: `or`
+                // takes `'mp4'` for a falsy `format` (a missing key included) and
+                // `str()` of a truthy one.
+                let format = iv.get("format").filter(|format| truthy(format));
+                let format = format.map_or_else(|| "mp4".to_string(), py_str);
+                return format!("data:video/{format};base64,{}", py_str(data));
+            }
+            url = iv.get("url").filter(|value| !value.is_null());
+        }
+    }
+    if let Some(Value::Object(url_obj)) = url {
+        url = url_obj.get("url").filter(|value| !value.is_null());
+    }
+    url.and_then(Value::as_str).map_or_else(String::new, String::from)
+}
+
+/// The `holders` of `_video_item` (basalt @ 0db0a4faa `serve/frontend.py` 238):
+/// the part itself, then its `video_url` and `input_video` when each is an
+/// object - the order the sampling keys are looked up in.
+fn video_holders(part: &Map<String, Value>) -> Vec<&Map<String, Value>> {
+    std::iter::once(part)
+        .chain(part.get("video_url").and_then(Value::as_object))
+        .chain(part.get("input_video").and_then(Value::as_object))
+        .collect()
+}
+
+/// One `VIDEO_OPTIONS` key (`serve/frontend.py` 239-241): the first holder that
+/// carries the key with a non-null value, copied raw; a JSON `null` is absent, as
+/// Python's `if h.get(key) is not None` reads it.
+pub(crate) fn video_option(holders: &[&Map<String, Value>], key: &str) -> Option<Value> {
+    holders
+        .iter()
+        .find_map(|holder| holder.get(key).filter(|value| !value.is_null()).cloned())
 }
 
 /// Python's `str()` of a JSON value, what the `_image_source` f-string formats a

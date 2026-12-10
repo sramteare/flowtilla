@@ -43,12 +43,12 @@ calls (name, arguments as a mapping, id) and the tool turn's `tool_call_id`. `gr
 
 A case may carry `"rust_differs": "<the followup that names it>"`: the Python answers something
 Flowtilla answers differently on purpose, the corpus test skips that case and prints its name, and
-`the_corpus_marks_the_divergences_it_keeps` pins the marked list. Today that is video only: Python
-keeps a video item (basalt @ 0db0a4faa `serve/frontend.py` 164-166 `_has_image` counts `VIDEO_PARTS`,
-228-241 `_parts_of` appends `_video_item`), P0a's `ContentPart` is text and image, and Flowtilla
-refuses a video part with `video content parts are not supported yet` rather than dropping it in
-silence. The tool result order is NOT marked: `_order_chat_tool_results` (640-661, called at 836)
-is ported, so the corpus compares it.
+`the_corpus_marks_the_divergences_it_keeps` pins the marked list. Today that is the `file`/
+`input_file` block and a late `developer` role only. A video part is NOT marked: the engine carries
+it as a `ContentPart::Video` (basalt @ 0db0a4faa `serve/frontend.py` 216-241 `_video_item`; IR-13),
+so the video cases are compared like any other - their source and the `fps`/`max_frames` the part
+asks for, exactly as `_video_item` built them. The tool result order is NOT marked:
+`_order_chat_tool_results` (640-661, called at 836) is ported, so the corpus compares it.
 
 The request's own `grammar`/`grammar_schema` fields are not in the corpus: `_explicit_grammar`
 (basalt @ 0db0a4faa `serve/handler.py` 1331-1339) is `openai/request.rs`'s `grammar_of`, already
@@ -123,9 +123,9 @@ def norm_content(content):
 
     `_parts_of` (basalt @ 0db0a4faa `serve/frontend.py` 217-241) answers a string with the string
     and a list with its items. A text item becomes the frozen text part and an image item the
-    frozen image part; a video item is recorded exactly as `_video_item` (205-215) builds it - its
-    source and the `fps`/`max_frames` the part asks for - because P0a's `ContentPart` has no video
-    and Flowtilla refuses one instead (`rust_differs`)."""
+    frozen image part; a video item is recorded exactly as `_video_item` (216-241) builds it - its
+    source and the `fps`/`max_frames` the part asks for - because that is what the engine's
+    `ContentPart::Video` carries (IR-13), so the case compares rather than being marked."""
     if content is None:
         return []
     if isinstance(content, str):
@@ -308,14 +308,11 @@ def blocks(v="bf4", c="b145e"):
 TOOL = {"name": "get_weather", "description": "the weather", "input_schema": {"type": "object", "properties": {}}}
 ONE_MESSAGE = [{"role": "user", "content": "u"}]
 
-# The `rust_differs` mark of a case whose content holds a video part: Python keeps the item, the
-# engine's `ContentPart` has no video and Flowtilla refuses one. Pinned by
-# `the_corpus_marks_the_divergences_it_keeps` in the Rust test.
-VIDEO_DIFFERS = "video refused (the engine has no video part; Python keeps it)"
-
 # The `rust_differs` mark of a `file`/`input_file` block in a message: Python's
 # `serve/frontend.py` 801 collects only `document`, so those two spellings are dropped in
 # silence, and Flowtilla refuses them instead (`DOCUMENT_PARTS`, serve/api/documents.py 25).
+# A video part is no longer marked: the engine carries it as a `ContentPart::Video` (IR-13),
+# so the video cases are compared rather than a deliberate divergence.
 DOCUMENT_DIFFERS = "file/input_file refused (deliberate; Python drops the block in a message)"
 
 
@@ -403,24 +400,21 @@ def corpus():
         {"messages": [{"role": "user", "content": [{"type": "image", "source": {"type": "url", "url": "http://x/a.png"}}]}]})
     add("content_image_path_source",
         {"messages": [{"role": "user", "content": [{"type": "image", "source": {"type": "url", "path": "/tmp/a.png"}}]}]})
-    # A video part: Python keeps the item (serve/frontend.py 236-237), P0a's `ContentPart` has no
-    # video, and Flowtilla refuses one - so these two are marked and skipped by the corpus test.
+    # A video part: Python keeps the item (serve/frontend.py 236-237) and Flowtilla carries it as a
+    # `ContentPart::Video` (IR-13), so these are compared, not marked. The source and the
+    # `fps`/`max_frames` the part asks for are recorded exactly as `_video_item` built them.
     add("content_video_part_python_keeps",
         {"messages": [{"role": "user", "content": [{"type": "text", "text": "a"},
-                                                   {"type": "video", "source": "http://x/a.mp4"}]}]},
-        rust_differs=VIDEO_DIFFERS)
+                                                   {"type": "video", "source": "http://x/a.mp4"}]}]})
     add("content_video_only_python_keeps",
-        {"messages": [{"role": "user", "content": [{"type": "video", "source": "http://x/a.mp4"}]}]},
-        rust_differs=VIDEO_DIFFERS)
-    # A video part in a tool result's content and in a list `system`: the same refusal, at the
-    # same two check positions (serve/frontend.py 812 and 776).
+        {"messages": [{"role": "user", "content": [{"type": "video", "source": "http://x/a.mp4"}]}]})
+    # A video part in a tool result's content and in a list `system`: carried at the same two check
+    # positions (serve/frontend.py 812 and 776).
     add("tool_result_video_python_keeps",
         {"messages": [{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
-                                                    "content": [{"type": "video", "source": "v"}]}]}]},
-        rust_differs=VIDEO_DIFFERS)
+                                                    "content": [{"type": "video", "source": "v"}]}]}]})
     add("system_video_python_keeps",
-        {"system": [{"type": "text", "text": "s"}, {"type": "video", "source": "v"}], "messages": ONE_MESSAGE},
-        rust_differs=VIDEO_DIFFERS)
+        {"system": [{"type": "text", "text": "s"}, {"type": "video", "source": "v"}], "messages": ONE_MESSAGE})
 
     # ---- roles and the messages list ----------------------------------------------------------------------------
     add("role_missing", {"messages": [{"content": "hi"}]})
