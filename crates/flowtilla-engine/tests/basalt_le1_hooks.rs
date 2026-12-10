@@ -320,6 +320,101 @@ async fn the_sinks_end_reaches_the_done_event() {
     engine.unload().await;
 }
 
+/// The sink of r5 test 1: `wants_stop` from its 2nd push on, and `finish` releases a tail with
+/// the content "TAIL".
+struct StopAfter2Tail {
+    pushed: u32,
+}
+
+impl TokenSink for StopAfter2Tail {
+    fn push(&mut self, _id: u32, _logprobs: Option<flowtilla_engine::basalt::wire::Logprobs>) -> Delta {
+        self.pushed += 1;
+        Delta::default()
+    }
+
+    fn wants_stop(&self) -> bool {
+        self.pushed >= 2
+    }
+
+    fn finish(&mut self, _engine: FinishReason) -> SinkEnd {
+        SinkEnd {
+            delta: Delta {
+                content: "TAIL".to_string(),
+                ..Delta::default()
+            },
+            finish: FinishReason::Stop,
+            reasoning_tokens: 0,
+            stop_sequence: None,
+        }
+    }
+}
+
+/// r5 brief test 1: a sink stop keeps the sink's final text - the consumer's stream receives a
+/// Delta containing "TAIL" before `Done`, and the engine was stopped early (fewer deltas than the
+/// fake's full 10-token reply).
+#[tokio::test]
+async fn a_sink_stop_keeps_the_sinks_final_text() {
+    let maker: SinkMaker = Arc::new(|_request: &GenRequest, _facts: &SinkFacts| Box::new(StopAfter2Tail { pushed: 0 }));
+    let engine = Served::fake("sink-stop-final-text", maker);
+    let _guard = engine.start(1).await;
+    let mut stream = engine.generate(vec![b'a'.into(), b'b'.into()], 32, 1).await;
+    let mut got_tail = false;
+    let mut deltas = 0;
+    loop {
+        match bounded!(stream.next()) {
+            Some(GenEvent::Delta(delta)) => {
+                deltas += 1;
+                if delta.content.contains("TAIL") {
+                    got_tail = true;
+                }
+            }
+            Some(GenEvent::Done { .. }) => break,
+            Some(GenEvent::Error(error)) => panic!("the request failed: {error:?}"),
+            None => panic!("the stream ended without the engine's end"),
+        }
+    }
+    assert!(
+        got_tail,
+        "a sink stop is not a client cancel: the sink's `finish` text reaches the consumer"
+    );
+    assert!(
+        deltas < 10,
+        "the stop ended the run before the fake's full 10-token reply, got {deltas} deltas"
+    );
+    engine.unload().await;
+}
+
+/// r5 brief test 2: a client cancel is unaffected - no `Delta` after the cancel is observed and
+/// `Done` arrives.
+#[tokio::test]
+async fn a_client_cancel_still_drops_later_deltas() {
+    let maker: SinkMaker = Arc::new(|_request: &GenRequest, _facts: &SinkFacts| Box::new(ByteSink::new()));
+    let engine = Served::fake("client-cancel-drops", maker);
+    let _guard = engine.start(1).await;
+    let mut stream = engine.generate(vec![b'a'.into(), b'b'.into()], 32, 1).await;
+    for _ in 0..3 {
+        match bounded!(stream.next()) {
+            Some(GenEvent::Delta(_)) => {}
+            other => panic!("expected one of the first three deltas, got {other:?}"),
+        }
+    }
+    stream.cancel();
+    let mut deltas_after = 0;
+    loop {
+        match bounded!(stream.next()) {
+            Some(GenEvent::Delta(_)) => deltas_after += 1,
+            Some(GenEvent::Done { .. }) => break,
+            Some(GenEvent::Error(error)) => panic!("the request failed: {error:?}"),
+            None => panic!("the stream ended without the engine's end"),
+        }
+    }
+    assert_eq!(
+        deltas_after, 0,
+        "a client cancel still drops every later Delta (P2081-2082)"
+    );
+    engine.unload().await;
+}
+
 /// Brief test 3: the sink's `finish` decides the finish the request reports - `ToolCalls` even
 /// though the engine's DONE said stop.
 #[tokio::test]

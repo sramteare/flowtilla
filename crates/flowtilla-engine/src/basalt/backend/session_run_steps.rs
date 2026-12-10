@@ -126,6 +126,7 @@ impl Task {
                 stop_delivered: 0,
                 bound: Bound::First { at: first },
                 stalled: false,
+                sink_stop: false,
             });
         }
         self.act(id, start).await;
@@ -199,12 +200,13 @@ impl Task {
                         // cancel itself, the stop watch hands it to the core as `Input::Cancel`,
                         // and the request ends on the engine's own `DONE` behind the STOP.
                         live.producer.delta(&delta).ok();
-                        // The sink's own stop request raises the same cancel bit a client cancel
-                        // raises (`GenState::cancel`, generate.rs 547): raising it twice is
-                        // harmless, it is a bit, and `deliver_stops` hands the core the one
-                        // `Input::Cancel`.
+                        // A sink stop is NOT a client cancel: raising the producer's cancel bit
+                        // here would make `Producer::delta` (generate.rs 820) refuse the tail the
+                        // `finish` releases at the end. The task remembers the stop and
+                        // `deliver_stops` hands the core the one `Input::Cancel` - the same input
+                        // a client cancel reaches it as.
                         if live.sink.wants_stop() {
-                            live.producer.state().cancel();
+                            live.sink_stop = true;
                         }
                     }
                 }
