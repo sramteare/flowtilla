@@ -47,7 +47,7 @@ pub fn on_views(core: &mut Core, views: Views, _now: Instant) -> Vec<Effect> {
 fn history_of(core: &Core, model: ModelId) -> Vec<RequestRecord> {
     core.history
         .get(&model)
-        .map_or_else(Vec::new, |records| records.iter().copied().collect())
+        .map_or_else(Vec::new, |records| records.iter().cloned().collect())
 }
 
 /// The `/metrics` statuses the page reads (rule F3, the `Page` tests): one

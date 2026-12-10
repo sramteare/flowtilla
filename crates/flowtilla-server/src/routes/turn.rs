@@ -1180,7 +1180,7 @@ impl TurnGuard {
                 sub.stream.cancel();
             }
             sub.stream.wait_ended(RELEASE_WAIT).await;
-            let _ = self.handle.request_ended(self.turn, self.replica, sub.generation);
+            let _ = self.handle.request_ended(self.turn, self.replica, sub.generation, None);
             self.ended = true;
             self.armed = false;
         }
@@ -1217,7 +1217,7 @@ impl Drop for TurnGuard {
                     let (turn, replica) = (self.turn, self.replica);
                     runtime.spawn(async move {
                         sub.stream.wait_ended(RELEASE_WAIT).await;
-                        let _ = handle.request_ended(turn, replica, sub.generation);
+                        let _ = handle.request_ended(turn, replica, sub.generation, None);
                     });
                 }
             }

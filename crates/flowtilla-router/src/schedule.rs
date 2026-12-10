@@ -58,6 +58,7 @@ use crate::core::types::{
     Effect, Generation, HoldId, HoldState, Join, ModelId, OpId, OpKind, OpResult, Outcome, Preload, ReplicaId,
     ReplicaState, Reply, RequestRecord, SwapPhase, Turn, TurnId, TurnKind, TurnState, Unload,
 };
+use crate::records::RequestSummary;
 
 use coresident::{load_beside, olds, waiting_before};
 use fail::{
@@ -175,7 +176,7 @@ pub fn on_join(core: &mut Core, join: &Join, now: Instant) -> Vec<Effect> {
 /// that gives up before its grant sends `Event::Unsubmitted`. A turn the core
 /// has never seen, or one that already left, is spent: it is logged and
 /// ignored, never a panic (design.md §3.2, §4.1).
-pub fn on_leave(core: &mut Core, turn: TurnId, now: Instant) -> Vec<Effect> {
+pub fn on_leave(core: &mut Core, turn: TurnId, summary: Option<Box<RequestSummary>>, now: Instant) -> Vec<Effect> {
     if core.tombstones.contains_key(&turn) {
         // Review round 2's MEDIUM: a tombstone stands, and the turn may still
         // stand in the books, `Failed` - the handler's expected leave after a
@@ -296,7 +297,11 @@ pub fn on_leave(core: &mut Core, turn: TurnId, now: Instant) -> Vec<Effect> {
     if running && kind == TurnKind::Request {
         if let Some(replica) = replica {
             let records = core.history.entry(model).or_default();
-            records.push_back(RequestRecord { turn, replica });
+            records.push_back(RequestRecord {
+                turn,
+                replica,
+                summary: summary.map(|s| *s),
+            });
             while records.len() > HISTORY_LIMIT {
                 records.pop_front();
             }
@@ -315,7 +320,7 @@ pub fn on_leave(core: &mut Core, turn: TurnId, now: Instant) -> Vec<Effect> {
 /// one that was granted anyway is spent exactly as a `Leave` spends it, so the
 /// two share the one path.
 pub fn on_unsubmitted(core: &mut Core, turn: TurnId, now: Instant) -> Vec<Effect> {
-    on_leave(core, turn, now)
+    on_leave(core, turn, None, now)
 }
 
 /// A preload is queued (rule F8): the sleep gate refuses it while the GPU
@@ -1156,6 +1161,7 @@ pub fn on_request_ended(
     turn: TurnId,
     replica: ReplicaId,
     generation: Generation,
+    summary: Option<Box<RequestSummary>>,
     now: Instant,
 ) -> Vec<Effect> {
     if !lease_matches(core, turn, replica, generation) {
@@ -1163,7 +1169,7 @@ pub fn on_request_ended(
             line: format!("stale lease on turn {turn:?}: {replica:?} at {generation:?}"),
         }];
     }
-    on_leave(core, turn, now)
+    on_leave(core, turn, summary, now)
 }
 
 /// True where a `RequestEnded` names the replica and generation the turn is
@@ -1308,7 +1314,7 @@ fn schedule(core: &mut Core, now: Instant) -> Vec<Effect> {
             // Morning question 11 (b): a preload turn ENDS at its grant, through
             // the one leave rule (T11) - see the batch below for the whole note.
             for turn in preloaded {
-                effects.extend(on_leave(core, turn, now));
+                effects.extend(on_leave(core, turn, None, now));
             }
         }
         if core.unloading.is_some() {
@@ -1379,7 +1385,7 @@ fn schedule(core: &mut Core, now: Instant) -> Vec<Effect> {
             // gate, kept exactly as it is - a request's turn still guards the
             // engine) for as long as that turn stood.
             for turn in preloaded {
-                effects.extend(on_leave(core, turn, now));
+                effects.extend(on_leave(core, turn, None, now));
             }
             if granted > 0 {
                 continue;
@@ -1837,7 +1843,7 @@ fn head_is_load(core: &Core) -> bool {
 fn answer_load_turns(core: &mut Core, model: ModelId, now: Instant, effects: &mut Vec<Effect>) {
     for turn in live_load_turns(core, model) {
         effects.push(Effect::Reply(Reply::Turn { turn }));
-        effects.extend(on_leave(core, turn, now));
+        effects.extend(on_leave(core, turn, None, now));
     }
 }
 

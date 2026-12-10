@@ -16,7 +16,7 @@
 //!   the handler side of the single-owner actor (`docs/design.md` §3.1-§3.2);
 //! - the reply and view types ([`Reply`], [`ReserveAnswer`], [`Views`],
 //!   [`Cards`], [`ModelStatus`], [`ModelValue`], [`RequestRecord`],
-//!   [`SleepResult`], [`OpResult`], [`Outcome`]) and the ids that name what
+//!   [`RequestSummary`], [`SleepResult`], [`OpResult`], [`Outcome`]) and the ids that name what
 //!   they answer about ([`ModelId`], [`ReplicaId`], [`Generation`],
 //!   [`TurnId`], [`Card`], [`PlacementId`]): what a command's answer and a
 //!   read-only view are made of;
@@ -50,6 +50,7 @@ pub use crate::core::types::{
     Reply, RequestRecord, ReserveAnswer, SleepResult, TurnId, Views,
 };
 pub use crate::ram_store::serialize_ledger;
+pub use crate::records::RequestSummary;
 pub use crate::registry::{Await, Checked, FailedModel, Registry, SlotEntry, StartupStatus, StartupView};
 
 /// Assemble a router's state from outside (closing task C1, item 2): the

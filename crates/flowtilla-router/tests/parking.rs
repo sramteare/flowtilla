@@ -192,6 +192,7 @@ impl Rig {
             turn,
             replica,
             generation,
+            summary: None,
         });
     }
 
