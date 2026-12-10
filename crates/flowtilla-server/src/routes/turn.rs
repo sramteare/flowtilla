@@ -809,12 +809,13 @@ async fn start_generation_inner(
         replica: replica.0,
         generation: generation.0,
     };
-    // The request's image faults, answered where Python's `_check_images` runs:
-    // inside `prepare`, so after the grant and before the engine call (see
-    // [`media`]). The refusal is the format's own start error at 400, and it is
-    // handled exactly as the engine call's own start-time error is handled below
-    // - the refusal answered now, or held to ride the stream as the error the
-    // answer opens with - so the route's answer is one shape either way.
+    // The request's image and video faults, answered where Python's
+    // `_check_images` and `_check_videos` run: inside `prepare`, so after the
+    // grant and before the engine call (see [`media`]). The refusal is the
+    // format's own start error at 400, and it is handled exactly as the engine
+    // call's own start-time error is handled below - the refusal answered now,
+    // or held to ride the stream as the error the answer opens with - so the
+    // route's answer is one shape either way.
     //
     // The vision flag is the server's own record of Python's `svc.vision is not
     // None` (`serve/service.py` 1507), which [`crate::facts::Facts::vision`]
@@ -825,8 +826,14 @@ async fn start_generation_inner(
     // a model known to be without vision: nothing fills the facts for every model
     // yet, so such a model is not refused for vision (see [`media`]; tighten once
     // LC5b and PK2 fill vision for every model).
+    //
+    // The two further fact-gated video faults - `dialect.video_pad` ("this model
+    // reads no video") and the encoder's video state (`_video_state_check`,
+    // `serve/service.py` 1446-1464, 1466-1470) - hold `None`: `Facts` carries no field
+    // for either, so they are always unknown and their checks never run (the
+    // followups line of [`media`]).
     let vision = (shared.cfg.engine_facts)(model).map(|facts| facts.vision);
-    if let Err(message) = media::check_images(&gen_request, vision) {
+    if let Err(message) = media::check_media(&gen_request, vision, None, None) {
         let error = EngineError::Failed {
             status: Some(400),
             kind: "invalid_request_error".to_string(),
@@ -1067,45 +1074,14 @@ pub(super) fn header_pairs(headers: &HeaderMap) -> Vec<(String, String)> {
 /// Python's `str()` of a `json.loads` value: the name `_unknown_model` puts in
 /// its `The model '<name>' does not exist` (`serve/handler.py:1066`) when the
 /// request's `model` is neither a string nor null. A top-level string is its
-/// text as is; every other value takes Python's `repr` (`py_str_repr`), which is
-/// what `str()` of a non-string is.
+/// text as is; every other value takes Python's `repr`
+/// ([`media::py_str_repr`](super::media::py_str_repr)), which is what `str()` of
+/// a non-string is.
 pub(crate) fn py_str(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_) => py_str_repr(value),
-    }
-}
-
-/// Python's `repr()` of a `json.loads` value: `True`/`False`/`None`, a whole
-/// integer as it stands, a float by [`flowtilla_models::pyfmt::repr`], a string
-/// single-quoted by [`flowtilla_models::pyfmt::py_repr_str`], and containers
-/// joined with `, ` (`[a, b]`, `{'k': v}`).
-fn py_str_repr(value: &Value) -> String {
-    match value {
-        Value::Null => "None".to_string(),
-        Value::Bool(true) => "True".to_string(),
-        Value::Bool(false) => "False".to_string(),
-        // `json.loads` makes an int for a whole number and a float otherwise;
-        // serde keeps that split, so an integer prints as it stands and a float
-        // goes through Python's `repr(float)`.
-        Value::Number(number) => {
-            if number.is_i64() || number.is_u64() {
-                number.to_string()
-            } else {
-                flowtilla_models::pyfmt::repr(number.as_f64().unwrap_or_default())
-            }
-        }
-        Value::String(text) => flowtilla_models::pyfmt::py_repr_str(text),
-        Value::Array(items) => {
-            let parts: Vec<String> = items.iter().map(py_str_repr).collect();
-            format!("[{}]", parts.join(", "))
-        }
-        Value::Object(fields) => {
-            let parts: Vec<String> = fields
-                .iter()
-                .map(|(key, value)| format!("{}: {}", flowtilla_models::pyfmt::py_repr_str(key), py_str_repr(value)))
-                .collect();
-            format!("{{{}}}", parts.join(", "))
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_) => {
+            super::media::py_str_repr(value)
         }
     }
 }
