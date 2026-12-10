@@ -1130,6 +1130,11 @@ fn responses_error_nulls(message: &str, kind: &str, param: Option<&str>, code: O
 /// ValueError before the headers, so either one read as the engine's **first
 /// event** is refused - a 400 body, the route's own refusal shape with the
 /// engine's words, and not a 200 stream (`serve/prompt.py` 154-157).
+/// The real generic child delivers exactly this shape: its `forward` reports
+/// the body-building failure as the stream's terminal report, before it
+/// connects, so the fault is a **first event** and not a `generate` return -
+/// `tests/turn_ld0b_child_faults.rs` drives that real path against the fake
+/// upstream.
 #[tokio::test]
 async fn a_request_fault_as_the_first_event_is_refused_with_a_400_before_the_headers() {
     for message in [
