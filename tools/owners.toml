@@ -1272,3 +1272,13 @@ why = "the tool gate's telemetry rows"
 glob = "docs/telemetry.md"
 owner = "TM10"
 why = "the telemetry doc with the Prometheus scrape job"
+
+[[own]]
+glob = "crates/flowtilla-server/src/routes/pricing.rs"
+owner = "TM4"
+why = "the /api/pricing and /api/totals-reset routes"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/prom_tm3/**"
+owner = "TM3"
+why = "the Prometheus golden fixtures"
