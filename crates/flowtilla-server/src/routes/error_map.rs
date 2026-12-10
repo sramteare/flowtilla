@@ -343,8 +343,20 @@ pub(super) fn cell(route: Route, phase: Phase, cause: &Cause) -> Cell {
 /// `_starting` 431-433 for the router's refusals, 1142-1149 on Responses;
 /// 851-856 / 863-867 / 1175-1177 for a start-time engine error).
 #[cfg(test)]
-fn refusal_head_cases() -> [(Cause, StatusCode, bool); 7] {
+fn refusal_head_cases() -> [(Cause, StatusCode, bool); 9] {
     [
+        (
+            Cause::Refused(RefusalCause::EngineDied {
+                plain_message: String::from("exit status 1"),
+            }),
+            StatusCode::SERVICE_UNAVAILABLE,
+            false,
+        ),
+        (
+            Cause::Refused(RefusalCause::Other),
+            StatusCode::SERVICE_UNAVAILABLE,
+            false,
+        ),
         (Cause::Refused(RefusalCause::ModelBusy), StatusCode::CONFLICT, false),
         (
             Cause::Refused(RefusalCause::RamShort),

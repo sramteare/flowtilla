@@ -477,10 +477,11 @@ fn frame(event: &Event) -> String {
 /// beat - every quiet tick is the SSE comment, and once [`IN_PROGRESS_AFTER`]
 /// of quiet has passed since the last event the tick is `response.in_progress`
 /// and the quiet starts over (`serve/handler.py` 1205-1219). The writer's
-/// `failed` answers by the error's [`Cause`], not by whether the stream had
-/// opened: a refusal rides `_stream_error`'s bare frame and an engine failure
-/// rides `response.failed` alike, before or after the first event alike
-/// (`serve/handler.py` 418-430, 1226-1230).
+/// `failed` answers by the error's [`Cause`] and whether the driver opened the
+/// answer ([`error_map::frame_phase`]): a refusal, and an engine error at the
+/// start of an answer that never opened, ride `_stream_error`'s bare frame
+/// (`serve/handler.py` 418-430); an engine failure of an opened answer rides
+/// `response.failed` (1226-1230).
 struct ResponsesAnswer {
     assembler: Assembler,
     /// Whether the driver opened this answer: a writer handed `failed`
@@ -639,7 +640,10 @@ impl AnswerWriter for ResponsesAnswer {
                 // `event: error` frame whose `code` is `err.get("code")` of
                 // that body: the code of the Responses body this refusal
                 // answers before headers, `null` for the two-key ones - and
-                // no `response.failed`, which is an engine failure's frame.
+                // no `response.failed`, which is an opened answer's engine
+                // failure's frame. A start-time engine error of an answer that
+                // never opened rides this frame too (do_POST's or
+                // `_responses`' arm through `_json`).
                 let code = match cell.code {
                     Code::Fixed(c) => format!("\"{c}\""),
                     Code::ContextIfNamed if text.contains("context") => "\"context_length_exceeded\"".to_string(),
