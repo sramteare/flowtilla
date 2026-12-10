@@ -20,8 +20,13 @@ use std::sync::Arc;
 /// Two slots, slot streams, the first `BDONE` held 3 s (as `stop_release.rs`).
 const LATE3: &[&str] = &["--max-running", "2", "--continuous", "--late-bdone", "3"];
 
-/// The same, the first `BDONE` held 10 s: room for a stalled cancel to reach the engine first (r1e).
-const LATE10: &[&str] = &["--max-running", "2", "--continuous", "--late-bdone", "10"];
+/// The same, the first `BDONE` held until the TEST releases it, with every stdin line and the
+/// release numbered in one event log (`fake_ext.py --hold-bdone`, r1e): no timer decides the order.
+const HELD: &[&str] = &["--max-running", "2", "--continuous", "--hold-bdone"];
+
+/// How long an event wait may take before the test fails. It bounds only a FAILING run: no
+/// event the test waits for is timed against another.
+const EVENT_WAIT: Duration = Duration::from_secs(60);
 
 /// The same, the first `BDONE` held 30 s: only the engine-silence kill can end the slot first.
 const LATE30: &[&str] = &["--max-running", "2", "--continuous", "--late-bdone", "30"];
@@ -173,44 +178,46 @@ async fn a_solo_sink_stop_waits_past_the_stall_bound_for_its_done() {
 /// held prompt is freed before the late `BDONE` - and the reply's finish is `cancel`, not the
 /// stop string's (`if cancel.is_set(): finish = "cancel"`, `serve/service.py` L2274-2275).
 ///
-/// H1 reads the engine's order, not the lagging stdin recording: the `PFREE` must reach the
-/// stdin, the held `BDONE` must still go out, and the marker's `freed=1` tail - written by
-/// `fake_ext._hold` from the fake's `.free` log (`conformance/fake-engine/fake_batch.py`
-/// L152-155) - pins that the fake had already handled the `PFREE` when the release let the held
-/// `BDONE` go. The old form read the recording right after the reply (it can lag the Done) and
-/// required no `LATEBDONE` yet (fails if the run drags past the 3 s hold). r1e cancels only once
-/// the sink's `BSTOP 0` is on the stdin (the release is waiting) and holds this test's `BDONE`
-/// 10 s (`LATE10`), so a stalled cancel still reaches the engine first; `freed` counts any
-/// handled `PFREE` - the fake logs the bare word - which is this one-request test's own.
+/// H1 reads the order from ONE event log only (`fake_ext.py --hold-bdone`, r1e): the fake
+/// numbers every stdin line it receives and the held `BDONE`'s release under one lock, and
+/// the test - not a timer - releases the `BDONE`. Steps: the sink's `BSTOP 0` reaches the
+/// engine (the release now waits), the test cancels, the cancel's `PFREE 1` (prompt handle
+/// 1, this request's) reaches the engine while the `BDONE` is still held, the test releases
+/// it. The H1 proof is the wait for `PFREE 1` while the `BDONE` is held: a session that freed
+/// only after the `BDONE` never sends it then, and that wait fails. The closing
+/// `seq(PFREE 1) < seq(BDONE-RELEASED)` check is a sanity check of the event log itself.
 #[tokio::test]
 async fn a_cancel_during_a_batched_stop_wait_ends_cancelled() {
-    let engine = Served::tee("r1d-f2-batched", stop_at(2), LATE10);
+    let engine = Served::tee("r1d-f2-batched", stop_at(2), HELD);
     let _guard = engine.start(1).await;
     let mut stream = engine.generate(vec![97, 98, 99], 8, 1).await;
     first_delta(&mut stream).await;
-    // The sink's stop must be IN before the cancel: its `BSTOP` on the engine's stdin means the
-    // release now waits for the held `BDONE`. A fixed sleep let a loaded run cancel while the
-    // slot still generated, and that cancel's own `BDONE` was held before its `PFREE` (r1e).
     assert!(
-        eventually_within(Duration::from_secs(15), || engine.stdin_has("BSTOP 0")).await,
+        eventually_within(EVENT_WAIT, || engine.event_seq("BSTOP 0").is_some()).await,
         "the sink's stop reaches the engine before the cancel"
     );
     stream.state().cancel();
     let ended = collect_all(&mut stream).await;
     assert!(
-        eventually(|| engine.stdin_has("PFREE 1")).await,
-        "the cancel's PFREE reaches the engine's stdin"
+        eventually_within(EVENT_WAIT, || engine.event_seq("PFREE 1").is_some()).await,
+        "H1: the cancel's PFREE 1 reaches the engine while its BDONE is still held"
+    );
+    engine.release_bdone();
+    assert!(
+        eventually_within(EVENT_WAIT, || engine.event_has("BDONE-RELEASED ")).await,
+        "the held BDONE goes out once the test releases it"
     );
     assert!(
-        eventually_within(Duration::from_secs(15), || engine.log_has("LATEBDONE")).await,
-        "the held BDONE is still released after the reply"
+        !engine.event_has("HOLDCAP "),
+        "the hold ended by the test's release, not its cap"
     );
-    let late = engine
-        .log_line("LATEBDONE")
-        .expect("the LATEBDONE marker line is there");
+    let pfree = engine.event_seq("PFREE 1").expect("the PFREE 1 event is there");
+    let released = engine
+        .event_seq("BDONE-RELEASED 0")
+        .expect("slot 0's BDONE was the held one");
     assert!(
-        late.ends_with("freed=1"),
-        "H1: the engine handled the PFREE before it released the held BDONE ({late})"
+        pfree < released,
+        "H1: the engine received PFREE 1 (#{pfree}) before the held BDONE went out (#{released})"
     );
     assert_eq!(
         ended.finish,

@@ -279,8 +279,7 @@ fn the_wrapper_changes_only_the_info_line_and_holds_the_bdone() {
 }
 
 /// `LE1b` r1d L2: with `--log`, the wrapper writes `LATEBDONE <slot>` (the slot of the `BDONE`
-/// it held; r1e appends the `freed=` tail) into the log file when it releases the line - matched
-/// by line start, as every marker read is.
+/// it held) into the log file when it releases the line.
 #[test]
 fn the_wrapper_marks_the_held_bdone_in_its_log() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/basalt_le1b_passes/passthrough-log");
@@ -298,7 +297,7 @@ fn the_wrapper_marks_the_held_bdone_in_its_log() {
         .to_string();
     let text = std::fs::read_to_string(&log).unwrap_or_default();
     assert!(
-        text.lines().any(|line| line.starts_with(&format!("LATEBDONE {slot} "))),
+        text.lines().any(|line| line == format!("LATEBDONE {slot}")),
         "the log holds `LATEBDONE {slot}`: {text}"
     );
 }

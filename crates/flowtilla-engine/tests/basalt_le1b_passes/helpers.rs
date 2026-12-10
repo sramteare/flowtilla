@@ -268,17 +268,42 @@ impl Served {
     /// The fake's `--log` file: `r1c` reads its `LATEBDONE <slot>` marker to tell whether a
     /// slot's late `BDONE` line has gone out yet.
     pub(super) fn log_has(&self, marker: &str) -> bool {
-        self.log_line(marker).is_some()
-    }
-
-    /// The first `--log` line starting with `marker` (`LE1b` r1e: the held `LATEBDONE` line's
-    /// `freed=` tail pins that the `PFREE` was handled before the release let the `BDONE` go).
-    pub(super) fn log_line(&self, marker: &str) -> Option<String> {
         std::fs::read_to_string(self.dir.join("engine.log"))
             .unwrap_or_default()
             .lines()
-            .find(|line| line.starts_with(marker))
-            .map(str::to_string)
+            .any(|line| line.starts_with(marker))
+    }
+
+    /// The sequence number of the first `--hold-bdone` event whose text is `text` exactly
+    /// (`LE1b` r1e: `fake_ext` numbers every stdin line it receives and the held `BDONE`'s
+    /// release under one lock, in `<log>.events`).
+    pub(super) fn event_seq(&self, text: &str) -> Option<u64> {
+        std::fs::read_to_string(self.dir.join("engine.log.events"))
+            .unwrap_or_default()
+            .lines()
+            .find_map(|line| {
+                let (seq, rest) = line.split_once(' ')?;
+                if rest == text {
+                    seq.parse().ok()
+                } else {
+                    None
+                }
+            })
+    }
+
+    /// Whether any `--hold-bdone` event's text starts with `head` (`LE1b` r1e: `HOLDCAP`,
+    /// `BDONE-RELEASED`).
+    pub(super) fn event_has(&self, head: &str) -> bool {
+        std::fs::read_to_string(self.dir.join("engine.log.events"))
+            .unwrap_or_default()
+            .lines()
+            .any(|line| line.split_once(' ').is_some_and(|(_, rest)| rest.starts_with(head)))
+    }
+
+    /// Let the `--hold-bdone` fake release its held `BDONE` (`LE1b` r1e): the test, not a
+    /// timer, decides when.
+    pub(super) fn release_bdone(&self) {
+        std::fs::write(self.dir.join("engine.log.release"), b"").expect("the release file is written");
     }
 
     /// Whether the first `--log` line starting with `after` stands AFTER the first one starting
