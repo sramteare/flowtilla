@@ -352,3 +352,8 @@ async fn wait_cancelled(state: &GenState) {
         tokio::time::sleep(POLL).await;
     }
 }
+
+// `pub mod`, not `mod` + `pub use`: the child takes `MockEngine` from this
+// module, and a `pub use` here would close the `mock <-> mock::backend`
+// module cycle the workspace's `cycles` gate forbids.
+pub mod backend;
