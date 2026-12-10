@@ -47,7 +47,7 @@ const MOCK_CORPUS: &str = "template_corpus_mock.jsonl";
 const PACK_CORPUS: &str = "template_corpus.jsonl";
 
 /// The render grid's size, pinned by both layers.
-const RENDER_CASES: usize = 65;
+const RENDER_CASES: usize = 68;
 /// The grid's `effort_level` cell (its int, refused), pinned by both layers.
 const EFFORT_CELLS: usize = 1;
 
@@ -271,7 +271,7 @@ fn run_grid(layer: &str, tpl: &QwenTemplate, cases: &[Value]) {
         }
         panic!("{layer}: {} mismatch(es) against the recorded Python", fails.len());
     }
-    assert_eq!(renders, RENDER_CASES, "{layer}: the corpus holds 65 render cases");
+    assert_eq!(renders, RENDER_CASES, "{layer}: the corpus holds 68 render cases");
     assert_eq!(
         effort_cells, EFFORT_CELLS,
         "{layer}: the corpus holds 1 effort_level cell"

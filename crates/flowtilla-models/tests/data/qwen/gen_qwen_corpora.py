@@ -166,6 +166,20 @@ def call(i, name, args):
     return {"id": i, "type": "function", "function": {"name": name, "arguments": args}}
 
 
+# Two calls answered back to back: the second tool message has a tool message as
+# its `loop.previtem`.
+TOOL_PAIR = [USER, {"role": "assistant", "content": "", "tool_calls": [
+    call("c1", "get_weather", {"city": "Paris"}), call("c2", "get_time", {"tz": "CET"})]},
+    {"role": "tool", "tool_call_id": "c1", "content": "Sunny, 21C"},
+    {"role": "tool", "tool_call_id": "c2", "content": "noon"}]
+
+# The tool message as the FIRST message of the conversation: the one shape the
+# two chat templates disagree on (see the three `add` calls in
+# build_template_corpus).
+TOOL_FIRST = [{"role": "tool", "tool_call_id": "c1", "content": "Sunny, 21C"},
+              {"role": "user", "content": "And in Oslo?"}]
+
+
 def json_line(obj):
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n"
 
@@ -334,6 +348,14 @@ def build_template_corpus(qwen, tpl):
         [TIME], True, {})
     add("a_tool_result_wrapped_as_a_user_turn", [{"role": "user", "content": "<tool_response>\nSunny\n</tool_response>"}],
         None, True, {})
+    # The three shapes of the template's `message.role == "tool"` opener,
+    # chat_template.jinja's `{%- if <cond> %}{{- '<|im_start|>user' }}`: the
+    # committed mock says `loop.first or loop.previtem.role != "tool"`, the
+    # pack's says `loop.previtem and loop.previtem.role != "tool"`, and the
+    # first shape is where the two disagree.
+    add("tool_message_as_the_first_turn", TOOL_FIRST, [WEATHER], True, {})
+    add("tool_message_after_a_tool_message", TOOL_PAIR, [WEATHER, TIME], True, {})
+    add("tool_message_after_a_non_tool_message", TOOL_TURN, [WEATHER, TIME], True, {})
     add("unicode_and_spaces", [{"role": "user", "content": "  東京  \n\n café ☃ "}], None, True, {})
     add("tool_result_ending_in_a_newline", TOOL_TURN[:2] + [{"role": "tool", "tool_call_id": "c1",
         "content": "line 1\nline 2\n"}], [WEATHER], True, {})

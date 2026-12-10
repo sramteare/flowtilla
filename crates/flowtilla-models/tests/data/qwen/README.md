@@ -64,10 +64,10 @@ and license note are in `../jinja_la6/README.md`.
   (basalt @ 0db0a4faa `serve/frontend.py:271-275`), `effort_level`
   (basalt @ 0db0a4faa `serve/models/__init__.py:53-57`) and `template_kwargs`
   (basalt @ 0db0a4faa `serve/models/__init__.py:44-51`).
-- `template_corpus.jsonl` - the opt-in layer: 65 render cases and the grid's
+- `template_corpus.jsonl` - the opt-in layer: 68 render cases and the grid's
   one `effort_level` cell, rendered through the PACK's template. Its header
   names the pack's base name (`pack`) and that template's `template_sha256`.
-- `template_corpus_mock.jsonl` - the CI layer: the same 65 render cases and the
+- `template_corpus_mock.jsonl` - the CI layer: the same 68 render cases and the
   same `effort_level` cell, rendered through the COMMITTED mock template. Its
   header names that file (`template_source`) and its `template_sha256`.
 - `template_meta.json` - the committed record of the pack's template: its base
@@ -80,18 +80,28 @@ and license note are in `../jinja_la6/README.md`.
 
 Both corpora hold exactly the same cases, in the same order: the RENDER-style
 chat requests that apply to a plain chat template (system/developer, multi-turn,
-tool calls and results, images, videos, control tokens, unicode), the effort
+tool calls and results - including the three shapes of the tool branch's opener,
+see below - images, videos, control tokens, unicode), the effort
 grid (each of none/low/medium/high/max/xhigh through `effort_level`, then
 rendered, x `enable_thinking` true/false/absent; the grid's int is refused by
 `effort_level`, so its one cell records that refusal), `preserve_thinking`
 true/false/absent, and the template's own `raise_exception` cases. A case the
 reference refuses records `"error": "<class>: <message>"` and no `output`.
 
-The two templates are not identical - the pack's differs from BASALT's
-`serve/chat_template.jinja` in one line, the `<|im_start|>user` opener of a tool
-message that is `loop.first` - and no grid case starts with a tool message, so
-today the two corpora record the same renders. The sha256 checks are what pin
-which template each layer actually rendered.
+The two templates are not identical: the pack's differs from BASALT's
+`serve/chat_template.jinja` in exactly one line, the condition of the
+`<|im_start|>user` opener of the tool branch (`chat_template.jinja:160`) - the
+mock says `loop.first or loop.previtem.role != "tool"`, the pack says
+`loop.previtem and loop.previtem.role != "tool"`. Three grid cases reach that
+line, one per shape of it: `tool_message_as_the_first_turn` (the tool message is
+`loop.first`: the mock opens the turn with `<|im_start|>user`, the pack's
+template opens nothing and its `<tool_response>` follows the system turn's
+`<|im_end|>` directly - the one case whose recorded render differs between the
+two corpora), `tool_message_after_a_tool_message` (its `loop.previtem` is a tool
+message: neither template opens) and
+`tool_message_after_a_non_tool_message` (its `loop.previtem` is an assistant
+turn: both open). So the opt-in layer really does exercise the pack's own
+template, and the sha256 checks still pin which template each layer rendered.
 
 ## The output parser corpus
 
