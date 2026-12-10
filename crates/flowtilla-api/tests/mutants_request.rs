@@ -357,9 +357,8 @@ fn tools_are_taken_as_offered() {
     assert_eq!(
         req.tools,
         vec![ToolSpec {
-            name: "f".to_string(),
             description: Some("d".to_string()),
-            parameters_json: "{\"type\":\"object\"}".to_string(),
+            ..ToolSpec::new("f".to_string(), "{\"type\":\"object\"}".to_string())
         }]
     );
 }

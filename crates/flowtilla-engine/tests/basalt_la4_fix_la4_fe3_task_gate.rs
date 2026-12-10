@@ -178,7 +178,7 @@ impl Engine {
             Ok(lines) => lines,
             Err(e) => panic!("the Lines were handed out: {e:?}"),
         };
-        let sinks: SinkMaker = Arc::new(|_| Box::new(ByteSink::new()));
+        let sinks: SinkMaker = Arc::new(|_, _| Box::new(ByteSink::new()));
         let Some(handle) = backend.spawn_session(lines, &ready, REPLICA, sinks) else {
             panic!("the task attaches to the running process");
         };
@@ -213,10 +213,7 @@ impl Engine {
 fn fits_submitting(handle: SessionHandle, out: std::sync::mpsc::Sender<GenStream>) -> ParkCheck {
     Box::new(move |_parked| {
         let (stream, producer) = channel();
-        let request = GenRequest {
-            input: Prompt::Tokens(vec![65, 66, 67]),
-            ..GenRequest::text(String::new(), 5)
-        };
+        let request = GenRequest::new(Prompt::Tokens(vec![65, 66, 67]), 5);
         if let Err(e) = handle.submit(SessionRequest { request, producer }) {
             panic!("the task of the live process takes the submit: {e}");
         }

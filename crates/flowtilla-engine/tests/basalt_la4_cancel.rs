@@ -83,15 +83,12 @@ fn spec(words: &[String]) -> LaunchSpec {
 
 /// The test sink: one sink per request, the ids below 256 read as bytes of text.
 fn sinks() -> SinkMaker {
-    Arc::new(|_| Box::new(ByteSink::new()))
+    Arc::new(|_, _| Box::new(ByteSink::new()))
 }
 
 /// One tokens-prompt request with a named token cap.
 fn request(prompt: &str, max_new: u32) -> GenRequest {
-    GenRequest {
-        input: Prompt::Tokens(prompt.bytes().map(u32::from).collect()),
-        ..GenRequest::text(String::new(), max_new)
-    }
+    GenRequest::new(Prompt::Tokens(prompt.bytes().map(u32::from).collect()), max_new)
 }
 
 /// The drop guard that ends the child when an assertion below fails.

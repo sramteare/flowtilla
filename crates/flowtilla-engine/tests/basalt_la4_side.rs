@@ -76,7 +76,7 @@ fn options(dir: &Path) -> BasaltOptions {
 }
 
 fn sinks() -> SinkMaker {
-    Arc::new(|_| Box::new(ByteSink::new()))
+    Arc::new(|_, _| Box::new(ByteSink::new()))
 }
 
 /// The drop guard that ends the child when an assertion below fails.
@@ -145,10 +145,7 @@ impl Engine {
                 replica: REPLICA,
                 generation: 1,
             },
-            GenRequest {
-                input: Prompt::Tokens(vec![97, 98]),
-                ..GenRequest::text(String::new(), cap)
-            }
+            GenRequest::new(Prompt::Tokens(vec![97, 98]), cap)
         ))
         .expect("a lease of the running generation is taken")
     }

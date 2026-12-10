@@ -64,7 +64,7 @@ fn options(dir: &Path) -> BasaltOptions {
 }
 
 fn sinks() -> SinkMaker {
-    Arc::new(|_| Box::new(ByteSink::new()))
+    Arc::new(|_, _| Box::new(ByteSink::new()))
 }
 
 struct KillGuard {
@@ -132,10 +132,7 @@ impl Engine {
                 replica: REPLICA,
                 generation: 1,
             },
-            GenRequest {
-                input: Prompt::Tokens(prompt.bytes().map(u32::from).collect()),
-                ..GenRequest::text(String::new(), cap)
-            }
+            GenRequest::new(Prompt::Tokens(prompt.bytes().map(u32::from).collect()), cap)
         ))
         .expect("a lease of the running generation is taken")
     }
@@ -189,10 +186,7 @@ async fn a_request_after_the_control_eof_is_not_sent() {
             replica: REPLICA,
             generation: 1,
         },
-        GenRequest {
-            input: Prompt::Tokens(vec![99, 100]),
-            ..GenRequest::text(String::new(), 8)
-        }
+        GenRequest::new(Prompt::Tokens(vec![99, 100]), 8)
     ));
     match asked {
         Err(EngineError::Died { note }) => assert!(!note.is_empty(), "not-sent at once: {note}"),

@@ -82,6 +82,7 @@ const USAGE: Usage = Usage {
     prompt_tokens: 7,
     completion_tokens: 3,
     cached_tokens: 0,
+    reasoning_tokens: 0,
 };
 
 /// The queue's beat of the case whose refusal lands after the headers, and how

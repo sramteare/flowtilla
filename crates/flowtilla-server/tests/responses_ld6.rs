@@ -83,6 +83,10 @@ const fn usage(prompt: u32, completion: u32) -> Usage {
         prompt_tokens: prompt,
         completion_tokens: completion,
         cached_tokens: 0,
+        // IR-2 (#48) added the engine's reasoning count; this rig reports none
+        // yet, so the IR-2 mark still holds. LD6b makes the rig count it and
+        // takes the mark off.
+        reasoning_tokens: 0,
     }
 }
 

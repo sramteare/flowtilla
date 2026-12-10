@@ -90,16 +90,13 @@ fn spec(words: &[String]) -> LaunchSpec {
 
 /// The test sink: one sink per request, the ids below 256 read as bytes of text.
 fn sinks() -> flowtilla_engine::basalt::backend::session_task::SinkMaker {
-    Arc::new(|_| Box::new(ByteSink::new()))
+    Arc::new(|_, _| Box::new(ByteSink::new()))
 }
 
 /// One tokens-prompt request: the prompt as the fake tokenizes it (one id per byte,
 /// `fake_batch.py:36-47`), with the token cap named (the stubs stream `max_new` of them).
 fn request_cap(prompt: &str, max_new: u32) -> GenRequest {
-    GenRequest {
-        input: Prompt::Tokens(prompt.bytes().map(u32::from).collect()),
-        ..GenRequest::text(String::new(), max_new)
-    }
+    GenRequest::new(Prompt::Tokens(prompt.bytes().map(u32::from).collect()), max_new)
 }
 
 /// The park's time bounds shrunk, as in `tests/basalt_la4_wake.rs` (no test waits a
@@ -260,7 +257,7 @@ async fn a_started_engine_answers_a_generate() {
         Usage {
             prompt_tokens: 2,
             completion_tokens: 10,
-            cached_tokens: 0,
+            ..Usage::default()
         },
         "DONE 10 2 5.0 200.0 stop 0 0 0"
     );

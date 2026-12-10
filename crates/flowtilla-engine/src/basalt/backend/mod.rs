@@ -21,6 +21,7 @@ mod session_run_ctl;
 mod session_run_mark;
 mod session_run_side;
 mod session_run_steps;
+mod session_run_steps_clock;
 mod session_run_teardown;
 mod session_run_watch;
 pub mod session_task;

@@ -149,6 +149,22 @@ pub struct ChatMessage {
     pub name: Option<String>,
 }
 
+impl ChatMessage {
+    /// A message with only its role and content: `role` and `content` have no
+    /// honest default (a message without both is nothing), and the tool words
+    /// start empty - no calls made, no call answered, no tool named.
+    #[must_use]
+    pub const fn new(role: Role, content: Vec<ContentPart>) -> Self {
+        Self {
+            role,
+            content,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            name: None,
+        }
+    }
+}
+
 /// One tool call: what a request's assistant made, whole.
 ///
 /// Python: a completed call (`serve/api/openai.py` L130-145: `id`,
@@ -193,6 +209,20 @@ pub struct ToolSpec {
     pub description: Option<String>,
     /// The parameters, as a JSON schema.
     pub parameters_json: String,
+}
+
+impl ToolSpec {
+    /// A tool with its name and parameter schema: the name is what the
+    /// grammar binds and the schema what the model must satisfy, so neither
+    /// has an honest default; the description is optional prose.
+    #[must_use]
+    pub const fn new(name: String, parameters_json: String) -> Self {
+        Self {
+            name,
+            description: None,
+            parameters_json,
+        }
+    }
 }
 
 /// Which tool a request's reply must make, if any.
@@ -386,15 +416,27 @@ pub struct GenRequest {
     pub session: Option<String>,
     /// The reasoning effort and budget.
     pub reasoning: ReasoningSpec,
+    /// Whether a tool call streams as it is written (`tool_start` +
+    /// `tool_args`) or arrives whole at its close (the parser's non-stream
+    /// `tool_call` event).
+    ///
+    /// Python: `Service.run`'s `stream_tools` argument (IR-9), the parser flag
+    /// of `serve/service.py` 1719 (`stream_tools: bool = True`). The `OpenAI`
+    /// chat route passes `bool(req.get("stream"))` (`serve/api/openai.py` 106)
+    /// and the Anthropic route the same (`serve/api/anthropic.py` 47); the
+    /// Responses route keeps the default true (`serve/handler.py` 1155).
+    pub stream_tools: bool,
 }
 
 impl GenRequest {
-    /// A text request with every other field at its default: today's callers
-    /// build one call instead of a whole struct.
+    /// A request with the given prompt and cap, every other field at its
+    /// default. `input` has no honest default (an empty prompt is not a
+    /// request) and `max_new` has none either (0 means "the rest of the
+    /// context", which is a choice, not a default).
     #[must_use]
-    pub fn text(prompt: String, max_new: u32) -> Self {
+    pub fn new(input: Prompt, max_new: u32) -> Self {
         Self {
-            input: Prompt::Text(prompt),
+            input,
             max_new,
             sampling: Sampling::default(),
             stop: Vec::new(),
@@ -404,7 +446,16 @@ impl GenRequest {
             grammar: None,
             session: None,
             reasoning: ReasoningSpec::default(),
+            // S1719: `Service.run`'s default is `stream_tools: bool = True`.
+            stream_tools: true,
         }
+    }
+
+    /// A text request with every other field at its default: today's callers
+    /// build one call instead of a whole struct.
+    #[must_use]
+    pub fn text(prompt: String, max_new: u32) -> Self {
+        Self::new(Prompt::Text(prompt), max_new)
     }
 }
 
@@ -468,6 +519,16 @@ pub struct Usage {
     pub completion_tokens: u32,
     /// The prompt tokens served from the conversation cache (`reused`).
     pub cached_tokens: u32,
+    /// The reply's reasoning tokens: `thinking_n`, the tokens written while the
+    /// parser state was reasoning (IR-2).
+    ///
+    /// Python: `thinking_n += parser.state == "reasoning"` per token
+    /// (`serve/service.py` 2011), answered as `done["reasoning_tokens"]`
+    /// (S2381), which the Responses route puts in
+    /// `output_tokens_details.reasoning_tokens` (`serve/api/responses.py`
+    /// 622-625). The engine's `DONE` line reports none: the session's sink
+    /// counts them (the `SinkEnd` of `crate::basalt::backend::session_task`).
+    pub reasoning_tokens: u32,
 }
 
 /// How long one generation took.
@@ -520,6 +581,14 @@ pub enum GenEvent {
         usage: Usage,
         /// How long it took.
         timings: Timings,
+        /// The stop string that ended the reply (IR-1), `None` when something
+        /// else ended it.
+        ///
+        /// Python: `done["stop_sequence"] = stops.hit`
+        /// (`basalt @ 0db0a4faa, serve/service.py` 2383), which the Anthropic
+        /// route reads as the `stop_sequence` end reason
+        /// (`serve/api/anthropic.py` 96-98).
+        stop_sequence: Option<String>,
     },
     /// The engine failed the request.
     Error(EngineError),
@@ -799,10 +868,25 @@ impl Producer {
     /// channel as far as it fits: a full channel may drop it there, never
     /// from the request's end.
     pub fn done(&self, finish_reason: FinishReason, usage: Usage, timings: Timings) {
+        self.done_stopped(finish_reason, usage, timings, None);
+    }
+
+    /// Report the end with the stop string that ended the reply (IR-1): the
+    /// sink's `stop_sequence`, `None` when something else ended it.
+    ///
+    /// Carried like [`Self::done`]: the slot first, the channel after.
+    pub fn done_stopped(
+        &self,
+        finish_reason: FinishReason,
+        usage: Usage,
+        timings: Timings,
+        stop_sequence: Option<String>,
+    ) {
         let event = GenEvent::Done {
             finish_reason,
             usage,
             timings,
+            stop_sequence,
         };
         let _ = self.state.terminal.set(event.clone());
         let _ = self.tx.try_send(event);
@@ -861,4 +945,118 @@ pub fn channel() -> (GenStream, Producer) {
         },
         Producer { tx, state },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `GenRequest::new` builds exactly what `GenRequest::text` builds today,
+    /// field by field.
+    #[test]
+    fn gen_request_new_equals_the_text_literal() {
+        let built = GenRequest::new(Prompt::Text("p".into()), 7);
+        let literal = GenRequest {
+            input: Prompt::Text("p".into()),
+            max_new: 7,
+            sampling: Sampling::default(),
+            stop: Vec::new(),
+            logprobs: None,
+            tools: Vec::new(),
+            tool_choice: ToolChoice::Auto,
+            grammar: None,
+            session: None,
+            reasoning: ReasoningSpec::default(),
+            stream_tools: true,
+        };
+        assert_eq!(built, literal);
+        assert_eq!(built, GenRequest::text("p".into(), 7));
+        assert_eq!(built.input, Prompt::Text("p".into()));
+        assert_eq!(built.max_new, 7);
+        assert_eq!(built.sampling, Sampling::default());
+        assert_eq!(built.stop, Vec::<String>::new());
+        assert_eq!(built.logprobs, None);
+        assert_eq!(built.tools, Vec::<ToolSpec>::new());
+        assert_eq!(built.tool_choice, ToolChoice::Auto);
+        assert_eq!(built.grammar, None);
+        assert_eq!(built.session, None);
+        assert_eq!(built.reasoning, ReasoningSpec::default());
+        assert!(built.stream_tools, "`new` keeps the S1719 default: stream_tools true");
+    }
+
+    /// `ChatMessage::new` builds a message whose tool words are all empty.
+    #[test]
+    fn chat_message_new_equals_the_full_literal() {
+        let built = ChatMessage::new(Role::User, vec![ContentPart::Text("hi".into())]);
+        let literal = ChatMessage {
+            role: Role::User,
+            content: vec![ContentPart::Text("hi".into())],
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            name: None,
+        };
+        assert_eq!(built, literal);
+        assert_eq!(built.role, Role::User);
+        assert_eq!(built.content, vec![ContentPart::Text("hi".into())]);
+        assert_eq!(built.tool_calls, Vec::<ToolCall>::new());
+        assert_eq!(built.tool_call_id, None);
+        assert_eq!(built.name, None);
+    }
+
+    /// `ToolSpec::new` builds a tool with no description.
+    #[test]
+    fn tool_spec_new_equals_the_full_literal() {
+        let built = ToolSpec::new("f".into(), "{}".into());
+        let literal = ToolSpec {
+            name: "f".into(),
+            description: None,
+            parameters_json: "{}".into(),
+        };
+        assert_eq!(built, literal);
+        assert_eq!(built.name, "f");
+        assert_eq!(built.description, None);
+        assert_eq!(built.parameters_json, "{}");
+    }
+
+    /// The read of one stream's terminal event, bounded (no test without a bound).
+    async fn terminal(stream: &mut GenStream) -> GenEvent {
+        match tokio::time::timeout(std::time::Duration::from_secs(5), stream.next()).await {
+            Ok(Some(event)) => event,
+            Ok(None) => panic!("the stream ended without the producer's end"),
+            Err(elapsed) => panic!("the terminal event did not arrive in {elapsed:?}"),
+        }
+    }
+
+    /// IR-1: `Producer::done` is the unchanged door: the `Done` it sends carries
+    /// no stop string (`None`).
+    #[tokio::test]
+    async fn done_sends_no_stop_sequence() {
+        let (mut stream, producer) = channel();
+        producer.done(FinishReason::Stop, Usage::default(), Timings::default());
+        match terminal(&mut stream).await {
+            GenEvent::Done { stop_sequence, .. } => {
+                assert_eq!(stop_sequence, None, "`done` sends no stop string");
+            }
+            other @ (GenEvent::Delta(_) | GenEvent::Error(_)) => panic!("the end was {other:?}"),
+        }
+    }
+
+    /// IR-1: `Producer::done_stopped` carries the stop string that ended the
+    /// reply (service.py 2383, anthropic.py 96-98) on the `Done`.
+    #[tokio::test]
+    async fn done_stopped_sends_it() {
+        let (mut stream, producer) = channel();
+        producer.done_stopped(
+            FinishReason::Stop,
+            Usage::default(),
+            Timings::default(),
+            Some("END".to_string()),
+        );
+        match terminal(&mut stream).await {
+            GenEvent::Done { stop_sequence, .. } => {
+                assert_eq!(stop_sequence.as_deref(), Some("END"), "`done_stopped` sends it");
+            }
+            other @ (GenEvent::Delta(_) | GenEvent::Error(_)) => panic!("the end was {other:?}"),
+        }
+    }
 }

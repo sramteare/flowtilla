@@ -14,7 +14,7 @@ use std::time::Duration;
 use flowtilla_engine::backend::{Backend, Generation, LaunchSpec, SpawnReport, Spawned};
 use flowtilla_engine::basalt::argv::{BasaltOptions, Vision};
 use flowtilla_engine::basalt::backend::life::BasaltBackend;
-use flowtilla_engine::basalt::backend::session_task::{ByteSink, SinkMaker};
+use flowtilla_engine::basalt::backend::session_task::{ByteSink, SinkFacts, SinkMaker};
 use flowtilla_engine::basalt::served::ServedBasalt;
 use flowtilla_engine::generate::{GenEvent, GenRequest, GenStream, Lease, Prompt};
 use flowtilla_engine::process::tree;
@@ -71,10 +71,7 @@ fn spec(words: &[String]) -> LaunchSpec {
 /// One tokens-prompt request with the token cap named (`GenRequest.max_new`,
 /// `src/generate.rs` 345).
 fn request_cap(prompt: &str, max_new: u32) -> GenRequest {
-    GenRequest {
-        input: Prompt::Tokens(prompt.bytes().map(u32::from).collect()),
-        ..GenRequest::text(String::new(), max_new)
-    }
+    GenRequest::new(Prompt::Tokens(prompt.bytes().map(u32::from).collect()), max_new)
 }
 
 /// The drop guard that ends the child when an assertion below fails (`basalt_la4_solo.rs` 105-131).
@@ -120,7 +117,7 @@ async fn drain(stream: &mut GenStream) {
 async fn the_maker_sees_each_requests_own_request() {
     let dir = scratch("maker_own_request");
     let (seen_tx, seen) = std::sync::mpsc::channel::<u32>();
-    let maker: SinkMaker = Arc::new(move |request: &GenRequest| {
+    let maker: SinkMaker = Arc::new(move |request: &GenRequest, _facts: &SinkFacts| {
         let _ = seen_tx.send(request.max_new);
         Box::new(ByteSink::new())
     });
@@ -141,10 +138,7 @@ async fn the_maker_sees_each_requests_own_request() {
     };
     // A request refused before its core (a message list: `spec_of` refuses it, session_map.rs ~79)
     // gets no sink: the maker must not run for it (review finding 3).
-    let refused = GenRequest {
-        input: Prompt::Messages(Vec::new()),
-        ..GenRequest::text(String::new(), 7)
-    };
+    let refused = GenRequest::new(Prompt::Messages(Vec::new()), 7);
     if let Ok(mut stream) = bounded!(served.generate(lease, refused)) {
         while let Some(event) = bounded!(stream.next()) {
             if matches!(event, GenEvent::Done { .. }) {

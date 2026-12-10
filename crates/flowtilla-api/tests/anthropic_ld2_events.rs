@@ -207,6 +207,7 @@ fn end_of<'a>(case: &'a Value, arguments: &'a [&'a str]) -> End<'a> {
             completion_tokens: u32::try_from(done["completion_tokens"].as_u64().unwrap_or_default())
                 .unwrap_or_default(),
             cached_tokens: u32::try_from(reused).unwrap_or_default(),
+            ..Usage::default()
         },
         timings: done.get("timings").and_then(|timings| {
             Some(Timings {
@@ -493,6 +494,7 @@ fn an_unknown_prompt_count_starts_at_zero() {
             prompt_tokens: 10,
             completion_tokens: 3,
             cached_tokens: 4,
+            ..Usage::default()
         },
         timings: None,
         stop_sequence: None,
@@ -538,8 +540,7 @@ fn a_tool_block_opens_with_what_the_call_carries() {
         reason: FinishReason::Stop,
         usage: Usage {
             prompt_tokens: 1,
-            completion_tokens: 0,
-            cached_tokens: 0,
+            ..Usage::default()
         },
         timings: None,
         stop_sequence: None,
@@ -637,7 +638,7 @@ fn the_timings_fragment_is_the_engine_s_two_figures() {
         usage: Usage {
             prompt_tokens: 1,
             completion_tokens: 2,
-            cached_tokens: 0,
+            ..Usage::default()
         },
         timings: Some(Timings {
             prompt_ms: 12.5,
