@@ -73,7 +73,7 @@ pub(crate) fn thinking_of(req: &GenRequest) -> bool {
 pub(crate) fn request_shape<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 'static>(
     model: &ShapeModel<T, P>,
     req: &GenRequest,
-    facts: SinkFacts,
+    facts: &SinkFacts,
 ) -> RequestShape {
     let thinking = thinking_of(req);
     // The small sampling map `request_budget`/`reasoning_budget` read, from
@@ -217,11 +217,13 @@ mod tests {
         let facts = SinkFacts {
             max_context: 0,
             prompt_len: 4,
+            prompt_ids: None,
+            batched: false,
         };
-        let plain = request_shape(&m, &GenRequest::text("hi".to_string(), 64), facts);
+        let plain = request_shape(&m, &GenRequest::text("hi".to_string(), 64), &facts);
         let mut req = GenRequest::text("hi".to_string(), 64);
         req.grammar = Some(r#"{"type":"object"}"#.to_string());
-        let shaped = request_shape(&m, &req, facts);
+        let shaped = request_shape(&m, &req, &facts);
         assert!(!plain.cfg.caps.has_grammar, "a request without a grammar has none");
         assert!(shaped.cfg.caps.has_grammar, "a request with a grammar has one");
         assert_eq!(shaped.cfg.caps.soft_stops, m.caps.soft_stops, "rest copied");

@@ -215,7 +215,7 @@ impl TokenSink for ToolCallsFinish {
 async fn the_maker_gets_the_engines_context_and_the_prompt_length() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SinkFacts>();
     let maker: SinkMaker = Arc::new(move |_request: &GenRequest, facts: &SinkFacts| {
-        let _ = tx.clone().send(*facts);
+        let _ = tx.clone().send(facts.clone());
         Box::new(ByteSink::new())
     });
     let engine = Served::fake("maker-facts", maker);

@@ -117,6 +117,14 @@ impl Task {
                 crate::generate::Prompt::Tokens(ids) => u32::try_from(ids.len()).unwrap_or(u32::MAX),
                 crate::generate::Prompt::Text(_) | crate::generate::Prompt::Messages(_) => 0,
             },
+            // The ids the session holds today are the request's own `Prompt::Tokens` (LE4's
+            // rendered ids come later); a text prompt leaves them None.
+            prompt_ids: match &request.input {
+                crate::generate::Prompt::Tokens(ids) => Some(std::sync::Arc::from(ids.as_slice())),
+                crate::generate::Prompt::Text(_) | crate::generate::Prompt::Messages(_) => None,
+            },
+            // The session's own batch answer (S2241: a batched engine skips the reasoning ban).
+            batched: !self.solo,
         };
         if let Some(empty) = self.cores.get_mut(id) {
             *empty = Some(Live {

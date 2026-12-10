@@ -41,6 +41,9 @@ use crate::basalt::wire::Logprobs;
 use crate::generate::{Delta, FinishReason, GenRequest, Producer};
 use crate::outcome::EngineError;
 
+mod pass_words;
+pub use pass_words::PassWords;
+
 /// The per-request silence bounds the task holds its cores to (R3b concern 3, the integrator's
 /// rule at `docs/followups.md:102`: every adapter bounds engine silence itself).
 ///
@@ -101,6 +104,25 @@ pub trait TokenSink: Send {
     /// nothing.
     fn wants_stop(&self) -> bool {
         false
+    }
+
+    /// This sink's words to REPLACE the request's own for pass 1: asked of a fresh sink right
+    /// after the maker made it, BEFORE the session sends the first GEN. `Some` must carry
+    /// `prompt: None` (pass 1 is the request's own prompt); `None` - the default - keeps the
+    /// request's words. The session task asks it (`LE1b` r1b wires that caller; r1a ships the
+    /// hook and the session calls neither hook yet).
+    fn first_pass(&mut self) -> Option<PassWords> {
+        None
+    }
+
+    /// A pass ended; `engine` is that pass's own finish. The session task asks this BEFORE
+    /// [`TokenSink::finish`] (`LE1b` r1b wires that caller; r1a ships the hook): `Some` runs
+    /// another GEN with these words - `prompt: Some`, the whole prompt so far - instead of
+    /// ending the reply, and `finish` comes only after the LAST pass. `None` - the default -
+    /// ends it here, as a single-pass reply always did.
+    fn next_pass(&mut self, engine: FinishReason) -> Option<PassWords> {
+        let _ = engine;
+        None
     }
 
     /// The reply ended; `engine` is the engine's own finish (`Cancel` also when the sink's stop
@@ -248,13 +270,21 @@ pub(super) struct PendingCtl {
 }
 
 /// What the session knows about the engine and the request when it makes a request's sink.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Not `Copy` since `LE1b` r1a: `prompt_ids` is shared by [`std::sync::Arc`], not copied.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SinkFacts {
     /// The engine's context (`Ready::max_context`).
     pub max_context: u32,
     /// The prompt's token count when the request's input is ids (`Prompt::Tokens`); 0 for a text
     /// prompt.
     pub prompt_len: u32,
+    /// The prompt's token ids when the session has them: `Prompt::Tokens` today, LE4's rendered
+    /// ids later; `None` for a text prompt.
+    pub prompt_ids: Option<std::sync::Arc<[u32]>>,
+    /// The engine runs a batch: the session's own `!self.solo`. Python skips the reasoning ban
+    /// on a batched engine (`basalt @ 0db0a4faa, serve/service.py` 2241: one bias map serves
+    /// every slot of the batch).
+    pub batched: bool,
 }
 
 /// A per-request sink maker: "the wiring supplies" the sink (design decision 4) and the session
@@ -341,3 +371,6 @@ impl SessionHandle {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

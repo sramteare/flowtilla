@@ -3,8 +3,9 @@
 //! [`cost_of`] (brief `logs/briefs/la4-r3a-session-task.md` item 2, the 400-line rule split from
 //! [`session_run`](super::session_run)).
 
+use super::session_task::PassWords;
 use crate::backend::Ready;
-use crate::basalt::sampling::{from_gen, sampling_words};
+use crate::basalt::sampling::{from_gen, sampling_words, Num};
 use crate::basalt::session::{
     BatchFacts, EngineFacts, InfoFacts, Prompt as SessionPrompt, SessionError, SessionSpec, TextPrompt,
 };
@@ -65,23 +66,52 @@ pub(super) fn facts_of(ready: &Ready, can_stop: bool, silence_s: f64) -> EngineF
 /// the sampling words of `from_gen` over an empty default set - the model file's own defaults are
 /// the wiring's to hand in (the brief's "an empty default is fine here").
 pub(super) fn spec_of(req: &GenRequest) -> Result<SessionSpec, EngineError> {
-    let prompt = match &req.input {
-        Prompt::Tokens(ids) => SessionPrompt::Ids(ids.iter().map(|&id| i64::from(id)).collect()),
-        Prompt::Text(text) => SessionPrompt::Text(TextPrompt {
-            // The `settle` clamp of `max_new` and the `plain`/`cut` spans are the glue's tokenizer
-            // business (`batch.rs` module doc); the batched engine holds the text as it is.
-            body: text.clone().into_bytes(),
-            plain: Vec::new(),
-            cuts: Vec::new(),
-            clip: false,
-        }),
-        // The template is the adapter's, not the engine's (`docs/design.md` §5.1, plan §5).
-        Prompt::Messages(_) => return Err(EngineError::Unsupported("generate from a message list")),
+    pass_spec_of(req, &PassWords::of_request(req))
+}
+
+/// The [`SessionSpec`] of ONE pass of a request (`LE1b` r1a, the shape of Python's per-pass
+/// `engine.generate(prompt, cap, sampling, ...)`, S1918-1930): the pass's prompt ids replace the
+/// request's own (`prompt + seg + extra`, S2258) while a `None` keeps it, the pass's cap is
+/// `max_new`, and the keys are the request's `from_gen` words with `REPLY_KEY` = `reply_at`
+/// (S2259), `GPROMPT_KEY` = `grammar_at` (S2261-2268, and `sampling_words` sends it only with a
+/// grammar, sampling.rs 241-246) and each ban id REPLACING the request's own bias value with
+/// -100.0 (Python's `bias[tid] = -100.0` over the request's dict copy, S2246-2248). The session
+/// and its pin stay the request's own (the same session key gives the engine's prompt cache).
+pub(super) fn pass_spec_of(req: &GenRequest, pass: &PassWords) -> Result<SessionSpec, EngineError> {
+    let prompt = match &pass.prompt {
+        Some(ids) => SessionPrompt::Ids(ids.iter().map(|&id| i64::from(id)).collect()),
+        None => match &req.input {
+            Prompt::Tokens(ids) => SessionPrompt::Ids(ids.iter().map(|&id| i64::from(id)).collect()),
+            Prompt::Text(text) => SessionPrompt::Text(TextPrompt {
+                // The `settle` clamp of `max_new` and the `plain`/`cut` spans are the glue's tokenizer
+                // business (`batch.rs` module doc); the batched engine holds the text as it is.
+                body: text.clone().into_bytes(),
+                plain: Vec::new(),
+                cuts: Vec::new(),
+                clip: false,
+            }),
+            // The template is the adapter's, not the engine's (`docs/design.md` §5.1, plan §5).
+            Prompt::Messages(_) => return Err(EngineError::Unsupported("generate from a message list")),
+        },
     };
+    let mut wire = from_gen(req, &[]);
+    wire.reply = pass.reply_at.map(|at| Num::Int(i128::from(at)));
+    wire.gprompt = pass.grammar_at.map(|at| Num::Int(i128::from(at)));
+    if !pass.ban_ids.is_empty() {
+        let mut bias = wire.logit_bias.take().unwrap_or_default();
+        for id in &pass.ban_ids {
+            let id = i64::from(*id);
+            match bias.iter_mut().find(|(banned, _)| *banned == id) {
+                Some(entry) => entry.1 = -100.0,
+                None => bias.push((id, -100.0)),
+            }
+        }
+        wire.logit_bias = Some(bias);
+    }
     Ok(SessionSpec {
         prompt,
-        max_new: i64::from(req.max_new),
-        keys: sampling_words(&from_gen(req, &[])),
+        max_new: i64::from(pass.cap),
+        keys: sampling_words(&wire),
         embeddings: None,
         session: req.session.clone(),
         pin_session: false,
@@ -172,4 +202,155 @@ pub(super) fn cost_of(last: &Last) -> (FinishReason, Usage, Timings) {
             generate_ms: last.decode_ms.unwrap_or(0.0),
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Step 0 guard (`LE1b` r1a): the whole [`SessionSpec`] of a plain text request - the text as
+    /// the engine holds it (`TextPrompt` with empty spans/cuts and no clip, `session_map.rs`
+    /// 70-77), the cap as given, no sampling words (empty, `sampling_words` 154-158), no
+    /// session, no pin.
+    #[test]
+    fn spec_of_plain_text_request_is_pinned() {
+        let req = GenRequest::text("hi".to_string(), 16);
+        let Ok(spec) = spec_of(&req) else {
+            panic!("a text request is supported");
+        };
+        assert_eq!(
+            spec,
+            SessionSpec {
+                prompt: SessionPrompt::Text(TextPrompt {
+                    body: b"hi".to_vec(),
+                    plain: Vec::new(),
+                    cuts: Vec::new(),
+                    clip: false,
+                }),
+                max_new: 16,
+                keys: String::new(),
+                embeddings: None,
+                session: None,
+                pin_session: false,
+            }
+        );
+    }
+
+    /// Step 0 guard (`LE1b` r1a): an ids prompt with sampling words, a logit bias and a grammar -
+    /// the ids as given (`session_map.rs` 69), and the `keys` in `sampling_words` order
+    /// (sampling.rs 158-257): ` temperature=`, ` top_k=`, then ` logit_bias=` sorted by id with
+    /// `%g` values (279-295), then ` grammar=` with the compact text verbatim (311-334).
+    #[test]
+    fn spec_of_sampling_bias_grammar_is_pinned() {
+        let mut req = GenRequest::new(Prompt::Tokens(vec![7, 8]), 32);
+        req.sampling.temperature = Some(0.7);
+        req.sampling.top_k = Some(40);
+        req.sampling.logit_bias = vec![(5, -1.0)];
+        req.grammar = Some(r#"{"type":"object"}"#.to_string());
+        let Ok(spec) = spec_of(&req) else {
+            panic!("an ids request is supported");
+        };
+        assert_eq!(spec.prompt, SessionPrompt::Ids(vec![7, 8]));
+        assert_eq!(spec.max_new, 32);
+        assert_eq!(
+            spec.keys,
+            " temperature=0.7 top_k=40 logit_bias=5:-1 grammar={\"type\":\"object\"}"
+        );
+        assert_eq!(spec.embeddings, None);
+        assert_eq!(spec.session, None);
+        assert!(!spec.pin_session, "spec_of pins no session today (session_map.rs 87)");
+    }
+
+    /// Step 0 guard (`LE1b` r1a): the request's session key rides into the spec as it stands
+    /// (`session_map.rs` 86, process.py:1455-1458), and `pin_session` stays `false` (87).
+    #[test]
+    fn spec_of_session_key_and_pin_are_pinned() {
+        let mut req = GenRequest::text("go".to_string(), 8);
+        req.session = Some("conv-1".to_string());
+        let Ok(spec) = spec_of(&req) else {
+            panic!("a text request is supported");
+        };
+        assert_eq!(spec.max_new, 8);
+        assert_eq!(spec.keys, "");
+        assert_eq!(spec.session.as_deref(), Some("conv-1"));
+        assert!(!spec.pin_session, "spec_of pins no session today (session_map.rs 87)");
+    }
+
+    /// `LE1b` r1a: a continuation pass - `prompt + seg` ids (S2258) replace the prompt, `cap` is
+    /// `max_new`, and `REPLY_KEY` (S2259) rides the keys as ` reply=N` (sampling.rs 247-250).
+    #[test]
+    fn pass_spec_of_continuation_sends_ids_and_reply() {
+        let req = GenRequest::text("hi".to_string(), 8);
+        let pass = PassWords {
+            prompt: Some(vec![1, 2, 3]),
+            cap: 64,
+            ban_ids: Vec::new(),
+            reply_at: Some(11),
+            grammar_at: None,
+        };
+        let Ok(spec) = pass_spec_of(&req, &pass) else {
+            panic!("a text request with an ids continuation is supported");
+        };
+        assert_eq!(spec.prompt, SessionPrompt::Ids(vec![1, 2, 3]));
+        assert_eq!(spec.max_new, 64);
+        assert_eq!(spec.keys, " reply=11");
+    }
+
+    /// `LE1b` r1a: the reasoning ban REPLACES the request's own value for a banned id
+    /// (`bias[tid] = -100.0`, S2246-2248), never a second entry for it; the keys stay sorted.
+    #[test]
+    fn pass_spec_of_ban_replaces_the_requests_bias_value() {
+        let mut req = GenRequest::new(Prompt::Tokens(vec![1]), 8);
+        req.sampling.logit_bias = vec![(5, -0.5)];
+        let pass = PassWords {
+            prompt: None,
+            cap: 8,
+            ban_ids: vec![5, 9],
+            reply_at: None,
+            grammar_at: None,
+        };
+        let Ok(spec) = pass_spec_of(&req, &pass) else {
+            panic!("an ids request is supported");
+        };
+        assert_eq!(spec.keys, " logit_bias=5:-100,9:-100");
+        assert!(!spec.keys.contains("-0.5"), "the replaced value is gone: {}", spec.keys);
+    }
+
+    /// `LE1b` r1a: `GPROMPT_KEY` goes out ONLY with a grammar (`gp = if gram.is_empty() { "" }
+    /// else {...}`, sampling.rs 241-246; Python sends the key only under `if has_grammar`,
+    /// S2261-2268): a `grammar_at` on a grammarless request sends no ` gprompt` word.
+    #[test]
+    fn pass_spec_of_grammar_at_without_a_grammar_sends_nothing() {
+        let req = GenRequest::text("hi".to_string(), 8);
+        let pass = PassWords {
+            prompt: None,
+            cap: 8,
+            ban_ids: Vec::new(),
+            reply_at: None,
+            grammar_at: Some(4),
+        };
+        let Ok(spec) = pass_spec_of(&req, &pass) else {
+            panic!("a text request is supported");
+        };
+        assert_eq!(spec.keys, "");
+    }
+
+    /// `LE1b` r1a: with a grammar the ` gprompt=` word follows the ` grammar=` word
+    /// (sampling.rs 241-254; S2261-2268).
+    #[test]
+    fn pass_spec_of_grammar_at_with_a_grammar_sends_gprompt() {
+        let mut req = GenRequest::text("hi".to_string(), 8);
+        req.grammar = Some(r#"{"type":"object"}"#.to_string());
+        let pass = PassWords {
+            prompt: None,
+            cap: 8,
+            ban_ids: Vec::new(),
+            reply_at: None,
+            grammar_at: Some(4),
+        };
+        let Ok(spec) = pass_spec_of(&req, &pass) else {
+            panic!("a text request is supported");
+        };
+        assert_eq!(spec.keys, " grammar={\"type\":\"object\"} gprompt=4");
+    }
 }
