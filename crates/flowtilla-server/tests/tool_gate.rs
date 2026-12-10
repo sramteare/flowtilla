@@ -269,13 +269,17 @@ impl Boot {
 impl Drop for Boot {
     fn drop(&mut self) {
         let pid = self.child.id();
-        for kid in children_of(pid) {
-            if is_socat(kid) {
-                let _ = Command::new("kill").args(["-9", &kid.to_string()]).status();
-            }
-        }
+        // While `try_wait` says running, the child is UNREAPED: its pid cannot
+        // have been reused, so its socat children are ours. Once reaped
+        // (`stop_and_wait`, an exit seen by `try_wait`) the pid may belong to
+        // a stranger, and nothing is signalled by it.
         let running = self.child.try_wait().is_ok_and(|status| status.is_none());
         if running {
+            for kid in children_of(pid) {
+                if is_socat(kid) {
+                    let _ = Command::new("kill").args(["-9", &kid.to_string()]).status();
+                }
+            }
             let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
         }
         let _ = self.child.wait();
