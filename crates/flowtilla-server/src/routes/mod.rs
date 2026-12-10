@@ -32,6 +32,7 @@ mod cards;
 mod chat;
 mod control;
 mod gates;
+mod messages;
 mod status;
 mod turn;
 mod util;
@@ -197,6 +198,10 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
         .route("/models/load", post(control::v1_load))
         .route("/models/unload", post(control::v1_unload))
         .route("/v1/chat/completions", post(chat::chat_completions))
+        .route("/v1/messages", post(messages::messages))
+        .route("/v1/messages/count_tokens", post(messages::count_tokens))
+        .route("/v1/v1/messages", post(messages::messages))
+        .route("/v1/v1/messages/count_tokens", post(messages::count_tokens))
         .route("/v1/completions", post(util::completions))
         .route("/tokenize", post(util::tokenize))
         .route("/detokenize", post(util::detokenize))
