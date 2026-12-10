@@ -642,7 +642,7 @@ async fn forward_passes_tool_call_id_and_name_only_on_the_first_fragment() {
                 assert_eq!(*finish_reason, FinishReason::Stop, "[DONE] finishes");
             }
             GenEvent::Error(e) => panic!("errored: {e}"),
-            GenEvent::Delta(_) => panic!("delta last"),
+            GenEvent::Delta(_) | GenEvent::Counted { .. } => panic!("a delta or a count came last"),
         }
         assert!(stream.wait_ended(Duration::from_secs(1)).await, "ended");
         // One recorded POST, the child_chat_body JSON with the JSON headers;
@@ -705,7 +705,7 @@ async fn forward_opens_two_calls_piled_on_the_default_index() {
                 assert_eq!(*finish_reason, FinishReason::Stop, "[DONE] finishes");
             }
             GenEvent::Error(e) => panic!("errored: {e}"),
-            GenEvent::Delta(_) => panic!("delta last"),
+            GenEvent::Delta(_) | GenEvent::Counted { .. } => panic!("a delta or a count came last"),
         }
         assert!(stream.wait_ended(Duration::from_secs(1)).await, "ended");
     };
@@ -754,7 +754,7 @@ async fn forward_splits_two_calls_at_one_index_with_the_id_on_the_first_fragment
                 assert_eq!(*finish_reason, FinishReason::Stop, "[DONE] finishes");
             }
             GenEvent::Error(e) => panic!("errored: {e}"),
-            GenEvent::Delta(_) => panic!("delta last"),
+            GenEvent::Delta(_) | GenEvent::Counted { .. } => panic!("a delta or a count came last"),
         }
         assert!(stream.wait_ended(Duration::from_secs(1)).await, "ended");
     };
@@ -776,7 +776,7 @@ async fn forward_leaves_a_normal_stream_untouched() {
             .iter()
             .map(|e| match e {
                 GenEvent::Delta(d) => d.content.clone(),
-                GenEvent::Done { .. } | GenEvent::Error(_) => String::new(),
+                GenEvent::Counted { .. } | GenEvent::Done { .. } | GenEvent::Error(_) => String::new(),
             })
             .collect();
         assert_eq!(content, "Hello!", "deltas in order, untouched");
@@ -785,7 +785,7 @@ async fn forward_leaves_a_normal_stream_untouched() {
         match events.last().expect("a terminal event") {
             GenEvent::Done { finish_reason, .. } => assert_eq!(*finish_reason, FinishReason::Stop),
             GenEvent::Error(e) => panic!("errored: {e}"),
-            GenEvent::Delta(_) => panic!("delta last"),
+            GenEvent::Delta(_) | GenEvent::Counted { .. } => panic!("a delta or a count came last"),
         }
         assert!(stream.wait_ended(Duration::from_secs(1)).await, "ended");
     };
@@ -820,7 +820,7 @@ async fn forward_passes_the_first_fragment_before_an_early_close() {
                 assert_eq!(kind, "stream");
                 assert!(message.contains("ended before"), "the early close is named: {message}");
             }
-            other @ (GenEvent::Delta(_) | GenEvent::Done { .. } | GenEvent::Error(_)) => {
+            other @ (GenEvent::Delta(_) | GenEvent::Counted { .. } | GenEvent::Done { .. } | GenEvent::Error(_)) => {
                 panic!("not the close error: {other:?}")
             }
         }
@@ -850,7 +850,7 @@ async fn forward_a_non_stream_error_answer_still_errors() {
                 assert_eq!(kind, "server_error");
                 assert_eq!(message, "boom");
             }
-            other @ (GenEvent::Delta(_) | GenEvent::Done { .. } | GenEvent::Error(_)) => {
+            other @ (GenEvent::Delta(_) | GenEvent::Counted { .. } | GenEvent::Done { .. } | GenEvent::Error(_)) => {
                 panic!("not the engine's error: {other:?}")
             }
         }
