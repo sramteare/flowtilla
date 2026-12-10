@@ -2091,7 +2091,11 @@ mod tests {
         let line_stop = Act::STOPPING_LINE | Act::START_STOP;
         let kill_drain = Act::FORCE | Act::OPEN_DRAIN;
         #[rustfmt::skip]
-        let cells: [Row; 25] = [
+        let cells: [Row; 29] = [
+            (Stopping, OFF, 0, OPEN, Int, Draining, 0, OFF, kill_drain, "865, 888-894: an INT after a first TERM still raises: force"),
+            (Draining, OFF, 0, OPEN, Int, Done, 0, OFF, Act::FORCE, "865, 888-894: an INT after a first TERM forces in the drain too"),
+            (Stopping, ARMED, 0, GONE, StopClosed, Done, 1, ARMED, Act::OPEN_DRAIN, "deviation: rc 1, and nothing left to drain"),
+            (BootWait, ARMED, 0, GONE, BootWaitOver, Stopping, 1, ARMED, Act::START_STOP, "878-879: rc = 1 even with the HTTP server gone"),
             (Running, ARMED, 0, OPEN, Int, Stopping, 0, ARMED, line_stop, "865, 880-885: the first Ctrl+C: the stopping line, router.stop()"),
             (Running, ARMED, 0, OPEN, Term, Stopping, 0, OFF, line_stop, "858-860: the first TERM sets SIG_IGN, takes Ctrl+C's path"),
             (Running, ARMED, 0, OPEN, ServedEnded, Stopping, 0, ARMED, Act::START_STOP, "deviation: the HTTP server ending on its own starts the stop"),
