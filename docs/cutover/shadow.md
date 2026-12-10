@@ -87,7 +87,8 @@ The driver turns a recording set into one ordered list of **events**:
 | a scripted command | the pass bar §1.3 scripted rows: a load that must make room, a RAM-guard refusal (the meminfo file lowered), a hold on a busy card, a wake, an idle unload (the shortened idle timers of decision 2, §5), an engine death (the wrapper kills the fake), a conversation continued after sleep and after a restart |
 
 Recorded vision requests (any request carrying an image part) are left out of the replay and only counted: the
-wrapper does not answer `ENC`, so replaying them would hang. They are checked in G2 (decision 3, §5).
+wrapper does not answer `ENC`, so replaying them would hang. They are checked in G2 (decision 3, §5). The report says so,
+since the vision models' loads and residency then drop out of the snapshots of the replay.
 
 The same list drives both routers, one event at a time: the driver applies an event to both, waits until both are
 **quiet**, then takes the **snapshot**. Quiet means: no byte to or from any engine wrapper for 200 ms, every request
