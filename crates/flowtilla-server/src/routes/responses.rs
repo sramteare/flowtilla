@@ -648,14 +648,20 @@ impl AnswerWriter for ResponsesAnswer {
             // `response.completed`.
             return Vec::new();
         }
-        // IR-2: `Usage` carries no reasoning token count until the engine
-        // reports one (`docs/followups.md`), and only the engine's service
-        // loop knows it: the Python counts the tokens of its thinking state
-        // (`serve/service.py` 2011) and hands the count to `Assembler.finish`
-        // (`serve/api/responses.py` 622-625). A route that counted the
-        // reasoning text it forwarded would fake the engine's measure, so this
-        // sends the 0 the field holds until the count travels as data.
-        let frames = Self::frames(self.assembler.finish(end.finish_reason, end.usage, 0, Self::now()));
+        // The reasoning count is the engine's own measure, and it travels as
+        // data on the `Usage` (IR-2): the Python's service loop tallies the
+        // tokens it produces while its parser sits in the reasoning state
+        // (`serve/service.py` 2011), answers it as the `DONE`'s
+        // `reasoning_tokens` (2381), and the finish reports it -
+        // `usage.output_tokens_details.reasoning_tokens` from
+        // `done.get("reasoning_tokens", 0)` (`serve/api/responses.py`
+        // 622-625). The route never counts the reasoning text it forwarded:
+        // that would fake the engine's measure.
+        let frames =
+            Self::frames(
+                self.assembler
+                    .finish(end.finish_reason, end.usage, end.usage.reasoning_tokens, Self::now()),
+            );
         self.note_frames(&frames);
         frames
     }
