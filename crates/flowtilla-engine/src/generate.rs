@@ -132,7 +132,9 @@ pub enum ContentPart {
     /// `_video_source` / `_video_item`): its source and the client's own sampling options exactly as sent.
     /// Validation (`fps` above 0 and at most 60, `max_frames` a whole number from 4 to 768, no video in a
     /// system or tool turn - serve/service.py 1455-1464, whose messages repeat the raw value's repr) is the
-    /// consumer's: `MV1b` or LE4's render. This type only carries the values unchanged.
+    /// server's: `flowtilla-server`'s `routes/media.rs` (`MV1a` step 3b), where the no-vision, reads-no-video
+    /// and video-state refusals run only on facts the server holds. This type only carries the values
+    /// unchanged.
     Video {
         /// `_video_source`: a data: URL, an http(s) URL or a local path; "" when the part names none.
         url: String,
