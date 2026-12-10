@@ -19,6 +19,8 @@ LOW review findings that did not block a commit. Newest first.
   (S2399) unless one did - unreachable while the engine's stop ids are the dialect's.
 - Logprobs are not carried into `Delta.logprobs` (no `wire::Logprobs` -> `TokenLogprob` conversion yet).
 - Text prompts reach the sink with `prompt_len` 0 (IR-8), pinned by `le1_gap_text_prompt_has_no_prompt_length`.
+- The sink-stop tests (`basalt_le1_hooks.rs`) run the fake with no `--max-running`, so only the solo core is
+  exercised; the batch core shares `Task::finish` but has no test of its own for the sink-stop tail.
 
 ## Static checks (2026-12-07, Claude + DeepSeek reviews of tools/check.sh)
 
