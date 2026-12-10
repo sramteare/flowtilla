@@ -138,7 +138,7 @@ async fn start_one(dir: &Path, slot_context: Option<&str>) -> (BasaltBackend, Li
     let spawned = seen.try_recv().expect("on_spawn ran before start returned");
     let guard = KillGuard::new(spawned.pids[0]);
     let lines: Lines = inbox.try_recv().expect("the Lines were handed out");
-    let sinks: SinkMaker = Arc::new(|_| Box::new(ByteSink::new()));
+    let sinks: SinkMaker = Arc::new(|_, _| Box::new(ByteSink::new()));
     backend
         .spawn_session(lines, &ready, REPLICA, sinks)
         .expect("the task attaches to the running process");

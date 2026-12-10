@@ -93,6 +93,21 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
     }
 
+    /// The floor: how many scenarios this round ships; raised when scenarios are added, never lowered.
+    const SCENARIO_FLOOR: usize = 54;
+
+    /// How many `*.json` files sit directly in `dir`: the same filter `load_dir`
+    /// reads with (a directory entry that is a file whose extension is `json`),
+    /// so the two counts can only disagree when a file does not load.
+    fn json_file_count(dir: &Path) -> std::io::Result<usize> {
+        let entries = std::fs::read_dir(dir)?;
+        Ok(entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_file() && path.extension().is_some_and(|ext| ext == "json"))
+            .count())
+    }
+
     #[test]
     fn unknown_field_names_file_and_field() -> Result<(), Box<dyn std::error::Error>> {
         let dir = repo_root().join(format!("logs/tmp/scenario-typo-{}", std::process::id()));
@@ -120,9 +135,23 @@ mod tests {
 
     #[test]
     fn shipped_scenarios_still_load() -> Result<(), Box<dyn std::error::Error>> {
-        let loaded = load_dir(&repo_root().join("conformance/scenarios"))?;
-        if loaded.len() != 15 {
-            return Err(format!("expected 15 scenarios, got {}", loaded.len()).into());
+        let dir = repo_root().join("conformance/scenarios");
+        let shipped = json_file_count(&dir)?;
+        let loaded = load_dir(&dir)?;
+        if loaded.len() != shipped {
+            return Err(format!(
+                "{} of the {} json files in conformance/scenarios loaded",
+                loaded.len(),
+                shipped
+            )
+            .into());
+        }
+        if loaded.len() < SCENARIO_FLOOR {
+            return Err(format!(
+                "{} scenarios load, below the floor of {SCENARIO_FLOOR}: a shipped scenario was lost or stopped loading",
+                loaded.len()
+            )
+            .into());
         }
         Ok(())
     }

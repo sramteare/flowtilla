@@ -75,14 +75,11 @@ fn spec(words: &[String]) -> LaunchSpec {
 }
 
 fn sinks() -> SinkMaker {
-    Arc::new(|_| Box::new(ByteSink::new()))
+    Arc::new(|_, _| Box::new(ByteSink::new()))
 }
 
 fn request(prompt: &str, max_new: u32) -> GenRequest {
-    GenRequest {
-        input: Prompt::Tokens(prompt.bytes().map(u32::from).collect()),
-        ..GenRequest::text(String::new(), max_new)
-    }
+    GenRequest::new(Prompt::Tokens(prompt.bytes().map(u32::from).collect()), max_new)
 }
 
 /// The drop guard that ends the child when an assertion below fails.
@@ -201,6 +198,7 @@ async fn collect(stream: &mut GenStream) -> (usize, FinishReason) {
             }
             Some(GenEvent::Done { finish_reason, .. }) => return (deltas, finish_reason),
             Some(GenEvent::Error(error)) => panic!("the request failed: {error:?}"),
+            Some(GenEvent::Counted { .. }) => {}
             None => panic!("the stream ended without the engine's end"),
         }
     }

@@ -1,0 +1,11 @@
+{
+  "name": "060-responses-text",
+  "steps": [
+    {
+      "method": "POST",
+      "path": "/v1/responses",
+      "headers": {"content-type": "application/json"},
+      "body": {"model": "basalt", "input": "hi"}
+    }
+  ]
+}

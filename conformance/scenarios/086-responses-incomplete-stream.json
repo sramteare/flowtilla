@@ -1,0 +1,25 @@
+{
+  "name": "086-responses-incomplete-stream",
+  "server_args": [
+    "--script",
+    "This answer would be much longer than the token cap allows."
+  ],
+  "steps": [
+    {
+      "method": "POST",
+      "path": "/v1/responses",
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "model": "basalt",
+        "input": "hi",
+        "stream": true,
+        "max_output_tokens": 6,
+        "reasoning": {
+          "effort": "none"
+        }
+      }
+    }
+  ]
+}

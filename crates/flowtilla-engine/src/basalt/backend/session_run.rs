@@ -140,6 +140,11 @@ pub(super) struct Live {
     /// The bound ran out and ended the stream: the core's own `End` is then swallowed, the
     /// stream has spoken its last word already.
     pub(super) stalled: bool,
+    /// The sink asked to stop the engine (`wants_stop` in `act`): not a client cancel - the
+    /// cancel bit stays down so the `finish` tail still reaches the stream. `deliver_stops`
+    /// (where this flag is read) hands the core its `Input::Cancel`; the stop lives inside
+    /// the task, so the outside watch `undelivered` neither sees it nor needs to.
+    pub(super) sink_stop: bool,
 }
 
 /// The silence bound a live request runs under ([`SilenceBounds`], R3b concern 3): the
@@ -296,6 +301,11 @@ impl Task {
                 () = sleep_to(self.ctl_wake(self.wake())) => { self.tick().await; self.ctl_timeout(); },
             }
             self.settle().await;
+            // A sink stop raised in this iteration's `act` carries no shared bit to wake
+            // `stop_wake`: the task delivers it right after the batch that raised it.
+            if self.sink_stop_due() {
+                self.deliver_stops().await;
+            }
             if self.ctl_closed && self.cores.iter().all(Option::is_none) {
                 break;
             }
