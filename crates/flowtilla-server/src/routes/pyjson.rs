@@ -35,6 +35,11 @@
 /// off (`json.detect_encoding` reads and drops the signature): the positions
 /// are then counted in the stripped document, and a body that is only the BOM
 /// is the empty document.
+///
+/// The strip happens ONCE, at the caller: the Python's `json.loads(bytes)`
+/// takes the BOM off inside the decode, and a route hands this module the
+/// bytes as they came off the wire - [`decode_error`] and [`value_error`]
+/// scan what they are given.
 #[must_use]
 pub(crate) fn strip_utf8_bom(body: &[u8]) -> &[u8] {
     body.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(body)
@@ -42,13 +47,14 @@ pub(crate) fn strip_utf8_bom(body: &[u8]) -> &[u8] {
 
 /// The `json.loads` error of `body`: the Python's message, or `None` when
 /// Python's `json.loads` would parse it - `NaN` and a bare scalar parse, an
-/// empty body does not. The BOM comes off first ([`strip_utf8_bom`]). A body
+/// empty body does not. The caller takes the BOM off first, once
+/// ([`strip_utf8_bom`]), as the Python's decode of bytes does inside. A body
 /// that is not valid UTF-8 is scanned as `String::from_utf8_lossy` reads it;
 /// Python would fail the decode before the parse, and no golden pins that
 /// body.
 #[must_use]
 pub(crate) fn decode_error(body: &[u8]) -> Option<String> {
-    let text = String::from_utf8_lossy(strip_utf8_bom(body));
+    let text = String::from_utf8_lossy(body);
     match scan_json(&text) {
         Ok(()) => None,
         Err((message, position)) => Some(py_json_message(scan_message(message), &text, position)),
@@ -60,10 +66,11 @@ pub(crate) fn decode_error(body: &[u8]) -> Option<String> {
 /// and `Infinity` are Python-parseable and `serde_json` rejects them, where
 /// Python has no message to word - this reports its generic one at the
 /// parser's position, counted as the Python counts it (line, column and char
-/// off the whole document, [`absolute_position`]).
+/// off the whole document, [`absolute_position`]). The caller hands the body
+/// with the BOM already off, once ([`strip_utf8_bom`]).
 #[must_use]
 pub(crate) fn value_error(body: &[u8], line: usize, column: usize) -> String {
-    let text = String::from_utf8_lossy(strip_utf8_bom(body));
+    let text = String::from_utf8_lossy(body);
     let position = absolute_position(&text, line, column);
     py_json_message(scan_message("value"), &text, position)
 }
@@ -551,26 +558,27 @@ mod tests {
         );
     }
 
-    /// The UTF-8 BOM comes off before the parse, as the Python's `json.loads`
-    /// on bytes takes it off (`json.detect_encoding`): the positions are then
-    /// counted in the stripped document. Recorded with `python3 -I -c`
-    /// (3.14.4): `json.loads(b"\xef\xbb\xbf{not json")` words its failure
-    /// at char 1, and a BOM alone is the empty document's `Expecting value`.
+    /// The UTF-8 BOM comes off once, at the caller, as the Python's
+    /// `json.loads` on bytes takes it off inside the decode
+    /// (`json.detect_encoding`): the positions are then counted in the
+    /// stripped document. Recorded with `python3 -I -c` (3.14.4):
+    /// `json.loads(b"\xef\xbb\xbf{not json")` words its failure at char 1,
+    /// and a BOM alone is the empty document's `Expecting value`.
     #[test]
-    fn the_utf8_bom_is_stripped_before_the_scan() {
+    fn the_utf8_bom_comes_off_once_at_the_caller() {
         let mut body = vec![0xEF, 0xBB, 0xBF];
         body.extend_from_slice(b"{not json");
         assert_eq!(
             Some("Expecting property name enclosed in double quotes: line 1 column 2 (char 1)".to_owned()),
-            decode_error(&body),
+            decode_error(super::strip_utf8_bom(&body)),
         );
         assert_eq!(
             Some("Expecting value: line 1 column 1 (char 0)".to_owned()),
-            decode_error(&[0xEF, 0xBB, 0xBF]),
+            decode_error(super::strip_utf8_bom(&[0xEF, 0xBB, 0xBF])),
         );
         assert_eq!(
             None,
-            decode_error(&[0xEF, 0xBB, 0xBF, b'{', b'}']),
+            decode_error(super::strip_utf8_bom(&[0xEF, 0xBB, 0xBF, b'{', b'}'])),
             "the BOM off, the object parses"
         );
     }

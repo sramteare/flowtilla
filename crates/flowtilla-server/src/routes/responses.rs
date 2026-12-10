@@ -37,8 +37,8 @@ use super::body::json_response;
 use super::gates::api_gates;
 use super::pyjson::{decode_error, strip_utf8_bom, value_error};
 use super::turn::{
-    chat_body_bytes, collect_response, generate, header_pairs, py_str, sse_response, AnswerWriter, Ask, End, Error,
-    Format, Meta, HTTP_BODY_S, KEEPALIVE_S, KEEP_ALIVE,
+    chat_body_bytes, collect_response, generate, header_pairs, py_str, sse_response, AnswerWriter, Ask, Cause, End,
+    EngineCause, Error, Format, Meta, RefusalCause, HTTP_BODY_S, KEEPALIVE_S, KEEP_ALIVE,
 };
 use super::{await_generation_name, shown_model, Shared};
 
@@ -232,13 +232,16 @@ async fn responses_body(shared: &Shared, req: Request, exact: bool) -> Result<Ma
         Ok(bytes) => bytes,
         Err(answer) => return Err(responses_body_error(answer, exact).await),
     };
-    // `serve/handler.py` 658: `json.loads(self._body(...) or b"{}")` - an
-    // empty body is the empty object. The BOM comes off first, as the
-    // Python's decode of bytes takes it off (`json.detect_encoding`).
-    let bytes = strip_utf8_bom(&bytes);
+    // `serve/handler.py` 658: `json.loads(self._body(...) or b"{}")` - the
+    // emptiness test reads the RAW body: empty is the empty object, and a
+    // BOM-only body is not empty - it is the BOM, which the decode takes off
+    // (`json.detect_encoding`) down to the empty document it words
+    // `Expecting value` for. The BOM comes off once, here, for the scan and
+    // the parse alike.
     if bytes.is_empty() {
         return Ok(Map::new());
     }
+    let bytes = strip_utf8_bom(&bytes);
     if let Some(message) = decode_error(bytes) {
         return Err(json_response(StatusCode::BAD_REQUEST, &body_error(&message, exact)));
     }
@@ -384,53 +387,83 @@ impl Format for ResponsesFormat {
         Box::new(ResponsesAnswer::new(assembler))
     }
 
-    fn error_body(&self, _status: StatusCode, kind: &str, message: &str) -> String {
-        // The arms of this path, in the family they answer:
-        // - the busy refusal of the prepare phase is the Responses body with
-        //   the `model_busy` code (`serve/handler.py` 1144-1146);
-        // - a request the translation refused is the `input`-param'd
-        //   `ResponsesError`, with the context code when its message names
-        //   the context (1142-1143, 1188-1190);
-        // - an engine death is the Responses body with the `server_error`
-        //   code (1147-1149 in the prepare, 1181-1183 in the collect);
-        // - every other refusal - the RAM one through `_starting` (432-433,
-        //   caught at 845-846), `(GpuBusy, EngineStarting, ModelUnavailable)`
-        //   (872-873), `EngineStuck` (876-877), the plain 500 (855-856) - is
-        //   the two-key body, the `Retry-After` of the RAM one riding the
-        //   route's answer (rule R4.10).
-        //
-        // The death family cannot be told from the refusals by `kind` alone -
-        // both arrive as `server_error` - so it is read off the message: the
-        // API's `died()` appends the restart hint to every engine death
-        // ([`DIED_HINT`]).
-        match kind {
-            "model_busy" => error_body(message, "server_error", None, Some("model_busy")),
-            "invalid_request_error" => error_body(
-                message,
-                "invalid_request_error",
-                Some("input"),
-                if message.contains("context") {
-                    Some("context_length_exceeded")
-                } else {
-                    None
-                },
-            ),
-            "server_error" if message.ends_with(DIED_HINT) => {
-                error_body(message, "server_error", None, Some("server_error"))
-            }
-            _ => plain_error_body(kind, message),
+    fn error_body(&self, status: StatusCode, kind: &str, message: &str) -> String {
+        // The cause-less fallback: the route's errors always carry one and
+        // `Error::render` goes through [`Format::error_body_cause`], so a
+        // caller without a cause gets the two-key shape of a refusal no
+        // Python exception names.
+        self.error_body_cause(status, kind, message, &Cause::Refused(RefusalCause::Other))
+    }
+
+    fn error_body_cause(&self, _status: StatusCode, _kind: &str, message: &str, cause: &Cause) -> String {
+        // The arms of this route, by the cause - not by a word in the
+        // message:
+        // - a `ModelBusy` refusal is the Responses body with the `model_busy`
+        //   code at the table's 409 (`serve/handler.py` 1144-1146);
+        // - the RAM refusal is `_starting`: the two-key body at the table's
+        //   503, the `Retry-After` riding the route's answer (432-433,
+        //   845-846, rule R4.10);
+        // - `GpuBusy` (the `_nowhere` 503 and the wake-blocked with it),
+        //   `EngineStuck` and the router's `EngineDied` are the Responses
+        //   body, type and code `server_error`, the message as it came and
+        //   no restart hint (1147-1149);
+        // - `ModelUnavailable` is not caught by `_responses`: the `do_POST`
+        //   arm's two-key 503 without the retry ask (872-873);
+        // - an engine death on a collect is the Responses body with the
+        //   `server_error` code at the table's 503, the message carrying the
+        //   API's restart hint as it built it (1181-1183);
+        // - any other engine error is the Responses body with the
+        //   `server_error` code - the collect arm's 500, which
+        //   [`Format::collected_error`] sets (1184-1186);
+        // - the engine's 4xx refusal of this request is the `ResponsesError`:
+        //   the `input` param, the context code when the message names the
+        //   context (1188-1190).
+        match cause {
+            Cause::Refused(refusal) => match refusal {
+                RefusalCause::ModelBusy => error_body(message, "server_error", None, Some("model_busy")),
+                RefusalCause::RamShort | RefusalCause::ModelUnavailable | RefusalCause::Other => {
+                    plain_error_body("server_error", message)
+                }
+                RefusalCause::GpuBusy | RefusalCause::EngineStuck | RefusalCause::EngineDied => {
+                    error_body(message, "server_error", None, Some("server_error"))
+                }
+            },
+            Cause::Engine(engine) => match engine {
+                EngineCause::Died | EngineCause::Failed => {
+                    error_body(message, "server_error", None, Some("server_error"))
+                }
+                EngineCause::Refused => error_body(
+                    message,
+                    "invalid_request_error",
+                    Some("input"),
+                    if message.contains("context") {
+                        Some("context_length_exceeded")
+                    } else {
+                        None
+                    },
+                ),
+            },
         }
+    }
+
+    fn collected_error(&self, error: &Error) -> (StatusCode, String) {
+        // The collect arm's statuses (`serve/handler.py` 1180-1190): the
+        // engine's 5xx and its other failures are 500, not the shared table's
+        // 503; the death keeps its 503 and the 4xx refusal its own status.
+        let status = match &error.cause {
+            Cause::Engine(EngineCause::Failed) => StatusCode::INTERNAL_SERVER_ERROR,
+            Cause::Refused(_) | Cause::Engine(EngineCause::Died | EngineCause::Refused) => error.status,
+        };
+        (
+            status,
+            self.error_body_cause(error.status, &error.kind, &error.message, &error.cause),
+        )
     }
 
     fn route(&self) -> &'static str {
         "responses"
     }
 }
-
-/// The restart hint the API's `died()` appends to every engine death
-/// (`flowtilla-api`'s errors, `DIED_HINT` - private there, so the literal is
-/// repeated; [`is_refusal`] reads it, and the mid-stream death test pins it).
-const DIED_HINT: &str = "; the next request restarts it";
 
 /// One event as its frame: `event: <type>` with the event's JSON as the
 /// `data` line, byte for byte as `serve/handler.py` 1202-1204 `send` writes
@@ -439,29 +472,16 @@ fn frame(event: &Event) -> String {
     format!("event: {}\ndata: {}\n\n", event.kind, event.data)
 }
 
-/// Whether this error is a refusal rather than an engine failure: Python
-/// answers the refusals through `_stream_error` - the bare `event: error`
-/// frame whose `code` is `err.get("code")` of the two-key body, `null`
-/// (`serve/handler.py` 421-430) - and the engine's own failures through the
-/// items loop's arms, `response.failed` with the `server_error` code
-/// (1226-1230). The `kind` alone cannot tell them apart - both arrive as
-/// `server_error` - so the death family is read off the message's restart
-/// hint ([`DIED_HINT`]), and every other `server_error` on a stream is a
-/// refusal; `model_busy` is one by its kind, and the engine's `Failed` (an
-/// `invalid_request_error`) is a failure by its kind.
-fn is_refusal(error: &Error) -> bool {
-    error.kind == "model_busy" || (error.kind == "server_error" && !error.message.ends_with(DIED_HINT))
-}
-
-/// One answer's writer: the assembler, whether its stream has opened - the
-/// `failed` that arrives without an `opening` is the Python's `_stream_error`
-/// (`serve/handler.py` 418-430) - and the clock of the Python's idle beat:
-/// every quiet tick is the SSE comment, and once [`IN_PROGRESS_AFTER`] of
-/// quiet has passed since the last event the tick is `response.in_progress`
-/// and the quiet starts over (`serve/handler.py` 1205-1219).
+/// One answer's writer: the assembler and the clock of the Python's idle
+/// beat - every quiet tick is the SSE comment, and once [`IN_PROGRESS_AFTER`]
+/// of quiet has passed since the last event the tick is `response.in_progress`
+/// and the quiet starts over (`serve/handler.py` 1205-1219). The writer's
+/// `failed` answers by the error's [`Cause`], not by whether the stream had
+/// opened: a refusal rides `_stream_error`'s bare frame and an engine failure
+/// rides `response.failed` alike, before or after the first event alike
+/// (`serve/handler.py` 418-430, 1226-1230).
 struct ResponsesAnswer {
     assembler: Assembler,
-    created: bool,
     clock: IdleClock,
     /// The now of the last frame this writer gave the stream; the tick
     /// measures its quiet from here, as the handler's `last` does.
@@ -509,12 +529,7 @@ impl ResponsesAnswer {
     fn new(assembler: Assembler) -> Self {
         let clock = IdleClock::system();
         let last = Cell::new(clock.now());
-        Self {
-            assembler,
-            created: false,
-            clock,
-            last,
-        }
+        Self { assembler, clock, last }
     }
 
     /// A writer whose clock a test turns by hand, starting at `now`.
@@ -537,7 +552,6 @@ impl ResponsesAnswer {
                 },
                 random_ids(),
             ),
-            created: false,
             clock,
             last,
         }
@@ -567,7 +581,6 @@ impl ResponsesAnswer {
 
 impl AnswerWriter for ResponsesAnswer {
     fn opening(&mut self) -> Vec<String> {
-        self.created = true;
         let frames = Self::frames(self.assembler.start());
         self.note_frames(&frames);
         frames
@@ -600,26 +613,37 @@ impl AnswerWriter for ResponsesAnswer {
     }
 
     fn failed(&mut self, error: &Error) -> Vec<String> {
-        if is_refusal(error) {
-            // The refusal that lands after the headers went out: Python's
-            // `do_POST` arm answers its body through `_json` into
-            // `_stream_error` (`serve/handler.py` 421-430) - the bare
-            // `event: error` frame whose `code` is `err.get("code")` of that
-            // two-key body: `null`, the body carries no code - whatever the
-            // stream had sent before it, and no `response.failed`, which is
-            // the engine death's frame alone.
-            let data = format!(
-                "{{\"type\": \"error\", \"code\": null, \"message\": {}}}",
-                py_string(&error.message)
-            );
-            return vec![frame(&Event { kind: "error", data })];
+        match &error.cause {
+            Cause::Refused(refusal) => {
+                // The refusal that lands after the headers went out: Python's
+                // `do_POST` arm answers its body through `_json` into
+                // `_stream_error` (`serve/handler.py` 421-430) - the bare
+                // `event: error` frame whose `code` is `err.get("code")` of
+                // that body: the code of the Responses body this refusal
+                // answers before headers, `null` for the two-key ones - and
+                // no `response.failed`, which is an engine failure's frame.
+                let code = match refusal {
+                    RefusalCause::ModelBusy => "\"model_busy\"",
+                    RefusalCause::GpuBusy | RefusalCause::EngineStuck | RefusalCause::EngineDied => "\"server_error\"",
+                    RefusalCause::RamShort | RefusalCause::ModelUnavailable | RefusalCause::Other => "null",
+                };
+                let data = format!(
+                    "{{\"type\": \"error\", \"code\": {code}, \"message\": {}}}",
+                    py_string(&error.message)
+                );
+                vec![frame(&Event { kind: "error", data })]
+            }
+            Cause::Engine(_) => {
+                // The engine's own failure: the items loop's arms
+                // (`serve/handler.py` 1131-1134, 1226-1230) answer
+                // `response.failed` with the `server_error` code, before or
+                // after the first event alike - a death's message carries the
+                // API's restart hint as the table built it.
+                let frames = Self::frames(self.assembler.failed(&error.message, "server_error"));
+                self.note_frames(&frames);
+                frames
+            }
         }
-        // The engine's own failure: the items loop's arms
-        // (`serve/handler.py` 1226-1230) answer `response.failed` with the
-        // `server_error` code, before or after the first event alike.
-        let frames = Self::frames(self.assembler.failed(&error.message, "server_error"));
-        self.note_frames(&frames);
-        frames
     }
 
     fn idle(&mut self) -> String {
@@ -649,7 +673,11 @@ impl AnswerWriter for ResponsesAnswer {
 
 #[cfg(test)]
 mod tests {
-    use super::{AnswerWriter, Delta, Duration, IdleClock, ResponsesAnswer, IN_PROGRESS_AFTER};
+    use super::{
+        error_body, plain_error_body, AnswerWriter, Cause, Delta, Duration, EngineCause, Error, Format, IdleClock,
+        RefusalCause, ResponsesAnswer, ResponsesFormat, StatusCode, IN_PROGRESS_AFTER,
+    };
+    use serde_json::Map;
 
     /// Python's idle beat (`serve/handler.py` 1206-1219) as the writer
     /// repeats it: a tick inside the 15 s is the bare SSE comment, a tick
@@ -722,6 +750,226 @@ mod tests {
         assert!(
             writer.idle().starts_with("event: response.in_progress\ndata: "),
             "the frameless delta did not reset the quiet"
+        );
+    }
+
+    /// A, before headers: the body each cause answers - the Python's arms
+    /// (`serve/handler.py` 1138-1190) mapped to this route's body. The
+    /// status is the shared table's, not this function's.
+    #[test]
+    fn the_cause_picks_the_body_by_the_python_arm() {
+        let format = ResponsesFormat::new(Map::new(), &[], false);
+        // The busy refusal: the Responses body with the `model_busy` code
+        // (1144-1146).
+        assert_eq!(
+            format.error_body_cause(
+                StatusCode::CONFLICT,
+                "server_error",
+                "the model is busy",
+                &Cause::Refused(RefusalCause::ModelBusy),
+            ),
+            error_body("the model is busy", "server_error", None, Some("model_busy")),
+        );
+        // `GpuBusy` (the `_nowhere` and the wake-blocked with it),
+        // `EngineStuck` and the router's `EngineDied`: the Responses body,
+        // type and code `server_error`, the message as it came (1147-1149).
+        for cause in [
+            RefusalCause::GpuBusy,
+            RefusalCause::EngineStuck,
+            RefusalCause::EngineDied,
+        ] {
+            assert_eq!(
+                format.error_body_cause(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "server_error",
+                    "the card is held",
+                    &Cause::Refused(cause),
+                ),
+                error_body("the card is held", "server_error", None, Some("server_error")),
+                "{cause:?} answers the Responses body",
+            );
+        }
+        // The RAM refusal and its two-key siblings (`_starting` 432-433, the
+        // `do_POST` arms 871-873): the two-key body.
+        for cause in [
+            RefusalCause::RamShort,
+            RefusalCause::ModelUnavailable,
+            RefusalCause::Other,
+        ] {
+            assert_eq!(
+                format.error_body_cause(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "server_error",
+                    "A did not load",
+                    &Cause::Refused(cause),
+                ),
+                plain_error_body("server_error", "A did not load"),
+                "{cause:?} answers the two-key body",
+            );
+        }
+        // The engine's failures: the Responses body with the `server_error`
+        // code - the death's hint rides the message as the table built it
+        // (1181-1186).
+        for cause in [EngineCause::Died, EngineCause::Failed] {
+            assert_eq!(
+                format.error_body_cause(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "server_error",
+                    "exit status 1; the next request restarts it",
+                    &Cause::Engine(cause),
+                ),
+                error_body(
+                    "exit status 1; the next request restarts it",
+                    "server_error",
+                    None,
+                    Some("server_error"),
+                ),
+                "{cause:?} answers the Responses body",
+            );
+        }
+        // The engine's 4xx refusal of this request: the `ResponsesError`
+        // with the `input` param, the context code when the message names
+        // the context (1188-1190).
+        assert_eq!(
+            format.error_body_cause(
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                "the context is too long",
+                &Cause::Engine(EngineCause::Refused),
+            ),
+            error_body(
+                "the context is too long",
+                "invalid_request_error",
+                Some("input"),
+                Some("context_length_exceeded"),
+            ),
+        );
+        assert_eq!(
+            format.error_body_cause(
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                "the engine refused",
+                &Cause::Engine(EngineCause::Refused),
+            ),
+            error_body("the engine refused", "invalid_request_error", Some("input"), None),
+        );
+    }
+
+    /// The frames `failed` answers by the cause: a refusal is the bare
+    /// `event: error` frame whose `code` is that body's `error.code` - the
+    /// code of the body the refusal answers before headers, `null` for the
+    /// two-key ones - and an engine failure is `response.failed` with the
+    /// `server_error` code and the message as the table built it
+    /// (`serve/handler.py` 421-430, 1226-1230).
+    #[test]
+    fn the_cause_picks_the_failed_frame() {
+        let mut writer = ResponsesAnswer::quiet(Duration::ZERO);
+        let refusal = |cause: RefusalCause| Error {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            kind: "server_error".to_owned(),
+            message: "the refusal's words".to_owned(),
+            cause: Cause::Refused(cause),
+        };
+        // The busy refusal: its body's code.
+        let frames = writer.failed(&refusal(RefusalCause::ModelBusy));
+        assert_eq!(1, frames.len(), "{frames:?}");
+        assert!(
+            frames[0].starts_with("event: error\ndata: ") && frames[0].contains("\"code\": \"model_busy\""),
+            "{frames:?}"
+        );
+        // `GpuBusy`, `EngineStuck` and the router's `EngineDied`: the
+        // Responses body's code.
+        for cause in [
+            RefusalCause::GpuBusy,
+            RefusalCause::EngineStuck,
+            RefusalCause::EngineDied,
+        ] {
+            let frames = writer.failed(&refusal(cause));
+            assert_eq!(1, frames.len(), "{frames:?}");
+            assert!(
+                frames[0].starts_with("event: error\ndata: ")
+                    && frames[0].contains("\"code\": \"server_error\"")
+                    && frames[0].contains("the refusal's words"),
+                "{cause:?}: {frames:?}"
+            );
+        }
+        // The RAM refusal and its two-key siblings: no code in that body.
+        for cause in [
+            RefusalCause::RamShort,
+            RefusalCause::ModelUnavailable,
+            RefusalCause::Other,
+        ] {
+            let frames = writer.failed(&refusal(cause));
+            assert_eq!(1, frames.len(), "{frames:?}");
+            assert!(
+                frames[0].starts_with("event: error\ndata: ") && frames[0].contains("\"code\": null"),
+                "{cause:?}: {frames:?}"
+            );
+        }
+        // The engine's failures: `response.failed` with the `server_error`
+        // code - never the bare frame, and never the engine's own type.
+        for cause in [EngineCause::Died, EngineCause::Failed, EngineCause::Refused] {
+            let error = Error {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                kind: "internal_error".to_owned(),
+                message: "exit status 1; the next request restarts it".to_owned(),
+                cause: Cause::Engine(cause),
+            };
+            let frames = writer.failed(&error);
+            assert!(
+                frames
+                    .iter()
+                    .any(|frame| frame.starts_with("event: response.failed\ndata: ")
+                        && frame.contains("\"code\": \"server_error\"")
+                        && frame.contains("exit status 1; the next request restarts it")),
+                "{cause:?}: {frames:?}"
+            );
+            assert!(
+                !frames.iter().any(|frame| frame.starts_with("event: error\n")),
+                "{cause:?}: {frames:?}"
+            );
+        }
+    }
+
+    /// B, collected: the status the collect arm answers - the death keeps the
+    /// table's 503, the engine's other failures are 500
+    /// (`serve/handler.py` 1181-1186), and the 4xx refusal keeps its own
+    /// status (1188-1190).
+    #[test]
+    fn the_collect_status_is_the_python_arm_s() {
+        let format = ResponsesFormat::new(Map::new(), &[], false);
+        let error = |status: StatusCode, cause: Cause| Error {
+            status,
+            kind: "server_error".to_owned(),
+            message: "the engine's words".to_owned(),
+            cause,
+        };
+        assert_eq!(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format
+                .collected_error(&error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Cause::Engine(EngineCause::Died)
+                ))
+                .0,
+            "handler 1181-1183"
+        );
+        assert_eq!(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format
+                .collected_error(&error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Cause::Engine(EngineCause::Failed)
+                ))
+                .0,
+            "handler 1184-1186"
+        );
+        assert_eq!(
+            StatusCode::BAD_REQUEST,
+            format
+                .collected_error(&error(StatusCode::BAD_REQUEST, Cause::Engine(EngineCause::Refused)))
+                .0,
+            "handler 1188-1190"
         );
     }
 

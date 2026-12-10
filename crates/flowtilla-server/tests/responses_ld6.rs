@@ -145,27 +145,45 @@ struct GoldenBackend {
     /// load a cold model's first request waits on, held long enough for the
     /// route's own wait bounds to run out first.
     start_delay: Duration,
+    /// A start that fails after `start_delay` with this error: the load a
+    /// cold model's first request waits on ends in failure, which the router
+    /// answers `Outcome::EngineDied` (`schedule/fail.rs`).
+    fail_start: Option<EngineError>,
 }
 
 impl GoldenBackend {
     fn new(scripts: Vec<Script>) -> Arc<Self> {
-        Self::built(scripts, Duration::ZERO)
+        Self::with(scripts, Duration::ZERO)
     }
 
     /// The backend whose engine start takes `delay`: a cold server's first
     /// request waits on it, which is how a test holds a grant past the
     /// route's own bounds.
     fn slow(scripts: Vec<Script>, delay: Duration) -> Arc<Self> {
-        Self::built(scripts, delay)
+        Self::with(scripts, delay)
     }
 
-    fn built(scripts: Vec<Script>, start_delay: Duration) -> Arc<Self> {
+    fn with(scripts: Vec<Script>, start_delay: Duration) -> Arc<Self> {
         Arc::new(Self {
             inner: Arc::new(FakeBackend::builder(MODEL).build()),
             scripts,
             turn: AtomicUsize::new(0),
             calls: AtomicUsize::new(0),
             start_delay,
+            fail_start: None,
+        })
+    }
+
+    /// The backend whose engine start fails with `error` after `delay`: the
+    /// load of a cold model's first request ends in failure.
+    fn failing(scripts: Vec<Script>, delay: Duration, error: EngineError) -> Arc<Self> {
+        Arc::new(Self {
+            inner: Arc::new(FakeBackend::builder(MODEL).build()),
+            scripts,
+            turn: AtomicUsize::new(0),
+            calls: AtomicUsize::new(0),
+            start_delay: delay,
+            fail_start: Some(error),
         })
     }
 }
@@ -178,8 +196,12 @@ impl Backend for GoldenBackend {
         on_spawn: SpawnReport,
     ) -> impl Future<Output = EngineResult<Ready>> + Send {
         let delay = self.start_delay;
+        let failed = self.fail_start.clone();
         async move {
             tokio::time::sleep(delay).await;
+            if let Some(error) = failed {
+                return Err(error);
+            }
             self.inner.start(spec, generation, on_spawn).await
         }
     }
@@ -1146,33 +1168,65 @@ fn stuck_script() -> Script {
     }
 }
 
-/// Item 2, after headers: the refusal that lands once the stream is open rides
-/// `_stream_error` (`serve/handler.py` 418-430) - the bare `event: error`
-/// frame whose `code` is `err.get("code")` of the two-key body, `null` because
-/// that body carries no code - and no `response.failed`, which is the engine
-/// death's frame alone.
+/// C, after the stream opened: the engine that will not end is an engine
+/// failure, not a refusal - the items loop's arms answer `response.failed`
+/// with the `server_error` code (`serve/handler.py` 1226-1230), and once the
+/// answer opened the stream never carries the bare `event: error` frame.
 #[tokio::test]
-async fn a_mid_stream_refusal_writes_the_bare_error_frame_with_a_null_code() {
+async fn a_mid_stream_stuck_answers_response_failed() {
     let server = raised(GoldenBackend::new(vec![stuck_script()])).await;
     let frames = stream(&server, "hi").await;
-    assert!(
-        !frames.iter().any(|frame| frame["event"] == "response.failed"),
-        "a refusal is not an engine death: {frames:?}"
-    );
-    let error = frames
+    let failed = frames
         .iter()
-        .find(|frame| frame["event"] == "error")
-        .expect("the bare error frame (handler 424-426)");
+        .find(|frame| frame["event"] == "response.failed")
+        .expect("response.failed (handler 1226-1230)");
     assert_eq!(
-        Value::Null,
-        error["data"]["code"],
-        "err.get(\"code\") of the two-key body is null"
+        Value::String("server_error".into()),
+        failed["data"]["response"]["error"]["code"]
     );
-    assert_eq!(Value::String("error".into()), error["data"]["type"]);
     assert!(
-        error["data"]["message"].as_str().is_some_and(|m| !m.is_empty()),
-        "the refusal's own words: {error:?}"
+        !frames.iter().any(|frame| frame["event"] == "error"),
+        "never a bare frame once the answer opened: {frames:?}"
     );
+}
+
+/// B and C, the engine's own 5xx: a `Failed` that is not a death is still an
+/// engine failure - mid-stream the loop's arms answer it `response.failed`
+/// with the `server_error` code (`serve/handler.py` 1134, 1226-1230), never
+/// the bare frame and never the engine's own type.
+#[tokio::test]
+async fn a_mid_stream_engine_failure_answers_response_failed() {
+    let server = raised(GoldenBackend::new(vec![failed_script(500)])).await;
+    let frames = stream(&server, "hi").await;
+    let failed = frames
+        .iter()
+        .find(|frame| frame["event"] == "response.failed")
+        .expect("response.failed (handler 1134, 1226-1230)");
+    assert_eq!(
+        Value::String("server_error".into()),
+        failed["data"]["response"]["error"]["code"],
+        "the loop's code, not the engine's own type"
+    );
+    assert!(
+        !frames.iter().any(|frame| frame["event"] == "error"),
+        "never a bare frame once the answer opened: {frames:?}"
+    );
+}
+
+/// The scripted engine's failure at a status of its own.
+fn failed_script(status: u16) -> Script {
+    Script {
+        reasoning: "",
+        content: "a piece of the answer",
+        call: None,
+        usage: usage(10, 5),
+        finish: FinishReason::Stop,
+        error: Some(EngineError::Failed {
+            status: Some(status),
+            kind: "internal_error".to_string(),
+            message: "the engine failed the request".to_string(),
+        }),
+    }
 }
 
 /// LOW d, before any frame: a refusal that lands after the headers went out
@@ -1443,6 +1497,13 @@ fn reading() -> Snapshot {
 /// need the room check refuses on, C the placed model whose only card the
 /// outside process holds.
 fn refusal_server() -> (RouterHandle, Router) {
+    refusal_server_with(Duration::from_secs(3600))
+}
+
+/// The refusal server whose queue beat is `beat`: a beat that ran out before
+/// the router answered is what commits the stream's headers, and the refusal
+/// that lands after it rides the stream instead of the status code.
+fn refusal_server_with(beat: Duration) -> (RouterHandle, Router) {
     let mut setup = Setup::new(Config::default());
     let mut backends: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>> = BTreeMap::new();
     let mut models: Vec<(ModelId, String)> = Vec::new();
@@ -1460,6 +1521,7 @@ fn refusal_server() -> (RouterHandle, Router) {
         models,
         card_count: 2,
         control_wait: Duration::from_secs(5),
+        queue_beat: beat,
         ..ServerConfig::default()
     };
     let app = app(handle.clone(), cfg);
@@ -1505,11 +1567,13 @@ async fn a_ram_refusal_answers_the_starting_shape() {
     );
 }
 
-/// Item 2, before headers: the `_nowhere` refusal of the model whose only card
-/// an outside process holds - the `(GpuBusy, EngineStarting, ModelUnavailable)`
-/// arm (`serve/handler.py` 872-873): 503, the two-key body, no `Retry-After`.
+/// A, before headers: the `_nowhere` refusal of the model whose only card an
+/// outside process holds is a `GpuBusy` - `_responses`' own arm answers it
+/// with the Responses body, type and code `server_error`, the message as it
+/// came and no restart hint (`serve/handler.py` 1147-1149) - and no
+/// `Retry-After`, which only the RAM refusal carries.
 #[tokio::test]
-async fn the_nowhere_refusal_answers_the_two_key_shape() {
+async fn the_nowhere_refusal_answers_the_responses_body() {
     let (_handle, app) = refusal_server();
     let (status, body, headers) = post_responses(&app, json!({"model": "C", "input": "hi"})).await;
     assert_eq!(503, status, "{body}");
@@ -1520,8 +1584,149 @@ async fn the_nowhere_refusal_answers_the_two_key_shape() {
     );
     assert_eq!(
         body,
-        json!({"error": {"type": "server_error", "message": format!(
-            "C has no card: card 1 held by an outside process (pid {OUTSIDE_PID}, {OUTSIDE_HELD_MIB} MiB)")}}),
+        json!({"error": {"message": format!(
+            "C has no card: card 1 held by an outside process (pid {OUTSIDE_PID}, {OUTSIDE_HELD_MIB} MiB)"),
+            "param": null,
+            "type": "server_error",
+            "code": "server_error"}}),
         "{body}"
+    );
+}
+
+/// A after the stream opened: a refusal whose body carries the `server_error`
+/// code - here the load of a cold model failing under the generation - rides
+/// `_stream_error` (`serve/handler.py` 421-430): the bare `event: error`
+/// frame whose `code` is that body's `error.code`, `server_error`, and no
+/// `response.failed`, which is the engine's own death's frame alone. The rig:
+/// a beat of 50 ms commits the headers, and the failing load answers at 200 ms
+/// - past the beat, inside the wait.
+#[tokio::test]
+async fn a_load_failure_after_the_stream_opened_carries_the_server_error_code() {
+    let backend = GoldenBackend::failing(
+        vec![DEFAULT_SCRIPT],
+        Duration::from_millis(200),
+        EngineError::Died {
+            note: "exit status 1".to_string(),
+        },
+    );
+    let server = TestServer::start_cold_with(&[MODEL], vec![backend], |cfg| {
+        cfg.control_wait = Duration::from_secs(2);
+        cfg.queue_beat = Duration::from_millis(50);
+    })
+    .await
+    .expect("the server starts");
+    let req = server.build_post(
+        "/v1/responses",
+        json!({ "model": MODEL, "input": "hi", "stream": true })
+            .to_string()
+            .into_bytes(),
+        &[("content-type", "application/json")],
+    );
+    let response = server.response(req).await;
+    assert_eq!(200, response.status().as_u16(), "the beat committed the headers");
+    let bytes = to_bytes(response.into_body(), 8 << 20).await.expect("the body reads");
+    let frames = parse_sse(&String::from_utf8_lossy(&bytes));
+    let error = frames
+        .iter()
+        .find(|frame| frame["event"] == "error")
+        .expect("the bare error frame (handler 424-426)");
+    assert_eq!(
+        Value::String("server_error".into()),
+        error["data"]["code"],
+        "the refusal body's code"
+    );
+    assert_eq!(Value::String("error".into()), error["data"]["type"]);
+    assert!(
+        error["data"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("did not load")),
+        "the load's own words: {error:?}"
+    );
+    assert!(
+        !frames.iter().any(|frame| frame["event"] == "response.failed"),
+        "a router refusal is not the engine's death on the stream: {frames:?}"
+    );
+}
+
+/// B, collected: the engine's 5xx is `EngineError` that is not a death - the
+/// collect arm answers it 500 with the Responses body, type and code
+/// `server_error` (`serve/handler.py` 1184-1186).
+#[tokio::test]
+async fn a_collected_engine_failure_5xx_answers_500() {
+    let server = raised(GoldenBackend::new(vec![failed_script(500)])).await;
+    let req = server.build_post(
+        "/v1/responses",
+        json!({ "model": MODEL, "input": "hi" }).to_string().into_bytes(),
+        &[("content-type", "application/json")],
+    );
+    let response = server.response(req).await;
+    assert_eq!(500, response.status().as_u16(), "handler 1184-1186");
+    let bytes = to_bytes(response.into_body(), 10 << 20).await.expect("the body reads");
+    let body: Value = serde_json::from_slice(&bytes).expect("a json body");
+    assert_eq!(Value::String("server_error".into()), body["error"]["type"]);
+    assert_eq!(Value::String("server_error".into()), body["error"]["code"]);
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("the engine failed the request")),
+        "{body}"
+    );
+}
+
+/// B, collected: the engine dying under a collected answer is the collect
+/// arm's first (`serve/handler.py` 1181-1183): 503, the Responses body with
+/// the `server_error` code and the restart hint the API's `died()` appends.
+#[tokio::test]
+async fn a_collected_engine_death_answers_503_with_the_hint() {
+    let server = raised(GoldenBackend::new(vec![Script {
+        reasoning: "",
+        content: "",
+        call: None,
+        usage: usage(0, 0),
+        finish: FinishReason::Stop,
+        error: Some(EngineError::Died {
+            note: "exit status 1".to_string(),
+        }),
+    }]))
+    .await;
+    let req = server.build_post(
+        "/v1/responses",
+        json!({ "model": MODEL, "input": "hi" }).to_string().into_bytes(),
+        &[("content-type", "application/json")],
+    );
+    let response = server.response(req).await;
+    assert_eq!(503, response.status().as_u16(), "handler 1181-1183");
+    let bytes = to_bytes(response.into_body(), 10 << 20).await.expect("the body reads");
+    let body: Value = serde_json::from_slice(&bytes).expect("a json body");
+    assert_eq!(Value::String("server_error".into()), body["error"]["type"]);
+    assert_eq!(Value::String("server_error".into()), body["error"]["code"]);
+    let message = body["error"]["message"].as_str().expect("the message");
+    assert!(message.contains("exit status 1"), "the death note: {message}");
+    assert!(
+        message.contains("; the next request restarts it"),
+        "the restart hint of died(): {message}"
+    );
+}
+
+/// A body that is only the BOM is not empty: the Python's
+/// `json.loads(self._body(...) or b"{}")` (`serve/handler.py` 658) reads the
+/// BOM as the body - it is not falsy - and the decode fails on the empty
+/// document it strips down to: `Expecting value: line 1 column 1 (char 0)`.
+#[tokio::test]
+async fn a_bom_only_body_is_not_the_empty_object() {
+    let server = raised(GoldenBackend::new(Vec::new())).await;
+    let req = server.build_post(
+        "/v1/responses",
+        vec![0xEF, 0xBB, 0xBF],
+        &[("content-type", "application/json")],
+    );
+    let response = server.response(req).await;
+    assert_eq!(400, response.status().as_u16());
+    let bytes = to_bytes(response.into_body(), 10 << 20).await.expect("the body reads");
+    let body: Value = serde_json::from_slice(&bytes).expect("a json body");
+    assert_eq!(
+        "Expecting value: line 1 column 1 (char 0)",
+        body["error"]["message"].as_str().expect("the message"),
+        "the BOM is the body, and the stripped document is empty"
     );
 }
