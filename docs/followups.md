@@ -330,6 +330,11 @@ Known gaps and intentional divergences
 - LC5-L1 (LOW, KillTree): the group kill still acts on a number; a process that joined the engine's group is killed
   with it. The single-process kill goes through a pidfd. Stale-pid signalling in tools/smoke cleanup has no starttime
   check either.
+- LC5-F1: KillTree pid reuse (full fix, owner integrator + engine): pass `ChildId { pid, start_time }`
+  through C1's `KillHook` and the backend's pid report; KillTree compares /proc/<pid>/stat field 22
+  through the pidfd and refuses on a mismatch or a missing record. Until then a server that is pid 1
+  refuses every KillTree kill, and pid reuse under our own tree is the listed LOW. Scheduled after
+  LC5a and IR-1/2/9.
 
 Test dependencies
 - `socat` (openai_child start-up and boot tests) and `python3`, standard library only (conformance tests). A missing

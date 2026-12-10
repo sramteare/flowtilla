@@ -36,6 +36,14 @@ use rustix::process::Signal;
 /// pid that is gone, recycled under another tree, or reparented away answers
 /// `false` and gets one `tracing::warn!` and no signal at all.
 ///
+/// Integrator decision (c) on top of the check: when THIS process is itself
+/// pid `1` - a container entrypoint - the walk proves nothing, because every
+/// process on the machine descends from pid `1`. The hook then refuses every
+/// kill outright ([`kill_allowed`] answers `false` for `own_pid == 1`): no
+/// pidfd, no signal, one `tracing::warn!` naming the reason. The full fix
+/// for pid reuse (start-time comparison through the pidfd) is LC5-F1 in
+/// `docs/followups.md`.
+///
 /// What the descriptor does NOT pin is the GROUP, which is why the group kill
 /// still goes by number: a process group has no pidfd. The known LOW of this
 /// form (the integrator's list for the PR): the descendant check names `pid`,
@@ -53,6 +61,18 @@ pub struct KillTree;
 
 impl KillHook for KillTree {
     fn kill(&self, pid: u32) {
+        // Integrator decision (c) before anything else: when THIS process is
+        // pid 1 (a container entrypoint) the hook refuses outright - the
+        // ancestor walk cannot prove the pid is ours there, because every
+        // process descends from pid 1. No pidfd is opened and nothing is
+        // signalled; [`kill_allowed`] holds the same rule as a pure function.
+        let own_pid = std::process::id();
+        if own_pid == 1 {
+            tracing::warn!(
+                "SIGKILL refused for {pid}: this server is pid 1, so the descendant check cannot prove the pid is ours"
+            );
+            return;
+        }
         // The pidfd before the check: from here on the process the number
         // named at the open is pinned, so the `to_pidfd` kill below can only
         // reach that process - never a stranger the number moves to once the
@@ -75,7 +95,7 @@ impl KillHook for KillTree {
                 return;
             }
         };
-        if !is_descendant(pid, std::process::id(), proc_parent) {
+        if !kill_allowed(own_pid, pid, proc_parent) {
             tracing::warn!(
                 "SIGKILL refused for {pid}: it is not a descendant of this process (a gone or recycled pid)"
             );
@@ -121,6 +141,22 @@ fn is_descendant(pid: u32, own: u32, parent_of: impl Fn(u32) -> Option<u32>) -> 
     false
 }
 
+/// The kill decision as a pure function of the own pid, the target pid and
+/// the parent map - no real pid is consulted and nothing is signalled.
+/// Integrator decision (c): `false` outright when `own_pid` is `1` - a
+/// server running as pid 1 (a container entrypoint) cannot use the ancestor
+/// walk as a guard, because EVERY process on the machine descends from pid
+/// 1, so the walk proves nothing and every kill is refused. With any other
+/// own pid the answer is the [`is_descendant`] answer. `false` asks for no
+/// pidfd and no signal; [`KillTree::kill`] calls this with
+/// [`std::process::id`].
+fn kill_allowed(own_pid: u32, pid: u32, parent_of: impl Fn(u32) -> Option<u32>) -> bool {
+    if own_pid == 1 {
+        return false;
+    }
+    is_descendant(pid, own_pid, parent_of)
+}
+
 /// The real parent link: the ppid (field 4) of `/proc/<pid>/stat`, read from
 /// after the LAST `)` because the comm field (field 2) is parenthesized and
 /// may hold spaces and parentheses of its own. A missing entry - a gone or
@@ -129,6 +165,41 @@ fn proc_parent(pid: u32) -> Option<u32> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let after_comm = stat.rfind(')')? + 1;
     stat[after_comm..].split_whitespace().nth(1)?.parse::<u32>().ok()
+}
+
+/// The pids of this process's DIRECT children, read from
+/// `/proc/<own pid>/task/<tid>/children` - the union over the threads, sorted
+/// and deduped. This is what the forced stop kills, the Python's close loop
+/// killing `s.engine.proc` for every engine it holds
+/// (`serve/server.py:891-894 @ basalt 0db0a4faa`) and `lifeline.reap()`
+/// ending whatever engine the loop no longer holds (898-899): every engine
+/// this server runs is its own direct child, so the children list is exactly
+/// the processes a force may end - never a stranger, never a parent.
+///
+/// The list is the SEAM only: it signals nothing. The caller hands each pid to
+/// [`KillTree::kill`], whose pidfd pin and descendant check stand between the
+/// number and any signal, so a child reaped between this read and the kill
+/// answers a warning, not a stranger's death. A `/proc` that cannot be read
+/// answers the empty list: a force then signals nothing and carries on.
+#[must_use]
+pub fn direct_child_pids() -> Vec<u32> {
+    let mut pids: Vec<u32> = Vec::new();
+    let Ok(tasks) = std::fs::read_dir(format!("/proc/{}/task", std::process::id())) else {
+        return pids;
+    };
+    for task in tasks.flatten() {
+        let Ok(text) = std::fs::read_to_string(task.path().join("children")) else {
+            continue;
+        };
+        for word in text.split_whitespace() {
+            if let Ok(pid) = word.parse::<u32>() {
+                pids.push(pid);
+            }
+        }
+    }
+    pids.sort_unstable();
+    pids.dedup();
+    pids
 }
 
 /// Where flowtilla keeps its OWN `ram-needs.json` ledger, read through the
@@ -467,6 +538,34 @@ mod tests {
         assert!(
             !is_descendant(9, own, map(&[(9, 8), (8, 9)])),
             "a cycle hits the walk bound and is not ours"
+        );
+    }
+
+    // Integrator decision (c), pure: `kill_allowed` over a fake own pid and
+    // fake parent maps - it consults no real pid and signals nothing. A
+    // server that IS pid 1 (a container entrypoint) refuses outright: the
+    // ancestor walk proves nothing there, because every process descends
+    // from pid 1 - so even a map that says `1234` is a child of `1` must
+    // answer `false`. With another own pid the answer is the
+    // [`is_descendant`] answer: own's own child is allowed, a stranger
+    // whose chain runs to init is not.
+    #[test]
+    fn kill_allowed_refuses_everything_when_the_server_itself_is_pid_one() {
+        let map = |pairs: &[(u32, u32)]| {
+            let owned: Vec<(u32, u32)> = pairs.to_vec();
+            move |pid: u32| owned.iter().find(|(child, _)| *child == pid).map(|(_, parent)| *parent)
+        };
+        assert!(
+            !kill_allowed(1, 1234, map(&[(1234, 1), (1, 0)])),
+            "a server that is pid 1 refuses, whatever the map says"
+        );
+        assert!(
+            kill_allowed(500, 501, map(&[(501, 500)])),
+            "with another own pid, a live child of own is allowed"
+        );
+        assert!(
+            !kill_allowed(500, 999, map(&[(999, 7), (7, 1)])),
+            "with another own pid, a stranger under init is refused"
         );
     }
 }

@@ -23,7 +23,7 @@
 mod hooks;
 mod telemetry;
 
-pub use hooks::{ledger_path, production_hooks, read_ledger, KillTree, LedgerFile};
+pub use hooks::{direct_child_pids, ledger_path, production_hooks, read_ledger, KillTree, LedgerFile};
 pub use telemetry::{init_telemetry, otlp_endpoint, traces_endpoint, Telemetry};
 
 use std::collections::BTreeSet;
@@ -75,7 +75,11 @@ pub fn server_config(cli: &Cli, settings: &ModelSettings) -> Result<ServerConfig
 /// takes both off `a = settings[0][0]` (`serve/server.py:606
 /// @ basalt 0db0a4faa`) and wires them into the router's books beside
 /// `outside_mib` (`serve/server.py:686-687 @ basalt 0db0a4faa`) - the config
-/// file's `"server"` section included, not the command line alone. The rest
+/// file's `"server"` section included, not the command line alone. A model
+/// entry cannot set `--outside-mib`/`--co-resident`: the loader refuses them
+/// (schema.rs:865; basalt @ 0db0a4faa config.py:39), so `server_argv` + CLI
+/// is the full merge; pinned by
+/// `the_entry_level_server_options_are_refused_before_the_merge`. The rest
 /// keep the `Config` defaults this far. A negative `outside_mib` never gets
 /// this far on the server's path: [`server_config`] refuses it at start-up
 /// ([`reject_negative_outside_mib`]), so the `u64` conversion below stands
@@ -416,5 +420,84 @@ mod tests {
             Err(err) => assert_eq!(err, want, "\"server\": {{\"outside-mib\": -1}}"),
             Ok(_) => panic!("\"server\": {{\"outside-mib\": -1}} must be refused"),
         }
+    }
+
+    // X2 (integrator's DeepSeek re-check): the first model's `a` is one parse
+    // of `server_argv + entry.argv + cli` (`serve/config.py:390`, parsing the
+    // file's words with the command line's behind them at
+    // `serve/config.py:413-414`: the command line over the entry, the entry
+    // over the `"server"` section) - but the entry's rung of that precedence
+    // is pinned UNREACHABLE here with the loader's own refusal (red first:
+    // the three files below did not load at all): `outside-mib` and
+    // `co-resident` are server options, not `MODEL_OPTIONS`
+    // (`serve/config.py:26-30`), and a model entry refuses a server option
+    // (`serve/config.py:338-339`, `schema.rs:865` - the refusal
+    // `flowtilla-config`'s parity test pins at `tests/every_option.rs:331`).
+    // No config file can give an entry these two flags, so `entry.argv`
+    // carries neither and `server_argv` + CLI is the full merge
+    // [`router_config`] and [`server_config`] read.
+
+    // An entry's `"outside-mib"` - either sign - and `"co-resident"` are
+    // refused by the loader before anything reads them: the negative form
+    // never reaches [`reject_negative_outside_mib`] from an entry either.
+    #[test]
+    fn the_entry_level_server_options_are_refused_before_the_merge() {
+        for (key, value, name) in [
+            (
+                "outside-mib",
+                serde_json::json!(512),
+                "lc5-entry_level_outside_mib.json",
+            ),
+            (
+                "outside-mib",
+                serde_json::json!(-1),
+                "lc5-entry_level_negative_outside_mib.json",
+            ),
+            (
+                "co-resident",
+                serde_json::json!(true),
+                "lc5-entry_level_co_resident.json",
+            ),
+        ] {
+            let given = serde_json::json!({
+                "version": 2,
+                "models": [{ "model": "m.basalt", (key): value }]
+            });
+            let path = key_dir().join(name);
+            std::fs::write(&path, given.to_string()).expect("the config writes");
+            let err = flowtilla_config::schema::load_config_file(&path)
+                .expect_err("an entry-level server option must be refused");
+            assert!(err.contains("models[0]"), "{name}: {err}");
+            assert!(
+                err.contains("a server option, set it under \"server\""),
+                "{name}: {err}"
+            );
+        }
+    }
+
+    // End to end through one loading file: the command line gives both flags
+    // and they reach the router's books off the `server_argv` + CLI parse,
+    // the same words `serve/config.py:413-414` merges with the command line
+    // last.
+    #[test]
+    fn the_merged_words_feed_the_router_config() {
+        let given = serde_json::json!({
+            "version": 2,
+            "models": [{"model": "m.basalt"}]
+        });
+        let (_cli, settings) = file_settings(
+            &["--outside-mib", "9", "--co-resident"],
+            &given,
+            "lc5-merged_words_router_config.json",
+        );
+        let router = router_config(&settings);
+        assert_eq!(
+            router.outside_mib, 9,
+            "the command line's --outside-mib must reach the router through the merged words"
+        );
+        assert!(
+            router.co_resident,
+            "the command line's --co-resident must reach the router through the merged words"
+        );
     }
 }
