@@ -469,19 +469,32 @@ impl Format for ResponsesFormat {
     }
 
     fn start_error(&self, error: &EngineError) -> StartError {
-        // The `primed` count (`serve/prompt.py` 136-162) answers an engine
-        // error raised before the stream opens. A death - and the start error
-        // and the bound-run-out with it, all `EngineDied` - is held to raise
-        // inside the replay, so it rides the stream like any mid-stream death
-        // (`serve/handler.py` 1226-1227). Every other `EngineError` is
-        // re-raised at once and the `do_POST` arm answers it 500 with the
-        // Responses body (`serve/handler.py` 851-856): not the shared table's
-        // 503, and not the mid-stream collect arm's 400 `ResponsesError`
-        // (1188-1190), which is the engine refusing a request already under
-        // generation.
+        // An error the engine call raised before its first event. Python's
+        // `primed` (basalt @ 0db0a4faa `serve/prompt.py` 136-162) treats the
+        // same three kinds this way when it waits for the prompt count:
+        // - a death (the start error and the bound run out with it, all
+        //   `EngineDied`) is held and raised inside the replay, so it rides
+        //   the stream like any mid-stream death (`serve/handler.py`
+        //   1226-1227);
+        // - the engine's refusal of this request is a plain `ValueError`
+        //   (`request_err`, `serve/engine/process.py` 200-209), re-raised at
+        //   once; `_responses`' own arm answers it 400 with the `input` param
+        //   (1174-1176);
+        // - any other `EngineError` is re-raised at once; the `do_POST` arm
+        //   answers it 500 with the Responses body (851-856).
+        // The turn driver has no `primed` wait of its own: it commits a
+        // stream's headers at the grant, so an engine error that arrives as
+        // the first stream event (not from the call) is answered after them.
+        // That gap is the driver's, filed for lane D (LD0).
         match engine_cause(error) {
             EngineCause::Died => StartError::Hold,
-            EngineCause::Failed | EngineCause::Refused => StartError::Refuse(Error {
+            EngineCause::Refused => StartError::Refuse(Error {
+                status: StatusCode::BAD_REQUEST,
+                kind: "invalid_request_error".to_string(),
+                message: error.to_string(),
+                cause: Cause::Engine(EngineCause::Refused),
+            }),
+            EngineCause::Failed => StartError::Refuse(Error {
                 status: StatusCode::INTERNAL_SERVER_ERROR,
                 kind: "server_error".to_string(),
                 message: error.to_string(),

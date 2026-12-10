@@ -86,16 +86,16 @@ pub(super) trait Format: Send + Sync + 'static {
         )
     }
 
-    /// What a format does with an engine error the engine call raised before
-    /// any event - the generation's start. Python's `primed`
-    /// (`serve/prompt.py` 136-162) answers such an error before the stream's
-    /// headers go out: an `EngineError` (a `ValueError`) is re-raised at once
-    /// and the `do_POST` arm answers it (`serve/handler.py` 851-856), while a
-    /// dead engine's exception is held to raise inside the replay, so the
-    /// stream carries it as any mid-stream failure does (1226-1230). The
-    /// default is the refusal every route answers now - the error as data, no
-    /// retry ask; the Responses route holds the deaths
-    /// ([`StartError::Hold`]).
+    /// What a format does with an engine error the engine call itself
+    /// returned, before any event - the generation's start. Python's `primed`
+    /// (`serve/prompt.py` 136-162) re-raises a `ValueError` (an engine
+    /// refusal or failure) before the stream's headers go out and holds a dead
+    /// engine's exception to raise inside the replay (`serve/handler.py`
+    /// 1226-1230). This hook covers only the call's own error: the driver has
+    /// no `primed` wait, so an error that arrives as the first stream event
+    /// is answered after the headers. The default is the refusal every route
+    /// answers now - the error as data, no retry ask; the Responses route
+    /// holds the deaths ([`StartError::Hold`]).
     fn start_error(&self, error: &EngineError) -> StartError {
         StartError::Refuse(engine_error(error))
     }
@@ -373,9 +373,12 @@ pub(super) enum EngineCause {
     /// loop answers it `response.failed` with the `server_error` code
     /// (1131-1134).
     Failed,
-    /// `EngineError` at a 4xx: the engine refused **this** request - the
-    /// collect arm answers it the `ResponsesError` way, 400 with the
-    /// `input` param (1188-1190).
+    /// The engine refused **this** request (an `EngineError::Failed` at a
+    /// 4xx here). Python raises that as a plain `ValueError` (`request_err`,
+    /// `serve/engine/process.py` 200-209), not an `EngineError`, so it skips
+    /// the collect arm's `EngineError` catch and the `ValueError` arm answers
+    /// it the `ResponsesError` way, 400 with the `input` param (1188-1190; at
+    /// the start, 1174-1176).
     Refused,
 }
 

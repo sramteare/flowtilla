@@ -1913,13 +1913,15 @@ async fn a_start_engine_failure_streamed_answers_500() {
     assert_eq!(Value::String("server_error".into()), body["error"]["code"]);
 }
 
-/// Item 3, collected: the engine's 4xx at the generation's start is still an
-/// `EngineError` the `primed` count re-raises, and the `do_POST` arm answers it
-/// 500 (`serve/handler.py` 851-856) - not the mid-stream collect arm's 400
-/// `ResponsesError` (1188-1190), which is the engine refusing a request already
-/// under generation.
+/// Item 3, collected: the engine's 4xx at the generation's start is the
+/// request's fault. Python raises it as a plain `ValueError` (`request_err`,
+/// basalt @ 0db0a4faa `serve/engine/process.py` 200-209), not an
+/// `EngineError`, so `primed` re-raises it and `_responses`' own `ValueError`
+/// arm answers it 400 with the `input` param, the context code when the
+/// message names the context (`serve/handler.py` 1174-1176) - not the
+/// `do_POST` arm's 500.
 #[tokio::test]
-async fn a_start_engine_4xx_answers_500_not_the_param_input() {
+async fn a_start_engine_4xx_answers_400_with_the_input_param() {
     let server = raised(GoldenBackend::failing_generate(
         vec![DEFAULT_SCRIPT],
         EngineError::Failed {
@@ -1936,16 +1938,18 @@ async fn a_start_engine_4xx_answers_500_not_the_param_input() {
     );
     let response = server.response(req).await;
     assert_eq!(
-        500,
+        400,
         response.status().as_u16(),
-        "handler 851-856: a start-time EngineError is 500 even at a 4xx"
+        "handler 1174-1176: a start-time engine refusal is the ValueError arm's 400"
     );
     let bytes = to_bytes(response.into_body(), 10 << 20).await.expect("the body reads");
     let body: Value = serde_json::from_slice(&bytes).expect("a json body");
-    assert_eq!(Value::String("server_error".into()), body["error"]["code"]);
-    assert!(
-        body["error"]["param"].is_null(),
-        "not the mid-stream param-input shape: {body}"
+    assert_eq!(Value::String("invalid_request_error".into()), body["error"]["type"]);
+    assert_eq!(Value::String("input".into()), body["error"]["param"]);
+    assert_eq!(Value::String("context_length_exceeded".into()), body["error"]["code"]);
+    assert_eq!(
+        Value::String("the context is too long".into()),
+        body["error"]["message"]
     );
 }
 
