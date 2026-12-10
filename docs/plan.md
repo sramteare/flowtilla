@@ -343,7 +343,7 @@ Phase 1: merged into `main` on 2026-12-09 (#2, 696303b).
 
 Since then, one PR per item into `phase1`, each merged after an independent agent review, a DeepSeek check (every
 change, no exceptions; #41, #46, #49 and #50 got theirs after the merge) and a green trial gate on the current
-`phase1` tip: #26-#71; since #67 every merge is a local `--no-ff` merge as sramteare (GitHub's merge button authors with the account's full display name).
+`phase1` tip: #26-#83; since #67 every merge is a local `--no-ff` merge as sramteare (GitHub's merge button authors with the account's full display name).
 - Phase 2 done: LA4 (#26), LC4 (#29), LC2 (#30), LE2 (#36), LA8 (#38), IR-6 (#42), gdesc (#43), IE-1 (#46), LE1 (#47),
   IR-1/IR-2/IR-9 (#48), IR-11a (#50), IR-11b (#52), LB3b (#55); docs and ownership rows #27, #31, #35, #44, #56; MVP cutover: PB1 (#57).
 - Phase 3, lane D (MVP APIs) done: H1 and LD1 (#28), LD2 (#32), LD3 (#33), LD4 (#34), LD0 (#37), LD7 (#39), LD8 (#40),
