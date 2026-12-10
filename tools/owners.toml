@@ -599,6 +599,16 @@ glob = "crates/flowtilla-engine/tests/mock_le3*.rs"
 owner = "LE3"
 why = "LE3's tests"
 
+[[own]]
+glob = "crates/flowtilla-engine/tests/mock_le3_backend/**"
+owner = "LE3"
+why = "LE3's test modules (the r2 review tests)"
+
+[[own]]
+glob = "crates/flowtilla-router/tests/mock_le3_router.rs"
+owner = "LE3"
+why = "LE3's router-level test: a mock replica is granted a request"
+
 # --- Lane task tests and module roots (2026-12-07, ready queue) ---
 # Module roots (`mod` lines) are shared by several lane tasks: integrator-owned;
 # a worker lists its one-line `mod x;` additions in its hand-over as approved hooks.
@@ -1312,3 +1322,59 @@ why = "TM6 test data: golden generators, fixtures, plant scripts"
 glob = "crates/flowtilla-server/tests/data/spans_tm11/**"
 owner = "TM11"
 why = "TM11 test data: golden generators, fixtures, plant scripts"
+
+# 2026-12-10: LE1b (the session pass loop, from LA4), LC5-F1 (the engine-child registry), MV1a (the image check)
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/backend/session_run*.rs"
+owner = "LE1b"
+why = "the session's pass loop (from LA4)"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/backend/session_task.rs"
+owner = "LE1b"
+why = "the session task (from LA4)"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/backend/session_task/**"
+owner = "LE1b"
+why = "the session task's parts"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/backend/session_map.rs"
+owner = "LE1b"
+why = "the session's request mapping (from LA4)"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/basalt/backend/session_map/**"
+owner = "LE1b"
+why = "the mapping's tests"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_le1b_passes/**"
+owner = "LE1b"
+why = "the pass-loop tests"
+
+[[own]]
+glob = "crates/flowtilla-engine/src/process/registry.rs"
+owner = "LC5"
+why = "the engine-child registry the forced stop acts on (LC5-F1)"
+
+[[own]]
+glob = "crates/flowtilla-server/src/routes/media.rs"
+owner = "MV1a"
+why = "Python's _check_images, before dispatch"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/mv1a_*.rs"
+owner = "MV1a"
+why = "the vision API tests (image corpus, the image and video checks)"
+
+[[own]]
+glob = "crates/flowtilla-api/tests/mv1a_*.rs"
+owner = "MV1a"
+why = "the image corpus tests"
+
+[[own]]
+glob = "crates/flowtilla-api/tests/data/mv1a/**"
+owner = "MV1a"
+why = "the image corpus and its generator (Python as returned)"
