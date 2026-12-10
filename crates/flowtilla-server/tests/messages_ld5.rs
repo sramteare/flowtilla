@@ -43,9 +43,11 @@ use flowtilla_engine::generate::{
     ToolCallDelta, ToolSpec, Usage,
 };
 use flowtilla_engine::outcome::EngineResult;
+use flowtilla_engine::shaping::{cut, finish_stops, StopMatcher};
+use flowtilla_models::parse::{Event, EventKind};
 use flowtilla_router::api::{ModelId, ReplicaBackend};
 use flowtilla_server::model_text::ModelText;
-use flowtilla_server::testing::TestServer;
+use flowtilla_server::testing::{fake_backend, TestServer};
 use serde_json::{json, Value};
 
 /// The model every golden names: the mock's alias, the one a single-model
@@ -211,7 +213,7 @@ impl Backend for GoldenBackend {
     fn generate(
         &self,
         _lease: EngineLease,
-        _request: GenRequest,
+        request: GenRequest,
     ) -> impl Future<Output = EngineResult<GenStream>> + Send {
         let picked = self.turn.fetch_add(1, Ordering::Relaxed);
         let script = self.scripts[picked.min(self.scripts.len() - 1)].clone();
@@ -219,31 +221,67 @@ impl Backend for GoldenBackend {
         async move {
             let (stream, producer) = channel();
             tokio::spawn(async move {
+                // The reply is scripted as the events the engine's sink
+                // decodes - one character per event - and run through the
+                // engine's OWN stop matcher (`shaping::stops::cut`, the
+                // `Service.run` cut of `serve/service.py` 1751-1764), over
+                // the request's own stop strings: the chunks the goldens pin
+                // (074's held-back `"m "` at the cut) are the matcher's, not
+                // the script's, and only the real thing reproduces them. A
+                // request without stops runs the identity `cut`, as the sink
+                // runs it.
+                let mut matcher = (!request.stop.is_empty()).then(|| StopMatcher::new(request.stop.clone()));
+                let mut events: Vec<Event> = Vec::new();
+                for ch in script.reasoning.chars() {
+                    events.push(Event {
+                        kind: EventKind::Reasoning,
+                        text: ch.to_string(),
+                        call: None,
+                    });
+                }
+                for ch in script.content.chars() {
+                    events.push(Event {
+                        kind: EventKind::Content,
+                        text: ch.to_string(),
+                        call: None,
+                    });
+                }
+                let mut out = cut(matcher.as_mut(), events);
+                // The held tail after the last batch, released as content
+                // (S2377-2378); nothing follows a hit.
+                if let Some(tail) = finish_stops(matcher.as_mut()) {
+                    out.push(tail);
+                }
                 // The token-by-token replay yields after every step: a real
                 // engine is paced by its own output, and this channel is
                 // bounded - a producer that ran ahead of the reader would
                 // take the `TooSlow` cancel the turn reports as a lost
                 // client, which is a race, not a script.
-                for ch in script.reasoning.chars() {
-                    let delta = Delta {
-                        reasoning: ch.to_string(),
-                        ..Delta::default()
+                for ev in out {
+                    let delta = match ev.kind {
+                        EventKind::Reasoning => Delta {
+                            reasoning: ev.text,
+                            ..Delta::default()
+                        },
+                        EventKind::Content => Delta {
+                            content: ev.text,
+                            ..Delta::default()
+                        },
+                        // No script makes a tool event through the matcher:
+                        // the pieces below are the engine's own fragments.
+                        EventKind::ToolCall | EventKind::ToolStart | EventKind::ToolArgs => continue,
                     };
                     if producer.delta(&delta).is_err() {
                         break;
                     }
                     tokio::task::yield_now().await;
                 }
-                for ch in script.content.chars() {
-                    let delta = Delta {
-                        content: ch.to_string(),
-                        ..Delta::default()
-                    };
-                    if producer.delta(&delta).is_err() {
-                        break;
-                    }
-                    tokio::task::yield_now().await;
-                }
+                // The tool calls ride as the engine's fragments. No golden
+                // pins a stop sequence against a tool reply, and the real
+                // `cut` flushes a held tail before any non-content event -
+                // a tool event's arguments are a parsed `Value`, not the raw
+                // pieces, so that seam is not modelled here (a reply's own
+                // stop strings cut its text, which is what the goldens pin).
                 for (n, call) in script.calls.iter().enumerate() {
                     let id = format!("call_{:020x}", id_base + n as u64);
                     for (piece, arguments) in call.args.iter().enumerate() {
@@ -263,8 +301,11 @@ impl Backend for GoldenBackend {
                     }
                 }
                 // The fake measures no timings: the zeros stand for what an
-                // engine has not measured, and the body omits them.
-                producer.done(script.finish, script.usage, Timings::default());
+                // engine has not measured, and the body omits them. The end
+                // carries the stop string the matcher hit (IR-1), as the
+                // engine's `DONE` line does (`serve/service.py` 2383).
+                let hit = matcher.as_ref().and_then(StopMatcher::hit).map(str::to_owned);
+                producer.done_stopped(script.finish, script.usage, Timings::default(), hit);
                 producer.end();
             });
             Ok(stream)
@@ -652,17 +693,16 @@ async fn golden_052_messages_max_tokens() {
     .await;
 }
 
-/// `053-messages-stop-sequences`: a reply that ends on a stop sequence. The
-/// engine's `DONE` line carries no stop string (`docs/followups.md` IR-1), so
-/// the writer answers `end_turn` where the golden says `stop_sequence` - the
-/// step fails until IR-1 lands; it is the task's reported, unpinned-elsewhere
-/// STOP item, not a loosened expectation.
+/// `053-messages-stop-sequences`: a reply that ends on a stop sequence - the
+/// mock's canned text cut at `"mock"` by the request's own stop string through
+/// the engine's stop matcher, and the `DONE` line's stop string answered as
+/// `stop_reason: "stop_sequence"` (`serve/api/anthropic.py` 96-98).
 #[tokio::test]
 async fn golden_053_messages_stop_sequences() {
     replay(
         vec![Script {
             reasoning: "Thinking about it.",
-            content: "Hello from the ",
+            content: "Hello from the mock engine.",
             calls: &[],
             usage: Usage {
                 prompt_tokens: 246,
@@ -809,13 +849,14 @@ async fn golden_073_messages_thinking_tool_use() {
 }
 
 /// `074-messages-stream-stop-sequences`: the streamed stop-sequence reply -
-/// the same IR-1 gap as `053`, reported there.
+/// the golden pins the stop matcher's held-back chunk at the cut (`"m "` rides
+/// one delta), which only the engine's own matcher reproduces.
 #[tokio::test]
 async fn golden_074_messages_stream_stop_sequences() {
     replay(
         vec![Script {
             reasoning: "Thinking about it.",
-            content: "Hello from the ",
+            content: "Hello from the mock engine.",
             calls: &[],
             usage: Usage {
                 prompt_tokens: 246,
@@ -912,4 +953,31 @@ async fn golden_079_messages_tool_choice_forced() {
         "079-messages-tool-choice-forced",
     )
     .await;
+}
+
+/// The `/v1/v1` aliases are `POST_ONLY_PATHS` too (`serve/handler.py` 50-54,
+/// the alias folding of 99-113 running before the method table): a GET on each
+/// answers the 405 with `Allow: POST` and the Python's
+/// `{path} answers a POST, not a GET` body - the same answer the mounted
+/// `/v1/messages` pair gives (`routes/mod.rs`'s `fallback`, through
+/// `method_not_allowed_fallback`).
+#[tokio::test]
+async fn a_get_on_a_v1_v1_alias_answers_405_with_allow_post() {
+    let server = TestServer::start(&[MODEL], vec![fake_backend(MODEL)])
+        .await
+        .expect("server");
+    for path in ["/v1/v1/messages", "/v1/v1/messages/count_tokens"] {
+        let (status, body, headers) = server.get_headers(path).await;
+        assert_eq!(status, 405, "GET {path}: {body}");
+        assert_eq!(
+            headers.get("allow").and_then(|v| v.to_str().ok()),
+            Some("POST"),
+            "the 405 on {path} names the method: {headers:?}"
+        );
+        assert_eq!(
+            body["error"]["message"],
+            format!("{path} answers a POST, not a GET"),
+            "{path}: {body}"
+        );
+    }
 }

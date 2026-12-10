@@ -17,7 +17,7 @@
 //! * the body's JSON failure answers **Python's own `json`-module text**
 //!   (`{"error": {"message": "Expecting property name enclosed in double
 //!   quotes: ..."}}`, the 400 of `serve/handler.py` 863-867 over `json.loads`)
-//!   - so the parse goes through [`py_json_error`] before `serde_json`;
+//!   - so the parse goes through [`super::pyjson`]'s scan before `serde_json`;
 //! * a request whose messages translate to nothing answers 400
 //!   `"No messages provided."` (`chat_template.jinja` 43, reached by
 //!   `serve/handler.py` 1607's render on both routes, and by 1588's on the
@@ -28,11 +28,11 @@
 //!   written as 0 where it is not (`docs/followups.md` IR-4); the count route
 //!   counts the same way and answers 503 without the port.
 //!
-//! One refusal no route here can answer yet: a reply that ends **on a stop
-//! sequence** needs the engine's `DONE` line to carry the string it hit
-//! (`docs/followups.md` IR-1), and until it does the writer answers
-//! `end_turn` where Python answers `stop_sequence` (`serve/api/anthropic.py`
-//! 96-98).
+//! A reply that ends **on a stop sequence** answers `stop_reason
+//! "stop_sequence"` with the string the engine hit (`serve/api/anthropic.py`
+//! 96-98), collected and streamed alike: the string rides the engine's `DONE`
+//! line (IR-1, `docs/followups.md`) through [`super::turn`]'s `End` to the
+//! writer's `End`.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -51,6 +51,7 @@ use serde_json::{json, Map, Value};
 
 use super::body::{err_body, json_response};
 use super::gates::api_gates;
+use super::pyjson::{decode_error, strip_utf8_bom, value_error};
 use super::turn::{
     chat_body_bytes, collect_response, generate, header_pairs, py_str, sse_response, Ask, Format, Meta, KEEPALIVE_S,
 };
@@ -173,6 +174,12 @@ async fn admit(shared: &Shared, req: Request) -> Result<(Ask, bool), Response> {
     // (`serve/handler.py` 1592-1606); a refusal is the 400
     // `invalid_request_error` the route answers with before anything joins
     // or streams (`serve/handler.py` 845-848, 863-867).
+    //
+    // One thing the Python passes and the engine's `GenRequest` cannot carry
+    // yet: `stream_tools = bool(stream)` (`serve/api/anthropic.py` 47). IR-9
+    // (lane A) gives the request the field; until it does there is no
+    // route-side workaround and none belongs here - the goldens' tool streams
+    // carry the engine's own tool deltas.
     let gen_request = match messages_request(
         &fields,
         session_key,
@@ -263,40 +270,37 @@ fn prompt_count(shared: &Shared, ask: &Ask) -> Option<u32> {
 /// The body as `serve/handler.py` 631 reads it: `json.loads(self._body() or
 /// b"{}")` under the payload cap and the socket deadline, a body that is not
 /// an object the `send a JSON object` 400, and a decode failure answered with
-/// the `JSONDecodeError`'s text - through [`py_json_error`] first, because
+/// the `JSONDecodeError`'s text - [`super::pyjson`]'s scan words it, because
 /// `serde_json` words the same failures differently and the Python quotes the
 /// interpreter verbatim (`conformance/golden/python/059-messages-errors.json`
 /// step 0 pins the text).
 ///
-/// The bytes are read lossily, as [`super::turn`]'s chat body is: Python's
-/// `json.loads` on invalid UTF-8 raises its own `ValueError` (the codec's
-/// text), which no route here reproduces either way.
+/// The scan reads the bytes lossily, as [`super::turn`]'s chat body does:
+/// Python's `json.loads` on invalid UTF-8 raises its own `ValueError` (the
+/// codec's text), which no route here reproduces either way.
 async fn python_json_body(req: Request, cap: usize) -> Result<Map<String, Value>, Response> {
     let bytes = chat_body_bytes(req, cap, PY_BODY_S).await?;
-    // `json.loads(self._body() or b"{}")`: no bytes at all is the empty object.
+    // `json.loads(self._body() or b"{}")`: no bytes at all is the empty
+    // object, and a BOM-only body is not empty - it is the BOM, which the
+    // decode takes off (`json.detect_encoding`) down to the empty document.
+    // The strip happens once, here, for the scan and the parse alike
+    // ([`super::pyjson`]'s contract).
     if bytes.is_empty() {
         return Ok(Map::new());
     }
-    let text = String::from_utf8_lossy(&bytes).into_owned();
-    if let Some(message) = py_json_error(&text) {
+    let bytes = strip_utf8_bom(&bytes);
+    if let Some(message) = decode_error(bytes) {
         return Err(bad_request(&message));
     }
-    let decoded = match serde_json::from_str::<Value>(&text) {
-        // The scan accepted what `serde_json` still refuses: Python's `NaN`,
-        // `Infinity` and `-Infinity`, and integer literals past `u64` - values
-        // the interpreter parses and `serde_json` cannot carry. Python's next
-        // word on them is a per-field check of its own that a route without
-        // its floats cannot speak, so the answer keeps serde's text on the
-        // ValueError arm's shape (the same bodies' OpenAI surface is
-        // documented to `docs/followups.md` for LC5).
-        Err(e) => return Err(bad_request(&e.to_string())),
-        Ok(value) => value,
-    };
-    match decoded {
-        Value::Object(fields) => Ok(fields),
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
-            Err(bad_request("send a JSON object"))
-        }
+    match serde_json::from_slice::<Value>(bytes) {
+        Ok(Value::Object(fields)) => Ok(fields),
+        Ok(_) => Err(bad_request("send a JSON object")),
+        // The scanner accepted what `serde_json` did not: a `NaN` or an
+        // `Infinity`, which the Python parses and `serde_json` has no value
+        // for. The Python has no error to word here, and this route does not
+        // invent a 500: the request is reported at the parser's position in
+        // the Python's own "value" words ([`value_error`]).
+        Err(e) => Err(bad_request(&value_error(bytes, e.line(), e.column()))),
     }
 }
 
@@ -305,229 +309,6 @@ async fn python_json_body(req: Request, cap: usize) -> Result<Map<String, Value>
 /// sentence the 400 holds.
 fn bad_request(message: &str) -> Response {
     json_response(StatusCode::BAD_REQUEST, &err_body("invalid_request_error", message))
-}
-
-/// The Python's `json`-module refusal, worded as its `JSONDecodeError` words
-/// it, where the interpreter's decoder rejects `text`; `None` where it would
-/// decode.
-///
-/// This is a translation of `CPython`'s scanner - the C `_json` module the
-/// server's python3 runs by default (`Objects/stringlib/...` `scanstring` and
-/// `py_scan`'s `dictfunc`/`listfunc` in `Modules/_json.c`, with
-/// `Lib/json/decoder.py` for the framing) - rule for rule: the whitespace set
-/// of "space tab newline carriage-return", the `Expecting value` of a token
-/// that starts nowhere, the longest valid prefix a number scanner backtracks
-/// to, the trailing comma's two messages, the position every message names
-/// (`char` counts characters from the text's start, `line` and `column` count
-/// from it too), and the literals only Python adds (`NaN`, `Infinity`,
-/// `-Infinity`). Every row of it is pinned against the interpreter in the
-/// tests below.
-fn py_json_error(text: &str) -> Option<String> {
-    Scan {
-        chars: text.chars().collect(),
-    }
-    .decode()
-    .err()
-}
-
-/// The scanner's state: the text as characters, because Python's positions
-/// count characters, not bytes.
-struct Scan {
-    chars: Vec<char>,
-}
-
-impl Scan {
-    fn at(&self, i: usize) -> Option<char> {
-        self.chars.get(i).copied()
-    }
-
-    /// The first non-whitespace index at or after `i` - Python's `WHITESPACE`.
-    fn ws(&self, mut i: usize) -> usize {
-        while matches!(self.at(i), Some(' ' | '\t' | '\n' | '\r')) {
-            i += 1;
-        }
-        i
-    }
-
-    /// One decoder error as the `JSONDecodeError` prints it: the message, the
-    /// 1-based `line` and `column` of `i`, and `i` itself as the 0-based
-    /// `char`.
-    fn fail(&self, i: usize, message: &str) -> String {
-        let before = &self.chars[..i.min(self.chars.len())];
-        let line = before.iter().filter(|c| **c == '\n').count() + 1;
-        let column = i - before.iter().rposition(|c| *c == '\n').map_or(0, |p| p + 1) + 1;
-        format!("{message}: line {line} column {column} (char {i})")
-    }
-
-    /// A `StopIteration` from the value scanner: Python reports it at the
-    /// token's start as `Expecting value`.
-    fn value_error(i: usize) -> (usize, &'static str) {
-        (i, "Expecting value")
-    }
-
-    /// The whole document: a value after any whitespace and nothing after it.
-    fn decode(&mut self) -> Result<(), String> {
-        let mut i = self.ws(0);
-        i = self.value(i).map_err(|(pos, message)| self.fail(pos, message))?;
-        i = self.ws(i);
-        if i < self.chars.len() {
-            return Err(self.fail(i, "Extra data"));
-        }
-        Ok(())
-    }
-
-    /// One value, or the error of the scan that found no value here.
-    fn value(&mut self, i: usize) -> Result<usize, (usize, &'static str)> {
-        match self.at(i) {
-            Some('{') => self.object(i + 1),
-            Some('[') => self.array(i + 1),
-            Some('"') => self.string(i),
-            Some('t') => self.literal(i, "true"),
-            Some('f') => self.literal(i, "false"),
-            Some('n') => self.literal(i, "null"),
-            Some('N') => self.literal(i, "NaN"),
-            Some('I') => self.literal(i, "Infinity"),
-            Some('-') if self.at(i + 1) == Some('I') => self.literal(i, "-Infinity"),
-            Some('-') => self.number(i),
-            Some(c) if c.is_ascii_digit() => self.number(i),
-            _ => Err(Self::value_error(i)),
-        }
-    }
-
-    fn literal(&self, i: usize, word: &str) -> Result<usize, (usize, &'static str)> {
-        // `match_number` and the constants are fixed-text matches: a prefix
-        // that stops short is no match, not a backtracked one.
-        if word.chars().enumerate().all(|(k, c)| self.at(i + k) == Some(c)) {
-            Ok(i + word.len())
-        } else {
-            Err(Self::value_error(i))
-        }
-    }
-
-    /// An object body, from just past its `{`: key, colon, value, comma - the
-    /// errors of `dictfunc`, trailing comma named at the comma (`CPython`'s
-    /// `scanner.c` raises `Illegal trailing comma before end of object` at the
-    /// comma, not at the `}`).
-    fn object(&mut self, mut i: usize) -> Result<usize, (usize, &'static str)> {
-        loop {
-            i = self.ws(i);
-            match self.at(i) {
-                Some('}') => return Ok(i + 1),
-                Some('"') => {}
-                _ => return Err((i, "Expecting property name enclosed in double quotes")),
-            }
-            i = self.string(i)?;
-            i = self.ws(i);
-            if self.at(i) != Some(':') {
-                return Err((i, "Expecting ':' delimiter"));
-            }
-            i = self.value(self.ws(i + 1))?;
-            i = self.ws(i);
-            match self.at(i) {
-                Some('}') => return Ok(i + 1),
-                Some(',') => {
-                    let comma = i;
-                    i = self.ws(i + 1);
-                    if self.at(i) == Some('}') {
-                        return Err((comma, "Illegal trailing comma before end of object"));
-                    }
-                }
-                _ => return Err((i, "Expecting ',' delimiter")),
-            }
-        }
-    }
-
-    /// An array body, from just past its `[`, the same law with values for
-    /// keys (`listfunc`).
-    fn array(&mut self, mut i: usize) -> Result<usize, (usize, &'static str)> {
-        i = self.ws(i);
-        if self.at(i) == Some(']') {
-            return Ok(i + 1);
-        }
-        loop {
-            i = self.value(i)?;
-            i = self.ws(i);
-            match self.at(i) {
-                Some(']') => return Ok(i + 1),
-                Some(',') => {
-                    let comma = i;
-                    i = self.ws(i + 1);
-                    if self.at(i) == Some(']') {
-                        return Err((comma, "Illegal trailing comma before end of array"));
-                    }
-                }
-                _ => return Err((i, "Expecting ',' delimiter")),
-            }
-        }
-    }
-
-    /// A string from its opening quote, `scanstring` with `strict=True`: the
-    /// unterminated one named at the opening quote, a control character at
-    /// itself, a bad escape at the backslash, a short `\u` at its `u`. A lone
-    /// surrogate escape decodes, as it does in Python.
-    fn string(&mut self, i: usize) -> Result<usize, (usize, &'static str)> {
-        let mut j = i + 1;
-        loop {
-            match self.at(j) {
-                None => return Err((i, "Unterminated string starting at")),
-                Some('"') => return Ok(j + 1),
-                Some('\\') => match self.at(j + 1) {
-                    Some('"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't') => {
-                        j += 2;
-                    }
-                    Some('u') => {
-                        if !(0..4).all(|k| self.at(j + 2 + k).is_some_and(|c| c.is_ascii_hexdigit())) {
-                            return Err((j + 1, "Invalid \\uXXXX escape"));
-                        }
-                        j += 6;
-                    }
-                    None => return Err((i, "Unterminated string starting at")),
-                    Some(_) => return Err((j, "Invalid \\escape")),
-                },
-                Some(c) if (c as u32) < 0x20 => return Err((j, "Invalid control character at")),
-                Some(_) => j += 1,
-            }
-        }
-    }
-
-    /// A number as `_match_number` reads it: the longest valid JSON number
-    /// from `i`, a half-written exponent or fraction left for the caller's
-    /// delimiter to complain about, and a `-` over nothing a value error.
-    fn number(&self, i: usize) -> Result<usize, (usize, &'static str)> {
-        let mut j = i;
-        if self.at(j) == Some('-') {
-            j += 1;
-        }
-        if !self.at(j).is_some_and(|c| c.is_ascii_digit()) {
-            return Err(Self::value_error(i));
-        }
-        if self.at(j) == Some('0') {
-            j += 1;
-        } else {
-            while self.at(j).is_some_and(|c| c.is_ascii_digit()) {
-                j += 1;
-            }
-        }
-        if self.at(j) == Some('.') && self.at(j + 1).is_some_and(|c| c.is_ascii_digit()) {
-            j += 2;
-            while self.at(j).is_some_and(|c| c.is_ascii_digit()) {
-                j += 1;
-            }
-        }
-        if matches!(self.at(j), Some('e' | 'E')) {
-            let mut k = j + 1;
-            if matches!(self.at(k), Some('+' | '-')) {
-                k += 1;
-            }
-            if self.at(k).is_some_and(|c| c.is_ascii_digit()) {
-                while self.at(k).is_some_and(|c| c.is_ascii_digit()) {
-                    k += 1;
-                }
-                j = k;
-            }
-        }
-        Ok(j)
-    }
 }
 
 // The Messages format.
@@ -610,9 +391,10 @@ impl super::turn::AnswerWriter for MessagesAnswer {
 
     /// The close of the open block, the `message_delta` with the finish and
     /// the counts, and the `message_stop` that ends the stream - the Messages
-    /// API's terminator is a frame, not a `[DONE]`. The stop string the engine
-    /// would have hit has no channel yet (IR-1), so `stop_sequence` rides
-    /// None.
+    /// API's terminator is a frame, not a `[DONE]`. A reply that ended on a
+    /// stop string (the `DONE` line's `stop_sequence`, IR-1) answers
+    /// `stop_reason: "stop_sequence"` with that string
+    /// (`serve/api/anthropic.py` 96-98), collected and streamed alike.
     fn finish(&mut self, end: &super::turn::End) -> Vec<String> {
         let calls = self.writer.calls();
         let refs: Vec<&str> = calls.iter().map(String::as_str).collect();
@@ -620,7 +402,7 @@ impl super::turn::AnswerWriter for MessagesAnswer {
             reason: end.finish_reason,
             usage: end.usage,
             timings: end.timings,
-            stop_sequence: None,
+            stop_sequence: end.stop_sequence.as_deref(),
             calls: &refs,
         });
         self.frames.extend(frames.iter().cloned());
@@ -656,161 +438,5 @@ impl super::turn::AnswerWriter for MessagesAnswer {
         let mut all = self.opening.take().unwrap_or_else(|| self.writer.opening());
         all.extend(self.frames.iter().cloned());
         collect_frames(&all)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    // Every expectation below is what the server's interpreter itself wrote:
-    // `python3 -c 'import json; json.loads(body)'` over each body, quoting the
-    // `JSONDecodeError`'s text (`python3` 3.x with `CPython`'s C scanner - the
-    // one `json.loads` uses).
-    use super::py_json_error;
-
-    #[test]
-    fn the_scan_words_what_the_interpreter_words() {
-        for (text, want) in decode_rows() {
-            assert_eq!(py_json_error(text).as_deref(), Some(want), "scan of {text:?}");
-        }
-    }
-
-    /// The scanner's table: one body and the text `python3` answers it with.
-    fn decode_rows() -> Vec<(&'static str, &'static str)> {
-        [
-            (
-                "{not json",
-                "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
-            ),
-            (
-                "{",
-                "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
-            ),
-            (
-                "{,}",
-                "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
-            ),
-            (
-                "{'a':1}",
-                "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
-            ),
-            (
-                "{1:2}",
-                "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
-            ),
-            ("[", "Expecting value: line 1 column 2 (char 1)"),
-            ("[1,", "Expecting value: line 1 column 4 (char 3)"),
-            ("[,]", "Expecting value: line 1 column 2 (char 1)"),
-            ("[}", "Expecting value: line 1 column 2 (char 1)"),
-            ("[1,,2]", "Expecting value: line 1 column 4 (char 3)"),
-            ("{\"a\":\n}", "Expecting value: line 2 column 1 (char 6)"),
-            ("{\"a\"::1}", "Expecting value: line 1 column 6 (char 5)"),
-            ("}", "Expecting value: line 1 column 1 (char 0)"),
-            ("]", "Expecting value: line 1 column 1 (char 0)"),
-            ("nul", "Expecting value: line 1 column 1 (char 0)"),
-            ("-", "Expecting value: line 1 column 1 (char 0)"),
-            ("+1", "Expecting value: line 1 column 1 (char 0)"),
-            ("   ", "Expecting value: line 1 column 4 (char 3)"),
-            ("\u{0}", "Expecting value: line 1 column 1 (char 0)"),
-            ("{\"a\"}", "Expecting ':' delimiter: line 1 column 5 (char 4)"),
-            ("{\"a\"", "Expecting ':' delimiter: line 1 column 5 (char 4)"),
-            ("\t{\"a\"", "Expecting ':' delimiter: line 1 column 6 (char 5)"),
-            (
-                "{\"a\":1,}",
-                "Illegal trailing comma before end of object: line 1 column 7 (char 6)",
-            ),
-            (
-                "{\"a\":1, \"b\":2 , }",
-                "Illegal trailing comma before end of object: line 1 column 15 (char 14)",
-            ),
-            (
-                "[1,]",
-                "Illegal trailing comma before end of array: line 1 column 3 (char 2)",
-            ),
-            (
-                "[2,]",
-                "Illegal trailing comma before end of array: line 1 column 3 (char 2)",
-            ),
-            ("{\"a\":1 \"b\":2}", "Expecting ',' delimiter: line 1 column 8 (char 7)"),
-            ("[1 2]", "Expecting ',' delimiter: line 1 column 4 (char 3)"),
-            ("[1, 2", "Expecting ',' delimiter: line 1 column 6 (char 5)"),
-            ("[[1]", "Expecting ',' delimiter: line 1 column 5 (char 4)"),
-            ("[1}", "Expecting ',' delimiter: line 1 column 3 (char 2)"),
-            ("[\"a\" \"b\"]", "Expecting ',' delimiter: line 1 column 6 (char 5)"),
-            ("{\"a\": 1e", "Expecting ',' delimiter: line 1 column 8 (char 7)"),
-            ("[1e]", "Expecting ',' delimiter: line 1 column 3 (char 2)"),
-            ("[01]", "Expecting ',' delimiter: line 1 column 3 (char 2)"),
-            (
-                "{\"a\": \"x}",
-                "Unterminated string starting at: line 1 column 7 (char 6)",
-            ),
-            ("\"abc", "Unterminated string starting at: line 1 column 1 (char 0)"),
-            ("[\"a]", "Unterminated string starting at: line 1 column 2 (char 1)"),
-            ("\"a\\", "Unterminated string starting at: line 1 column 1 (char 0)"),
-            ("\"a\\q\"", "Invalid \\escape: line 1 column 3 (char 2)"),
-            ("\"\\x41\"", "Invalid \\escape: line 1 column 2 (char 1)"),
-            ("\"\\uZZ\"", "Invalid \\uXXXX escape: line 1 column 3 (char 2)"),
-            ("\"\\u12\"", "Invalid \\uXXXX escape: line 1 column 3 (char 2)"),
-            ("\"a\\ub\"", "Invalid \\uXXXX escape: line 1 column 4 (char 3)"),
-            ("\"\u{1}\"", "Invalid control character at: line 1 column 2 (char 1)"),
-            (
-                "\"unterminated\nmore",
-                "Invalid control character at: line 1 column 14 (char 13)",
-            ),
-            ("{}x", "Extra data: line 1 column 3 (char 2)"),
-            ("[1]]", "Extra data: line 1 column 4 (char 3)"),
-            ("01", "Extra data: line 1 column 2 (char 1)"),
-            ("1 2", "Extra data: line 1 column 3 (char 2)"),
-            ("1.", "Extra data: line 1 column 2 (char 1)"),
-            ("truex", "Extra data: line 1 column 5 (char 4)"),
-            ("null1", "Extra data: line 1 column 5 (char 4)"),
-            ("{\"a\":1}{\"b\":2}", "Extra data: line 1 column 8 (char 7)"),
-            ("[1] [2]", "Extra data: line 1 column 5 (char 4)"),
-            (
-                "\n\n{",
-                "Expecting property name enclosed in double quotes: line 3 column 2 (char 3)",
-            ),
-            (
-                "{\"a\":1,,}",
-                "Expecting property name enclosed in double quotes: line 1 column 8 (char 7)",
-            ),
-        ]
-        .into_iter()
-        .collect()
-    }
-
-    /// What the interpreter decodes, the scan must not refuse - including the
-    /// literals only Python adds, which the caller hands to `serde_json` and
-    /// takes its own refusal of.
-    #[test]
-    fn the_scan_accepts_what_the_interpreter_decodes() {
-        for text in [
-            "{}",
-            "{ }",
-            "[ ]",
-            "[]",
-            "null",
-            "true",
-            "false",
-            "0",
-            "-0",
-            "1.5",
-            "1e5",
-            "1e-5",
-            "1E+5",
-            "[1, 2]",
-            "{\"a\": 1, \"b\": [true, null]}",
-            "  {\"a\": 1}  ",
-            "NaN",
-            "Infinity",
-            "-Infinity",
-            "[NaN]",
-            "{\"a\":NaN}",
-            "\"a\\u0041b\"",
-            "\"line1\\nline2\"",
-            "\"\\ud800\"",
-            "123456789012345678901234567890",
-        ] {
-            assert_eq!(py_json_error(text), None, "scan of {text:?}");
-        }
     }
 }
