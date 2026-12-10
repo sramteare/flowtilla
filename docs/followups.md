@@ -455,3 +455,4 @@ Test dependencies
 - `--conversation-cache-disk-mib 0` still refuses on a shared folder although the engine does not use it then.
 - /proc/<pid>/cwd of a process in another mount namespace names a path in that namespace.
 - The scan and the start race: a holder found by the scan may have exited before the refusal reaches the client (the message names a dead pid), and a holder may start right after a clean scan (TOCTOU; ds-pk1b #3).
+- LE1b race (ds-le1b-race2 N1): fake_ext logs a stdin line after its readline returns and the BDONE release just before the write, both under one lock; the event order is that lock order, the receipt order only up to the reader thread taking the lock. The test does not depend on it (it releases only after PFREE 1 is logged).
