@@ -1,12 +1,13 @@
 //! The `flowtilla` binary entry point: parse config, build the router and serve
 //! HTTP (`docs/plan.md` §3).
 //!
-//! Task LC5 (run 4b): the generic OpenAI-child adapter only. The Basalt arm
-//! lands with LA4 and the mock engine with LA7, so a build without `--config`,
-//! with `--mock-engine` or with a model whose backend is not `openai_child`
-//! refuses at start-up (step `c`). The Python's order is kept: telemetry before
-//! the runtime, the command line, the machine reading the config load needs,
-//! the config, the router books, the bind (`serve/server.py:660-663
+//! Task LC5 (run 4b) + `LC5b` step 2: the generic OpenAI-child adapter and the
+//! Basalt arm (`book_models` books both). The mock engine lands with LA7, so
+//! `--mock-engine` still refuses at start-up (step `c`), and a run without
+//! `--config` refuses too - the Basalt arm's engine binary, tokenizer and
+//! options are read off the file's models and the command line. The Python's
+//! order is kept: telemetry before the runtime, the command line, the machine
+//! reading the config load needs, the config, the router books, the bind (`serve/server.py:660-663
 //! @ basalt 0db0a4faa`: a taken port fails before anything starts), the actor,
 //! serving, the eager first load and its failed-load exit 1
 //! (`serve/server.py:824-834, 876-879 @ basalt 0db0a4faa`), and the stop
@@ -28,19 +29,25 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use flowtilla_config::cli::{model_settings, parse_server_cli, Cli, ModelSettings};
+use flowtilla_config::cli::{model_settings, parse_server_cli, AnswerRoom, Cli, ModelSettings};
 use flowtilla_config::profile::BackendKind;
-use flowtilla_config::schema::{load_config_file_with_profiles, LoadedConfig};
+use flowtilla_config::schema::{load_config_file_with_profiles, LoadedConfig, ModelSpec};
 use flowtilla_engine::backend::LaunchSpec;
+use flowtilla_engine::basalt::argv::{BasaltOptions, Vision};
+use flowtilla_engine::basalt::backend::life::BasaltBackend;
+use flowtilla_engine::basalt::served::ServedBasalt;
 use flowtilla_engine::openai_child::backend::{LifeBounds, OpenAiChildBackend};
+use flowtilla_engine::shaping::{shaper_sinks, AnswerRoom as ShapedAnswerRoom};
 use flowtilla_hw::hardware::{Hardware, MachineReader, Snapshot};
 use flowtilla_hw::nvml::Nvml;
 use flowtilla_hw::procfs::ProcFs;
 use flowtilla_router::api::{
     ModelId, ModelValue, ReplicaBackend, ReplicaId, Reply, RouterError, RouterHandle, Setup, Views,
 };
+use flowtilla_server::basalt_kit::{qwen4_shape_model, KitSettings};
 use flowtilla_server::routes::{self, ServerConfig};
 use flowtilla_server::startup;
+use sha2::{Digest, Sha256};
 use tokio::signal::unix::{signal, Signal, SignalKind};
 
 /// The refused-start-up exit code (the Python's `SystemExit` texts).
@@ -110,16 +117,14 @@ fn main() -> ExitCode {
             return ExitCode::from(REFUSED);
         }
     };
-    // c. what this build does not run yet (task LC5: the Basalt arm lands with
-    // LA4, the mock backend with LA7).
+    // c. what this build does not run yet (task LC5: the mock backend lands
+    // with LA7; the Basalt arm books from task LC5b step 2 on).
     if cli.args.mock_engine {
         tracing::error!("--mock-engine is not wired yet: the mock backend lands with LA7");
         return ExitCode::from(REFUSED);
     }
     let Some(config_path) = cli.args.config.clone() else {
-        tracing::error!(
-            "only --config model entries with \"backend\": \"openai_child\" run in this build; the Basalt arm lands with LA4"
-        );
+        tracing::error!("only --config model entries run in this build; start the server with --config CONFIG");
         return ExitCode::from(REFUSED);
     };
     // d. the runtime everything below runs in.
@@ -910,9 +915,8 @@ fn first_card(settings: Option<&ModelSettings>) -> u32 {
 
 /// Step g: the router's books for every configured model, in the file's order:
 /// the cold model on its first `--gpu` card, its full launch spec, its
-/// OpenAI-child backend logging under `log_dir`, and the `/v1/models` row.
-/// Refuses a model this build cannot run yet (task LC5: the Basalt arm lands
-/// with LA4).
+/// backend logging under `log_dir` - the Basalt engine ([`basalt_backend`],
+/// task `LC5b` step 2) or the OpenAI-child backend - and the `/v1/models` row.
 ///
 /// # Errors
 ///
@@ -925,34 +929,206 @@ fn book_models(
     settings: &[ModelSettings],
     log_dir: &Path,
 ) -> Result<(), String> {
-    if let Some(bad) = loaded
-        .models
-        .iter()
-        .find(|spec| spec.backend != BackendKind::OpenAiChild)
-    {
-        return Err(format!(
-            "only --config model entries with \"backend\": \"openai_child\" run in this build; the Basalt arm lands with LA4 (model {})",
-            bad.name
-        ));
-    }
     for (index, spec) in loaded.models.iter().enumerate() {
         let card = first_card(settings.get(index));
         let (model, replica) = setup.model(&spec.name, card, Vec::new());
         setup.launch_spec(model, LaunchSpec::from_model_spec(spec));
-        // `load_config_file_with_profiles` refuses an `openai_child` entry
-        // without a profile, so this is the one case the loader never leaves.
-        let Some(profile) = spec.profile.clone() else {
-            return Err(format!(
-                "--config: model {}: an \"openai_child\" entry carries no profile",
-                spec.name
-            ));
+        let backend = match spec.backend {
+            BackendKind::Basalt => basalt_backend(spec, settings.get(index), log_dir, replica.0)?,
+            BackendKind::OpenAiChild => {
+                // `load_config_file_with_profiles` refuses an `openai_child`
+                // entry without a profile, so this is the one case the loader
+                // never leaves.
+                let Some(profile) = spec.profile.clone() else {
+                    return Err(format!(
+                        "--config: model {}: an \"openai_child\" entry carries no profile",
+                        spec.name
+                    ));
+                };
+                let backend = OpenAiChildBackend::new(profile, log_dir.to_path_buf(), spec.name.clone())
+                    .with_bounds(LifeBounds::production());
+                Arc::new(backend) as Arc<dyn ReplicaBackend>
+            }
         };
-        let backend = OpenAiChildBackend::new(profile, log_dir.to_path_buf(), spec.name.clone())
-            .with_bounds(LifeBounds::production());
-        backends.insert(replica, Arc::new(backend) as Arc<dyn ReplicaBackend>);
+        backends.insert(replica, backend);
         cfg.models.push((model, spec.name.clone()));
     }
     Ok(())
+}
+
+/// The thinking-loop guard's default: `--thinking-loop-tokens` defaults to
+/// 256 (`basalt @ 0db0a4faa, serve/config.py:864`).
+const DEFAULT_THINKING_LOOP_TOKENS: i64 = 256;
+
+/// The lowercase hex digits a digest is written with, the way
+/// `flowtilla-router`'s `flags_hash` writes its own (`ram_store.rs`).
+const HEX_DIGITS: [char; 16] = [
+    '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
+];
+
+/// One Basalt model's backend (task `LC5b` step 2): the pieces `build_model`
+/// assembles for it (`basalt @ 0db0a4faa, serve/server.py:419-500`) - the
+/// engine binary the command line names, the start-up shaping kit, the launch
+/// options, and the [`ServedBasalt`] that attaches every started process to
+/// the model's replica through the kit's sinks.
+///
+/// # Errors
+///
+/// The refusal line: a missing `--engine-bin`, a missing `--tokenizer` or a
+/// kit the tokenizer dir cannot build, or a cache dir that cannot be made.
+fn basalt_backend(
+    spec: &ModelSpec,
+    model: Option<&ModelSettings>,
+    log_dir: &Path,
+    replica: u64,
+) -> Result<Arc<dyn ReplicaBackend>, String> {
+    // 1. The engine binary. The config file refuses `server.engine-bin`
+    // (`flowtilla-config/src/schema.rs`: "engine-bin is set by basalt serve";
+    // `serve/config.py:737` hides `--engine-bin` for the same reason), so it
+    // comes from the command line alone, and the merge puts it in every
+    // model's words.
+    let Some(engine_bin) = model.and_then(|m| m.get("--engine-bin")) else {
+        return Err(format!(
+            "--config: model {}: a Basalt model needs --engine-bin BIN on the command line \
+             (the config file refuses server.engine-bin)",
+            spec.name
+        ));
+    };
+    // 2. The shaping kit, built ONCE per model here: the tokenizer is read
+    // the way `tokenizer_of` reads it (`basalt @ 0db0a4faa,
+    // serve/server.py:351-366`, from `build_model` 423-433), and the kit
+    // leaks the tokenizer once by design (`basalt_kit::qwen4_shape_model`).
+    let Some(tokenizer) = model.and_then(|m| m.get("--tokenizer")) else {
+        return Err(format!(
+            "--config: model {}: a Basalt model needs --tokenizer DIR (the tokenizer directory)",
+            spec.name
+        ));
+    };
+    let kit = qwen4_shape_model(Path::new(tokenizer), kit_settings(model))
+        .map_err(|err| format!("--config: model {}: the tokenizer at {tokenizer}: {err}", spec.name))?;
+    // 3. The launch options. `grammar`, `more_samplers` and `gbnf_grammar`
+    // are the server's switches off the merged words (`server.py:457`,
+    // `:463`, `:469-471`; Python: `a.grammar` is on by default
+    // (`GRAMMAR_DEFAULT`, `serve/config.py:33`, the merged words carry
+    // `--grammar`/`--no-grammar`), `a.more_samplers == "on"` and
+    // `a.gbnf_grammar == "on"` are off unless said so). `debug` is the
+    // server's `--debug` switch (`server.py:403`, `:411`), which the merged
+    // words carry as the one word. `vision` is the model's `--vision` mode
+    // (`build_model` 444-449). `known` stays `None` until the `--list-flags`
+    // probe lands (a later step; `serve/config.py:36-46` `engine_flags_of`).
+    let opts = BasaltOptions {
+        grammar: !model.is_some_and(|m| m.has("--no-grammar")),
+        more_samplers: model.is_some_and(|m| m.get("--more-samplers") == Some("on")),
+        gbnf_grammar: model.is_some_and(|m| m.get("--gbnf-grammar") == Some("on")),
+        debug: model.is_some_and(|m| m.has("--debug")),
+        vision: launch_vision(spec.launch.vision.as_deref()),
+        cache_dir: basalt_cache_dir(&|key| std::env::var(key).ok(), &spec.entry.path)
+            .map_err(|err| format!("--config: model {}: {err}", spec.name))?,
+    };
+    // 4. The backend and its served wrapper: the log name is the model's, the
+    // inbox is the one `BasaltBackend::new` answered beside the backend, and
+    // the sink maker is the kit for every request of this model.
+    let (backend, inbox) = BasaltBackend::new(engine_bin, log_dir.to_path_buf(), spec.name.clone(), None, opts);
+    let served = ServedBasalt::new(backend, inbox, replica, shaper_sinks(Arc::new(kit)));
+    Ok(Arc::new(served) as Arc<dyn ReplicaBackend>)
+}
+
+/// The service settings the kit copies into every request's shaping
+/// (`basalt @ 0db0a4faa, serve/service.py:274-277`), off the model's merged
+/// words: the thinking-loop guard (`--thinking-loop-tokens`, default 256,
+/// `serve/config.py:864`), the default reasoning budget
+/// (`--reasoning-budget-tokens`, `serve/config.py:851`) and the answer room
+/// (`--answer-room`, `serve/config.py:867`).
+fn kit_settings(model: Option<&ModelSettings>) -> KitSettings {
+    // The merge has already checked both budgets and the answer room as whole
+    // numbers >= 0 (`flowtilla_config::sampling::check_launch_values`), so a
+    // value past `i64` clamps to the largest `i64` - a real reserve either
+    // way - and the kit reads a 0 budget as none (`serve/service.py:274`).
+    let thinking_loop_tokens = model
+        .and_then(|m| m.get("--thinking-loop-tokens"))
+        .and_then(|value| value.parse::<i64>().ok())
+        .unwrap_or(DEFAULT_THINKING_LOOP_TOKENS);
+    KitSettings {
+        thinking_loop_tokens,
+        reasoning_budget_tokens: model
+            .and_then(ModelSettings::reasoning_budget_tokens)
+            .map(|n| i64::try_from(n).unwrap_or(i64::MAX)),
+        answer_room: kit_answer_room(model.map_or(AnswerRoom::Auto, ModelSettings::answer_room)),
+    }
+}
+
+/// The answer room the kit shapes with, from the model's `--answer-room`
+/// setting (`basalt @ 0db0a4faa, serve/service.py:275`): `auto` leaves the
+/// reserve to the cap, a whole number fixes it (0: none); a number past
+/// `i64` clamps to the largest `i64` (the merge checked it as a whole
+/// number >= 0).
+fn kit_answer_room(room: AnswerRoom) -> ShapedAnswerRoom {
+    match room {
+        AnswerRoom::Auto => ShapedAnswerRoom::Auto,
+        AnswerRoom::Tokens(n) => ShapedAnswerRoom::Fixed(i64::try_from(n).unwrap_or(i64::MAX)),
+    }
+}
+
+/// The engine's vision kind from the model's `--vision` mode
+/// (`basalt @ 0db0a4faa, serve/server.py:444-449` `build_model`: `dynamic`
+/// encodes in the engine, any other named mode is a sidecar, and no vision
+/// at all is none); the modes the config writes are `off`, `dynamic`, `cpu`
+/// or a card number (`serve/engine/vision.py:819`, the config's placements).
+fn launch_vision(vision: Option<&str>) -> Vision {
+    match vision {
+        None | Some("off") => Vision::Off,
+        Some("dynamic") => Vision::InEngine,
+        Some(_) => Vision::Sidecar,
+    }
+}
+
+/// The platform cache dir, read through `var` the way
+/// [`flowtilla_server::startup::ledger_path`] reads the environment:
+/// `XDG_CACHE_HOME` when it is set and non-blank, else `HOME` joined with
+/// `.cache`, else `None`. The XDG base directory spec ignores a relative
+/// `XDG_CACHE_HOME`; this build takes any non-blank one (integrator decision
+/// 2026-12-10, interim until PK1: the Basalt models' conversation cache gets
+/// a home this build controls).
+fn cache_root(var: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let value = |name: &str| {
+        var(name)
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    };
+    if let Some(xdg) = value("XDG_CACHE_HOME") {
+        return Some(PathBuf::from(xdg));
+    }
+    value("HOME").map(|home| PathBuf::from(home).join(".cache"))
+}
+
+/// The interim per-model cache dir (integrator decision 2026-12-10, interim
+/// until PK1): `<cache root>/flowtilla/basalt/<the first 16 hex of the sha256
+/// of the absolute model path>`, created and NEVER removed or cleaned. The
+/// Python names its own per-model cache folder the same way -
+/// `cache_root() / sha256[:16]` (`basalt @ 0db0a4faa,
+/// serve/engine/modelfile.py:26-32`, `cache_root()` = `~/.cache/basalt`) -
+/// but hashes the pack's meta section, which this step does not open: until
+/// PK1 the model file's path stands in for it, and the folder is flowtilla's
+/// own so a parallel Python server keeps its `~/.cache/basalt` untouched. The
+/// loader resolves an entry's "model" against the config file's dir
+/// (`flowtilla-config/src/schema.rs`: `here.join(expanduser(&model))`), so
+/// the path is the absolute one.
+fn basalt_cache_dir(var: &impl Fn(&str) -> Option<String>, model_path: &str) -> Result<PathBuf, String> {
+    let root = cache_root(var).ok_or_else(|| {
+        "no cache home: set XDG_CACHE_HOME or HOME (the Basalt models keep their cache under it)".to_owned()
+    })?;
+    let digest = Sha256::digest(model_path.as_bytes());
+    // The first 16 hex of the digest, the way `flowtilla-router`'s
+    // `flags_hash` writes its own (`ram_store.rs`): 8 bytes, two hex chars.
+    let name: String = digest
+        .iter()
+        .take(8)
+        .flat_map(|byte| [HEX_DIGITS[usize::from(byte >> 4)], HEX_DIGITS[usize::from(byte & 0x0f)]])
+        .collect();
+    let dir = root.join("flowtilla").join("basalt").join(name);
+    std::fs::create_dir_all(&dir)
+        .map_err(|err| format!("the Basalt cache dir {} cannot be created: {err}", dir.display()))?;
+    Ok(dir)
 }
 
 /// What one beat of the eager load's row poll decides for the start-up.
@@ -1119,13 +1295,16 @@ fn first_snapshot(reader: &Arc<dyn Hardware>, now: Instant) -> Snapshot {
 #[cfg(test)]
 mod tests {
     use super::{
-        drain_deadline, eager_outcome, first_card, first_event, first_of, kill_engine_children, stop_after_first,
-        stop_step, Act, Duration, EagerRow, First, Future, Phase, StopEvent, StopState, BOOT_ERROR_RC, BOOT_ERROR_WAIT,
-        DRAIN_GRACE,
+        basalt_cache_dir, book_models, drain_deadline, eager_outcome, first_card, first_event, first_of,
+        kill_engine_children, stop_after_first, stop_step, Act, Duration, EagerRow, First, Future, Phase, StopEvent,
+        StopState, BOOT_ERROR_RC, BOOT_ERROR_WAIT, DRAIN_GRACE,
     };
     use flowtilla_config::cli::{model_settings, parse_server_cli, ModelSettings};
-    use flowtilla_config::schema::ConfigFile;
-    use flowtilla_router::api::{ModelValue, RouterError};
+    use flowtilla_config::schema::{load_config_file_with_profiles, ConfigFile, LoadedConfig};
+    use flowtilla_router::api::{Config, ModelValue, ReplicaBackend, ReplicaId, RouterError, Setup};
+    use flowtilla_server::routes::ServerConfig;
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
     use tokio::signal::unix::{signal, Signal, SignalKind};
@@ -1178,6 +1357,128 @@ mod tests {
     #[test]
     fn a_gpu_word_that_is_not_a_number_is_card_zero() -> Result<(), String> {
         assert_eq!(card(&["--gpu", "x"])?, 0);
+        Ok(())
+    }
+
+    /// A `--config` file under `logs/tmp/lc5b2` holding `text`, loaded the
+    /// way [`read_models`] loads it; the answer is the config and its path,
+    /// which the command line's `--config` word names.
+    fn write_config(text: &str, name: &str) -> Result<(LoadedConfig, PathBuf), String> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/lc5b2_book");
+        std::fs::create_dir_all(&dir).map_err(|err| format!("the scratch dir {}: {err}", dir.display()))?;
+        let path = dir.join(name);
+        std::fs::write(&path, text).map_err(|err| format!("writing {}: {err}", path.display()))?;
+        let loaded = load_config_file_with_profiles(&path, 0)?;
+        Ok((loaded, path))
+    }
+
+    /// A Basalt entry without `--engine-bin` refuses the start naming the
+    /// model: the engine binary comes from the command line (the config file
+    /// refuses `server.engine-bin`, `flowtilla-config/src/schema.rs:636-639`;
+    /// `serve/config.py:737` hides `--engine-bin` because `basalt serve` sets
+    /// it), so a missing one is the command line's to give.
+    #[test]
+    fn a_basalt_entry_without_engine_bin_is_refused_naming_the_model() -> Result<(), String> {
+        let (loaded, path) = write_config(
+            r#"{"models": [{"model": "packs/ghost.basalt", "backend": "basalt"}]}"#,
+            "lc5b2_no_engine_bin.json",
+        )?;
+        let words = ["--config".to_string(), path.display().to_string()];
+        let cli = parse_server_cli(&words)?;
+        let settings = model_settings(&loaded.file, &cli)?;
+        let mut setup = Setup::new(Config::default());
+        let mut cfg = ServerConfig::default();
+        let mut backends: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>> = BTreeMap::new();
+        let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/lc5b2_logs");
+        let err = book_models(&mut setup, &mut cfg, &mut backends, &loaded, &settings, &log_dir)
+            .err()
+            .ok_or("a Basalt entry without --engine-bin must refuse the start")?;
+        assert!(err.contains("ghost"), "the refusal names the model: {err}");
+        assert!(
+            err.contains("--engine-bin"),
+            "the refusal names the missing setting: {err}"
+        );
+        assert!(!err.contains("LA4"), "the refusal no longer names LA4: {err}");
+        Ok(())
+    }
+
+    /// A Basalt entry whose tokenizer dir's `pre` is not `"qwen4"` refuses the
+    /// start naming the model and the pre: the kit reads the tokenizer the way
+    /// `tokenizer_of` does (`basalt @ 0db0a4faa, serve/server.py 351-366`),
+    /// and `tests/data/lc5b_tok_pre35` is the `{"pre": "qwen35"}` pack the
+    /// Python's own default names (`serve/server.py:365`).
+    #[test]
+    fn a_basalt_entry_with_a_foreign_pre_tokenizer_is_refused_naming_the_pre() -> Result<(), String> {
+        let tokenizer = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/lc5b_tok_pre35");
+        let text = format!(
+            r#"{{"server": {{"tokenizer": "{}"}}, "models": [{{"model": "packs/pre35.basalt", "backend": "basalt"}}]}}"#,
+            tokenizer.display()
+        );
+        let (loaded, path) = write_config(&text, "lc5b2_pre35.json")?;
+        let words = [
+            "--config".to_string(),
+            path.display().to_string(),
+            "--engine-bin".to_string(),
+            "/nowhere/basalt".to_string(),
+        ];
+        let cli = parse_server_cli(&words)?;
+        let settings = model_settings(&loaded.file, &cli)?;
+        let mut setup = Setup::new(Config::default());
+        let mut cfg = ServerConfig::default();
+        let mut backends: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>> = BTreeMap::new();
+        let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/lc5b2_logs");
+        let err = book_models(&mut setup, &mut cfg, &mut backends, &loaded, &settings, &log_dir)
+            .err()
+            .ok_or("a foreign-pre tokenizer must refuse the start")?;
+        assert!(err.contains("pre35"), "the refusal names the model: {err}");
+        assert!(err.contains("qwen35"), "the refusal names the pre: {err}");
+        Ok(())
+    }
+
+    /// The interim per-model cache dir (integrator decision 2026-12-10,
+    /// interim until PK1): `<XDG_CACHE_HOME>/flowtilla/basalt/` + the first
+    /// 16 hex of the sha256 of the model path - the same model path keeps the
+    /// same dir, another model path gets another, and the dir is NEVER a
+    /// direct child of the cache root named `basalt`: the folder is
+    /// flowtilla's own, so a parallel Python server keeps its own
+    /// `~/.cache/basalt` (`serve/engine/modelfile.py:26-32` @ basalt
+    /// 0db0a4faa names ITS per-model folder that way).
+    #[test]
+    fn the_basalt_cache_dir_is_named_by_the_model_path_under_the_cache_root() -> Result<(), String> {
+        let home = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/lc5b2_cache_home");
+        let xdg = home.join("xdg");
+        let lookup = |key: &str| -> Option<String> { (key == "XDG_CACHE_HOME").then(|| xdg.display().to_string()) };
+        let model_a = home.join("packs/alpha.basalt").display().to_string();
+        let model_b = home.join("packs/beta.basalt").display().to_string();
+        let dir_a = basalt_cache_dir(&lookup, &model_a)?;
+        let dir_a_again = basalt_cache_dir(&lookup, &model_a)?;
+        let dir_b = basalt_cache_dir(&lookup, &model_b)?;
+        assert_eq!(dir_a, dir_a_again, "the same model path keeps the same cache dir");
+        assert_ne!(dir_a, dir_b, "another model path gets another cache dir");
+        assert!(dir_a.is_dir(), "the dir is created: {}", dir_a.display());
+        assert!(
+            !dir_a.starts_with(xdg.join("basalt")),
+            "the dir is never <cache root>/basalt/...: {}",
+            dir_a.display()
+        );
+        let rest = dir_a
+            .strip_prefix(&xdg)
+            .map_err(|_| format!("the dir is not under the cache root: {}", dir_a.display()))?
+            .to_string_lossy()
+            .into_owned();
+        let tail: Vec<&str> = rest.split('/').collect();
+        assert_eq!(
+            tail.get(..2),
+            Some(&["flowtilla", "basalt"][..]),
+            "the dir is <cache root>/flowtilla/basalt/<name>: {rest}"
+        );
+        let name = tail.last().ok_or_else(|| format!("the dir has no name: {rest}"))?;
+        assert_eq!(
+            name.len(),
+            16,
+            "the name is the first 16 hex of the sha256 of the model path: {name}"
+        );
+        assert!(name.chars().all(|c| c.is_ascii_hexdigit()), "the name is hex: {name}");
         Ok(())
     }
 
