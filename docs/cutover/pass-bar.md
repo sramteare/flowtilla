@@ -20,13 +20,15 @@ Terms used below:
   changing it) and the replay client; the shadow's two-server driver and its comparison are a task of their own,
   to be added to the plan's MVP cutover table before the shadow.
 
-The bar has three gates, run in this order. Each must pass before the next starts.
+The bar has three gates. G1 must pass before the window is booked. In the window, G2's checks (§2.2) run first
+and must pass before G3 starts; G2's performance runs (§2.1) are taken at the end of the window, after G3, so that
+Flowtilla's runs sit next to the Python's second bracket, and the performance verdict is judged after the window.
 
 | gate | where | what it compares | pass |
 | --- | --- | --- | --- |
 | G1 decision shadow | fakes only, no GPU | answers, engine command streams, router decisions | zero unexplained mismatches, every cell covered |
 | G2 real-GPU window | a GPU-QUEUE window on the live cards | performance against the Python, the tool gate, the checklist | within the margins below |
-| G3 soak | in the same window, after G2 | errors, holds, RAM, children, memory | inside the error budget |
+| G3 soak | in the same window, after G2's checks and before G2's perf runs | errors, holds, RAM, children, memory | inside the error budget |
 
 ## 1. G1: the decision shadow
 
@@ -148,10 +150,36 @@ the time of every chunk; the proxy is in the path of both servers alike.
 
 Per request: **TTFT** is the time from the request leaving the client to the first chunk carrying content or
 reasoning; the **decode rate** is the tokens out (from the answer's usage) over the time from that first chunk to
-the last; the **prefill rate** is the prompt tokens over TTFT. Only one router holds the cards at a time, so the runs
-bracket Flowtilla's: the Python runs the perf set three times per model before the switch, Flowtilla three times in
-the window, and the Python three times again after it is back. Drift of the card or the host over the window then
-shows as a difference between the Python's two brackets. Each figure is taken over all requests of a server's runs
+the last; the **prefill rate** is the prompt tokens over TTFT. Only one router holds the cards at a time, so the Python's runs
+bracket Flowtilla's:
+
+1. **Before bracket**: inside the booked window, right before the switch, the Python runs the perf set three times
+   per model.
+2. **Flowtilla's runs**: three times per model, at the end of the window, after the soak and right before the
+   teardown.
+3. **After bracket**: right after the rollback has brought the Python back (the first thing after its checks), the
+   Python runs the perf set three times per model.
+
+Every perf run is preceded, per server, bracket and model, by one **warm-up** run that is discarded (Flowtilla's
+first run would otherwise be cold).
+
+**No prompt is measured warm.** Neither router has a switch that turns its prompt and conversation caches off for
+one request, so the perf set is drawn as eight disjoint subsets of 200 requests per model, and no subset is sent
+twice to the same server in a window: the Python's before bracket uses subsets 1-3 and warm-up subset W1;
+Flowtilla, whose engines start fresh with their own cache paths, uses subsets 1-3 and W1 as well; the Python's
+after bracket, whose caches may still hold subsets 1-3, uses subsets 4-6 and warm-up subset W2. The soak load leaves
+out every request of the perf set. The requests' shared prefixes (system prompts, tool lists) still hit the caches,
+as they do in live traffic, and do so for both servers alike. All runs happen inside the booked window with no other traffic on
+the cards: other sessions keep off the serving port for the whole window (the runbook's freeze, RB1), and before each run the
+replayer checks `/slots` shows no request in flight; a run during which a request not its own appeared is discarded
+and taken again.
+
+**Drift rule.** For each figure, the median of the Python's before bracket and the median of its after bracket are
+compared. If they differ by more than the figure's margin (for TTFT, the percentage part of the margin), the card or
+the host drifted during the window: the window's performance result is **void** and the perf runs are taken again
+in a perf-only window (both brackets and Flowtilla's runs, no soak); the window's other results stand. A perf result voided twice is not taken a third time: it is reported to the
+user with both windows' figures. Only when the
+brackets agree are the Python's six runs pooled. Each figure is then taken over all requests of a server's runs
 together (six runs for the Python, three for Flowtilla).
 
 | figure | Flowtilla may be at most |
@@ -163,8 +191,8 @@ together (six runs for the Python, three for Flowtilla).
 
 A run's **spread** for a figure is (largest run value - smallest run value) / median of the run values, taken on
 the Python's six runs. If the spread of a figure is wider than its margin (for TTFT, the percentage part of
-the margin), that figure is measured again in the next window with five runs per bracket and per server; if
-it is still wider, the figure is reported, not gated, and the user is told. The engines' own
+the margin), that figure is measured again in a perf-only window with five runs per bracket and per server;
+if it is still wider, the figure is reported, not gated, and the user is told. The engines' own
 `timings` rates, and an `llm-bench` run per model, are reported beside the gate as a cross-check that the engines
 ran alike; they do not gate.
 
@@ -192,6 +220,9 @@ router calls (`/v1/load`, `/v1/unload`, `/load`, `/unload`, `/models/load|unload
 against live engines would reload models at random. The runbook lists every request kind the soak sends; that list
 is the **test plan** below.
 
+If the soak ends early on a breach, the window rolls back (runbook) and Flowtilla's perf runs are not taken: the
+performance verdict then waits for a later perf-only window, after the cause of the breach is fixed.
+
 - **Length**: 60 minutes for the window. The optional canary (CN1) soaks for 8 hours on one card.
 - **Error budget** (each is a hard limit; any breach ends the soak and is a rollback trigger in the runbook):
 
@@ -207,7 +238,7 @@ is the **test plan** below.
 | Flowtilla's own resident memory growth from minute 10 to the end | under 10% |
 | a tool gate (TG1) check failing, run at the start and again at the end of the soak | 0 |
 
-At the end of the soak, teardown is checked as the runbook states: streams still in flight get 120 s to finish and are
+After Flowtilla's perf runs (§2.1), which follow the soak, teardown is checked as the runbook states: streams still in flight get 120 s to finish and are
 then cut (each cut is counted and reported, not a budget breach, since teardown causes it); Flowtilla's engines end,
 and their pids, GPU memory and host RAM are seen released before the Python unit starts again.
 
@@ -223,6 +254,7 @@ and their pids, GPU memory and host RAM are seen released before the Python unit
 
 ## Changes
 
-- 2026-12-10: first version (PB1), revised after its agent review: decisions read from snapshots (no decision log
+- 2026-12-10: first version (PB1), revised after its agent review and the integrator's review (the Python's
+  brackets, the drift rule, warm-up runs): decisions read from snapshots (no decision log
   exists), the performance gate measured on the client side, headers as the harness tracks them, security and
   conversation-cache rows, the error budget's bounds made exact.
