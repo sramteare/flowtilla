@@ -1,0 +1,552 @@
+{
+ "header": {
+  "generated_by": "crates/flowtilla-models/tests/data/qwen/gen_qwen_corpora.py",
+  "command": "BASALT/.venv/bin/python -I crates/flowtilla-models/tests/data/qwen/gen_qwen_corpora.py --basalt BASALT --pack PACK",
+  "basalt_commit": "0db0a4faae74abd09a8315aa6b7727118fe24b50",
+  "pack": "Qwen3.8-FN-UD-Q4_K_XL.self-converted.basalt",
+  "template_sha256": "12827f24b742ea4e80cdc12dbcf9622227056b9f797252a3149263d4f9aaadce",
+  "sources": [
+   "serve/models/qwen.py:10-39",
+   "serve/models/__init__.py:18-57",
+   "serve/frontend.py:47-72",
+   "serve/frontend.py:258-275",
+   "serve/frontend.py:858",
+   "serve/util/text.py:7"
+  ]
+ },
+ "source": "serve/models/qwen.py:10-39,serve/models/__init__.py:18-57,serve/frontend.py:258-275,serve/frontend.py:858,serve/util/text.py:7",
+ "constants": {
+  "NAME": "qwen",
+  "STOP_TEXTS": [
+   "<|im_end|>",
+   "<|endoftext|>"
+  ],
+  "REASONING_CLOSE": "\n</think>\n\n",
+  "REASONING_WRAP_UP": "\n\nI have thought about this long enough; time to give my answer.\n</think>\n\n",
+  "EFFORT_TURN": "<|im_start|>system\n{}<|im_end|>\n",
+  "VIDEO_PAD": "<|video_pad|>",
+  "VIDEO_MARKER": "<|vision_start|><|video_pad|><|vision_end|>",
+  "GRAMMAR_BANS_THINKING": true,
+  "ANSWER_LEAD": "",
+  "REASONING_BAN": "",
+  "FORCED_CALL_ENDS_REPLY": false,
+  "NOTHINK_LEAD": "",
+  "CALL_NEWLINES": 2,
+  "IMAGE_PAD": "<|image_pad|>",
+  "IMAGE_START": "<|vision_start|>",
+  "VIDEO_MAX_TOKENS": 0,
+  "IN_ENGINE_VISION": false,
+  "MARKED_CONTROLS": [],
+  "THINKS_IN_BLOCKS": false,
+  "MINIMAL_EFFORT": false,
+  "NONE_EFFORT": false
+ },
+ "caps": {
+  "supports_tool_calls": true,
+  "supports_parallel_tool_calls": true,
+  "supports_reasoning_effort": true,
+  "supports_system_role": true,
+  "supports_preserve_reasoning": true
+ },
+ "forced_opening": [
+  {
+   "name": null,
+   "output": "<tool_call>\n"
+  },
+  {
+   "name": "get_weather",
+   "output": "<tool_call>\n<function=get_weather>\n"
+  },
+  {
+   "name": "",
+   "output": "<tool_call>\n"
+  }
+ ],
+ "video_text": [
+  {
+   "times": [
+    1.0,
+    2.5,
+    10.0
+   ],
+   "rows": 3,
+   "output": "<1.0 seconds><|vision_start|><|video_pad|><|video_pad|><|video_pad|><|vision_end|><2.5 seconds><|vision_start|><|video_pad|><|video_pad|><|video_pad|><|vision_end|><10.0 seconds><|vision_start|><|video_pad|><|video_pad|><|video_pad|><|vision_end|>"
+  },
+  {
+   "times": [
+    0.0
+   ],
+   "rows": 0,
+   "output": "<0.0 seconds><|vision_start|><|vision_end|>"
+  },
+  {
+   "times": [
+    0.04,
+    0.05,
+    0.06,
+    0.15,
+    2.675,
+    -1.25,
+    1234.56
+   ],
+   "rows": 2,
+   "output": "<0.0 seconds><|vision_start|><|video_pad|><|video_pad|><|vision_end|><0.1 seconds><|vision_start|><|video_pad|><|video_pad|><|vision_end|><0.1 seconds><|vision_start|><|video_pad|><|video_pad|><|vision_end|><0.1 seconds><|vision_start|><|video_pad|><|video_pad|><|vision_end|><2.7 seconds><|vision_start|><|video_pad|><|video_pad|><|vision_end|><-1.2 seconds><|vision_start|><|video_pad|><|video_pad|><|vision_end|><1234.6 seconds><|vision_start|><|video_pad|><|video_pad|><|vision_end|>"
+  },
+  {
+   "times": [
+    100.0
+   ],
+   "rows": 1,
+   "output": "<100.0 seconds><|vision_start|><|video_pad|><|vision_end|>"
+  },
+  {
+   "times": [
+    0.1,
+    0.2,
+    0.3
+   ],
+   "rows": 4,
+   "output": "<0.1 seconds><|vision_start|><|video_pad|><|video_pad|><|video_pad|><|video_pad|><|vision_end|><0.2 seconds><|vision_start|><|video_pad|><|video_pad|><|video_pad|><|video_pad|><|vision_end|><0.3 seconds><|vision_start|><|video_pad|><|video_pad|><|video_pad|><|video_pad|><|vision_end|>"
+  },
+  {
+   "times": [],
+   "rows": 3,
+   "output": ""
+  }
+ ],
+ "literal_tags": [
+  {
+   "controls": [],
+   "output": [
+    [
+     "<|vision_start|>",
+     986627
+    ],
+    [
+     "</tool_response>",
+     986634
+    ],
+    [
+     "<tool_response>",
+     986633
+    ],
+    [
+     "<|vision_end|>",
+     986629
+    ],
+    [
+     "<|image_pad|>",
+     986628
+    ],
+    [
+     "<|video_pad|>",
+     986630
+    ],
+    [
+     "</tool_call>",
+     986631
+    ],
+    [
+     "<tool_call>",
+     986632
+    ],
+    [
+     "</think>",
+     986626
+    ],
+    [
+     "<think>",
+     986625
+    ]
+   ]
+  },
+  {
+   "controls": [
+    "<|foo|>"
+   ],
+   "output": [
+    [
+     "<|vision_start|>",
+     986627
+    ],
+    [
+     "</tool_response>",
+     986634
+    ],
+    [
+     "<tool_response>",
+     986633
+    ],
+    [
+     "<|vision_end|>",
+     986629
+    ],
+    [
+     "<|image_pad|>",
+     986628
+    ],
+    [
+     "<|video_pad|>",
+     986630
+    ],
+    [
+     "</tool_call>",
+     986631
+    ],
+    [
+     "<tool_call>",
+     986632
+    ],
+    [
+     "</think>",
+     986626
+    ],
+    [
+     "<think>",
+     986625
+    ],
+    [
+     "<|foo|>",
+     986640
+    ]
+   ]
+  },
+  {
+   "controls": [
+    "<|video_pad|>",
+    "<|custom|>"
+   ],
+   "output": [
+    [
+     "<|vision_start|>",
+     986627
+    ],
+    [
+     "</tool_response>",
+     986634
+    ],
+    [
+     "<tool_response>",
+     986633
+    ],
+    [
+     "<|vision_end|>",
+     986629
+    ],
+    [
+     "<|image_pad|>",
+     986628
+    ],
+    [
+     "<|video_pad|>",
+     986630
+    ],
+    [
+     "</tool_call>",
+     986631
+    ],
+    [
+     "<tool_call>",
+     986632
+    ],
+    [
+     "<|custom|>",
+     986640
+    ],
+    [
+     "</think>",
+     986626
+    ],
+    [
+     "<think>",
+     986625
+    ]
+   ]
+  },
+  {
+   "controls": [
+    "<|im_start|>",
+    "<|im_end|>",
+    "<think>",
+    "<|custom_a|>",
+    "<|custom_b|>"
+   ],
+   "output": [
+    [
+     "<|vision_start|>",
+     986627
+    ],
+    [
+     "</tool_response>",
+     986634
+    ],
+    [
+     "<tool_response>",
+     986633
+    ],
+    [
+     "<|vision_end|>",
+     986629
+    ],
+    [
+     "<|image_pad|>",
+     986628
+    ],
+    [
+     "<|video_pad|>",
+     986630
+    ],
+    [
+     "</tool_call>",
+     986631
+    ],
+    [
+     "<|im_start|>",
+     986640
+    ],
+    [
+     "<|custom_a|>",
+     986642
+    ],
+    [
+     "<|custom_b|>",
+     986643
+    ],
+    [
+     "<tool_call>",
+     986632
+    ],
+    [
+     "<|im_end|>",
+     986641
+    ],
+    [
+     "</think>",
+     986626
+    ],
+    [
+     "<think>",
+     986625
+    ]
+   ]
+  },
+  {
+   "controls": [
+    "<tool_call>",
+    "</think>",
+    "<|vision_start|>"
+   ],
+   "output": [
+    [
+     "<|vision_start|>",
+     986627
+    ],
+    [
+     "</tool_response>",
+     986634
+    ],
+    [
+     "<tool_response>",
+     986633
+    ],
+    [
+     "<|vision_end|>",
+     986629
+    ],
+    [
+     "<|image_pad|>",
+     986628
+    ],
+    [
+     "<|video_pad|>",
+     986630
+    ],
+    [
+     "</tool_call>",
+     986631
+    ],
+    [
+     "<tool_call>",
+     986632
+    ],
+    [
+     "</think>",
+     986626
+    ],
+    [
+     "<think>",
+     986625
+    ]
+   ]
+  },
+  {
+   "controls": [
+    "<|a|>",
+    "<|bb|>",
+    "<|ccc|>",
+    "<|dddd|>"
+   ],
+   "output": [
+    [
+     "<|vision_start|>",
+     986627
+    ],
+    [
+     "</tool_response>",
+     986634
+    ],
+    [
+     "<tool_response>",
+     986633
+    ],
+    [
+     "<|vision_end|>",
+     986629
+    ],
+    [
+     "<|image_pad|>",
+     986628
+    ],
+    [
+     "<|video_pad|>",
+     986630
+    ],
+    [
+     "</tool_call>",
+     986631
+    ],
+    [
+     "<tool_call>",
+     986632
+    ],
+    [
+     "</think>",
+     986626
+    ],
+    [
+     "<|dddd|>",
+     986643
+    ],
+    [
+     "<think>",
+     986625
+    ],
+    [
+     "<|ccc|>",
+     986642
+    ],
+    [
+     "<|bb|>",
+     986641
+    ],
+    [
+     "<|a|>",
+     986640
+    ]
+   ]
+  }
+ ],
+ "effort_level": [
+  {
+   "input": "none",
+   "output": "none"
+  },
+  {
+   "input": "low",
+   "output": "low"
+  },
+  {
+   "input": "medium",
+   "output": "medium"
+  },
+  {
+   "input": "high",
+   "output": "xhigh"
+  },
+  {
+   "input": "max",
+   "output": "xhigh"
+  },
+  {
+   "input": "xhigh",
+   "output": "xhigh"
+  },
+  {
+   "input": "off",
+   "output": "off"
+  },
+  {
+   "input": "",
+   "output": ""
+  },
+  {
+   "input": 3,
+   "error": "ValueError: unknown reasoning effort 3: use none, low, medium, high or max"
+  },
+  {
+   "input": "weird",
+   "output": "weird"
+  }
+ ],
+ "template_kwargs": [
+  {
+   "input": {
+    "a": 1,
+    "b": 2
+   },
+   "output": {
+    "a": 1,
+    "b": 2
+   }
+  },
+  {
+   "input": {
+    "a": 1,
+    "preserve_reasoning": true,
+    "b": 2
+   },
+   "output": {
+    "a": 1,
+    "b": 2,
+    "preserve_thinking": true
+   }
+  },
+  {
+   "input": {
+    "preserve_reasoning": false
+   },
+   "output": {
+    "preserve_thinking": false
+   }
+  },
+  {
+   "input": {
+    "preserve_thinking": false,
+    "preserve_reasoning": true
+   },
+   "output": {
+    "preserve_thinking": true
+   }
+  },
+  {
+   "input": {},
+   "output": {}
+  },
+  {
+   "input": {
+    "preserve_reasoning": null,
+    "x": [
+     1,
+     2
+    ]
+   },
+   "output": {
+    "x": [
+     1,
+     2
+    ],
+    "preserve_thinking": null
+   }
+  }
+ ]
+}
