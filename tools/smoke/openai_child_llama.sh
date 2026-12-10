@@ -129,6 +129,9 @@ ALIAS="smoke"
 WORK=""
 AVOID_PORTS=()
 SELF_TEST=0
+# --self-test-term-in-s9 (self-test only, for s10): run s9 alone and send the
+# script TERM right after its chmod 000, to prove the trap restores the mode.
+ST_TERM_IN_S9=0
 # A self-test hook only (st_s4): never taken from the caller's environment.
 unset ST_CGROUP_PATH
 # A self-test hook only (st_s8): never taken from the caller's environment.
@@ -154,6 +157,10 @@ while (($# > 0)); do
       ;;
     --self-test)
       SELF_TEST=1
+      shift
+      ;;
+    --self-test-term-in-s9)
+      ST_TERM_IN_S9=1
       shift
       ;;
     -h | --help)
@@ -666,6 +673,7 @@ st_s8() {
   local pid
   sleep 30 &
   pid=$!
+  ST_S8_SLEEP=$pid
   ST_FORCE_PROC_READ_FAIL=1
   pid_left_in_unit "$pid" "ls1-selftest-none.scope"
   unset ST_FORCE_PROC_READ_FAIL
@@ -687,6 +695,7 @@ st_s8() {
   fi
   kill "$pid" 2>>"$SINK" || true
   wait "$pid" 2>>"$SINK" || true
+  ST_S8_SLEEP=""
   pid_left_in_unit "$pid" "ls1-selftest-none.scope"
   if [[ $PID_VERDICT == gone ]]; then
     st_ok "s8: a reaped pid is gone"
@@ -708,6 +717,11 @@ st_s9() {
   printf '456\n' >"$dir/child/cgroup.procs"
   ST_RESTORE+=("$dir/child")
   chmod 000 "$dir/child"
+  if ((ST_TERM_IN_S9 == 1)); then
+    kill -TERM "$$"
+    # The trap runs before the next command; nothing below may run.
+    sleep 5
+  fi
   if ls "$dir/child" >>"$SINK" 2>&1; then
     st_bad "s9: the mode-000 dir is readable (root?): the walk failure cannot be forced"
     chmod 700 "$dir/child"
@@ -721,6 +735,27 @@ st_s9() {
     st_ok "s9: a child cgroup the walk cannot enter makes the unload check unknown"
   else
     st_bad "s9: a child cgroup the walk cannot enter answered rc $rc, not 2"
+  fi
+  return 0
+}
+
+# s10: an interrupt inside a self-test leaves no mode-000 path: the script is
+# run again with --self-test-term-in-s9 (s9 alone, TERM to itself right after
+# its chmod 000) into a work dir of its own; it must exit 143, it must have
+# made the dir, and nothing under it may be mode 000 afterwards.
+st_s10() {
+  local inner="$WORK/s10-inner" rc=0 left
+  bash "$0" --self-test --self-test-term-in-s9 --work "$inner" >>"$SINK" 2>&1 || rc=$?
+  if [[ ! -d $inner/s9-cgroup/child ]]; then
+    st_bad "s10: the interrupted run never reached s9's chmod (rc $rc)"
+    return 0
+  fi
+  left=$(find "$inner" -perm 000 2>>"$SINK")
+  if ((rc == 143)) && [[ -z $left ]]; then
+    st_ok "s10: a TERM right after s9's chmod 000 leaves no mode-000 path (rc 143)"
+  else
+    st_bad "s10: after a TERM inside s9 (rc $rc) these paths are still mode 000: ${left:-none}"
+    [[ -z $left ]] || chmod -R u+rwx "$inner"
   fi
   return 0
 }
@@ -793,9 +828,25 @@ st_s5() {
   return 0
 }
 
-# st_cleanup: the self-test's trap - stop every scope it started, by name.
+# Paths a self-test made mode 000 (s4, s9), and the sleep s8 started: the
+# self-test's trap (st_cleanup) restores and ends them, so an interrupt
+# mid-test never leaves one behind.
+ST_RESTORE=()
+ST_S8_SLEEP=""
+
+# st_cleanup: the self-test's trap - restore every mode-000 path, end s8's
+# sleep if it is still ours, and stop every scope it started, by name.
 st_cleanup() {
-  local unit
+  local unit path
+  for path in ${ST_RESTORE[@]+"${ST_RESTORE[@]}"}; do
+    chmod 700 "$path" || true
+  done
+  ST_RESTORE=()
+  if [[ -n $ST_S8_SLEEP ]]; then
+    kill "$ST_S8_SLEEP" 2>>"$SINK" || true
+    wait "$ST_S8_SLEEP" 2>>"$SINK" || true
+    ST_S8_SLEEP=""
+  fi
   for unit in ${ST_SCOPES[@]+"${ST_SCOPES[@]}"}; do
     scope_stop "$unit" || st_bad "self-test cleanup: $unit still reads $SCOPE_STATE: ${SCOPE_PIDS[*]-}"
   done
@@ -816,6 +867,10 @@ st_main() {
   trap 'st_cleanup; exit 130' INT
   trap 'st_cleanup; exit 143' TERM
   trap 'st_cleanup' EXIT
+  if ((ST_TERM_IN_S9 == 1)); then
+    st_s9
+    return 0
+  fi
   st_s1
   st_s2
   st_s3
@@ -825,6 +880,7 @@ st_main() {
   st_s7
   st_s8
   st_s9
+  st_s10
   st_cleanup
   printf '\nself-test: %d passed, %d failed\n' "$ST_PASSES" "$ST_FAILS"
   if ((ST_FAILED == 1)); then
@@ -956,15 +1012,8 @@ fail() {
 
 # The trap: stop the scope by name (every process flowtilla ever started goes
 # with it) and say so when it does not end empty - the exit code turns 1 then.
-# Paths a self-test made mode 000, restored by the EXIT cleanup too, so an
-# interrupt mid-test never leaves one behind.
-ST_RESTORE=()
 cleanup() {
   local rc=$?
-  local path
-  for path in ${ST_RESTORE[@]+"${ST_RESTORE[@]}"}; do
-    chmod 700 "$path" || true
-  done
   if [[ -n $SCOPE ]] && ! cleanup_scope; then
     printf 'FAIL cleanup: the scope %s still reads %s after its stop: %s\n' \
       "$SCOPE" "$SCOPE_STATE" "${SCOPE_PIDS[*]-}"
