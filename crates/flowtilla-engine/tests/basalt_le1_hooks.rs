@@ -189,6 +189,7 @@ impl TokenSink for StopAfter3 {
             finish: FinishReason::Stop,
             reasoning_tokens: 0,
             stop_sequence: None,
+            completion_tokens: None,
         }
     }
 }
@@ -207,6 +208,7 @@ impl TokenSink for ToolCallsFinish {
             finish: FinishReason::ToolCalls,
             reasoning_tokens: 0,
             stop_sequence: None,
+            completion_tokens: None,
         }
     }
 }
@@ -291,6 +293,7 @@ impl TokenSink for EndReport {
             finish: engine,
             reasoning_tokens: 7,
             stop_sequence: Some("X".to_string()),
+            completion_tokens: None,
         }
     }
 }
@@ -346,6 +349,7 @@ impl TokenSink for StopAfter2Tail {
             finish: FinishReason::Stop,
             reasoning_tokens: 0,
             stop_sequence: None,
+            completion_tokens: None,
         }
     }
 }
