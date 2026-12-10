@@ -1918,7 +1918,7 @@ async fn a_start_engine_failure_streamed_answers_500() {
 /// basalt @ 0db0a4faa `serve/engine/process.py` 200-209), not an
 /// `EngineError`, so `primed` re-raises it and `_responses`' own `ValueError`
 /// arm answers it 400 with the `input` param, the context code when the
-/// message names the context (`serve/handler.py` 1174-1176) - not the
+/// message names the context (`serve/handler.py` 1175-1177) - not the
 /// `do_POST` arm's 500.
 #[tokio::test]
 async fn a_start_engine_4xx_answers_400_with_the_input_param() {
@@ -1940,7 +1940,7 @@ async fn a_start_engine_4xx_answers_400_with_the_input_param() {
     assert_eq!(
         400,
         response.status().as_u16(),
-        "handler 1174-1176: a start-time engine refusal is the ValueError arm's 400"
+        "handler 1175-1177: a start-time engine refusal is the ValueError arm's 400"
     );
     let bytes = to_bytes(response.into_body(), 10 << 20).await.expect("the body reads");
     let body: Value = serde_json::from_slice(&bytes).expect("a json body");

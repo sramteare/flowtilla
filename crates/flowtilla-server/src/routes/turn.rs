@@ -377,8 +377,8 @@ pub(super) enum EngineCause {
     /// 4xx here). Python raises that as a plain `ValueError` (`request_err`,
     /// `serve/engine/process.py` 200-209), not an `EngineError`, so it skips
     /// the collect arm's `EngineError` catch and the `ValueError` arm answers
-    /// it the `ResponsesError` way, 400 with the `input` param (1188-1190; at
-    /// the start, 1174-1176).
+    /// it the `ResponsesError` way, 400 with the `input` param (1186-1188; at
+    /// the start, 1175-1177).
     Refused,
 }
 

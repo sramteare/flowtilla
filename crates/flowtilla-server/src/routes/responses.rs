@@ -418,7 +418,7 @@ impl Format for ResponsesFormat {
         //   [`Format::collected_error`] sets (1184-1186);
         // - the engine's 4xx refusal of this request is the `ResponsesError`:
         //   the `input` param, the context code when the message names the
-        //   context (1188-1190).
+        //   context (1186-1188).
         match cause {
             Cause::Refused(refusal) => match refusal {
                 RefusalCause::ModelBusy => error_body(message, "server_error", None, Some("model_busy")),
@@ -479,12 +479,13 @@ impl Format for ResponsesFormat {
         // - the engine's refusal of this request is a plain `ValueError`
         //   (`request_err`, `serve/engine/process.py` 200-209), re-raised at
         //   once; `_responses`' own arm answers it 400 with the `input` param
-        //   (1174-1176);
+        //   (1175-1177);
         // - any other `EngineError` is re-raised at once; the `do_POST` arm
         //   answers it 500 with the Responses body (851-856).
         // The turn driver has no `primed` wait of its own: it commits a
-        // stream's headers at the grant, so an engine error that arrives as
-        // the first stream event (not from the call) is answered after them.
+        // stream's headers once the engine call returns (or on a queue beat),
+        // without waiting for the first event, so an engine error that arrives
+        // as the first stream event (not from the call) is answered after them.
         // That gap is the driver's, filed for lane D (LD0).
         match engine_cause(error) {
             EngineCause::Died => StartError::Hold,
@@ -903,7 +904,7 @@ mod tests {
         }
         // The engine's 4xx refusal of this request: the `ResponsesError`
         // with the `input` param, the context code when the message names
-        // the context (1188-1190).
+        // the context (1186-1188).
         assert_eq!(
             format.error_body_cause(
                 StatusCode::BAD_REQUEST,
@@ -1022,7 +1023,7 @@ mod tests {
     /// B, collected: the status the collect arm answers - the death keeps the
     /// table's 503, the engine's other failures are 500
     /// (`serve/handler.py` 1181-1186), and the 4xx refusal keeps its own
-    /// status (1188-1190).
+    /// status (1186-1188).
     #[test]
     fn the_collect_status_is_the_python_arm_s() {
         let format = ResponsesFormat::new(Map::new(), &[], false);
@@ -1057,7 +1058,7 @@ mod tests {
             format
                 .collected_error(&error(StatusCode::BAD_REQUEST, Cause::Engine(EngineCause::Refused)))
                 .0,
-            "handler 1188-1190"
+            "handler 1186-1188"
         );
     }
 
