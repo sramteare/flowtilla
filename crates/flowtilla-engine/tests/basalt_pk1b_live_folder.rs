@@ -751,3 +751,32 @@ async fn the_refusal_lands_before_the_folder_is_made() {
     );
     drop(guard);
 }
+
+/// A symlink reached AFTER a `..` in the missing tail is resolved, as the
+/// kernel and `ensure_conversation_dir` resolve it: `<root>/new/../link/conv`
+/// with `new` missing and `<root>/link` -> `<root>/data/convs` IS
+/// `<root>/data/convs/conv`, so the holder on that folder stands.
+#[test]
+fn a_symlink_after_dotdot_in_the_missing_tail_is_resolved() {
+    let root = scratch("dotdot_link");
+    let target = root.join("data").join("convs");
+    std::fs::create_dir_all(&target).unwrap();
+    std::os::unix::fs::symlink(&target, root.join("link")).unwrap();
+    let held = target.join("conv");
+    let held_s = held.display().to_string();
+    let pid = fake_pid(0);
+    fake_proc(&root, pid, &["basalt-engine", "--conversation-cache-dir", &held_s], 1);
+    let ours = vec![
+        "--conversation-cache-dir".to_string(),
+        root.join("new")
+            .join("..")
+            .join("link")
+            .join("conv")
+            .display()
+            .to_string(),
+    ];
+    let (found, theirs) = live_folder_holder(&ours, &root)
+        .unwrap_or_else(|| panic!("`new/../link/conv` resolves through the symlink: the holder stands"));
+    assert_eq!(found, pid, "the holder is the pid the fake tree names");
+    assert_eq!(theirs, std::fs::canonicalize(&target).unwrap().join("conv"));
+}

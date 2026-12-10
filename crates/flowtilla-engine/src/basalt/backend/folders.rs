@@ -247,10 +247,13 @@ fn is_our_descendant(pid: u32, our_pid: u32, proc_root: &Path) -> bool {
 /// the path exists, else the longest existing ancestor canonicalized with
 /// the missing rest applied onto it - the folder may not exist yet (the
 /// check runs before [`ensure_conversation_dir`] creates it). The missing
-/// rest is applied as TEXT: `..` pops one component, `.` is skipped (safe:
-/// a missing part cannot be a symlink), so `<root>/new/../conv` with `new`
-/// missing IS `<root>/conv`. A path that cannot be canonicalized at all
-/// comes back as it was named.
+/// rest is applied one component at a time: `..` pops one, `.` is skipped,
+/// any other is pushed, and after each step a partial path that exists is
+/// canonicalized again - a `..` can lead back into existing folders, where
+/// a later component may be a symlink. So `<root>/new/../conv` with `new`
+/// missing IS `<root>/conv`, and `<root>/new/../link/conv` with `link` a
+/// symlink is the link's target joined with `conv`, as the kernel resolves
+/// it. A path that cannot be canonicalized at all comes back as it was named.
 fn canonical_folder(path: &Path) -> PathBuf {
     if let Ok(canonical) = std::fs::canonicalize(path) {
         return canonical;
@@ -269,6 +272,9 @@ fn canonical_folder(path: &Path) -> PathBuf {
                     canonical.pop();
                 } else if name != Path::new(".") {
                     canonical.push(name);
+                }
+                if let Ok(resolved) = std::fs::canonicalize(&canonical) {
+                    canonical = resolved;
                 }
             }
             return canonical;
