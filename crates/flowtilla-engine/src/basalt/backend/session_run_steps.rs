@@ -14,7 +14,7 @@ use crate::basalt::wire::{Command, EngineLine};
 use crate::generate::Delta;
 
 use super::owner_send;
-use super::session_map::{claimed, engine_error, pass_spec_of, spec_of};
+use super::session_map::{claimed, engine_end_error, engine_error, pass_spec_of, spec_of};
 use super::session_run::{Bound, Channel, Event, Live, Task};
 use super::session_run_live::PassTally;
 use super::session_task::SessionRequest;
@@ -306,10 +306,16 @@ impl Task {
             return;
         }
         match end {
-            // The pass loop (`LE1b` r1b): the figures join the tally, then the sink's
-            // `next_pass` decides - `Some` words wait for this core's drain to start the next
-            // GEN, `None` ends the reply with the ONE Done of the tallied figures.
-            End::Done { last } => live.pass_done(&last),
+            // IR-1/2/9 r2: `basalt @ 0db0a4faa, serve/service.py 2130-2137` raises
+            // `EngineError` when a pass's DONE says "error" or "room" - the request ends with
+            // the Error terminal, no Done, no sink `finish` and no next pass, whatever pass it
+            // is in. Otherwise the pass loop (`LE1b` r1b): the figures join the tally, then the
+            // sink's `next_pass` decides - `Some` words wait for this core's drain to start the
+            // next GEN, `None` ends the reply with the ONE Done of the tallied figures.
+            End::Done { last } => match engine_end_error(&last) {
+                Some(engine_err) => live.producer.error(engine_err),
+                None => live.pass_done(&last),
+            },
             // An error ends the request whatever pass it is in.
             End::Error(session_error) => live.producer.error(engine_error(&session_error)),
         }

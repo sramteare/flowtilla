@@ -2,6 +2,14 @@
 
 LOW review findings that did not block a commit. Newest first.
 
+## IR-11 GenEvent::Counted (2026-12-09, agent review)
+
+- `tests/basalt_la4_fix_la4_fb1_solo_die.rs` `terminal()` returns any non-Delta event, so a Basalt engine that
+  sends Counted (LE1b/LE4) would hand it back as the end and `died()` would panic: skip Counted there when Basalt
+  starts sending it.
+- `Producer::counted` checks and sends in two steps and does not look at a requested cancel: a Counted can follow a
+  cancel (consumers ignore it). Fine for one producer per request; revisit if a Producer is ever shared.
+
 ## IR-1 / IR-2 / IR-9 (2026-12-09, agent review)
 
 - The server routes drop `GenEvent::Done.stop_sequence` (`..` in routes/turn.rs) and read no
@@ -10,6 +18,10 @@ LOW review findings that did not block a commit. Newest first.
 - The openai_child path sets `reasoning_tokens: 0` and no stop string: a child engine that reports either loses it.
 - The Anthropic mapper's `stream_tools` is a placeholder `true` until lane D sets `bool(stream)` (anthropic.py 47).
 - `tests/basalt_le1_hooks.rs` is 437 lines after the LE1 r5 + IR-1/2 merge: split the sink-stop tests out.
+- An engine DONE "error"/"room" now ends as `EngineError::Failed { status: None, .. }` (service.py 2130-2137). The
+  API maps that to 503 `server_error` (flowtilla-api errors.rs, LB3); Python's handler answers an `EngineError`
+  with 500 `server_error` (handler.py 852-856). Settle the status in LD0b/LB; the conformance fake cannot write a
+  DONE "error"/"room", so the session wiring is pinned at the unit level only (`engine_end_error`).
 
 ## LE1 ShaperSink (2026-12-09, agent review + DeepSeek ds-le1a/b)
 

@@ -340,7 +340,7 @@ pub struct Assembler {
     /// Whether the request asked for `reasoning.encrypted_content`.
     encrypted: bool,
     /// `prefix_` plus 32 hex characters, from the caller.
-    new_id: Box<dyn FnMut(&str) -> String>,
+    new_id: Box<dyn FnMut(&str) -> String + Send>,
 }
 
 impl Assembler {
@@ -350,7 +350,7 @@ impl Assembler {
     ///
     /// Python: `serve/api/responses.py:413-437` `Assembler.__init__`.
     #[must_use]
-    pub fn new(start: Start<'_>, new_id: impl FnMut(&str) -> String + 'static) -> Self {
+    pub fn new(start: Start<'_>, new_id: impl FnMut(&str) -> String + Send + 'static) -> Self {
         Self {
             response: response_object(start.req, start.model, start.id, start.created_at),
             output_items: Vec::new(),

@@ -195,6 +195,8 @@ pub(super) async fn collect_all(stream: &mut GenStream) -> Ended {
                     generate_ms: timings.generate_ms,
                 }
             }
+            // IR-11: the count is not a reply token.
+            Some(GenEvent::Counted { .. }) => {}
             Some(GenEvent::Error(error)) => panic!("the request failed: {error:?}"),
             None => panic!("the stream ended without the engine's end"),
         }

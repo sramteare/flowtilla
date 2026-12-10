@@ -215,6 +215,9 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                 if engine == FinishReason::Error {
                     // S2131-2138: the driver raises on the engine's error
                     // before the pass end; the Shaper never sees it.
+                    // IR-1/2/9 r2: the Basalt session no longer reaches this branch with an
+                    // engine error - `session_run_steps.rs::finish` turns a DONE `finish` of
+                    // "error"/"room" into the Error terminal before calling `sink.finish`.
                     return SinkEnd {
                         delta: Delta::default(),
                         finish: FinishReason::Error,
