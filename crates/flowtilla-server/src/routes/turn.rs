@@ -100,6 +100,16 @@ pub(super) trait Format: Send + Sync + 'static {
         StartError::Refuse(engine_error(error))
     }
 
+    /// The status and the retry ask of a refusal answered **before any header
+    /// went out** - the head [`body::refusal_answer`] writes. The default is
+    /// the shared table's: the error's own status, and the `Retry-After` the
+    /// refusal carries. A route whose answers come from its own table
+    /// (`routes::error_map`) overrides it, so the status on the wire is that
+    /// table's figure and a change to the shared one cannot move it.
+    fn refusal_head(&self, error: &Error) -> (StatusCode, bool) {
+        (error.status, true)
+    }
+
     /// The route this format answers, named the way `routes::body`'s
     /// `confused_sentence` names it - the name a refusal that lands on the wrong
     /// command's shape gives the client.
@@ -705,10 +715,11 @@ pub(super) async fn generate(shared: &Shared, ask: Ask, format: &dyn Format) -> 
             // place the header goes onto a response. `routes::body`'s
             // `outcome_response` writes `OpenAI`'s for every route.
             let refused = Error::from_data(outcome_error_data(error), Cause::Refused(refusal_cause(error)));
+            let (status, retry) = format.refusal_head(&refused);
             return Err(refusal_answer(
-                refused.status,
+                status,
                 &refused.render(format),
-                retry_after_secs(error),
+                retry_after_secs(error).filter(|_| retry),
             ));
         }
         Reply::Turn { .. }
@@ -1411,11 +1422,14 @@ pub(super) async fn sse_response(shared: Shared, ask: Ask, format: Arc<dyn Forma
         Ok(Ok(First::Commit)) => sse_open(FrameStream { rx, read }),
         // Refused while it still had no headers on the wire: the real status
         // code, with its `Retry-After` where the refusal asks for a retry.
-        Ok(Ok(First::Answer(refusal))) => refusal_answer(
-            refusal.error.status,
-            &refusal.error.render(&*format),
-            refusal.retry_after,
-        ),
+        Ok(Ok(First::Answer(refusal))) => {
+            let (status, retry) = format.refusal_head(&refusal.error);
+            refusal_answer(
+                status,
+                &refusal.error.render(&*format),
+                refusal.retry_after.filter(|_| retry),
+            )
+        }
         // The driver died before it had a word (a panic inside the task):
         // there is nothing to stream and no status code left to lie with.
         Ok(Err(_)) | Err(_) => {

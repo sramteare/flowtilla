@@ -438,6 +438,14 @@ impl Format for ResponsesFormat {
         )
     }
 
+    /// The head of a refusal answered before any header: the table's status
+    /// and retry ask, never the shared table's - a router refusal is its
+    /// `BeforeHeaders` cell, an engine error at the start its `Start` cell.
+    fn refusal_head(&self, error: &Error) -> (StatusCode, bool) {
+        let cell = error_map::cell(Route::Responses, error_map::head_phase(&error.cause), &error.cause);
+        (cell.status, cell.retry_after)
+    }
+
     /// What the route does with an engine error the engine call itself
     /// returned, before any event - the generation's start. Python's `primed`
     /// (`serve/prompt.py` 136-162) holds a death to raise inside the replay
@@ -475,6 +483,10 @@ fn frame(event: &Event) -> String {
 /// (`serve/handler.py` 418-430, 1226-1230).
 struct ResponsesAnswer {
     assembler: Assembler,
+    /// Whether the driver opened this answer: a writer handed `failed`
+    /// without `opening` is an answer that never started
+    /// ([`error_map::frame_phase`]).
+    opened: bool,
     clock: IdleClock,
     /// The now of the last frame this writer gave the stream; the tick
     /// measures its quiet from here, as the handler's `last` does.
@@ -522,7 +534,12 @@ impl ResponsesAnswer {
     fn new(assembler: Assembler) -> Self {
         let clock = IdleClock::system();
         let last = Cell::new(clock.now());
-        Self { assembler, clock, last }
+        Self {
+            assembler,
+            opened: false,
+            clock,
+            last,
+        }
     }
 
     /// A writer whose clock a test turns by hand, starting at `now`.
@@ -545,6 +562,7 @@ impl ResponsesAnswer {
                 },
                 random_ids(),
             ),
+            opened: false,
             clock,
             last,
         }
@@ -574,6 +592,7 @@ impl ResponsesAnswer {
 
 impl AnswerWriter for ResponsesAnswer {
     fn opening(&mut self) -> Vec<String> {
+        self.opened = true;
         let frames = Self::frames(self.assembler.start());
         self.note_frames(&frames);
         frames
@@ -609,10 +628,7 @@ impl AnswerWriter for ResponsesAnswer {
     /// phase the driver routes it to - a refusal that landed after the
     /// headers, or the engine's own failure of an opened answer.
     fn failed(&mut self, error: &Error) -> Vec<String> {
-        let phase = match &error.cause {
-            Cause::Refused(_) => Phase::AfterBeat,
-            Cause::Engine(_) => Phase::Streamed,
-        };
+        let phase = error_map::frame_phase(self.opened, &error.cause);
         let cell = error_map::cell(Route::Responses, phase, &error.cause);
         let text = error_map::words(&cell, &error.message, &error.cause);
         match cell.shape {
@@ -626,6 +642,7 @@ impl AnswerWriter for ResponsesAnswer {
                 // no `response.failed`, which is an engine failure's frame.
                 let code = match cell.code {
                     Code::Fixed(c) => format!("\"{c}\""),
+                    Code::ContextIfNamed if text.contains("context") => "\"context_length_exceeded\"".to_string(),
                     Code::None | Code::ContextIfNamed => "null".to_string(),
                 };
                 let data = format!(
@@ -938,8 +955,39 @@ mod tests {
                 "{cause:?}: {frames:?}"
             );
         }
-        // The engine's failures: `response.failed` with the `server_error`
-        // code - never the bare frame, and never the engine's own type.
+        // A start-time engine error after a beat (the answer never opened):
+        // `primed` re-raises it, so it is the bare frame `_stream_error`
+        // writes - a failure with do_POST's `server_error` code (851-853), a
+        // refusal with `_responses`' context code (1175-1177) - never
+        // `response.failed`.
+        for (cause, message, code) in [
+            (EngineCause::Failed, "the engine failed", "\"server_error\""),
+            (
+                EngineCause::Refused,
+                "prompt (9 tokens) exceeds the context",
+                "\"context_length_exceeded\"",
+            ),
+            (EngineCause::Refused, "bad request: grammar", "null"),
+        ] {
+            let mut unopened = ResponsesAnswer::quiet(Duration::ZERO);
+            let frames = unopened.failed(&Error {
+                status: StatusCode::INTERNAL_SERVER_ERROR,
+                kind: "internal_error".to_owned(),
+                message: message.to_owned(),
+                cause: Cause::Engine(cause),
+            });
+            assert_eq!(
+                vec![format!(
+                    "event: error\ndata: {{\"type\": \"error\", \"code\": {code}, \"message\": \"{message}\"}}\n\n"
+                )],
+                frames,
+                "{cause:?} after a beat: handler.py 418-430"
+            );
+        }
+        // The engine's failures once the answer opened: `response.failed`
+        // with the `server_error` code - never the bare frame, and never the
+        // engine's own type.
+        let _ = writer.opening();
         for cause in [EngineCause::Died, EngineCause::Failed, EngineCause::Refused] {
             let error = Error {
                 status: StatusCode::SERVICE_UNAVAILABLE,
@@ -961,6 +1009,18 @@ mod tests {
                 "{cause:?}: {frames:?}"
             );
         }
+    }
+
+    /// A refusal answered before any header carries the table's status and
+    /// retry ask, never the status the shared table put on the `Error`: each
+    /// error here carries a deliberately wrong 418, and the head must still be
+    /// Python's (`serve/handler.py` 1142-1149 for the router's refusals,
+    /// `_starting` 431-433 for `RamShort`, 872-873 for `ModelUnavailable`; 851-853
+    /// / 1175-1177 for a start-time engine error).
+    #[test]
+    fn the_refusal_head_is_the_table_s_not_the_error_s() {
+        let format = ResponsesFormat::new(Map::new(), &[], false);
+        super::super::error_map::assert_refusal_heads(&format);
     }
 
     /// B, collected: the status the collect arm answers - the death keeps the

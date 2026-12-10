@@ -343,6 +343,7 @@ impl Format for MessagesFormat {
         Box::new(MessagesAnswer {
             writer: EventWriter::new(meta.id, meta.model, self.input_tokens),
             started: false,
+            opened: false,
             frames: Vec::new(),
         })
     }
@@ -368,6 +369,14 @@ impl Format for MessagesFormat {
         let cell = error_map::cell(Route::Messages, Phase::Collected, &error.cause);
         let text = error_map::words(&cell, &error.message, &error.cause);
         (cell.status, err_body(cell.kind.unwrap_or("server_error"), &text))
+    }
+
+    /// The head of a refusal answered before any header: the table's status
+    /// and retry ask, never the shared table's - a router refusal is its
+    /// `BeforeHeaders` cell, an engine error at the start its `Start` cell.
+    fn refusal_head(&self, error: &Error) -> (StatusCode, bool) {
+        let cell = error_map::cell(Route::Messages, error_map::head_phase(&error.cause), &error.cause);
+        (cell.status, cell.retry_after)
     }
 
     /// What the route does with an engine error raised at the generation's
@@ -403,6 +412,10 @@ struct MessagesAnswer {
     /// 22-27, 44-47), so a held start-time death reaches the stream with no
     /// `message_start` at all (`serve/handler.py` 1633-1635).
     started: bool,
+    /// Whether the driver opened this answer: a writer handed `failed`
+    /// without `opening` is an answer that never started
+    /// ([`error_map::frame_phase`]).
+    opened: bool,
     /// Every frame after `message_start`, in the order they went out.
     frames: Vec<Frame>,
 }
@@ -437,6 +450,7 @@ impl super::turn::AnswerWriter for MessagesAnswer {
     /// Python yields the start only once a real event follows the count
     /// (`serve/api/anthropic.py` 22-27, 44-47).
     fn opening(&mut self) -> Vec<String> {
+        self.opened = true;
         Vec::new()
     }
 
@@ -479,10 +493,7 @@ impl super::turn::AnswerWriter for MessagesAnswer {
     /// words, under `json.dumps(err)`'s escaping (1633-1638): non-ASCII as
     /// `\uXXXX`. The Messages stream has no terminator left to write.
     fn failed(&mut self, error: &super::turn::Error) -> Vec<String> {
-        let phase = match &error.cause {
-            Cause::Refused(_) => Phase::AfterBeat,
-            Cause::Engine(_) => Phase::Streamed,
-        };
+        let phase = error_map::frame_phase(self.opened, &error.cause);
         let cell = error_map::cell(Route::Messages, phase, &error.cause);
         let text = error_map::words(&cell, &error.message, &error.cause);
         let frame = match cell.shape {
@@ -552,4 +563,20 @@ fn json_ascii(text: &str) -> String {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MessagesFormat;
+
+    /// A refusal answered before any header carries the table's status and
+    /// retry ask, never the status the shared table put on the `Error`: each
+    /// error here carries a deliberately wrong 418, and the head must still be
+    /// Python's (`serve/handler.py` 868-877 for the router's refusals over
+    /// `_starting` 431-433; 851-856 / 863-867 for a start-time engine error).
+    #[test]
+    fn the_refusal_head_is_the_table_s_not_the_error_s() {
+        let format = MessagesFormat { input_tokens: None };
+        super::super::error_map::assert_refusal_heads(&format);
+    }
 }

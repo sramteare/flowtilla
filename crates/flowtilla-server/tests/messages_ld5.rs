@@ -1186,6 +1186,103 @@ async fn a_start_time_death_streamed_is_only_the_api_error_frame() {
     );
 }
 
+/// A server whose one engine holds its start on `gate` and whose `generate`
+/// then fails with `error`: with a short queue beat the stream's headers go
+/// out while the load waits, so the start-time error lands after them.
+async fn gated_cold(error: EngineError, gate: &Arc<flowtilla_engine::fake_api::Gate>) -> TestServer {
+    let backend = Arc::new(GoldenBackend {
+        inner: Arc::new(FakeBackend::builder(MODEL).gate_start(Arc::clone(gate)).build()),
+        scripts: vec![DEFAULT_SCRIPT],
+        turn: AtomicUsize::new(0),
+        calls: AtomicUsize::new(0),
+        fail_generate: Some(error),
+    });
+    TestServer::start_cold_with(&[MODEL], vec![backend as Arc<dyn ReplicaBackend>], |cfg| {
+        cfg.control_wait = std::time::Duration::from_secs(5);
+        cfg.queue_beat = std::time::Duration::from_millis(50);
+    })
+    .await
+    .expect("the server starts")
+}
+
+/// The streamed answer to a request on `server` while `gate` is released a
+/// moment after the headers went out: the status and the raw SSE text.
+async fn streamed_after_a_beat(server: &TestServer, gate: &Arc<flowtilla_engine::fake_api::Gate>) -> (u16, String) {
+    let release = Arc::clone(gate);
+    let opener = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        release.release();
+    });
+    let req = server.build_post("/v1/messages", ask(true).to_string().into_bytes(), &[]);
+    let response = server.response(req).await;
+    let status = response.status().as_u16();
+    let bytes = to_bytes(response.into_body(), 10 << 20).await.expect("the body reads");
+    opener.await.expect("the gate opens");
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// A start-time engine failure after a queue beat committed the headers:
+/// Python's `primed` re-raises it before `_anthropic`'s loop, do_POST's
+/// `EngineError` arm builds the plain body (`serve/handler.py` 851-856) and
+/// `_json` sends it through `_stream_error` (418-430): the bare frame with
+/// `server_error`, written with `ensure_ascii=False` - not the loop's
+/// api_error frame.
+#[tokio::test]
+async fn a_start_time_failure_after_a_beat_is_the_bare_server_error_frame() {
+    let gate = flowtilla_engine::fake_api::Gate::new();
+    let server = gated_cold(
+        EngineError::Failed {
+            status: Some(500),
+            kind: "server_error".to_string(),
+            message: "the engine broke on \u{65e5}\u{672c}".to_string(),
+        },
+        &gate,
+    )
+    .await;
+    let (status, raw) = streamed_after_a_beat(&server, &gate).await;
+    assert_eq!(200, status, "the beat committed the headers");
+    assert_eq!(
+        parse_sse(&raw),
+        vec![json!({
+            "event": "error",
+            "data": {"type": "error", "error": {"type": "server_error", "message": "the engine broke on \u{65e5}\u{672c}"}}
+        })],
+        "handler.py 418-430 over 851-856: {raw}"
+    );
+    assert!(
+        raw.contains("\u{65e5}\u{672c}"),
+        "ensure_ascii=False keeps the text raw: {raw}"
+    );
+}
+
+/// A start-time engine refusal after a queue beat: the plain `ValueError` of
+/// `request_err` (`serve/engine/process.py` 200-209) reaches do_POST's
+/// `ValueError` arm (`serve/handler.py` 863-867) and rides `_stream_error`:
+/// the bare frame with `invalid_request_error`.
+#[tokio::test]
+async fn a_start_time_refusal_after_a_beat_is_the_bare_invalid_request_frame() {
+    let gate = flowtilla_engine::fake_api::Gate::new();
+    let server = gated_cold(
+        EngineError::Failed {
+            status: Some(400),
+            kind: "invalid_request_error".to_string(),
+            message: "prompt (9 tokens) exceeds the context".to_string(),
+        },
+        &gate,
+    )
+    .await;
+    let (status, raw) = streamed_after_a_beat(&server, &gate).await;
+    assert_eq!(200, status, "the beat committed the headers");
+    assert_eq!(
+        parse_sse(&raw),
+        vec![json!({
+            "event": "error",
+            "data": {"type": "error", "error": {"type": "invalid_request_error", "message": "prompt (9 tokens) exceeds the context"}}
+        })],
+        "handler.py 418-430 over 863-867: {raw}"
+    );
+}
+
 /// A start-time death, collected: the held error rides the collect and reaches
 /// the `do_POST` `EngineDied` arm - 503 with the hinted words
 /// (`serve/prompt.py` 136-162 over `serve/handler.py` 874-875).

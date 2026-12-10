@@ -338,6 +338,86 @@ pub(super) fn cell(route: Route, phase: Phase, cause: &Cause) -> Cell {
     }
 }
 
+/// The refusal heads both formats must answer, for their tests: each cause,
+/// the table's status and retry ask (`serve/handler.py` 868-877 and
+/// `_starting` 431-433 for the router's refusals, 1142-1149 on Responses;
+/// 851-856 / 863-867 / 1175-1177 for a start-time engine error).
+#[cfg(test)]
+fn refusal_head_cases() -> [(Cause, StatusCode, bool); 7] {
+    [
+        (Cause::Refused(RefusalCause::ModelBusy), StatusCode::CONFLICT, false),
+        (
+            Cause::Refused(RefusalCause::RamShort),
+            StatusCode::SERVICE_UNAVAILABLE,
+            true,
+        ),
+        (
+            Cause::Refused(RefusalCause::GpuBusy),
+            StatusCode::SERVICE_UNAVAILABLE,
+            false,
+        ),
+        (
+            Cause::Refused(RefusalCause::EngineStuck),
+            StatusCode::SERVICE_UNAVAILABLE,
+            false,
+        ),
+        (
+            Cause::Refused(RefusalCause::ModelUnavailable),
+            StatusCode::SERVICE_UNAVAILABLE,
+            false,
+        ),
+        (
+            Cause::Engine(EngineCause::Failed),
+            StatusCode::INTERNAL_SERVER_ERROR,
+            false,
+        ),
+        (Cause::Engine(EngineCause::Refused), StatusCode::BAD_REQUEST, false),
+    ]
+}
+
+/// Asserts that `format` answers every refusal head from the table: each error
+/// carries a deliberately wrong 418, and the head must still be the cell's.
+#[cfg(test)]
+pub(super) fn assert_refusal_heads(format: &dyn super::turn::Format) {
+    for (cause, status, retry) in refusal_head_cases() {
+        let error = super::turn::Error {
+            status: StatusCode::IM_A_TEAPOT,
+            kind: "server_error".to_owned(),
+            message: "refused".to_owned(),
+            cause: cause.clone(),
+        };
+        assert_eq!((status, retry), format.refusal_head(&error), "{cause:?}");
+    }
+}
+
+/// The phase of a refusal answered before any header: a router refusal is a
+/// prepare refusal, an engine error there the start's (the driver answers a
+/// start-time engine error before the headers only when the format refused
+/// it, [`Phase::Start`]).
+#[must_use]
+pub(super) const fn head_phase(cause: &Cause) -> Phase {
+    match cause {
+        Cause::Refused(_) => Phase::BeforeHeaders,
+        Cause::Engine(_) => Phase::Start,
+    }
+}
+
+/// The phase of a failure a writer writes after the headers. The driver hands
+/// a writer `failed` without `opening` only for an answer that never started:
+/// a refusal, or an engine error at the start, landing after a queue beat
+/// committed the headers - Python's `primed` re-raises such an error before
+/// `_anthropic`'s / `_responses`' loop, so it reaches `do_POST`'s arm and
+/// `_stream_error` (`serve/handler.py` 418-430), [`Phase::AfterBeat`]. A held
+/// start-time death and every mid-answer failure come after `opening`: the
+/// loop's own arm, [`Phase::Streamed`].
+#[must_use]
+pub(super) const fn frame_phase(opened: bool, cause: &Cause) -> Phase {
+    match (opened, cause) {
+        (true, Cause::Engine(_)) => Phase::Streamed,
+        (false, _) | (true, Cause::Refused(_)) => Phase::AfterBeat,
+    }
+}
+
 // The Messages route: `_anthropic` has no try of its own (handler 1591-1641),
 // so every error before the stream opens reaches the `do_POST` arms (851-877),
 // which answer the PLAIN two-key body on any path but `/v1/responses`; the
@@ -437,13 +517,25 @@ fn messages_after_beat(cause: &Cause) -> Cell {
             Words::AsIs,
             "no Python counterpart; the driver's 503 rides the stream",
         ),
-        // The driver routes an engine cause to the Streamed cell after a beat:
-        // a held start-time death rides the loop's death arm, and a start-time
-        // refusal or failure has no Python counterpart after the headers
-        // (primed re-raises before them).
+        // An engine error at the start, after a queue beat committed the
+        // headers: `primed` re-raises a failure or a refusal before
+        // `_anthropic`'s loop, so do_POST's arm builds the plain body and
+        // `_json` sends it through `_stream_error` - the bare frame with that
+        // body's error object, `ensure_ascii=False` (424). A death is held and
+        // raised inside the loop (1633-1635), so it is the loop's frame.
+        Cause::Engine(EngineCause::Failed) => bare(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "server_error",
+            Words::AsIs,
+            "prompt.py 136-162 re-raises; handler.py 418-430 over 851-856",
+        ),
+        Cause::Engine(EngineCause::Refused) => bare(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            Words::AsIs,
+            "prompt.py 136-162 re-raises; handler.py 418-430 over 863-867",
+        ),
         Cause::Engine(EngineCause::Died) => messages_streamed_death(),
-        Cause::Engine(EngineCause::Failed) => messages_streamed_failure(),
-        Cause::Engine(EngineCause::Refused) => messages_streamed_refused(),
     }
 }
 
@@ -672,8 +764,28 @@ fn responses_after_beat(cause: &Cause) -> Cell {
             Words::AsIs,
             "no Python counterpart; the driver's 503 rides the stream",
         ),
-        // The driver routes an engine cause to the Streamed cell after a beat.
-        Cause::Engine(_) => responses_streamed(cause),
+        // An engine error at the start, after a queue beat committed the
+        // headers: `primed` re-raises it before `_responses`' loop. A failure
+        // (an `EngineError`) is re-raised past `_responses` (1172-1173) to
+        // do_POST's arm, the Responses body with the `server_error` code
+        // (851-853); a refusal (a plain `ValueError`) is `_responses`' own
+        // arm, the `ResponsesError` with the context code when the message
+        // names it (1175-1177). `_json` sends either through `_stream_error`'s
+        // Responses frame (425-427). A death is held and rides the loop
+        // (1226-1227).
+        Cause::Engine(EngineCause::Failed) => rbare(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Code::Fixed("server_error"),
+            Words::AsIs,
+            "prompt.py 136-162 re-raises; handler.py 418-430 over 851-853",
+        ),
+        Cause::Engine(EngineCause::Refused) => rbare(
+            StatusCode::BAD_REQUEST,
+            Code::ContextIfNamed,
+            Words::AsIs,
+            "prompt.py 136-162 re-raises; handler.py 418-430 over 1175-1177",
+        ),
+        Cause::Engine(EngineCause::Died) => responses_streamed(cause),
     }
 }
 
@@ -1207,8 +1319,30 @@ mod tests {
             (Phase::BeforeHeaders, Cause::Refused(RefusalCause::RamShort)) => M_RETRY,
             (Phase::AfterBeat, Cause::Refused(RefusalCause::ModelBusy)) => M_BARE_BUSY,
             (Phase::AfterBeat, Cause::Refused(RefusalCause::EngineDied { .. })) => M_BARE_HINT,
-            // The driver routes an engine cause to the Streamed cell.
-            (Phase::AfterBeat, Cause::Engine(_)) => want_messages(Phase::Streamed, cause),
+            // A start-time engine error after a beat: primed re-raises it,
+            // do_POST's plain arm builds the body, _stream_error writes it
+            // bare (handler.py 418-430 over 851-856 / 863-867); a held death
+            // is the loop's api_error frame (1633-1635).
+            (Phase::AfterBeat, Cause::Engine(EngineCause::Failed)) => (
+                500,
+                Shape::Frame(Frame::AnthropicBare),
+                Some("server_error"),
+                Code::None,
+                None,
+                Words::AsIs,
+                false,
+                false,
+            ),
+            (Phase::AfterBeat, Cause::Engine(EngineCause::Refused)) => (
+                400,
+                Shape::Frame(Frame::AnthropicBare),
+                Some("invalid_request_error"),
+                Code::None,
+                None,
+                Words::AsIs,
+                false,
+                false,
+            ),
             (Phase::Start, Cause::Engine(EngineCause::Died)) => M_HOLD,
             (Phase::Start, Cause::Engine(EngineCause::Failed)) => M_START_500,
             (Phase::Start, Cause::Engine(EngineCause::Refused)) => M_START_400,
@@ -1220,7 +1354,7 @@ mod tests {
             ) => M_HINT,
             (Phase::BeforeHeaders | Phase::Collected, Cause::Engine(EngineCause::Failed)) => M_500,
             (Phase::BeforeHeaders | Phase::Collected, Cause::Engine(EngineCause::Refused)) => M_400,
-            (Phase::Streamed, Cause::Engine(EngineCause::Died)) => M_API_DIED,
+            (Phase::AfterBeat | Phase::Streamed, Cause::Engine(EngineCause::Died)) => M_API_DIED,
             (Phase::Streamed, Cause::Engine(EngineCause::Failed)) => M_API_500,
             (Phase::Streamed, Cause::Engine(EngineCause::Refused)) => M_API_400,
             // The unreachable cells carry the nearest reachable phase's.
@@ -1241,7 +1375,32 @@ mod tests {
             (Phase::AfterBeat, Cause::Refused(RefusalCause::ModelBusy)) => R_BARE_BUSY,
             (Phase::AfterBeat, Cause::Refused(RefusalCause::GpuBusy | RefusalCause::EngineStuck)) => R_BARE_4K,
             (Phase::AfterBeat, Cause::Refused(RefusalCause::EngineDied { .. })) => R_BARE_DIED,
-            (Phase::AfterBeat, Cause::Engine(_)) => want_responses(Phase::Streamed, cause),
+            // A start-time engine error after a beat: an EngineError reaches
+            // do_POST's Responses body (code server_error, 851-853), a plain
+            // ValueError _responses' own arm (the context code, 1175-1177);
+            // _stream_error writes either as the bare Responses frame
+            // (425-427). A held death is the loop's response.failed.
+            (Phase::AfterBeat, Cause::Engine(EngineCause::Failed)) => (
+                500,
+                Shape::Frame(Frame::ResponsesBare),
+                Some("error"),
+                Code::Fixed("server_error"),
+                None,
+                Words::AsIs,
+                false,
+                false,
+            ),
+            (Phase::AfterBeat, Cause::Engine(EngineCause::Refused)) => (
+                400,
+                Shape::Frame(Frame::ResponsesBare),
+                Some("error"),
+                Code::ContextIfNamed,
+                None,
+                Words::AsIs,
+                false,
+                false,
+            ),
+            (Phase::AfterBeat, Cause::Engine(EngineCause::Died)) => want_responses(Phase::Streamed, cause),
             (Phase::Start, Cause::Engine(EngineCause::Died)) => R_HOLD,
             (Phase::Start, Cause::Engine(EngineCause::Failed)) => R_START_500,
             (Phase::Start, Cause::Engine(EngineCause::Refused)) => R_START_400,
