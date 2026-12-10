@@ -33,6 +33,14 @@
 //! 96-98), collected and streamed alike: the string rides the engine's `DONE`
 //! line (IR-1, `docs/followups.md`) through [`super::turn`]'s `End` to the
 //! writer's `End`.
+//!
+//! An engine error is answered from the shared table ([`super::error_map`]),
+//! the `(route, phase, cause)` -> answer of the Python's arms: `_anthropic`
+//! has no try of its own (`serve/handler.py` 1591-1641), so every error before
+//! the stream opens reaches the `do_POST` arms (851-877) - the PLAIN two-key
+//! body on any path but `/v1/responses` - and the stream loop's own arms
+//! (1633-1638) are the `api_error` frames. The table's statuses are Python's
+//! own, never the shared engine table's (`LB3b` changes that one for chat).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,23 +52,22 @@ use flowtilla_api::affinity::{pool_prefix, session_digest, session_key};
 use flowtilla_api::anthropic::collect::collect as collect_frames;
 use flowtilla_api::anthropic::events::{self, End as MessageEnd, EventWriter, Frame};
 use flowtilla_api::anthropic::request::{count_tokens_request, messages_request, unknown_model_body};
+use flowtilla_api::errors::py_string;
 use flowtilla_api::openai::request::{truthy, ChatDefaults};
 use flowtilla_engine::generate::{Delta, Prompt};
+use flowtilla_engine::outcome::EngineError;
 use flowtilla_router::api::{ModelId, TurnId};
 use serde_json::{json, Map, Value};
 
 use super::body::{err_body, json_response};
+use super::error_map::{self, Frame as FrameKind, Phase, Route, Shape};
 use super::gates::api_gates;
 use super::pyjson::{decode_error, strip_utf8_bom, value_error};
 use super::turn::{
-    chat_body_bytes, collect_response, generate, header_pairs, py_str, sse_response, Ask, Format, Meta, KEEPALIVE_S,
+    chat_body_bytes, collect_response, generate, header_pairs, py_str, sse_response, Ask, Cause, Error, Format, Meta,
+    StartError, HTTP_BODY_S, KEEPALIVE_S,
 };
 use super::{await_generation_name, shown_model, Shared};
-
-/// The Python's 60 s body deadline (`serve/handler.py` 96 `HTTP_BODY_S`),
-/// restated under this route's own name for its own reading of the body -
-/// [`super::turn`] keeps its copy of the figure for the chat route's read.
-const PY_BODY_S: Duration = Duration::from_secs(60);
 
 /// `Service.anthropic_think_unasked` (`serve/service.py` 279): the template
 /// default a Messages request that asks nothing about thinking gets - on.
@@ -279,7 +286,7 @@ fn prompt_count(shared: &Shared, ask: &Ask) -> Option<u32> {
 /// Python's `json.loads` on invalid UTF-8 raises its own `ValueError` (the
 /// codec's text), which no route here reproduces either way.
 async fn python_json_body(req: Request, cap: usize) -> Result<Map<String, Value>, Response> {
-    let bytes = chat_body_bytes(req, cap, PY_BODY_S).await?;
+    let bytes = chat_body_bytes(req, cap, HTTP_BODY_S).await?;
     // `json.loads(self._body() or b"{}")`: no bytes at all is the empty
     // object, and a BOM-only body is not empty - it is the BOM, which the
     // decode takes off (`json.detect_encoding`) down to the empty document.
@@ -335,15 +342,47 @@ impl Format for MessagesFormat {
     fn writer(&self, meta: Meta) -> Box<dyn super::turn::AnswerWriter> {
         Box::new(MessagesAnswer {
             writer: EventWriter::new(meta.id, meta.model, self.input_tokens),
-            opening: None,
+            started: false,
             frames: Vec::new(),
         })
     }
 
-    /// The body of a refusal that lands before the headers: the `ValueError`
-    /// arm is the same handler-wide body the chat route answers with
-    /// (`serve/handler.py` 863-867), `{"error": ...}` without a top-level
-    /// `type` - only the 404s of `_unknown_model` wear the Messages shape.
+    /// The body of a refusal that lands before the headers: the table's
+    /// Messages cell - the plain two-key `{"error": {"type", "message"}}` the
+    /// `do_POST` arms answer on any path but `/v1/responses`
+    /// (`serve/handler.py` 851-877), the status and the type off the table,
+    /// never the shared engine table's.
+    fn error_body_cause(&self, _status: StatusCode, _kind: &str, message: &str, cause: &Cause) -> String {
+        let cell = error_map::cell(Route::Messages, Phase::BeforeHeaders, cause);
+        let text = error_map::words(&cell, message, cause);
+        err_body(cell.kind.unwrap_or("server_error"), &text)
+    }
+
+    /// The `(status, body)` a collected answer's failure carries: the table's
+    /// Collected cell - `_anthropic` collects before `_json`
+    /// (`serve/handler.py` 1619-1620), so the `do_POST` arms answer it: the
+    /// engine's 5xx 500 (851-856), its refusal of this request 400 (863-867
+    /// over `request_err`, `serve/engine/process.py` 200-209), a death 503
+    /// with the restart hint (874-875 over `_died` 449-451).
+    fn collected_error(&self, error: &Error) -> (StatusCode, String) {
+        let cell = error_map::cell(Route::Messages, Phase::Collected, &error.cause);
+        let text = error_map::words(&cell, &error.message, &error.cause);
+        (cell.status, err_body(cell.kind.unwrap_or("server_error"), &text))
+    }
+
+    /// What the route does with an engine error raised at the generation's
+    /// start, before any event: Python's `primed` (`serve/prompt.py` 136-162)
+    /// holds a death to raise inside the replay - the stream opens 200 and the
+    /// death rides it as the loop's own arm writes it (`serve/handler.py`
+    /// 1633-1635), a collect answers it through the `EngineDied` arm (874-875)
+    /// - and re-raises a refusal (400, 863-867) or a failure (500, 851-856)
+    ///   before the headers.
+    fn start_error(&self, error: &EngineError) -> StartError {
+        error_map::start_error(Route::Messages, error)
+    }
+
+    /// The body of a refusal that lands before the headers and no cause is
+    /// handed: the plain two-key body (`serve/handler.py` 861-866).
     fn error_body(&self, _status: StatusCode, kind: &str, message: &str) -> String {
         err_body(kind, message)
     }
@@ -359,8 +398,11 @@ impl Format for MessagesFormat {
 /// never sent.
 struct MessagesAnswer {
     writer: EventWriter,
-    /// The `message_start` frame, taken once.
-    opening: Option<Vec<Frame>>,
+    /// Whether `message_start` has gone out: Python yields it only once the
+    /// count is known and a real event follows (`serve/api/anthropic.py`
+    /// 22-27, 44-47), so a held start-time death reaches the stream with no
+    /// `message_start` at all (`serve/handler.py` 1633-1635).
+    started: bool,
     /// Every frame after `message_start`, in the order they went out.
     frames: Vec<Frame>,
 }
@@ -374,18 +416,35 @@ impl MessagesAnswer {
             .map(|frame| format!("event: {}\ndata: {}\n\n", frame.event, frame.data))
             .collect()
     }
+
+    /// The frames the reply opens with: `message_start`, written once, before
+    /// the first frame that follows content. A heartbeat that arrives before
+    /// the first delta may precede it, as Python's pings do before the count
+    /// (`serve/api/anthropic.py` 44-47).
+    fn first_frames(&mut self) -> Vec<Frame> {
+        if self.started {
+            return Vec::new();
+        }
+        self.started = true;
+        self.writer.opening()
+    }
 }
 
 impl super::turn::AnswerWriter for MessagesAnswer {
+    /// The opening is deferred to the first frame that follows content: a held
+    /// start-time death must reach the stream with no `message_start`
+    /// (`serve/handler.py` 1633-1635 over `serve/prompt.py` 136-162), and
+    /// Python yields the start only once a real event follows the count
+    /// (`serve/api/anthropic.py` 22-27, 44-47).
     fn opening(&mut self) -> Vec<String> {
-        let frames = self.writer.opening();
-        self.opening = Some(frames.clone());
-        Self::render(&frames)
+        Vec::new()
     }
 
     fn delta(&mut self, delta: &Delta) -> Vec<String> {
-        let frames = self.writer.delta(delta);
-        self.frames.extend(frames.iter().cloned());
+        let mut frames = self.first_frames();
+        let more = self.writer.delta(delta);
+        self.frames.extend(more.iter().cloned());
+        frames.extend(more);
         Self::render(&frames)
     }
 
@@ -398,24 +457,55 @@ impl super::turn::AnswerWriter for MessagesAnswer {
     fn finish(&mut self, end: &super::turn::End) -> Vec<String> {
         let calls = self.writer.calls();
         let refs: Vec<&str> = calls.iter().map(String::as_str).collect();
-        let frames = self.writer.finish(&MessageEnd {
+        let more = self.writer.finish(&MessageEnd {
             reason: end.finish_reason,
             usage: end.usage,
             timings: end.timings,
             stop_sequence: end.stop_sequence.as_deref(),
             calls: &refs,
         });
-        self.frames.extend(frames.iter().cloned());
+        self.frames.extend(more.iter().cloned());
+        let mut frames = self.first_frames();
+        frames.extend(more);
         Self::render(&frames)
     }
 
-    /// A failure after the headers: the one `event: error` frame and nothing
-    /// else (`serve/handler.py` 418-429 `_stream_error`, the `/v1/messages`
-    /// arm) - the Messages stream has no terminator left to write.
+    /// A failure after the headers, from the table's frame for the cause: a
+    /// refusal the `do_POST` arms would have answered rides `_stream_error`'s
+    /// bare `event: error` with the body's error object, the text raw as 424
+    /// writes it (`serve/handler.py` 418-430); an engine failure of an opened
+    /// answer rides the stream loop's own arm - `{"type":"error","error":
+    /// {"type":"api_error","message":...}}` with `str(e)`, or a death's hinted
+    /// words, under `json.dumps(err)`'s escaping (1633-1638): non-ASCII as
+    /// `\uXXXX`. The Messages stream has no terminator left to write.
     fn failed(&mut self, error: &super::turn::Error) -> Vec<String> {
-        let frame = events::error_frame(&json!({
-            "error": { "type": &error.kind, "message": &error.message }
-        }));
+        let phase = match &error.cause {
+            Cause::Refused(_) => Phase::AfterBeat,
+            Cause::Engine(_) => Phase::Streamed,
+        };
+        let cell = error_map::cell(Route::Messages, phase, &error.cause);
+        let text = error_map::words(&cell, &error.message, &error.cause);
+        let frame = match cell.shape {
+            Shape::Frame(FrameKind::AnthropicApi) => Frame {
+                event: "error",
+                data: format!(
+                    "{{\"type\": \"error\", \"error\": {{\"type\": {}, \"message\": {}}}}}",
+                    py_string(cell.kind.unwrap_or("api_error")),
+                    if cell.escape {
+                        json_ascii(&text)
+                    } else {
+                        py_string(&text)
+                    },
+                ),
+            },
+            // `_stream_error`'s bare frame: the body's error object as the arm
+            // would have answered it. Every Messages frame cell that is not
+            // the api_error one is this, and the phase routing only ever picks
+            // a frame cell.
+            Shape::Body(_) | Shape::Frame(_) | Shape::Hold => events::error_frame(&json!({
+                "error": { "type": cell.kind.unwrap_or("server_error"), "message": &text }
+            })),
+        };
         Self::render(std::slice::from_ref(&frame))
     }
 
@@ -432,11 +522,34 @@ impl super::turn::AnswerWriter for MessagesAnswer {
 
     /// The reply whole: every frame the answer produced, `message_start`
     /// first, folded into the `message` body (`serve/api/anthropic.py`
-    /// 112-173). A collect never wrote its frames, so this takes the opening
-    /// from wherever it first sees the call.
+    /// 112-173). A collect never wrote its frames, so the opening is taken
+    /// here - [`EventWriter::opening`] writes the same frame whenever asked.
     fn collected(&mut self) -> String {
-        let mut all = self.opening.take().unwrap_or_else(|| self.writer.opening());
+        let mut all = self.writer.opening();
         all.extend(self.frames.iter().cloned());
         collect_frames(&all)
     }
+}
+
+/// One string as Python's `json.dumps(..., ensure_ascii=True)` quotes it: the
+/// Messages stream loop's error frames write `json.dumps(err)` with its
+/// default escaping (`serve/handler.py` 1634, 1637), so non-ASCII rides as
+/// `\uXXXX` - surrogate pairs past the BMP - while the content frames and
+/// `_stream_error` write the text raw (`ensure_ascii=False`, 424, 426,
+/// 1627-1628) and keep [`py_string`]'s words.
+fn json_ascii(text: &str) -> String {
+    // `py_string`'s words with the non-ASCII figures added: the escapes it
+    // writes are ASCII already, so a pass over the result touches only the
+    // characters Python would escape and never an escape itself.
+    py_string(text)
+        .chars()
+        .map(|c| match c {
+            c if (c as u32) < 0x7F => c.to_string(),
+            c if (c as u32) <= 0xFFFF => format!("\\u{:04x}", c as u32),
+            c => {
+                let v = c as u32 - 0x10000;
+                format!("\\u{:04x}\\u{:04x}", 0xD800 + (v >> 10), 0xDC00 + (v & 0x3FF))
+            }
+        })
+        .collect()
 }

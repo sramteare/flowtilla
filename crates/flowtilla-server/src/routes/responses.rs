@@ -35,11 +35,12 @@ use flowtilla_engine::outcome::EngineError;
 use flowtilla_router::api::TurnId;
 
 use super::body::json_response;
+use super::error_map::{self, Body, Code, Frame as FrameKind, Phase, Route, Shape};
 use super::gates::api_gates;
 use super::pyjson::{decode_error, strip_utf8_bom, value_error};
 use super::turn::{
-    chat_body_bytes, collect_response, engine_cause, generate, header_pairs, py_str, sse_response, AnswerWriter, Ask,
-    Cause, End, EngineCause, Error, Format, Meta, RefusalCause, StartError, HTTP_BODY_S, KEEPALIVE_S, KEEP_ALIVE,
+    chat_body_bytes, collect_response, generate, header_pairs, py_str, sse_response, AnswerWriter, Ask, Cause, End,
+    Error, Format, Meta, RefusalCause, StartError, HTTP_BODY_S, KEEPALIVE_S, KEEP_ALIVE,
 };
 use super::{await_generation_name, shown_model, Shared};
 
@@ -396,116 +397,60 @@ impl Format for ResponsesFormat {
         self.error_body_cause(status, kind, message, &Cause::Refused(RefusalCause::Other))
     }
 
+    /// The body of an error answered before any header went out: the table's
+    /// Responses cell for the cause - the four-key body where the route's
+    /// Python answers one (`_responses`' prepare arms, `serve/handler.py`
+    /// 1144-1149; the `ResponsesError` of 1186-1188), the plain two-key where
+    /// the shared `do_POST` arms answer it (851-856, 861-867, 872-877), the
+    /// status and the type off the table, never the shared engine table's.
     fn error_body_cause(&self, _status: StatusCode, _kind: &str, message: &str, cause: &Cause) -> String {
-        // The arms of this route, by the cause - not by a word in the
-        // message:
-        // - a `ModelBusy` refusal is the Responses body with the `model_busy`
-        //   code at the table's 409 (`serve/handler.py` 1144-1146);
-        // - the RAM refusal is `_starting`: the two-key body at the table's
-        //   503, the `Retry-After` riding the route's answer (432-433,
-        //   845-846, rule R4.10);
-        // - `GpuBusy` (the `_nowhere` 503 and the wake-blocked with it),
-        //   `EngineStuck` and the router's `EngineDied` are the Responses
-        //   body, type and code `server_error`, the message as it came and
-        //   no restart hint (1147-1149);
-        // - `ModelUnavailable` is not caught by `_responses`: the `do_POST`
-        //   arm's two-key 503 without the retry ask (872-873);
-        // - an engine death on a collect is the Responses body with the
-        //   `server_error` code at the table's 503, the message carrying the
-        //   API's restart hint as it built it (1181-1183);
-        // - any other engine error is the Responses body with the
-        //   `server_error` code - the collect arm's 500, which
-        //   [`Format::collected_error`] sets (1184-1186);
-        // - the engine's 4xx refusal of this request is the `ResponsesError`:
-        //   the `input` param, the context code when the message names the
-        //   context (1186-1188).
-        match cause {
-            Cause::Refused(refusal) => match refusal {
-                RefusalCause::ModelBusy => error_body(message, "server_error", None, Some("model_busy")),
-                RefusalCause::RamShort | RefusalCause::ModelUnavailable | RefusalCause::Other => {
-                    plain_error_body("server_error", message)
-                }
-                RefusalCause::GpuBusy | RefusalCause::EngineStuck => {
-                    error_body(message, "server_error", None, Some("server_error"))
-                }
-                // The router's `EngineDied`: the prepare arm's `str(e)` - the
-                // plain message the `Outcome` carries on the cause, before the
-                // API's `died()` wraps it with the restart hint for the chat arm
-                // (`serve/handler.py` 1147-1149).
-                RefusalCause::EngineDied { plain_message } => {
-                    error_body(plain_message, "server_error", None, Some("server_error"))
-                }
-            },
-            Cause::Engine(engine) => match engine {
-                EngineCause::Died | EngineCause::Failed => {
-                    error_body(message, "server_error", None, Some("server_error"))
-                }
-                EngineCause::Refused => error_body(
-                    message,
-                    "invalid_request_error",
-                    Some("input"),
-                    if message.contains("context") {
-                        Some("context_length_exceeded")
-                    } else {
-                        None
-                    },
-                ),
-            },
+        let cell = error_map::cell(Route::Responses, Phase::BeforeHeaders, cause);
+        let text = error_map::words(&cell, message, cause);
+        let code = match cell.code {
+            Code::None => None,
+            Code::Fixed(c) => Some(c),
+            // Python's own text check (handler 1176, 1187): the code when the
+            // message names the context - the route's words, not ours.
+            Code::ContextIfNamed => text.contains("context").then_some("context_length_exceeded"),
+        };
+        match cell.shape {
+            Shape::Body(Body::Responses) => {
+                error_body(&text, cell.kind.unwrap_or("invalid_request_error"), cell.param, code)
+            }
+            // A frame's cell never renders a body; the phase routing only
+            // ever picks one, and the plain body is the fallback shape.
+            Shape::Body(Body::Plain) | Shape::Frame(_) | Shape::Hold => {
+                plain_error_body(cell.kind.unwrap_or("server_error"), &text)
+            }
         }
     }
 
+    /// The `(status, body)` a collected answer's failure carries: the table's
+    /// Collected cell - the collect arm's own statuses (`serve/handler.py`
+    /// 1181-1190): the engine's 5xx and its other failures 500, the engine's
+    /// refusal of the request 400 whatever its own 4xx was
+    /// (`ResponsesError`, `serve/api/responses.py` 39), a death 503.
     fn collected_error(&self, error: &Error) -> (StatusCode, String) {
-        // The collect arm's statuses (`serve/handler.py` 1181-1188): the
-        // engine's 5xx and its other failures are 500, not the shared table's
-        // 503; the death keeps its 503; the engine's refusal of the request is
-        // `ResponsesError(str(e), "input", ...)`, whose status is 400 whatever
-        // the engine's own 4xx was (basalt @ 0db0a4faa
-        // `serve/api/responses.py` 39).
-        let status = match &error.cause {
-            Cause::Engine(EngineCause::Failed) => StatusCode::INTERNAL_SERVER_ERROR,
-            Cause::Engine(EngineCause::Refused) => StatusCode::BAD_REQUEST,
-            Cause::Refused(_) | Cause::Engine(EngineCause::Died) => error.status,
-        };
+        let cell = error_map::cell(Route::Responses, Phase::Collected, &error.cause);
         (
-            status,
-            self.error_body_cause(status, &error.kind, &error.message, &error.cause),
+            cell.status,
+            self.error_body_cause(cell.status, &error.kind, &error.message, &error.cause),
         )
     }
 
+    /// What the route does with an engine error the engine call itself
+    /// returned, before any event - the generation's start. Python's `primed`
+    /// (`serve/prompt.py` 136-162) holds a death to raise inside the replay
+    /// (`serve/handler.py` 1226-1230) and re-raises a refusal (400 with the
+    /// `input` param, 1175-1177) or a failure (500, 851-853) before the
+    /// headers; the table's Start cell carries each. The turn driver has no
+    /// `primed` wait of its own: it commits a stream's headers once the engine
+    /// call returns (or on a queue beat), without waiting for the first event,
+    /// so an engine error that arrives as the first stream event (not from the
+    /// call) is answered after them. That gap is the driver's, filed for
+    /// lane D (LD0).
     fn start_error(&self, error: &EngineError) -> StartError {
-        // An error the engine call raised before its first event. Python's
-        // `primed` (basalt @ 0db0a4faa `serve/prompt.py` 136-162) treats the
-        // same three kinds this way when it waits for the prompt count:
-        // - a death (the start error and the bound run out with it, all
-        //   `EngineDied`) is held and raised inside the replay, so it rides
-        //   the stream like any mid-stream death (`serve/handler.py`
-        //   1226-1227);
-        // - the engine's refusal of this request is a plain `ValueError`
-        //   (`request_err`, `serve/engine/process.py` 200-209), re-raised at
-        //   once; `_responses`' own arm answers it 400 with the `input` param
-        //   (1175-1177);
-        // - any other `EngineError` is re-raised at once; the `do_POST` arm
-        //   answers it 500 with the Responses body (851-856).
-        // The turn driver has no `primed` wait of its own: it commits a
-        // stream's headers once the engine call returns (or on a queue beat),
-        // without waiting for the first event, so an engine error that arrives
-        // as the first stream event (not from the call) is answered after them.
-        // That gap is the driver's, filed for lane D (LD0).
-        match engine_cause(error) {
-            EngineCause::Died => StartError::Hold,
-            EngineCause::Refused => StartError::Refuse(Error {
-                status: StatusCode::BAD_REQUEST,
-                kind: "invalid_request_error".to_string(),
-                message: error.to_string(),
-                cause: Cause::Engine(EngineCause::Refused),
-            }),
-            EngineCause::Failed => StartError::Refuse(Error {
-                status: StatusCode::INTERNAL_SERVER_ERROR,
-                kind: "server_error".to_string(),
-                message: error.to_string(),
-                cause: Cause::Engine(EngineCause::Failed),
-            }),
-        }
+        error_map::start_error(Route::Responses, error)
     }
 
     fn route(&self) -> &'static str {
@@ -660,9 +605,18 @@ impl AnswerWriter for ResponsesAnswer {
         frames
     }
 
+    /// A failure after the headers: the table's frame for the cause and the
+    /// phase the driver routes it to - a refusal that landed after the
+    /// headers, or the engine's own failure of an opened answer.
     fn failed(&mut self, error: &Error) -> Vec<String> {
-        match &error.cause {
-            Cause::Refused(refusal) => {
+        let phase = match &error.cause {
+            Cause::Refused(_) => Phase::AfterBeat,
+            Cause::Engine(_) => Phase::Streamed,
+        };
+        let cell = error_map::cell(Route::Responses, phase, &error.cause);
+        let text = error_map::words(&cell, &error.message, &error.cause);
+        match cell.shape {
+            Shape::Frame(FrameKind::ResponsesBare) => {
                 // The refusal that lands after the headers went out: Python's
                 // `do_POST` arm answers its body through `_json` into
                 // `_stream_error` (`serve/handler.py` 421-430) - the bare
@@ -670,39 +624,23 @@ impl AnswerWriter for ResponsesAnswer {
                 // that body: the code of the Responses body this refusal
                 // answers before headers, `null` for the two-key ones - and
                 // no `response.failed`, which is an engine failure's frame.
-                let code = match refusal {
-                    RefusalCause::ModelBusy => "\"model_busy\"",
-                    RefusalCause::GpuBusy | RefusalCause::EngineStuck | RefusalCause::EngineDied { .. } => {
-                        "\"server_error\""
-                    }
-                    RefusalCause::RamShort | RefusalCause::ModelUnavailable | RefusalCause::Other => "null",
-                };
-                // The router's `EngineDied` answers the plain `str(e)` the
-                // `Outcome` carries on the cause, not the hinted message the
-                // API's table built for the chat arm (`serve/handler.py`
-                // 1147-1149); every other refusal's words are the error's own.
-                let message = match refusal {
-                    RefusalCause::EngineDied { plain_message } => plain_message.as_str(),
-                    RefusalCause::ModelBusy
-                    | RefusalCause::RamShort
-                    | RefusalCause::GpuBusy
-                    | RefusalCause::EngineStuck
-                    | RefusalCause::ModelUnavailable
-                    | RefusalCause::Other => error.message.as_str(),
+                let code = match cell.code {
+                    Code::Fixed(c) => format!("\"{c}\""),
+                    Code::None | Code::ContextIfNamed => "null".to_string(),
                 };
                 let data = format!(
                     "{{\"type\": \"error\", \"code\": {code}, \"message\": {}}}",
-                    py_string(message)
+                    py_string(&text)
                 );
                 vec![frame(&Event { kind: "error", data })]
             }
-            Cause::Engine(_) => {
-                // The engine's own failure: the items loop's arms
-                // (`serve/handler.py` 1131-1134, 1226-1230) answer
-                // `response.failed` with the `server_error` code, before or
-                // after the first event alike - a death's message carries the
-                // API's restart hint as the table built it.
-                let frames = Self::frames(self.assembler.failed(&error.message, "server_error"));
+            // The engine's own failure: the items loop's arms
+            // (`serve/handler.py` 1131-1134, 1226-1230) answer
+            // `response.failed` with the `server_error` code, before or after
+            // the first event alike - a death's message carries the API's
+            // restart hint as the table built it.
+            Shape::Body(_) | Shape::Frame(_) | Shape::Hold => {
+                let frames = Self::frames(self.assembler.failed(&text, "server_error"));
                 self.note_frames(&frames);
                 frames
             }
@@ -736,9 +674,10 @@ impl AnswerWriter for ResponsesAnswer {
 
 #[cfg(test)]
 mod tests {
+    use super::super::turn::EngineCause;
     use super::{
-        error_body, plain_error_body, AnswerWriter, Cause, Delta, Duration, EngineCause, Error, Format, IdleClock,
-        RefusalCause, ResponsesAnswer, ResponsesFormat, StatusCode, IN_PROGRESS_AFTER,
+        error_body, plain_error_body, AnswerWriter, Cause, Delta, Duration, Error, Format, IdleClock, RefusalCause,
+        ResponsesAnswer, ResponsesFormat, StatusCode, IN_PROGRESS_AFTER,
     };
     use serde_json::Map;
 

@@ -42,7 +42,7 @@ use flowtilla_engine::generate::{
     channel, ChatMessage, Delta, FinishReason, GenRequest, GenStream, Lease as EngineLease, ReasoningSpec, Timings,
     ToolCallDelta, ToolSpec, Usage,
 };
-use flowtilla_engine::outcome::EngineResult;
+use flowtilla_engine::outcome::{EngineError, EngineResult};
 use flowtilla_engine::shaping::{cut, finish_stops, StopMatcher};
 use flowtilla_models::parse::{Event, EventKind};
 use flowtilla_router::api::{ModelId, ReplicaBackend};
@@ -93,6 +93,9 @@ struct Script {
     calls: &'static [Call],
     usage: Usage,
     finish: FinishReason,
+    /// A mid-stream failure: after the deltas, the engine reports this error
+    /// instead of its `DONE` line.
+    error: Option<EngineError>,
 }
 
 /// The mock's default script (`serve/engine/mock.py`): a thinking block and an
@@ -107,6 +110,7 @@ const DEFAULT_SCRIPT: Script = Script {
         cached_tokens: 0,
         reasoning_tokens: 0,
     },
+    error: None,
     finish: FinishReason::Stop,
 };
 
@@ -136,6 +140,7 @@ const fn weather(prompt: u32, completion: u32) -> Script {
             cached_tokens: 0,
             reasoning_tokens: 0,
         },
+        error: None,
         finish: FinishReason::ToolCalls,
     }
 }
@@ -155,6 +160,10 @@ struct GoldenBackend {
     /// The mint for tool-call ids: unique per call per generation, as the
     /// parser's ids are.
     calls: AtomicUsize,
+    /// A `generate` that fails at once with this error, before any event: the
+    /// engine call of a granted turn ending in failure - the error Python's
+    /// `primed` meets (`serve/prompt.py` 136-162).
+    fail_generate: Option<EngineError>,
 }
 
 impl GoldenBackend {
@@ -164,6 +173,7 @@ impl GoldenBackend {
             scripts,
             turn: AtomicUsize::new(0),
             calls: AtomicUsize::new(0),
+            fail_generate: None,
         })
     }
 }
@@ -218,7 +228,12 @@ impl Backend for GoldenBackend {
         let picked = self.turn.fetch_add(1, Ordering::Relaxed);
         let script = self.scripts[picked.min(self.scripts.len() - 1)].clone();
         let id_base = self.calls.fetch_add(script.calls.len(), Ordering::Relaxed) as u64;
+        let failed = self.fail_generate.clone();
         async move {
+            // The engine call of a granted turn failing before any event.
+            if let Some(error) = failed {
+                return Err(error);
+            }
             let (stream, producer) = channel();
             tokio::spawn(async move {
                 // The reply is scripted as the events the engine's sink
@@ -299,6 +314,14 @@ impl Backend for GoldenBackend {
                         }
                         tokio::task::yield_now().await;
                     }
+                }
+                // The mid-stream failure, in place of the `DONE` line: the
+                // end is reported whatever ended the production
+                // (`Producer::end`'s own contract).
+                if let Some(error) = script.error {
+                    producer.error(error);
+                    producer.end();
+                    return;
                 }
                 // The fake measures no timings: the zeros stand for what an
                 // engine has not measured, and the body omits them. The end
@@ -685,6 +708,7 @@ async fn golden_052_messages_max_tokens() {
                 cached_tokens: 0,
                 reasoning_tokens: 0,
             },
+            error: None,
             finish: FinishReason::Length,
         }],
         None,
@@ -710,6 +734,7 @@ async fn golden_053_messages_stop_sequences() {
                 cached_tokens: 0,
                 reasoning_tokens: 0,
             },
+            error: None,
             finish: FinishReason::Stop,
         }],
         None,
@@ -785,6 +810,7 @@ async fn golden_070_messages_tool_result() {
                     cached_tokens: 0,
                     reasoning_tokens: 0,
                 },
+                error: None,
                 finish: FinishReason::Stop,
             },
         ],
@@ -820,6 +846,7 @@ async fn golden_072_messages_two_tool_calls() {
             cached_tokens: 0,
             reasoning_tokens: 0,
         },
+        error: None,
         finish: FinishReason::ToolCalls,
     };
     replay(vec![two], Some(1468), "072-messages-two-tool-calls").await;
@@ -840,6 +867,7 @@ async fn golden_073_messages_thinking_tool_use() {
                 cached_tokens: 0,
                 reasoning_tokens: 0,
             },
+            error: None,
             finish: FinishReason::ToolCalls,
         }],
         None,
@@ -864,6 +892,7 @@ async fn golden_074_messages_stream_stop_sequences() {
                 cached_tokens: 0,
                 reasoning_tokens: 0,
             },
+            error: None,
             finish: FinishReason::Stop,
         }],
         Some(246),
@@ -887,6 +916,7 @@ async fn golden_075_messages_stream_max_tokens() {
                 cached_tokens: 0,
                 reasoning_tokens: 0,
             },
+            error: None,
             finish: FinishReason::Length,
         }],
         Some(40),
@@ -934,6 +964,7 @@ async fn golden_079_messages_tool_choice_forced() {
                     cached_tokens: 0,
                     reasoning_tokens: 0,
                 },
+                error: None,
                 finish: FinishReason::Stop,
             },
             Script {
@@ -946,6 +977,7 @@ async fn golden_079_messages_tool_choice_forced() {
                     cached_tokens: 0,
                     reasoning_tokens: 0,
                 },
+                error: None,
                 finish: FinishReason::Stop,
             },
         ],
@@ -955,18 +987,21 @@ async fn golden_079_messages_tool_choice_forced() {
     .await;
 }
 
-/// The `/v1/v1` aliases are `POST_ONLY_PATHS` too (`serve/handler.py` 50-54,
-/// the alias folding of 99-113 running before the method table): a GET on each
-/// answers the 405 with `Allow: POST` and the Python's
-/// `{path} answers a POST, not a GET` body - the same answer the mounted
-/// `/v1/messages` pair gives (`routes/mod.rs`'s `fallback`, through
+/// The `/v1/v1` aliases fold before the method table (`serve/handler.py` 465
+/// `request_path` over 99-113): a GET on each is a GET on the canonical path,
+/// so the 405 names the FOLDED path - `/v1/messages answers a POST, not a
+/// GET` - with `Allow: POST` (handler 608-610), the same answer the mounted
+/// pair gives (`routes/mod.rs`'s `fallback`, through
 /// `method_not_allowed_fallback`).
 #[tokio::test]
 async fn a_get_on_a_v1_v1_alias_answers_405_with_allow_post() {
     let server = TestServer::start(&[MODEL], vec![fake_backend(MODEL)])
         .await
         .expect("server");
-    for path in ["/v1/v1/messages", "/v1/v1/messages/count_tokens"] {
+    for (path, folded) in [
+        ("/v1/v1/messages", "/v1/messages"),
+        ("/v1/v1/messages/count_tokens", "/v1/messages/count_tokens"),
+    ] {
         let (status, body, headers) = server.get_headers(path).await;
         assert_eq!(status, 405, "GET {path}: {body}");
         assert_eq!(
@@ -976,8 +1011,279 @@ async fn a_get_on_a_v1_v1_alias_answers_405_with_allow_post() {
         );
         assert_eq!(
             body["error"]["message"],
-            format!("{path} answers a POST, not a GET"),
-            "{path}: {body}"
+            format!("{folded} answers a POST, not a GET"),
+            "{path}: the folded text - {body}"
         );
     }
+}
+
+// The engine errors: the table in `routes::error_map.rs`, replayed through the
+// route. Python's `_anthropic` has no try of its own (`serve/handler.py`
+// 1591-1641), so every error before the stream opens reaches the `do_POST`
+// arms (851-877) - the PLAIN two-key body on any path but `/v1/responses` -
+// and the stream loop's own arms (1633-1638) are the api_error frames.
+
+/// The request every error test drives: the plain question.
+fn ask(stream: bool) -> Value {
+    let mut body = json!({"model": MODEL, "messages": [{"role": "user", "content": "hi"}]});
+    if stream {
+        body["stream"] = json!(true);
+    }
+    body
+}
+
+/// A backend whose `generate` fails at once with `error`: the engine call of a
+/// granted turn failing before any event.
+fn failing_generate(error: EngineError) -> Arc<GoldenBackend> {
+    let mut backend = GoldenBackend::new(vec![DEFAULT_SCRIPT]);
+    Arc::get_mut(&mut backend).expect("the only handle").fail_generate = Some(error);
+    backend
+}
+
+/// A collected engine 5xx: not a death and not the request's fault - the
+/// `do_POST` `EngineError` arm's 500 `server_error` with `str(e)`
+/// (`serve/handler.py` 851-856), whatever the shared table says.
+#[tokio::test]
+async fn a_collected_engine_5xx_answers_500_server_error() {
+    let backend = GoldenBackend::new(vec![Script {
+        error: Some(EngineError::Failed {
+            status: Some(500),
+            kind: "server_error".to_string(),
+            message: "engine broke".to_string(),
+        }),
+        ..DEFAULT_SCRIPT
+    }]);
+    let server = raised_with(backend, None).await;
+    let (status, body) = server.post("/v1/messages", ask(false)).await;
+    assert_eq!(status, 500, "the EngineError arm: {body}");
+    assert_eq!(
+        body,
+        json!({"error": {"type": "server_error", "message": "engine broke"}}),
+        "the plain two-key body (handler.py 851-856)"
+    );
+}
+
+/// A collected engine 4xx: the engine's refusal of THIS request is a plain
+/// `ValueError` in Python (`request_err`, `serve/engine/process.py` 200-209),
+/// so the `ValueError` arm answers 400 `invalid_request_error` - whatever the
+/// engine's own 4xx was (`serve/handler.py` 863-867).
+#[tokio::test]
+async fn a_collected_engine_4xx_answers_400_invalid_request_error() {
+    for engine_status in [400_u16, 413] {
+        let backend = GoldenBackend::new(vec![Script {
+            error: Some(EngineError::Failed {
+                status: Some(engine_status),
+                kind: "payload_too_large".to_string(),
+                message: "the prompt is too large".to_string(),
+            }),
+            ..DEFAULT_SCRIPT
+        }]);
+        let server = raised_with(backend, None).await;
+        let (status, body) = server.post("/v1/messages", ask(false)).await;
+        assert_eq!(status, 400, "engine {engine_status}: {body}");
+        assert_eq!(
+            body,
+            json!({"error": {"type": "invalid_request_error", "message": "the prompt is too large"}}),
+            "the engine's own 4xx is the request's 400 (handler.py 863-867)"
+        );
+    }
+}
+
+/// A collected death: the `EngineDied` arm's 503 with the restart hint
+/// (`serve/handler.py` 874-875 over `_died` 449-451).
+#[tokio::test]
+async fn a_collected_death_answers_503_hinted() {
+    let backend = GoldenBackend::new(vec![Script {
+        error: Some(EngineError::Died {
+            note: "the process ended".to_string(),
+        }),
+        ..DEFAULT_SCRIPT
+    }]);
+    let server = raised_with(backend, None).await;
+    let (status, body) = server.post("/v1/messages", ask(false)).await;
+    assert_eq!(status, 503, "the EngineDied arm: {body}");
+    assert_eq!(
+        body,
+        json!({"error": {"type": "server_error", "message": "the process ended; the next request restarts it"}}),
+        "the hinted words (handler.py 874-875, 449-451)"
+    );
+}
+
+/// A start-time engine 5xx, collected and streamed alike: `primed` re-raises
+/// it before the headers (`serve/prompt.py` 136-162), so both ways answer the
+/// `do_POST` arm's real 500 - the stream never opens.
+#[tokio::test]
+async fn a_start_time_5xx_answers_500_before_the_headers() {
+    let backend = failing_generate(EngineError::Failed {
+        status: Some(500),
+        kind: "server_error".to_string(),
+        message: "engine broke".to_string(),
+    });
+    let server = raised_with(backend, None).await;
+    for stream in [false, true] {
+        let (status, body) = server.post("/v1/messages", ask(stream)).await;
+        assert_eq!(status, 500, "stream {stream}: {body}");
+        assert_eq!(
+            body,
+            json!({"error": {"type": "server_error", "message": "engine broke"}}),
+            "stream {stream}: the real status, the plain body (handler.py 851-856)"
+        );
+    }
+}
+
+/// A start-time engine 4xx: the re-raised `ValueError` - 400
+/// `invalid_request_error`, collected and streamed alike
+/// (`serve/prompt.py` 136-162 over `serve/handler.py` 863-867).
+#[tokio::test]
+async fn a_start_time_4xx_answers_400_before_the_headers() {
+    let backend = failing_generate(EngineError::Failed {
+        status: Some(413),
+        kind: "payload_too_large".to_string(),
+        message: "the prompt is too large".to_string(),
+    });
+    let server = raised_with(backend, None).await;
+    for stream in [false, true] {
+        let (status, body) = server.post("/v1/messages", ask(stream)).await;
+        assert_eq!(status, 400, "stream {stream}: {body}");
+        assert_eq!(
+            body,
+            json!({"error": {"type": "invalid_request_error", "message": "the prompt is too large"}}),
+            "stream {stream}: the request's 400 whatever the engine's 4xx (handler.py 863-867)"
+        );
+    }
+}
+
+/// A start-time death, streamed: `primed` HOLDS it to raise inside the replay
+/// (`serve/prompt.py` 136-162), so the answer opens 200 and the death rides
+/// the stream as the loop's own arm writes it (handler 1633-1635): the
+/// `api_error` frame with the hinted words, and NO `message_start` - the
+/// generator yields it only once a real event follows the count
+/// (`serve/api/anthropic.py` 22-27, 44-47).
+#[tokio::test]
+async fn a_start_time_death_streamed_is_only_the_api_error_frame() {
+    let backend = failing_generate(EngineError::Died {
+        note: "the engine died mid-turn".to_string(),
+    });
+    let server = raised_with(backend, None).await;
+    let req = server.build_post("/v1/messages", ask(true).to_string().into_bytes(), &[]);
+    let response = server.response(req).await;
+    assert_eq!(response.status().as_u16(), 200, "the stream opens");
+    let bytes = to_bytes(response.into_body(), 10 << 20).await.expect("the body reads");
+    let frames = parse_sse(&String::from_utf8_lossy(&bytes));
+    assert_eq!(
+        frames,
+        vec![json!({
+            "event": "error",
+            "data": {
+                "type": "error",
+                "error": {
+                    "type": "api_error",
+                    "message": "the engine died mid-turn; the next request restarts it"
+                }
+            }
+        })],
+        "only the api_error frame (handler.py 1633-1635)"
+    );
+}
+
+/// A start-time death, collected: the held error rides the collect and reaches
+/// the `do_POST` `EngineDied` arm - 503 with the hinted words
+/// (`serve/prompt.py` 136-162 over `serve/handler.py` 874-875).
+#[tokio::test]
+async fn a_start_time_death_collected_answers_503_hinted() {
+    let backend = failing_generate(EngineError::Died {
+        note: "the engine died mid-turn".to_string(),
+    });
+    let server = raised_with(backend, None).await;
+    let (status, body) = server.post("/v1/messages", ask(false)).await;
+    assert_eq!(status, 503, "the EngineDied arm: {body}");
+    assert_eq!(
+        body,
+        json!({"error": {"type": "server_error", "message": "the engine died mid-turn; the next request restarts it"}}),
+        "the hinted words (handler.py 874-875, 449-451)"
+    );
+}
+
+/// A death mid-stream: the answer opened, so the death rides the stream as the
+/// loop's `EngineDied` arm writes it - the `api_error` frame with the hinted
+/// words, after the frames the reply already wrote (handler 1633-1635).
+#[tokio::test]
+async fn a_mid_stream_death_is_the_api_error_frame_hinted() {
+    let backend = GoldenBackend::new(vec![Script {
+        error: Some(EngineError::Died {
+            note: "died mid reply".to_string(),
+        }),
+        ..DEFAULT_SCRIPT
+    }]);
+    let server = raised_with(backend, None).await;
+    let req = server.build_post("/v1/messages", ask(true).to_string().into_bytes(), &[]);
+    let response = server.response(req).await;
+    assert_eq!(response.status().as_u16(), 200);
+    let bytes = to_bytes(response.into_body(), 10 << 20).await.expect("the body reads");
+    let frames = parse_sse(&String::from_utf8_lossy(&bytes));
+    assert_eq!(
+        frames.first().and_then(|f| f["event"].as_str()),
+        Some("message_start"),
+        "the reply opened before the death"
+    );
+    assert_eq!(
+        frames.last(),
+        Some(&json!({"event": "error", "data": {"type": "error", "error": {
+            "type": "api_error",
+            "message": "died mid reply; the next request restarts it"
+        }}})),
+        "the last frame is the hinted api_error (handler.py 1633-1635)"
+    );
+}
+
+/// An engine failure mid-stream: the loop's `ValueError` arm - the
+/// `api_error` frame with `str(e)`, no hint (handler 1636-1638).
+#[tokio::test]
+async fn a_mid_stream_engine_failure_is_the_api_error_str_e() {
+    let backend = GoldenBackend::new(vec![Script {
+        error: Some(EngineError::Failed {
+            status: Some(500),
+            kind: "server_error".to_string(),
+            message: "engine broke".to_string(),
+        }),
+        ..DEFAULT_SCRIPT
+    }]);
+    let server = raised_with(backend, None).await;
+    let req = server.build_post("/v1/messages", ask(true).to_string().into_bytes(), &[]);
+    let response = server.response(req).await;
+    assert_eq!(response.status().as_u16(), 200);
+    let bytes = to_bytes(response.into_body(), 10 << 20).await.expect("the body reads");
+    let frames = parse_sse(&String::from_utf8_lossy(&bytes));
+    assert_eq!(
+        frames.last(),
+        Some(&json!({"event": "error", "data": {"type": "error", "error": {
+            "type": "api_error",
+            "message": "engine broke"
+        }}})),
+        "the last frame is the api_error with str(e) (handler.py 1636-1638)"
+    );
+}
+
+/// The stream loop's error frames are `json.dumps(err)`'s - `ensure_ascii`
+/// True (handler 1634, 1637): non-ASCII in the message rides as a backslash-u
+/// escape, where the content frames and `_stream_error` keep the text raw.
+#[tokio::test]
+async fn a_non_ascii_mid_stream_message_is_escaped() {
+    let backend = GoldenBackend::new(vec![Script {
+        error: Some(EngineError::Died {
+            note: "morte \u{e0} Paris".to_string(),
+        }),
+        ..DEFAULT_SCRIPT
+    }]);
+    let server = raised_with(backend, None).await;
+    let req = server.build_post("/v1/messages", ask(true).to_string().into_bytes(), &[]);
+    let response = server.response(req).await;
+    assert_eq!(response.status().as_u16(), 200);
+    let bytes = to_bytes(response.into_body(), 10 << 20).await.expect("the body reads");
+    let raw = String::from_utf8_lossy(&bytes).into_owned();
+    assert!(
+        raw.contains("morte \\u00e0 Paris"),
+        "the escaped message is in the raw frame: {raw}"
+    );
+    assert!(!raw.contains('\u{e0}'), "the raw byte is escaped, not written as it is");
 }
