@@ -330,11 +330,14 @@ Known gaps and intentional divergences
 - LC5-L1 (LOW, KillTree): the group kill still acts on a number; a process that joined the engine's group is killed
   with it. The single-process kill goes through a pidfd. Stale-pid signalling in tools/smoke cleanup has no starttime
   check either.
-- LC5-F1: KillTree pid reuse (full fix, owner integrator + engine): pass `ChildId { pid, start_time }`
-  through C1's `KillHook` and the backend's pid report; KillTree compares /proc/<pid>/stat field 22
-  through the pidfd and refuses on a mismatch or a missing record. Until then a server that is pid 1
-  refuses every KillTree kill, and pid reuse under our own tree is the listed LOW. Scheduled after
-  LC5a and IR-1/2/9.
+- LC5-F1 (owner integrator + engine, before the cutover): the force and KillTree act through the
+  handles the supervisor holds, or the router's pid snapshot, via a C1/engine API: pass
+  `ChildId { pid, start_time }` through C1's `KillHook` and the backend's pid report, and give the
+  stop's force the engines' handles (or the snapshot) instead of `/proc` direct children; KillTree
+  compares /proc/<pid>/stat field 22 through the pidfd and refuses on a mismatch or a missing
+  record. Until then a server that is pid 1 (a container entrypoint) refuses every KillTree kill, so
+  a forced stop kills nothing there (pdeathsig is the backstop), and pid reuse under our own tree is
+  the listed LOW. The live router runs as a systemd unit, not pid 1.
 
 Test dependencies
 - `socat` (openai_child start-up and boot tests) and `python3`, standard library only (conformance tests). A missing
