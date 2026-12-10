@@ -61,25 +61,17 @@ fn from_parts_accepts_qwen35_and_qwen4_and_refuses_everything_else() {
     let (vocab, merges, types) = tiny_parts();
     // basalt @ 0db0a4faa tools/tokenizer.py 124: `ignore_merges = pre in
     // IGNORE_MERGES` with IGNORE_MERGES = {"inkling2", "glm4", "glm5",
-    // "qwen4"} (82-84), and both ported pres split through QWEN35_PATTERN
-    // (123). Of the rest only these two are ported: qwen3 is not even a
-    // pre the Python names, and the pattern-listed and SentencePiece pres
-    // stay out of scope.
-    for ok in ["qwen4", "qwen35"] {
+    // "qwen4"} (82-84), and both qwen pres split through QWEN35_PATTERN
+    // (123). "joyai-llm" is the third ported pre since MF2b (b) - the three
+    // JOYAI_PATTERNS regexes applied in turn (47-53,79), ignore_merges off -
+    // pinned by tests/joyai_split.rs and tests/deepseek41_tokenizer.rs. Of
+    // the rest: qwen3 is not even a pre the Python names, and the other
+    // pattern-listed and SentencePiece pres stay out of scope.
+    for ok in ["qwen4", "qwen35", "joyai-llm"] {
         assert!(Bpe::from_parts(&vocab, &merges, &types, ok).is_ok(), "{ok:?}");
     }
     for refused in [
-        "qwen3",
-        "qwen",
-        "",
-        "qwen4x",
-        "qwen35 ",
-        "glm4",
-        "glm5",
-        "inkling2",
-        "gemma4",
-        "joyai-llm",
-        "hy_v4",
+        "qwen3", "qwen", "", "qwen4x", "qwen35 ", "glm4", "glm5", "inkling2", "gemma4", "hy_v4",
     ] {
         assert_eq!(
             Bpe::from_parts(&vocab, &merges, &types, refused).unwrap_err(),

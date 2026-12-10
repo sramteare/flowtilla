@@ -17,12 +17,12 @@
 //! of every pack section and the pack's `pre`; the pack itself is read through
 //! `FLOWTILLA_DEEPSEEK41_PACK` and never copied here.
 //!
-//! `bpe.rs` does not accept `"joyai-llm"` yet: `Bpe::from_parts` refuses it
-//! with `UnsupportedPre`, so every pack test is
-//! `#[ignore = "MF2b (b): bpe.rs joyai-llm"]` - the corpus is committed first
-//! and step (b) flips the refusal and runs these. The always-run tests below
-//! pin today's refusal, the exact skip line and the meta record, so the
-//! harness cannot rot before (b) lands.
+//! `bpe.rs` accepts `"joyai-llm"` since `MF2b` (b): the three `JOYAI_PATTERNS`
+//! regexes applied IN TURN ([`Bpe::split`], basalt @ 0db0a4faa
+//! tools/tokenizer.py:237-254) with `ignore_merges` off, so the pack tests
+//! run with `FLOWTILLA_DEEPSEEK41_PACK` set and print the skip line without
+//! it. The always-run tests below pin the acceptance, the exact skip line and
+//! the meta record.
 
 use flowtilla_models::bpe::{Bpe, BpeError};
 use serde_json::Value;
@@ -75,21 +75,24 @@ fn tiny_parts() -> (String, String, String) {
 }
 
 #[test]
-fn bpe_refuses_joyai_llm_for_now() {
-    // Today `from_parts` ports only "qwen4" and "qwen35" (tools/tokenizer.py
-    // 82-84,123-124 - "joyai-llm" splits through its own three regexes,
-    // 47-53), and refuses every other pre with `UnsupportedPre`. MF2b (b)
-    // implements the JOYAI split in bpe.rs; until then the pack tests below
-    // cannot run and stay #[ignore]d. When (b) accepts "joyai-llm", this test
-    // is flipped together with that change.
+fn bpe_accepts_joyai_llm() {
+    // MF2b (b) flipped the refusal this test used to pin: `from_parts` now
+    // ports "joyai-llm" - the three JOYAI_PATTERNS regexes applied IN TURN
+    // (basalt @ 0db0a4faa tools/tokenizer.py 47-53,79), ignore_merges off
+    // (82-84,124: "joyai-llm" is not in IGNORE_MERGES) - and the pack tests
+    // below run on it. The split itself is pinned against the corpus's
+    // recorded pieces in `tokenizer_corpus_matches_pack`.
     let (vocab, merges, types) = tiny_parts();
-    assert_eq!(
-        Bpe::from_parts(&vocab, &merges, &types, "joyai-llm").unwrap_err(),
-        BpeError::UnsupportedPre("joyai-llm".to_string())
-    );
-    // The refusal is about the pre name, not the sections: the same parts
-    // still build the ported pres.
-    assert!(Bpe::from_parts(&vocab, &merges, &types, "qwen35").is_ok());
+    assert!(Bpe::from_parts(&vocab, &merges, &types, "joyai-llm").is_ok());
+    // The acceptance is about the pre name, not the sections: the same parts
+    // still refuse the unported pres.
+    for pre in ["inkling2", "glm4", "hy_v4"] {
+        assert_eq!(
+            Bpe::from_parts(&vocab, &merges, &types, pre).unwrap_err(),
+            BpeError::UnsupportedPre(pre.to_string()),
+            "pre {pre:?} must stay refused"
+        );
+    }
 }
 
 #[test]
@@ -266,6 +269,22 @@ fn ids_of(value: &Value) -> Vec<u32> {
         .collect()
 }
 
+/// The case's recorded `pieces`: Python's own `Tokenizer._split` of the text
+/// (the generator records `tok._split(text)`), the split `MF2b` (b) compares
+/// [`Bpe::split`] against.
+fn pieces_of(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .unwrap_or_else(|| panic!("pieces is not a list: {value}"))
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .unwrap_or_else(|| panic!("piece is not a string: {v}"))
+                .to_string()
+        })
+        .collect()
+}
+
 fn window(ids: &[u32], at: usize) -> String {
     let start = at.saturating_sub(3);
     ids[start..ids.len().min(at + 4)]
@@ -290,6 +309,35 @@ fn diff_note(name: &str, got: &[u32], want: &[u32]) -> String {
     )
 }
 
+/// The first differing piece by index, both pieces truncated to 40 characters:
+/// the corpus carries a 5000-character piece, and a full dump would bury the
+/// report.
+fn pieces_diff_note(name: &str, got: &[String], want: &[String]) -> String {
+    let first = got
+        .iter()
+        .zip(want)
+        .position(|(g, w)| g != w)
+        .unwrap_or_else(|| got.len().min(want.len()));
+    let trunc = |piece: Option<&String>| match piece {
+        None => "<none>".to_string(),
+        Some(piece) => {
+            let head: String = piece.chars().take(40).collect();
+            if piece.chars().count() > 40 {
+                format!("{head:?}...")
+            } else {
+                format!("{head:?}")
+            }
+        }
+    };
+    format!(
+        "{name}: first differing piece at index {first} of {} got / {} want: got {}, want {}",
+        got.len(),
+        want.len(),
+        trunc(got.get(first)),
+        trunc(want.get(first))
+    )
+}
+
 fn report_and_fail(fails: &[String]) {
     for line in fails {
         println!("{line}");
@@ -298,7 +346,6 @@ fn report_and_fail(fails: &[String]) {
 }
 
 #[test]
-#[ignore = "MF2b (b): bpe.rs joyai-llm"]
 fn pack_sections_match_tokenizer_meta() {
     // The sha256 of every section is checked inside `pack_parts_or_skip`; a
     // mismatch fails here (and in the two corpus tests). Without the pack the
@@ -310,12 +357,11 @@ fn pack_sections_match_tokenizer_meta() {
 }
 
 #[test]
-#[ignore = "MF2b (b): bpe.rs joyai-llm"]
 fn tokenizer_corpus_matches_pack() {
     // `pieces` (Python's `Tokenizer._split`, basalt @ 0db0a4faa
-    // tools/tokenizer.py 237-254) is recorded for step (b) to compare the
-    // split itself; until bpe.rs exposes it, this test replays ids and the
-    // decode round trip.
+    // tools/tokenizer.py 237-254) is compared against `Bpe::split` - the
+    // split itself, not only the ids - and the ids and the decode round trip
+    // are replayed on top.
     let bpe = pack_bpe_or_skip().unwrap();
     let Some(bpe) = bpe else { return };
     let cases = read_cases("tests/data/deepseek41/tokenizer_corpus.jsonl");
@@ -325,6 +371,11 @@ fn tokenizer_corpus_matches_pack() {
         let name = case["name"].as_str().unwrap_or("<unnamed>");
         let text = case["text"].as_str().unwrap_or_default();
         let parse_special = case["parse_special"].as_bool().unwrap_or(false);
+        let want_pieces = pieces_of(&case["pieces"]);
+        let got_pieces: Vec<String> = bpe.split(text).unwrap().into_iter().map(String::from).collect();
+        if got_pieces != want_pieces {
+            fails.push(pieces_diff_note(name, &got_pieces, &want_pieces));
+        }
         let want = ids_of(&case["ids"]);
         let got = bpe.encode(text, parse_special, &[], &[]).unwrap();
         if got != want {
@@ -344,7 +395,6 @@ fn tokenizer_corpus_matches_pack() {
 }
 
 #[test]
-#[ignore = "MF2b (b): bpe.rs joyai-llm"]
 fn plain_cut_corpus_matches_pack() {
     let bpe = pack_bpe_or_skip().unwrap();
     let Some(bpe) = bpe else { return };
