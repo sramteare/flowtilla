@@ -205,7 +205,7 @@ impl Backend for MockBackend {
     }
 
     /// One request through the engine and the sink, the session's loop
-    /// (`session_run_steps.rs` 192-212) on a mock engine: the sink shapes
+    /// (`Task::act` in `session_run_steps.rs`) on a mock engine: the sink shapes
     /// every token, a client cancel only cancels the engine, and a sink stop
     /// stops the engine without touching the producer's cancel (LE1 H1: the
     /// sink's final Delta must survive it).
@@ -238,6 +238,13 @@ impl Backend for MockBackend {
         let facts = SinkFacts {
             max_context: self.engine.max_context(),
             prompt_len: u32::try_from(ids.len()).unwrap_or(u32::MAX),
+            // As the session fills them (`session_run_steps.rs`, the SinkFacts of a new
+            // request): the request's own `Prompt::Tokens`, None for a text prompt.
+            prompt_ids: match &request.input {
+                Prompt::Tokens(own) => Some(std::sync::Arc::from(own.as_slice())),
+                Prompt::Text(_) | Prompt::Messages(_) => None,
+            },
+            batched: self.engine.batched(),
         };
         let mut sink = (self.sinks)(&request, &facts);
         let (stream, producer) = channel();
@@ -280,7 +287,7 @@ impl Backend for MockBackend {
                         let delta = sink.push(id, None);
                         // A full channel is the too-slow request: the cancel
                         // it raises is the client's, the session ignores the
-                        // error the same way (session_run_steps.rs 202).
+                        // error the same way (`Task::act`, session_run_steps.rs).
                         producer.delta(&delta).ok();
                         // The sink's stop is NOT the client's cancel: it
                         // cancels only the engine (LE1 H1, 203-210 above),
@@ -299,7 +306,7 @@ impl Backend for MockBackend {
                 engine_state.cancel();
             }
             // The engine's release: like the session's drain after the STOP
-            // (session_run_steps.rs 259-268 "keep stepping after the End"),
+            // (`Task::step` in session_run_steps.rs, "keep stepping after the End"),
             // ride the stream out - these tokens are discarded, counted for
             // nothing: Python's `completion_tokens` is `n`, the tokens its
             // loop CONSUMED before the break, the stop token included
@@ -314,8 +321,8 @@ impl Backend for MockBackend {
             };
             let end = sink.finish(engine_finish);
             producer.delta(&end.delta).ok();
-            // IR-2 / IR-1 as the session fills them (session_run_steps.rs
-            // 284-291): the sink's reasoning count and stop string. Every
+            // IR-2 / IR-1 as the session fills them (`RequestSide::pass_done`
+            // in session_run_live.rs): the sink's reasoning count and stop string. Every
             // Usage field named (no ..Default on a production literal).
             let mut usage = Usage {
                 prompt_tokens: facts.prompt_len,
@@ -323,7 +330,7 @@ impl Backend for MockBackend {
                 cached_tokens: 0,
                 reasoning_tokens: end.reasoning_tokens,
             };
-            // IR-12 as the session fills it (session_run_steps.rs 295-301):
+            // IR-12 as the session fills it (`counted` in session_run_live.rs):
             // the sink's own n stands when the sink counts - the raw loop's
             // end token breaks BEFORE `n += 1`
             // (`basalt @ 0db0a4faa, serve/service.py` S2494-2497), the chat
