@@ -403,6 +403,9 @@ pub fn spawn(req: &SpawnRequest) -> io::Result<Supervised> {
     // registration answers so; the spawn then reaps the child it already
     // ended within a bound and answers the stopping error.
     let registry_pin = signal::open(pid).ok();
+    // The fallback's record of engine leaders (review round 3): taken while
+    // the child is certainly unreaped, dropped by the reap that frees it.
+    registry::record_leader(pid);
     // The leader's "reaped" flag, shared with its registry entry: every reap
     // of this leader sets it under the reap/kill gate
     // ([`registry::gated_reap`], review M1), so the registry never signals
@@ -411,7 +414,7 @@ pub fn spawn(req: &SpawnRequest) -> io::Result<Supervised> {
     if registry::register(pid, registry_pin, members.clone(), Arc::clone(&gate_reaped)).is_err() {
         let until = deadline(Instant::now(), DROP_REAP);
         loop {
-            match registry::gated_reap(&gate_reaped, || child.try_wait()) {
+            match registry::gated_reap(pid, &gate_reaped, || child.try_wait()) {
                 Ok(Some(_)) | Err(_) => break,
                 Ok(None) => {}
             }
@@ -854,7 +857,7 @@ impl Supervised {
         // there (review M1): a registry kill queued at this moment either
         // signals before the reap or sees the flag and sends nothing by the
         // number - never a group signal after the reap.
-        let status = match registry::gated_reap(&self.gate_reaped, || self.child.try_wait()) {
+        let status = match registry::gated_reap(self.pid, &self.gate_reaped, || self.child.try_wait()) {
             Ok(status) => status,
             Err(err) => {
                 // Not ours to wait for any more: the entry goes too.
@@ -954,7 +957,7 @@ impl Drop for Supervised {
         registry::deregister(self.pid);
         let until = deadline(Instant::now(), DROP_REAP);
         loop {
-            match registry::gated_reap(&self.gate_reaped, || self.child.try_wait()) {
+            match registry::gated_reap(self.pid, &self.gate_reaped, || self.child.try_wait()) {
                 Ok(Some(status)) => {
                     self.reaped = Some(status);
                     return;

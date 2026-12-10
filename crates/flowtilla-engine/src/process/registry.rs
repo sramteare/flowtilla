@@ -64,11 +64,11 @@
 //! # The fallback (rule 5)
 //!
 //! When the owner thread is unreachable - its channel gone, or the bound
-//! expired - [`kill_all`] falls back to the leaders it can still reach without
-//! the registry: this server's direct children that lead their own process
-//! group (the [`engine_child_pids`](flowtilla_server) walk shape, kept ONLY as
-//! this fallback), by pidfd - and puts every leader it could not signal in
-//! `refused`. It never silently does nothing. [`kill_engine`] in that case
+//! expired - [`kill_all`] falls back to the engine leaders the supervisor
+//! recorded at spawn and has not reaped (the gate's record, review round 3),
+//! each re-checked to be this server's live child leading its own group with
+//! the recorded start time, by pidfd - and puts every recorded leader it could
+//! not signal in `refused`. A child that is no engine is never touched. It never silently does nothing. [`kill_engine`] in that case
 //! answers [`NotRegistered`], never a guess.
 
 use std::fs;
@@ -125,8 +125,8 @@ pub(crate) struct RegistryClosed;
 
 /// The reap/kill gate (see the module docs): it orders a leader's reap against
 /// the registry's signals by its number, so a group or by-number signal never
-/// follows the reap of that pid. It guards ordering only - no data lives in
-/// it - and only non-blocking calls run while it is held (a `try_wait`, a
+/// follows the reap of that pid. It orders the reaps and the signals, and holds the fallback's record of
+/// engine leaders (below) - and only non-blocking calls run while it is held (a `try_wait`, a
 /// `/proc` read, a signal), so its hold time is microseconds.
 ///
 /// It is a std `Mutex`, against the workspace's lock ban (clippy.toml), by an
@@ -135,29 +135,52 @@ pub(crate) struct RegistryClosed;
 /// ordering between the handle that reaps and the registry's owner thread
 /// that signals - a channel cannot make "the reap" and "the signal" one step
 /// without a timeout, and a timeout would leave a zombie or a race.
+///
+/// It also holds the one record the rule-5 fallback may act on (review round
+/// 3): every engine leader the supervisor spawned, as (pid, start time),
+/// recorded at spawn ([`record_leader`]) and dropped by the reap that frees its
+/// number ([`gated_reap`]) - so a fallback never touches a child that is no
+/// engine, nor a number that changed hands.
 #[allow(clippy::disallowed_types)] // tools/lint-allows.toml: process-table ordering, not router state
-static REAP_KILL_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static REAP_KILL_GATE: std::sync::Mutex<Vec<(u32, u64)>> = std::sync::Mutex::new(Vec::new());
+
+/// Records an engine leader the supervisor just spawned, with its start time,
+/// for the rule-5 fallback - called by [`spawn`](crate::process::spawn::spawn)
+/// while the child is certainly unreaped. A leader whose start time cannot be
+/// read is not recorded: the fallback then leaves it alone (no guess).
+pub(crate) fn record_leader(pid: u32) {
+    if let Some((start, _)) = tree::identity(pid) {
+        let mut leaders = REAP_KILL_GATE.lock().unwrap_or_else(PoisonError::into_inner);
+        leaders.retain(|&(held, _)| held != pid);
+        leaders.push((pid, start));
+    }
+}
 
 /// The engine's "leader reaped" flag, shared by its handle (which sets it in
 /// [`gated_reap`]) and its registry entry (which [`kill_entry`] reads under
 /// the gate).
 pub(crate) type Reaped = Arc<AtomicBool>;
 
-/// Reaps an engine leader under the reap/kill gate: takes the gate, runs the
-/// non-blocking `try_wait`, and sets `reaped` when it reaped (or failed - a
+/// Reaps the engine leader `pid` under the reap/kill gate: takes the gate, runs
+/// the non-blocking `try_wait`, and - when it reaped or failed - drops the
+/// leader from the fallback's record and sets `reaped` (or failed - a
 /// failed `try_wait` means the child is no longer ours to wait for, so its
 /// number is no longer the engine's either) before the gate is let go.
 ///
 /// # Errors
 /// The `try_wait`'s own error, unchanged.
 pub(crate) fn gated_reap<T>(
+    pid: u32,
     reaped: &AtomicBool,
     try_wait: impl FnOnce() -> io::Result<Option<T>>,
 ) -> io::Result<Option<T>> {
-    let _gate = REAP_KILL_GATE.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut leaders = REAP_KILL_GATE.lock().unwrap_or_else(PoisonError::into_inner);
     let answer = try_wait();
     if !matches!(answer, Ok(None)) {
         reaped.store(true, Ordering::SeqCst);
+        // The number is free from here: the fallback's record forgets it
+        // under the same hold.
+        leaders.retain(|&(held, _)| held != pid);
     }
     answer
 }
@@ -551,7 +574,10 @@ fn kill_entry(entry: &Entry) -> (bool, Vec<u32>) {
     // when it has one (review F3): a worker that left the group with `setsid`
     // is reached only this way.
     for member in &entry.members {
-        if !member.still_there() {
+        // The leader itself is in the snapshot (the tree read starts at its
+        // root), but only the gated, flag-checked send above may signal it -
+        // by number after its reap would reach a stranger (review round 3).
+        if member.pid == entry.pid || !member.still_there() {
             continue;
         }
         let ok = match &member.pidfd {
@@ -610,48 +636,38 @@ fn read_stat(pid: u32) -> Option<String> {
     fs::read_to_string(format!("/proc/{pid}/stat")).ok()
 }
 
-/// The rule-5 fallback: the leaders [`kill_all`] can still reach without the
-/// registry - this server's direct children that lead their own process group
-/// (the [`engine_child_pids`](flowtilla_server) walk shape, kept ONLY as this
-/// fallback), by pidfd. Every leader is accounted for: killed when a signal
-/// reached a live process, refused otherwise (gone, a zombie, or refused) - it
-/// never silently does nothing.
+/// The rule-5 fallback: the engine leaders [`kill_all`] can still reach
+/// without the registry - only those the supervisor recorded at spawn
+/// ([`record_leader`]) and has not reaped, each still this process's live
+/// child leading its own group with the recorded start time (review round 3:
+/// a child that is no engine, or a number that changed hands, is never
+/// touched), by pidfd. Every recorded leader is accounted for: killed when a
+/// signal reached it, refused otherwise (a zombie, gone, or refused) - it never
+/// silently does nothing. The gate is held for the whole pass: no reap can
+/// free a number between its check and its open.
 fn fallback_kill_all() -> RegistryKill {
-    let leaders = fallback_leaders();
-    let engines = leaders.len();
+    let leaders = REAP_KILL_GATE.lock().unwrap_or_else(PoisonError::into_inner);
     let mut killed = 0;
     let mut refused = Vec::new();
-    for pid in leaders {
-        // A leader that is gone or a zombie is no live process to reach: the
-        // fallback could not end it, so it is refused.
-        if !leader_is_live(pid) {
+    for &(pid, start) in leaders.iter() {
+        let same = tree::identity(pid).is_some_and(|(now, _)| now == start);
+        if !same || !still_our_leader(pid) {
             refused.push(pid);
             continue;
         }
-        // By pidfd (rule 5), opened by NUMBER - so under the reap/kill gate,
-        // and only after re-checking that the number is still our unreaped
-        // child leading its own group (review L1a): every engine reap holds the
-        // gate, so the number cannot change hands between this check and the
-        // open. `open_target` refuses the numbers that could reach anything
-        // but exactly this process (0, 1, the own pid or group) before any
+        // `open_target` refuses the numbers that could reach anything but
+        // exactly this process (0, 1, the own pid or group) before any
         // syscall.
-        let _gate = REAP_KILL_GATE.lock().unwrap_or_else(PoisonError::into_inner);
-        if !still_our_leader(pid) {
-            refused.push(pid);
-            continue;
-        }
         match signal::open_target(pid) {
             Ok(Some(pidfd)) => match signal::to_pidfd(&pidfd, Signal::KILL) {
                 Ok(()) => killed += 1,
                 Err(_) => refused.push(pid),
             },
-            // Refused by `open_target`, or the process is gone between the
-            // walk and the open: either way, no signal reached it.
             _ => refused.push(pid),
         }
     }
     RegistryKill {
-        engines,
+        engines: leaders.len(),
         killed,
         refused,
     }
@@ -675,35 +691,10 @@ fn still_our_leader(pid: u32) -> bool {
     state.is_some_and(|state| state != "Z") && parent == Some(std::process::id()) && group == Some(pid)
 }
 
-/// The fallback's walk: this server's DIRECT children that lead their own
-/// process group - the [`engine_child_pids`](flowtilla_server) shape. The
-/// children come from `/proc/<own pid>/task/<tid>/children` (the union over
-/// the threads), and a child whose pgid is its own pid leads its own group.
-fn fallback_leaders() -> Vec<u32> {
-    let mut pids: Vec<u32> = Vec::new();
-    let Ok(tasks) = fs::read_dir(format!("/proc/{}/task", std::process::id())) else {
-        return pids;
-    };
-    for task in tasks.flatten() {
-        let Ok(text) = fs::read_to_string(task.path().join("children")) else {
-            continue;
-        };
-        for word in text.split_whitespace() {
-            if let Ok(pid) = word.parse::<u32>() {
-                pids.push(pid);
-            }
-        }
-    }
-    pids.sort_unstable();
-    pids.dedup();
-    pids.into_iter()
-        .filter(|&pid| tree::identity(pid).is_some_and(|(_, pgid)| pgid == pid))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{gated_reap, kill_entry, Entry, REAP_KILL_GATE};
+    use super::{fallback_kill_all, gated_reap, kill_entry, record_leader, Entry, REAP_KILL_GATE};
+    use crate::process::tree;
     use std::os::unix::process::CommandExt;
     use std::process::{Child, Command};
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -782,18 +773,19 @@ mod tests {
     #[test]
     fn gated_reap_sets_the_flag_only_on_a_reap_or_a_failure() {
         let flag = AtomicBool::new(false);
-        let still: std::io::Result<Option<u8>> = gated_reap(&flag, || Ok(None));
+        let still: std::io::Result<Option<u8>> = gated_reap(u32::MAX, &flag, || Ok(None));
         assert!(
             matches!(still, Ok(None)) && !flag.load(Ordering::SeqCst),
             "still running: no flag"
         );
-        let reaped = gated_reap(&flag, || Ok(Some(0_u8)));
+        let reaped = gated_reap(u32::MAX, &flag, || Ok(Some(0_u8)));
         assert!(
             matches!(reaped, Ok(Some(0))) && flag.load(Ordering::SeqCst),
             "reaped: flag set"
         );
         let failed_flag = AtomicBool::new(false);
-        let failed: std::io::Result<Option<u8>> = gated_reap(&failed_flag, || Err(std::io::Error::other("ECHILD")));
+        let failed: std::io::Result<Option<u8>> =
+            gated_reap(u32::MAX, &failed_flag, || Err(std::io::Error::other("ECHILD")));
         assert!(
             failed.is_err() && failed_flag.load(Ordering::SeqCst),
             "failed wait: flag set"
@@ -813,7 +805,7 @@ mod tests {
         let reaper_flag = Arc::clone(&flag);
         let reaper = std::thread::spawn(move || {
             let _ = started.send(());
-            let answer: std::io::Result<Option<u8>> = gated_reap(&reaper_flag, || Ok(Some(0)));
+            let answer: std::io::Result<Option<u8>> = gated_reap(u32::MAX, &reaper_flag, || Ok(Some(0)));
             let _ = done_tx.send(answer.is_ok());
         });
         assert!(ready.recv().is_ok(), "the reaper starts");
@@ -832,5 +824,93 @@ mod tests {
         }
         assert!(flag.load(Ordering::SeqCst), "the reap set the flag");
         assert!(reaper.join().is_ok(), "the reaper thread ends");
+    }
+
+    /// Review round 3 (`DeepSeek` MEDIUM 1): the member snapshot holds the
+    /// leader itself (the tree read starts at its root), so the member loop
+    /// must never signal the leader by number - the gated, flag-checked send
+    /// is the only path that may. With no pidfd and the flag set, a process
+    /// under the leader's number must survive every send of `kill_entry`.
+    #[test]
+    fn the_member_loop_never_signals_the_leader_number() {
+        let mut child = own_group_sleep();
+        let pid = child.id();
+        let members = match tree::read_members(pid) {
+            Ok(members) => members,
+            Err(e) => panic!("the stand-in's tree reads: {e}"),
+        };
+        assert!(
+            members.iter().any(|member| member.pid == pid),
+            "the snapshot holds the root, as at spawn: {members:?}"
+        );
+        let mut entry = entry_for(pid, true);
+        entry.members = members
+            .into_iter()
+            .map(|mut member| {
+                member.pidfd = None;
+                member
+            })
+            .collect();
+        let _ = kill_entry(&entry);
+        let alive = alive_after(&mut child, Duration::from_millis(300));
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(alive, "the member loop signalled the leader's number after the reap");
+    }
+
+    /// Review round 3 (`DeepSeek` MEDIUM 2): the rule-5 fallback ends only the
+    /// engines the supervisor spawned. A direct child of this process leading
+    /// its own group that the supervisor never spawned survives it.
+    #[test]
+    fn the_fallback_spares_a_child_that_is_no_engine() {
+        let mut stranger = own_group_sleep();
+        let mut engine = own_group_sleep();
+        record_leader(engine.id());
+        let report = fallback_kill_all();
+        let alive = alive_after(&mut stranger, Duration::from_millis(300));
+        let engine_alive = alive_after(&mut engine, Duration::from_secs(5));
+        let _ = stranger.kill();
+        let _ = stranger.wait();
+        let _ = engine.kill();
+        let _ = engine.wait();
+        assert!(
+            !engine_alive,
+            "the fallback spared a recorded engine leader: {report:?}"
+        );
+        assert_eq!(
+            (report.engines, report.killed),
+            (1, 1),
+            "one recorded engine, one kill: {report:?}"
+        );
+        assert!(alive, "the fallback killed a child that is no engine: {report:?}");
+        assert!(
+            !report.refused.contains(&stranger.id()),
+            "the fallback listed a child that is no engine: {report:?}"
+        );
+    }
+
+    /// Review round 3: the fallback signals a recorded leader only while its
+    /// start time still matches the record - a number that changed hands is
+    /// refused, never signalled.
+    #[test]
+    fn the_fallback_refuses_a_number_whose_start_time_changed() {
+        let mut child = own_group_sleep();
+        let pid = child.id();
+        let Some((start, _)) = tree::identity(pid) else {
+            panic!("the stand-in's identity reads")
+        };
+        REAP_KILL_GATE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((pid, start + 1));
+        let report = fallback_kill_all();
+        let alive = alive_after(&mut child, Duration::from_millis(300));
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(alive, "a leader whose start time changed was signalled: {report:?}");
+        assert!(
+            report.refused.contains(&pid),
+            "it is refused, never a silent skip: {report:?}"
+        );
     }
 }
