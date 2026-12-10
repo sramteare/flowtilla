@@ -3,6 +3,7 @@
 
 pub mod argv;
 pub mod backend;
+pub mod pack;
 pub mod probe;
 pub mod sampling;
 pub mod served;

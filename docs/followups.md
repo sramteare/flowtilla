@@ -418,3 +418,14 @@ Test dependencies
 - The session test (basalt_ir12_usage.rs) drives a hand-written sink: ShaperSink/RawSink's count is tested at unit
   level only, not end to end through the session.
 - ShaperSink's error branch returns Some(n) but is unreachable (an engine error becomes the Error terminal first).
+
+## PK1a pack reader (lane A, review LOWs, 2026-12-10)
+- A non-string `general.architecture`, a non-object meta or `gguf_kv` read as absent/empty where Python raises
+  (serve/engine/modelfile.py 101-111): refuse instead.
+- Meta with NaN/Infinity (Python's json.loads takes them; the converters write them with allow_nan) is BadMeta here.
+- Integers above u64 in meta become f64 (no serde_json arbitrary_precision); negligible for sampling keys.
+- `usize::try_from(size).unwrap_or_default()` in `Pack::read` reads 0 bytes on a 32-bit target instead of refusing.
+- `Pack.path`/`Pack.version` are pub where the shape lists them private; `names()` is sorted, not index order.
+- Tests: take the synthetic dialect templates' expected answers from Python's is_qwen4_template in the fixture;
+  `pack_api_creates_nothing` should also run `with_conversation_dir` with a budget; temp dirs are on tmpfs; a
+  set-but-empty FLOWTILLA_QWEN*_PACK fails instead of skipping.
