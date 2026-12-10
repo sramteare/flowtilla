@@ -226,6 +226,7 @@ async fn read_to_error(stream: &mut GenStream) -> (String, EngineError) {
             Some(GenEvent::Done { finish_reason, .. }) => {
                 panic!("the silent engine ended the request on its own: {finish_reason:?}")
             }
+            Some(GenEvent::Counted { .. }) => {}
             None => panic!("the stream ended without a terminal event"),
         }
     }

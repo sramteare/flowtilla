@@ -143,7 +143,7 @@ impl Engine {
 async fn drain(stream: &mut GenStream) -> Result<FinishReason, EngineError> {
     loop {
         match bounded!(stream.next()) {
-            Some(GenEvent::Delta(_)) => {}
+            Some(GenEvent::Delta(_) | GenEvent::Counted { .. }) => {}
             Some(GenEvent::Done { finish_reason, .. }) => return Ok(finish_reason),
             Some(GenEvent::Error(error)) => return Err(error),
             None => panic!("the stream closed with no terminal event"),

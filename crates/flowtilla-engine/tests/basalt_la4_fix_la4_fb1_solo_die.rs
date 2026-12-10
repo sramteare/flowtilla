@@ -175,7 +175,7 @@ async fn terminal(stream: &mut GenStream) -> GenEvent {
 fn died(event: GenEvent) -> EngineError {
     match event {
         GenEvent::Error(error) => error,
-        other @ (GenEvent::Delta(_) | GenEvent::Done { .. }) => {
+        other @ (GenEvent::Delta(_) | GenEvent::Done { .. } | GenEvent::Counted { .. }) => {
             panic!("expected the request to end in an error, got {other:?}")
         }
     }

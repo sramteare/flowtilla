@@ -198,6 +198,7 @@ async fn collect(stream: &mut GenStream) -> (usize, FinishReason) {
             }
             Some(GenEvent::Done { finish_reason, .. }) => return (deltas, finish_reason),
             Some(GenEvent::Error(error)) => panic!("the request failed: {error:?}"),
+            Some(GenEvent::Counted { .. }) => {}
             None => panic!("the stream ended without the engine's end"),
         }
     }
