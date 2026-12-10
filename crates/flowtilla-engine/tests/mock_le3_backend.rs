@@ -78,6 +78,8 @@ async fn read_end(stream: &mut GenStream) -> Ended {
             .expect("the stream ends well inside the bound")
             .expect("the backend reports its end");
         match event {
+            // IR-11: the mock sends no count; a count is not a reply token either way.
+            GenEvent::Counted { .. } => {}
             GenEvent::Delta(delta) => {
                 ended.content.push_str(&delta.content);
                 ended.reasoning.push_str(&delta.reasoning);
@@ -257,7 +259,9 @@ async fn a_client_cancel_ends_on_cancel() {
         .expect("a delta comes first");
     match first {
         GenEvent::Delta(_) => {}
-        other @ (GenEvent::Done { .. } | GenEvent::Error(_)) => panic!("the first event is a delta, not {other:?}"),
+        other @ (GenEvent::Done { .. } | GenEvent::Error(_) | GenEvent::Counted { .. }) => {
+            panic!("the first event is a delta, not {other:?}")
+        }
     }
     stream.cancel();
     let ended = read_end(&mut stream).await;
