@@ -11,14 +11,19 @@
 //! and Messages (1614); `_completions` has none, its stream opening first.
 //!
 //! `routes::turn`'s driver now does the same for a format whose `primed` is
-//! true and a prompt that is not tokens, bounded by one queue beat - the
-//! declared deviation, documented on `wait_for_first_event`.
+//! true and a prompt that is not tokens, bounded by **the rest of the queue
+//! beat** - the beat left once the time since the request's birth is subtracted,
+//! which is the declared deviation and is documented on `wait_for_first_event`:
+//! Python waits without a bound, Flowtilla waits at most the rest of the beat,
+//! so the first bytes come no later than they do without the wait.
 //!
-//! This file is the wire proof of all three: the count-time refusal as a real
-//! status on the three priming routes, the same refusal riding a completions
-//! stream that never waits, a count the engine does send moving no byte, and
-//! the bound committing the headers when the engine's first event is later
-//! than it - with a late token and a late refusal.
+//! This file is the wire proof of that: the count-time refusal as a real status
+//! on the three priming routes, the same refusal riding a completions stream
+//! that never waits, a count the engine does send moving no byte, the bound
+//! committing the headers when the engine's first event is later than it - with
+//! a late token and a late refusal - and the two edges of the bound itself: a
+//! grant inside the beat that waits to the beat's end and no longer, and a grant
+//! that lands after the beat committed, which waits for nothing.
 //!
 //! Every case is driven over HTTP through `TestServer` with a
 //! `FakeBackend::builder(MODEL).count(...)` engine: `FakeCount::Refuse` is the
@@ -37,7 +42,7 @@
 )]
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::body::to_bytes;
 use axum::http::header::CONTENT_TYPE;
@@ -65,6 +70,19 @@ const BEAT: Duration = Duration::from_millis(500);
 /// driver's wait has run out its bound and committed the headers before the
 /// first event exists.
 const RELEASE: Duration = Duration::from_millis(1200);
+
+/// The beat of the two cases that **measure** the wait, and the moment their
+/// engine (or its grant) lands: a second is long enough for the timing to be
+/// read off the wall clock on a loaded box, and its handler bound - the beat
+/// plus the driver's `COMMIT_SLACK` - is a second above it, so a wait bounded
+/// by more than the beat is caught by the assertion and not by a timeout.
+const TIMED_BEAT: Duration = Duration::from_millis(1000);
+const LATE: Duration = Duration::from_millis(2500);
+
+/// What a measured header may trail its bound by: scheduling, not a second
+/// beat. Every case here is in-process, so this is timer resolution and the
+/// runtime's own lag rather than a network.
+const SLACK: Duration = Duration::from_millis(500);
 
 // The engine's words: the count-time refusal, exactly as the fake writes it.
 
@@ -438,5 +456,131 @@ async fn the_bound_lets_a_late_count_refusal_ride_the_stream() {
             openai_error("invalid_request_error", &overflow(0, 0, MAX_CONTEXT))
         )),
         "the refusal's frame and the family's terminator close the stream: {body}"
+    );
+}
+
+// The two edges of the bound, measured against the wall clock.
+
+/// One answer with the two moments the bound cases measure: when its **head**
+/// was on the wire and when its whole body had been read, both counted from the
+/// moment the request was built - the request's birth, which is what the
+/// driver's wait is bounded by.
+async fn drive_timed(server: &TestServer, path: &str, body: Value) -> (Wire, Duration, Duration) {
+    let birth = Instant::now();
+    let request = server.build_post(path, body.to_string().into_bytes(), &[]);
+    let response = server.response(request).await;
+    let at_head = birth.elapsed();
+    let status = response.status().as_u16();
+    let headers = response.headers().clone();
+    let bytes = to_bytes(response.into_body(), 10 << 20).await.expect("the body reads");
+    let wire = Wire {
+        status,
+        content_type: header_of(&headers, &CONTENT_TYPE),
+        body: String::from_utf8_lossy(&bytes).into_owned(),
+    };
+    (wire, at_head, birth.elapsed())
+}
+
+/// A server whose one model is **cold** and whose engine start is held on
+/// `gate`: the request's own load is what stands between it and its grant, so
+/// its grant lands when the test releases the gate. The control wait is raised
+/// over [`LATE`] - the grant is meant to arrive, late and not refused.
+async fn loading(gate: Arc<Gate>) -> TestServer {
+    let backend: Arc<dyn ReplicaBackend> = Arc::new(FakeBackend::builder(MODEL).gate_start(gate).build());
+    TestServer::start_cold_with(&[MODEL], vec![backend], |cfg| {
+        cfg.queue_beat = TIMED_BEAT;
+        cfg.control_wait = Duration::from_secs(10);
+    })
+    .await
+    .expect("the server starts")
+}
+
+/// The bound's near edge, measured: a grant that lands at the start of the beat
+/// and an engine that says nothing **waits to the end of that beat** and commits
+/// there - the headers do not go out at the grant, and they are not held past
+/// the beat either - and the reply arrives after.
+///
+/// The two figures together are the deviation: `at_head >= TIMED_BEAT / 2` is
+/// the wait (a driver that committed on its grant, as the route did before
+/// LD0b, answers its head in milliseconds), and `at_head <= TIMED_BEAT + SLACK`
+/// is its bound (a wait that ran to the engine's first event instead - Python's
+/// unbounded `primed` - would answer it at [`LATE`]).
+#[tokio::test]
+async fn the_wait_runs_to_the_end_of_the_beat_and_no_further() {
+    let gate = Gate::new();
+    let server = raised(FakeCount::Skip, Some(TIMED_BEAT), Some(Arc::clone(&gate))).await;
+    let opener = tokio::spawn(async move {
+        tokio::time::sleep(LATE).await;
+        gate.release();
+    });
+    let (wire, at_head, _) = drive_timed(&server, "/v1/chat/completions", chat_ask()).await;
+    opener.await.expect("the gate opens");
+    assert_eq!(wire.status, 200, "the bound committed the headers: {}", wire.body);
+    assert_eq!(wire.content_type, "text/event-stream", "it is a stream");
+    assert!(
+        at_head >= TIMED_BEAT / 2,
+        "the headers went out at the grant and not on the beat's bound: {at_head:?}"
+    );
+    assert!(
+        at_head <= TIMED_BEAT + SLACK,
+        "the headers waited past the beat's end: {at_head:?}"
+    );
+    assert!(
+        !wire.body.starts_with(": keep-alive"),
+        "the grant landed inside the beat, so this is the driver's own bound and not the beat path: {}",
+        wire.body
+    );
+    assert!(
+        wire.body.contains("answer of "),
+        "the quiet reply still arrives: {}",
+        wire.body
+    );
+    assert!(
+        wire.body.ends_with("data: [DONE]\n\n"),
+        "and the stream still ends: {}",
+        wire.body
+    );
+}
+
+/// The bound's far edge, measured: a grant that lands **after** the beat ended
+/// commits the headers on the beat, exactly as it did before the wait existed -
+/// no wait is added to a request whose headers are already out. The stream
+/// carries the beat's own `: keep-alive` first, the head is on the wire a beat
+/// after the birth rather than a beat after the grant, and the whole answer is
+/// on it within a slack of the grant: nothing waits behind it.
+#[tokio::test]
+async fn a_grant_that_lands_after_the_beat_adds_no_wait() {
+    let gate = Gate::new();
+    let server = loading(Arc::clone(&gate)).await;
+    let opener = tokio::spawn(async move {
+        tokio::time::sleep(LATE).await;
+        gate.release();
+    });
+    let (wire, at_head, at_whole) = drive_timed(&server, "/v1/chat/completions", chat_ask()).await;
+    opener.await.expect("the load runs");
+    assert_eq!(wire.status, 200, "the beat committed the headers: {}", wire.body);
+    assert_eq!(wire.content_type, "text/event-stream", "it is a stream");
+    assert!(
+        at_head <= TIMED_BEAT + SLACK,
+        "the head waited for the grant instead of going out on the beat: {at_head:?}"
+    );
+    assert!(
+        wire.body.starts_with(": keep-alive"),
+        "the beat did not commit this stream: {}",
+        wire.body
+    );
+    assert!(
+        at_whole <= LATE + SLACK,
+        "the reply waited a beat behind its grant instead of arriving on it: {at_whole:?} against the grant at {LATE:?}"
+    );
+    assert!(
+        wire.body.contains("answer of "),
+        "the reply still arrives: {}",
+        wire.body
+    );
+    assert!(
+        wire.body.ends_with("data: [DONE]\n\n"),
+        "and the stream still ends: {}",
+        wire.body
     );
 }

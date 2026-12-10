@@ -107,11 +107,15 @@ pub(super) trait Format: Send + Sync + 'static {
     /// (`serve/prompt.py` 136-162) re-raises a `ValueError` (an engine
     /// refusal or failure) before the stream's headers go out and holds a dead
     /// engine's exception to raise inside the replay (`serve/handler.py`
-    /// 1226-1230). This hook covers only the call's own error: the driver has
-    /// no `primed` wait, so an error that arrives as the first stream event
-    /// is answered after the headers. The default is the refusal every route
-    /// answers now - the error as data, no retry ask; the Responses route
-    /// holds the deaths ([`StartError::Hold`]).
+    /// 1226-1230). The driver's own `primed` wait ([`Format::primed`]) runs an
+    /// error that arrives as the engine's **first event** through this hook too,
+    /// so a refusal the count finds is answered before the headers and a held
+    /// death rides the stream; what the wait does not reach - a prompt that
+    /// needs no count, a format that does not prime, or an error behind the
+    /// beat's bound - answers after the headers, as the pump's own error arm
+    /// writes it. The default is the refusal every route answers now - the
+    /// error as data, no retry ask; the Responses route holds the deaths
+    /// ([`StartError::Hold`]).
     fn start_error(&self, error: &EngineError) -> StartError {
         StartError::Refuse(engine_error(error))
     }
@@ -1328,7 +1332,15 @@ pub(super) async fn collect_response(answer: Answer, mut guard: TurnGuard, forma
     // the turn. Dropping the handler is not the end - this is, and when the
     // drop comes first it is the guard's.
     guard.end_now(false).await;
-    let (status, body) = collected_answer(format, writer.as_mut(), read);
+    // Whether the router is stopping, read at the moment the answer is worded:
+    // Python's `_died` (`basalt @ 0db0a4faa, serve/handler.py` 449-451) asks
+    // `router.stopping` as it writes a death's message, so a collect that ends
+    // while the server stops answers a death bare and one that ends while it
+    // runs answers the hint ([`died`]). The actor's flag is the same one the
+    // `OpenAI` formats read to take the shared table's hint off a death, and
+    // this handle is the app's own.
+    let stopping = guard.handle.stopping();
+    let (status, body) = collected_answer(format, writer.as_mut(), read, stopping);
     json_response(status, &body)
 }
 
@@ -1387,7 +1399,12 @@ async fn read_answer(writer: &mut dyn AnswerWriter, events: &mut Events<'_>) -> 
 /// its [`AnswerWriter::finish`], or the refusal a read that ended badly is
 /// answered with - an engine's own error through [`engine_error`], and the two
 /// sentences of a reply that did not end whole as a 503 of the format's own.
-fn collected_answer(format: &dyn Format, writer: &mut dyn AnswerWriter, read: Read) -> (StatusCode, String) {
+fn collected_answer(
+    format: &dyn Format,
+    writer: &mut dyn AnswerWriter,
+    read: Read,
+    stopping: bool,
+) -> (StatusCode, String) {
     match read {
         Read::Failed(err) => {
             // An `EngineError` as data: `flowtilla-api`'s one mapping of an
@@ -1399,9 +1416,10 @@ fn collected_answer(format: &dyn Format, writer: &mut dyn AnswerWriter, read: Re
         }
         // A cancelled reply is not a whole one: the Python's collect raises where
         // its stream says so (review item 2), so the cut answer is an error, not
-        // a 200 "stop".
-        Read::Lost => cut(format, LOST_REPLY),
-        Read::Done(end) if end.finish_reason == FinishReason::Cancel => cut(format, CANCELLED_REPLY),
+        // a 200 "stop". The engine side going away is a death and the cancel is
+        // not, which is what decides the restart hint ([`cut`]).
+        Read::Lost => cut(format, LOST_REPLY, true, stopping),
+        Read::Done(end) if end.finish_reason == FinishReason::Cancel => cut(format, CANCELLED_REPLY, false, stopping),
         Read::Done(end) => {
             let _ = writer.finish(&end);
             (StatusCode::OK, writer.collected())
@@ -1410,10 +1428,23 @@ fn collected_answer(format: &dyn Format, writer: &mut dyn AnswerWriter, read: Re
 }
 
 /// The 503 of a reply that did not end whole, as the format renders it.
-fn cut(format: &dyn Format, message: &str) -> (StatusCode, String) {
+///
+/// `death` is whether the reply ended because the engine died: the engine side
+/// going away is ([`Read::Lost`]), a reply the engine cancelled is not - a
+/// client's cancel is not a death, and Python answers the cancel sentence bare.
+/// A death's message is [`died`]'s, so it carries the restart hint while the
+/// router runs and not while it stops; `stopping` is the actor's flag read at
+/// the moment this answer is worded.
+fn cut(format: &dyn Format, message: &str, death: bool, stopping: bool) -> (StatusCode, String) {
     // The engine side went away (or the request was cancelled) under a
     // collected answer: the Python's collect raises where its stream says
-    // so, and the collect arm answers the death 503 (1181-1183).
+    // so, and the collect arm answers the death 503 (1181-1183) with `_died`'s
+    // words (449-451, 876-877).
+    let message = if death {
+        died(message, stopping)
+    } else {
+        message.to_string()
+    };
     let error = Error::new(
         StatusCode::SERVICE_UNAVAILABLE,
         "server_error",
@@ -1421,6 +1452,36 @@ fn cut(format: &dyn Format, message: &str) -> (StatusCode, String) {
         Cause::Engine(EngineCause::Died),
     );
     (error.status, error.render(format))
+}
+
+/// A death's words as Python's `_died` writes them (`basalt @ 0db0a4faa,
+/// serve/handler.py` 449-451): `f"{e}; the next request restarts it"` while the
+/// router runs, the bare `str(e)` while it stops - and the hint written once
+/// either way, so a message that already carries it has it taken off first.
+///
+/// The hint's figure is not written here: it is `flowtilla-api`'s death arm's
+/// (`died`, `flowtilla_api::errors`), read back from that table by asking it
+/// for the words of a death whose engine said nothing. `routes::error_map`'s
+/// `hinted` is the same rule for the routes that may reach it - `turn` may not
+/// (`tools/server-layers.toml`, and `error_map` reaches `turn` already, so the
+/// edge would be a cycle), which is why the collect path words its own death
+/// here instead of calling it.
+fn died(message: &str, stopping: bool) -> String {
+    // The hint read from the table that owns the figure: that arm's message is
+    // the engine's note with the hint behind it, so the words of a death whose
+    // engine said nothing are the hint alone. `Unsupported` is the one arm with
+    // no words and a death is never it - and a death with no hint to write
+    // would be the death's own sentence bare, not a panic.
+    let hint = match engine_error_data(&EngineError::Died { note: String::new() }) {
+        Some(data) => data.message,
+        None => return message.to_string(),
+    };
+    let bare = message.strip_suffix(hint.as_str()).unwrap_or(message);
+    if stopping {
+        bare.to_string()
+    } else {
+        format!("{bare}{hint}")
+    }
 }
 
 /// Answer a streamed generation.
@@ -1435,6 +1496,10 @@ fn cut(format: &dyn Format, message: &str) -> (StatusCode, String) {
 /// scheduling slack of [`COMMIT_SLACK`], and turns it into the answer:
 /// headers for a stream, a real refusal for a refusal.
 pub(super) async fn sse_response(shared: Shared, ask: Ask, format: Arc<dyn Format>) -> Response {
+    // The request's birth: the beat the driver's `primed` wait may still stand
+    // is counted from here and not from its grant ([`wait_for_first_event`]),
+    // and the handler below stands `beat + COMMIT_SLACK` from here too.
+    let birth = tokio::time::Instant::now();
     let beat = shared.cfg.queue_beat;
     let (tx, rx) = mpsc::channel::<Bytes>(FRAME_CHANNEL);
     // The client's reading, shared by the driver that writes and the adapter
@@ -1450,7 +1515,7 @@ pub(super) async fn sse_response(shared: Shared, ask: Ask, format: Arc<dyn Forma
     // handle of its own to answer a refusal the driver never got a word on.
     let driver_format = Arc::clone(&format);
     tokio::spawn(async move {
-        stream_driver(shared, ask, driver_format, driver, beat, first_tx).await;
+        stream_driver(shared, ask, driver_format, driver, birth, beat, first_tx).await;
     });
     match tokio::time::timeout(beat + COMMIT_SLACK, first_rx).await {
         Ok(Ok(First::Commit)) => sse_open(FrameStream { rx, read }),
@@ -1542,20 +1607,22 @@ enum Waited {
 /// nothing while it waits and neither does this: an answer's frames start with
 /// the writer's opening, which the pump writes once the headers are out.
 ///
-/// **A declared deviation.** Python's `primed` waits without a bound; this one
-/// is bounded by one queue beat, the driver's own. One beat keeps the client's
-/// first bytes no worse than today's beat path puts them - a request whose
-/// grant has not landed is committed on that beat at the latest, and a count
-/// that has not landed by then commits it just as late - and the count lands
-/// well inside one beat in practice, the engine counting the prompt before it
-/// decodes its first token. The bound is slack, not a deadline that cuts a real
-/// wait: what it gives up is a count that arrives later than a whole beat,
-/// which commits the headers and lets the event ride the stream as the beat
-/// path does today.
-async fn wait_for_first_event(events: &mut Events<'_>, frames: &Frames, beat: Duration) -> Waited {
+/// **A declared deviation.** Python's `primed` waits without a bound; Flowtilla
+/// waits at most the **rest of the queue beat** - what is left of the beat when
+/// the request's birth is subtracted (`bound` is the driver's `beat` minus the
+/// time already spent waiting for the grant) - so the first bytes come no later
+/// than they do without the wait: a request whose grant has not landed at all is
+/// committed on that beat at the latest, and a wait that starts inside the beat
+/// ends on it, exactly when the beat path would have committed the headers.
+/// Nothing moves later because a count was asked for. What the bound gives up is
+/// a count that lands after the beat is spent, which commits the headers and
+/// lets the event ride the stream as the beat path does today; in practice the
+/// count lands well inside one beat, the engine counting the prompt before it
+/// decodes its first token.
+async fn wait_for_first_event(events: &mut Events<'_>, frames: &Frames, bound: Duration) -> Waited {
     tokio::select! {
         event = events.next() => event.map_or(Waited::Nothing, Waited::Event),
-        () = tokio::time::sleep(beat) => Waited::Nothing,
+        () = tokio::time::sleep(bound) => Waited::Nothing,
         () = frames.tx.closed() => Waited::Gone,
     }
 }
@@ -1576,6 +1643,7 @@ async fn stream_driver(
     ask: Ask,
     format: Arc<dyn Format>,
     frames: Frames,
+    birth: tokio::time::Instant,
     beat: Duration,
     first: oneshot::Sender<First>,
 ) {
@@ -1617,9 +1685,12 @@ async fn stream_driver(
         // event first, so an error the count finds is answered before the
         // headers and not as a 200 carrying an error inside the stream.
         if format.primed() && waits_for_count(&ask.gen_request.input) {
+            // What is left of the beat the request was born under, so the
+            // headers go out no later than they would have without the wait.
+            let left = beat.saturating_sub(birth.elapsed());
             let waited = {
                 let mut events = guard.events();
-                wait_for_first_event(&mut events, &frames, beat).await
+                wait_for_first_event(&mut events, &frames, left).await
             };
             match waited {
                 Waited::Gone => {
@@ -2233,10 +2304,12 @@ mod writer_tests {
         Gone,
         /// These tokens, then the engine's `Done` with `Cancel`.
         Cancel(Vec<String>),
-        /// The engine decodes nothing for `hold`, then these tokens: the quiet
-        /// beat is what a stream writes while it waits.
+        /// The engine counts its prompt, decodes nothing for `hold`, then these
+        /// tokens: the count is what lets the stream's headers go out
+        /// ([`Format::primed`]) and the quiet beat is what it writes while the
+        /// engine stays silent after that.
         Quiet {
-            /// How long the engine stays quiet.
+            /// How long the engine stays quiet once it has counted.
             hold: Duration,
             /// The tokens it answers with after.
             tokens: Vec<String>,
@@ -2395,6 +2468,13 @@ mod writer_tests {
                 let _ = step(producer, "o");
             }
             Reply::Quiet { hold, tokens } => {
+                // The count first: the driver waits for the prompt count before
+                // a stream's headers go out and writes nothing while it waits
+                // (`Format::primed`), so an engine that said nothing through that
+                // wait would hold the headers and never reach the idle frame
+                // this case reads. `FakeCount::Sent` is the fake's own version of
+                // this step.
+                let _ = producer.counted(1);
                 tokio::time::sleep(hold).await;
                 for token in &tokens {
                     if !step(producer, token) {
@@ -2710,6 +2790,11 @@ mod writer_tests {
 
     /// A quiet engine gets the format's idle event: `event: ping` every
     /// `idle_every`, and the reply goes on after it.
+    ///
+    /// The engine counts its prompt before it goes quiet, which is where a real
+    /// engine counts it: while a stream is inside the driver's `primed` wait for
+    /// that count nothing is written at all (`Format::primed`), so the quiet this
+    /// case measures runs from the headers out and not from the grant.
     #[tokio::test]
     async fn the_idle_frame_goes_out_on_a_quiet_engine() {
         let backend = Scripted::new(Reply::Quiet {
@@ -2970,7 +3055,13 @@ mod writer_tests {
         );
 
         for (reply, message) in [
-            (Reply::Gone, "the engine ended the reply without reporting its end"),
+            // The engine side going away is a death, so `_died` words it with the
+            // restart hint while the router runs ([`cut`]'s `death`); the engine
+            // cancelling the reply is not one, and its sentence stays bare.
+            (
+                Reply::Gone,
+                "the engine ended the reply without reporting its end; the next request restarts it",
+            ),
             (
                 Reply::Cancel(vec!["a".to_string()]),
                 "the engine cancelled the request before the reply ended",
@@ -2991,6 +3082,59 @@ mod writer_tests {
                 body_of(response).await,
                 format!("{{\"type\":\"error\",\"error\":{{\"type\":\"server_error\",\"message\":\"{message}\"}}}}"),
                 "the refusal is this format's error body"
+            );
+        }
+    }
+
+    /// The collect's death, worded by `_died` (basalt @ 0db0a4faa,
+    /// serve/handler.py 449-451): the restart hint while the router runs, the
+    /// bare `str(e)` while it stops, the hint written once either way - and a
+    /// cancelled reply is not a death, so it is never hinted.
+    ///
+    /// `tests/turn_ld0b_died_hint.rs` drives the running router's arms over
+    /// HTTP; the stopping arm lives here, because `TestServer` keeps its router
+    /// handle to itself and a router asked to stop publishes the flag as it
+    /// drains, so a wire case would race the collect's answer against the stop
+    /// it is meant to be inside. `stopping` is the one bool [`cut`] reads.
+    #[test]
+    fn a_collected_death_is_worded_by_the_router_stopping() {
+        // The hint's own figure, as Python writes it (`_died`), and as
+        // `flowtilla-api`'s death arm carries it.
+        let hint = died("", false);
+        assert_eq!(hint, "; the next request restarts it", "`_died`'s hint");
+        let streamed = engine_error(&EngineError::Died {
+            note: LOST_REPLY.to_string(),
+        });
+        assert_eq!(
+            died(LOST_REPLY, false),
+            streamed.message,
+            "the collect words its death exactly as the stream words the same death"
+        );
+        assert_eq!(
+            died(LOST_REPLY, true),
+            LOST_REPLY,
+            "a stopping router answers the bare `str(e)`"
+        );
+        let hinted = died(LOST_REPLY, false);
+        assert_eq!(died(&hinted, false), hinted, "the hint is written once");
+        assert_eq!(
+            died(&hinted, true),
+            LOST_REPLY,
+            "and a stopping router takes it off again"
+        );
+
+        for (death, message, stopping, want) in [
+            (true, LOST_REPLY, false, format!("{LOST_REPLY}{hint}").as_str()),
+            (true, LOST_REPLY, true, LOST_REPLY),
+            (false, CANCELLED_REPLY, false, CANCELLED_REPLY),
+            (false, CANCELLED_REPLY, true, CANCELLED_REPLY),
+        ] {
+            let (status, body) = cut(&EventFormat, message, death, stopping);
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "a cut reply is a 503");
+            assert_eq!(
+                body,
+                format!("{{\"type\":\"error\",\"error\":{{\"type\":\"server_error\",\"message\":\"{want}\"}}}}"),
+                "death {death}, stopping {stopping}"
             );
         }
     }

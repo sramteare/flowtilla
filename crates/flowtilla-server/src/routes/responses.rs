@@ -461,12 +461,14 @@ impl Format for ResponsesFormat {
     /// (`serve/prompt.py` 136-162) holds a death to raise inside the replay
     /// (`serve/handler.py` 1226-1230) and re-raises a refusal (400 with the
     /// `input` param, 1175-1177) or a failure (500, 851-853) before the
-    /// headers; the table's Start cell carries each. The turn driver has no
-    /// `primed` wait of its own: it commits a stream's headers once the engine
-    /// call returns (or on a queue beat), without waiting for the first event,
-    /// so an engine error that arrives as the first stream event (not from the
-    /// call) is answered after them. That gap is the driver's, filed for
-    /// lane D (LD0).
+    /// headers; the table's Start cell carries each. The turn driver has the
+    /// same wait (`Format::primed`): a stream whose grant lands inside the
+    /// queue's beat reads the engine's first event before its headers go out
+    /// and hands an error that arrives as that event to this hook too, so a
+    /// count-time refusal is a real status and a death is held to ride the
+    /// stream, exactly as it is when the call itself returns it. Only what the
+    /// wait cannot see - an error behind the beat's bound, or an error of a
+    /// format that does not prime - answers after the headers.
     fn start_error(&self, error: &EngineError) -> StartError {
         error_map::start_error(Route::Responses, error)
     }
