@@ -15,6 +15,15 @@
 //! The module is a facade over five siblings, and the cycle gate (plan §7.11) shapes the split:
 //! the children read the leaves ([`layout`], [`errors`]) and each other through
 //! this facade's re-exports only, never `super` back into here.
+//!
+//! # Divergences from Python
+//!
+//! - Section read cap: [`pack_info`] refuses a `meta` or `tokenizer/*` section whose index
+//!   entry claims more than 256 MiB ([`PackError::SectionTooLarge`]), before reading or
+//!   allocating anything. Python reads every section whole (`tools/model_file.py` 300-305
+//!   `read`). Real packs carry a few MiB in each, so the cap only refuses a corrupt or hostile
+//!   index entry, which would otherwise make the start allocate up to the whole file and could
+//!   push the machine into the OOM killer. The refusal covers that model only (condition 3).
 
 mod dialect;
 mod errors;
