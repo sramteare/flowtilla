@@ -334,6 +334,21 @@ glob = "crates/flowtilla-server/src/lib.rs"
 owner = "LC5"
 why = "wiring"
 
+[[own]]
+glob = "crates/flowtilla-server/tests/boot_lc5_stop.rs"
+owner = "LC5"
+why = "LC5a F1/F4: boot tests of the stop order, second-signal handling and the failed-first-load exit"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/openai_child_lc5_firsts.rs"
+owner = "LC5"
+why = "tests of openai_child's first-fragment-only tool-call id and name (LC5a)"
+
+[[own]]
+glob = "crates/flowtilla-server/src/startup/**"
+owner = "LC5"
+why = "start-up wiring: settings, hooks, telemetry (integrator 2026-12-08)"
+
 # --- Phase-2 prep (ready queue, user 2026-12-07): test data the lane workers build before P0a/P0b ---
 
 [[own]]

@@ -26,7 +26,8 @@
 //!
 //! - the leader is signalled through a **pidfd** ([`open`], [`to_pidfd`]),
 //!   which names the process and not the number, and through its pid only
-//!   while it has not been reaped;
+//!   while it has not been reaped; [`open_target`] is the pidfd form for a
+//!   caller that still has a question to answer about the number it was given
 //! - the process group is signalled only while the leader is unreaped - its
 //!   pid, and with it the group id, cannot be recycled then - and every
 //!   member of the pid snapshot only while its recorded start time still
@@ -49,8 +50,10 @@ use crate::process::tree;
 /// A group that is already gone is not an error: the bounded wait that
 /// follows reaps the child and answers its status, as the Python's
 /// `except OSError` around the signal steps does (`serve/engine/process.py`
-/// L2205, L2214). A pid that cannot name a process group here (`0`, or one
-/// that does not fit an `i32`) signals nothing and answers `Ok`.
+/// L2205, L2214). A pid [`signal_target`] refuses (`0`, `1`, this process'
+/// own pid or process group, or one that does not fit an `i32`) signals
+/// nothing and answers `Ok` - `kill(-1)` and `kill(-own_group)` are exactly
+/// what must never be sent.
 ///
 /// # Errors
 /// The signal was refused for a reason other than "no such process" - a
@@ -69,6 +72,12 @@ pub fn to_group(pid: u32, signal: Signal) -> io::Result<()> {
 /// TERM, QUIT or KILL to one process: a member of the pid tree that left the
 /// child's group (`setsid`, as a `vLLM` or `SGLang` worker may) is reached
 /// only this way.
+///
+/// The signal goes by NUMBER, so the caller must have no identity question
+/// left to answer between "is this pid the process I mean?" and this call -
+/// the number can be recycled in that window. A caller that does have such a
+/// question ([`open_target`] in `flowtilla-server`'s startup kill hook, review
+/// M1) opens the pidfd first, checks, and signals through [`to_pidfd`].
 ///
 /// # Errors
 /// As [`to_group`].
@@ -95,6 +104,34 @@ pub fn to_process(pid: u32, signal: Signal) -> io::Result<()> {
 /// `pidfd_open` (Linux 5.1 and later; the supervisor is Linux-only, plan §1).
 pub fn open(pid: u32) -> io::Result<OwnedFd> {
     tree::open_pidfd(pid)
+}
+
+/// [`open`] for a caller that got its pid from somewhere it does not trust:
+/// the pidfd pinned to `pid`, or `Ok(None)` when [`signal_target`] refuses the
+/// number - the same refusal [`to_process`] and [`to_group`] make.
+///
+/// The refusal runs BEFORE the syscall, because `pidfd_open` is not `kill(2)`:
+/// the number `0` there names THIS process - the opener, the server itself -
+/// and `1` pins init, so both would hand out a descriptor a later
+/// [`to_pidfd`] could point at the wrong process. A refused number opens
+/// nothing.
+///
+/// Opening first is what makes a check-then-kill honest. A pidfd holds a
+/// reference to the process, and the kernel gives its number back out only
+/// when the last reference is gone - so from the moment [`open`] returns, the
+/// number names exactly one process: the one the descriptor names, or none at
+/// all. A check made after it (a `/proc` walk, a start-time reading) and the
+/// [`to_pidfd`] that follows therefore name the process the check named, where
+/// the same check followed by a signal by number can have a recycled number
+/// handed to a stranger in between (review M1).
+///
+/// # Errors
+/// As [`open`].
+pub fn open_target(pid: u32) -> io::Result<Option<OwnedFd>> {
+    if as_pid(pid).is_none() {
+        return Ok(None);
+    }
+    open(pid).map(Some)
 }
 
 /// A signal to the process a pidfd names: `pidfd_send_signal`. A process that
@@ -192,10 +229,44 @@ fn group_is_ours(reaped: bool, _members: &[tree::Member], _pgid: u32) -> bool {
     !reaped
 }
 
-/// The pid as rustix's `Pid`, or `None` when it cannot name a process: `0`,
-/// or one that does not fit an `i32`.
-fn as_pid(pid: u32) -> Option<Pid> {
+/// The pid as a signal target, or `None` when signalling it could reach
+/// anything other than exactly that one process - answered purely, before
+/// any syscall, with the caller's own pid and process group passed in.
+///
+/// `None` - signal nothing - is the answer for:
+///
+/// - `0`: `kill(0, sig)` means "every process the caller may signal", and
+///   the group form `kill(-0)` is the very same call - the server's own
+///   process group;
+/// - `1`: init itself, and through [`to_group`]'s `kill(-pgid)` the
+///   `kill(-1, SIGKILL)` that signals every process of the user the server
+///   runs as - the session that runs the server included;
+/// - `own_pid`: a SIGKILL to the server's own pid ends it mid-ladder;
+/// - `own_group`: [`to_group`] would turn it into `kill(-own_group)` - a
+///   group SIGKILL that includes the server itself;
+/// - anything that does not fit a positive `i32`: no rustix `Pid` names it.
+///
+/// The callers already treat `None` as "nothing to signal, `Ok`". A pid the
+/// kernel recycled to a stranger is not this guard's question: [`rung`]
+/// answers that through pidfds and the start-time-verified snapshot.
+fn signal_target(pid: u32, own_pid: u32, own_group: u32) -> Option<Pid> {
+    if pid == 0 || pid == 1 || pid == own_pid || pid == own_group {
+        return None;
+    }
     i32::try_from(pid).ok().and_then(Pid::from_raw)
+}
+
+/// The pid as rustix's `Pid` - the target [`to_group`] and [`to_process`]
+/// may signal - or `None` when it must not be signalled at all. This is
+/// where [`signal_target`] gets the real own pid and own process group; a
+/// `rustix::Pid` is positive, so the only way the conversions fail is a
+/// kernel id that fits no `u32`, which then reads `0` - refused anyway.
+fn as_pid(pid: u32) -> Option<Pid> {
+    signal_target(
+        pid,
+        u32::try_from(rustix::process::getpid().as_raw_pid()).unwrap_or(0),
+        u32::try_from(rustix::process::getpgrp().as_raw_pid()).unwrap_or(0),
+    )
 }
 
 /// True when `errno` is "no such process": the group or the pid is already
@@ -207,6 +278,7 @@ fn is_gone(errno: Errno) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
     use std::process::Command;
 
     /// Review R3-REM: once the leader is reaped, [`rung`] sends no group
@@ -267,5 +339,82 @@ mod tests {
             before_the_reap_no_member,
             "the unreaped leader pins the group even with no member recorded"
         );
+    }
+
+    /// Review H2: `signal_target` is a PURE guard - it answers before any
+    /// syscall - so the refusals are driven with fake own pid / own group
+    /// values and no signal can ever leave this test. `0` would signal every
+    /// process the caller may signal, `1` turns `to_group` into
+    /// `kill(-1, SIGKILL)` on every process of this user, the server's own
+    /// pid or group would SIGKILL the signaler itself, and `u32::MAX` cannot
+    /// name a positive `i32` pid. A plain child pid passes.
+    #[test]
+    fn signal_target_refuses_zero_one_our_pid_and_our_group() {
+        let own_pid = 4242;
+        let own_group = 4243;
+        for refused in [0_u32, 1, own_pid, own_group, u32::MAX] {
+            assert!(
+                signal_target(refused, own_pid, own_group).is_none(),
+                "{refused} must signal nothing: 0 is \"every process of the \
+                 caller's permission\", 1 is kill(-1) over every process this \
+                 user owns, the own pid or own group would signal the server \
+                 itself, and u32::MAX names no positive i32 pid"
+            );
+        }
+        assert_eq!(
+            signal_target(7, own_pid, own_group),
+            Pid::from_raw(7),
+            "a plain child pid is a plain target"
+        );
+    }
+
+    /// Review M1: [`open_target`] answers [`signal_target`]'s refusals BEFORE
+    /// the syscall, so `pidfd_open` is never reached for them - `pidfd_open(0)`
+    /// would pin THIS process (the opener), not "every process of my
+    /// permission", and `1` would pin init. No signal is sent anywhere in this
+    /// test: it only reads the answer, and a refused number opens nothing.
+    #[test]
+    fn open_target_refuses_before_any_syscall() {
+        let own_pid = u32::try_from(rustix::process::getpid().as_raw_pid()).unwrap_or(0);
+        let own_group = u32::try_from(rustix::process::getpgrp().as_raw_pid()).unwrap_or(0);
+        for refused in [0_u32, 1, own_pid, own_group, u32::MAX] {
+            assert!(
+                matches!(open_target(refused), Ok(None)),
+                "{refused} opens no pidfd: 0 would be this very process to \
+                 pidfd_open, 1 is init, the own pid and own group are the \
+                 server itself, and u32::MAX names no positive i32 pid"
+            );
+        }
+    }
+
+    /// The child of THIS test - `sleep 30` in a process group of its own - is
+    /// reached through the new path: [`open_target`] pins it, and the signal
+    /// goes to that descriptor. Nothing else on the machine is named here: the
+    /// only pid ever handed over is the one this test spawned, and it dies by
+    /// signal 9.
+    #[test]
+    fn a_child_dies_through_the_pidfd_open_target_pins() {
+        let mut sleeper = match Command::new("sleep").arg("30").process_group(0).spawn() {
+            Ok(child) => child,
+            Err(e) => panic!("`sleep 30` spawns: {e}"),
+        };
+        let pid = sleeper.id();
+        let pin = match open_target(pid) {
+            Ok(Some(pin)) => pin,
+            other => {
+                let _ = sleeper.kill();
+                let _ = sleeper.wait();
+                panic!("the child we just spawned gets a pidfd: {other:?}");
+            }
+        };
+        let signalled = to_pidfd(&pin, Signal::KILL);
+        // The kill and the reap happen before any assertion answers, so a
+        // failing assertion - the plant - still leaves no child behind.
+        let status = match sleeper.wait() {
+            Ok(status) => status,
+            Err(e) => panic!("the sleeper is waited for: {e}"),
+        };
+        assert!(signalled.is_ok(), "the pinned child takes the signal");
+        assert_eq!(status.signal(), Some(9), "SIGKILL must end it");
     }
 }
