@@ -1353,3 +1353,18 @@ why = "the engine-child registry the forced stop acts on (LC5-F1)"
 glob = "crates/flowtilla-server/src/routes/media.rs"
 owner = "MV1a"
 why = "Python's _check_images, before dispatch"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/mv1a_*.rs"
+owner = "MV1a"
+why = "the vision API tests (image corpus, the image and video checks)"
+
+[[own]]
+glob = "crates/flowtilla-api/tests/mv1a_*.rs"
+owner = "MV1a"
+why = "the image corpus tests"
+
+[[own]]
+glob = "crates/flowtilla-api/tests/data/mv1a/**"
+owner = "MV1a"
+why = "the image corpus and its generator (Python as returned)"
