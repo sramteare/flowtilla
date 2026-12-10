@@ -96,11 +96,11 @@ const STREAM_CUT_WAIT: Duration = Duration::from_secs(6);
 const STOP_LINE: &str = "stopping (Ctrl+C again to force)";
 /// The line of the second SIGTERM, which the stop ignores
 /// (`serve/server.py:857-860 @ basalt 0db0a4faa`).
-const TERM_IGNORED_LINE: &str = "second SIGTERM ignored";
+const TERM_IGNORED_LINE: &str = "SIGTERM ignored: the stop runs on";
 /// The line of a signal that forces during the stop: the engine children are
 /// SIGKILLed and the stop carries on (`serve/server.py:891-894
 /// @ basalt 0db0a4faa`).
-const FORCE_LINE: &str = "the engine children are SIGKILLed and the stop carries on";
+const FORCE_LINE: &str = "the engine processes are SIGKILLed and the current closer is abandoned";
 /// The line of the drain's 10 s bound (`main.rs`'s `stop_after_first`): a
 /// connection outlived the drain and the stop left through the bound, not
 /// through the clean drain.
@@ -110,6 +110,8 @@ const DRAIN_OVERRAN_LINE: &str = "the HTTP drain overran";
 /// `serve/server.py:876-879 @ basalt 0db0a4faa` - `rc = 1` set before the
 /// stop begins).
 const BOOT_FAIL_LINE: &str = "stopping with exit code 1";
+/// The log line that ends the two-second wait after a failed start-up load.
+const BOOT_WAIT_OVER_LINE: &str = "the failed start-up wait is over";
 /// The bound of the whole failed-load exit: the engine child ends after 2 s,
 /// the server waits the Python's 2 s (`serve/server.py:877
 /// @ basalt 0db0a4faa`), the forcing SIGINT carries on with the held drain
@@ -882,12 +884,16 @@ async fn a_second_sigterm_is_ignored_and_the_stop_runs_to_the_end() {
 /// mid-course - a POST whose body never arrives holds the drain, so the
 /// process is provably still in `stop_after_first` when the signal comes, and
 /// the force's own log line can only come from a running process. The force
-/// SIGKILLs the engine children and the closers CARRY ON
-/// (`serve/server.py:888-894 @ basalt 0db0a4faa`): the held drain still runs
-/// to its 10 s bound - the overrun line proves the carry-on - and the process
-/// exits with code 0 (Python's rc, the shell never sees 130); no `socat` is
-/// left forwarding to the fake's port: whatever the stop was still holding
-/// was ended by the force and its `lifeline.reap()` pass (898-899).
+/// SIGKILLs the engine processes and abandons the closer it lands in
+/// (`serve/server.py:888-894 @ basalt 0db0a4faa`): in the router stop it goes
+/// on to the drain, in the drain it goes on to the end - which of the two
+/// depends on timing here, and the unit tests
+/// `a_second_ctrl_c_forces_and_abandons_the_router_stop` and
+/// `a_force_during_the_drain_abandons_it_at_once` pin each. This test pins
+/// what holds either way: the force's line, exit code 0 (Python's rc, the
+/// shell never sees 130), and no `socat` left forwarding to the fake's port:
+/// whatever the stop was still holding was ended by the force and its
+/// `lifeline.reap()` pass (898-899).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_second_sigint_forces_the_exit() {
     require_socat();
@@ -931,12 +937,6 @@ async fn a_second_sigint_forces_the_exit() {
         "the forced exit leaves 0 (Python's rc), not the signal's code: {status} {}",
         boot.tails()
     );
-    assert!(
-        boot.log_has(DRAIN_OVERRAN_LINE),
-        "the force left at once instead of carrying on: the held drain must have run \
-         to its 10 s bound after the engine end (`serve/server.py:888-894 @ basalt 0db0a4faa`): {}",
-        boot.tails()
-    );
     drop(stalled);
     stream.finish().await;
     let fake_port = fake.port;
@@ -951,12 +951,13 @@ async fn a_second_sigint_forces_the_exit() {
 /// eager start-up load answers an error. The server logs the failure with
 /// its exit code, waits the Python's 2 s and runs the ordinary stop; the
 /// whole exit must land within [`FAILED_LOAD_EXIT_WAIT`] of the spawn.
-/// A stalled-body connection parked before the failure holds the drain open,
-/// so the stop is provably under way when the forcing SIGINT lands - the
-/// force kills and carries on to the drain's 10 s bound, so the wait bounds
-/// the force, not a fast leave - and the rc was decided before the stop
-/// (`server.py:868-901 @ basalt 0db0a4faa`), so the forced exit is 1 too,
-/// on every path.
+/// A stalled-body connection parked before the failure keeps the stop under
+/// way when the forcing SIGINT lands, AFTER the two-second wait (a signal
+/// inside it is a normal stop with rc 0, pinned by the unit test
+/// `a_signal_in_the_failed_start_wait_is_a_normal_stop_with_rc_0`). The force
+/// kills the engines and abandons the router stop (`serve/server.py:888-894
+/// @ basalt 0db0a4faa`), and the rc set after the wait (878) stands: the
+/// forced exit is 1.
 /// No `socat`, no fake: nothing must answer the child's health probe.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_eager_first_load_stops_the_server_with_exit_1() {
@@ -971,6 +972,11 @@ async fn a_failed_eager_first_load_stops_the_server_with_exit_1() {
     // signal lands.
     let stalled = stall_first_request(&mut boot).await;
     wait_log_line(&mut boot, BOOT_FAIL_LINE, LINE_WAIT).await;
+    // A signal INSIDE the two-second wait would be a normal stop with rc 0
+    // (`serve/server.py:877-878 @ basalt 0db0a4faa`, the unit test
+    // `a_signal_in_the_failed_start_wait_is_a_normal_stop_with_rc_0`): this
+    // test forces AFTER the wait, where rc 1 is set.
+    wait_log_line(&mut boot, BOOT_WAIT_OVER_LINE, LINE_WAIT).await;
     // The failed-load stop has begun (the Python's 2 s of serving the error
     // included) and the stalled body holds the drain. The second SIGINT
     // forces - and must return the rc decided before the stop, not 0.
@@ -991,12 +997,6 @@ async fn a_failed_eager_first_load_stops_the_server_with_exit_1() {
         Some(1),
         "the failed first load exits with the Python's rc 1 through the forced stop, \
          not 0 and not the signal's: {status} {}",
-        boot.tails()
-    );
-    assert!(
-        boot.log_has(DRAIN_OVERRAN_LINE),
-        "the force left at once instead of carrying on: the held drain must have run \
-         to its 10 s bound after the engine end (`serve/server.py:888-894 @ basalt 0db0a4faa`): {}",
         boot.tails()
     );
     drop(stalled);
