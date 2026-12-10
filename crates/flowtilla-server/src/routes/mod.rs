@@ -220,11 +220,13 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
 /// Python: `serve/handler.py` 50-54 `POST_ONLY_PATHS` - a GET on one of these is
 /// a client probing the address, so it is told the method with an `Allow: POST`
 /// header, not "not found".
-const POST_ONLY_PATHS: [&str; 10] = [
+const POST_ONLY_PATHS: [&str; 12] = [
     "/v1/chat/completions",
     "/v1/completions",
     "/v1/messages",
     "/v1/messages/count_tokens",
+    "/v1/v1/messages",
+    "/v1/v1/messages/count_tokens",
     "/v1/responses",
     "/tokenize",
     "/detokenize",
