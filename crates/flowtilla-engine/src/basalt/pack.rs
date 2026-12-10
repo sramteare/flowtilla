@@ -20,7 +20,7 @@
 //!
 //! - Section read cap: [`pack_info`] refuses a `meta` or `tokenizer/*` section whose index
 //!   entry claims more than 256 MiB ([`PackError::SectionTooLarge`]), before reading or
-//!   allocating anything. Python reads every section whole (`tools/model_file.py` 300-305
+//!   allocating anything. Python reads every section whole (`tools/model_file.py` 302-306
 //!   `read`). Real packs carry a few MiB in each, so the cap only refuses a corrupt or hostile
 //!   index entry, which would otherwise make the start allocate up to the whole file and could
 //!   push the machine into the OOM killer. The refusal covers that model only (condition 3).

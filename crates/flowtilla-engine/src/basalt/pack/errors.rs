@@ -58,7 +58,7 @@ pub enum PackError {
     MissingSection { path: String, name: String },
     /// A section `pack_info` reads (meta, `tokenizer/*`) larger than `INFO_SECTION_CAP`:
     /// `{path}: section '{name}' is {size} bytes, over the {cap} a meta or tokenizer section may
-    /// hold`. Python reads it whole (basalt @ 0db0a4faa `tools/model_file.py` 300-305); a corrupt
+    /// hold`. Python reads it whole (basalt @ 0db0a4faa `tools/model_file.py` 302-306); a corrupt
     /// index entry would make the start allocate up to the whole file, so this refuses that
     /// model only (condition 3).
     SectionTooLarge {
