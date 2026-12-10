@@ -1,0 +1,903 @@
+//! The Anthropic Messages goldens (task LD5): `POST /v1/messages` and
+//! `POST /v1/messages/count_tokens`, streamed and not, the `/v1/v1` aliases and
+//! the `?beta=true` query, answered against the Python conformance goldens in
+//! `conformance/golden/python/`.
+//!
+//! Each test scripts the engine's answer - the thinking, the content and the
+//! tool-call fragments a mock would have produced, and the counts of its `DONE`
+//! line - into a [`GoldenBackend`], drives the scenario's requests through the
+//! real routes, and compares the answers, normalised by `conformance/normalize.json`,
+//! with the goldens' recorded bodies. The route, the `Anthropic` translation
+//! (`flowtilla_api::anthropic`) and the event writer are what is under test;
+//! the engine behind them is the script.
+//!
+//! The streamed `message_start` and the count route carry the prompt's token
+//! count the server knows before the reply (IR-4: the model's `ModelText` port,
+//! `docs/followups.md`), so the rig scripts a fixed count into the config's
+//! `model_text` for the scenarios whose goldens pin one.
+//!
+//! Requests run in-process through axum's tower `oneshot` (reqwest is banned
+//! here), as the LC1 chat-golden tests do.
+
+#![allow(
+    clippy::doc_markdown,
+    clippy::expect_used,
+    clippy::too_many_lines,
+    clippy::unwrap_used
+)]
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use axum::body::to_bytes;
+use flowtilla_engine::backend::{
+    Backend, Exit, Generation as EngineGeneration, LaunchSpec, ParkCheck, ParkOutcome, Ready, SpawnReport,
+};
+use flowtilla_engine::capabilities::Capabilities;
+use flowtilla_engine::fake::FakeBackend;
+use flowtilla_engine::generate::{
+    channel, ChatMessage, Delta, FinishReason, GenRequest, GenStream, Lease as EngineLease, ReasoningSpec, Timings,
+    ToolCallDelta, ToolSpec, Usage,
+};
+use flowtilla_engine::outcome::EngineResult;
+use flowtilla_router::api::{ModelId, ReplicaBackend};
+use flowtilla_server::model_text::ModelText;
+use flowtilla_server::testing::TestServer;
+use serde_json::{json, Value};
+
+/// The model every golden names: the mock's alias, the one a single-model
+/// server serves.
+const MODEL: &str = "basalt";
+
+// The scripted engine.
+
+/// One tool call the script answers with: the name and the argument pieces,
+/// the granularity the streamed goldens carry (`{`, `"city":`, one character
+/// of the value at a time). The id is minted per generation, as the engine's
+/// parser mints one per call, so no two turns repeat an id.
+#[derive(Clone)]
+struct Call {
+    index: u32,
+    name: &'static str,
+    args: &'static [&'static str],
+}
+
+/// The `get_weather` call every tool golden replays.
+const WEATHER: Call = Call {
+    index: 0,
+    name: "get_weather",
+    args: &["{", "\"city\":", "\"", "P", "a", "r", "i", "s", "\"", "}"],
+};
+
+/// The `get_time` call of the two-call golden.
+const TIME: Call = Call {
+    index: 1,
+    name: "get_time",
+    args: &["{", "\"zone\":", "\"", "U", "T", "C", "\"", "}"],
+};
+
+/// One scripted answer: the thinking and the content the engine decoded, the
+/// tool calls it parsed, and what its `DONE` line cost. The backend replays
+/// `reasoning` then `content` a character at a time - the granularity the
+/// streamed goldens carry - then each call's argument pieces in order, and
+/// ends on `finish` with `usage`.
+#[derive(Clone)]
+struct Script {
+    reasoning: &'static str,
+    content: &'static str,
+    calls: &'static [Call],
+    usage: Usage,
+    finish: FinishReason,
+}
+
+/// The mock's default script (`serve/engine/mock.py`): a thinking block and an
+/// answer, split at the `</think>` the engine's parser reads.
+const DEFAULT_SCRIPT: Script = Script {
+    reasoning: "Thinking about it.",
+    content: "Hello from the mock engine.",
+    calls: &[],
+    usage: Usage {
+        prompt_tokens: 246,
+        completion_tokens: 56,
+        cached_tokens: 0,
+    },
+    finish: FinishReason::Stop,
+};
+
+/// The default answer at the prompt size the scenario's body renders to - the
+/// usage is the script's, the text the mock's.
+const fn default_at(prompt: u32, completion: u32) -> Script {
+    Script {
+        usage: Usage {
+            prompt_tokens: prompt,
+            completion_tokens: completion,
+            cached_tokens: 0,
+        },
+        ..DEFAULT_SCRIPT
+    }
+}
+
+/// A reply that only makes the `get_weather` call.
+const fn weather(prompt: u32, completion: u32) -> Script {
+    Script {
+        reasoning: "",
+        content: "",
+        calls: &[WEATHER],
+        usage: Usage {
+            prompt_tokens: prompt,
+            completion_tokens: completion,
+            cached_tokens: 0,
+        },
+        finish: FinishReason::ToolCalls,
+    }
+}
+
+/// A backend that answers every generation with a script: the `GoldenBackend`
+/// is the engine of these tests, so the reply it decodes is the one the golden
+/// recorded, and the route's translation and writers are what is measured.
+///
+/// The lifecycle rides the fake engine behind it (as LC1's does); only
+/// `generate` is its own, replaying the script of the request in arrival
+/// order, and the last script repeats when more requests come than there are
+/// scripts (`serve/engine/mock.py` 62-66).
+struct GoldenBackend {
+    inner: Arc<FakeBackend>,
+    scripts: Vec<Script>,
+    turn: AtomicUsize,
+    /// The mint for tool-call ids: unique per call per generation, as the
+    /// parser's ids are.
+    calls: AtomicUsize,
+}
+
+impl GoldenBackend {
+    fn new(scripts: Vec<Script>) -> Arc<Self> {
+        Arc::new(Self {
+            inner: Arc::new(FakeBackend::builder(MODEL).build()),
+            scripts,
+            turn: AtomicUsize::new(0),
+            calls: AtomicUsize::new(0),
+        })
+    }
+}
+
+impl Backend for GoldenBackend {
+    fn start(
+        &self,
+        spec: &LaunchSpec,
+        generation: EngineGeneration,
+        on_spawn: SpawnReport,
+    ) -> impl Future<Output = EngineResult<Ready>> + Send {
+        self.inner.start(spec, generation, on_spawn)
+    }
+
+    fn unload(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.unload()
+    }
+
+    fn park(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
+        self.inner.park(fits)
+    }
+
+    fn wake(&self, free_mib: &[(u32, u64)]) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.wake(free_mib)
+    }
+
+    fn evict(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.evict()
+    }
+
+    fn sleep(&self, fits: ParkCheck) -> impl Future<Output = EngineResult<ParkOutcome>> + Send {
+        self.inner.sleep(fits)
+    }
+
+    fn wake_from_sleep(&self) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.wake_from_sleep()
+    }
+
+    fn vram(&self, reserve_mib: u64) -> impl Future<Output = EngineResult<()>> + Send {
+        self.inner.vram(reserve_mib)
+    }
+
+    fn exited(&self) -> impl Future<Output = Exit> + Send {
+        self.inner.exited()
+    }
+
+    fn generate(
+        &self,
+        _lease: EngineLease,
+        _request: GenRequest,
+    ) -> impl Future<Output = EngineResult<GenStream>> + Send {
+        let picked = self.turn.fetch_add(1, Ordering::Relaxed);
+        let script = self.scripts[picked.min(self.scripts.len() - 1)].clone();
+        let id_base = self.calls.fetch_add(script.calls.len(), Ordering::Relaxed) as u64;
+        async move {
+            let (stream, producer) = channel();
+            tokio::spawn(async move {
+                // The token-by-token replay yields after every step: a real
+                // engine is paced by its own output, and this channel is
+                // bounded - a producer that ran ahead of the reader would
+                // take the `TooSlow` cancel the turn reports as a lost
+                // client, which is a race, not a script.
+                for ch in script.reasoning.chars() {
+                    let delta = Delta {
+                        reasoning: ch.to_string(),
+                        ..Delta::default()
+                    };
+                    if producer.delta(&delta).is_err() {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+                for ch in script.content.chars() {
+                    let delta = Delta {
+                        content: ch.to_string(),
+                        ..Delta::default()
+                    };
+                    if producer.delta(&delta).is_err() {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+                for (n, call) in script.calls.iter().enumerate() {
+                    let id = format!("call_{:020x}", id_base + n as u64);
+                    for (piece, arguments) in call.args.iter().enumerate() {
+                        let delta = Delta {
+                            tool_calls: vec![ToolCallDelta {
+                                index: call.index,
+                                id: (piece == 0).then(|| id.clone()),
+                                name: (piece == 0).then(|| call.name.to_owned()),
+                                arguments: (*arguments).to_owned(),
+                            }],
+                            ..Delta::default()
+                        };
+                        if producer.delta(&delta).is_err() {
+                            break;
+                        }
+                        tokio::task::yield_now().await;
+                    }
+                }
+                // The fake measures no timings: the zeros stand for what an
+                // engine has not measured, and the body omits them.
+                producer.done(script.finish, script.usage, Timings::default());
+                producer.end();
+            });
+            Ok(stream)
+        }
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        self.inner.capabilities()
+    }
+
+    fn death_note(&self) -> Option<String> {
+        self.inner.death_note()
+    }
+
+    fn weights_bytes(&self) -> Option<u64> {
+        self.inner.weights_bytes()
+    }
+
+    fn launch_fingerprint(&self) -> String {
+        self.inner.launch_fingerprint()
+    }
+}
+
+// The scripted tokenizer.
+
+/// A [`ModelText`] port that counts every prompt as `n` tokens: the prompt is
+/// rendered to `n` characters and every character counts as one token, so the
+/// route's render-then-tokenize count is `n` whatever the request held (IR-4:
+/// `docs/followups.md`, the real port is LC5's).
+struct FixedCount {
+    n: u32,
+}
+
+impl ModelText for FixedCount {
+    fn tokenize(&self, text: &str, _parse_special: bool) -> Vec<u32> {
+        (0..text.chars().count())
+            .map(|i| u32::try_from(i).unwrap_or(u32::MAX))
+            .collect()
+    }
+
+    fn detokenize(&self, ids: &[u32]) -> Result<String, String> {
+        Ok(ids.iter().map(|_| "x").collect())
+    }
+
+    fn render(
+        &self,
+        _messages: &[ChatMessage],
+        _tools: &[ToolSpec],
+        _reasoning: &ReasoningSpec,
+    ) -> Result<String, String> {
+        Ok("x".repeat(self.n as usize))
+    }
+}
+
+// The normaliser: `conformance/normalize.json`'s rules, as the Python
+// conformance harness applies them (`prototype/basalt-conformance`
+// `normalize.rs`).
+
+/// One `id_patterns` entry: a literal prefix and a character class, the shape
+/// every pattern in `normalize.json` has (`^msg_[0-9A-Za-z]+$` and friends).
+struct IdPattern {
+    prefix: String,
+    charset: String,
+}
+
+/// Whether every character of `rest` lies in a `start-end` range of `charset`.
+fn charset_matches(rest: &str, charset: &str) -> bool {
+    let chars: Vec<char> = charset.chars().collect();
+    !rest.is_empty()
+        && rest.chars().all(|c| {
+            chars
+                .chunks(3)
+                .any(|range| range.len() == 3 && range[0] <= c && c <= range[2])
+        })
+}
+
+/// Parse one pattern: `^prefix[charset]+$`.
+fn parse_pattern(pattern: &str) -> Option<IdPattern> {
+    let body = pattern.strip_prefix('^')?.strip_suffix('$')?;
+    let open = body.find('[')?;
+    let close = body.find(']')?;
+    if close < open {
+        return None;
+    }
+    Some(IdPattern {
+        prefix: body[..open].to_string(),
+        charset: body[open + 1..close].to_string(),
+    })
+}
+
+fn matches(pattern: &IdPattern, value: &str) -> bool {
+    value
+        .strip_prefix(&pattern.prefix)
+        .is_some_and(|rest| charset_matches(rest, &pattern.charset))
+}
+
+/// The normaliser of one scenario: its `mask_keys` blanked to `<masked>` and
+/// its ids numbered `<id:N>` in first-seen order. The id map is held across the
+/// scenario's steps, so a second request's answer carries `<id:2>` as the
+/// golden does.
+///
+/// The walk of an object keys its entries in sorted order: this workspace's
+/// `serde_json` runs with `preserve_order`, so a parsed body keeps the wire's
+/// key order, and the goldens number the ids the harness's sorted walk saw
+/// them in - `055` numbers a collected reply's `tool_use` id `<id:1>` and its
+/// message id `<id:2>`, while `content` sorts before `id` and the message
+/// dict on the wire puts `id` first.
+struct Normalizer {
+    mask_keys: Vec<String>,
+    patterns: Vec<IdPattern>,
+    ids: HashMap<String, usize>,
+    next_id: usize,
+}
+
+impl Normalizer {
+    fn load() -> Self {
+        let rules = load_json("normalize.json");
+        let mask_keys = rules
+            .get("mask_keys")
+            .and_then(Value::as_array)
+            .map(|keys| keys.iter().filter_map(Value::as_str).map(String::from).collect())
+            .unwrap_or_default();
+        let patterns = rules
+            .get("id_patterns")
+            .and_then(Value::as_array)
+            .map(|pats| {
+                pats.iter()
+                    .filter_map(Value::as_str)
+                    .filter_map(parse_pattern)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self {
+            mask_keys,
+            patterns,
+            ids: HashMap::new(),
+            next_id: 0,
+        }
+    }
+
+    fn normalize(&mut self, value: &Value) -> Value {
+        match value {
+            Value::String(text) => match self.id_of(text) {
+                Some(n) => Value::String(format!("<id:{n}>")),
+                None => Value::String(text.clone()),
+            },
+            Value::Array(items) => Value::Array(items.iter().map(|item| self.normalize(item)).collect()),
+            Value::Object(map) => {
+                let mut keys: Vec<&String> = map.keys().collect();
+                keys.sort();
+                let mut out = serde_json::Map::new();
+                for key in keys {
+                    let val = &map[key];
+                    if self.mask_keys.iter().any(|masked| masked == key) {
+                        let kind = match val {
+                            Value::Null => "null",
+                            Value::Bool(_) => "bool",
+                            Value::Number(_) => "number",
+                            Value::String(_) => "string",
+                            Value::Array(_) => "array",
+                            Value::Object(_) => "object",
+                        };
+                        out.insert(key.clone(), Value::String(format!("<masked:{kind}>")));
+                    } else {
+                        out.insert(key.clone(), self.normalize(val));
+                    }
+                }
+                Value::Object(out)
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) => value.clone(),
+        }
+    }
+
+    fn id_of(&mut self, text: &str) -> Option<usize> {
+        if !self.patterns.iter().any(|pattern| matches(pattern, text)) {
+            return None;
+        }
+        if let Some(&seen) = self.ids.get(text) {
+            return Some(seen);
+        }
+        self.next_id += 1;
+        self.ids.insert(text.to_string(), self.next_id);
+        Some(self.next_id)
+    }
+}
+
+// The SSE reader: the reference harness's (`prototype/basalt-conformance`
+// `sse.rs`), each frame as `{"event": ..., "data": ...}` with `data` parsed as
+// JSON or kept as the text it was.
+
+fn parse_sse(body: &str) -> Vec<Value> {
+    let mut events = Vec::new();
+    let mut event: Option<String> = None;
+    let mut data: Option<String> = None;
+    let mut data_seen = false;
+    for line in sse_lines(body) {
+        if line.is_empty() {
+            if data_seen {
+                events.push(event_value(event.as_deref(), data.take().unwrap_or_default()));
+            }
+            event = None;
+            data = None;
+            data_seen = false;
+            continue;
+        }
+        if line.starts_with(':') {
+            continue;
+        }
+        let (field, value) = match line.split_once(':') {
+            Some((f, v)) => (f, v.strip_prefix(' ').unwrap_or(v)),
+            None => (line, ""),
+        };
+        match field {
+            "event" => event = Some(value.to_string()),
+            "data" => {
+                data_seen = true;
+                match data.take() {
+                    Some(mut held) => {
+                        held.push('\n');
+                        held.push_str(value);
+                        data = Some(held);
+                    }
+                    None => data = Some(value.to_string()),
+                }
+            }
+            _ => {}
+        }
+    }
+    if data_seen {
+        events.push(event_value(event.as_deref(), data.unwrap_or_default()));
+    }
+    events
+}
+
+fn event_value(event: Option<&str>, data: String) -> Value {
+    let parsed = serde_json::from_str::<Value>(&data).unwrap_or_else(|_| Value::String(data));
+    json!({ "event": event, "data": parsed })
+}
+
+fn sse_lines(body: &str) -> Vec<&str> {
+    let bytes = body.as_bytes();
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\n' || bytes[i] == b'\r' {
+            out.push(&body[start..i]);
+            if bytes[i] == b'\r' && i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+                i += 1;
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    if start < body.len() {
+        out.push(&body[start..]);
+    }
+    out
+}
+
+// The rig.
+
+fn conformance_path(rel: &str) -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../conformance")
+        .join(rel)
+}
+
+fn load_json(rel: &str) -> Value {
+    let path = conformance_path(rel);
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("bad json in {}: {e}", path.display()))
+}
+
+/// A server whose scripted engine is up, with the scenario's model served
+/// and, where `input_tokens` names one, the model's text port counting every
+/// prompt as that many tokens.
+async fn raised_with(backend: Arc<GoldenBackend>, input_tokens: Option<u32>) -> TestServer {
+    let server = TestServer::start_with(&[MODEL], vec![backend as Arc<dyn ReplicaBackend>], |cfg| {
+        if let Some(n) = input_tokens {
+            cfg.model_text.insert(ModelId(1), Arc::new(FixedCount { n }));
+        }
+    })
+    .await
+    .expect("server");
+    server.raise().await.expect("the engines start");
+    // The port above is keyed by the one model's id: `IdSource` counts from 0
+    // and hands 1 first (`crates/flowtilla-router/src/core/types.rs`
+    // `next_model`), so the first model a fresh `Setup::resident` registers is
+    // `ModelId(1)` - the id the port must be keyed under, as the ported-count
+    // goldens (streamed `message_start`, count_tokens) here show.
+    server
+}
+
+/// Drive one scenario against the server and compare every step's answer -
+/// normalised - with the golden's recorded body and status. A step whose
+/// golden body is an array of frames is read as SSE; a `raw_body` step sends
+/// its body bytes as they stand (the bad-JSON step of `059`).
+async fn compare_scenario(server: &TestServer, scenario: &Value, golden: &Value, normalizer: &mut Normalizer) {
+    let steps = scenario["steps"].as_array().expect("the scenario has steps");
+    let goldens = golden["steps"].as_array().expect("the golden has steps");
+    assert_eq!(steps.len(), goldens.len(), "one golden step per scenario step");
+    for (index, (step, golden_step)) in steps.iter().zip(goldens).enumerate() {
+        let path = step["path"].as_str().expect("the step has a path");
+        let body = match step.get("raw_body") {
+            Some(raw) => raw.as_str().expect("a text raw_body").to_owned().into_bytes(),
+            None => step["body"].to_string().into_bytes(),
+        };
+        let want_status = u16::try_from(golden_step["status"].as_u64().expect("a status")).expect("a u16 status");
+        let req = server.build_post(path, body, &[]);
+        let response = server.response(req).await;
+        assert_eq!(response.status().as_u16(), want_status, "step {index} status");
+        let bytes = to_bytes(response.into_body(), 10 << 20).await.expect("the body reads");
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        if golden_step["body"].is_array() {
+            let frames = parse_sse(&text);
+            let normalised: Vec<Value> = frames.iter().map(|frame| normalizer.normalize(frame)).collect();
+            assert_eq!(
+                Value::Array(normalised),
+                golden_step["body"],
+                "step {index}: the streamed answer"
+            );
+        } else {
+            let answer: Value = serde_json::from_str(&text)
+                .unwrap_or_else(|e| panic!("step {index}: the answer is not JSON: {e}: {text}"));
+            let normalised = normalizer.normalize(&answer);
+            assert_eq!(normalised, golden_step["body"], "step {index}: the answer");
+        }
+    }
+}
+
+/// One scenario, end to end: the named golden and scenario files, replayed
+/// against a server with `scripts` as its engine and - where `input_tokens`
+/// names one - a text port counting the prompt.
+async fn replay(scripts: Vec<Script>, input_tokens: Option<u32>, name: &str) {
+    let backend = GoldenBackend::new(scripts);
+    let server = raised_with(backend, input_tokens).await;
+    let mut normalizer = Normalizer::load();
+    compare_scenario(
+        &server,
+        &load_json(&format!("scenarios/{name}.json")),
+        &load_json(&format!("golden/python/{name}.json")),
+        &mut normalizer,
+    )
+    .await;
+}
+
+// The goldens.
+
+/// `050-messages-text`: a plain question, answered with the mock's thinking
+/// and its answer, collected into one `message`.
+#[tokio::test]
+async fn golden_050_messages_text() {
+    replay(vec![DEFAULT_SCRIPT], None, "050-messages-text").await;
+}
+
+/// `051-messages-stream`: the same answer streamed - the opening frame with
+/// the prompt's count, the thinking and the text blocks a character at a
+/// time, the counts on the `message_delta`, then `message_stop`.
+#[tokio::test]
+async fn golden_051_messages_stream() {
+    replay(vec![DEFAULT_SCRIPT], Some(246), "051-messages-stream").await;
+}
+
+/// `052-messages-max-tokens`: the cap cuts the reply short - the text block
+/// holds half a thought, `stop_reason` "max_tokens".
+#[tokio::test]
+async fn golden_052_messages_max_tokens() {
+    replay(
+        vec![Script {
+            reasoning: "",
+            content: "Thinking a",
+            calls: &[],
+            usage: Usage {
+                prompt_tokens: 40,
+                completion_tokens: 10,
+                cached_tokens: 0,
+            },
+            finish: FinishReason::Length,
+        }],
+        None,
+        "052-messages-max-tokens",
+    )
+    .await;
+}
+
+/// `053-messages-stop-sequences`: a reply that ends on a stop sequence. The
+/// engine's `DONE` line carries no stop string (`docs/followups.md` IR-1), so
+/// the writer answers `end_turn` where the golden says `stop_sequence` - the
+/// step fails until IR-1 lands; it is the task's reported, unpinned-elsewhere
+/// STOP item, not a loosened expectation.
+#[tokio::test]
+async fn golden_053_messages_stop_sequences() {
+    replay(
+        vec![Script {
+            reasoning: "Thinking about it.",
+            content: "Hello from the ",
+            calls: &[],
+            usage: Usage {
+                prompt_tokens: 246,
+                completion_tokens: 47,
+                cached_tokens: 0,
+            },
+            finish: FinishReason::Stop,
+        }],
+        None,
+        "053-messages-stop-sequences",
+    )
+    .await;
+}
+
+/// `054-messages-system`: a top-level `system` joins the messages ahead of
+/// the turns; the answer itself is the mock's, at the bigger prompt.
+#[tokio::test]
+async fn golden_054_messages_system() {
+    replay(vec![default_at(262, 56)], None, "054-messages-system").await;
+}
+
+/// `055-messages-tool`: a reply that is one `tool_use` block, collected and
+/// streamed - the call's block opens with its id and name and its arguments
+/// ride the `input_json_delta` pieces the engine decoded.
+#[tokio::test]
+async fn golden_055_messages_tool() {
+    replay(
+        vec![weather(1301, 96), weather(1301, 96)],
+        Some(1301),
+        "055-messages-tool",
+    )
+    .await;
+}
+
+/// `056-messages-thinking`: a `thinking` block the request asked for; the
+/// answer is the mock's at the prompt that thinking words render to.
+#[tokio::test]
+async fn golden_056_messages_thinking() {
+    replay(vec![default_at(175, 56)], None, "056-messages-thinking").await;
+}
+
+/// `057-messages-count-tokens`: the count route answers the prompt's tokens
+/// without running the model.
+#[tokio::test]
+async fn golden_057_messages_count_tokens() {
+    replay(vec![DEFAULT_SCRIPT], Some(246), "057-messages-count-tokens").await;
+}
+
+/// `058-messages-alias`: the same two routes under the `/v1/v1` aliases the
+/// Python folds back onto `/v1/messages`.
+#[tokio::test]
+async fn golden_058_messages_alias() {
+    replay(vec![DEFAULT_SCRIPT], Some(246), "058-messages-alias").await;
+}
+
+/// `059-messages-errors`: the errors the routes answer before and instead of
+/// a generation - Python's own bad-JSON text, the missing messages, the
+/// single-model fallback an unknown name gets, a part type the translation
+/// drops, and the `""` model the fallback does not cover.
+#[tokio::test]
+async fn golden_059_messages_errors() {
+    replay(vec![DEFAULT_SCRIPT], None, "059-messages-errors").await;
+}
+
+/// `070-messages-tool-result`: the tool call, then its result sent back and
+/// the answer that follows it.
+#[tokio::test]
+async fn golden_070_messages_tool_result() {
+    replay(
+        vec![
+            weather(1301, 96),
+            Script {
+                reasoning: "Checked.",
+                content: "Sunny and 21C in Paris.",
+                calls: &[],
+                usage: Usage {
+                    prompt_tokens: 1483,
+                    completion_tokens: 42,
+                    cached_tokens: 0,
+                },
+                finish: FinishReason::Stop,
+            },
+        ],
+        None,
+        "070-messages-tool-result",
+    )
+    .await;
+}
+
+/// `071-messages-tool-choice`: the call under `"auto"`, under `"any"` and
+/// under a named choice the prompt size drops for.
+#[tokio::test]
+async fn golden_071_messages_tool_choice() {
+    replay(
+        vec![weather(1301, 96), weather(1301, 96), weather(252, 96)],
+        None,
+        "071-messages-tool-choice",
+    )
+    .await;
+}
+
+/// `072-messages-two-tool-calls`: two calls in one reply, collected and
+/// streamed - each call its own block, opened when its first piece comes.
+#[tokio::test]
+async fn golden_072_messages_two_tool_calls() {
+    let two = Script {
+        reasoning: "",
+        content: "",
+        calls: &[WEATHER, TIME],
+        usage: Usage {
+            prompt_tokens: 1468,
+            completion_tokens: 187,
+            cached_tokens: 0,
+        },
+        finish: FinishReason::ToolCalls,
+    };
+    replay(vec![two], Some(1468), "072-messages-two-tool-calls").await;
+}
+
+/// `073-messages-thinking-tool-use`: thinking first, then the call - the
+/// thinking block closes and the `tool_use` block opens.
+#[tokio::test]
+async fn golden_073_messages_thinking_tool_use() {
+    replay(
+        vec![Script {
+            reasoning: "Thinking about it.",
+            content: "",
+            calls: &[WEATHER],
+            usage: Usage {
+                prompt_tokens: 1301,
+                completion_tokens: 124,
+                cached_tokens: 0,
+            },
+            finish: FinishReason::ToolCalls,
+        }],
+        None,
+        "073-messages-thinking-tool-use",
+    )
+    .await;
+}
+
+/// `074-messages-stream-stop-sequences`: the streamed stop-sequence reply -
+/// the same IR-1 gap as `053`, reported there.
+#[tokio::test]
+async fn golden_074_messages_stream_stop_sequences() {
+    replay(
+        vec![Script {
+            reasoning: "Thinking about it.",
+            content: "Hello from the ",
+            calls: &[],
+            usage: Usage {
+                prompt_tokens: 246,
+                completion_tokens: 47,
+                cached_tokens: 0,
+            },
+            finish: FinishReason::Stop,
+        }],
+        Some(246),
+        "074-messages-stream-stop-sequences",
+    )
+    .await;
+}
+
+/// `075-messages-stream-max-tokens`: the streamed cap cut - the text block's
+/// half thought and the `max_tokens` finish.
+#[tokio::test]
+async fn golden_075_messages_stream_max_tokens() {
+    replay(
+        vec![Script {
+            reasoning: "",
+            content: "Thinking a",
+            calls: &[],
+            usage: Usage {
+                prompt_tokens: 40,
+                completion_tokens: 10,
+                cached_tokens: 0,
+            },
+            finish: FinishReason::Length,
+        }],
+        Some(40),
+        "075-messages-stream-max-tokens",
+    )
+    .await;
+}
+
+/// `076-messages-beta-query`: all three routes with `?beta=true` on the path
+/// - the query rides along and changes nothing.
+#[tokio::test]
+async fn golden_076_messages_beta_query() {
+    replay(vec![DEFAULT_SCRIPT], Some(246), "076-messages-beta-query").await;
+}
+
+/// `077-messages-system-blocks`: a `system` given as content blocks; the
+/// answer is the mock's at the prompt those blocks render to.
+#[tokio::test]
+async fn golden_077_messages_system_blocks() {
+    replay(vec![default_at(281, 56)], None, "077-messages-system-blocks").await;
+}
+
+/// `078-messages-count-tokens-tools`: the count route renders the tools it
+/// was offered into the prompt it counts.
+#[tokio::test]
+async fn golden_078_messages_count_tokens_tools() {
+    replay(vec![DEFAULT_SCRIPT], Some(1301), "078-messages-count-tokens-tools").await;
+}
+
+/// `079-messages-tool-choice-forced`: a forced call the engine never made -
+/// the raw tool markup stands as text with `end_turn` - and a named choice
+/// no offered tool answers to.
+#[tokio::test]
+async fn golden_079_messages_tool_choice_forced() {
+    let markup = "<tool_call>\n<function=get_weather>\nI will check the weather now.";
+    replay(
+        vec![
+            Script {
+                reasoning: "I will check the weather now.\n",
+                content: markup,
+                calls: &[],
+                usage: Usage {
+                    prompt_tokens: 1301,
+                    completion_tokens: 105,
+                    cached_tokens: 0,
+                },
+                finish: FinishReason::Stop,
+            },
+            Script {
+                reasoning: "",
+                content: markup,
+                calls: &[],
+                usage: Usage {
+                    prompt_tokens: 1138,
+                    completion_tokens: 30,
+                    cached_tokens: 0,
+                },
+                finish: FinishReason::Stop,
+            },
+        ],
+        None,
+        "079-messages-tool-choice-forced",
+    )
+    .await;
+}
