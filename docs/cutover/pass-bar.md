@@ -90,7 +90,7 @@ the user). Known candidates for the register, to be decided before G1 starts:
 
 - error `message` wording where a test of the Python pins the status and the `type` but not the text;
 - a reference fix newer than the reference commit, carried by Flowtilla on purpose (a row in [drift.md](drift.md)
-  with the decision "port before the shadow" is then a mismatch by design and goes in the register with the drift
+  with the decision **port ahead** is then a mismatch by design and goes in the register with the drift
   row's id).
 
 ### 1.3 Coverage
