@@ -129,6 +129,8 @@ ALIAS="smoke"
 WORK=""
 AVOID_PORTS=()
 SELF_TEST=0
+# A self-test hook only (st_s4): never taken from the caller's environment.
+unset ST_CGROUP_PATH
 
 while (($# > 0)); do
   case "$1" in
@@ -181,8 +183,7 @@ done
 # need_user_systemd: the run needs a user systemd that makes transient scopes,
 # as on the GPU host. Anywhere else the script refuses with one line, exit 2.
 need_user_systemd() {
-  local state
-  local out
+  local state out fs
   state=$(systemctl --user is-system-running 2>&1) || true
   case "$state" in
     running | degraded | starting) ;;
@@ -191,7 +192,20 @@ need_user_systemd() {
       exit 2
       ;;
   esac
-  if ! out=$(systemd-run --user --scope -q true 2>&1); then
+  # The process lists are read from the unified cgroup hierarchy (cgroup v2):
+  # on a v1 or hybrid host every read would come back wrong.
+  fs=$(stat -fc %T /sys/fs/cgroup 2>&1) || fs="no answer: $fs"
+  if [[ $fs != cgroup2fs ]]; then
+    printf 'this smoke needs the unified cgroup v2 hierarchy at /sys/fs/cgroup, as on the GPU host; it is %s here\n' "$fs" >&2
+    exit 2
+  fi
+  # systemd-run expands $VAR in its arguments since v254 unless told not to:
+  # a `$` in a path would be rewritten. The flag is used where it exists.
+  if out=$(systemd-run --user --scope --expand-environment=no -q true 2>&1); then
+    SR_NOEXPAND=(--expand-environment=no)
+  elif out=$(systemd-run --user --scope -q true 2>&1); then
+    SR_NOEXPAND=()
+  else
     printf 'this smoke needs a user systemd (systemd-run --user --scope), as on the GPU host; systemd-run --user --scope cannot start a scope here: %s\n' "$out" >&2
     exit 2
   fi
@@ -208,48 +222,74 @@ need_user_systemd() {
 #            left" fails on it.
 # ST_CGROUP_PATH is a self-test hook only (st_s4): it stands in for the cgroup
 # path so that a read failure can be forced. A real run never sets it.
+SR_NOEXPAND=()
 SCOPE_PIDS=()
 SCOPE_STATE=unknown
+# The cgroup dir of each scope, recorded the first time it is read while the
+# unit is loaded (unit name -> /sys/fs/cgroup/... dir).
+declare -A SCOPE_DIRS=()
 scope_read() {
-  local unit=$1 cg dir text active
+  local unit=$1 cg dir text active rc events
   SCOPE_PIDS=()
   SCOPE_STATE=unknown
   if [[ -n ${ST_CGROUP_PATH-} ]]; then
     dir=$ST_CGROUP_PATH
+  elif [[ -n ${SCOPE_DIRS[$unit]-} ]]; then
+    # The dir recorded while the unit was loaded: judged by the dir itself even
+    # after the unit is stopped and collected - a cgroup a stuck process keeps
+    # alive outlives its unit (review M2).
+    dir=${SCOPE_DIRS[$unit]}
   else
     if ! cg=$(systemctl --user show -p ControlGroup --value "$unit" 2>>"$SINK"); then
       printf 'scope_read %s: systemctl show failed - unknown\n' "$unit" >>"$SINK"
       return 0
     fi
     if [[ -z $cg ]]; then
-      # No cgroup: the unit is not loaded (collected) or not running.
-      active=$(systemctl --user is-active "$unit" 2>>"$SINK") || true
-      case "$active" in
-        inactive | failed | "") SCOPE_STATE=empty ;;
-        *) printf 'scope_read %s: no ControlGroup while %s - unknown\n' "$unit" "$active" >>"$SINK" ;;
-      esac
+      # No cgroup was ever recorded and the unit has none: empty only when
+      # systemctl answers that the unit is inactive or failed (rc 3) - a
+      # failed systemctl (empty output, another rc) is unknown (review M1).
+      rc=0
+      active=$(systemctl --user is-active "$unit" 2>>"$SINK") || rc=$?
+      if ((rc == 3)) && [[ $active == inactive || $active == failed ]]; then
+        SCOPE_STATE=empty
+      else
+        printf 'scope_read %s: no ControlGroup and is-active answered "%s" (rc %s) - unknown\n' "$unit" "$active" "$rc" >>"$SINK"
+      fi
       return 0
     fi
     dir=/sys/fs/cgroup$cg
+    SCOPE_DIRS[$unit]=$dir
   fi
   if [[ ! -e $dir ]]; then
     SCOPE_STATE=empty
     return 0
   fi
-  if ! text=$(cat "$dir/cgroup.procs" 2>>"$SINK"); then
+  # Emptiness is the cgroup's own recursive word, `populated 0` in
+  # cgroup.events (cgroup.procs lists only this cgroup, not its children).
+  if ! events=$(cat "$dir/cgroup.events" 2>>"$SINK"); then
     if [[ ! -e $dir ]]; then
       SCOPE_STATE=empty
     else
-      printf 'scope_read %s: %s/cgroup.procs exists but cannot be read - unknown\n' "$unit" "$dir" >>"$SINK"
+      printf 'scope_read %s: %s/cgroup.events exists but cannot be read - unknown\n' "$unit" "$dir" >>"$SINK"
     fi
     return 0
   fi
-  read -ra SCOPE_PIDS <<<"$(printf '%s' "$text" | tr '\n' ' ')"
-  if ((${#SCOPE_PIDS[@]} == 0)); then
+  if [[ $events == *"populated 0"* ]]; then
     SCOPE_STATE=empty
-  else
-    SCOPE_STATE=procs
+    return 0
   fi
+  if [[ $events != *"populated 1"* ]]; then
+    printf 'scope_read %s: %s/cgroup.events says neither populated 0 nor 1 - unknown\n' "$unit" "$dir" >>"$SINK"
+    return 0
+  fi
+  if ! text=$(cat "$dir/cgroup.procs" 2>>"$SINK"); then
+    printf 'scope_read %s: %s/cgroup.procs cannot be read while populated - unknown\n' "$unit" "$dir" >>"$SINK"
+    return 0
+  fi
+  # Populated: the list may still be empty here when the processes sit in a
+  # child cgroup - then the state is procs with no pid of its own, never empty.
+  read -ra SCOPE_PIDS <<<"$(printf '%s' "$text" | tr '\n' ' ')"
+  SCOPE_STATE=procs
   return 0
 }
 
@@ -384,7 +424,7 @@ st_scope() {
   ST_SEQ=$((ST_SEQ + 1))
   ST_UNIT="ls1-selftest-$(date +%Y%m%d-%H%M%S)-$$-$ST_SEQ.scope"
   ST_SCOPES+=("$ST_UNIT")
-  systemd-run --user --scope --unit="$ST_UNIT" --collect -q -- bash -c "$1" >>"$SINK" 2>&1 &
+  systemd-run --user --scope "${SR_NOEXPAND[@]}" --unit="$ST_UNIT" --collect -q -- bash -c "$1" >>"$SINK" 2>&1 &
   ST_MAIN=$!
   for ((n = 0; n < 50; n++)); do
     in_scope "$ST_UNIT" "$ST_MAIN" && return 0
@@ -475,8 +515,9 @@ st_s3() {
   else
     st_bad "s3: a scope holding only its main pid failed the unload check (rc $rc, $SCOPE_STATE: ${SCOPE_PIDS[*]-})"
   fi
-  scope_stop "$ST_UNIT" || true
-  wait "$ST_MAIN" 2>>"$SINK" || true
+  if scope_stop "$ST_UNIT"; then
+    wait "$ST_MAIN" 2>>"$SINK" || true
+  fi
   if ! st_scope "sleep 300 & wait"; then
     st_bad "s3: the second payload never showed up in its scope $ST_UNIT"
     return 0
@@ -493,8 +534,9 @@ st_s3() {
   else
     st_bad "s3: a scope holding its main pid and a child answered rc $rc, not 1 ($SCOPE_STATE: ${SCOPE_PIDS[*]-})"
   fi
-  scope_stop "$ST_UNIT" || true
-  wait "$ST_MAIN" 2>>"$SINK" || true
+  if scope_stop "$ST_UNIT"; then
+    wait "$ST_MAIN" 2>>"$SINK" || true
+  fi
   return 0
 }
 
@@ -506,27 +548,54 @@ st_s3() {
 st_s4() {
   local dir="$WORK/s4-cgroup"
   mkdir -p "$dir"
+  printf 'populated 1\nfrozen 0\n' >"$dir/cgroup.events"
   printf '123\n' >"$dir/cgroup.procs"
-  chmod 000 "$dir/cgroup.procs"
-  if cat "$dir/cgroup.procs" >>"$SINK" 2>&1; then
+  chmod 000 "$dir/cgroup.events" "$dir/cgroup.procs"
+  if cat "$dir/cgroup.events" >>"$SINK" 2>&1; then
     st_bad "s4: the mode-000 file is readable (root?): the read failure cannot be forced"
-    chmod 600 "$dir/cgroup.procs"
+    chmod 600 "$dir/cgroup.events" "$dir/cgroup.procs"
     return 0
   fi
   ST_CGROUP_PATH=$dir
   scope_read "s4.scope"
   if [[ $SCOPE_STATE == unknown ]]; then
-    st_ok "s4: an unreadable cgroup.procs reads unknown, not empty"
+    st_ok "s4: unreadable cgroup files read unknown, not empty"
   else
-    st_bad "s4: an unreadable cgroup.procs read $SCOPE_STATE"
+    st_bad "s4: unreadable cgroup files read $SCOPE_STATE"
   fi
   if scope_empty "s4.scope"; then
-    st_bad "s4: the nothing-left check passed on an unreadable cgroup.procs"
+    st_bad "s4: the nothing-left check passed on unreadable cgroup files"
   else
-    st_ok "s4: the nothing-left check fails on an unreadable cgroup.procs"
+    st_ok "s4: the nothing-left check fails on unreadable cgroup files"
   fi
   ST_CGROUP_PATH=""
-  chmod 600 "$dir/cgroup.procs"
+  chmod 600 "$dir/cgroup.events" "$dir/cgroup.procs"
+  return 0
+}
+
+# s6: emptiness is the cgroup's recursive `populated` word, not its own
+# process list: a cgroup whose cgroup.procs is empty while cgroup.events says
+# `populated 1` (its processes sit in a child cgroup, or a stuck one outlived
+# the unit) is NOT empty; `populated 0` is. A dir of the self-test's own stands
+# in through ST_CGROUP_PATH.
+st_s6() {
+  local dir="$WORK/s6-cgroup"
+  mkdir -p "$dir"
+  printf 'populated 1\nfrozen 0\n' >"$dir/cgroup.events"
+  : >"$dir/cgroup.procs"
+  ST_CGROUP_PATH=$dir
+  if scope_empty "s6.scope"; then
+    st_bad "s6: a populated cgroup with an empty process list read empty"
+  else
+    st_ok "s6: a populated cgroup with an empty process list is not empty ($SCOPE_STATE)"
+  fi
+  printf 'populated 0\nfrozen 0\n' >"$dir/cgroup.events"
+  if scope_empty "s6.scope"; then
+    st_ok "s6: populated 0 reads empty"
+  else
+    st_bad "s6: populated 0 read $SCOPE_STATE"
+  fi
+  ST_CGROUP_PATH=""
   return 0
 }
 
@@ -547,7 +616,7 @@ st_s5() {
 st_cleanup() {
   local unit
   for unit in ${ST_SCOPES[@]+"${ST_SCOPES[@]}"}; do
-    scope_stop "$unit" || printf 'self-test cleanup: %s still reads %s: %s\n' "$unit" "$SCOPE_STATE" "${SCOPE_PIDS[*]-}" >&2
+    scope_stop "$unit" || st_bad "self-test cleanup: $unit still reads $SCOPE_STATE: ${SCOPE_PIDS[*]-}"
   done
   ST_SCOPES=()
 }
@@ -571,6 +640,7 @@ st_main() {
   st_s3
   st_s4
   st_s5
+  st_s6
   st_cleanup
   printf '\nself-test: %d passed, %d failed\n' "$ST_PASSES" "$ST_FAILS"
   if ((ST_FAILED == 1)); then
@@ -707,14 +777,16 @@ cleanup() {
   if [[ -n $SCOPE ]] && ! cleanup_scope; then
     printf 'FAIL cleanup: the scope %s still reads %s after its stop: %s\n' \
       "$SCOPE" "$SCOPE_STATE" "${SCOPE_PIDS[*]-}"
-    rc=1
+    ((rc != 0)) || rc=1
   fi
-  return "$rc"
+  exit "$rc"
 }
 
-trap 'cleanup; exit 130' INT
-trap 'cleanup; exit 143' TERM
-trap 'cleanup || exit 1' EXIT
+# INT/TERM exit with their codes; the EXIT trap then runs the cleanup once and
+# keeps the code (a cleanup that leaves the scope non-empty turns a 0 into 1).
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap cleanup EXIT
 
 # --------------------------------------------------------------------------------
 # the tools, the port and the config
@@ -1060,9 +1132,16 @@ if ((FAILED == 0)); then
   # scope and then execs the command, so `$!` is flowtilla's own pid, this
   # script's child (`wait` answers its exit code), and every process it starts
   # stays in the scope. The unit name is unique to this run.
-  SCOPE="ls1-smoke-$(date +%Y%m%d-%H%M%S)-$$.scope"
+  unit="ls1-smoke-$(date +%Y%m%d-%H%M%S)-$$.scope"
+  # A unit of that name already loaded is somebody else's: never adopted,
+  # never stopped by this run's cleanup (review L2).
+  load=$(systemctl --user show -p LoadState --value "$unit" 2>>"$SINK") || load="unknown"
+  if [[ $load != not-found ]]; then
+    fail start "the unit name $unit is already in use (LoadState $load): not starting"
+  else
+  SCOPE=$unit
   XDG_CACHE_HOME="$WORK/cache" \
-    systemd-run --user --scope --unit="$SCOPE" --collect -q -- \
+    systemd-run --user --scope "${SR_NOEXPAND[@]}" --unit="$SCOPE" --collect -q -- \
     "$FLOWTILLA" --config "$WORK/config.json" --host 127.0.0.1 --port "$PORT" \
     >"$WORK/flowtilla.log" 2>&1 &
   FLOWTILLA_PID=$!
@@ -1113,6 +1192,7 @@ if ((FAILED == 0)); then
     else
       fail start "no loaded model within 600 s: health body [$(body_of "$WORK/health.body")] metrics body [$(body_of "$WORK/metrics.body")]"
     fi
+  fi
   fi
 else
   if ((NO_VRAM_BASELINE == 1)); then
