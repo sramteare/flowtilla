@@ -123,16 +123,20 @@ Its row's test: **a planted difference is reported; a clean replay passes.**
   different status, one whose snapshot shows a different resident: each is reported as exactly that mismatch, at
   that event.
 
-## 5. Open questions (for the integrator and the owners named)
+## 5. Decisions (integrator, 2026-12-10)
 
-1. `--gpu-plan` is built from the fake hardware, in the real answer's format. Its rules (which placements the engine
-   refuses) are the engine's: the wrapper takes them from the engine's documented plan output and the Python's use of
-   it (basalt @ 0db0a4faa `serve/server.py`:150-160, 318-345). If that proves too much to mirror, the scripted rows
-   that need a refused placement are moved to the real-GPU window.
-2. Idle unload and sleep run on wall-clock timers in both routers. Without a shared fake clock, the driver can only
-   shorten the idle settings in the config (the same for both) and wait. Is a config override for the shadow run
-   acceptable? A clock seam on the Python side is excluded (plan §10.3).
-3. Vision models: the fake engine has no image path. The vision cells need either a fake that accepts image input or
-   to be marked out of G1 and checked only in the real-GPU window.
-4. A model served through the generic adapter (none in the live config today) would be faked by the scripted HTTP
-   fake (LB0) behind the same wrapper idea.
+1. **`--gpu-plan`**: the wrapper mirrors the engine's rules as the Python uses them (basalt @ 0db0a4faa
+   `serve/server.py`:150-160, 318-345). Where that proves too much to mirror, the scripted rows that need a refused
+   placement move to the real-GPU window; each moved row is logged here:
+
+   | moved row | why | checked in |
+   | --- | --- | --- |
+   | (none yet) | | |
+
+2. **Idle timers**: a declared shadow-only config override, the same values in both routers' configs, written in the
+   shadow report's header. The order of the timers is kept (unload after sleep where both exist) and both stay well
+   above a turn's length, so the shortening changes timing only, not which event happens.
+3. **Vision**: the vision cells are out of G1 and are checked in the real-GPU window (pass bar G2). No fake image
+   path.
+4. **The generic adapter**: LB0's scripted HTTP fake behind the same wrapper idea; low priority, since the live config
+   has none; done after G1's Basalt rows pass.
