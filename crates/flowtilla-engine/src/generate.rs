@@ -1132,7 +1132,9 @@ mod tests {
             GenEvent::Done { stop_sequence, .. } => {
                 assert_eq!(stop_sequence, None, "`done` sends no stop string");
             }
-            other @ (GenEvent::Delta(_) | GenEvent::Error(_)) => panic!("the end was {other:?}"),
+            other @ (GenEvent::Delta(_) | GenEvent::Error(_) | GenEvent::Counted { .. }) => {
+                panic!("the end was {other:?}")
+            }
         }
     }
 
@@ -1151,7 +1153,9 @@ mod tests {
             GenEvent::Done { stop_sequence, .. } => {
                 assert_eq!(stop_sequence.as_deref(), Some("END"), "`done_stopped` sends it");
             }
-            other @ (GenEvent::Delta(_) | GenEvent::Error(_)) => panic!("the end was {other:?}"),
+            other @ (GenEvent::Delta(_) | GenEvent::Error(_) | GenEvent::Counted { .. }) => {
+                panic!("the end was {other:?}")
+            }
         }
     }
 }

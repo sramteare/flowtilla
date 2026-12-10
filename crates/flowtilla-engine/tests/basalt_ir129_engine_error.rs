@@ -160,6 +160,8 @@ async fn a_done_stop_still_ends_as_done() {
     let (finish, usage) = loop {
         match bounded!(stream.next()) {
             Some(GenEvent::Delta(_)) => deltas += 1,
+            // IR-11: the count is not a reply token.
+            Some(GenEvent::Counted { .. }) => {}
             Some(GenEvent::Done {
                 finish_reason, usage, ..
             }) => break (finish_reason, usage),

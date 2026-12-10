@@ -2,6 +2,14 @@
 
 LOW review findings that did not block a commit. Newest first.
 
+## IR-11 GenEvent::Counted (2026-12-09, agent review)
+
+- `tests/basalt_la4_fix_la4_fb1_solo_die.rs` `terminal()` returns any non-Delta event, so a Basalt engine that
+  sends Counted (LE1b/LE4) would hand it back as the end and `died()` would panic: skip Counted there when Basalt
+  starts sending it.
+- `Producer::counted` checks and sends in two steps and does not look at a requested cancel: a Counted can follow a
+  cancel (consumers ignore it). Fine for one producer per request; revisit if a Producer is ever shared.
+
 ## IR-1 / IR-2 / IR-9 (2026-12-09, agent review)
 
 - The server routes drop `GenEvent::Done.stop_sequence` (`..` in routes/turn.rs) and read no
