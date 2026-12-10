@@ -454,3 +454,4 @@ Test dependencies
 - An orphaned grandchild of a previous engine (reparented to init) still counts as a holder while it lives.
 - `--conversation-cache-disk-mib 0` still refuses on a shared folder although the engine does not use it then.
 - /proc/<pid>/cwd of a process in another mount namespace names a path in that namespace.
+- The scan and the start race: a holder found by the scan may have exited before the refusal reaches the client (the message names a dead pid), and a holder may start right after a clean scan (TOCTOU; ds-pk1b #3).

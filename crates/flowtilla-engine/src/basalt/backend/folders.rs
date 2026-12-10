@@ -167,7 +167,17 @@ const DESCENT_WALK_CAP: usize = 64;
 #[must_use]
 pub fn live_folder_holder(words: &[String], proc_root: &Path) -> Option<(u32, PathBuf)> {
     let folder = argv::flag_value(words, "--conversation-cache-dir").filter(|dir| !dir.is_empty())?;
-    let ours = canonical_folder(Path::new(folder));
+    // Our own RELATIVE folder means <OUR cwd>/<folder> - the engine is spawned
+    // with `cwd: None` (`backend::start`) - anchored here as a holder's is on
+    // its own cwd below, so a missing relative folder is compared absolute on
+    // both sides. An unreadable cwd leaves it as named.
+    let named = Path::new(folder);
+    let named = if named.is_relative() {
+        std::env::current_dir().map_or_else(|_| named.to_path_buf(), |cwd| cwd.join(named))
+    } else {
+        named.to_path_buf()
+    };
+    let ours = canonical_folder(&named);
     let our_pid = std::process::id();
     let mut pids: Vec<u32> = Vec::new();
     let Ok(entries) = std::fs::read_dir(proc_root) else {
@@ -183,13 +193,7 @@ pub fn live_folder_holder(words: &[String], proc_root: &Path) -> Option<(u32, Pa
         let Ok(raw) = std::fs::read(proc_root.join(pid.to_string()).join("cmdline")) else {
             continue;
         };
-        let holder_words: Vec<String> = raw
-            .split(|byte| *byte == 0)
-            .filter(|word| !word.is_empty())
-            .filter_map(|word| std::str::from_utf8(word).ok().map(str::to_string))
-            .collect();
-        let Some(theirs) = argv::flag_value(&holder_words, "--conversation-cache-dir").filter(|dir| !dir.is_empty())
-        else {
+        let Some(theirs) = holder_folder(&raw) else {
             continue;
         };
         if pid == our_pid || is_our_descendant(pid, our_pid, proc_root) {
@@ -199,7 +203,7 @@ pub fn live_folder_holder(words: &[String], proc_root: &Path) -> Option<(u32, Pa
         // join it onto the process's cwd link before canonicalizing. An
         // unreadable cwd link: the process is not seen (like an unreadable
         // cmdline). Ours stays against our own cwd.
-        let named = Path::new(theirs);
+        let named = Path::new(&theirs);
         let named = if named.is_relative() {
             let Ok(cwd) = std::fs::read_link(proc_root.join(pid.to_string()).join("cwd")) else {
                 continue;
@@ -214,6 +218,23 @@ pub fn live_folder_holder(words: &[String], proc_root: &Path) -> Option<(u32, Pa
         }
     }
     None
+}
+
+/// The folder a raw `/proc/<pid>/cmdline` names: the word after its LAST
+/// `--conversation-cache-dir`, read by position as Python's `flag_value`
+/// reads an argv (basalt @ 0db0a4faa `serve/engine/flags.py` 5-13: the word
+/// after the last flag; the `--flag=value` form is not read). The words are
+/// NUL-separated and the trailing NUL ends the last one. A word that is not
+/// UTF-8 keeps its place, so it never shifts the next word into the value;
+/// a value that is not UTF-8, or empty, is no folder.
+fn holder_folder(raw: &[u8]) -> Option<String> {
+    let raw = raw.strip_suffix(&[0]).unwrap_or(raw);
+    let words: Vec<&[u8]> = raw.split(|byte| *byte == 0).collect();
+    let at = words
+        .iter()
+        .rposition(|word| *word == b"--conversation-cache-dir".as_slice())?;
+    let value = std::str::from_utf8(words.get(at + 1)?).ok()?;
+    (!value.is_empty()).then(|| value.to_string())
 }
 
 /// Whether `pid` is `our_pid` or one of its descendants: the `PPid:` line

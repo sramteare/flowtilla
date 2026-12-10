@@ -780,3 +780,63 @@ fn a_symlink_after_dotdot_in_the_missing_tail_is_resolved() {
     assert_eq!(found, pid, "the holder is the pid the fake tree names");
     assert_eq!(theirs, std::fs::canonicalize(&target).unwrap().join("conv"));
 }
+
+/// Two starts in ONE cwd naming the same MISSING relative folder: our folder
+/// is anchored on our own cwd as the holder's is on its `/proc/<pid>/cwd`, so
+/// the second start sees the first as a holder (the engine is spawned with
+/// `cwd: None`, so a relative folder is the router's cwd).
+#[test]
+fn a_missing_relative_folder_in_the_same_cwd_is_a_holder() {
+    let root = scratch("relative_same_cwd");
+    let cwd = std::env::current_dir().unwrap();
+    let relative = format!("pk1b_absent_{}/conv", std::process::id());
+    assert!(
+        !cwd.join(&relative).exists(),
+        "the relative folder is missing in our cwd"
+    );
+    let pid = fake_pid(0);
+    fake_proc(&root, pid, &["basalt-engine", "--conversation-cache-dir", &relative], 1);
+    fake_cwd(&root, pid, &cwd);
+    let ours = vec!["--conversation-cache-dir".to_string(), relative.clone()];
+    let (found, theirs) = live_folder_holder(&ours, &root)
+        .unwrap_or_else(|| panic!("the same missing relative folder in the same cwd is held"));
+    assert_eq!(found, pid, "the holder is the pid the fake tree names");
+    assert_eq!(theirs, std::fs::canonicalize(&cwd).unwrap().join(&relative));
+    assert!(!cwd.join(&relative).exists(), "the check created nothing");
+}
+
+/// A word that is not UTF-8 keeps its place: a holder whose folder value is
+/// not UTF-8 names no folder, and the word AFTER it is never read as the value
+/// (Python's `flag_value` reads the word after the last flag, flags.py 10-13).
+#[test]
+fn a_non_utf8_value_does_not_shift_the_next_word_into_the_folder() {
+    let root = scratch("non_utf8");
+    let conv = root.join("conv");
+    let pid = fake_pid(0);
+    fake_proc(&root, pid, &["basalt-engine"], 1);
+    let mut cmdline = b"basalt-engine\0--conversation-cache-dir\0\xff\xfe\0".to_vec();
+    cmdline.extend_from_slice(conv.display().to_string().as_bytes());
+    cmdline.push(0);
+    std::fs::write(root.join(pid.to_string()).join("cmdline"), cmdline).unwrap();
+    assert_eq!(
+        live_folder_holder(&words(&conv), &root),
+        None,
+        "the non-UTF-8 value names no folder; the next word is not the value"
+    );
+}
+
+/// The `--conversation-cache-dir=<dir>` form is not read, as Python's
+/// `flag_value` does not read it (flags.py 5-13 compare whole words).
+#[test]
+fn the_equals_form_is_not_read_as_python_does_not() {
+    let root = scratch("equals_form");
+    let conv = root.join("conv");
+    let pid = fake_pid(0);
+    let joined = format!("--conversation-cache-dir={}", conv.display());
+    fake_proc(&root, pid, &["basalt-engine", &joined], 1);
+    assert_eq!(
+        live_folder_holder(&words(&conv), &root),
+        None,
+        "the equals form names no folder"
+    );
+}
