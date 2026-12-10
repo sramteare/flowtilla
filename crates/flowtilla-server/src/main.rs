@@ -12,7 +12,9 @@
 //! (`serve/server.py:824-834, 876-879 @ basalt 0db0a4faa`), and the stop
 //! (`serve/server.py:847-909
 //! @ basalt 0db0a4faa`: the first signal stops the router beside the HTTP
-//! drain, a second TERM is ignored (857-860), a second INT forces (888-894),
+//! drain, a second TERM is ignored (857-860), any further INT - and a TERM
+//! while the TERM handler is still armed - SIGKILLs the engine children and
+//! the closers carry on (888-899),
 //! and a 10 s timer takes whatever a late task still holds (905-909)).
 //! Basalt's `[server]` console lines are not kept (`docs/design.md` line 87):
 //! every line here is a `tracing` event.
@@ -35,7 +37,7 @@ use flowtilla_hw::hardware::{Hardware, MachineReader, Snapshot};
 use flowtilla_hw::nvml::Nvml;
 use flowtilla_hw::procfs::ProcFs;
 use flowtilla_router::api::{
-    ModelId, ModelValue, ReplicaBackend, ReplicaId, Reply, RouterError, RouterHandle, Setup, Views,
+    KillHook, ModelId, ModelValue, ReplicaBackend, ReplicaId, Reply, RouterError, RouterHandle, Setup, Views,
 };
 use flowtilla_server::routes::{self, ServerConfig};
 use flowtilla_server::startup;
@@ -315,7 +317,8 @@ async fn run(cli: &Cli, config_path: &Path) -> u8 {
     // future (`stop_after_first`). The stop's end is the drain's opening and
     // the drain bound's start (`stop_after_first`).
     let stop = stop_factory(handle);
-    stop_after_first(stop, sigint, sigterm, drain_tx, first, served.as_mut(), rc).await
+    let force = kill_engine_children;
+    stop_after_first(stop, sigint, sigterm, drain_tx, first, served.as_mut(), force).await
 }
 
 /// The eager load's oneshot as a serve-loop arm: only a failed load ever
@@ -330,8 +333,10 @@ async fn eager_failure(rx: tokio::sync::oneshot::Receiver<Result<(), String>>) -
 
 /// How the wait for the first stop ended: one of the two signals, or a
 /// `served` that ended on its own - the Python's serve loop dying is no
-/// reason to leave the engines up, and the next signal then finds the stop
-/// already begun.
+/// reason to leave the engines up, the stop runs from that moment and its
+/// next signal FORCES the engine end (`serve/server.py:888-894
+/// @ basalt 0db0a4faa`: the close loop is already entered). The `Ok` of an
+/// `Ended` cannot occur in production - see `first_stop_lines`.
 enum First {
     Interrupt,
     Terminate,
@@ -393,41 +398,72 @@ fn drain_gate(
 /// over the closed report channel at `actor/handles.rs:523` and `553-555`,
 /// the death after filing at `528-529`) - so a stop that ends `Closed`, the
 /// one whose filing cannot be proven, ends here with rc 1, never 0. Any
-/// other stop error is logged as now and leaves the decided rc. A second
-/// TERM is ignored (859: `SIG_IGN`, "a later TERM must not cut the engine's
-/// QUIT short"); a second INT forces like the Python's close loop (888-894):
-/// the engine processes end and the stop returns - the exit code is the
-/// Python's rc decided before the stop (0 for a signal, 1 for a failed eager
-/// first load), never the signal's 130; the retry loop above is bounded by
-/// the same signals, the forcing Ctrl+C still forcing.
-/// Once the router stop has ended, the drain may hold for `DRAIN_GRACE` at
-/// most, the figure of the Python's exit timer (905-909). The `stop` is a
-/// FACTORY of the router stop futures (`RouterHandle::stop`): its first
-/// future is spawned at entry, a refused one is replaced by the next after
-/// the retry beat, and the future that ends opens the drain and re-arms the
-/// drain bound (see `Sleep::reset` below). The `rc` is the
-/// exit code decided BEFORE the stop - 0 for a signal, 1 for a failed eager
-/// first load (`serve/server.py:868-901 @ basalt 0db0a4faa`: `rc` is set
-/// first and every stop path returns it, the second Ctrl+C included); every
-/// exit path of this stop returns it, alone excepted the `Closed` end, whose
+/// other stop error is logged as now and leaves the decided rc.
+/// The signal arms speak the Python's handler table EXACTLY:
+///
+/// *   the SIGINT arm is `default_int_handler` (865): EVERY INT raises
+///     `KeyboardInterrupt`, and this function IS the except block the raise
+///     lands in (880), so every INT here FORCES - the first one included,
+///     whenever it arrives: the `First::Ended` shape has the stop already
+///     running, so even its first Ctrl+C forces (the Python's close loop
+///     catches it at 891). A force never leaves: it calls `force` (below) and
+///     the loop carries on with the remaining closers (892-894), and more
+///     forces only repeat the engine end;
+/// *   the SIGTERM arm is `on_sigterm` (858-860): the first TERM sets SIGTERM
+///     to `SIG_IGN` and raises `KeyboardInterrupt` - so a second TERM is
+///     IGNORED, always, while a TERM with the handler still armed (after a
+///     first INT, or after the failed-load stop that took Ctrl+C's path
+///     itself) disarms it here and FORCES like the INT.
+///
+/// `force` is the Python's `s.engine.proc.kill()`
+/// (`serve/server.py:891-894 @ basalt 0db0a4faa`) - in production
+/// [`kill_engine_children`], injectable so tests count forces without
+/// signalling anything - and it answers whether it ended anything, the
+/// Python's `lifeline.reap()` answer: when a force happened, the SAME pass
+/// runs once more after the stop and the drain (898-899, "whatever one an
+/// engine object no longer holds ends here") and logs the Python's line when
+/// it finds one. The exit points are the Python's closers in order: the
+/// router stop's end opens the drain, the drain holds for `DRAIN_GRACE` at
+/// most - the figure of the Python's exit timer (905-909) - and BOTH exits
+/// run the reap pass before returning. The `stop` is a FACTORY of the router
+/// stop futures (`RouterHandle::stop`): its first future is spawned at entry,
+/// a refused one is replaced by the next after the retry beat, and the
+/// future that ends opens the drain and re-arms the drain bound (see
+/// `Sleep::reset` below). The rc is decided BEFORE the stop - 0 for a signal,
+/// 1 for a failed eager first load, off `first` alone (`serve/server.py
+/// 868-901 @ basalt 0db0a4faa`: `rc` is set first and every stop path returns
+/// it, the forced Ctrl+C included - a force does not change it); every exit
+/// path of this stop returns it, alone excepted the `Closed` end, whose
 /// unprovable filing returns 1.
-async fn stop_after_first<S, F, St>(
+async fn stop_after_first<S, F, St, Fr>(
     mut stop: F,
     mut sigint: Signal,
     mut sigterm: Signal,
     drain_tx: tokio::sync::watch::Sender<bool>,
     first: First,
     mut served: std::pin::Pin<&mut S>,
-    mut rc: u8,
+    force: Fr,
 ) -> u8
 where
     S: Future<Output = Result<(), std::io::Error>>,
     F: FnMut() -> St,
     St: Future<Output = Result<(), RouterError>> + Send + 'static,
+    Fr: Fn() -> bool,
 {
+    // The rc decided BEFORE the stop (`serve/server.py:868-901 @ basalt
+    // 0db0a4faa`): 1 only for the failed eager load, 0 for a signal - and
+    // never changed by a force.
+    let mut rc = if matches!(first, First::BootFailed(_)) {
+        BOOT_ERROR_RC
+    } else {
+        0
+    };
     let mut drain_done = matches!(first, First::Ended(_));
-    let (mut stop_begun, mut term_disarmed) = first_stop_lines(first);
     let mut term_ignored_logged = false;
+    let mut term_disarmed = first_stop_lines(first);
+    // Did a force happen? Then the exit paths run the Python's
+    // `lifeline.reap()` pass (`serve/server.py:898-899 @ basalt 0db0a4faa`).
+    let mut forced = false;
     // The stop runs first and the drain opens when it ENDS, the Python's
     // in-order closers (`serve/server.py:884-890 @ basalt 0db0a4faa`:
     // `router.stop()` returns and only then does `httpd.shutdown()` run):
@@ -435,8 +471,8 @@ where
     // before the stop's own end. A stop the router refused with `Busy` -
     // the control queue full, the Stop unfiled (`actor/channel.rs:64`) - is
     // re-filed from a fresh future of the factory after `STOP_FILING_RETRY`,
-    // bounded only by the signals: the forcing Ctrl+C still forces from the
-    // arm above.
+    // bounded only by the signals: a signal from the arm above forces the
+    // engines but the loop CARRIES ON, so this wait is never cut short.
     let mut stop_task = tokio::spawn(stop());
     let mut stop_pending = true;
     let mut stop_refile_armed = false;
@@ -456,24 +492,20 @@ where
         tokio::select! {
             biased;
             _ = sigint.recv() => {
-                if stop_begun {
-                    // The second Ctrl+C: the Python's close loop catches it,
-                    // `kill()`s the engines and returns rc
-                    // (`serve/server.py:888-894 @ basalt 0db0a4faa`). The
-                    // router API has no forced engine end to call:
-                    // `RegistryCtl::abort` (`actor/handles.rs:207-214`) is
-                    // the registration pass's whole-start failure report
-                    // (rule 12c) and ends no process. So the forced leave
-                    // returns from the stop and lets the process exit; the
-                    // engines still standing go with their parent-death
-                    // signal - the `setpriv --pdeathsig TERM --` prefix of
-                    // the spawn (`flowtilla-engine/src/process/spawn.rs`
-                    // header), armed from the long-lived anchor thread.
-                    tracing::warn!("second SIGINT: forcing the exit");
-                    return rc;
-                }
-                tracing::info!("stopping (Ctrl+C again to force)");
-                stop_begun = true;
+                // `serve/server.py:865 + 888-894 @ basalt 0db0a4faa`:
+                // `default_int_handler` - every INT raises KeyboardInterrupt,
+                // and inside the close loop (this function) the raise kills
+                // the engine processes and the loop CARRIES ON with the rest
+                // of the closers. The forced end therefore does NOT rely on
+                // the engine spawn's `setpriv --pdeathsig TERM --` prefix
+                // (`flowtilla-engine/src/process/spawn.rs` header): pdeathsig
+                // fires when the SPAWNING THREAD exits, so it is a backstop
+                // alone - here the direct children are SIGKILLed NOW through
+                // `force`, and the stop waits for its stop and its drain as
+                // if no signal had come. More INTs only repeat the kill.
+                tracing::warn!("SIGINT during the stop: the engine children are SIGKILLed and the stop carries on");
+                force();
+                forced = true;
             }
             _ = sigterm.recv() => {
                 if term_disarmed {
@@ -485,9 +517,15 @@ where
                         );
                     }
                 } else {
+                    // `serve/server.py:858-860 @ basalt 0db0a4faa`:
+                    // `on_sigterm` sets SIGTERM to SIG_IGN - this flag is
+                    // that `SIG_IGN` - and raises KeyboardInterrupt, which
+                    // inside the close loop forces the engine end and carries
+                    // on like the INT arm.
                     term_disarmed = true;
-                    tracing::info!("stopping (Ctrl+C again to force)");
-                    stop_begun = true;
+                    tracing::warn!("SIGTERM during the stop: the engine children are SIGKILLed and the stop carries on");
+                    force();
+                    forced = true;
                 }
             }
             outcome = &mut stop_task, if stop_pending => {
@@ -560,41 +598,77 @@ where
                     "the HTTP drain overran the {} s bound: leaving with the connections it holds",
                     DRAIN_GRACE.as_secs()
                 );
-                return rc;
+                // The bound is the Python's exit timer (`serve/server.py:905-909
+                // @ basalt 0db0a4faa`): the drain ENDS here, so a force that
+                // came during the drain carried on with this bound to its
+                // full length - and the exit below still runs the reap pass.
+                drain_done = true;
             }
         }
         if stop_done && drain_done {
+            // The Python's last closer (`serve/server.py:898-899 @ basalt
+            // 0db0a4faa`): after a force, "whatever one an engine object no
+            // longer holds ends here" - the same direct-children pass once
+            // more, its answer logging the Python's line. Without a force
+            // the stop closed the engines through the router's own ladder and
+            // nothing is signalled. Then the rc decided BEFORE the stop comes
+            // back - a force never changed it.
+            reap_after_forced(forced, &force);
             return rc;
         }
     }
 }
 
-/// The first stop's log lines and the stop's start state, as
-/// `stop_after_first` speaks them: every first signal logs the Python's
+/// The Python's last closer of the close loop (`serve/server.py:898-899
+/// @ basalt 0db0a4faa`): after a force, the direct-children pass runs once
+/// more - "no engine outlives a server that says it stopped" - and its
+/// answer logs the Python's line when it ended one. Without a force the
+/// router's own stop ladder closed the engines and nothing is signalled.
+fn reap_after_forced(forced: bool, force: &impl Fn() -> bool) {
+    if forced && force() {
+        tracing::warn!("an engine was still running and was ended (`serve/server.py:898-899 @ basalt 0db0a4faa`)");
+    }
+}
+
+/// The first stop's log lines and the TERM handler state it leaves, as
+/// `stop_after_first` speaks them: every first SIGNAL logs the Python's
 /// "stopping (Ctrl+C again to force)" (`serve/server.py:882-883
-/// @ basalt 0db0a4faa`), the TERM disarming its own further receipt right
-/// away (857-860). A failed eager load speaks nothing - `run` logged the
-/// failure and served the two seconds before entering, and `if not rc`
-/// (882) keeps the line from a stop that already knows its exit code. A
-/// `served` that ended on its own begins no stop: the next signal finds
-/// `stop_begun` unset and speaks the line then. Returns
-/// `(stop_begun, term_disarmed)`.
-fn first_stop_lines(first: First) -> (bool, bool) {
+/// @ basalt 0db0a4faa`), the TERM taking Ctrl+C's path disarming its own
+/// further receipt right away (857-860: `on_sigterm` starts with
+/// `signal(SIGTERM, SIG_IGN)`) - the returned flag IS that `SIG_IGN`, and
+/// every later TERM is ignored. An INT does not disarm the TERM handler
+/// (865: only SIGINT is touched), nor does the failed-load stop that raised
+/// its own `KeyboardInterrupt`. A failed eager load and a silent `served`
+/// begin no signal's log: `run` logged the failure with its rc, and the
+/// served's stop has been running since the wait ended - the next signal
+/// FORCES in both (the close loop is already entered). Returns
+/// `term_disarmed`.
+fn first_stop_lines(first: First) -> bool {
     match first {
         First::Interrupt => {
             tracing::info!("stopping (Ctrl+C again to force)");
-            (true, false)
+            false
         }
         First::Terminate => {
             tracing::info!("stopping (Ctrl+C again to force)");
-            (true, true)
+            true
         }
-        First::BootFailed(_) => (true, false),
         First::Ended(Err(err)) => {
             tracing::error!("the HTTP server ended ({err})");
-            (false, false)
+            false
         }
-        First::Ended(Ok(())) => (false, false),
+        // X3: production `run` can never hand the `Ok` below. `served` ends
+        // `Ok` only when the drain gate opens (`drain_gate`'s graceful
+        // shutdown), and the gate opens only once the router stop has ENDED -
+        // which happens only INSIDE `stop_after_first`, never before the
+        // first wait this value comes from; a `served` that ends before the
+        // stop ends is the listener dying, and that is the `Err` arm. The
+        // variant stays for the future's own type, and the arm is pinned as
+        // reachable by `after_the_served_ended_one_ctrl_c_forces`, the test
+        // that hands it. The failed eager load speaks nothing and is not
+        // disarmed either: `run` logged the failure and `if not rc` (882)
+        // keeps the stopping line, while 865 left the TERM handler armed.
+        First::BootFailed(_) | First::Ended(Ok(())) => false,
     }
 }
 
@@ -610,6 +684,28 @@ fn stop_factory(
         let handle = handle.clone();
         Box::pin(async move { handle.stop().await.map(|_core| ()) })
     }
+}
+
+/// The production `force` of the stop (the `force` hook of
+/// [`stop_after_first`]): the Python's close loop killing every engine it
+/// holds (`serve/server.py:891-894 @ basalt 0db0a4faa`:
+/// `s.engine.proc.kill()` sends SIGKILL) and its `lifeline.reap()` ending
+/// whatever the
+/// loop no longer holds (898-899), in one pass over THIS process's direct
+/// children from `/proc` ([`startup::direct_child_pids`]): every engine this
+/// server runs is its own direct child, so that list is exactly what a force
+/// may end. Each pid goes through [`startup::KillTree::kill`] - the pidfd pin
+/// and the descendant/pid-1 guards - and the answer says whether the pass
+/// found one, the Python's `lifeline.reap()` answer that logs "an engine was
+/// still running and was ended". This does NOT rely on the engine spawn's
+/// `setpriv --pdeathsig` prefix: pdeathsig fires when the SPAWNING THREAD
+/// exits, so it is a backstop alone, never the forced stop's mechanism.
+fn kill_engine_children() -> bool {
+    let children = startup::direct_child_pids();
+    for pid in &children {
+        startup::KillTree.kill(*pid);
+    }
+    !children.is_empty()
 }
 
 /// The drain bound's deadline once the router stop has ended at
@@ -854,13 +950,16 @@ fn first_snapshot(reader: &Arc<dyn Hardware>, now: Instant) -> Snapshot {
 
 #[cfg(test)]
 mod tests {
-    use super::{drain_deadline, eager_outcome, first_card, stop_after_first, Duration, EagerRow, First, DRAIN_GRACE};
+    use super::{
+        drain_deadline, eager_outcome, first_card, kill_engine_children, stop_after_first, Duration, EagerRow, First,
+        Future, BOOT_ERROR_RC, DRAIN_GRACE,
+    };
     use flowtilla_config::cli::{model_settings, parse_server_cli, ModelSettings};
     use flowtilla_config::schema::ConfigFile;
     use flowtilla_router::api::{ModelValue, RouterError};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
-    use tokio::signal::unix::{signal, SignalKind};
+    use tokio::signal::unix::{signal, Signal, SignalKind};
 
     /// The settings the way `startup.rs`'s tests build them:
     /// [`parse_server_cli`] over the words, [`model_settings`] over the empty
@@ -948,7 +1047,16 @@ mod tests {
         };
         let mut served = std::pin::pin!(served);
         let began = tokio::time::Instant::now();
-        let code = stop_after_first(stop, sigint, sigterm, drain_tx, First::Terminate, served.as_mut(), 0).await;
+        let code = stop_after_first(
+            stop,
+            sigint,
+            sigterm,
+            drain_tx,
+            First::Terminate,
+            served.as_mut(),
+            || false,
+        )
+        .await;
         let elapsed = tokio::time::Instant::now() - began;
         assert_eq!(code, 0, "the stop leaves with the rc decided before it");
         assert!(
@@ -1022,8 +1130,16 @@ mod tests {
                         }
                     };
                     let mut served = std::pin::pin!(served_until_open(drain_rx));
-                    let code =
-                        stop_after_first(stop, sigint, sigterm, drain_tx, First::Terminate, served.as_mut(), 0).await;
+                    let code = stop_after_first(
+                        stop,
+                        sigint,
+                        sigterm,
+                        drain_tx,
+                        First::Terminate,
+                        served.as_mut(),
+                        || false,
+                    )
+                    .await;
                     Ok::<(u8, bool), String>((code, gate_at_stop_end.load(Ordering::SeqCst)))
                 })
                 .map_err(|err| format!("drive {drive}: {err}"))?;
@@ -1087,7 +1203,17 @@ mod tests {
         let sigint = signal(SignalKind::interrupt()).map_err(|err| format!("SIGINT: {err}"))?;
         let sigterm = signal(SignalKind::terminate()).map_err(|err| format!("SIGTERM: {err}"))?;
         let mut served = std::pin::pin!(served_until_open(drain_rx));
-        let code = stop_after_first(stop, sigint, sigterm, drain_tx, First::Terminate, served.as_mut(), 0).await;
+        let never_force = || false;
+        let code = stop_after_first(
+            stop,
+            sigint,
+            sigterm,
+            drain_tx,
+            First::Terminate,
+            served.as_mut(),
+            never_force,
+        )
+        .await;
         assert_eq!(
             code, 0,
             "the stop whose Stop stands filed leaves with the rc decided before it"
@@ -1139,7 +1265,15 @@ mod tests {
         let began = tokio::time::Instant::now();
         let code = tokio::time::timeout(
             DRAIN_GRACE * 4,
-            stop_after_first(stop, sigint, sigterm, drain_tx, First::Terminate, served.as_mut(), 0),
+            stop_after_first(
+                stop,
+                sigint,
+                sigterm,
+                drain_tx,
+                First::Terminate,
+                served.as_mut(),
+                || false,
+            ),
         )
         .await
         .map_err(|_| {
@@ -1259,5 +1393,472 @@ mod tests {
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    // ---- the signal rules and the force path (`serve/server.py:857-860,
+    // 884-899 @ basalt 0db0a4faa`) ----
+    //
+    // The Python's shapes these tests pin:
+    // * `on_sigterm` (858-860): the FIRST TERM sets SIGTERM to SIG_IGN and
+    //   raises KeyboardInterrupt - so a second TERM is IGNORED, always;
+    // * SIGINT is `default_int_handler` (865): every INT raises
+    //   KeyboardInterrupt, and a TERM after a first INT raises it too,
+    //   because the TERM handler is still armed;
+    // * a KeyboardInterrupt during the closers (888-894) does not leave: it
+    //   kills the engine processes and CARRIES ON with the remaining closers;
+    //   `lifeline.reap()` (898-899) ends any engine still running, and the
+    //   stop returns the rc decided BEFORE (0, or 1 after a failed start-up
+    //   load) - a forced stop never changes it.
+
+    /// Raise `sig` at THIS process only: the `Signal` listeners
+    /// `stop_after_first` waits on armed their handler when they were made,
+    /// so the raise lands in the listener's queue and nothing else on the
+    /// machine is signalled. SAFETY rule of these tests: nothing signals any
+    /// process it did not spawn itself - the test process signalling itself
+    /// through the listener it registered is the one exception the rule
+    /// allows, and even that never reaches a `KillTree`.
+    fn raise_self(sig: rustix::process::Signal, name: &str) -> Result<(), String> {
+        rustix::process::kill_process(rustix::process::getpid(), sig)
+            .map_err(|err| format!("raising {name} at this process: {err}"))
+    }
+
+    /// A force hook that only COUNTS its calls and answers "no engine was
+    /// found": it signals nothing (the tests' safety rule) and its count
+    /// pins the whole force path, because `stop_after_first` calls it once
+    /// per force AND once for the final `lifeline.reap()` pass
+    /// (`serve/server.py:898-899 @ basalt 0db0a4faa`) when a force happened.
+    fn counting_force() -> (Arc<AtomicUsize>, impl Fn() -> bool) {
+        let count = Arc::new(AtomicUsize::new(0));
+        let hook = {
+            let count = Arc::clone(&count);
+            move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                false
+            }
+        };
+        (count, hook)
+    }
+
+    // The SHAPE every real-signal test drives. Two facts of the tokio
+    // delivery decide it: the raise reaches the process at once, but the
+    // listener's watch is bumped only when the runtime's IO driver next
+    // reads the signal self-pipe, and a PAUSED clock auto-advances to the
+    // next timer on every park - a stop that ends on a virtual timer could
+    // therefore run out before the raise is ever delivered. So the rig
+    // hands the tests the levers directly: the router stop ends only when
+    // the TEST releases it (a watch, no timer to race the delivery), and
+    // the test beats the paused clock in 1 ms sleeps - every beat is a
+    // park, every park turns the IO driver once, so the raise is delivered
+    // within a beat of being raised and the test SEES the force land
+    // (`force_count`) before it releases anything. One thread, paused
+    // clock: the interleaving is fixed.
+    struct StopRig {
+        join: tokio::task::JoinHandle<u8>,
+        release: tokio::sync::watch::Sender<bool>,
+        stop_ended: Arc<AtomicBool>,
+        force_count: Arc<AtomicUsize>,
+    }
+
+    /// Start `stop_after_first` as a task with the rig's counting force and
+    /// a router stop that ends only on `release`, park it in its select
+    /// (three yields: the task reaches its first `Pending`), and hand back
+    /// the levers. The raiser runs while the task sits in `recv`.
+    fn stop_rig<Srv>(
+        sigint: Signal,
+        sigterm: Signal,
+        drain_tx: tokio::sync::watch::Sender<bool>,
+        first: First,
+        served: Srv,
+    ) -> StopRig
+    where
+        Srv: Future<Output = Result<(), std::io::Error>> + Send + 'static,
+    {
+        let (release, release_rx) = tokio::sync::watch::channel(false);
+        let stop_ended = Arc::new(AtomicBool::new(false));
+        let (force_count, force) = counting_force();
+        let ended_in_task = Arc::clone(&stop_ended);
+        let join = tokio::spawn(async move {
+            let release = release_rx.clone();
+            let ended = ended_in_task;
+            let stop = move || {
+                let ended = Arc::clone(&ended);
+                let mut release = release.clone();
+                async move {
+                    while !*release.borrow_and_update() {
+                        if release.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                    ended.store(true, Ordering::SeqCst);
+                    Ok(())
+                }
+            };
+            let served = served;
+            tokio::pin!(served);
+            stop_after_first(stop, sigint, sigterm, drain_tx, first, served.as_mut(), force).await
+        });
+        StopRig {
+            join,
+            release,
+            stop_ended,
+            force_count,
+        }
+    }
+
+    impl StopRig {
+        /// Park the runtime in 1 ms virtual beats until `landed` answers
+        /// `true` - every beat is one IO-driver turn, so a raised signal is
+        /// delivered within a beat - and answer whether it landed inside
+        /// the virtual budget.
+        async fn beat_until(&self, landed: impl Fn(usize) -> bool, budget: Duration) -> bool {
+            let mut spent = Duration::ZERO;
+            while !landed(self.force_count.load(Ordering::SeqCst)) {
+                if spent >= budget {
+                    return landed(self.force_count.load(Ordering::SeqCst));
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                spent += Duration::from_millis(1);
+            }
+            true
+        }
+
+        /// End the router stop (the Python's `router.stop()` returning,
+        /// `serve/server.py:885 @ basalt 0db0a4faa`) and await the stop.
+        async fn release_and_join(&mut self) -> Result<u8, String> {
+            self.release.send_replace(true);
+            (&mut self.join)
+                .await
+                .map_err(|err| format!("the stop task ended: {err}"))
+        }
+    }
+
+    /// Raise `sig`, then hand the runtime the beats that deliver it.
+    async fn raise_and_wait_until(
+        rig: &StopRig,
+        sig: rustix::process::Signal,
+        name: &str,
+        landed: impl Fn(usize) -> bool,
+        budget: Duration,
+    ) -> Result<bool, String> {
+        for _ in 0..3 {
+            tokio::task::yield_now().await;
+        }
+        raise_self(sig, name)?;
+        Ok(rig.beat_until(landed, budget).await)
+    }
+
+    /// M1: a `served` that ended on its own already put the stop into the
+    /// Python's close loop - so one Ctrl+C there IS the `KeyboardInterrupt` at
+    /// `serve/server.py:891-894 @ basalt 0db0a4faa`: the engines end NOW, as
+    /// one force plus the final reap pass, never the old soft "first" signal.
+    /// `First::Ended(Ok(()))` is the shape the production `run` never hands
+    /// (the drain gate can only open inside `stop_after_first`, so the served
+    /// of the first wait ends `Err` or not at all - see `first_stop_lines`):
+    /// this test is what makes that arm reachable.
+    #[tokio::test(start_paused = true)]
+    async fn after_the_served_ended_one_ctrl_c_forces() -> Result<(), String> {
+        let (close_tx, _close_gate) = tokio::sync::watch::channel(false);
+        let intr = signal(SignalKind::interrupt()).map_err(|err| format!("SIGINT: {err}"))?;
+        let term = signal(SignalKind::terminate()).map_err(|err| format!("SIGTERM: {err}"))?;
+        let open_forever = std::future::pending::<Result<(), std::io::Error>>();
+        let mut rig = stop_rig(intr, term, close_tx, First::Ended(Ok(())), open_forever);
+        let forced = raise_and_wait_until(
+            &rig,
+            rustix::process::Signal::INT,
+            "SIGINT",
+            |count| count >= 1,
+            Duration::from_secs(2),
+        )
+        .await?;
+        assert!(forced, "one Ctrl+C during the stop must force");
+        let code = rig.release_and_join().await?;
+        assert_eq!(code, 0, "the forced stop keeps the rc decided before it");
+        assert_eq!(
+            rig.force_count.load(Ordering::SeqCst),
+            2,
+            "one force for the Ctrl+C, one reap pass at the end (`serve/server.py:898-899 @ basalt 0db0a4faa`)"
+        );
+        Ok(())
+    }
+
+    /// L2: the first TERM set SIGTERM to `SIG_IGN` (`serve/server.py:859
+    /// @ basalt 0db0a4faa`: "a later TERM must not cut the engine's QUIT
+    /// short"), so the second TERM is IGNORED: no force, no reap, the stop
+    /// runs on and leaves with the decided rc. The full 2 s virtual budget
+    /// of beats passes after the raise - the ignored TERM is delivered and
+    /// the arm runs well inside it - and still nothing is forced.
+    #[tokio::test(start_paused = true)]
+    async fn a_second_sigterm_after_a_sigterm_stop_is_ignored() -> Result<(), String> {
+        let (drain_tx, drain_rx) = tokio::sync::watch::channel(false);
+        let sigint = signal(SignalKind::interrupt()).map_err(|err| format!("SIGINT: {err}"))?;
+        let sigterm = signal(SignalKind::terminate()).map_err(|err| format!("SIGTERM: {err}"))?;
+        let mut rig = stop_rig(sigint, sigterm, drain_tx, First::Terminate, served_until_open(drain_rx));
+        let budget = Duration::from_secs(2);
+        let any_forced = raise_and_wait_until(
+            &rig,
+            rustix::process::Signal::TERM,
+            "SIGTERM",
+            |count| count >= 1,
+            budget,
+        )
+        .await?;
+        assert!(!any_forced, "a second TERM forces - the first TERM's SIG_IGN is gone");
+        let code = rig.release_and_join().await?;
+        assert_eq!(code, 0, "the ignored TERM leaves the decided rc alone");
+        assert_eq!(
+            rig.force_count.load(Ordering::SeqCst),
+            0,
+            "a TERM after the first TERM is ignored (`serve/server.py:859 @ basalt 0db0a4faa`): nothing forced, nothing reaps"
+        );
+        Ok(())
+    }
+
+    /// L2: a first Ctrl+C leaves the TERM handler ARMED (`serve/server.py:865
+    /// @ basalt 0db0a4faa` only touches SIGINT), so the TERM that follows
+    /// raises its `KeyboardInterrupt` inside the close loop
+    /// (`serve/server.py:858-860, 888-894`): it forces once and the stop
+    /// reaps once on the way out.
+    #[tokio::test(start_paused = true)]
+    async fn a_sigterm_after_a_first_ctrl_c_forces() -> Result<(), String> {
+        let (drain_tx, drain_rx) = tokio::sync::watch::channel(false);
+        let sigint = signal(SignalKind::interrupt()).map_err(|err| format!("SIGINT: {err}"))?;
+        let sigterm = signal(SignalKind::terminate()).map_err(|err| format!("SIGTERM: {err}"))?;
+        let mut rig = stop_rig(sigint, sigterm, drain_tx, First::Interrupt, served_until_open(drain_rx));
+        let forced = raise_and_wait_until(
+            &rig,
+            rustix::process::Signal::TERM,
+            "SIGTERM",
+            |count| count >= 1,
+            Duration::from_secs(2),
+        )
+        .await?;
+        assert!(
+            forced,
+            "a TERM after a first INT forces (`serve/server.py:865 @ basalt 0db0a4faa`: the TERM handler is still armed)"
+        );
+        let code = rig.release_and_join().await?;
+        assert_eq!(code, 0, "the forced stop keeps the rc decided before it");
+        assert_eq!(
+            rig.force_count.load(Ordering::SeqCst),
+            2,
+            "one force for the TERM, one reap pass at the end (`serve/server.py:898-899 @ basalt 0db0a4faa`)"
+        );
+        Ok(())
+    }
+
+    /// L2: SIGINT is `default_int_handler` (`serve/server.py:865
+    /// @ basalt 0db0a4faa`): EVERY INT raises `KeyboardInterrupt`, so the
+    /// second INT forces and a third only repeats the engine end
+    /// (`serve/server.py:888-894`), then the stop reaps once on the way out.
+    #[tokio::test(start_paused = true)]
+    async fn a_second_ctrl_c_forces_and_more_ctrl_cs_only_repeat_the_end() -> Result<(), String> {
+        let (drain_tx, drain_rx) = tokio::sync::watch::channel(false);
+        let sigint = signal(SignalKind::interrupt()).map_err(|err| format!("SIGINT: {err}"))?;
+        let sigterm = signal(SignalKind::terminate()).map_err(|err| format!("SIGTERM: {err}"))?;
+        let mut rig = stop_rig(sigint, sigterm, drain_tx, First::Interrupt, served_until_open(drain_rx));
+        let first_forced = raise_and_wait_until(
+            &rig,
+            rustix::process::Signal::INT,
+            "SIGINT",
+            |count| count >= 1,
+            Duration::from_secs(2),
+        )
+        .await?;
+        assert!(first_forced, "the first Ctrl+C of the close loop forces");
+        let repeated = raise_and_wait_until(
+            &rig,
+            rustix::process::Signal::INT,
+            "SIGINT",
+            |count| count >= 2,
+            Duration::from_secs(2),
+        )
+        .await?;
+        assert!(
+            repeated,
+            "the second Ctrl+C forces too - `default_int_handler` never disarms (`serve/server.py:865 @ basalt 0db0a4faa`)"
+        );
+        let code = rig.release_and_join().await?;
+        assert_eq!(code, 0, "the forced stop keeps the rc decided before it");
+        assert_eq!(
+            rig.force_count.load(Ordering::SeqCst),
+            3,
+            "the two Ctrl+C force, the stop reaps once (`serve/server.py:898-899 @ basalt 0db0a4faa`)"
+        );
+        Ok(())
+    }
+
+    /// One Ctrl+C into a stop that never ends on its own, then the release:
+    /// the rig answers (forced, the stop STILL RUNNING and the drain gate
+    /// STILL SHUT at the force, the rc, the force count) - the shared body
+    /// of the two slow-stop tests, which differ only in the `first` and the
+    /// rc they expect.
+    async fn one_force_in_a_slow_stop(first: First) -> Result<(bool, bool, u8, usize), String> {
+        let (drain_tx, drain_rx) = tokio::sync::watch::channel(false);
+        let gate = drain_rx.clone();
+        let sigint = signal(SignalKind::interrupt()).map_err(|err| format!("SIGINT: {err}"))?;
+        let sigterm = signal(SignalKind::terminate()).map_err(|err| format!("SIGTERM: {err}"))?;
+        let mut rig = stop_rig(sigint, sigterm, drain_tx, first, served_until_open(drain_rx));
+        let forced = raise_and_wait_until(
+            &rig,
+            rustix::process::Signal::INT,
+            "SIGINT",
+            |count| count >= 1,
+            Duration::from_secs(2),
+        )
+        .await?;
+        let carried_on = !rig.stop_ended.load(Ordering::SeqCst) && !*gate.borrow();
+        let code = rig.release_and_join().await?;
+        Ok((forced, carried_on, code, rig.force_count.load(Ordering::SeqCst)))
+    }
+
+    /// FORCE: a force does NOT leave at once (`serve/server.py:888-894
+    /// @ basalt 0db0a4faa`: the `KeyboardInterrupt` kills the engines and the
+    /// loop CARRIES ON with the remaining closers). After the force the
+    /// router stop still stands (the release lever has not been touched,
+    /// `stop_ended` still false, the drain gate still shut), and only the
+    /// test's release ends it - the stop then awaits the drain to its own
+    /// end and leaves with the rc 0 decided BEFORE the stop.
+    #[tokio::test(start_paused = true)]
+    async fn a_force_during_a_slow_stop_still_awaits_the_stop_and_the_drain() -> Result<(), String> {
+        let (forced, carried_on, code, ends) = one_force_in_a_slow_stop(First::Terminate).await?;
+        assert!(forced, "the Ctrl+C must force");
+        assert!(
+            carried_on,
+            "the force left the stop at once: the router stop must still run and the drain gate \
+             stay shut (`serve/server.py:888-894 @ basalt 0db0a4faa` kills the engines and \
+             CARRIES ON - HTTP keeps serving through the carried-on stop)"
+        );
+        assert_eq!(code, 0, "the force must not change the rc decided before the stop");
+        assert_eq!(
+            ends, 2,
+            "one force during the stop, one reap pass after it (`serve/server.py:898-899 @ basalt 0db0a4faa`)"
+        );
+        Ok(())
+    }
+
+    /// The same carry-on with the rc of a FAILED eager start-up load: 1 was
+    /// decided before the stop (`serve/server.py:878 @ basalt 0db0a4faa`)
+    /// and the force must carry it out, not 0 - `serve/server.py:868-901`:
+    /// every exit path of the close loop returns the decided rc.
+    #[tokio::test(start_paused = true)]
+    async fn a_force_during_a_slow_stop_of_a_failed_load_carries_the_rc_1() -> Result<(), String> {
+        let failed = First::BootFailed("the start-up load failed".to_owned());
+        let (forced, _carried_on, code, ends) = one_force_in_a_slow_stop(failed).await?;
+        assert!(forced, "the Ctrl+C must force during the failed-load stop too");
+        assert_eq!(
+            code, BOOT_ERROR_RC,
+            "the force must not change the rc 1 decided before the stop"
+        );
+        assert_eq!(
+            ends, 2,
+            "one force during the stop, one reap pass after it (`serve/server.py:898-899 @ basalt 0db0a4faa`)"
+        );
+        Ok(())
+    }
+
+    /// FORCE during the drain: the `KeyboardInterrupt` kills the engines at
+    /// once, but the drain's bound still runs its full course
+    /// (`serve/server.py:888-894`: the closers carry on - the kill is of the
+    /// engines, not of the shutdown): the held connection gives the drain
+    /// the whole `DRAIN_GRACE` from the stop's end even across the force,
+    /// the reap pass ends whatever the stop left behind, and the decided rc
+    /// comes back.
+    #[tokio::test(start_paused = true)]
+    async fn a_force_during_the_drain_carries_on_with_the_drains_bound() -> Result<(), String> {
+        let (drain_tx, _drain_gate) = tokio::sync::watch::channel(false);
+        let sigint = signal(SignalKind::interrupt()).map_err(|err| format!("SIGINT: {err}"))?;
+        let sigterm = signal(SignalKind::terminate()).map_err(|err| format!("SIGTERM: {err}"))?;
+        let mut rig = stop_rig(
+            sigint,
+            sigterm,
+            drain_tx,
+            First::Interrupt,
+            std::future::pending::<Result<(), std::io::Error>>(),
+        );
+        let forced = raise_and_wait_until(
+            &rig,
+            rustix::process::Signal::INT,
+            "SIGINT",
+            |count| count >= 1,
+            Duration::from_secs(2),
+        )
+        .await?;
+        assert!(forced, "the Ctrl+C must force during the stop");
+        // The stop ENDS - the drain opens and its bound arms - and the
+        // second Ctrl+C lands while the held connection runs the bound out.
+        rig.release.send_replace(true);
+        let stop_seen = rig
+            .beat_until(|_| rig.stop_ended.load(Ordering::SeqCst), Duration::from_secs(2))
+            .await;
+        assert!(stop_seen, "the released router stop must end");
+        // The beat that OBSERVED the stop's end sees it at most one beat
+        // (1 ms of virtual time) after it ended: the bound's start.
+        let began = tokio::time::Instant::now();
+        let forced_in_drain = raise_and_wait_until(
+            &rig,
+            rustix::process::Signal::INT,
+            "SIGINT",
+            |count| count >= 2,
+            Duration::from_secs(2),
+        )
+        .await?;
+        assert!(forced_in_drain, "the Ctrl+C during the drain must force too");
+        let code = (&mut rig.join)
+            .await
+            .map_err(|err| format!("the stop task ended: {err}"))?;
+        let elapsed = tokio::time::Instant::now() - began;
+        assert_eq!(code, 0, "the force must not change the rc decided before the stop");
+        assert!(
+            elapsed >= DRAIN_GRACE.saturating_sub(Duration::from_millis(20)),
+            "the force cut the drain's bound short: the held connection left it after {elapsed:?} \
+             (the bound: {} s from the stop's end, the beat sees the end at most 1 ms late)",
+            DRAIN_GRACE.as_secs()
+        );
+        assert!(
+            elapsed <= DRAIN_GRACE + Duration::from_millis(20),
+            "the held drain did not end at its bound: {elapsed:?}"
+        );
+        assert_eq!(
+            rig.force_count.load(Ordering::SeqCst),
+            3,
+            "one force at the stop, one at the drain, one reap pass after the bound (`serve/server.py:898-899 @ basalt 0db0a4faa`)"
+        );
+        Ok(())
+    }
+    /// The PRODUCTION force pass, run for real on the one child this test
+    /// spawned: it SIGKILLs this process's direct children
+    /// (`serve/server.py:891-894 @ basalt 0db0a4faa`: `proc.kill()`, the
+    /// engines run in a process group of their own, as the pass's own
+    /// `process_group(0)` child here does), each through `KillTree`'s pidfd
+    /// path with its guards. Nothing else is ever signalled: the pids come
+    /// from `/proc/<own pid>/task/*/children`, and `nextest` runs every test
+    /// in a process of its own, so this process has no child but this test's
+    /// own sleeper.
+    #[test]
+    fn the_production_force_pass_sigkills_the_child_this_test_spawned() -> Result<(), String> {
+        use std::os::unix::process::{CommandExt, ExitStatusExt};
+        let mut sleeper = std::process::Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .map_err(|err| format!("`sleep 30` spawns: {err}"))?;
+        let pid = sleeper.id();
+        let listed = flowtilla_server::startup::direct_child_pids();
+        assert!(
+            listed.contains(&pid),
+            "`/proc/{}/task/*/children` must list this test's own child {pid}, it read {listed:?}",
+            std::process::id()
+        );
+        let ended = kill_engine_children();
+        assert!(ended, "the pass must report the engine it found");
+        let status = sleeper
+            .wait()
+            .map_err(|err| format!("the sleeper this test spawned is waited for: {err}"))?;
+        assert_eq!(
+            status.signal(),
+            Some(9),
+            "the production pass must SIGKILL the direct child"
+        );
+        Ok(())
     }
 }
