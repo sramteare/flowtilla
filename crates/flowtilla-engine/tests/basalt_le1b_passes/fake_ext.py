@@ -20,8 +20,8 @@ the TEST creates `<log>.release` - no timer decides the order - and one event lo
 `<log>.events`, numbers every stdin line the fake receives (logged as the fake's
 reader takes it, before the fake handles it) and the release (`BDONE-RELEASED
 <slot>`, after a `HOLDCAP <slot>` when the 20 s safety cap let it go instead)
-under one lock: one total order. The cap stays below the test's bounds (see
-`stop_bound.rs` `EVENT_WAIT`), so a slow run fails at its loud `HOLDCAP` line.
+under one lock: one total order. A session that frees only after the BDONE runs
+into the cap and fails at its loud `HOLDCAP` line (`stop_bound.rs` H1 test).
 """
 import runpy
 import sys
