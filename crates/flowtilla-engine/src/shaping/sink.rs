@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use flowtilla_models::parse::Event;
 
-use crate::basalt::backend::session_task::{SinkFacts, SinkMaker, TokenSink};
+use crate::basalt::backend::session_task::{SinkEnd, SinkFacts, SinkMaker, TokenSink};
 use crate::basalt::wire::Logprobs;
 use crate::generate::{Delta, FinishReason, GenRequest};
 use crate::shaping::close::ShapeEncode;
@@ -91,8 +91,10 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
             };
         }
         let RequestShape { cfg, tools } = request_shape(model, req, *facts);
-        // S1719: Service.run builds the parser with stream_tools=True.
-        let parser = (model.parser)(cfg.thinking, tools.as_ref(), true);
+        // S1719: `Service.run`'s parser flag `stream_tools` defaults to True;
+        // IR-9 carries the request's own word (S1719 default, the routes'
+        // `bool(req.get("stream"))`: serve/api/openai.py 106, serve/api/anthropic.py 47).
+        let parser = (model.parser)(cfg.thinking, tools.as_ref(), req.stream_tools);
         let (mut shaper, opening) = Shaper::new(cfg, model.dialect.clone(), model.tok, model.marks.clone(), parser);
         let _plan = shaper.begin_pass();
         Self {
@@ -123,6 +125,13 @@ fn no_step() -> Step {
         state_before: PState::Content,
         state_after: PState::Content,
     }
+}
+
+/// The `DoneInfo`'s `thinking_n` (an `i64`, S2382) as the [`SinkEnd`]'s `u32`:
+/// clamped at 0 and `u32::MAX` (the count only grows in Python's loop; a
+/// bound outside the `u32` is carried to the bound, never wrapped).
+fn reasoning_u32(n: i64) -> u32 {
+    u32::try_from(n.clamp(0, i64::from(u32::MAX))).unwrap_or(u32::MAX)
 }
 
 impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 'static> TokenSink
@@ -175,25 +184,43 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
         }
     }
 
-    fn finish(&mut self, engine: FinishReason) -> (Delta, FinishReason) {
+    fn finish(&mut self, engine: FinishReason) -> SinkEnd {
         let Some(inner) = self.inner.take() else {
-            return (Delta::default(), engine);
+            return SinkEnd {
+                delta: Delta::default(),
+                finish: engine,
+                reasoning_tokens: 0,
+                stop_sequence: None,
+            };
         };
         match inner {
             Inner::Raw(r) => {
-                let (tail, hit) = r.finish();
+                // IR-1: the matcher's hit string, None on a stop-id end
+                // (service.py 2635-2636); the raw path counts no reasoning
+                // (S2633-2634: its `done` carries no `reasoning_tokens`).
+                let (tail, hit, stop_sequence) = r.finish();
                 let delta = Delta {
                     content: tail,
                     ..Delta::default()
                 };
-                (delta, if hit { FinishReason::Stop } else { engine })
+                SinkEnd {
+                    delta,
+                    finish: if hit { FinishReason::Stop } else { engine },
+                    reasoning_tokens: 0,
+                    stop_sequence,
+                }
             }
             Inner::Shaped(s) => {
                 let mut s = *s;
                 if engine == FinishReason::Error {
                     // S2131-2138: the driver raises on the engine's error
                     // before the pass end; the Shaper never sees it.
-                    return (Delta::default(), FinishReason::Error);
+                    return SinkEnd {
+                        delta: Delta::default(),
+                        finish: FinishReason::Error,
+                        reasoning_tokens: 0,
+                        stop_sequence: None,
+                    };
                 }
                 // The engine ended on its own (Stop or Length) and the sink
                 // did not ask for a stop: `drained`. A sink stop is NOT a
@@ -227,7 +254,15 @@ impl<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 
                         _ => FinishReason::Length,
                     }
                 };
-                (delta, reason)
+                // IR-1 / IR-2: the `DoneInfo`'s `thinking_n` and `stop_sequence`
+                // (S2381-2383) ride on the `SinkEnd` on every path, the
+                // Continue->Length one included (the `done` is read whole).
+                SinkEnd {
+                    delta,
+                    finish: reason,
+                    reasoning_tokens: reasoning_u32(done.reasoning_tokens),
+                    stop_sequence: done.stop_sequence,
+                }
             }
         }
     }
