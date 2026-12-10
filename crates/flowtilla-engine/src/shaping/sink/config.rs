@@ -1,0 +1,230 @@
+//! The `GenRequest` -> [`ShapeConfig`] mapping of one request (LE1 step 1),
+//! the way the LA7 test mapping builds it from a Python session's inputs
+//! (`tests/data/shaping_la7/mapping.rs` 16-109) - here from the request
+//! fields and the [`ShapeModel`] instead of the corpus record.
+
+use std::collections::HashMap;
+
+use serde_json::{json, Map, Value};
+
+use flowtilla_models::parse::forced_call;
+
+use crate::basalt::backend::session_task::SinkFacts;
+use crate::generate::{GenRequest, ToolChoice};
+use crate::shaping::budget::{reasoning_budget, request_budget, AnswerRoom, RequestBudget};
+use crate::shaping::close::ShapeEncode;
+use crate::shaping::detok::ShapeTok;
+use crate::shaping::parse_seam::ShapeParser;
+use crate::shaping::shaper::{ShapeCaps, ShapeConfig, ShapeDialect, ShapePrompt};
+
+/// One model's shaping kit, built ONCE per configured model at start-up
+/// (`LC5b`) from flowtilla-models. `sink.rs` re-exports it (the module graph
+/// stays a tree: the mapping reads the kit, the kit knows nothing of the sink).
+pub struct ShapeModel<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 'static> {
+    /// The tokenizer for the life of the process: the Shaper borrows it
+    /// (`Shaper<'a, T, P>`), so the wiring leaks ONE per configured model at
+    /// start-up (`Box::leak`); a model reload must reuse that same reference,
+    /// never leak again.
+    pub tok: &'static T,
+    /// The dialect, cloned into every request's Shaper.
+    pub dialect: ShapeDialect,
+    /// `Service.marks`: the special token ids as their own text.
+    pub marks: HashMap<u32, String>,
+    /// `OutputParser::new` / `Qwen4Parser::new`: (thinking, tools, `stream_tools`).
+    pub parser: fn(bool, Option<&serde_json::Value>, bool) -> P,
+    /// The engine capabilities every request's [`ShapeConfig`] carries.
+    pub caps: ShapeCaps,
+    /// `thinking_loop_tokens` (S277, default 256; 0 = off).
+    pub thinking_loop_tokens: i64,
+    /// The service's default thinking budget: Python's `svc.reasoning_budget_tokens`
+    /// (`basalt @ 0db0a4faa, serve/service.py 274`; 0/None = none; `LC5b` fills
+    /// it from config). It is `reasoning_budget`'s default (S345-373).
+    pub reasoning_budget_tokens: Option<i64>,
+    /// The service's `answer_room` setting (Python's `svc.answer_room`, "auto"
+    /// by default, `basalt @ 0db0a4faa, serve/service.py 275`).
+    pub answer_room: AnswerRoom,
+}
+
+/// The shaped request's config and the tools value the parser is built with.
+pub(crate) struct RequestShape {
+    pub(crate) cfg: ShapeConfig,
+    /// The `tools` for `(model.parser)(thinking, tools, true)`: the tools
+    /// `forced_call` hands with the choice - `basalt @ 0db0a4faa,
+    /// serve/frontend.py 1013-1035` passes them to the parser, and a `none`
+    /// choice means the parser sees no tools at all.
+    pub(crate) tools: Option<Value>,
+}
+
+/// The request's `thinking`: not raw, and the request's own IR-6 switch
+/// `ReasoningSpec.thinking` - Python's `thinking_on` without the template
+/// (`basalt @ 0db0a4faa, serve/service.py 1383-1389`). The effort word no
+/// longer decides it. Two dialect rules are NOT applied here because
+/// `ShapeDialect` has no such flags yet (LE1 follow-ups): `dialect.none_effort`
+/// (a template with its own `none` level still opens a block,
+/// `serve/service.py 1388-1389`) and `minimal_off` (`serve/service.py
+/// 1391-1395`: `minimal` is off for a template without that level).
+#[must_use]
+pub(crate) fn thinking_of(req: &GenRequest) -> bool {
+    !req.reasoning.raw && req.reasoning.thinking
+}
+
+/// The request's [`ShapeConfig`] and parser tools, as `Service.run`'s
+/// arguments of S1718-1747 read from the request.
+pub(crate) fn request_shape<T: ShapeTok + ShapeEncode + Send + Sync + 'static, P: ShapeParser + Send + 'static>(
+    model: &ShapeModel<T, P>,
+    req: &GenRequest,
+    facts: SinkFacts,
+) -> RequestShape {
+    let thinking = thinking_of(req);
+    // The small sampling map `request_budget`/`reasoning_budget` read, from
+    // the request's own budget field (S345-373; mapping.rs 34-42 does the
+    // same from the session's sampling dict). Their error is unreachable for
+    // a number this fn inserted; the spec-mapped fallback keeps it total.
+    let mut sampling = Map::new();
+    if let Some(tokens) = req.reasoning.budget_tokens {
+        sampling.insert("reasoning_budget_tokens".to_string(), json!(tokens));
+    }
+    let req_budget =
+        request_budget(&sampling).unwrap_or_else(|_| RequestBudget::from_spec(req.reasoning.budget_tokens).0);
+    let budget = if thinking {
+        // S358-359: a request that names no budget field takes the service's
+        // default (`svc.reasoning_budget_tokens`, S274); a named field - also a
+        // 0 - keeps its own value.
+        reasoning_budget(&sampling, model.reasoning_budget_tokens).unwrap_or_default()
+    } else {
+        None
+    };
+    let stops: Vec<String> = req.stop.iter().filter(|s| !s.is_empty()).cloned().collect();
+    let tools_value = tools_json(req);
+    // The forced opening and the tools to offer: `forced_call` (parse.rs
+    // 537-598, Python frontend.py 1013-1035), with the default Qwen opening
+    // (`<tool_call>\n<function=NAME>\n`, the same the dialect's
+    // `forced_opening` builds, serve/models/qwen.py 38-39). None for
+    // auto/none. A choice naming a tool the request lacks is a Python 400 at
+    // the API layer; this seam has no error door, so it falls back to the
+    // plain tools with no force.
+    let (tools, force) = match forced_call(
+        &choice_json(&req.tool_choice),
+        tools_value.as_ref().unwrap_or(&Value::Null),
+        None,
+    ) {
+        Ok(pair) => pair,
+        Err(_) => (tools_value, None),
+    };
+    RequestShape {
+        cfg: ShapeConfig {
+            thinking,
+            max_new: i64::from(req.max_new),
+            answer_room: model.answer_room,
+            req_budget,
+            budget,
+            thinking_loop_tokens: model.thinking_loop_tokens,
+            stops,
+            force,
+            // S1767: `has_grammar` is whether THIS request carries a grammar;
+            // the model's caps keep the rest.
+            caps: ShapeCaps {
+                has_grammar: req.grammar.is_some(),
+                ..model.caps
+            },
+            prompt: ShapePrompt {
+                // A text prompt has prompt_len 0 (SinkFacts, IR-8): the
+                // answer room then comes from the cap alone - the gap test
+                // `le1_gap_text_prompt_has_no_prompt_length` pins it. No
+                // settle runs here (single pass), so the counted prompt of
+                // S1940-1967 never enters.
+                prompt_len: i64::from(facts.prompt_len),
+                max_context: i64::from(facts.max_context),
+                clip_text_prompt: false,
+                grammar_at0: 0,
+            },
+        },
+        tools,
+    }
+}
+
+/// The request's `tool_choice` as the JSON `forced_call` reads it
+/// (`tool_choice_of`, parse.rs 490-536).
+fn choice_json(choice: &ToolChoice) -> Value {
+    match choice {
+        ToolChoice::Auto => json!("auto"),
+        ToolChoice::None => json!("none"),
+        ToolChoice::Required => json!("required"),
+        ToolChoice::Named(name) => json!({"type": "function", "function": {"name": name}}),
+    }
+}
+
+/// The request's tools as the JSON array the parser reads: `{"name",
+/// "description", "parameters"}` objects (`ToolSpec`, generate.rs 189-196;
+/// the LA8 tests' `tools()`), `parameters_json` parsed - an unparsable one
+/// is `{}`. Empty means no tools (`None`, mapping.rs 107).
+fn tools_json(req: &GenRequest) -> Option<Value> {
+    if req.tools.is_empty() {
+        return None;
+    }
+    let list: Vec<Value> = req
+        .tools
+        .iter()
+        .map(|tool| {
+            let parameters = serde_json::from_str::<Value>(&tool.parameters_json).unwrap_or_else(|_| json!({}));
+            json!({
+                "name": tool.name,
+                "description": tool.description.as_deref().map_or(Value::Null, Value::from),
+                "parameters": parameters,
+            })
+        })
+        .collect();
+    Some(Value::Array(list))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shaping::close::DialectTexts;
+    use flowtilla_models::byte_tok::ByteTokenizer;
+    use flowtilla_models::parse::OutputParser;
+
+    /// The kit of the unit: the sink kit's model shape with no marks and the
+    /// unit caps (`has_grammar` false on the model).
+    fn kit() -> ShapeModel<ByteTokenizer, OutputParser> {
+        ShapeModel {
+            tok: Box::leak(Box::new(ByteTokenizer::new())),
+            dialect: ShapeDialect {
+                texts: DialectTexts::qwen(),
+                stop_ids: Vec::new(),
+                reasoning_ban: String::new(),
+                forced_call_ends_reply: false,
+                no_think_lead: String::new(),
+            },
+            marks: HashMap::new(),
+            parser: OutputParser::new,
+            caps: ShapeCaps {
+                soft_stops: false,
+                ban_allowed: true,
+                has_grammar: false,
+            },
+            thinking_loop_tokens: 256,
+            reasoning_budget_tokens: None,
+            answer_room: AnswerRoom::Fixed(0),
+        }
+    }
+
+    /// C2 (S1767): the request's config carries the model's caps with
+    /// `has_grammar` set from THIS request's grammar and nothing else.
+    #[test]
+    fn caps_has_grammar_follows_the_requests_grammar() {
+        let m = kit();
+        let facts = SinkFacts {
+            max_context: 0,
+            prompt_len: 4,
+        };
+        let plain = request_shape(&m, &GenRequest::text("hi".to_string(), 64), facts);
+        let mut req = GenRequest::text("hi".to_string(), 64);
+        req.grammar = Some(r#"{"type":"object"}"#.to_string());
+        let shaped = request_shape(&m, &req, facts);
+        assert!(!plain.cfg.caps.has_grammar, "a request without a grammar has none");
+        assert!(shaped.cfg.caps.has_grammar, "a request with a grammar has one");
+        assert_eq!(shaped.cfg.caps.soft_stops, m.caps.soft_stops, "rest copied");
+        assert_eq!(shaped.cfg.caps.ban_allowed, m.caps.ban_allowed, "rest copied");
+    }
+}

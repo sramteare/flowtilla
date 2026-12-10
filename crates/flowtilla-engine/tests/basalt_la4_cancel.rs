@@ -83,7 +83,7 @@ fn spec(words: &[String]) -> LaunchSpec {
 
 /// The test sink: one sink per request, the ids below 256 read as bytes of text.
 fn sinks() -> SinkMaker {
-    Arc::new(|_| Box::new(ByteSink::new()))
+    Arc::new(|_, _| Box::new(ByteSink::new()))
 }
 
 /// One tokens-prompt request with a named token cap.

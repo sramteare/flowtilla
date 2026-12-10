@@ -14,7 +14,7 @@ use std::time::Duration;
 use flowtilla_engine::backend::{Backend, Generation, LaunchSpec, SpawnReport, Spawned};
 use flowtilla_engine::basalt::argv::{BasaltOptions, Vision};
 use flowtilla_engine::basalt::backend::life::BasaltBackend;
-use flowtilla_engine::basalt::backend::session_task::{ByteSink, SinkMaker};
+use flowtilla_engine::basalt::backend::session_task::{ByteSink, SinkFacts, SinkMaker};
 use flowtilla_engine::basalt::served::ServedBasalt;
 use flowtilla_engine::generate::{GenEvent, GenRequest, GenStream, Lease, Prompt};
 use flowtilla_engine::process::tree;
@@ -117,7 +117,7 @@ async fn drain(stream: &mut GenStream) {
 async fn the_maker_sees_each_requests_own_request() {
     let dir = scratch("maker_own_request");
     let (seen_tx, seen) = std::sync::mpsc::channel::<u32>();
-    let maker: SinkMaker = Arc::new(move |request: &GenRequest| {
+    let maker: SinkMaker = Arc::new(move |request: &GenRequest, _facts: &SinkFacts| {
         let _ = seen_tx.send(request.max_new);
         Box::new(ByteSink::new())
     });

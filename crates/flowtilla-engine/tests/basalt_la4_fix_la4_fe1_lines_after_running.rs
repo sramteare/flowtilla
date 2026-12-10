@@ -108,7 +108,7 @@ impl Drop for KillGuard {
 }
 
 fn sinks() -> SinkMaker {
-    Arc::new(|_| Box::new(ByteSink::new()))
+    Arc::new(|_, _| Box::new(ByteSink::new()))
 }
 
 /// NEW-2: the wiring task that takes the `Lines` out of the inbox must find the process

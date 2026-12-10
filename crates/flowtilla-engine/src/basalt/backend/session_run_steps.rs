@@ -8,7 +8,6 @@
 //! (P2000-2007, P1749).
 
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use crate::basalt::session::batch::BatchCore;
 use crate::basalt::session::solo::SoloCore;
@@ -109,14 +108,25 @@ impl Task {
         // `silence` budget P2050 starting when the request is written - not at the submit,
         // which on a solo engine may have waited in the queue for another run).
         let first = Now(self.now().0 + self.bounds.first_token);
+        // What the session knows when it makes this request's sink: the engine's READY context
+        // (`EngineFacts::max_context`, the `i64::from(ready.max_context)` of session_map.rs 43)
+        // and the prompt's token count when the input is ids.
+        let facts = super::session_task::SinkFacts {
+            max_context: u32::try_from(self.facts.max_context).unwrap_or(u32::MAX),
+            prompt_len: match &request.input {
+                crate::generate::Prompt::Tokens(ids) => u32::try_from(ids.len()).unwrap_or(u32::MAX),
+                crate::generate::Prompt::Text(_) | crate::generate::Prompt::Messages(_) => 0,
+            },
+        };
         if let Some(empty) = self.cores.get_mut(id) {
             *empty = Some(Live {
                 core,
-                sink: (self.sinks)(&request),
+                sink: (self.sinks)(&request, &facts),
                 producer,
                 stop_delivered: 0,
                 bound: Bound::First { at: first },
                 stalled: false,
+                sink_stop: false,
             });
         }
         self.act(id, start).await;
@@ -190,6 +200,14 @@ impl Task {
                         // cancel itself, the stop watch hands it to the core as `Input::Cancel`,
                         // and the request ends on the engine's own `DONE` behind the STOP.
                         live.producer.delta(&delta).ok();
+                        // A sink stop is NOT a client cancel: raising the producer's cancel bit
+                        // here would make `Producer::delta` (generate.rs 820) refuse the tail the
+                        // `finish` releases at the end. The task remembers the stop and
+                        // `deliver_stops` hands the core the one `Input::Cancel` - the same input
+                        // a client cancel reaches it as.
+                        if live.sink.wants_stop() {
+                            live.sink_stop = true;
+                        }
                     }
                 }
                 // The heartbeat is Python's `yield None` (P2077-2079, P2090, P2099, P2110): the
@@ -261,8 +279,8 @@ impl Task {
         }
         match end {
             End::Done { last } => {
-                let (finish, usage, timings) = cost_of(&last);
-                let tail = live.sink.finish();
+                let (engine_finish, usage, timings) = cost_of(&last);
+                let (tail, finish) = live.sink.finish(engine_finish);
                 live.producer.delta(&tail).ok();
                 live.producer.done(finish, usage, timings);
             }
@@ -329,49 +347,6 @@ impl Task {
             }
         }
         None
-    }
-
-    /// The cores whose wake came: a silence window, a heartbeat, a slot or room wait
-    /// (`Core::deadline()`, invariant 5) - and the requests whose SILENCE BOUND ran out
-    /// (R3b concern 3), which come first: a request the bound ends is no longer waiting.
-    pub(super) async fn tick(&mut self) {
-        let now = self.now();
-        let fired: Vec<usize> = (0..self.cores.len())
-            .filter(|&id| {
-                self.cores
-                    .get(id)
-                    .and_then(Option::as_ref)
-                    .and_then(|live| live.bound.deadline())
-                    .is_some_and(|deadline| now >= deadline)
-            })
-            .collect();
-        for id in fired {
-            self.stall(id).await;
-        }
-        for id in 0..self.cores.len() {
-            let due = self
-                .cores
-                .get(id)
-                .and_then(Option::as_ref)
-                .and_then(|live| live.core.deadline())
-                .is_some_and(|deadline| self.now() >= deadline);
-            if due {
-                self.step(id, Input::Tick).await;
-            }
-        }
-    }
-
-    /// When the soonest core must see its `Tick`, or the soonest silence bound must be
-    /// checked; `None` when nothing watches a clock.
-    pub(super) fn wake(&self) -> Option<Duration> {
-        let now = self.now();
-        let earliest = self
-            .cores
-            .iter()
-            .flatten()
-            .filter_map(|live| live.core.deadline().into_iter().chain(live.bound.deadline()).min())
-            .min()?;
-        Some(earliest.0.saturating_sub(now.0))
     }
 
     /// What one event may have unlocked: the control lines their holder has not read yet, and the

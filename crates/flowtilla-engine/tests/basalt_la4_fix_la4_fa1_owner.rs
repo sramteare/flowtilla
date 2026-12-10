@@ -96,7 +96,7 @@ fn short() -> Bounds {
 }
 
 fn sinks() -> SinkMaker {
-    Arc::new(|_| Box::new(ByteSink::new()))
+    Arc::new(|_, _| Box::new(ByteSink::new()))
 }
 
 fn spawn_report() -> (SpawnReport, std::sync::mpsc::Receiver<Spawned>) {
