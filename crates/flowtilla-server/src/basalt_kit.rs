@@ -67,11 +67,20 @@ pub enum KitError {
         /// Why it did not parse.
         message: String,
     },
-    /// The pack's `pre` names a pre-tokenizer this port does not speak: the
-    /// Rust `Bpe` covers `"qwen4"` only (`BpeError::UnsupportedPre`); the
-    /// Python's other dialects (`"qwen35"`, `SentencePiece`, multi-regex) are
-    /// not ported.
+    /// The pack's `pre` names a pre-tokenizer the tokenizer port does not
+    /// cover: [`Bpe::from_parts`] refuses it ([`BpeError::UnsupportedPre`])
+    /// and the kit maps that refusal unchanged. Which pres are allowed is the
+    /// tokenizer's call (`flowtilla-models/src/bpe.rs`: `"qwen4"` and
+    /// `"qwen35"` today), not this kit's - a new pre needs no change here
+    /// (integrator decision 2026-12-10: more pres are coming, joyai-llm in
+    /// `MF2b`).
     UnsupportedPre(String),
+    /// The pack's `pre` is a pre-tokenizer the tokenizer builds, but this
+    /// kit's shaping dialect is qwen4 only (`Qwen4Parser`, the qwen4 marks
+    /// and the qwen4 stop texts): a pre whose dialect is not wired here gets
+    /// its own refusal, with its own words. The pack's own dialect arrives
+    /// with `PK1`/`PK2` (integrator decision 2026-12-10).
+    NoDialect(String),
     /// The sections do not build a tokenizer (`Bpe::from_parts`).
     Tokenizer(BpeError),
     /// A tag the reply parser reads by id is not a single control token of
@@ -90,11 +99,12 @@ impl fmt::Display for KitError {
                 write!(f, "the tokenizer file {} is not valid JSON: {message}", file.display())
             }
             Self::UnsupportedPre(pre) => {
-                write!(
-                    f,
-                    "the pre-tokenizer {pre:?} is not supported: this port speaks \"qwen4\" only"
-                )
+                write!(f, "the pre-tokenizer {pre:?} is not supported by the tokenizer port")
             }
+            Self::NoDialect(pre) => write!(
+                f,
+                "the pre-tokenizer {pre:?} has no shaping dialect wired yet (the pack's dialect arrives with PK1/PK2)"
+            ),
             Self::Tokenizer(e) => write!(f, "the tokenizer files do not build a tokenizer: {e}"),
             Self::TagNotControl(tag) => {
                 write!(
@@ -111,7 +121,7 @@ impl std::error::Error for KitError {
         match self {
             Self::Unreadable { source, .. } => Some(source),
             Self::Tokenizer(e) => Some(e),
-            Self::BadJson { .. } | Self::UnsupportedPre(_) | Self::TagNotControl(_) => None,
+            Self::BadJson { .. } | Self::UnsupportedPre(_) | Self::NoDialect(_) | Self::TagNotControl(_) => None,
         }
     }
 }
@@ -129,8 +139,10 @@ impl std::error::Error for KitError {
 ///
 /// [`KitError::Unreadable`] when one of [`KIT_FILES`] is missing or
 /// unreadable; [`KitError::BadJson`] when `tokenizer.json` is not a JSON
-/// object; [`KitError::UnsupportedPre`] when its `pre` is not `"qwen4"`;
-/// [`KitError::Tokenizer`] when the sections do not build a `Bpe`;
+/// object; [`KitError::UnsupportedPre`] when the tokenizer refuses the `pre`
+/// ([`BpeError::UnsupportedPre`], mapped unchanged); [`KitError::NoDialect`]
+/// when the tokenizer builds the `pre` but no shaping dialect is wired for it
+/// yet; [`KitError::Tokenizer`] when the sections do not build a `Bpe`;
 /// [`KitError::TagNotControl`] when one of [`MARKED_TAGS`] is not a single
 /// control token of the pack.
 pub fn qwen4_shape_model(
@@ -150,18 +162,29 @@ pub fn qwen4_shape_model(
 
     // The `pre` field, `serve/server.py 365`: `.get("pre", "qwen35")` - a
     // missing or non-string `pre` is the Python's `"qwen35"` default, which
-    // this port refuses the same as a named foreign pre (the Rust `Bpe`
-    // supports qwen4 only, `BpeError::UnsupportedPre`).
+    // the tokenizer builds and the dialect check below then refuses.
     let value: Value = serde_json::from_str(&tokenizer_json).map_err(|e| KitError::BadJson {
         file: tokenizer_dir.join(KIT_FILES[3]),
         message: e.to_string(),
     })?;
     let pre = value.get("pre").and_then(Value::as_str).unwrap_or("qwen35");
-    if pre != "qwen4" {
-        return Err(KitError::UnsupportedPre(pre.to_string()));
-    }
 
-    let bpe = Bpe::from_parts(&vocab, &merges, &token_type, pre).map_err(KitError::Tokenizer)?;
+    // The tokenizer decides which pres it covers (`Bpe::from_parts`,
+    // `flowtilla-models/src/bpe.rs`): its `UnsupportedPre` refusal maps
+    // unchanged here, and the kit never hard-codes the list (integrator
+    // decision 2026-12-10: more pres are coming, joyai-llm in MF2b).
+    let bpe = match Bpe::from_parts(&vocab, &merges, &token_type, pre) {
+        Ok(bpe) => bpe,
+        Err(BpeError::UnsupportedPre(pre)) => return Err(KitError::UnsupportedPre(pre)),
+        Err(e) => return Err(KitError::Tokenizer(e)),
+    };
+    // This kit's dialect is qwen4 only (the `Qwen4Parser`, the qwen4 marks
+    // and stop texts below): a pre the tokenizer builds but no shaping
+    // dialect is wired for gets its own refusal; the pack's own dialect
+    // arrives with `PK1`/`PK2`.
+    if pre != "qwen4" {
+        return Err(KitError::NoDialect(pre.to_string()));
+    }
     // The one leak of the kit: see the fn docs (the same `Box::leak` the
     // ShapeModel's `tok` doc names for the start-up wiring).
     let tok: &'static Bpe = Box::leak(Box::new(bpe));

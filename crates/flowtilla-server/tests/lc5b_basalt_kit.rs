@@ -20,7 +20,7 @@ use flowtilla_engine::basalt::backend::session_task::SinkFacts;
 use flowtilla_engine::generate::{GenRequest, ReasoningSpec};
 use flowtilla_engine::shaping::{shaper_sinks, AnswerRoom, ShapeEncode};
 use flowtilla_models::qwen4_dialect::{mark, Qwen4Parser};
-use flowtilla_server::basalt_kit::{qwen4_shape_model, KitSettings};
+use flowtilla_server::basalt_kit::{qwen4_shape_model, KitError, KitSettings};
 
 /// One of the tiny-pack dirs under `tests/data/`.
 fn dir(name: &str) -> PathBuf {
@@ -79,16 +79,41 @@ fn the_kit_builds_with_the_qwen4_marks_and_stop_ids() {
     assert_eq!(m.reasoning_budget_tokens, None, "no default budget (service.py 274)");
 }
 
-/// b. A `pre` other than `"qwen4"` is refused naming it (the Rust `Bpe`
-/// supports qwen4 only; the default `"qwen35"` of `serve/server.py 365` would
-/// be refused too); a missing tokenizer file is refused naming the file
-/// (`serve/server.py 352-365`).
+/// a. A `pre` the tokenizer itself refuses - a name `bpe.rs` does not cover,
+/// here `"nope"` (`tests/data/lc5b_tok_pre_nope`) - is refused as
+/// `UnsupportedPre` naming it: the kit maps `BpeError::UnsupportedPre` from
+/// `Bpe::from_parts` unchanged, and its text no longer claims the port speaks
+/// `"qwen4"` only (integrator decision 2026-12-10: which pres are allowed is
+/// the tokenizer's call, not the kit's; more pres are coming).
 #[test]
-fn a_foreign_pre_and_a_missing_file_are_refused_by_name() {
+fn a_pre_the_tokenizer_refuses_is_unsupported_pre_naming_it() {
+    let err = qwen4_shape_model(&dir("lc5b_tok_pre_nope"), settings())
+        .err()
+        .expect("a nope pack is refused");
+    assert!(
+        matches!(&err, KitError::UnsupportedPre(pre) if pre.as_str() == "nope"),
+        "the refusal is UnsupportedPre naming nope: {err:?}"
+    );
+    assert!(
+        !err.to_string().contains("qwen4"),
+        "the text no longer says the port speaks qwen4 only: {err}"
+    );
+}
+
+/// b. A `pre` the tokenizer builds but this kit has no shaping dialect wired
+/// for is refused with the dialect's own words - NOT the tokenizer's
+/// `UnsupportedPre` (`flowtilla-models/src/bpe.rs` covers `"qwen4"` and
+/// `"qwen35"` as of #76) - and a missing tokenizer file is refused naming
+/// the file (`serve/server.py 352-365`).
+#[test]
+fn an_unwired_dialect_pre_and_a_missing_file_are_refused_by_name() {
     let err = qwen4_shape_model(&dir("lc5b_tok_pre35"), settings())
         .err()
         .expect("a qwen35 pack is refused");
-    assert!(err.to_string().contains("qwen35"), "the message names the pre: {err}");
+    assert!(
+        matches!(&err, KitError::NoDialect(pre) if pre.as_str() == "qwen35"),
+        "the qwen35 pack is refused as NoDialect naming qwen35, not UnsupportedPre: {err:?}"
+    );
     let err = qwen4_shape_model(&dir("lc5b_tok_no_merges"), settings())
         .err()
         .expect("a pack without merges.txt is refused");
@@ -120,6 +145,8 @@ fn ir6_the_kit_sink_routes_thinking_by_the_request_switch() {
     let facts = SinkFacts {
         max_context: 0,
         prompt_len: 4,
+        prompt_ids: None,
+        batched: false,
     };
     let think = ShapeEncode::encode(kit.tok, "<think>", true);
     assert_eq!(think, vec![258], "the tag is its one control id");

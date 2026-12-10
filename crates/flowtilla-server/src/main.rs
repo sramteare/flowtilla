@@ -1402,11 +1402,13 @@ mod tests {
         Ok(())
     }
 
-    /// A Basalt entry whose tokenizer dir's `pre` is not `"qwen4"` refuses the
-    /// start naming the model and the pre: the kit reads the tokenizer the way
+    /// A Basalt entry whose tokenizer dir's `pre` has no shaping dialect
+    /// wired in the kit refuses the start naming the model and the pre, with
+    /// the dialect's words: the kit reads the tokenizer the way
     /// `tokenizer_of` does (`basalt @ 0db0a4faa, serve/server.py 351-366`),
     /// and `tests/data/lc5b_tok_pre35` is the `{"pre": "qwen35"}` pack the
-    /// Python's own default names (`serve/server.py:365`).
+    /// Python's own default names (`serve/server.py:365`) - the tokenizer
+    /// builds it, the kit's qwen4-only dialect does not cover it.
     #[test]
     fn a_basalt_entry_with_a_foreign_pre_tokenizer_is_refused_naming_the_pre() -> Result<(), String> {
         let tokenizer = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/lc5b_tok_pre35");
@@ -1429,9 +1431,13 @@ mod tests {
         let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/lc5b2_logs");
         let err = book_models(&mut setup, &mut cfg, &mut backends, &loaded, &settings, &log_dir)
             .err()
-            .ok_or("a foreign-pre tokenizer must refuse the start")?;
+            .ok_or("a dialect-less tokenizer must refuse the start")?;
         assert!(err.contains("pre35"), "the refusal names the model: {err}");
         assert!(err.contains("qwen35"), "the refusal names the pre: {err}");
+        assert!(
+            err.contains("no shaping dialect wired yet"),
+            "the refusal carries the dialect's words, not the tokenizer's: {err}"
+        );
         Ok(())
     }
 
@@ -1479,6 +1485,29 @@ mod tests {
             "the name is the first 16 hex of the sha256 of the model path: {name}"
         );
         assert!(name.chars().all(|c| c.is_ascii_hexdigit()), "the name is hex: {name}");
+        Ok(())
+    }
+
+    /// The cache dir's name is the literal first 16 hex chars of the sha256
+    /// of the model path - an independent check of [`basalt_cache_dir`]: the
+    /// constant below was computed OUTSIDE the code
+    /// (`printf %s /packs/x.basalt | sha256sum | cut -c1-16`), so the test
+    /// pins the hash input and the truncation, never the implementation's
+    /// own hashing.
+    #[test]
+    fn the_basalt_cache_dir_name_is_the_literal_sha256_prefix_of_the_model_path() -> Result<(), String> {
+        let home = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../logs/tmp/lc5b2_cache_home");
+        let xdg = home.join("xdg");
+        let lookup = |key: &str| -> Option<String> { (key == "XDG_CACHE_HOME").then(|| xdg.display().to_string()) };
+        let dir = basalt_cache_dir(&lookup, "/packs/x.basalt")?;
+        let name = dir
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .ok_or_else(|| format!("the dir has no name: {}", dir.display()))?;
+        assert_eq!(
+            name, "48cfb35ac8ea4b26",
+            "the name is the first 16 hex of sha256(\"/packs/x.basalt\"): {name}"
+        );
         Ok(())
     }
 
