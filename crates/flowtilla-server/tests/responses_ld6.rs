@@ -66,9 +66,9 @@ const MODEL: &str = "basalt";
 struct Script {
     reasoning: &'static str,
     content: &'static str,
-    /// The tool call: the engine's tool name and its argument pieces, each one
-    /// `ToolCallDelta` fragment; `None` for an answer with no call.
-    call: Option<(&'static str, &'static [&'static str])>,
+    /// The tool call the engine made when it made one; `None` for an answer
+    /// with no call.
+    call: Option<Call>,
     usage: Usage,
     finish: FinishReason,
     /// The engine error the stream ends on after the pieces above: `None` for
@@ -78,16 +78,117 @@ struct Script {
     error: Option<EngineError>,
 }
 
+/// The scripted tool call: the whitespace the engine's script carries between
+/// its `<tool_call>` and `<function=` tags, the tool's name, and its argument
+/// pieces.
+#[derive(Clone)]
+struct Call {
+    /// The whitespace between the two tags: the parser lstrips any whitespace
+    /// before the name (`serve/frontend.py` 1844), and every byte the script
+    /// carries is produced while the parser still sits in the reasoning state,
+    /// so [`scripted_reasoning_tokens`] reads the script's own whitespace.
+    lead: &'static str,
+    /// The engine's tool name.
+    name: &'static str,
+    /// The argument pieces, each one a `ToolCallDelta` fragment.
+    pieces: &'static [&'static str],
+}
+
 const fn usage(prompt: u32, completion: u32) -> Usage {
     Usage {
         prompt_tokens: prompt,
         completion_tokens: completion,
         cached_tokens: 0,
-        // IR-2 (#48) added the engine's reasoning count; this rig reports none
-        // yet, so the IR-2 mark still holds. LD6b makes the rig count it and
-        // takes the mark off.
+        // IR-2 (#48) added the engine's reasoning count; the rig derives it
+        // per request when the reply ends (`scripted_reasoning_tokens`), so
+        // the field starts at 0 here.
         reasoning_tokens: 0,
     }
+}
+
+/// The engine's `thinking_n` for one scripted reply - the reasoning count the
+/// engine reports at its end - over exactly the tokens the reply emits.
+///
+/// Python: `serve/service.py` 2011 tallies a generated token into
+/// `thinking_n` while `parser.state == "reasoning"` - the state read BEFORE
+/// the token's text is fed to the parser - and 2381 answers it as the
+/// `DONE`'s `reasoning_tokens`, which `serve/api/responses.py` 622-625
+/// reports as `usage.output_tokens_details.reasoning_tokens`. The parser
+/// opens in the reasoning state only when the request leaves thinking on
+/// (`serve/frontend.py` 1470): `reasoning.effort: "none"` is
+/// `enable_thinking: false` (`serve/service.py` 1383-1389), and then no
+/// token is ever counted.
+///
+/// The goldens were recorded with the mock engine and the byte tokenizer
+/// (`serve/engine/mock.py` 31-33: the script tokenized with
+/// `parse_special=True`, plus the `IM_END` end token; `serve/util/text.py`
+/// 10-36: one id per UTF-8 byte), so one counted token is one byte of the
+/// script; the end token itself is never counted (`serve/service.py`
+/// 1981-1986 breaks before the tally).
+///
+/// The cap: the engine emits at most `max_new` tokens of the script and
+/// stops (`serve/engine/mock.py` 77: `for t in script[:max_new]`), and the
+/// service loop tallies every token the engine gives it - the token that
+/// hits the cap is yielded and counted like any other; the cap only stops
+/// what comes after, and the reply ends on the cap with the finish "length"
+/// (`serve/service.py` 1742 opens the run at "length", 2001 sets "stop" on
+/// the end token alone). The rig models a cap only where it lands inside the
+/// thinking text or exactly at its end, on a character boundary: there the
+/// count is the cap itself, and the emission is the first `cap` bytes of the
+/// thinking - one unit, bytes, for both. A cap that would cut at or past the
+/// closing tag, or anywhere in a reply with a call, spends tag and marker
+/// bytes the rig does not emit, so it panics rather than guess; no golden
+/// needs one (063 and 086 cap with thinking off, 089's cap is 0, the rest of
+/// the context). A real-sink rig over the mock engine is filed (LE3).
+///
+/// The parser leaves the reasoning state at the completed `</think>`
+/// (`serve/frontend.py` 1876), or - a call the model writes inside its
+/// thinking ends it (1837-1846) - at the completed `<tool_call>` whose
+/// `<function=` opening the parser holds for until the name has arrived,
+/// lstripping any whitespace between the two tags (1844): the region reads
+/// the script's own whitespace. The token delivering either's last byte is
+/// itself counted, the tally reading the state before the feed. A script's
+/// region is therefore its thinking text plus the closing tag (the mock's
+/// default: 18 + 8 = 26; `Easy.` and `Done.`: 5 + 8 = 13), or - for a reply
+/// that opens with its call - `<tool_call>` plus its lead plus `<function=`
+/// (11 + 1 + 10 = 22 for the corpus's single newline).
+///
+/// The rig takes a script's `</think>` as its close; the parser's quoted-tag
+/// check (`serve/frontend.py` 1724-1738) is not modelled, and no corpus
+/// script quotes the tag. A thinking-on script with neither a thinking block
+/// nor a call panics: the parser would sit in the reasoning state for the
+/// whole reply and every token would count.
+/// The panic a cap the rig does not model raises.
+const UNMODELLED_CAP: &str = "rig does not model a cap past the reasoning region (see followups)";
+
+fn scripted_reasoning_tokens(script: &Script, thinking: bool, cap: u32) -> u32 {
+    if cap > 0 {
+        let cut = usize::try_from(cap).expect("a cap fits a usize");
+        assert!(script.call.is_none(), "{UNMODELLED_CAP}: a capped reply with a call");
+        if thinking {
+            assert!(
+                cut <= script.reasoning.len() && script.reasoning.is_char_boundary(cut),
+                "{UNMODELLED_CAP}: cap {cap} against {} bytes of thinking",
+                script.reasoning.len()
+            );
+            return cap;
+        }
+    }
+    if !thinking {
+        return 0;
+    }
+    let region = if !script.reasoning.is_empty() {
+        script.reasoning.len() + "</think>".len()
+    } else if let Some(call) = &script.call {
+        "<tool_call>".len() + call.lead.len() + "<function=".len()
+    } else {
+        panic!(
+            "the rig does not model a thinking-on script with neither a thinking block nor a \
+             call: the parser would sit in the reasoning state for the whole reply \
+             (serve/frontend.py 1470) and every token would count"
+        );
+    };
+    u32::try_from(region).expect("a script's count fits a u32")
 }
 
 /// The mock's default script (`serve/engine/mock.py`): a thinking block and an
@@ -107,7 +208,11 @@ const fn weather(pieces: &'static [&'static str], usage: Usage, finish: FinishRe
     Script {
         reasoning: "",
         content: "",
-        call: Some(("get_weather", pieces)),
+        call: Some(Call {
+            lead: "\n",
+            name: "get_weather",
+            pieces,
+        }),
         usage,
         finish,
         error: None,
@@ -120,7 +225,11 @@ const fn write_file(input: &'static [&'static str], usage: Usage) -> Script {
     Script {
         reasoning: "",
         content: "",
-        call: Some(("write_file", input)),
+        call: Some(Call {
+            lead: "\n",
+            name: "write_file",
+            pieces: input,
+        }),
         usage,
         finish: FinishReason::ToolCalls,
         error: None,
@@ -271,12 +380,14 @@ impl Backend for GoldenBackend {
     fn generate(
         &self,
         _lease: EngineLease,
-        _request: GenRequest,
+        request: GenRequest,
     ) -> impl Future<Output = EngineResult<GenStream>> + Send {
         let failed = self.fail_generate.clone();
         let picked = self.turn.fetch_add(1, Ordering::Relaxed);
         let call_id = format!("call_{:024x}", self.calls.fetch_add(1, Ordering::Relaxed) + 1);
         let script = self.scripts[picked.min(self.scripts.len() - 1)].clone();
+        let thinking = request.reasoning.thinking;
+        let cap = request.max_new;
         async move {
             // The engine call of a granted turn failing before any event: the
             // error Python's `primed` meets when the engine raises before the
@@ -288,8 +399,19 @@ impl Backend for GoldenBackend {
             tokio::spawn(async move {
                 // The thinking first, a character per step, then the answer: the
                 // granularity the streamed goldens carry (`serve/api/responses.py`
-                // feeds the Assembler one engine event at a time).
+                // feeds the Assembler one engine event at a time). The cap cuts the
+                // emission where it cuts the script (`serve/engine/mock.py` 77:
+                // `for t in script[:max_new]`; 0 is the rest of the context), in
+                // bytes as the byte tokenizer counts them, so what goes out and
+                // what [`scripted_reasoning_tokens`] reads are one emission.
+                let mut room = (cap > 0).then_some(cap);
                 for ch in script.reasoning.chars() {
+                    let bytes = u32::try_from(ch.len_utf8()).expect("a char's bytes fit a u32");
+                    match room {
+                        Some(n) if n < bytes => break,
+                        Some(n) => room = Some(n - bytes),
+                        None => {}
+                    }
                     let delta = Delta {
                         reasoning: ch.to_string(),
                         ..Delta::default()
@@ -299,6 +421,12 @@ impl Backend for GoldenBackend {
                     }
                 }
                 for ch in script.content.chars() {
+                    let bytes = u32::try_from(ch.len_utf8()).expect("a char's bytes fit a u32");
+                    match room {
+                        Some(n) if n < bytes => break,
+                        Some(n) => room = Some(n - bytes),
+                        None => {}
+                    }
                     let delta = Delta {
                         content: ch.to_string(),
                         ..Delta::default()
@@ -309,30 +437,34 @@ impl Backend for GoldenBackend {
                 }
                 // The call as its announce (id and name, no arguments) and then
                 // one fragment per argument piece, as the engine's dialect
-                // parser streams them (`serve/frontend.py` 1466).
-                if let Some((name, pieces)) = script.call {
-                    let announce = ToolCallDelta {
-                        index: 0,
-                        id: Some(call_id.clone()),
-                        name: Some(name.to_string()),
-                        arguments: String::new(),
-                    };
-                    let mut delta = Delta::default();
-                    delta.tool_calls.push(announce);
-                    if producer.delta(&delta).is_err() {
-                        return;
-                    }
-                    for piece in pieces {
-                        let fragment = ToolCallDelta {
+                // parser streams them (`serve/frontend.py` 1466). A call the cap
+                // reached before it began is not emitted; the rig's deltas carry
+                // a call whole, so the room is not counted per piece.
+                if let Some(call) = &script.call {
+                    if room != Some(0) {
+                        let announce = ToolCallDelta {
                             index: 0,
-                            id: None,
-                            name: None,
-                            arguments: (*piece).to_string(),
+                            id: Some(call_id.clone()),
+                            name: Some(call.name.to_string()),
+                            arguments: String::new(),
                         };
                         let mut delta = Delta::default();
-                        delta.tool_calls.push(fragment);
+                        delta.tool_calls.push(announce);
                         if producer.delta(&delta).is_err() {
                             return;
+                        }
+                        for piece in call.pieces {
+                            let fragment = ToolCallDelta {
+                                index: 0,
+                                id: None,
+                                name: None,
+                                arguments: (*piece).to_string(),
+                            };
+                            let mut delta = Delta::default();
+                            delta.tool_calls.push(fragment);
+                            if producer.delta(&delta).is_err() {
+                                return;
+                            }
                         }
                     }
                 }
@@ -340,7 +472,12 @@ impl Backend for GoldenBackend {
                     producer.error(error);
                     return;
                 }
-                producer.done(script.finish, script.usage, Timings::default());
+                // The engine's own measure: the count the service loop would
+                // have tallied for the tokens this reply emits, under this
+                // request's thinking and cap.
+                let mut usage = script.usage;
+                usage.reasoning_tokens = scripted_reasoning_tokens(&script, thinking, cap);
+                producer.done(script.finish, usage, Timings::default());
                 producer.end();
             });
             Ok(stream)
@@ -588,108 +725,11 @@ async fn raised(backend: Arc<GoldenBackend>) -> TestServer {
     server
 }
 
-/// The reason the IR-2 mark carries - the sentence a failing pin repeats.
-const IR2_REASON: &str = "IR-2 reasoning_tokens (engine Usage has no field yet)";
-
-/// The steps the mark covers, and no others: the engine's `Usage` carries no
-/// reasoning token count yet (IR-2, `docs/followups.md`), so while every
-/// other byte of these steps compares byte for byte,
-/// `usage.output_tokens_details.reasoning_tokens` holds 0 here against the
-/// count the Python's service loop measured (`serve/service.py` 2011). The
-/// pin lives in [`compare_scenario`]: a marked step whose full body already
-/// matches fails, so the entry comes off the day the count lands, and every
-/// unmarked step keeps the full comparison - a mark moved to another step
-/// fails there.
-const IR2_STEPS: &[(&str, usize)] = &[
-    ("060", 0),
-    ("061", 0),
-    ("062", 0),
-    ("065", 0),
-    ("067", 2),
-    ("064", 0),
-    ("064", 1),
-    ("068", 0),
-    ("085", 0),
-    ("080", 0),
-    ("081", 0),
-];
-
-/// The scenarios the suite replays: the ids [`IR2_STEPS`] may name.
-const SCENARIO_IDS: &[&str] = &[
-    "060", "061", "062", "063", "064", "065", "066", "067", "068", "080", "081", "082", "083", "084", "085", "086",
-    "087", "088", "089",
-];
-
-/// Take `usage.output_tokens_details.reasoning_tokens` out wherever that JSON
-/// path appears - the one field [`IR2_STEPS`] marks - and say how many leaves
-/// came out, so the mark can insist the field was really there to skip.
-fn strip_reasoning_tokens(value: &Value) -> (Value, usize) {
-    match value {
-        Value::Array(items) => {
-            let mut count = 0;
-            let out: Vec<Value> = items
-                .iter()
-                .map(|item| {
-                    let (stripped, leaves) = strip_reasoning_tokens(item);
-                    count += leaves;
-                    stripped
-                })
-                .collect();
-            (Value::Array(out), count)
-        }
-        Value::Object(map) => {
-            let mut count = 0;
-            let mut map = map.clone();
-            if let Some(Value::Object(usage)) = map.get_mut("usage") {
-                if let Some(Value::Object(details)) = usage.get_mut("output_tokens_details") {
-                    count += usize::from(details.remove("reasoning_tokens").is_some());
-                }
-            }
-            let mut stripped: Vec<(String, Value)> = Vec::with_capacity(map.len());
-            for (key, child) in map {
-                let (child, leaves) = strip_reasoning_tokens(&child);
-                count += leaves;
-                stripped.push((key, child));
-            }
-            (Value::Object(stripped.into_iter().collect()), count)
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => (value.clone(), 0),
-    }
-}
-
-/// The mark's own honesty check: the list names one real replayed scenario
-/// per entry, `064` twice for its two steps, and no step twice - a widened
-/// or doubled entry is caught before the scenarios even run.
-#[test]
-fn the_ir2_list_names_each_step_once() {
-    assert_eq!(
-        IR2_STEPS.len(),
-        11,
-        "the marked steps: the ten scenarios, 064 through its two steps"
-    );
-    let mut sorted = IR2_STEPS.to_vec();
-    sorted.sort_unstable();
-    let before = sorted.len();
-    sorted.dedup();
-    assert_eq!(sorted.len(), before, "no step is marked twice");
-    for (id, _step) in IR2_STEPS {
-        assert!(SCENARIO_IDS.contains(id), "{id} is a scenario the suite replays");
-    }
-}
-
-/// Drive one scenario (named by `id`, as [`IR2_STEPS`] knows it) against the
-/// server and compare every step's answer - normalised - with the golden's
-/// recorded body and status. The golden's own shape decides the reading: an
-/// array of frames when the step streamed, one JSON body otherwise. A step
-/// with `raw_body` sends those bytes as they are. A marked step skips only
-/// [`IR2_REASON`]'s field and must still need the skipping.
-async fn compare_scenario(
-    id: &str,
-    server: &TestServer,
-    scenario: &Value,
-    golden: &Value,
-    normalizer: &mut Normalizer,
-) {
+/// Drive one scenario against the server and compare every step's answer -
+/// normalised - with the golden's recorded body and status. The golden's own
+/// shape decides the reading: an array of frames when the step streamed, one
+/// JSON body otherwise. A step with `raw_body` sends those bytes as they are.
+async fn compare_scenario(server: &TestServer, scenario: &Value, golden: &Value, normalizer: &mut Normalizer) {
     let steps = scenario["steps"].as_array().expect("the scenario has steps");
     let goldens = golden["steps"].as_array().expect("the golden has steps");
     assert_eq!(steps.len(), goldens.len(), "one golden step per scenario step");
@@ -718,21 +758,7 @@ async fn compare_scenario(
             normalizer.normalize(&body)
         };
         let wanted = &golden_step["body"];
-        if IR2_STEPS.contains(&(id, index)) {
-            let (mine, ours) = strip_reasoning_tokens(&answer);
-            let (theirs, theirs_count) = strip_reasoning_tokens(wanted);
-            assert!(
-                ours >= 1 && theirs_count >= 1,
-                "step {index}: {IR2_REASON}, so the marked field has to be on both sides"
-            );
-            assert_ne!(
-                answer, *wanted,
-                "step {index}: the answer already matches with the field compared - {IR2_REASON} is done here, take this step out of IR2_STEPS"
-            );
-            assert_eq!(mine, theirs, "step {index}: everything but {IR2_REASON}");
-        } else {
-            assert_eq!(answer, *wanted, "step {index}: the answer");
-        }
+        assert_eq!(answer, *wanted, "step {index}: the answer");
     }
 }
 
@@ -757,7 +783,6 @@ async fn golden_060_responses_text() {
     let server = raised(GoldenBackend::new(vec![DEFAULT_SCRIPT])).await;
     let mut normalizer = Normalizer::load();
     compare_scenario(
-        "060",
         &server,
         &load_json("scenarios/060-responses-text.json"),
         &load_json("golden/python/060-responses-text.json"),
@@ -773,7 +798,6 @@ async fn golden_061_responses_stream() {
     let server = raised(GoldenBackend::new(vec![DEFAULT_SCRIPT])).await;
     let mut normalizer = Normalizer::load();
     compare_scenario(
-        "061",
         &server,
         &load_json("scenarios/061-responses-stream.json"),
         &load_json("golden/python/061-responses-stream.json"),
@@ -793,7 +817,6 @@ async fn golden_062_responses_instructions() {
     .await;
     let mut normalizer = Normalizer::load();
     compare_scenario(
-        "062",
         &server,
         &load_json("scenarios/062-responses-instructions.json"),
         &load_json("golden/python/062-responses-instructions.json"),
@@ -817,7 +840,6 @@ async fn golden_063_responses_max_output_tokens() {
     .await;
     let mut normalizer = Normalizer::load();
     compare_scenario(
-        "063",
         &server,
         &load_json("scenarios/063-responses-max-output-tokens.json"),
         &load_json("golden/python/063-responses-max-output-tokens.json"),
@@ -839,7 +861,6 @@ async fn golden_064_responses_tool() {
     let server = raised(GoldenBackend::new(vec![call.clone(), call])).await;
     let mut normalizer = Normalizer::load();
     compare_scenario(
-        "064",
         &server,
         &load_json("scenarios/064-responses-tool.json"),
         &load_json("golden/python/064-responses-tool.json"),
@@ -859,7 +880,6 @@ async fn golden_065_responses_reasoning() {
     .await;
     let mut normalizer = Normalizer::load();
     compare_scenario(
-        "065",
         &server,
         &load_json("scenarios/065-responses-reasoning.json"),
         &load_json("golden/python/065-responses-reasoning.json"),
@@ -877,7 +897,6 @@ async fn golden_066_responses_id_404() {
     let mut normalizer = Normalizer::load();
     let golden = load_json("golden/python/066-responses-id-404.json");
     compare_scenario(
-        "066",
         &server,
         &load_json("scenarios/066-responses-id-404.json"),
         &golden,
@@ -940,7 +959,6 @@ async fn golden_067_responses_errors() {
     let server = raised(GoldenBackend::new(vec![DEFAULT_SCRIPT])).await;
     let mut normalizer = Normalizer::load();
     compare_scenario(
-        "067",
         &server,
         &load_json("scenarios/067-responses-errors.json"),
         &load_json("golden/python/067-responses-errors.json"),
@@ -956,7 +974,6 @@ async fn golden_068_responses_custom_tool() {
     let server = raised(GoldenBackend::new(vec![write_file(&["hello file"], usage(1329, 101))])).await;
     let mut normalizer = Normalizer::load();
     compare_scenario(
-        "068",
         &server,
         &load_json("scenarios/068-responses-custom-tool.json"),
         &load_json("golden/python/068-responses-custom-tool.json"),
@@ -980,7 +997,6 @@ async fn golden_080_responses_input_items() {
     .await;
     let mut normalizer = Normalizer::load();
     compare_scenario(
-        "080",
         &server,
         &load_json("scenarios/080-responses-input-items.json"),
         &load_json("golden/python/080-responses-input-items.json"),
@@ -1004,7 +1020,6 @@ async fn golden_081_responses_tool_round_trip() {
     .await;
     let mut normalizer = Normalizer::load();
     compare_scenario(
-        "081",
         &server,
         &load_json("scenarios/081-responses-tool-round-trip.json"),
         &load_json("golden/python/081-responses-tool-round-trip.json"),
@@ -1025,7 +1040,6 @@ async fn golden_082_responses_tool_choice_required() {
     .await;
     let mut normalizer = Normalizer::load();
     compare_scenario(
-        "082",
         &server,
         &load_json("scenarios/082-responses-tool-choice-required.json"),
         &load_json("golden/python/082-responses-tool-choice-required.json"),
@@ -1046,7 +1060,6 @@ async fn golden_083_responses_tool_choice_named() {
     .await;
     let mut normalizer = Normalizer::load();
     compare_scenario(
-        "083",
         &server,
         &load_json("scenarios/083-responses-tool-choice-named.json"),
         &load_json("golden/python/083-responses-tool-choice-named.json"),
@@ -1070,7 +1083,6 @@ async fn golden_084_responses_tool_choice_none() {
     .await;
     let mut normalizer = Normalizer::load();
     compare_scenario(
-        "084",
         &server,
         &load_json("scenarios/084-responses-tool-choice-none.json"),
         &load_json("golden/python/084-responses-tool-choice-none.json"),
@@ -1090,7 +1102,6 @@ async fn golden_085_responses_custom_tool_stream() {
     .await;
     let mut normalizer = Normalizer::load();
     compare_scenario(
-        "085",
         &server,
         &load_json("scenarios/085-responses-custom-tool-stream.json"),
         &load_json("golden/python/085-responses-custom-tool-stream.json"),
@@ -1114,13 +1125,115 @@ async fn golden_086_responses_incomplete_stream() {
     .await;
     let mut normalizer = Normalizer::load();
     compare_scenario(
-        "086",
         &server,
         &load_json("scenarios/086-responses-incomplete-stream.json"),
         &load_json("golden/python/086-responses-incomplete-stream.json"),
         &mut normalizer,
     )
     .await;
+}
+
+/// The cap's count, held to its arithmetic: a cap that cuts inside the
+/// thinking counts only the tokens the engine produced before the cut.
+///
+/// The mock's default thinking, "Thinking about it." - 18 bytes, the byte
+/// tokenizer's one id per byte - under a cap of 10: the engine emits the
+/// first 10 tokens of the script, "Thinking a", and stops on the cap
+/// (`serve/engine/mock.py` 77: `for t in script[:max_new]`), so the
+/// `</think>` never completes and the parser never leaves the reasoning
+/// state. The service loop tallies every token the engine gives it - the
+/// 10th token, the one that hits the cap, is yielded and counted before the
+/// loop ends with the finish still "length" (`serve/service.py` 1980-2011,
+/// 1742) - so the count is
+///
+///     min(10, 18 + 8) = 10
+///
+/// not the script's whole 26.
+#[tokio::test]
+async fn a_cap_cutting_the_thinking_counts_only_what_was_produced() {
+    let (count, text) = capped_reply("Thinking about it.", 10).await;
+    assert_eq!(
+        Some(10),
+        count,
+        "the cap cut the thinking at 10 of its 26 reasoning-state tokens"
+    );
+    assert_eq!(
+        "Thinking a", text,
+        "the rig emitted the cap's cut, not the script's whole thinking"
+    );
+}
+
+/// The cap is bytes, as the byte tokenizer counts them, for the emission and
+/// the count alike: a cap of 3 inside `"\u{dc}ber"` is the two bytes of the
+/// `\u{dc}` and one more - `"\u{dc}b"`, counted 3 - not three characters.
+#[tokio::test]
+async fn a_cap_is_bytes_for_the_emission_and_the_count() {
+    let (count, text) = capped_reply("\u{dc}ber alles.", 3).await;
+    assert_eq!(Some(3), count);
+    assert_eq!("\u{dc}b", text);
+}
+
+/// A thinking-on reply of `reasoning` under `max_output_tokens: cap`: its
+/// reported reasoning count and the thinking text it emitted.
+async fn capped_reply(reasoning: &'static str, cap: u32) -> (Option<u64>, String) {
+    let server = raised(GoldenBackend::new(vec![Script {
+        reasoning,
+        content: "Hello from the mock engine.",
+        call: None,
+        usage: usage(246, cap),
+        finish: FinishReason::Length,
+        error: None,
+    }]))
+    .await;
+    let req = server.build_post(
+        "/v1/responses",
+        json!({ "model": MODEL, "input": "hi", "max_output_tokens": cap })
+            .to_string()
+            .into_bytes(),
+        &[("content-type", "application/json")],
+    );
+    let response = server.response(req).await;
+    assert_eq!(200, response.status().as_u16());
+    let bytes = to_bytes(response.into_body(), 10 << 20).await.expect("the body reads");
+    let body: Value = serde_json::from_slice(&bytes).expect("a json body");
+    (
+        body["usage"]["output_tokens_details"]["reasoning_tokens"].as_u64(),
+        body["output"][0]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+    )
+}
+
+/// The rig's cap model is narrow on purpose: a cap at the very end of the
+/// thinking text is modelled (all of it, counted whole), and a cap that
+/// would cut into the closing tag, past it into the answer, or anywhere in a
+/// reply with a call, panics by name - those spend tag and marker bytes the
+/// rig does not emit (`serve/engine/mock.py` 77).
+#[test]
+fn the_rig_models_a_cap_only_inside_the_thinking() {
+    assert_eq!(18, scripted_reasoning_tokens(&DEFAULT_SCRIPT, true, 18));
+    for cap in [19, 26, 30] {
+        let refused = std::panic::catch_unwind(|| scripted_reasoning_tokens(&DEFAULT_SCRIPT, true, cap));
+        let message = refused.expect_err("a cap past the thinking text panics");
+        let text = message.downcast_ref::<String>().map(String::as_str).unwrap_or_default();
+        assert!(text.contains(UNMODELLED_CAP), "cap {cap}: {text}");
+    }
+    let with_call = Script {
+        reasoning: "",
+        call: Some(Call {
+            lead: "\n",
+            name: "get_weather",
+            pieces: &[],
+        }),
+        ..DEFAULT_SCRIPT
+    };
+    for thinking in [true, false] {
+        let refused = std::panic::catch_unwind(|| scripted_reasoning_tokens(&with_call, thinking, 5));
+        let message = refused.expect_err("a capped reply with a call panics");
+        let text = message.downcast_ref::<String>().map(String::as_str).unwrap_or_default();
+        assert!(text.contains(UNMODELLED_CAP), "thinking {thinking}: {text}");
+    }
 }
 
 /// `087-responses-previous-response-id`: a stateless server refuses
@@ -1130,7 +1243,6 @@ async fn golden_087_responses_previous_response_id() {
     let server = raised(GoldenBackend::new(vec![DEFAULT_SCRIPT])).await;
     let mut normalizer = Normalizer::load();
     compare_scenario(
-        "087",
         &server,
         &load_json("scenarios/087-responses-previous-response-id.json"),
         &load_json("golden/python/087-responses-previous-response-id.json"),
@@ -1145,7 +1257,6 @@ async fn golden_088_responses_background() {
     let server = raised(GoldenBackend::new(vec![DEFAULT_SCRIPT])).await;
     let mut normalizer = Normalizer::load();
     compare_scenario(
-        "088",
         &server,
         &load_json("scenarios/088-responses-background.json"),
         &load_json("golden/python/088-responses-background.json"),
@@ -1161,7 +1272,6 @@ async fn golden_089_responses_max_output_tokens() {
     let server = raised(GoldenBackend::new(vec![DEFAULT_SCRIPT])).await;
     let mut normalizer = Normalizer::load();
     compare_scenario(
-        "089",
         &server,
         &load_json("scenarios/089-responses-max-output-tokens.json"),
         &load_json("golden/python/089-responses-max-output-tokens.json"),
@@ -1347,11 +1457,14 @@ async fn a_mid_stream_engine_death_answers_response_failed() {
 /// LOW b: a server-side cancel never writes `response.completed` - Python
 /// skips `asm.finish` on it (`serve/handler.py` 1166-1167: the finish rides
 /// only when `done["finish"] != "cancel"`), and the stream simply ends after
-/// the last event.
+/// the last event. The script carries a thinking block - the rig's engine
+/// reports its reasoning count at the `DONE` even here, and a content-only
+/// script with thinking on is a shape the rig does not model; the cancel
+/// skips the finish, so the count never rides the stream.
 #[tokio::test]
 async fn a_cancelled_stream_carries_no_completed_event() {
     let server = raised(GoldenBackend::new(vec![Script {
-        reasoning: "",
+        reasoning: "Done.",
         content: "cut short",
         call: None,
         usage: usage(5, 3),
@@ -1584,7 +1697,7 @@ async fn post_responses(app: &Router, body: Value) -> (u16, Value, HeaderMap) {
 }
 
 /// Item 2, before headers: the RAM refusal answers `_starting` (`serve/handler.py`
-/// 432-433, caught at 845-846): 503, the two-key `server_error` body - not the
+/// 432-433, caught at 1146-1147): 503, the two-key `server_error` body - not the
 /// Responses one - and the `Retry-After` of rule R4.10.
 #[tokio::test]
 async fn a_ram_refusal_answers_the_starting_shape() {

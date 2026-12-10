@@ -31,7 +31,9 @@ mod body;
 mod cards;
 mod chat;
 mod control;
+mod error_map;
 mod gates;
+mod messages;
 mod pyjson;
 mod responses;
 mod status;
@@ -199,6 +201,10 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
         .route("/models/load", post(control::v1_load))
         .route("/models/unload", post(control::v1_unload))
         .route("/v1/chat/completions", post(chat::chat_completions))
+        .route("/v1/messages", post(messages::messages))
+        .route("/v1/messages/count_tokens", post(messages::count_tokens))
+        .route("/v1/v1/messages", post(messages::messages))
+        .route("/v1/v1/messages/count_tokens", post(messages::count_tokens))
         .route("/v1/completions", post(util::completions))
         .route("/v1/responses", post(responses::responses))
         .route("/v1/responses/", post(responses::responses))
@@ -214,7 +220,9 @@ pub fn app(handle: RouterHandle, cfg: ServerConfig) -> Router {
 
 /// Python: `serve/handler.py` 50-54 `POST_ONLY_PATHS` - a GET on one of these is
 /// a client probing the address, so it is told the method with an `Allow: POST`
-/// header, not "not found".
+/// header, not "not found". The `/v1/v1` aliases are not entries of their own:
+/// `do_GET` folds the path before the method table (465, [`request_path`]), so
+/// a GET on an alias reaches the canonical entry and the 405 names it.
 const POST_ONLY_PATHS: [&str; 10] = [
     "/v1/chat/completions",
     "/v1/completions",
@@ -227,6 +235,18 @@ const POST_ONLY_PATHS: [&str; 10] = [
     "/api/extra/generate/stream",
     "/api/extra/tokencount",
 ];
+
+/// Python: `serve/handler.py` 110-113 `request_path`: the route of a request
+/// target - no query (a URI's path carries none), no trailing slash, and the
+/// doubled `/v1` of the two Anthropic paths undone (99-113 `V1_V1_ALIASES`).
+fn request_path(path: &str) -> &str {
+    let stripped = path.trim_end_matches('/');
+    match stripped {
+        "/v1/v1/messages" => "/v1/messages",
+        "/v1/v1/messages/count_tokens" => "/v1/messages/count_tokens",
+        other => other,
+    }
+}
 
 /// Python: `serve/handler.py` 610-618 (the `do_GET` tail) and 619-665, 795-812,
 /// 838-850 (the `do_POST` tail): a GET on a `POST_ONLY_PATHS` route answers 405
@@ -253,18 +273,23 @@ async fn fallback(State(shared): State<Shared>, req: Request) -> Response {
         }
         return util::post_unmounted(&shared, req).await;
     }
-    if req.method() == Method::GET && POST_ONLY_PATHS.contains(&path.as_str()) {
-        let mut response = body::json_response(
-            StatusCode::METHOD_NOT_ALLOWED,
-            &body::err_body("invalid_request_error", &format!("{path} answers a POST, not a GET")),
-        );
-        if let Ok(value) = HeaderValue::from_str("POST") {
-            response.headers_mut().insert(header::ALLOW, value);
-        }
-        return response;
-    }
     if req.method() == Method::GET {
-        if let Some(answer) = util::get_family(&shared, &path, req.headers()) {
+        // Python folds the path before the method table (`serve/handler.py`
+        // 465 over 110-113): a GET on a `/v1/v1` alias is a GET on the
+        // canonical path, the 405 names the folded path (608-610), and the
+        // family check reads the same figure.
+        let folded = request_path(&path);
+        if POST_ONLY_PATHS.contains(&folded) {
+            let mut response = body::json_response(
+                StatusCode::METHOD_NOT_ALLOWED,
+                &body::err_body("invalid_request_error", &format!("{folded} answers a POST, not a GET")),
+            );
+            if let Ok(value) = HeaderValue::from_str("POST") {
+                response.headers_mut().insert(header::ALLOW, value);
+            }
+            return response;
+        }
+        if let Some(answer) = util::get_family(&shared, folded, req.headers()) {
             return answer;
         }
     }

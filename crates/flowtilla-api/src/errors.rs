@@ -175,7 +175,7 @@ pub fn status_and_body(outcome: &Outcome) -> (u16, String) {
 #[allow(clippy::match_same_arms)]
 pub fn outcome_error_data(outcome: &Outcome) -> ErrorData {
     match outcome {
-        // Python: `handler.py:872-873` (`except (GpuBusy, EngineStarting,
+        // Python: `handler.py:874-875` (`except (GpuBusy, EngineStarting,
         // ModelUnavailable)`) -> 503 `server_error`. `engine_refused` is the
         // router's own reading of *which* refusal this is - a live engine's
         // `EngineError::Failed`, or the cards blocking a wake - and Python's
@@ -199,20 +199,20 @@ pub fn outcome_error_data(outcome: &Outcome) -> ErrorData {
             kind: "server_error".to_string(),
             message: outcome.to_string(),
         },
-        // Python: the same arm as `GpuBusy` (`handler.py:872-873`), raised at
+        // Python: the same arm as `GpuBusy` (`handler.py:874-875`), raised at
         // `serve/router.py:574` with the start-up check's reason.
         Outcome::ModelUnavailable { message } => ErrorData {
             status: 503,
             kind: "server_error".to_string(),
             message: message.clone(),
         },
-        // Python: `handler.py:874-875` -> 503 with `_died`'s restart hint.
+        // Python: `handler.py:876-877` -> 503 with `_died`'s restart hint.
         Outcome::EngineDied { message } => ErrorData {
             status: 503,
             kind: "server_error".to_string(),
             message: died(message),
         },
-        // Python: `handler.py:876-877` -> 503; an engine that cannot be ended is
+        // Python: `handler.py:878-879` -> 503; an engine that cannot be ended is
         // not one the next request restarts, so the hint stays off.
         Outcome::EngineStuck { message } => ErrorData {
             status: 503,
@@ -290,19 +290,19 @@ pub fn engine_error_data(error: &EngineError) -> Option<ErrorData> {
         // `engine_status_and_body` answers it `501 {"status": "unsupported"}`.
         EngineError::Unsupported(_) => return None,
         // Python: `EngineStartError` is an `EngineDied` subclass, so
-        // `handler.py:874-875` answers it: 503 with the restart hint.
+        // `handler.py:876-877` answers it: 503 with the restart hint.
         EngineError::Start(message) => ErrorData {
             status: 503,
             kind: "server_error".to_string(),
             message: died(message),
         },
-        // Python: `handler.py:874-875` -> 503 with `_died`'s restart hint.
+        // Python: `handler.py:876-877` -> 503 with `_died`'s restart hint.
         EngineError::Died { note } => ErrorData {
             status: 503,
             kind: "server_error".to_string(),
             message: died(note),
         },
-        // Python: `handler.py:876-877` -> 503 `server_error`, no hint.
+        // Python: `handler.py:878-879` -> 503 `server_error`, no hint.
         EngineError::Stuck { .. } => ErrorData {
             status: 503,
             kind: "server_error".to_string(),
@@ -314,7 +314,7 @@ pub fn engine_error_data(error: &EngineError) -> Option<ErrorData> {
         // `GPU {g} needs {n} MiB and has {f} MiB free`, then the holders when it
         // read any. That reason is the engine's `Display` text, so it is handed
         // on here and rebuilt nowhere - the API only adds the wrapper's prefix.
-        // -> `handler.py:872-873` 503.
+        // -> `handler.py:874-875` 503.
         EngineError::WakeBlocked { .. } => ErrorData {
             status: 503,
             kind: "server_error".to_string(),
@@ -340,7 +340,7 @@ pub fn engine_error_data(error: &EngineError) -> Option<ErrorData> {
         },
         // Python: an operation that ran out its bound ends the engine
         // (`serve/engine/process.py:2158-2162` `EngineSilent`, an `EngineDied`
-        // subclass) -> `handler.py:874-875` 503 with the restart hint.
+        // subclass) -> `handler.py:876-877` 503 with the restart hint.
         EngineError::TimedOut { .. } => ErrorData {
             status: 503,
             kind: "server_error".to_string(),
@@ -360,12 +360,40 @@ pub fn engine_error_data(error: &EngineError) -> Option<ErrorData> {
             kind: kind.clone(),
             message: message.clone(),
         },
-        // new (LB3): every other `Failed` - a 5xx, no status, or a
-        // malformed/cut-short stream - is a server-side failure of an engine
-        // that is still alive -> 503 `server_error`. Unlike a death there is no
-        // restart hint: the next request goes to the same live engine.
-        EngineError::Failed { message, .. } => ErrorData {
+        // new (LB3b r4): the child engine's own HTTP 503 (llama.cpp/SGLang
+        // "loading", overloaded) is its starting/busy signal: Python answers
+        // the equivalents `EngineStarting`, `GpuBusy`, `ModelUnavailable` at
+        // `handler.py:874-875` with a bare 503 `server_error` - no
+        // `Retry-After` (that header is `_starting`'s, `handler.py:870-873`,
+        // for `ServerStarting`/`RamShort`) and no restart hint - so a `Failed`
+        // carrying 503 answers 503 `server_error` with its message unchanged.
+        // LB4 note: an SGLang 503 can also mean the engine is wedged, not
+        // loading.
+        EngineError::Failed {
+            status: Some(503),
+            message,
+            ..
+        } => ErrorData {
             status: 503,
+            kind: "server_error".to_string(),
+            message: message.clone(),
+        },
+        // new (LB3b): every other `Failed` - no status (the IR-1/2/9 Basalt
+        // DONE `"error"`/`"room"`, a malformed or cut-short stream) or a 5xx
+        // other than the starting 503 above (500, 502, 504, ...) - is the
+        // live engine failing *this* request, which is Python's
+        // `EngineError` (`serve/engine/errors.py:57`, a sibling of the
+        // death/busy `RuntimeError`s the arms above answer 503) ->
+        // `handler.py:852-856`: 500 `server_error` with the message unchanged
+        // ("the engine failed: not the request's fault"; the child's own 5xx
+        // and error type do not pass through), on `/v1/responses`
+        // `responses_error_body(str(e), "server_error", code="server_error")`
+        // too - `handler.py:853-854` and the collected path `1184-1185` - and
+        // on `/v1/messages` the same 500 branch (`833-834` dispatch into `852`,
+        // `856`). Unlike a death there is no restart hint: the next request
+        // goes to the same live engine.
+        EngineError::Failed { message, .. } => ErrorData {
+            status: 500,
             kind: "server_error".to_string(),
             message: message.clone(),
         },

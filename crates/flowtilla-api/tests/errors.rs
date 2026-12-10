@@ -258,7 +258,8 @@ fn engine_rows() -> Vec<EngineRow> {
                 kind: "upstream_error".to_string(),
                 message: "boom".to_string(),
             },
-            status: 503,
+            // basalt @ 0db0a4faa serve/handler.py 852-856: 500 `server_error`.
+            status: 500,
             body: "{\"error\": {\"type\": \"server_error\", \"message\": \"boom\"}}",
         },
         EngineRow {
@@ -270,7 +271,8 @@ fn engine_rows() -> Vec<EngineRow> {
                 kind: "server_error".to_string(),
                 message: "the stream ended mid-answer".to_string(),
             },
-            status: 503,
+            // basalt @ 0db0a4faa serve/handler.py 852-856: 500 `server_error`.
+            status: 500,
             body: "{\"error\": {\"type\": \"server_error\", \"message\": \"the stream ended mid-answer\"}}",
         },
     ]
@@ -438,7 +440,8 @@ fn a_failed_request_keeps_its_4xx_and_never_a_restart_hint() {
         kind: "upstream_error".to_string(),
         message: "boom".to_string(),
     });
-    assert_eq!(status, 503);
+    // basalt @ 0db0a4faa serve/handler.py 852-856: 500 `server_error`.
+    assert_eq!(status, 500);
     assert_eq!(body, server_error("boom"));
     assert!(!body.contains("restarts it"), "{body}");
 
@@ -447,7 +450,8 @@ fn a_failed_request_keeps_its_4xx_and_never_a_restart_hint() {
         kind: "server_error".to_string(),
         message: "the stream ended mid-answer".to_string(),
     });
-    assert_eq!(status, 503);
+    // basalt @ 0db0a4faa serve/handler.py 852-856: 500 `server_error`.
+    assert_eq!(status, 500);
     assert_eq!(body, server_error("the stream ended mid-answer"));
     assert!(!body.contains("restarts it"), "{body}");
 }
