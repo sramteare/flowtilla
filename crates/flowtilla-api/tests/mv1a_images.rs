@@ -124,6 +124,11 @@ fn canon_from_parts(parts: &[ContentPart]) -> Vec<Canon> {
         .map(|part| match part {
             ContentPart::Text(text) => Canon::Text(text.clone()),
             ContentPart::Image { url } => Canon::Image(Value::String(url.clone())),
+            // Not the image shape (that would compare a video as an image): the
+            // corpus records no video and the mapper refuses one (MV1a's next
+            // step fills it), so a video here has nothing to compare against -
+            // a failure, not a silent drop, as `canon_from_recorded` reasons.
+            ContentPart::Video { .. } => panic!("the engine carries a video part nothing compares"),
         })
         .collect()
 }
@@ -504,7 +509,10 @@ fn the_marked_cases_differ_as_reported_until_openai_is_fixed() {
             .flat_map(|m| &m.content)
             .find_map(|part| match part {
                 ContentPart::Image { url } => Some(url.clone()),
-                ContentPart::Text(_) => None,
+                // A video is not the image the mark names: the mapper refuses
+                // one (MV1a's next step fills it); were one ever produced the
+                // `expect` below still fails the case rather than pass on it.
+                ContentPart::Text(_) | ContentPart::Video { .. } => None,
             })
             .expect("a marked case carries an image");
         if first_image == wanted {
