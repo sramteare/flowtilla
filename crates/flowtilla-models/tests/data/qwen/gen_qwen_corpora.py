@@ -1,14 +1,24 @@
 #!/usr/bin/env python3
-"""Generate the generic Qwen dialect corpora: `dialect.json` and
-`template_corpus.jsonl`.
+"""Generate the generic Qwen dialect corpora: `dialect.json`, the two template
+corpora and `template_meta.json`.
 
 Calls the basalt-live Python reference (`serve.models.qwen.Qwen`, the
 `Dialect` base of `serve/models/__init__.py`, and `serve.frontend.ChatTemplate`
-through `Qwen().template(...)`) against the model pack's
-`tokenizer/chat_template.jinja` to produce every expected value. Never
-re-implements their logic. The pack and its template are NEVER copied into the
-repo: each corpus header records the template's sha256 and the pack's base
-name, and the Rust test reads the template from the pack at `QWEN_PACK`.
+through `Qwen().template(...)`) to produce every expected value. Never
+re-implements their logic. The same render grid is rendered twice:
+
+  * `template_corpus_mock.jsonl` - through the COMMITTED mock template
+    `crates/flowtilla-models/tests/data/jinja_la6/chat_template.jinja`, read
+    from that path (it is owned by the jinja_la6 corpus, which is the one that
+    copies it out of BASALT). This corpus is what the always-running Rust test
+    replays, so its header records that file's sha256.
+  * `template_corpus.jsonl` - through the Qwen3.8 pack's own
+    `tokenizer/chat_template.jinja`. The pack and its template are NEVER copied
+    into the repo (its license is qwen-community-1.0): only its sha256 and the
+    pack's base name are recorded, in the corpus header and in
+    `template_meta.json`. The Rust opt-in test reads the template from the pack
+    at the `FLOWTILLA_QWEN38_PACK` environment variable and checks it against
+    that sha256.
 
 The output parser corpus is NOT generated here: the Qwen dialect's parser is
 the default-config `serve.frontend.OutputParser`, whose recorded sessions the
@@ -18,6 +28,9 @@ Rust parser test already reuses from `tests/data/qwen4/parser_corpus.jsonl`
 Run:
   BASALT/.venv/bin/python -I crates/flowtilla-models/tests/data/qwen/gen_qwen_corpora.py \
       --basalt BASALT --pack PACK [--check]
+
+PACK is the $FLOWTILLA_QWEN38_PACK pack; both paths are arguments, never
+hard-coded here.
 """
 
 import argparse
@@ -32,6 +45,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REL_SCRIPT = "crates/flowtilla-models/tests/data/qwen/gen_qwen_corpora.py"
 
 TEMPLATE_SECTION = "tokenizer/chat_template.jinja"
+
+# The committed mock template, owned by the jinja_la6 corpus (its generator is
+# the one that copies it out of BASALT). This generator only reads it.
+MOCK_TEMPLATE_REL = "crates/flowtilla-models/tests/data/jinja_la6/chat_template.jinja"
+MOCK_TEMPLATE_PATH = os.path.normpath(os.path.join(HERE, "..", "jinja_la6", "chat_template.jinja"))
 
 SOURCES = [
     "serve/models/qwen.py:10-39",
@@ -380,21 +398,49 @@ def build_template_corpus(qwen, tpl):
 # ------------------------------------------------------------ main
 
 class Gen:
-    def __init__(self, basalt, pack, raw_template):
+    def __init__(self, basalt, pack, raw_template, raw_mock_template):
         self.basalt = basalt
         self.pack = pack
         self.raw_template = raw_template
+        self.raw_mock_template = raw_mock_template
         self.commit = subprocess.run(
             ["git", "-C", basalt, "rev-parse", "HEAD"],
             capture_output=True, text=True, check=True).stdout.strip()
 
+    def base_header(self):
+        return {
+            "generated_by": REL_SCRIPT,
+            "command": "BASALT/.venv/bin/python -I " + REL_SCRIPT + " --basalt BASALT --pack PACK",
+            "basalt_commit": self.commit,
+        }
+
     def header(self):
+        """The pack corpus header: the pack's base name and its template's
+        sha256 - never the template itself (qwen-community-1.0)."""
+        head = self.base_header()
+        head["pack"] = os.path.basename(self.pack)
+        head["template_sha256"] = hashlib.sha256(self.raw_template).hexdigest()
+        head["sources"] = SOURCES
+        return head
+
+    def mock_header(self):
+        """The mock corpus header: the COMMITTED template's repo path and its
+        sha256, so the Rust test can pin the file it renders."""
+        head = self.base_header()
+        head["template_source"] = MOCK_TEMPLATE_REL
+        head["template_sha256"] = hashlib.sha256(self.raw_mock_template).hexdigest()
+        head["sources"] = SOURCES
+        return head
+
+    def meta(self):
+        """template_meta.json: the committed record of the pack's template. The
+        opt-in Rust test reads its expected sha256 from here."""
         return {
             "generated_by": REL_SCRIPT,
             "command": "BASALT/.venv/bin/python -I " + REL_SCRIPT + " --basalt BASALT --pack PACK",
             "basalt_commit": self.commit,
             "pack": os.path.basename(self.pack),
-            "template_sha256": hashlib.sha256(self.raw_template).hexdigest(),
+            "chat_template_sha256": hashlib.sha256(self.raw_template).hexdigest(),
             "sources": SOURCES,
         }
 
@@ -402,7 +448,7 @@ class Gen:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--basalt", required=True)
-    ap.add_argument("--pack", required=True)
+    ap.add_argument("--pack", required=True, help="the $FLOWTILLA_QWEN38_PACK pack file")
     ap.add_argument("--check", action="store_true")
     args = ap.parse_args()
 
@@ -413,22 +459,29 @@ def main():
 
     mf = ModelFile(args.pack)
     raw_template = mf.read(TEMPLATE_SECTION)
-    src = raw_template.decode("utf-8")
+    with open(MOCK_TEMPLATE_PATH, "rb") as fh:
+        raw_mock = fh.read()
 
-    gen = Gen(args.basalt, args.pack, raw_template)
+    gen = Gen(args.basalt, args.pack, raw_template, raw_mock)
     qwen = Qwen()
-    tpl = qwen.template(src)
+    pack_tpl = qwen.template(raw_template.decode("utf-8"))
+    mock_tpl = qwen.template(raw_mock.decode("utf-8"))
 
     dialect = {"header": gen.header()}
     dialect.update(build_dialect(qwen))
     dialect_text = json.dumps(dialect, ensure_ascii=False, indent=1) + "\n"
 
-    template_cases = build_template_corpus(qwen, tpl)
-    template_text = jsonl_text(gen.header(), template_cases)
+    pack_cases = build_template_corpus(qwen, pack_tpl)
+    mock_cases = build_template_corpus(qwen, mock_tpl)
+    template_text = jsonl_text(gen.header(), pack_cases)
+    mock_text = jsonl_text(gen.mock_header(), mock_cases)
+    meta_text = json.dumps(gen.meta(), ensure_ascii=False, indent=1) + "\n"
 
     outputs = {
         "dialect.json": dialect_text,
         "template_corpus.jsonl": template_text,
+        "template_corpus_mock.jsonl": mock_text,
+        "template_meta.json": meta_text,
     }
 
     if args.check:
@@ -452,7 +505,16 @@ def main():
         with open(os.path.join(HERE, fn), "w", encoding="utf-8") as fh:
             fh.write(text)
         print("%s: %d bytes" % (fn, os.path.getsize(os.path.join(HERE, fn))))
-    print("template_corpus.jsonl: %d cases" % len(template_cases))
+    print("template_corpus.jsonl: %d cases (%d render, %d effort_level)" % (
+        len(pack_cases),
+        sum(1 for c in pack_cases if "messages" in c),
+        sum(1 for c in pack_cases if "input" in c)))
+    print("template_corpus_mock.jsonl: %d cases (%d render, %d effort_level)" % (
+        len(mock_cases),
+        sum(1 for c in mock_cases if "messages" in c),
+        sum(1 for c in mock_cases if "input" in c)))
+    print("template_meta.json: pack %s, chat_template_sha256 %s" % (
+        gen.meta()["pack"], gen.meta()["chat_template_sha256"]))
     print("dialect.json: %d constants, %d forced_opening, %d video_text, %d literal_tags, "
           "%d effort_level, %d template_kwargs" % (
               len(dialect["constants"]), len(dialect["forced_opening"]), len(dialect["video_text"]),

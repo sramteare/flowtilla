@@ -5,7 +5,7 @@
 //
 // The corpus header names the pack's base name and the chat template's sha256;
 // this test needs no pack (the dialect's constants and pure functions do not
-// read the template), so it runs with or without `QWEN_PACK`.
+// read the template), so it runs with or without `FLOWTILLA_QWEN38_PACK`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
