@@ -246,11 +246,12 @@ scope_read() {
     fi
     if [[ -z $cg ]]; then
       # No cgroup was ever recorded and the unit has none: empty only when
-      # systemctl answers that the unit is inactive or failed (rc 3) - a
-      # failed systemctl (empty output, another rc) is unknown (review M1).
+      # systemctl answers that the unit is inactive or failed - rc 3 (not
+      # active) or rc 4 (no such unit: a collected scope) - and a failed
+      # systemctl (no such output, another rc) is unknown (review M1).
       rc=0
       active=$(systemctl --user is-active "$unit" 2>>"$SINK") || rc=$?
-      if ((rc == 3)) && [[ $active == inactive || $active == failed ]]; then
+      if ((rc == 3 || rc == 4)) && [[ $active == inactive || $active == failed ]]; then
         SCOPE_STATE=empty
       else
         printf 'scope_read %s: no ControlGroup and is-active answered "%s" (rc %s) - unknown\n' "$unit" "$active" "$rc" >>"$SINK"
@@ -309,15 +310,31 @@ in_scope() {
   return 1
 }
 
-# only_main_left <unit> <pid>: the unload check - 0 when the scope's list holds
-# exactly the one pid (flowtilla, its engine child gone), 1 when it holds any
-# other pid too or not that pid, 2 when the read is unknown or the scope empty
-# (flowtilla itself gone is no passed unload either).
+# only_main_left <unit> <pid>: the unload check - 0 when the scope's whole
+# cgroup tree (its own cgroup.procs and every child cgroup's) holds exactly the
+# one pid (flowtilla, its engine child gone), 1 when it holds any other pid too
+# or not that pid, 2 when a read is unknown or the scope empty (flowtilla
+# itself gone is no passed unload either).
 only_main_left() {
-  local unit=$1 pid=$2
+  local unit=$1 pid=$2 file text
+  local -a all=() words=()
   scope_read "$unit"
   [[ $SCOPE_STATE == procs ]] || return 2
-  ((${#SCOPE_PIDS[@]} == 1)) && [[ ${SCOPE_PIDS[0]} == "$pid" ]] && return 0
+  # Every cgroup of the scope's tree, not only its own cgroup.procs: a
+  # process moved into a child cgroup (the user's tree is delegated) is
+  # still the run's. Any read that fails is unknown, never "alone".
+  local dir=${ST_CGROUP_PATH:-${SCOPE_DIRS[$unit]-}}
+  [[ -n $dir ]] || return 2
+  while IFS= read -r -d '' file; do
+    if ! text=$(cat "$file" 2>>"$SINK"); then
+      printf 'only_main_left %s: %s cannot be read - unknown\n' "$unit" "$file" >>"$SINK"
+      return 2
+    fi
+    read -ra words <<<"$(printf '%s' "$text" | tr '\n' ' ')"
+    all+=(${words[@]+"${words[@]}"})
+  done < <(find "$dir" -name cgroup.procs -print0 2>>"$SINK")
+  SCOPE_PIDS=(${all[@]+"${all[@]}"})
+  ((${#all[@]} == 1)) && [[ ${all[0]} == "$pid" ]] && return 0
   return 1
 }
 
@@ -464,13 +481,25 @@ st_s1() {
     FLOWTILLA_PID=""
     return 0
   fi
-  if [[ $(systemctl --user is-active "$ST_UNIT" 2>>"$SINK") == active ]]; then
-    st_bad "s1: the unit $ST_UNIT is still active after the cleanup"
+  local state rc=0 where
+  state=$(systemctl --user is-active "$ST_UNIT" 2>>"$SINK") || rc=$?
+  if ! { ((rc == 3 || rc == 4)) && [[ $state == inactive || $state == failed ]]; }; then
+    st_bad "s1: the unit $ST_UNIT is not provably stopped after the cleanup (is-active: '$state', rc $rc)"
   fi
-  if [[ -e /proc/$gc ]] && [[ $(cat "/proc/$gc/cgroup" 2>>"$SINK") == *"$ST_UNIT"* ]]; then
+  # Gone only when /proc/<pid> does not exist (ENOENT) or the pid now sits in
+  # another cgroup; a read that fails while it exists fails the check.
+  if [[ ! -e /proc/$gc ]]; then
+    st_ok "s1: the grandchild $gc is gone"
+  elif ! where=$(cat "/proc/$gc/cgroup" 2>>"$SINK"); then
+    if [[ -e /proc/$gc ]]; then
+      st_bad "s1: /proc/$gc/cgroup cannot be read while the pid exists - unknown"
+    else
+      st_ok "s1: the grandchild $gc is gone"
+    fi
+  elif [[ $where == *"$ST_UNIT"* ]]; then
     st_bad "s1: the grandchild $gc is still in the scope"
   else
-    st_ok "s1: the grandchild $gc is gone"
+    st_ok "s1: the grandchild $gc is gone (its pid is another process now)"
   fi
   wait "$ST_MAIN" 2>>"$SINK" || true
   SCOPE=""
@@ -533,6 +562,43 @@ st_s3() {
     st_ok "s3: a scope holding its main pid and a child fails the unload check"
   else
     st_bad "s3: a scope holding its main pid and a child answered rc $rc, not 1 ($SCOPE_STATE: ${SCOPE_PIDS[*]-})"
+  fi
+  if scope_stop "$ST_UNIT"; then
+    wait "$ST_MAIN" 2>>"$SINK" || true
+  fi
+  return 0
+}
+
+# s7: the unload check reads the scope's whole cgroup tree: a process moved
+# into a child cgroup of the scope (the user's tree is delegated, so a child
+# can be made) makes the check fail, although the scope's own cgroup.procs
+# then lists the main pid alone.
+st_s7() {
+  local dir kid rc n
+  if ! st_scope "sleep 300 & wait"; then
+    st_bad "s7: the payload never showed up in its scope $ST_UNIT"
+    return 0
+  fi
+  for ((n = 0; n < 50; n++)); do
+    scope_read "$ST_UNIT"
+    ((${#SCOPE_PIDS[@]} >= 2)) && break
+    sleep 0.1
+  done
+  dir=${SCOPE_DIRS[$ST_UNIT]-}
+  kid=""
+  for n in ${SCOPE_PIDS[@]+"${SCOPE_PIDS[@]}"}; do
+    [[ $n != "$ST_MAIN" ]] && kid=$n
+  done
+  if [[ -z $dir || -z $kid ]] || ! mkdir "$dir/s7-child" 2>>"$SINK" || ! printf '%s\n' "$kid" >"$dir/s7-child/cgroup.procs" 2>>"$SINK"; then
+    st_bad "s7: could not move the child $kid into a child cgroup of $ST_UNIT (see $SINK)"
+    return 0
+  fi
+  rc=0
+  only_main_left "$ST_UNIT" "$ST_MAIN" || rc=$?
+  if ((rc == 1)); then
+    st_ok "s7: a process in a child cgroup of the scope fails the unload check"
+  else
+    st_bad "s7: a process in a child cgroup answered rc $rc, not 1 (${SCOPE_PIDS[*]-})"
   fi
   if scope_stop "$ST_UNIT"; then
     wait "$ST_MAIN" 2>>"$SINK" || true
@@ -641,6 +707,7 @@ st_main() {
   st_s4
   st_s5
   st_s6
+  st_s7
   st_cleanup
   printf '\nself-test: %d passed, %d failed\n' "$ST_PASSES" "$ST_FAILS"
   if ((ST_FAILED == 1)); then
@@ -1139,9 +1206,8 @@ if ((FAILED == 0)); then
   if [[ $load != not-found ]]; then
     fail start "the unit name $unit is already in use (LoadState $load): not starting"
   else
-  SCOPE=$unit
   XDG_CACHE_HOME="$WORK/cache" \
-    systemd-run --user --scope "${SR_NOEXPAND[@]}" --unit="$SCOPE" --collect -q -- \
+    systemd-run --user --scope "${SR_NOEXPAND[@]}" --unit="$unit" --collect -q -- \
     "$FLOWTILLA" --config "$WORK/config.json" --host 127.0.0.1 --port "$PORT" \
     >"$WORK/flowtilla.log" 2>&1 &
   FLOWTILLA_PID=$!
@@ -1150,12 +1216,16 @@ if ((FAILED == 0)); then
   listed=1
   for ((n = 0; n < 50; n++)); do
     listed=0
-    in_scope "$SCOPE" "$FLOWTILLA_PID" || listed=$?
+    in_scope "$unit" "$FLOWTILLA_PID" || listed=$?
     ((listed == 0)) && break
     sleep 0.1
   done
+  # The cleanup stops the unit by name only once it is provably this run's:
+  # our own child's pid is listed in it. A start that never got there leaves
+  # SCOPE unset, so a failed start never stops a unit that is not ours.
+  ((listed == 0)) && SCOPE=$unit
   if ((listed != 0)); then
-    fail start "pid $FLOWTILLA_PID is not listed in the scope $SCOPE (it reads $SCOPE_STATE: ${SCOPE_PIDS[*]-}): $(log_tail)"
+    fail start "pid $FLOWTILLA_PID is not listed in the scope $unit (it reads $SCOPE_STATE: ${SCOPE_PIDS[*]-}): $(log_tail)"
   else
     # 600 s is the bound of a big gguf's first load; the poll step is 2 s. An
     # unknown read keeps the poll going: only a read that proves flowtilla
