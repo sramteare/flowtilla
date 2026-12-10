@@ -1118,6 +1118,11 @@ owner = "PK1"
 why = "the pack reader's tests"
 
 [[own]]
+glob = "crates/flowtilla-engine/tests/basalt_pk1_pack/**"
+owner = "PK1"
+why = "the pack reader's test modules (settings, support)"
+
+[[own]]
 glob = "crates/flowtilla-engine/tests/data/basalt_pk1/**"
 owner = "PK1"
 why = "the pack reader's fixtures (Python's values, no pack bytes)"
@@ -1353,6 +1358,16 @@ why = "the mapping's tests"
 glob = "crates/flowtilla-engine/tests/basalt_le1b_passes/**"
 owner = "LE1b"
 why = "the pass-loop tests"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/basalt_le1b_r2*.rs"
+owner = "LE1b"
+why = "round 2's end-to-end pass tests (the sink's first_pass/next_pass hooks)"
+
+[[own]]
+glob = "crates/flowtilla-engine/tests/data/le1b_r2/**"
+owner = "LE1b"
+why = "round 2's scripted pass fixtures"
 
 [[own]]
 glob = "crates/flowtilla-engine/src/process/registry.rs"

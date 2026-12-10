@@ -386,6 +386,7 @@ dependencies = [
  "hyper-util",
  "rustix",
  "serde_json",
+ "sha2",
  "tokio",
 ]
 
