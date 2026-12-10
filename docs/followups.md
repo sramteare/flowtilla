@@ -99,7 +99,7 @@ LOW review findings that did not block a commit. Newest first.
 
 - integration-todo: park/wake.rs:72 a failed Wake from `Waking` re-parks with held_mib 0 (the cache book holds 0 MiB); read the figure from `Swap::waking` or the claim, or guard it — MEDIUM — DONE p1/a9 (the branch was unreachable and is removed)
 - integration-todo: the VRAM reserve (`Core::vram_reserve`, /vram) reaches no engine: core/transitions.rs:154 `reserve_note` only logs "applying/re-applying", no Effect or Backend call carries it (start, restart, wake) — MEDIUM — DONE p1/a10 (`Backend::vram`)
-- integration-todo: RAM-needs ledger start-up wiring: nothing calls `ram::load_ledger` at start and the only persist hook is `LogPersist` (actor/backend.rs:166), so ram-needs.json is never read or written; belongs to LC5 wiring — LOW
+- integration-todo: RAM-needs ledger start-up wiring: nothing calls `ram::load_ledger` at start and the only persist hook is `LogPersist` (actor/backend.rs:166), so ram-needs.json is never read or written; belongs to LC5 wiring — LOW — DONE LC5a (`startup::read_ledger` at start, `startup::production_hooks` persists via `LedgerFile`)
 - integration-todo: `Capabilities::can_unload` has no Core home; holds/booking.rs:665-669 reads `ReplicaState::Stuck` as its proxy; add a capability field on Replica — LOW
 - integration-todo: the single-model half of F10 /v1/unload (Python keeps the model resident, clears `active` only) has no Core path (no multi flag); tests/placements.rs:399 `emulate_single_unload` still moves state by hand — LOW
 - integration-todo: flowtilla-api openai.rs `prompt_of` (moved from server routes/chat.rs by C3) is a placeholder for the chat template (phase 2, Basalt adapter) — LOW
@@ -111,7 +111,7 @@ LOW review findings that did not block a commit. Newest first.
 - lane-a prep (LOW): sampling_keys.json header says 'the reference converts' logit_bias keys; it is the generator that converts {int(k): float(v)}. Fix the wording with LA1.
 - DONE (p1/lintreason): lint_allows.py crashes on an attribute with `reason = "..."` (e.g. #[expect(dead_code, reason = "...")]), reported by lane-bc: the lint list parser must skip key = value items (MEDIUM: the gate crashes instead of judging; blocks #[expect(.., reason)] use).
 - LC3 LOWs (lane-bc review, merged 7ed32d1): (1) gates.rs own_page/same_host read Origin/Host with to_str - a non-ASCII Origin skips the own-page check on /load,/unload,/sleep,/wake (read lossily like foreign_page); (2) trim_ascii_whitespace doc claims VT trimming it does not do, and differs from Python .strip() over Latin-1 (fails closed; fix doc, record the deviation); (3) an empty Origin gives 403 on /v1 POSTs where Python skips the check (handler.py:304); (4) 'Content-Length: 5, 5' skips the pre-check where Python answers 400 'invalid Content-Length'; (5) absolute-form targets are routed with CORS where Python 404s (not a bypass); (6) lan_addresses gives only the default-route IPv4 (security.py:71-75 resolves the hostname; fails closed); (8) cors_is_off_by_default's /health assertion cannot fail; (9) cors_rejects_control_chars's first loop only exercises hyper; (10) no tests pin bearer case-insensitivity, the x-api-key fallback, Bearer trimming, OPTIONS to an unknown non-/v1 path; (11) chat.rs Content-Length pre-check builds its 413 inline instead of body_too_large(cap); (12) a lone  in a key file is not a line end (Python universal newlines).
-- LC5 brief MUST compute ServerConfig.host_names with security::host_names_for at start-up from allowed_hosts and trusted_origins (LC3 LOW 7: nothing keeps them in step otherwise), and drop the security.rs dead_code entry from tools/lint-allows.toml when it wires the start-up helpers.
+- LC5 brief MUST compute ServerConfig.host_names with security::host_names_for at start-up from allowed_hosts and trusted_origins (LC3 LOW 7: nothing keeps them in step otherwise), and drop the security.rs dead_code entry from tools/lint-allows.toml when it wires the start-up helpers. — DONE LC5a (`startup::host_names_of` over `security::host_names_for`; the dead_code allows are gone)
 - LC3 needs a DeepSeek review in the next review window (lane-bc: independent Claude review found no HIGH/MEDIUM).
 - LB0 LOWs (lane-bc, merged caa96e1): the vLLM fixtures are unchecked (no vLLM source on this machine; the README says so) - record real payloads in a GPU window; a huge chunk-size line in a request body makes the fake allocate it (the client is our own adapter); Step::Close sends FIN with no RST option; the fake has no write timeout on a client that stops reading.
 - P1 (merged 76e5d01): `a_child_that_ignores_term_is_killed` waits the real TERM_S+KILL_S (~20 s) and is now the slowest test in the fast gate (test step 30 s): give the stop ladder injectable bounds so the test runs on short ones (LOW).
@@ -334,6 +334,60 @@ basalt @ 0db0a4faa. Each is a change to `flowtilla-engine`'s `generate.rs` types
   it (responses.py 566-567).
 - `FinishReason::Error` ends in `response.completed`; the route (LD6) sends every event of `failed()` (a `Vec`) on its
   error path, as Python's handler does.
+
+## LC5a (start-up wiring, generic arm), open items (2026-12-09, lane-bc/lc5)
+
+LC5 is split into LC5a (this PR), LE1 (`ShaperSink: TokenSink`), LE3 (`mock::MockBackend`), LS1 (the llama-server GPU
+smoke script) and LC5b (main.rs Basalt and mock arms, boot tests, IR-6 pins); lane A does LE2 (`basalt::served`) and
+LA8. Python is basalt @ 0db0a4faa, `serve/`.
+
+Closed by LC5a
+- The RAM-needs ledger start-up wiring (the integration-todo item above): `startup::read_ledger` reads
+  `ram-needs.json` at start and `startup::production_hooks` persists it through `LedgerFile` (atomic temp + rename).
+- `ServerConfig.host_names` is computed at start with `security::host_names_for` (the LC5 brief item above, LC3 LOW 7),
+  and the security.rs start-up helpers lost their `dead_code` allows.
+
+Known gaps and intentional divergences
+- LC5-G1 (gap, until LC5b): `--mock-engine` and `"backend": "basalt"` model entries are refused at start with a named
+  error; only `openai_child` entries run.
+- LC5-G2 (gap): the LAN address lines Python prints for a non-loopback bind (server.py:693-701) are skipped:
+  `security::lan_addresses` is private. The open-server-without-a-key warning is printed.
+- LC5-D1 (intentional divergence): the ledger lives at `$XDG_CACHE_HOME/flowtilla/ram-needs.json` (absolute values
+  only), else `$HOME/.cache/flowtilla/ram-needs.json`; Python uses `cache_root()/ram-needs.json`.
+- LC5-D2 (intentional divergence): Basalt's `[server]` console lines are not kept; every start-up line is a `tracing`
+  event (docs/design.md line 87).
+- LC5-D3 (intentional divergence): a negative `--outside-mib` (command line or the config's `"server"` section) is a
+  refused start. Python keeps outside-process detection on with every outside process counting (router.py:451-454);
+  the router's `Config.outside_mib` is a `u64` where 0 means off, so a clamp would invert it. Followup: give the
+  router an "on, every process counts" form, then accept negatives.
+- LC5-G3 (gap, IR-6): `openai_child` does not forward `ReasoningSpec.thinking == false` to a generic engine as
+  `chat_template_kwargs.enable_thinking: false`.
+- LC5-G4 (gap, chat-route grammar pass-through): Python passes each chat tool into the grammar as received
+  (serve/api/grammar.py:31, 49, 54); Rust rebuilds it. Differences left: extra keys such as `strict` are dropped; a
+  missing `parameters` is written as `{}`; an explicit `"description": null` or a non-string description is dropped; a
+  flat `{"type": "function", "name": ...}` tool is rebuilt instead of wrapped whole; a named `tool_choice` is rebuilt
+  instead of passed raw. (The `description: null` for an absent description is fixed on lane-bc/gdesc.)
+- LC5-L1 (LOW, KillTree): the group kill still acts on a number; a process that joined the engine's group is killed
+  with it. The single-process kill goes through a pidfd. Stale-pid signalling in tools/smoke cleanup has no starttime
+  check either.
+- LC5-F1 (owner integrator + engine, before the cutover): the force and KillTree act through the
+  handles the supervisor holds, or the router's pid snapshot, via a C1/engine API: pass
+  `ChildId { pid, start_time }` through C1's `KillHook` and the backend's pid report, and give the
+  stop's force the engines' handles (or the snapshot) instead of `/proc` direct children; KillTree
+  compares /proc/<pid>/stat field 22 through the pidfd and refuses on a mismatch or a missing
+  record. Until then a server that is pid 1 (a container entrypoint) refuses every KillTree kill, so
+  a forced stop kills nothing there (pdeathsig is the backstop), and pid reuse under our own tree is
+  the listed LOW. The live router runs as a systemd unit, not pid 1. The handles also close the
+  `/proc` heuristic's two gaps (DeepSeek ds-lc5r4b P1/P3): "engine" today means a direct child
+  that leads its own process group, so (P1) an engine worker that daemonized or was reparented to
+  init after its leader died is invisible to the force and the reap, and its GPU stays held until
+  pdeathsig or the operator ends it; and (P3) a non-engine child that makes its own process group
+  (a helper spawned during shutdown) is SIGKILLed with the engines. Selecting by provenance (the
+  supervisor's handles) instead of by pgid fixes both.
+
+Test dependencies
+- `socat` (openai_child start-up and boot tests) and `python3`, standard library only (conformance tests). A missing
+  one fails the test with an install hint and never skips (README "Running the tests").
 
 ## IR-12 (SinkEnd.completion_tokens) - review LOWs
 

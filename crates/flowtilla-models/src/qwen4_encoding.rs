@@ -6,6 +6,9 @@
 //! prompt text; only protocol delimiters are `allow_special=true`, so data
 //! cannot inject control tokens.
 //!
+//! Derived from the Qwen team's `encoding_qwen4.py` (Qwen/Qwen4-35B-A3B, Apache-2.0), as vendored by
+//! basalt @ 0db0a4faa `serve/models/qwen4_encoding.py`; see NOTICE.
+//!
 //! Number fidelity: `serde_json` without `arbitrary_precision` reads `-0` as
 //! `-0.0` (Python: int `0`) and integers past `u64::MAX` as `f64` (Python:
 //! exact), so the prompt differs in those cases. This is a known difference
