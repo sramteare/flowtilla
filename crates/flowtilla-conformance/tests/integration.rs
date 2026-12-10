@@ -100,6 +100,20 @@ class Handler(BaseHTTPRequestHandler):
 ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
 "#;
 
+/// python3 is a test dependency: the fake targets are stdlib `http.server`
+/// scripts, so a missing python3 fails with its install hint — never a skip.
+fn require_python3() {
+    let answers = Command::new("python3")
+        .args(["-c", "import http.server"])
+        .output()
+        .is_ok_and(|out| out.status.success());
+    assert!(
+        answers,
+        "python3 is missing: install it (apt install python3 / dnf install python3) - \
+         the conformance tests run a stdlib fake server as their target and never skip"
+    );
+}
+
 /// A `targets.json` entry running the fake server: `python3` in the scratch
 /// dir, bound to the harness-announced port, serving `variant`.
 fn fake_target(variant: &str, cwd: &Path) -> Value {
@@ -322,6 +336,7 @@ fn compare(dir_a: &Path, dir_b: &Path, scenarios_dir: &Path) -> Run {
 
 #[test]
 fn run_records_normalized_results_and_compare_diffs_them() {
+    require_python3();
     let root = scratch("main");
     let scenarios = root.join("scenarios");
     std::fs::create_dir_all(&scenarios).unwrap();
@@ -592,6 +607,7 @@ fn a_terminated_harness_takes_its_server_group_with_it() {
 
 #[test]
 fn a_stale_result_file_is_replaced_by_the_next_run() {
+    require_python3();
     // `setup` re-creates the same scratch dir for this tag, so pre-computing
     // it here is how the targets learn a cwd that holds the fake server.
     let root_dir = scratch("stale-run");
@@ -633,6 +649,7 @@ fn a_stale_result_file_is_replaced_by_the_next_run() {
 
 #[test]
 fn a_run_clears_stale_results_of_scenarios_it_did_not_select() {
+    require_python3();
     let root_dir = scratch("stale-unselected");
     let (root, scenarios, shared) = setup(
         "stale-unselected",
@@ -926,6 +943,7 @@ fn record_keeps_an_existing_golden_and_only_clears_stale_swap_dirs() {
 
 #[test]
 fn record_restores_the_parked_goldens_and_a_later_successful_record_swaps_them_out() {
+    require_python3();
     let root_dir = scratch("record-swap-after-restore");
     let (root, _scenarios, shared) = setup(
         "record-swap-after-restore",
@@ -970,6 +988,7 @@ fn record_restores_the_parked_goldens_and_a_later_successful_record_swaps_them_o
 
 #[test]
 fn record_stamps_the_reference_and_compare_ignores_it() {
+    require_python3();
     let root_dir = scratch("reference");
     let (root, scenarios, shared) = setup(
         "reference",
@@ -1013,6 +1032,7 @@ fn record_stamps_the_reference_and_compare_ignores_it() {
 
 #[test]
 fn record_refuses_path_like_references() {
+    require_python3();
     let root_dir = scratch("ref-reject");
     let (root, _scenarios, shared) = setup(
         "ref-reject",
@@ -1088,6 +1108,7 @@ fn self_test_setup(tag: &str) -> (PathBuf, PathBuf, Vec<String>) {
 
 #[test]
 fn self_test_records_variant_a_and_finds_three_planted_changes_in_b() {
+    require_python3();
     let (root, scenarios, shared) = self_test_setup("self-test");
     let shared: Vec<&str> = shared.iter().map(String::as_str).collect();
 
@@ -1144,6 +1165,7 @@ fn self_test_records_variant_a_and_finds_three_planted_changes_in_b() {
 
 #[test]
 fn self_test_fails_on_a_planted_golden() {
+    require_python3();
     let (root, scenarios, shared) = self_test_setup("planted-golden");
     let shared: Vec<&str> = shared.iter().map(String::as_str).collect();
 

@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use flowtilla_engine::backend::LaunchSpec;
 use flowtilla_hw::hardware::{Hardware, PidIdentity, Snapshot};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -47,7 +48,7 @@ impl Router {
         hardware: Option<Arc<dyn Hardware>>,
         hooks: Hooks,
     ) -> RouterHandle {
-        Self::spawn_with_registry(core, None, backends, hardware, hooks)
+        Self::spawn_inner(core, None, BTreeMap::new(), backends, hardware, hooks)
     }
 
     /// Start the actor with the start-up registry (rule 12c, task 12c's
@@ -64,6 +65,22 @@ impl Router {
     pub fn spawn_with_registry(
         core: Core,
         registry: Option<Registry>,
+        backends: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>>,
+        hardware: Option<Arc<dyn Hardware>>,
+        hooks: Hooks,
+    ) -> RouterHandle {
+        Self::spawn_inner(core, registry, BTreeMap::new(), backends, hardware, hooks)
+    }
+
+    /// The spawn behind the two public ones: `launch_specs` is the per-model
+    /// store the start-up wiring fills through [`crate::api::Setup::launch_spec`]
+    /// (task 12c) and that [`Actor::launch_spec`] reads when it builds a
+    /// replica's launch spec; [`Router::spawn`] and [`Router::spawn_with_registry`]
+    /// keep their signatures and pass the empty store.
+    pub(crate) fn spawn_inner(
+        core: Core,
+        registry: Option<Registry>,
+        launch_specs: BTreeMap<ModelId, LaunchSpec>,
         backends: BTreeMap<ReplicaId, Arc<dyn ReplicaBackend>>,
         hardware: Option<Arc<dyn Hardware>>,
         hooks: Hooks,
@@ -111,6 +128,7 @@ impl Router {
             reg_rx,
             startup_tx: startup.as_ref().map(|(tx, _rx)| tx.clone()),
             reg_waiting: BTreeMap::new(),
+            launch_specs,
             // No hold carries a pid yet, so the holder-pid beat is not armed
             // (rules R2.3, R2.7): the first reserve that names one arms it.
             holder_beat_at: None,

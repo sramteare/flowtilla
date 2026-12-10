@@ -164,6 +164,17 @@ facts = []
 # reaches no other server module; helpers reach it, it reaches nothing.
 security = []
 
+# `startup` is the start-up settings (`serve/server.py:637-668`, LC5): it
+# builds the `ServerConfig` that lives in the `routes` root from the parsed
+# cli through the `security` helpers (both helper-facing, like `routes`' own
+# edge to `security`). Its ancestor is the crate root, so reaching `routes`
+# must be listed; nothing reaches `startup` but the binary, so no handler
+# depends on it and the graph stays acyclic.
+startup = ["routes", "security", "startup::hooks", "startup::telemetry"]
+# The start-up root re-exports its two leaf submodules, which reach no other server module.
+"startup::hooks" = []
+"startup::telemetry" = []
+
 # `testing` is the shared integration-test harness (builds the axum `app`, drives
 # a `TestServer`), so it reaches the `routes` root to mount and start the app.
 # The one edge pointing up past the runtime layer, justified in the header: no
