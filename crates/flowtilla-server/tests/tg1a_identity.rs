@@ -230,6 +230,29 @@ async fn v1_status_answers_basalt() {
     );
 }
 
+/// Python: `serve/handler.py` 602 - the status HALF of the start-up merge is
+/// `{"service": "basalt"}` alone: `router.shown().v1_status()` runs only
+/// `if router.services`, so `model` is among no keys of that half. The full
+/// Python body merges `models`, `swap` and `startup` in beside it
+/// (handler.py 604), and this route defers those three (the `v1_status` doc),
+/// so the exact `["service"]` set pinned below is a gap pin of what the
+/// route answers today, not Python's full start-up body.
+#[tokio::test]
+async fn v1_status_starting_answers_service_alone() {
+    let slots = [("Alpha", "a.basalt"), ("Beta", "b.basalt")];
+    let server = TestServer::start_startup(&slots, |_| {})
+        .await
+        .expect("the server listens before any model exists");
+    let (status, body) = server.get_json("/v1/status").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        keys(&body),
+        ["service"],
+        "the status half of serve/handler.py 602 with no model key; models/swap/startup (L604) are deferred route-side, so this is a gap pin: {body}"
+    );
+    assert_eq!(body["service"], "basalt", "serve/handler.py 602");
+}
+
 /// Python: `serve/service.py` 114-123 (`model_entry`) through
 /// `serve/handler.py` 586-590 - every `/v1/models` row carries, besides the
 /// OpenAI keys, `"owned_by": "basalt"` (117), `"status": {"value": ...}` (118,

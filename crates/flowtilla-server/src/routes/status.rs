@@ -376,7 +376,7 @@ pub(crate) async fn v1_status(State(shared): State<Shared>, req: Request) -> Res
         return deny;
     }
     let Some(model) = shown_model(&shared) else {
-        return json_response(StatusCode::OK, "{\"service\": \"basalt\", \"model\": null}");
+        return json_response(StatusCode::OK, "{\"service\": \"basalt\"}");
     };
     let alias = alias_of(&shared, model);
     let Some(facts) = (shared.cfg.engine_facts)(model) else {
