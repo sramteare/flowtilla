@@ -708,9 +708,18 @@ const MAX_ERROR_BODY: usize = 1024 * 1024;
 
 /// Reports [`Producer::end`] once when the `forward` body returns, whatever
 /// the way out was.
-struct EndOnDrop<'a>(&'a Producer);
+struct EndOnDrop(Producer);
 
-impl Drop for EndOnDrop<'_> {
+impl EndOnDrop {
+    /// The guarded writer, borrowed exclusively: a `Producer` is `!Sync`
+    /// (IR-11b), so the borrow that lives across the stream's awaits must be
+    /// `&mut Producer` - which is `Send` - and never `&Producer`.
+    fn writer(&mut self) -> &mut Producer {
+        &mut self.0
+    }
+}
+
+impl Drop for EndOnDrop {
     fn drop(&mut self) {
         self.0.end();
     }
@@ -766,7 +775,7 @@ enum HeadStop {
 /// and cannot even be cancelled, so every step runs the cancel check too.
 async fn under_head<T>(
     step: impl std::future::Future<Output = T>,
-    producer: &Producer,
+    producer: &mut Producer,
     head_deadline: tokio::time::Instant,
 ) -> Result<T, HeadStop> {
     tokio::pin!(step);
@@ -855,23 +864,29 @@ pub async fn forward(
     stall: Duration,
     head: Duration,
 ) {
-    let _end = EndOnDrop(&producer);
+    let mut end = EndOnDrop(producer);
     let (path, body) = match child_chat_body(model, req) {
         Ok(v) => v,
-        Err(e) => return producer.error(e),
+        Err(e) => return end.0.error(e),
     };
     let head_deadline = tokio::time::Instant::now() + head;
-    let stream = match under_head(TcpStream::connect(addr), &producer, head_deadline).await {
-        Err(stop) => return head_stopped(&producer, stop, head),
+    let stream = match under_head(TcpStream::connect(addr), end.writer(), head_deadline).await {
+        Err(stop) => return head_stopped(&end.0, stop, head),
         Ok(Ok(s)) => s,
         Ok(Err(e)) => {
-            return producer.error(transport(format!("could not reach the engine at {addr}: {e}")));
+            return end
+                .0
+                .error(transport(format!("could not reach the engine at {addr}: {e}")));
         }
     };
-    let (mut sender, conn) = match under_head(handshake(TokioIo::new(stream)), &producer, head_deadline).await {
-        Err(stop) => return head_stopped(&producer, stop, head),
+    let (mut sender, conn) = match under_head(handshake(TokioIo::new(stream)), end.writer(), head_deadline).await {
+        Err(stop) => return head_stopped(&end.0, stop, head),
         Ok(Ok(v)) => v,
-        Ok(Err(e)) => return producer.error(transport(format!("the engine broke the HTTP handshake: {e}"))),
+        Ok(Err(e)) => {
+            return end
+                .0
+                .error(transport(format!("the engine broke the HTTP handshake: {e}")))
+        }
     };
     let _driver = AbortOnDrop(tokio::spawn(async move {
         let _ = conn.await;
@@ -885,12 +900,12 @@ pub async fn forward(
         .body(Full::new(Bytes::from(body)))
     {
         Ok(r) => r,
-        Err(e) => return producer.error(stream_error(format!("cannot build the request: {e}"))),
+        Err(e) => return end.0.error(stream_error(format!("cannot build the request: {e}"))),
     };
-    let resp = match under_head(sender.send_request(request), &producer, head_deadline).await {
-        Err(stop) => return head_stopped(&producer, stop, head),
+    let resp = match under_head(sender.send_request(request), end.writer(), head_deadline).await {
+        Err(stop) => return head_stopped(&end.0, stop, head),
         Ok(Ok(r)) => r,
-        Ok(Err(e)) => return producer.error(transport(format!("the engine broke the connection: {e}"))),
+        Ok(Err(e)) => return end.0.error(transport(format!("the engine broke the connection: {e}"))),
     };
     let status = resp.status().as_u16();
     let resp_body = resp.into_body();
@@ -910,20 +925,20 @@ pub async fn forward(
                     };
                 }
                 _ = cancel_tick.tick() => {
-                    if producer.cancelled() {
+                    if end.0.cancelled() {
                         // The consumer asked for the end: report it, then drop
                         // the connection, which is the engine's cancel.
-                        producer.done_simple(FinishReason::Cancel);
+                        end.0.done_simple(FinishReason::Cancel);
                         return;
                     }
                 }
             }
         };
-        return producer.error(http_error(status, &bytes));
+        return end.0.error(http_error(status, &bytes));
     }
     stream_body(
         resp_body,
-        &producer,
+        end.writer(),
         StreamBound {
             until_first: head_deadline,
             first: head,
@@ -985,7 +1000,7 @@ struct StreamBound {
 /// frame would never elapse on a stream that answers faster than the poll
 /// period), and a cancel - like a delta the consumer's full channel refused -
 /// ends the request with [`FinishReason::Cancel`].
-async fn stream_body(mut resp_body: hyper::body::Incoming, producer: &Producer, bound: StreamBound) {
+async fn stream_body(mut resp_body: hyper::body::Incoming, producer: &mut Producer, bound: StreamBound) {
     let mut decoder = SseDecoder::new();
     let mut finish: Option<FinishReason> = None;
     let mut usage: Option<Usage> = None;
