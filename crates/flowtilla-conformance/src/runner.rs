@@ -1135,23 +1135,31 @@ mod tests {
         Ok(())
     }
 
+    /// python3 is a test dependency: the listening child is stdlib
+    /// `http.server`, so a missing python3 fails with its install hint —
+    /// never a skip.
+    fn require_python3() {
+        let answers = Command::new("python3")
+            .args(["-c", "import http.server"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        assert!(
+            answers,
+            "python3 is missing: install it (apt install python3 / dnf install python3) - \
+             the conformance tests run a stdlib fake server as their target and never skip"
+        );
+    }
+
     #[test]
     fn a_child_that_really_listens_owns_the_port() -> Result<(), Box<dyn std::error::Error>> {
         // Positive counterpart in the shape of the real flow: the port is
         // released first and the child binds it only after a moment
         // (`python3 -m http.server`, like the slow Python reference), so the
         // check must report the port as ours once the child holds it.
-        if Command::new("python3")
-            .arg("--version")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_err()
-        {
-            eprintln!("python3 is not available: skipping the listening-child case");
-            return Ok(());
-        }
+        require_python3();
         let port = free_port()?;
         let mut child = Command::new("python3")
             .args(["-m", "http.server", &port.to_string(), "--bind", "127.0.0.1"])

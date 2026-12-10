@@ -105,17 +105,20 @@ pub trait TokenSink: Send {
 
     /// The reply ended; `engine` is the engine's own finish (`Cancel` also when the sink's stop
     /// request cancelled it). Returns the [`SinkEnd`]: the last Delta (whatever the sink still
-    /// holds), the finish the request reports, the sink's reasoning count and the stop string.
+    /// holds), the finish the request reports, the sink's reasoning count, the stop string and
+    /// the sink's own n (IR-12: `completion_tokens`, `None` where the sink does not count).
     fn finish(&mut self, engine: FinishReason) -> SinkEnd;
 }
 
-/// Everything the reply says at its end (IR-1 / IR-2): the last [`Delta`], the finish the
-/// request reports, and the two figures the engine's `DONE` line does not carry but the Python's
-/// `done` dict does: the sink's reasoning token count - `thinking_n`, answered as
+/// Everything the reply says at its end (IR-1 / IR-2 / IR-12): the last [`Delta`], the finish
+/// the request reports, and the figures the engine's `DONE` line does not carry in Python's
+/// shape but the `done` dict does: the sink's reasoning token count - `thinking_n`, answered as
 /// `done["reasoning_tokens"]` (`basalt @ 0db0a4faa, serve/service.py` 2011, 2381; the Responses
-/// route's `output_tokens_details.reasoning_tokens`, `serve/api/responses.py` 622-625) - and the
+/// route's `output_tokens_details.reasoning_tokens`, `serve/api/responses.py` 622-625) - , the
 /// stop string that ended the reply (`done["stop_sequence"]`, `serve/service.py` 2383, read by
-/// `serve/api/anthropic.py` 96-98).
+/// `serve/api/anthropic.py` 96-98), and the sink's own n (`done["completion_tokens"]`, S2381 /
+/// S2633 - the raw loop's stop-id rule of S2494-2497, which the engine's `generated` does not
+/// follow).
 #[derive(Debug)]
 pub struct SinkEnd {
     /// The last Delta: whatever the sink still holds.
@@ -127,6 +130,12 @@ pub struct SinkEnd {
     /// The stop string that ended the reply; `None` when something else ended it (a `ByteSink`
     /// matches no stop strings: none).
     pub stop_sequence: Option<String>,
+    /// The sink's own n (Python's `usage.completion_tokens`, `basalt @ 0db0a4faa,
+    /// serve/service.py` S2002 chat / S2494-2497 raw: the chat loop's `n += 1` sits
+    /// before the stop-id test and the plain stop keeps it, the raw loop breaks on the
+    /// end token before `n += 1`); `None` = the sink does not count, the backend keeps
+    /// the engine's own count.
+    pub completion_tokens: Option<u32>,
 }
 
 /// The test sink: a token id below 256 is that byte of text, every other id is ignored, and the
@@ -184,6 +193,8 @@ impl TokenSink for ByteSink {
             // No parser counts reasoning and no matcher hits a stop string here.
             reasoning_tokens: 0,
             stop_sequence: None,
+            // The test sink counts nothing: the backend keeps the engine's own count.
+            completion_tokens: None,
         }
     }
 }
