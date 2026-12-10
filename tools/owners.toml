@@ -1282,3 +1282,33 @@ why = "the /api/pricing and /api/totals-reset routes"
 glob = "crates/flowtilla-server/tests/data/prom_tm3/**"
 owner = "TM3"
 why = "the Prometheus golden fixtures"
+
+[[own]]
+glob = "crates/flowtilla-hw/tests/data/card_stats/**"
+owner = "TM1"
+why = "TM1 test data: golden generators, fixtures, plant scripts"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/telemetry_tm2/**"
+owner = "TM2"
+why = "TM2 test data: golden generators, fixtures, plant scripts"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/totals_tm4/**"
+owner = "TM4"
+why = "TM4 test data: golden generators, fixtures, plant scripts"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/monitor_tm5/**"
+owner = "TM5"
+why = "TM5 test data: golden generators, fixtures, plant scripts"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/logs_tm6/**"
+owner = "TM6"
+why = "TM6 test data: golden generators, fixtures, plant scripts"
+
+[[own]]
+glob = "crates/flowtilla-server/tests/data/spans_tm11/**"
+owner = "TM11"
+why = "TM11 test data: golden generators, fixtures, plant scripts"
