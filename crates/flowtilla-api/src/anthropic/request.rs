@@ -162,6 +162,8 @@ pub fn messages_request(
         grammar,
         session,
         reasoning,
+        // IR-9: lane D sets bool(stream) here (anthropic.py 47).
+        stream_tools: true,
     })
 }
 
