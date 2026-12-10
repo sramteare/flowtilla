@@ -388,3 +388,12 @@ Known gaps and intentional divergences
 Test dependencies
 - `socat` (openai_child start-up and boot tests) and `python3`, standard library only (conformance tests). A missing
   one fails the test with an install hint and never skips (README "Running the tests").
+
+## IR-12 (SinkEnd.completion_tokens) - review LOWs
+
+- Citations: `n += 1` on the raw path is S2497 (raw.rs comments say S2498); the chat count's increment is S1980
+  (the SinkEnd doc says S2002).
+- No test pins that a raw stop string's own tokens are counted, nor the raw Length cap's count.
+- The session test (basalt_ir12_usage.rs) drives a hand-written sink: ShaperSink/RawSink's count is tested at unit
+  level only, not end to end through the session.
+- ShaperSink's error branch returns Some(n) but is unreachable (an engine error becomes the Error terminal first).
