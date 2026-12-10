@@ -114,8 +114,9 @@ pub(super) enum Code {
 pub(super) enum Words {
     /// The `Error`'s message as it came.
     AsIs,
-    /// The restart hint appended (`_died`, handler 449-451), unless the
-    /// message already carries it.
+    /// `_died`'s words (handler 449-451): the restart hint appended while the
+    /// router runs (once, whether or not the message already carries it), and
+    /// the bare message while it is stopping.
     Hinted,
     /// The `Outcome`'s plain words on the cause
     /// ([`RefusalCause::EngineDied`]), not the hinted message the shared
@@ -159,20 +160,24 @@ pub(super) const RESTART_HINT: &str = "; the next request restarts it";
 /// A death's words with the restart hint (handler 449-451): appended unless
 /// the message already carries it - the shared table's messages arrive hinted,
 /// the driver's own do not, and the hint is written once either way.
-pub(super) fn hinted(message: &str) -> String {
-    if message.ends_with(RESTART_HINT) {
-        message.to_string()
+pub(super) fn hinted(message: &str, stopping: bool) -> String {
+    // `_died` (`serve/handler.py` 449-451): `str(e) if router.stopping else
+    // f"{e}; the next request restarts it"`. The shared table may already have
+    // put the hint on the message, so a stopping router takes it off again.
+    let bare = message.strip_suffix(RESTART_HINT).unwrap_or(message);
+    if stopping {
+        bare.to_string()
     } else {
-        format!("{message}{RESTART_HINT}")
+        format!("{bare}{RESTART_HINT}")
     }
 }
 
 /// The words a cell answers with, off the `Error`'s message and the cause's
 /// plain ones.
-pub(super) fn words(cell: &Cell, message: &str, cause: &Cause) -> String {
+pub(super) fn words(cell: &Cell, message: &str, cause: &Cause, stopping: bool) -> String {
     match cell.words {
         Words::AsIs | Words::Engine => message.to_string(),
-        Words::Hinted => hinted(message),
+        Words::Hinted => hinted(message, stopping),
         Words::PlainFromCause => match cause {
             Cause::Refused(RefusalCause::EngineDied { plain_message }) => plain_message.clone(),
             Cause::Refused(
@@ -320,6 +325,18 @@ pub(super) fn start_error(route: Route, error: &EngineError) -> StartError {
     }
 }
 
+/// Whether the router is stopping, read at the moment an error is worded:
+/// `_died`'s `router.stopping` (`serve/handler.py` 449-451). The routes build
+/// it from `RouterHandle::stopping`; a test that drives a writer alone
+/// builds [`running`].
+pub(super) type Stopping = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// A router that never stops, for writers built outside a server.
+#[cfg(test)]
+pub(super) fn running() -> Stopping {
+    std::sync::Arc::new(|| false)
+}
+
 /// The cell of one `(route, phase, cause)`: the answer as data, with its
 /// Python line.
 #[must_use]
@@ -399,6 +416,40 @@ pub(super) fn assert_refusal_heads(format: &dyn super::turn::Format) {
             cause: cause.clone(),
         };
         assert_eq!((status, retry), format.refusal_head(&error), "{cause:?}");
+    }
+}
+
+/// Asserts `_died`'s two forms (`serve/handler.py` 449-451) on a format built
+/// by `make` around a stopping reader: an engine death answered collected and
+/// one written into an opened stream both carry the restart hint while the
+/// router runs, and the bare `str(e)` - the shared table's hint taken off -
+/// once it is stopping.
+#[cfg(test)]
+pub(super) fn assert_died_words(make: &dyn Fn(Stopping) -> Box<dyn super::turn::Format>) {
+    let death = super::turn::Error {
+        status: StatusCode::SERVICE_UNAVAILABLE,
+        kind: "server_error".to_owned(),
+        message: format!("exit status 1{RESTART_HINT}"),
+        cause: Cause::Engine(EngineCause::Died),
+    };
+    for (stopping, hinted) in [(false, true), (true, false)] {
+        let format = make(std::sync::Arc::new(move || stopping));
+        let (_status, body) = format.collected_error(&death);
+        let mut writer = format.writer(super::turn::Meta {
+            id: String::from("msg_test"),
+            model: String::from("basalt"),
+            created: 0,
+        });
+        let _ = writer.opening();
+        let frames = writer.failed(&death).concat();
+        for (what, text) in [("collected", body), ("streamed", frames)] {
+            assert!(text.contains("exit status 1"), "{what}, stopping {stopping}: {text}");
+            assert_eq!(
+                hinted,
+                text.contains(RESTART_HINT),
+                "{what}, stopping {stopping}: {text}"
+            );
+        }
     }
 }
 
@@ -716,8 +767,8 @@ fn responses_before(cause: &Cause) -> Cell {
             "server_error",
             Code::Fixed("server_error"),
             None,
-            Words::AsIs,
-            "handler.py 874-875 (the hint rides the shared table's words)",
+            Words::Hinted,
+            "handler.py 876-877 (_died, 449-451)",
         ),
         Cause::Engine(EngineCause::Failed) => resp(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -856,8 +907,8 @@ fn responses_collected(cause: &Cause) -> Cell {
             "server_error",
             Code::Fixed("server_error"),
             None,
-            Words::AsIs,
-            "handler.py 1181-1183 (the death keeps its 503)",
+            Words::Hinted,
+            "handler.py 1181-1183 (the death keeps its 503; _died, 449-451)",
         ),
         Cause::Refused(_) => {
             let before = responses_before(cause);
@@ -873,8 +924,8 @@ fn responses_streamed(cause: &Cause) -> Cell {
     match cause {
         Cause::Engine(EngineCause::Died) => rfailed(
             StatusCode::SERVICE_UNAVAILABLE,
-            Words::AsIs,
-            "handler.py 1226-1230 (the death's message carries the hint as the table built it; 1131-1134)",
+            Words::Hinted,
+            "handler.py 1224-1225 and 1131-1132 (_died, 449-451)",
         ),
         Cause::Engine(EngineCause::Failed) => rfailed(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1220,7 +1271,7 @@ mod tests {
         None,
         Code::Fixed("server_error"),
         None,
-        Words::AsIs,
+        Words::Hinted,
         false,
         false,
     );
@@ -1284,19 +1335,21 @@ mod tests {
         assert_eq!(seen, 100, "two routes, five phases, ten causes");
     }
 
-    /// The hint is written once: a message that already carries it is not
-    /// doubled (handler 449-451 appends to `str(e)`, and the shared table's
-    /// words arrive hinted).
+    /// `_died` (handler 449-451): the hint is written once while the router
+    /// runs - a message that already carries it (the shared table's words
+    /// arrive hinted) is not doubled - and a stopping router answers the bare
+    /// `str(e)`, the shared table's hint taken off again.
     #[test]
-    fn the_hint_is_written_once() {
-        assert_eq!(
-            super::hinted("the engine died"),
-            "the engine died; the next request restarts it"
-        );
-        assert_eq!(
-            super::hinted(&format!("the engine died{RESTART_HINT}")),
-            "the engine died; the next request restarts it"
-        );
+    fn the_hint_follows_the_router_stopping() {
+        let hinted = format!("the engine died{RESTART_HINT}");
+        for message in ["the engine died", hinted.as_str()] {
+            assert_eq!(
+                super::hinted(message, false),
+                "the engine died; the next request restarts it",
+                "running: {message}"
+            );
+            assert_eq!(super::hinted(message, true), "the engine died", "stopping: {message}");
+        }
     }
 
     /// The ten causes: the router's seven refusals and the engine's three
@@ -1381,8 +1434,18 @@ mod tests {
         match (phase, cause) {
             (Phase::BeforeHeaders, Cause::Refused(RefusalCause::ModelBusy)) => R_BUSY,
             (Phase::BeforeHeaders, Cause::Refused(RefusalCause::RamShort)) => R_RETRY,
-            (Phase::BeforeHeaders, Cause::Refused(RefusalCause::GpuBusy | RefusalCause::EngineStuck))
-            | (Phase::BeforeHeaders | Phase::Collected, Cause::Engine(EngineCause::Died)) => R_SERVER_4K,
+            (Phase::BeforeHeaders, Cause::Refused(RefusalCause::GpuBusy | RefusalCause::EngineStuck)) => R_SERVER_4K,
+            // `_died` (449-451) on the do_POST and collect arms (877, 1182).
+            (Phase::BeforeHeaders | Phase::Collected, Cause::Engine(EngineCause::Died)) => (
+                503,
+                Shape::Body(Body::Responses),
+                Some("server_error"),
+                Code::Fixed("server_error"),
+                None,
+                Words::Hinted,
+                false,
+                false,
+            ),
             (Phase::BeforeHeaders, Cause::Refused(RefusalCause::EngineDied { .. })) => R_DIED_PLAIN,
             (Phase::AfterBeat, Cause::Refused(RefusalCause::ModelBusy)) => R_BARE_BUSY,
             (Phase::AfterBeat, Cause::Refused(RefusalCause::GpuBusy | RefusalCause::EngineStuck)) => R_BARE_4K,
@@ -1418,6 +1481,7 @@ mod tests {
             (Phase::Start, Cause::Engine(EngineCause::Refused)) => R_START_400,
             (Phase::BeforeHeaders | Phase::Collected, Cause::Engine(EngineCause::Failed)) => R_500_4K,
             (Phase::BeforeHeaders | Phase::Collected, Cause::Engine(EngineCause::Refused)) => R_REFUSED,
+            // `_died` on the loop's arms (1132, 1225).
             (Phase::Streamed, Cause::Engine(EngineCause::Died)) => R_FAILED,
             (Phase::Streamed, Cause::Engine(EngineCause::Failed)) => R_FAILED_500,
             (Phase::Streamed, Cause::Engine(EngineCause::Refused)) => R_FAILED_400,

@@ -86,7 +86,11 @@ pub(crate) async fn messages(State(shared): State<Shared>, req: Request) -> Resp
     // `message_delta`, as it does in Python, `serve/api/anthropic.py` 22-25).
     // Only a stream asks: a collected answer's counts are the engine's.
     let input_tokens = streamed.then(|| prompt_count(&shared, &ask)).flatten();
-    let format: Arc<dyn Format> = Arc::new(MessagesFormat { input_tokens });
+    let handle = shared.handle.clone();
+    let format: Arc<dyn Format> = Arc::new(MessagesFormat {
+        input_tokens,
+        stopping: Arc::new(move || handle.stopping()),
+    });
     if streamed {
         // A streamed answer commits its SSE headers after one queue beat at
         // the latest, and refusals that come after ride the stream as an
@@ -328,6 +332,8 @@ struct MessagesFormat {
     /// The prompt's count for `message_start`, None where the server has no
     /// text port for the model (IR-4) or is not streaming.
     input_tokens: Option<u32>,
+    /// Whether the router is stopping, for `_died`'s words.
+    stopping: error_map::Stopping,
 }
 
 impl Format for MessagesFormat {
@@ -344,6 +350,7 @@ impl Format for MessagesFormat {
             writer: EventWriter::new(meta.id, meta.model, self.input_tokens),
             started: false,
             opened: false,
+            stopping: Arc::clone(&self.stopping),
             frames: Vec::new(),
         })
     }
@@ -355,7 +362,7 @@ impl Format for MessagesFormat {
     /// never the shared engine table's.
     fn error_body_cause(&self, _status: StatusCode, _kind: &str, message: &str, cause: &Cause) -> String {
         let cell = error_map::cell(Route::Messages, Phase::BeforeHeaders, cause);
-        let text = error_map::words(&cell, message, cause);
+        let text = error_map::words(&cell, message, cause, (self.stopping)());
         err_body(cell.kind.unwrap_or("server_error"), &text)
     }
 
@@ -367,7 +374,7 @@ impl Format for MessagesFormat {
     /// with the restart hint (874-875 over `_died` 449-451).
     fn collected_error(&self, error: &Error) -> (StatusCode, String) {
         let cell = error_map::cell(Route::Messages, Phase::Collected, &error.cause);
-        let text = error_map::words(&cell, &error.message, &error.cause);
+        let text = error_map::words(&cell, &error.message, &error.cause, (self.stopping)());
         (cell.status, err_body(cell.kind.unwrap_or("server_error"), &text))
     }
 
@@ -416,6 +423,8 @@ struct MessagesAnswer {
     /// without `opening` is an answer that never started
     /// ([`error_map::frame_phase`]).
     opened: bool,
+    /// Whether the router is stopping, for `_died`'s words.
+    stopping: error_map::Stopping,
     /// Every frame after `message_start`, in the order they went out.
     frames: Vec<Frame>,
 }
@@ -495,7 +504,7 @@ impl super::turn::AnswerWriter for MessagesAnswer {
     fn failed(&mut self, error: &super::turn::Error) -> Vec<String> {
         let phase = error_map::frame_phase(self.opened, &error.cause);
         let cell = error_map::cell(Route::Messages, phase, &error.cause);
-        let text = error_map::words(&cell, &error.message, &error.cause);
+        let text = error_map::words(&cell, &error.message, &error.cause, (self.stopping)());
         let frame = match cell.shape {
             Shape::Frame(FrameKind::AnthropicApi) => Frame {
                 event: "error",
@@ -576,7 +585,22 @@ mod tests {
     /// `_starting` 431-433; 851-856 / 863-867 for a start-time engine error).
     #[test]
     fn the_refusal_head_is_the_table_s_not_the_error_s() {
-        let format = MessagesFormat { input_tokens: None };
+        let format = MessagesFormat {
+            input_tokens: None,
+            stopping: super::super::error_map::running(),
+        };
         super::super::error_map::assert_refusal_heads(&format);
+    }
+
+    /// `_died` on the Messages arms (`serve/handler.py` 877, 1634): the hint
+    /// while the router runs, the bare `str(e)` once it is stopping.
+    #[test]
+    fn a_death_s_words_follow_the_router_stopping() {
+        super::super::error_map::assert_died_words(&|stopping| {
+            Box::new(MessagesFormat {
+                input_tokens: None,
+                stopping,
+            })
+        });
     }
 }

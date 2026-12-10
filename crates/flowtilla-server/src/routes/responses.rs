@@ -165,7 +165,13 @@ async fn answer_turn(shared: &Shared, headers: Vec<(String, String)>, fields: Ma
     // The prefix the join is weighed with, read off the request's own
     // conversation before the body moves into the format.
     let prefix = responses_prefix(&fields);
-    let format: Arc<dyn Format> = Arc::new(ResponsesFormat::new(fields, &ask.names, ask.encrypted));
+    let handle = shared.handle.clone();
+    let format: Arc<dyn Format> = Arc::new(ResponsesFormat::new(
+        fields,
+        &ask.names,
+        ask.encrypted,
+        Arc::new(move || handle.stopping()),
+    ));
     let ask = Ask {
         model,
         prefix,
@@ -327,6 +333,8 @@ struct ResponsesFormat {
     names: Vec<(String, CallName)>,
     /// The request asked for `reasoning.encrypted_content`.
     encrypted: bool,
+    /// Whether the router is stopping, for `_died`'s words.
+    stopping: error_map::Stopping,
 }
 
 impl ResponsesFormat {
@@ -334,6 +342,7 @@ impl ResponsesFormat {
         fields: Map<String, Value>,
         names: &[(String, flowtilla_api::responses::request::ToolName)],
         encrypted: bool,
+        stopping: error_map::Stopping,
     ) -> Self {
         // LD3's tool names to LD4's: the same `(namespace, name, kind)`
         // triple, the assembler's own `CallName` (`serve/api/responses.py`
@@ -358,6 +367,7 @@ impl ResponsesFormat {
             fields: Arc::new(fields),
             names,
             encrypted,
+            stopping,
         }
     }
 }
@@ -386,7 +396,7 @@ impl Format for ResponsesFormat {
             },
             random_ids(),
         );
-        Box::new(ResponsesAnswer::new(assembler))
+        Box::new(ResponsesAnswer::new(assembler, Arc::clone(&self.stopping)))
     }
 
     fn error_body(&self, status: StatusCode, kind: &str, message: &str) -> String {
@@ -405,7 +415,7 @@ impl Format for ResponsesFormat {
     /// status and the type off the table, never the shared engine table's.
     fn error_body_cause(&self, _status: StatusCode, _kind: &str, message: &str, cause: &Cause) -> String {
         let cell = error_map::cell(Route::Responses, Phase::BeforeHeaders, cause);
-        let text = error_map::words(&cell, message, cause);
+        let text = error_map::words(&cell, message, cause, (self.stopping)());
         let code = match cell.code {
             Code::None => None,
             Code::Fixed(c) => Some(c),
@@ -488,6 +498,8 @@ struct ResponsesAnswer {
     /// without `opening` is an answer that never started
     /// ([`error_map::frame_phase`]).
     opened: bool,
+    /// Whether the router is stopping, for `_died`'s words.
+    stopping: error_map::Stopping,
     clock: IdleClock,
     /// The now of the last frame this writer gave the stream; the tick
     /// measures its quiet from here, as the handler's `last` does.
@@ -532,12 +544,13 @@ impl IdleClock {
 }
 
 impl ResponsesAnswer {
-    fn new(assembler: Assembler) -> Self {
+    fn new(assembler: Assembler, stopping: error_map::Stopping) -> Self {
         let clock = IdleClock::system();
         let last = Cell::new(clock.now());
         Self {
             assembler,
             opened: false,
+            stopping,
             clock,
             last,
         }
@@ -564,6 +577,7 @@ impl ResponsesAnswer {
                 random_ids(),
             ),
             opened: false,
+            stopping: error_map::running(),
             clock,
             last,
         }
@@ -631,7 +645,7 @@ impl AnswerWriter for ResponsesAnswer {
     fn failed(&mut self, error: &Error) -> Vec<String> {
         let phase = error_map::frame_phase(self.opened, &error.cause);
         let cell = error_map::cell(Route::Responses, phase, &error.cause);
-        let text = error_map::words(&cell, &error.message, &error.cause);
+        let text = error_map::words(&cell, &error.message, &error.cause, (self.stopping)());
         match cell.shape {
             Shape::Frame(FrameKind::ResponsesBare) => {
                 // The refusal that lands after the headers went out: Python's
@@ -781,7 +795,7 @@ mod tests {
     /// status is the shared table's, not this function's.
     #[test]
     fn the_cause_picks_the_body_by_the_python_arm() {
-        let format = ResponsesFormat::new(Map::new(), &[], false);
+        let format = ResponsesFormat::new(Map::new(), &[], false, super::super::error_map::running());
         // The busy refusal: the Responses body with the `model_busy` code
         // (1144-1146).
         assert_eq!(
@@ -1023,8 +1037,17 @@ mod tests {
     /// / 1175-1177 for a start-time engine error).
     #[test]
     fn the_refusal_head_is_the_table_s_not_the_error_s() {
-        let format = ResponsesFormat::new(Map::new(), &[], false);
+        let format = ResponsesFormat::new(Map::new(), &[], false, super::super::error_map::running());
         super::super::error_map::assert_refusal_heads(&format);
+    }
+
+    /// `_died` on the Responses arms (`serve/handler.py` 1182, 1225): the
+    /// hint while the router runs, the bare `str(e)` once it is stopping.
+    #[test]
+    fn a_death_s_words_follow_the_router_stopping() {
+        super::super::error_map::assert_died_words(&|stopping| {
+            Box::new(ResponsesFormat::new(Map::new(), &[], false, stopping))
+        });
     }
 
     /// B, collected: the status the collect arm answers - the death keeps the
@@ -1033,7 +1056,7 @@ mod tests {
     /// status (1186-1188).
     #[test]
     fn the_collect_status_is_the_python_arm_s() {
-        let format = ResponsesFormat::new(Map::new(), &[], false);
+        let format = ResponsesFormat::new(Map::new(), &[], false, super::super::error_map::running());
         let error = |status: StatusCode, cause: Cause| Error {
             status,
             kind: "server_error".to_owned(),

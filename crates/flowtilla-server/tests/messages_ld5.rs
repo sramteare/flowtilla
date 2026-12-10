@@ -1186,6 +1186,24 @@ async fn a_start_time_death_streamed_is_only_the_api_error_frame() {
     );
 }
 
+/// `count_tokens` on a model that is known but not loaded: Python picks the
+/// service by name without loading it (`serve/handler.py` 801-812,
+/// `service_for`) and counts with its host-side tokenizer (1584-1589), so the
+/// cold model answers 200 with its count - never a 503 or a load. The 503 the
+/// route keeps is for a model with no text port at all (IR-4), which Python
+/// never has.
+#[tokio::test]
+async fn count_tokens_on_a_cold_model_counts_without_loading() {
+    let backend = GoldenBackend::new(vec![DEFAULT_SCRIPT]);
+    let server = TestServer::start_cold_with(&[MODEL], vec![backend as Arc<dyn ReplicaBackend>], |cfg| {
+        cfg.model_text.insert(ModelId(1), Arc::new(FixedCount { n: 7 }));
+    })
+    .await
+    .expect("the server starts");
+    let (status, body) = server.post("/v1/messages/count_tokens", ask(false)).await;
+    assert_eq!((200, json!({"input_tokens": 7})), (status, body), "a cold model counts");
+}
+
 /// A server whose one engine holds its start on `gate` and whose `generate`
 /// then fails with `error`: with a short queue beat the stream's headers go
 /// out while the load waits, so the start-time error lands after them.
@@ -1218,7 +1236,15 @@ async fn streamed_after_a_beat(server: &TestServer, gate: &Arc<flowtilla_engine:
     let status = response.status().as_u16();
     let bytes = to_bytes(response.into_body(), 10 << 20).await.expect("the body reads");
     opener.await.expect("the gate opens");
-    (status, String::from_utf8_lossy(&bytes).into_owned())
+    let raw = String::from_utf8_lossy(&bytes).into_owned();
+    // The beat committed the headers before the error existed: Python's
+    // `_take_turn` writes `_sse()` and the keep-alive comment on the beat
+    // (`serve/handler.py` 358-362), so the error frame follows that comment.
+    assert!(
+        raw.starts_with(": keep-alive\n\n"),
+        "the beat's comment opens the body: {raw}"
+    );
+    (status, raw)
 }
 
 /// A start-time engine failure after a queue beat committed the headers:
