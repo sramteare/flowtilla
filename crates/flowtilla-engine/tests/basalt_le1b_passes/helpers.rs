@@ -185,6 +185,27 @@ impl Served {
             .any(|line| line.starts_with(marker))
     }
 
+    /// Whether the first `--log` line starting with `after` stands AFTER the first one starting
+    /// with `before` (`r1c3`: the next pass's `BGEN` after the held `LATEBDONE`).
+    pub(super) fn log_after(&self, before: &str, after: &str) -> bool {
+        let text = std::fs::read_to_string(self.dir.join("engine.log")).unwrap_or_default();
+        let lines: Vec<&str> = text.lines().collect();
+        lines
+            .iter()
+            .position(|line| line.starts_with(before))
+            .is_some_and(|at| lines[at + 1..].iter().any(|line| line.starts_with(after)))
+    }
+
+    /// The `STOP` lines of the engine's stdin recording (`r1c3` L2: the batch core's solo run
+    /// answers a sink stop with ONE `STOP`, P1827-P1829 - `BSTOP` lines are not `STOP` lines).
+    pub(super) fn stop_count(&self) -> usize {
+        let bytes = std::fs::read(&self.rec).unwrap_or_default();
+        String::from_utf8_lossy(&bytes)
+            .lines()
+            .filter(|line| *line == "STOP")
+            .count()
+    }
+
     /// The `GEN` lines the engine's stdin received, in order.
     pub(super) fn gens(&self) -> Vec<String> {
         let bytes = std::fs::read(&self.rec).unwrap_or_else(|why| panic!("the recording is there: {why}"));
@@ -207,6 +228,7 @@ impl Served {
 
 /// What a read-to-end stream answered: every `Delta` counted, the concatenated content, and the
 /// ONE `Done`'s figures.
+#[derive(Debug)]
 pub(super) struct Ended {
     pub(super) deltas: usize,
     pub(super) text: String,
