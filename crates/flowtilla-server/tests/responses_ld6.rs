@@ -66,9 +66,9 @@ const MODEL: &str = "basalt";
 struct Script {
     reasoning: &'static str,
     content: &'static str,
-    /// The tool call: the engine's tool name and its argument pieces, each one
-    /// `ToolCallDelta` fragment; `None` for an answer with no call.
-    call: Option<(&'static str, &'static [&'static str])>,
+    /// The tool call the engine made when it made one; `None` for an answer
+    /// with no call.
+    call: Option<Call>,
     usage: Usage,
     finish: FinishReason,
     /// The engine error the stream ends on after the pieces above: `None` for
@@ -76,6 +76,22 @@ struct Script {
     /// these as `GenEvent::Error` (`serve/service.py` raises them from the run
     /// the handler's items loop catches, `serve/handler.py` 1226-1230).
     error: Option<EngineError>,
+}
+
+/// The scripted tool call: the whitespace the engine's script carries between
+/// its `<tool_call>` and `<function=` tags, the tool's name, and its argument
+/// pieces.
+#[derive(Clone)]
+struct Call {
+    /// The whitespace between the two tags: the parser lstrips any whitespace
+    /// before the name (`serve/frontend.py` 1844), and every byte the script
+    /// carries is produced while the parser still sits in the reasoning state,
+    /// so [`scripted_reasoning_tokens`] reads the script's own whitespace.
+    lead: &'static str,
+    /// The engine's tool name.
+    name: &'static str,
+    /// The argument pieces, each one a `ToolCallDelta` fragment.
+    pieces: &'static [&'static str],
 }
 
 const fn usage(prompt: u32, completion: u32) -> Usage {
@@ -91,7 +107,7 @@ const fn usage(prompt: u32, completion: u32) -> Usage {
 }
 
 /// The engine's `thinking_n` for one scripted reply - the reasoning count the
-/// engine reports at its end.
+/// engine reports at its end - over exactly the tokens the reply emits.
 ///
 /// Python: `serve/service.py` 2011 tallies a generated token into
 /// `thinking_n` while `parser.state == "reasoning"` - the state read BEFORE
@@ -110,30 +126,69 @@ const fn usage(prompt: u32, completion: u32) -> Usage {
 /// script; the end token itself is never counted (`serve/service.py`
 /// 1981-1986 breaks before the tally).
 ///
+/// The cap: the engine emits at most `max_new` tokens of the script and
+/// stops (`serve/engine/mock.py` 77: `for t in script[:max_new]`), and the
+/// service loop tallies every token the engine gives it - the token that
+/// hits the cap is yielded and counted like any other; the cap only stops
+/// what comes after, and the reply ends on the cap with the finish "length"
+/// (`serve/service.py` 1742 opens the run at "length", 2001 sets "stop" on
+/// the end token alone). The count is therefore the reasoning-state region
+/// cut at the cap - `min(cap, region)`, `cap` 0 being the rest of the
+/// context - the same truncation the rig's emission carries.
+///
 /// The parser leaves the reasoning state at the completed `</think>`
 /// (`serve/frontend.py` 1876), or - a call the model writes inside its
 /// thinking ends it (1837-1846) - at the completed `<tool_call>` whose
-/// `<function=` opening the parser holds for until the name has arrived. The
-/// token delivering either's last byte is itself counted, the tally reading
-/// the state before the feed. A script's count is therefore its thinking
-/// text plus the closing tag (the mock's default: 18 + 8 = 26; `Easy.` and
-/// `Done.`: 5 + 8 = 13), or - for a reply that opens with its call - the
-/// call's opening `<tool_call>\n<function=` (11 + 1 + 10 = 22). A script
-/// with neither a thinking block nor a call never leaves the state with
-/// thinking on, so every token of its reply counts; no golden script is
-/// that shape.
-fn scripted_reasoning_tokens(script: &Script, thinking: bool) -> u32 {
+/// `<function=` opening the parser holds for until the name has arrived,
+/// lstripping any whitespace between the two tags (1844): the region reads
+/// the script's own whitespace. The token delivering either's last byte is
+/// itself counted, the tally reading the state before the feed. A script's
+/// region is therefore its thinking text plus the closing tag (the mock's
+/// default: 18 + 8 = 26; `Easy.` and `Done.`: 5 + 8 = 13), or - for a reply
+/// that opens with its call - `<tool_call>` plus its lead plus `<function=`
+/// (11 + 1 + 10 = 22 for the corpus's single newline).
+///
+/// Shapes the rig does not model panic by name rather than guess: a thinking
+/// block whose last line before the tag carries an odd number of quotes -
+/// the parser may read the tag as the model mentioning it inside a quoted
+/// string rather than its close (`serve/frontend.py` 1724-1738), and the
+/// tally would not stop there - and a thinking-on script with neither a
+/// thinking block nor a call, where the parser would sit in the reasoning
+/// state for the whole reply and every token would count.
+fn scripted_reasoning_tokens(script: &Script, thinking: bool, cap: u32) -> u32 {
     if !thinking {
         return 0;
     }
-    let bytes = if !script.reasoning.is_empty() {
+    let region = if !script.reasoning.is_empty() {
+        let last = script
+            .reasoning
+            .rsplit_once('\n')
+            .map_or(script.reasoning, |(_, last)| last);
+        if !last.trim_matches([' ', '\t']).is_empty()
+            && (last.matches('"').count() % 2 == 1 || last.matches('\'').count() % 2 == 1)
+        {
+            panic!(
+                "the rig does not model a thinking block whose last line before the closing tag \
+                 carries an odd number of quotes: the parser may read the tag as the model \
+                 mentioning it (serve/frontend.py 1724-1738), and the tally would not stop there"
+            );
+        }
         script.reasoning.len() + "</think>".len()
-    } else if script.call.is_some() {
-        "<tool_call>\n<function=".len()
+    } else if let Some(call) = &script.call {
+        "<tool_call>".len() + call.lead.len() + "<function=".len()
     } else {
-        script.content.len()
+        panic!(
+            "the rig does not model a thinking-on script with neither a thinking block nor a \
+             call: the parser would sit in the reasoning state for the whole reply \
+             (serve/frontend.py 1470) and every token would count"
+        );
     };
-    u32::try_from(bytes).expect("a script's count fits a u32")
+    let region = u32::try_from(region).expect("a script's count fits a u32");
+    if cap > 0 && cap < region {
+        cap
+    } else {
+        region
+    }
 }
 
 /// The mock's default script (`serve/engine/mock.py`): a thinking block and an
@@ -153,7 +208,11 @@ const fn weather(pieces: &'static [&'static str], usage: Usage, finish: FinishRe
     Script {
         reasoning: "",
         content: "",
-        call: Some(("get_weather", pieces)),
+        call: Some(Call {
+            lead: "\n",
+            name: "get_weather",
+            pieces,
+        }),
         usage,
         finish,
         error: None,
@@ -166,7 +225,11 @@ const fn write_file(input: &'static [&'static str], usage: Usage) -> Script {
     Script {
         reasoning: "",
         content: "",
-        call: Some(("write_file", input)),
+        call: Some(Call {
+            lead: "\n",
+            name: "write_file",
+            pieces: input,
+        }),
         usage,
         finish: FinishReason::ToolCalls,
         error: None,
@@ -324,6 +387,7 @@ impl Backend for GoldenBackend {
         let call_id = format!("call_{:024x}", self.calls.fetch_add(1, Ordering::Relaxed) + 1);
         let script = self.scripts[picked.min(self.scripts.len() - 1)].clone();
         let thinking = request.reasoning.thinking;
+        let cap = request.max_new;
         async move {
             // The engine call of a granted turn failing before any event: the
             // error Python's `primed` meets when the engine raises before the
@@ -335,8 +399,18 @@ impl Backend for GoldenBackend {
             tokio::spawn(async move {
                 // The thinking first, a character per step, then the answer: the
                 // granularity the streamed goldens carry (`serve/api/responses.py`
-                // feeds the Assembler one engine event at a time).
+                // feeds the Assembler one engine event at a time). The cap cuts the
+                // emission where it cuts the script (`serve/engine/mock.py` 77:
+                // `for t in script[:max_new]`; 0 is the rest of the context), so
+                // what goes out and what [`scripted_reasoning_tokens`] reads are
+                // one emission.
+                let mut room = (cap > 0).then_some(cap);
                 for ch in script.reasoning.chars() {
+                    match room {
+                        Some(0) => break,
+                        Some(n) => room = Some(n - 1),
+                        None => {}
+                    }
                     let delta = Delta {
                         reasoning: ch.to_string(),
                         ..Delta::default()
@@ -346,6 +420,11 @@ impl Backend for GoldenBackend {
                     }
                 }
                 for ch in script.content.chars() {
+                    match room {
+                        Some(0) => break,
+                        Some(n) => room = Some(n - 1),
+                        None => {}
+                    }
                     let delta = Delta {
                         content: ch.to_string(),
                         ..Delta::default()
@@ -356,30 +435,34 @@ impl Backend for GoldenBackend {
                 }
                 // The call as its announce (id and name, no arguments) and then
                 // one fragment per argument piece, as the engine's dialect
-                // parser streams them (`serve/frontend.py` 1466).
-                if let Some((name, pieces)) = script.call {
-                    let announce = ToolCallDelta {
-                        index: 0,
-                        id: Some(call_id.clone()),
-                        name: Some(name.to_string()),
-                        arguments: String::new(),
-                    };
-                    let mut delta = Delta::default();
-                    delta.tool_calls.push(announce);
-                    if producer.delta(&delta).is_err() {
-                        return;
-                    }
-                    for piece in pieces {
-                        let fragment = ToolCallDelta {
+                // parser streams them (`serve/frontend.py` 1466). A call the cap
+                // reached before it began is not emitted; the rig's deltas carry
+                // a call whole, so the room is not counted per piece.
+                if let Some(call) = &script.call {
+                    if room != Some(0) {
+                        let announce = ToolCallDelta {
                             index: 0,
-                            id: None,
-                            name: None,
-                            arguments: (*piece).to_string(),
+                            id: Some(call_id.clone()),
+                            name: Some(call.name.to_string()),
+                            arguments: String::new(),
                         };
                         let mut delta = Delta::default();
-                        delta.tool_calls.push(fragment);
+                        delta.tool_calls.push(announce);
                         if producer.delta(&delta).is_err() {
                             return;
+                        }
+                        for piece in call.pieces {
+                            let fragment = ToolCallDelta {
+                                index: 0,
+                                id: None,
+                                name: None,
+                                arguments: (*piece).to_string(),
+                            };
+                            let mut delta = Delta::default();
+                            delta.tool_calls.push(fragment);
+                            if producer.delta(&delta).is_err() {
+                                return;
+                            }
                         }
                     }
                 }
@@ -388,9 +471,10 @@ impl Backend for GoldenBackend {
                     return;
                 }
                 // The engine's own measure: the count the service loop would
-                // have tallied for this script under this request's thinking.
+                // have tallied for the tokens this reply emits, under this
+                // request's thinking and cap.
                 let mut usage = script.usage;
-                usage.reasoning_tokens = scripted_reasoning_tokens(&script, thinking);
+                usage.reasoning_tokens = scripted_reasoning_tokens(&script, thinking, cap);
                 producer.done(script.finish, usage, Timings::default());
                 producer.end();
             });
@@ -1047,6 +1131,56 @@ async fn golden_086_responses_incomplete_stream() {
     .await;
 }
 
+/// The cap's count, held to its arithmetic: a cap that cuts inside the
+/// thinking counts only the tokens the engine produced before the cut.
+///
+/// The mock's default thinking, "Thinking about it." - 18 bytes, the byte
+/// tokenizer's one id per byte - under a cap of 10: the engine emits the
+/// first 10 tokens of the script, "Thinking a", and stops on the cap
+/// (`serve/engine/mock.py` 77: `for t in script[:max_new]`), so the
+/// `</think>` never completes and the parser never leaves the reasoning
+/// state. The service loop tallies every token the engine gives it - the
+/// 10th token, the one that hits the cap, is yielded and counted before the
+/// loop ends with the finish still "length" (`serve/service.py` 1980-2011,
+/// 1742) - so the count is
+///
+///     min(10, 18 + 8) = 10
+///
+/// not the script's whole 26.
+#[tokio::test]
+async fn a_cap_cutting_the_thinking_counts_only_what_was_produced() {
+    let server = raised(GoldenBackend::new(vec![Script {
+        reasoning: "Thinking about it.",
+        content: "Hello from the mock engine.",
+        call: None,
+        usage: usage(246, 10),
+        finish: FinishReason::Length,
+        error: None,
+    }]))
+    .await;
+    let req = server.build_post(
+        "/v1/responses",
+        json!({ "model": MODEL, "input": "hi", "max_output_tokens": 10 })
+            .to_string()
+            .into_bytes(),
+        &[("content-type", "application/json")],
+    );
+    let response = server.response(req).await;
+    assert_eq!(200, response.status().as_u16());
+    let bytes = to_bytes(response.into_body(), 10 << 20).await.expect("the body reads");
+    let body: Value = serde_json::from_slice(&bytes).expect("a json body");
+    assert_eq!(
+        Some(10),
+        body["usage"]["output_tokens_details"]["reasoning_tokens"].as_u64(),
+        "the cap cut the thinking at 10 of its 26 reasoning-state tokens"
+    );
+    assert_eq!(
+        Value::String("Thinking a".into()),
+        body["output"][0]["content"][0]["text"],
+        "the rig emitted the cap's cut, not the script's whole thinking"
+    );
+}
+
 /// `087-responses-previous-response-id`: a stateless server refuses
 /// `previous_response_id` (`serve/api/responses.py` `check_request`).
 #[tokio::test]
@@ -1268,11 +1402,14 @@ async fn a_mid_stream_engine_death_answers_response_failed() {
 /// LOW b: a server-side cancel never writes `response.completed` - Python
 /// skips `asm.finish` on it (`serve/handler.py` 1166-1167: the finish rides
 /// only when `done["finish"] != "cancel"`), and the stream simply ends after
-/// the last event.
+/// the last event. The script carries a thinking block - the rig's engine
+/// reports its reasoning count at the `DONE` even here, and a content-only
+/// script with thinking on is a shape the rig does not model; the cancel
+/// skips the finish, so the count never rides the stream.
 #[tokio::test]
 async fn a_cancelled_stream_carries_no_completed_event() {
     let server = raised(GoldenBackend::new(vec![Script {
-        reasoning: "",
+        reasoning: "Done.",
         content: "cut short",
         call: None,
         usage: usage(5, 3),
