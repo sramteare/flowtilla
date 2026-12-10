@@ -113,6 +113,12 @@ impl KillTree {
             );
             return false;
         }
+        // The group first, whatever state the leader is in: a leader that
+        // exited before the server waited on it (a zombie) can still lead
+        // live workers, and they must not keep their GPUs.
+        if let Err(err) = flowtilla_engine::process::signal::to_group(pid, Signal::KILL) {
+            tracing::warn!("SIGKILL to the process group of {pid} failed ({err})");
+        }
         // A zombie (exited, not yet waited for) still lists as our child and
         // still takes a signal through its pidfd: it has nothing left to kill,
         // so it counts as no kill (`serve/server.py:898-899 @ basalt 0db0a4faa`
@@ -123,9 +129,6 @@ impl KillTree {
             == Some('Z')
         {
             return false;
-        }
-        if let Err(err) = flowtilla_engine::process::signal::to_group(pid, Signal::KILL) {
-            tracing::warn!("SIGKILL to the process group of {pid} failed ({err})");
         }
         match rustix::process::pidfd_send_signal(&pidfd, Signal::KILL) {
             Ok(()) => true,
@@ -649,6 +652,68 @@ mod tests {
             !counted,
             "a zombie has nothing left to kill: kill_counted must answer false"
         );
+    }
+
+    /// A zombie LEADER whose group still has a live worker (a Python engine
+    /// parent that crashed while its workers run on, before the server waited
+    /// on it): the leader counts as no kill, but its process group still takes
+    /// the SIGKILL, or the workers keep their GPUs. The test's own `sh` exits
+    /// at once and leaves its background `sleep` in the group it leads; only
+    /// those two processes of the test's own are ever signalled.
+    #[test]
+    fn a_zombie_leader_still_kills_its_group() {
+        use std::io::Read;
+        use std::os::unix::process::CommandExt;
+        let mut leader = std::process::Command::new("sh")
+            .args(["-c", "sleep 30 >&- 2>&- & echo $!"])
+            .process_group(0)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("the test's own `sh` spawns");
+        let pid = leader.id();
+        let mut out = String::new();
+        leader
+            .stdout
+            .take()
+            .expect("the piped stdout")
+            .read_to_string(&mut out)
+            .expect("the worker's pid is printed");
+        let worker: u32 = out.trim().parse().expect("the printed pid is a number");
+        let state = |p: u32| {
+            std::fs::read_to_string(format!("/proc/{p}/stat"))
+                .ok()
+                .and_then(|stat| state_of_stat(&stat))
+        };
+        let mut zombie = false;
+        for _ in 0..200 {
+            if state(pid) == Some('Z') {
+                zombie = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let counted = KillTree.kill_counted(pid);
+        let mut worker_gone = false;
+        for _ in 0..200 {
+            if matches!(state(worker), None | Some('Z')) {
+                worker_gone = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        if !worker_gone {
+            let _cleanup = rustix::process::kill_process_group(
+                rustix::process::Pid::from_raw(i32::try_from(pid).unwrap_or(i32::MAX)).expect("a non-zero pid"),
+                Signal::KILL,
+            );
+        }
+        leader.wait().expect("the test reaps its own `sh`");
+        assert!(
+            zombie,
+            "the exited leader must show as a zombie before it is waited for"
+        );
+        assert!(!counted, "a zombie leader is no kill of its own");
+        assert!(worker_gone, "the zombie leader's group must still take the SIGKILL");
     }
 
     // Integrator decision (c), pure: `kill_allowed` over a fake own pid and
