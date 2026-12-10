@@ -113,6 +113,17 @@ impl KillTree {
             );
             return false;
         }
+        // A zombie (exited, not yet waited for) still lists as our child and
+        // still takes a signal through its pidfd: it has nothing left to kill,
+        // so it counts as no kill (`serve/server.py:898-899 @ basalt 0db0a4faa`
+        // reports only an engine that was still running).
+        if std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|stat| state_of_stat(&stat))
+            == Some('Z')
+        {
+            return false;
+        }
         if let Err(err) = flowtilla_engine::process::signal::to_group(pid, Signal::KILL) {
             tracing::warn!("SIGKILL to the process group of {pid} failed ({err})");
         }
@@ -243,6 +254,13 @@ pub fn engine_child_pids() -> Vec<u32> {
 fn pgrp_of_stat(stat: &str) -> Option<u32> {
     let after_comm = stat.rfind(')')? + 1;
     stat.get(after_comm..)?.split_whitespace().nth(2)?.parse::<u32>().ok()
+}
+
+/// The state letter of a `/proc/<pid>/stat` line (`R`, `S`, `Z`, ...): the
+/// first field after the LAST `)` (`proc(5)`).
+fn state_of_stat(stat: &str) -> Option<char> {
+    let after_comm = stat.rfind(')')? + 1;
+    stat.get(after_comm..)?.split_whitespace().next()?.chars().next()
 }
 
 /// Where flowtilla keeps its OWN `ram-needs.json` ledger, read through the
@@ -584,6 +602,55 @@ mod tests {
         );
     }
 
+    /// The group-leader filter of `engine_child_pids` reads the third field
+    /// after the LAST `)` of `/proc/<pid>/stat` (state, ppid, pgrp), so a
+    /// command name with `)` in it cannot shift the fields; the state is the
+    /// first field there.
+    #[test]
+    fn the_stat_fields_are_read_after_the_last_paren() {
+        assert_eq!(pgrp_of_stat("42 (sleep) S 7 42 42 0"), Some(42));
+        assert_eq!(pgrp_of_stat("43 (a) b) S 7 9 9 0"), Some(9));
+        assert_eq!(pgrp_of_stat("garbage"), None);
+        assert_eq!(state_of_stat("42 (sleep) S 7 42 42 0"), Some('S'));
+        assert_eq!(state_of_stat("43 (a) Z) Z 7 9 9 0"), Some('Z'));
+        assert_eq!(state_of_stat("garbage"), None);
+    }
+
+    /// A zombie - this test's own `sleep`, killed by the test and not yet
+    /// waited for - still lists as a child and still takes a signal through
+    /// its pidfd, but there is nothing left to kill: `kill_counted` must say
+    /// `false`, so the stop's reap line never reports an engine that had
+    /// already ended. Only the test's own child is ever signalled.
+    #[test]
+    fn a_zombie_child_counts_as_no_kill() {
+        use std::os::unix::process::CommandExt;
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .expect("the test's own `sleep 30` spawns");
+        let pid = child.id();
+        child.kill().expect("the test ends its own child");
+        let mut zombie = false;
+        for _ in 0..200 {
+            let state = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .ok()
+                .and_then(|stat| state_of_stat(&stat));
+            if state == Some('Z') {
+                zombie = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let counted = KillTree.kill_counted(pid);
+        child.wait().expect("the test reaps its own child");
+        assert!(zombie, "the killed child must show as a zombie before it is waited for");
+        assert!(
+            !counted,
+            "a zombie has nothing left to kill: kill_counted must answer false"
+        );
+    }
+
     // Integrator decision (c), pure: `kill_allowed` over a fake own pid and
     // fake parent maps - it consults no real pid and signals nothing. A
     // server that IS pid 1 (a container entrypoint) refuses outright: the
@@ -592,16 +659,6 @@ mod tests {
     // answer `false`. With another own pid the answer is the
     // [`is_descendant`] answer: own's own child is allowed, a stranger
     // whose chain runs to init is not.
-    /// The group-leader filter of `engine_child_pids` reads the third field
-    /// after the LAST `)` of `/proc/<pid>/stat` (state, ppid, pgrp), so a
-    /// command name with `)` in it cannot shift the fields.
-    #[test]
-    fn the_pgrp_is_read_after_the_last_paren() {
-        assert_eq!(pgrp_of_stat("42 (sleep) S 7 42 42 0"), Some(42));
-        assert_eq!(pgrp_of_stat("43 (a) b) S 7 9 9 0"), Some(9));
-        assert_eq!(pgrp_of_stat("garbage"), None);
-    }
-
     #[test]
     fn kill_allowed_refuses_everything_when_the_server_itself_is_pid_one() {
         let map = |pairs: &[(u32, u32)]| {
