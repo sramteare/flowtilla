@@ -123,11 +123,26 @@ impl std::error::Error for NotRegistered {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RegistryClosed;
 
-/// The reap/kill gate (see the module docs): it orders a leader's reap against
-/// the registry's signals by its number, so a group or by-number signal never
-/// follows the reap of that pid. It orders the reaps and the signals, and holds the fallback's record of
-/// engine leaders (below) - and only non-blocking calls run while it is held (a `try_wait`, a
-/// `/proc` read, a signal), so its hold time is microseconds.
+/// The reap/kill gate (see the module docs).
+///
+/// What it holds: the record of every engine leader the supervisor spawned
+/// and has not reaped, as (pid, start time) - recorded at spawn
+/// ([`record_leader`]) and dropped by the reap that frees the number
+/// ([`gated_reap`]).
+///
+/// Why: a leader's reap and the registry's signals by its number (by pid, to
+/// its group, a pidfd opened by number) must never interleave, or a signal
+/// could follow the reap and reach whoever holds the number next. Keeping the
+/// record under the reap's own lock keeps it exact: an entry is gone in the
+/// same hold that frees its number (integrator decision, review round 3).
+///
+/// What runs under it, and nothing else (integrator condition): the record's
+/// push, retain and lookup; a non-blocking `try_wait`; signals; and in the
+/// rule-5 fallback, per recorded leader, a `pidfd_open` and single-file reads
+/// of `/proc/<pid>/stat`. No directory walk, no group scan, no allocation-heavy
+/// work: the `/proc` scans `kill_entry` needs run before it takes the gate, and
+/// [`record_leader`] reads the start time before it does. Its hold time is
+/// microseconds.
 ///
 /// It is a std `Mutex`, against the workspace's lock ban (clippy.toml), by an
 /// integrator-approved exception (tools/lint-allows.toml): the ban guards
@@ -136,11 +151,8 @@ pub(crate) struct RegistryClosed;
 /// that signals - a channel cannot make "the reap" and "the signal" one step
 /// without a timeout, and a timeout would leave a zombie or a race.
 ///
-/// It also holds the one record the rule-5 fallback may act on (review round
-/// 3): every engine leader the supervisor spawned, as (pid, start time),
-/// recorded at spawn ([`record_leader`]) and dropped by the reap that frees its
-/// number ([`gated_reap`]) - so a fallback never touches a child that is no
-/// engine, nor a number that changed hands.
+/// The record bounds the fallback to engines: a child the supervisor never
+/// spawned, or a number that changed hands, is never touched.
 #[allow(clippy::disallowed_types)] // tools/lint-allows.toml: process-table ordering, not router state
 static REAP_KILL_GATE: std::sync::Mutex<Vec<(u32, u64)>> = std::sync::Mutex::new(Vec::new());
 
