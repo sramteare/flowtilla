@@ -1118,6 +1118,11 @@ owner = "PK1"
 why = "the pack reader's tests"
 
 [[own]]
+glob = "crates/flowtilla-engine/tests/basalt_pk1_pack/**"
+owner = "PK1"
+why = "the pack reader's test modules (settings, support)"
+
+[[own]]
 glob = "crates/flowtilla-engine/tests/data/basalt_pk1/**"
 owner = "PK1"
 why = "the pack reader's fixtures (Python's values, no pack bytes)"
