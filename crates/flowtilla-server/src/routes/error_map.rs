@@ -79,7 +79,7 @@ pub(super) enum Frame {
     /// `_stream_error`'s Responses arm (handler 425-427):
     /// `{"type":"error","code":...,"message":...}`.
     ResponsesBare,
-    /// The Responses `response.failed` frame (handler 1131-1134, 1226-1230).
+    /// The Responses `response.failed` frame (handler 1224-1227).
     ResponseFailed,
 }
 
@@ -435,6 +435,7 @@ pub(super) fn assert_died_words(make: &dyn Fn(Stopping) -> Box<dyn super::turn::
     for (stopping, hinted) in [(false, true), (true, false)] {
         let format = make(std::sync::Arc::new(move || stopping));
         let (_status, body) = format.collected_error(&death);
+        let before = format.error_body_cause(death.status, &death.kind, &death.message, &death.cause);
         let mut writer = format.writer(super::turn::Meta {
             id: String::from("msg_test"),
             model: String::from("basalt"),
@@ -442,7 +443,7 @@ pub(super) fn assert_died_words(make: &dyn Fn(Stopping) -> Box<dyn super::turn::
         });
         let _ = writer.opening();
         let frames = writer.failed(&death).concat();
-        for (what, text) in [("collected", body), ("streamed", frames)] {
+        for (what, text) in [("collected", body), ("before headers", before), ("streamed", frames)] {
             assert!(text.contains("exit status 1"), "{what}, stopping {stopping}: {text}");
             assert_eq!(
                 hinted,
@@ -507,13 +508,13 @@ fn messages_before(cause: &Cause) -> Cell {
             StatusCode::SERVICE_UNAVAILABLE,
             "server_error",
             Words::AsIs,
-            "handler.py 876-877",
+            "handler.py 878-879",
         ),
         Cause::Refused(RefusalCause::EngineDied { .. }) => plain(
             StatusCode::SERVICE_UNAVAILABLE,
             "server_error",
             Words::Hinted,
-            "handler.py 874-875 (_died 449-451; the router's death rides hinted words)",
+            "handler.py 876-877 (_died 449-451; the router's death rides hinted words)",
         ),
         Cause::Refused(RefusalCause::Other) => plain(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -525,7 +526,7 @@ fn messages_before(cause: &Cause) -> Cell {
             StatusCode::SERVICE_UNAVAILABLE,
             "server_error",
             Words::Hinted,
-            "handler.py 874-875 (unreachable here: the start holds a death)",
+            "handler.py 876-877 (unreachable here: the start holds a death)",
         ),
         Cause::Engine(EngineCause::Failed) => plain(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -566,13 +567,13 @@ fn messages_after_beat(cause: &Cause) -> Cell {
             StatusCode::SERVICE_UNAVAILABLE,
             "server_error",
             Words::AsIs,
-            "handler.py 418-430 over 876-877",
+            "handler.py 418-430 over 878-879",
         ),
         Cause::Refused(RefusalCause::EngineDied { .. }) => bare(
             StatusCode::SERVICE_UNAVAILABLE,
             "server_error",
             Words::Hinted,
-            "handler.py 418-430 over 874-875",
+            "handler.py 418-430 over 876-877",
         ),
         Cause::Refused(RefusalCause::Other) => bare(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -606,7 +607,7 @@ fn messages_start(cause: &Cause) -> Cell {
     match cause {
         Cause::Engine(EngineCause::Died) => hold(
             StatusCode::SERVICE_UNAVAILABLE,
-            "prompt.py 136-162 holds the death: 1633-1635 rides the stream, 874-875 a collect",
+            "prompt.py 136-162 holds the death: 1633-1635 rides the stream, 876-877 a collect",
         ),
         Cause::Engine(EngineCause::Failed) => plain(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -650,7 +651,7 @@ fn messages_collected(cause: &Cause) -> Cell {
             StatusCode::SERVICE_UNAVAILABLE,
             "server_error",
             Words::Hinted,
-            "handler.py 1619-1620 over 874-875",
+            "handler.py 1619-1620 over 876-877",
         ),
         // Unreachable: a collect's failure is the engine's. As the prepare
         // refusal.
@@ -684,7 +685,7 @@ fn messages_streamed_death() -> Cell {
     api(
         StatusCode::SERVICE_UNAVAILABLE,
         Words::Hinted,
-        "handler.py 1633-1635 with _died 449-451 (the status is the collect's, 874-875)",
+        "handler.py 1633-1635 with _died 449-451 (the status is the collect's, 876-877)",
     )
 }
 
@@ -706,7 +707,7 @@ fn messages_streamed_refused() -> Cell {
 
 // The Responses route: `_responses` catches the refusals of its own prepare
 // (handler 1138-1149) and answers its collect arm at statuses of its own
-// (1180-1190); the stream loop's arms (1131-1134, 1226-1230) are the
+// (1180-1190); the stream loop's arms (1224-1227) are the
 // `response.failed` frames. The four-key body and the bare frame are the
 // route's; the LD6 rows this table replaces are cited as they were.
 
@@ -740,7 +741,7 @@ fn responses_before(cause: &Cause) -> Cell {
             Code::Fixed("server_error"),
             None,
             Words::AsIs,
-            "handler.py 1147-1149 (the table's 876-877)",
+            "handler.py 1147-1149 (the table's 878-879)",
         ),
         Cause::Refused(RefusalCause::EngineDied { .. }) => resp(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -748,7 +749,7 @@ fn responses_before(cause: &Cause) -> Cell {
             Code::Fixed("server_error"),
             None,
             Words::PlainFromCause,
-            "handler.py 1147-1149 (the plain str(e); the table's 874-875 hints for the other routes)",
+            "handler.py 1147-1149 (the plain str(e); the table's 876-877 hints for the other routes)",
         ),
         Cause::Refused(RefusalCause::ModelUnavailable) => plain(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -925,17 +926,17 @@ fn responses_streamed(cause: &Cause) -> Cell {
         Cause::Engine(EngineCause::Died) => rfailed(
             StatusCode::SERVICE_UNAVAILABLE,
             Words::Hinted,
-            "handler.py 1224-1225 and 1131-1132 (_died, 449-451)",
+            "handler.py 1224-1225 (_died, 449-451)",
         ),
         Cause::Engine(EngineCause::Failed) => rfailed(
             StatusCode::INTERNAL_SERVER_ERROR,
             Words::AsIs,
-            "handler.py 1131-1134 (the status is the collect's, 1184-1186)",
+            "handler.py 1226-1227 (the status is the collect's, 1184-1186)",
         ),
         Cause::Engine(EngineCause::Refused) => rfailed(
             StatusCode::BAD_REQUEST,
             Words::AsIs,
-            "handler.py 1131-1134 (the status is the collect's, 1186-1188)",
+            "handler.py 1226-1227 (the status is the collect's, 1186-1188)",
         ),
         Cause::Refused(_) => {
             let after = responses_after_beat(cause);
@@ -1124,7 +1125,7 @@ mod tests {
     // The Responses route's expected answers: the four-key body of its
     // prepare arms (handler 1144-1149) and its collect arm (1180-1190), the
     // bare `_stream_error` frame (425-427) and the `response.failed` frame
-    // (1131-1134, 1226-1230).
+    // (1224-1227).
     const R_BUSY: Want = (
         409,
         Shape::Body(Body::Responses),

@@ -670,7 +670,7 @@ impl AnswerWriter for ResponsesAnswer {
                 vec![frame(&Event { kind: "error", data })]
             }
             // The engine's own failure: the items loop's arms
-            // (`serve/handler.py` 1131-1134, 1226-1230) answer
+            // (`serve/handler.py` 1224-1227) answer
             // `response.failed` with the `server_error` code, before or after
             // the first event alike - a death's message carries the API's
             // restart hint as the table built it.

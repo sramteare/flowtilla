@@ -371,7 +371,7 @@ impl Format for MessagesFormat {
     /// (`serve/handler.py` 1619-1620), so the `do_POST` arms answer it: the
     /// engine's 5xx 500 (851-856), its refusal of this request 400 (863-867
     /// over `request_err`, `serve/engine/process.py` 200-209), a death 503
-    /// with the restart hint (874-875 over `_died` 449-451).
+    /// with the restart hint (876-877 over `_died` 449-451).
     fn collected_error(&self, error: &Error) -> (StatusCode, String) {
         let cell = error_map::cell(Route::Messages, Phase::Collected, &error.cause);
         let text = error_map::words(&cell, &error.message, &error.cause, (self.stopping)());
@@ -390,7 +390,7 @@ impl Format for MessagesFormat {
     /// start, before any event: Python's `primed` (`serve/prompt.py` 136-162)
     /// holds a death to raise inside the replay - the stream opens 200 and the
     /// death rides it as the loop's own arm writes it (`serve/handler.py`
-    /// 1633-1635), a collect answers it through the `EngineDied` arm (874-875)
+    /// 1633-1635), a collect answers it through the `EngineDied` arm (876-877)
     /// - and re-raises a refusal (400, 863-867) or a failure (500, 851-856)
     ///   before the headers.
     fn start_error(&self, error: &EngineError) -> StartError {
@@ -602,5 +602,32 @@ mod tests {
                 stopping,
             })
         });
+    }
+
+    /// The shutdown's own case: the router answers a request with its
+    /// `EngineDied("the server is stopping")` before the headers, which the
+    /// `do_POST` arm words with `_died` (`serve/handler.py` 876-877) - no
+    /// hint once the router is stopping (Python's `test_router.py` 660-681).
+    #[test]
+    fn the_router_s_death_before_the_headers_drops_the_hint_while_stopping() {
+        use super::super::turn::{Cause, Format, RefusalCause};
+        let cause = Cause::Refused(RefusalCause::EngineDied {
+            plain_message: "the server is stopping".to_owned(),
+        });
+        let hinted = "the server is stopping; the next request restarts it";
+        for (stopping, want) in [(false, hinted), (true, "the server is stopping")] {
+            let format = MessagesFormat {
+                input_tokens: None,
+                stopping: std::sync::Arc::new(move || stopping),
+            };
+            let body = format.error_body_cause(
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                "server_error",
+                hinted,
+                &cause,
+            );
+            let quoted = format!("\"{want}\"");
+            assert!(body.contains(&quoted), "stopping {stopping}: {body}");
+        }
     }
 }
