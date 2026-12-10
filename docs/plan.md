@@ -586,7 +586,7 @@ calls (monitor.py:12-20). Hooks at begin, the stream capture and finish; the rou
 `clear` keeps in-flight records. Memory only, never on disk (it holds prompt bodies: RC1's privacy rule). On by
 default, as in Python (USER, 2026-12-10: "on by default"); one config switch turns it off.
 
-**Logs.** A `tracing` layer feeds a 2000-entry ring `{id, t, src: srv|eng, level, text}`: ANSI stripped, 2000-char
+**Logs.** A `tracing` layer feeds a 2000-entry ring `{id, t, src: srv|eng, lvl, msg}` (Python's keys, logbuf.py 40-41): ANSI stripped, 2000-char
 cap, the `[server] ` prefix strip (util/logbuf.py:12-49). Engine logs are tailed from the P1 supervisor's files
 (tail from the end, re-read on shrink). `GET /api/logs?after=&limit=` uses the Python's cursor; the first-call 300
 and max 500 constants are UNVERIFIED (the task reads them from handler.py first). SSE stream: 8 clients.
@@ -638,7 +638,10 @@ Every row: real tests first, one plant per new or changed assertion shown failin
 read-only Python and never hand-edited, the fast gate including taplo. Shared files go through an integrator patch
 first: `core/types.rs`, `core/dispatch.rs`, `state.rs` (the `RequestEnded` fields), `routes/mod.rs` (mounts),
 `server/src/lib.rs` (the `telemetry` module) and the workspace `Cargo.toml` (new dependencies). A hunk in another lane's
-file is a hook commit that lane approves.
+file is a hook commit that lane approves. The module skeleton lands first, as TM2's opening hook commit (integrator-approved):
+`pub mod telemetry;` in server lib.rs, `telemetry/mod.rs` declaring every TM module with empty stubs, the three route
+modules declared in routes/mod.rs with stubs (mounts later), `pub mod card_stats;` in hw lib.rs, and the
+server-layers rows; TM3-TM6 branch from it.
 
 | id | task | owned files | depends | tests |
 | --- | --- | --- | --- | --- |
@@ -652,7 +655,7 @@ file is a hook commit that lane approves.
 | TM8 | router: per-request records - `RequestEnded` carries the `Done` summary (integrator patch: core/types.rs, dispatch.rs, state.rs), `RequestRecord` grows, the record goes to the hub; the route's `ttft_s`/`duration_s` is a hook in routes/turn.rs (lane D) | router/src/records.rs, router tests records_tm8*.rs; hooks: routes/turn.rs | TM2; IR-12 for the Basalt goldens only | golden `requests` block vs service.py 2325-2337 on scripted turns (fake and generic adapter now, Basalt after IR-12); the ring caps at 500; the pool merge sums; history stays with the model  PLANNED (lane F, NOW on the fake) |
 | TM9 | engine: Basalt `Backend::metrics()` aggregation from finished-request figures | engine/src/basalt/metrics_agg.rs, tests/basalt_tm9*.rs; hook: the `metrics()` call in basalt/served.rs (LA4) | IR-12 | the eight `Metrics` fields on scripted sessions; an engine that reports nothing gives `None`  PLANNED (lane F, after IR-12) |
 | TM10 | server: the JSON `/metrics` assembly as a pure `assemble_metrics()` - every block, the pool `replicas`/queue merge, the Prometheus branch through TM3; status.rs calls it in one line, a hook after TG1b | server/src/telemetry/assemble.rs, server/tests/metrics_tm10*.rs, docs/telemetry.md (a ready-to-copy Prometheus scrape job); hook: routes/status.rs | TM2, TM3, TM4, TM7, TM8, TG1b | the JSON dict vs Python `router.metrics` on the mock (key order, `None`); the Accept matrix on the route; `?model=` 404; hardware once per scrape; plain `/metrics` answers 0.0.4 text to the exact Accept headers a stock Prometheus 2.x and 3.x scrape sends (the user, 2026-12-10: Prometheus "not right now but should be easily integratable"). The JSON part BLOCKS CUTOVER (llm-stats reads it)  PLANNED (lane F) |
-| TM11 | server: OTel span definitions; the OTLP init goes into LC5's start-up code as a hook, and the four dependencies (`opentelemetry`, `opentelemetry_sdk`, `opentelemetry-otlp`, `tracing-opentelemetry`) are a request to the integrator (§7.12) | server/src/telemetry/spans.rs, server/tests/spans_tm11*.rs; hooks: startup/** (LC5) | TM2's module; the init after LC5b | an in-memory exporter: span names, attributes, parent links; `traceparent` in; no endpoint gives zero spans  PLANNED (lane F, span module NOW) |
+| TM11 | server: OTel span definitions; the OTLP init goes into LC5's start-up code as a hook, over the four OTel dependencies LC5 already added behind the server's `otel` feature | server/src/telemetry/spans.rs, server/tests/spans_tm11*.rs; hooks: startup/** (LC5) | TM2's module; the init after LC5b | an in-memory exporter: span names, attributes, parent links; `traceparent` in; no endpoint gives zero spans  PLANNED (lane F, span module NOW) |
 | TM12 | tools: the overhead harness and `docs/cutover/telemetry-overhead.md` | tools/bench/**, docs/cutover/telemetry-overhead.md | TM8, TM10 | the harness runs on the fakes; a plant adding per-delta work fails it; the recorded margin is read before PB1's perf gate  PLANNED (lane F) |
 | TM13 | the tool gate's telemetry rows: `llm-stats` counters, records and `?model=` blocks equal on Python and Flowtilla, under TG1c's harness | tests/tool_gate_telemetry/** (its own folder, so TG1's tests/tool_gate/** stays one owner) | TG1c, TM10, LC5b | field-by-field equality on a fixture pair; a planted field breaks the diff. BLOCKS CUTOVER  PLANNED (lane F) |
 
